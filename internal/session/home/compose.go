@@ -505,7 +505,7 @@ func provider(c GatewayConfig, kind harness.NativeKind) (model.HandlerConfig, er
 	}
 	// A model call has no whole-call timeout: it streams until its own
 	// deadline, and the model handler ends a response that goes idle.
-	result.HTTPClient = upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{Shape: upstream.Minimal, TLS: tlsConfig, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 45 * time.Second, IdleConnTimeout: 30 * time.Second}), upstream.ClientOptions{})
+	result.HTTPClient = upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{TLS: tlsConfig, ResponseHeaderTimeout: upstream.ModelHeaderTimeout}), upstream.ClientOptions{})
 	if c.PricingFile != "" {
 		data, err = readSetting("gateway.pricingFile", c.PricingFile, 128<<10)
 		if err != nil {
@@ -680,7 +680,7 @@ func nativeServices(c Config, certificate tls.Certificate, target *gatewaydocker
 		if err != nil {
 			return err
 		}
-		client := upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{Shape: upstream.Minimal, TLS: &tls.Config{MinVersion: tls.VersionTLS12}}), upstream.ClientOptions{Timeout: 120 * time.Second})
+		client := upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{TLS: &tls.Config{MinVersion: tls.VersionTLS12}}), upstream.ClientOptions{Timeout: upstream.CallTimeout})
 		provider, err := githubgateway.NewAppTokenProvider(github.AppID, github.InstallationID, key, client)
 		if err != nil {
 			return err

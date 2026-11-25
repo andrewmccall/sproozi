@@ -235,6 +235,13 @@ home gateway waits 45 seconds. Both end a stream that sends nothing for 5
 minutes. Editing `maxModelCallSeconds` is a policy spec change, so it closes
 the run's open connections like any other spec edit.
 
+Corrected 2026-11-25: the home gateway now also waits up to 4m50s for
+response headers, for the same reason as the shared gateway: a call that
+doesn't stream receives its headers only when the model has finished, and
+4m50s is the longest request one inspected connection allows. The 45 seconds
+was the home gateway's value, not a decision. Both gateways now build their
+provider clients with the same settings (`internal/gateway/upstream`).
+
 **Record how each call was charged.** Audit records gain `usageSource`
 (`provider`, `estimated`, `reservation`, `recovered` or `unsettled`) and `endReason` (`completed`,
 `client_cancelled`, `deadline`, `upstream_error`, `budget_cut`, `parse_limit`,

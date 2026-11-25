@@ -20,34 +20,33 @@ import (
 	"time"
 
 	"k8s.io/client-go/rest"
+
+	"github.com/andrewmccall/sproozi/internal/proxytransport"
 )
 
-// Shape is the base a transport's settings start from.
-type Shape int
+// CallTimeout bounds one GitHub, App token, package or egress call, from
+// the request to the last byte of the response, in both gateways. A call
+// cannot outlast the inspected connection that carries it, so this is the
+// longest request that connection allows (4m50s).
+const CallTimeout = proxytransport.MaxRequestDuration
 
-const (
-	// Standard is http.DefaultTransport's shape: dial timeout 30s and TCP
-	// keep-alive 30s, TLS handshake 10s, at most 100 idle connections, each
-	// closed after 90s idle, a 1s wait for 100 Continue, and HTTP/2
-	// attempted.
-	Standard Shape = iota
-	// Minimal is a zero http.Transport given only the options' TLS
-	// configuration and timeouts: no dial timeout, and, with a TLS
-	// configuration, HTTP/1.1 only.
-	Minimal
-)
+// ModelHeaderTimeout bounds the wait for a model provider's response
+// headers in both gateways. A model call has no whole-call timeout: its
+// response streams until its own deadline, and the model handler ends a
+// response that goes idle. A call that does not stream receives its headers
+// only once the model has finished, so this allows the longest request one
+// inspected connection allows.
+const ModelHeaderTimeout = proxytransport.MaxRequestDuration
 
-// TransportOptions are one transport's settings. A zero value is the
-// Standard shape with Go's TLS defaults and the system's roots.
+// TransportOptions are one transport's settings over http.DefaultTransport's
+// shape: dial timeout 30s and TCP keep-alive 30s, TLS handshake 10s, at most
+// 100 idle connections, each closed after 90s idle, a 1s wait for 100
+// Continue, and HTTP/2 attempted. A zero value is that shape with Go's TLS
+// defaults and the system's roots.
 type TransportOptions struct {
-	Shape Shape
 	// TLS is the TLS configuration the transport clones; nil keeps Go's
 	// defaults, which verify against the system's roots.
 	TLS *tls.Config
-	// TLSHandshakeTimeout and IdleConnTimeout replace the shape's values
-	// when non-zero.
-	TLSHandshakeTimeout time.Duration
-	IdleConnTimeout     time.Duration
 	// ResponseHeaderTimeout bounds the wait for the response headers after
 	// the request is written; zero is no bound.
 	ResponseHeaderTimeout time.Duration
@@ -59,22 +58,10 @@ type TransportOptions struct {
 // HTTP_PROXY, NO_PROXY): every request goes to the upstream it names
 // (ADR 0001, ADR 0069).
 func NewTransport(o TransportOptions) *http.Transport {
-	var transport *http.Transport
-	switch o.Shape {
-	case Minimal:
-		transport = &http.Transport{}
-	default:
-		transport = http.DefaultTransport.(*http.Transport).Clone()
-	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	if o.TLS != nil {
 		transport.TLSClientConfig = o.TLS.Clone()
-	}
-	if o.TLSHandshakeTimeout != 0 {
-		transport.TLSHandshakeTimeout = o.TLSHandshakeTimeout
-	}
-	if o.IdleConnTimeout != 0 {
-		transport.IdleConnTimeout = o.IdleConnTimeout
 	}
 	transport.ResponseHeaderTimeout = o.ResponseHeaderTimeout
 	return transport

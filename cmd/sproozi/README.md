@@ -217,7 +217,7 @@ range, however large, even `1e1000000000`, the service lists `gateway.maxModelCa
 seconds; omit it for 1200)` among the settings to fix. A fraction, even one as small
 as `1e-1000000000`, a quoted number or any other JSON type except `null` fails with `gateway.maxModelCallSeconds: X is
 not a whole number of seconds`, where X is the value as written. JSON `null`
-counts as omitted. The home gateway waits 45
+counts as omitted. The home gateway waits up to 4 minutes 50
 seconds for a provider's response headers, and ends a response that sends
 nothing for 5 minutes. A call whose headers don't arrive in time is charged an
 estimate, because the provider already had the request. See

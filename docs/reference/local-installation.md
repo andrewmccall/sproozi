@@ -155,6 +155,13 @@ ignores `HTTPS_PROXY` and `HTTP_PROXY`, as its model calls do, never follows
 a redirect, and doesn't use `--provider-ca-file`
 ([ADR 0069](../adr/0069-a-failed-chatgpt-refresh-is-remembered.md)).
 
+The gateway connects to a provider as the Kubernetes gateway does: it waits up
+to 4 minutes 50 seconds for the provider's response headers, gives up on a
+connection that takes longer than 30 seconds to open, and uses HTTP/2 when the
+provider offers it. A GitHub or GitHub App token call ends after 4 minutes 50
+seconds. See
+[long model calls](../guides/model-provider-auth.md#long-model-calls).
+
 With `--sign-in` the configuration has no `providerTokenFile`, and the agent
 receives no placeholder key. Its sign-in lives in a persistent Docker volume,
 created on its first session and labelled `sproozi.com/login=<harness>`. The

@@ -810,7 +810,7 @@ func main() {
 	}
 	authenticator := gatewaykubernetes.NewAuthenticator(clientset, "sproozi-gateway", runtimeClient, cfg.agentNamespace).
 		WithWatchCache(authorityClient)
-	httpClient := newUpstreamClient(upstreamCallTimeout)
+	httpClient := newUpstreamClient(upstream.CallTimeout)
 	modelClient := newModelClient()
 	// The journal forwards every audit record unchanged and retains recent
 	// denials for each execution's own sproozi diagnose tool.
@@ -1057,20 +1057,6 @@ func drainOnSignal(signals <-chan os.Signal, stopAccepting func() error, drain *
 // authority objects. The gateway is not ready until the cache has synced.
 const authorityCacheSyncTimeout = 2 * time.Minute
 
-// upstreamCallTimeout bounds one GitHub, package or egress call, from request
-// to the last byte of the response. A call cannot outlast the inspected
-// connection that carries it, so this is the longest request that connection
-// allows (4m50s).
-const upstreamCallTimeout = proxytransport.MaxRequestDuration
-
-// modelHeaderTimeout bounds the wait for a provider's response headers. A
-// model call has no whole-call timeout: its response streams until its
-// deadline, and the model handler ends a response idle for
-// modelgateway.DefaultIdleTimeout. A non-streaming call sends its headers
-// only once the model has finished, so this allows the longest request one
-// inspected connection allows, as before.
-const modelHeaderTimeout = proxytransport.MaxRequestDuration
-
 // newUpstreamClient returns a client for GitHub, App token, package and
 // egress calls, built by the upstream package like every outgoing client
 // (ADR 0001). It refuses redirects, which could carry an injected credential
@@ -1084,8 +1070,8 @@ func newUpstreamClient(timeout time.Duration) *http.Client {
 // cancels the upstream call. It follows redirects: the model handler and the
 // relays copy it and refuse them on their copy.
 func newModelClient() *http.Client {
-	return upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{ResponseHeaderTimeout: modelHeaderTimeout}),
-		upstream.ClientOptions{FollowRedirects: true})
+	transport := upstream.NewTransport(upstream.TransportOptions{ResponseHeaderTimeout: upstream.ModelHeaderTimeout})
+	return upstream.NewClient(transport, upstream.ClientOptions{FollowRedirects: true})
 }
 
 // newKubernetesUpstreamClient returns the client that carries sandbox

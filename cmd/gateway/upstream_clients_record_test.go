@@ -10,6 +10,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	mcpgateway "github.com/andrewmccall/sproozi/internal/endpoints/mcp"
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/gateway/upstream/upstreamtest"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	"github.com/andrewmccall/sproozi/internal/pki"
@@ -55,7 +56,7 @@ func TestUpstreamClientsAreRecorded(t *testing.T) {
 		mcp := mcpgateway.NewHandler(mcpgateway.HandlerConfig{HTTPClient: deps.mcp})
 		return []upstreamtest.Client{
 			{Name: "K1-model", Client: newModelClient()},
-			{Name: "K2-upstream", Client: newUpstreamClient(upstreamCallTimeout)},
+			{Name: "K2-upstream", Client: newUpstreamClient(upstream.CallTimeout)},
 			{Name: "K3-key-check", Client: newUpstreamClient(time.Minute)},
 			{Name: "K4-refresh", Client: modelauth.NewRefreshClient()},
 			{Name: "K5-mcp", Transport: upstreamtest.RoundTripperField(mcp, "transport")},

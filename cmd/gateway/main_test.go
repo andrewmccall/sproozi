@@ -710,9 +710,6 @@ func TestModelClientBoundsOnlyResponseHeaders(t *testing.T) {
 	if model.Timeout != 0 || !ok || transport.ResponseHeaderTimeout != proxytransport.MaxRequestDuration {
 		t.Fatalf("model client timeout %v, header timeout %v", model.Timeout, transport.ResponseHeaderTimeout)
 	}
-	if upstreamCallTimeout+proxytransport.ResponseMargin > proxytransport.MaxSessionLifetime {
-		t.Fatalf("upstream call timeout %v does not fit the inspected connection", upstreamCallTimeout)
-	}
 }
 
 func TestMaxModelCallIsConfigurableWithinBounds(t *testing.T) {
