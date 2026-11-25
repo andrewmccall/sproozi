@@ -88,7 +88,7 @@ func TestUpstreamClientsAreRecorded(t *testing.T) {
 			{Name: "H2-github", Client: target.GitHub.HTTPClient},
 			{Name: "H3-kubernetes", Client: target.Kubernetes.Client},
 			{Name: "H4-refresh", Client: modelauth.NewRefreshClient()},
-			{Name: "H5-mcp", Transport: upstreamtest.RoundTripperField(mcp, "transport")},
+			{Name: "H5-mcp", Transport: upstreamtest.RoundTripperField(t, mcp, "transport")},
 		}
 	})
 	compareRecorded(t, upstreamClientsRecord, lines)

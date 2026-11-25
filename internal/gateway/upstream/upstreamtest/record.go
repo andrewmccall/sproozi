@@ -31,6 +31,16 @@ const ProbeProxy = "http://proxy.invalid:3128"
 // ProbeTarget is the request each client's Proxy function is asked about.
 const ProbeTarget = "https://example.com/"
 
+// Header is the first line of every record: what its fields are, and what
+// recording does to the recorded transport.
+const Header = "# One line per outgoing client (upstreamtest.Describe). alpn= is what a TLS " +
+	"connection would offer once Go has decided whether the transport speaks HTTP/2; recording it " +
+	"clones the transport, and Clone makes that decision on the recorded transport too, as its first " +
+	"request would."
+
+// defaultChildTimeout bounds the child process when the test has no deadline.
+const defaultChildTimeout = 2 * time.Minute
+
 const (
 	childEnv   = "SPROOZI_UPSTREAM_PROXY_PROBE"
 	linePrefix = "upstream-client: "
@@ -61,7 +71,10 @@ type Client struct {
 // call. The child's environment is its own: nothing is set in this process.
 //
 // t must be a top-level test: the child runs that test alone. In the child,
-// Record prints the lines and skips the test.
+// Record prints the lines and skips the test. The child gets the parent's
+// remaining time as its own -test.timeout and is killed when that passes,
+// so a parent that times out leaves no child running. The first line
+// returned is Header.
 func Record(t *testing.T, build func(t *testing.T) []Client) []string {
 	t.Helper()
 	if os.Getenv(childEnv) == "1" {
@@ -75,21 +88,31 @@ func Record(t *testing.T, build func(t *testing.T) []Client) []string {
 		}
 		fmt.Printf("%senvironment proxy %v\n", probeLine, u)
 		for _, c := range build(t) {
-			fmt.Println(linePrefix + Describe(c))
+			fmt.Println(linePrefix + Describe(t, c))
 		}
 		t.Skip("proxy probe child: lines printed")
 	}
 	if strings.Contains(t.Name(), "/") {
 		t.Fatalf("Record runs %s alone in a child process; call it from a top-level test", t.Name())
 	}
-	child := exec.Command(os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1")
+	remaining := defaultChildTimeout
+	if deadline, ok := t.Deadline(); ok {
+		remaining = time.Until(deadline) - time.Second
+	}
+	if remaining <= 0 {
+		t.Fatal("no time left to run the proxy probe child")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), remaining)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1",
+		"-test.timeout="+remaining.String())
 	child.Env = childEnvironment()
 	var stdout, stderr bytes.Buffer
 	child.Stdout, child.Stderr = &stdout, &stderr
 	if err := child.Run(); err != nil {
 		t.Fatalf("proxy probe child: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 	}
-	var lines []string
+	lines := []string{Header}
 	probed := false
 	scanner := bufio.NewScanner(&stdout)
 	for scanner.Scan() {
@@ -104,7 +127,7 @@ func Record(t *testing.T, build func(t *testing.T) []Client) []string {
 			lines = append(lines, rest)
 		}
 	}
-	if !probed || len(lines) == 0 {
+	if !probed || len(lines) == 1 {
 		t.Fatalf("proxy probe child printed no record:\n%s", stdout.String())
 	}
 	return lines
@@ -124,8 +147,10 @@ func childEnvironment() []string {
 }
 
 // Describe is one client's line: its name, then the client's settings, then
-// the settings of the *http.Transport innermost in its round-trippers.
-func Describe(c Client) string {
+// the settings of the *http.Transport innermost in its round-trippers. It
+// fails t on a setting it cannot read truthfully.
+func Describe(t testing.TB, c Client) string {
+	t.Helper()
 	fields := []string{c.Name}
 	rt := c.Transport
 	if c.Client != nil {
@@ -148,9 +173,12 @@ func Describe(c Client) string {
 	}
 	switch transport := rt.(type) {
 	case nil:
+		if c.Client == nil {
+			t.Fatalf("%s: no transport to describe", c.Name)
+		}
 		fields = append(fields, "transport=nil(http.DefaultTransport)")
 	case *http.Transport:
-		fields = append(fields, describeTransport(transport)...)
+		fields = append(fields, describeTransport(t, transport)...)
 	default:
 		fields = append(fields, fmt.Sprintf("transport=%T", rt))
 	}
@@ -173,11 +201,12 @@ func describeClient(c *http.Client) []string {
 	return []string{"call=" + duration(c.Timeout), "redirects=" + redirects, "jar=" + set(c.Jar != nil)}
 }
 
-func describeTransport(t *http.Transport) []string {
+func describeTransport(tb testing.TB, t *http.Transport) []string {
+	tb.Helper()
 	return []string{
 		"proxy=" + proxy(t),
 		"proxy-connect-header=" + set(t.ProxyConnectHeader != nil || t.GetProxyConnectHeader != nil),
-		"dial=" + dialer(t.DialContext),
+		"dial=" + dialer(tb, t.DialContext),
 		// DialTLS is deprecated but, set, still dials.
 		"dial-tls=" + set(t.DialTLSContext != nil || t.DialTLS != nil), //nolint:staticcheck
 		"tls-handshake=" + duration(t.TLSHandshakeTimeout),
@@ -263,40 +292,65 @@ func tlsVersion(v uint16) string {
 	return strings.TrimPrefix(tls.VersionName(v), "TLS ")
 }
 
-// dialMethod is the symbol of a (*net.Dialer).DialContext method value, the
-// dial function of http.DefaultTransport and of client-go's transports.
-const dialMethod = "net.(*Dialer).DialContext-fm"
+// dialMethod is the code pointer of a (*net.Dialer).DialContext method
+// value, the dial function of http.DefaultTransport and of client-go's
+// transports. Every method value of that method shares it.
+var dialMethod = reflect.ValueOf((&net.Dialer{}).DialContext).Pointer()
 
-// dialer names a dial function. For a (*net.Dialer).DialContext method value
-// it reads the bound dialer's timeout and keep-alive: a method value is a
-// closure whose first word is the code pointer and whose second is the
-// receiver. Any other function is named by its symbol, whose settings
-// cannot be read.
-func dialer(f func(context.Context, string, string) (net.Conn, error)) string {
+// maxDialSetting bounds a plausible dial timeout or keep-alive; a larger
+// value means the read went wrong.
+const maxDialSetting = 10 * time.Minute
+
+// dialer names a dial function. For a (*net.Dialer).DialContext method value,
+// recognised by its code pointer, it reads the bound dialer's timeout and
+// keep-alive: a method value is a closure whose first word is the code
+// pointer and whose second is the receiver. It fails t if the closure's
+// code pointer is not the one it checked, or a value is implausible. Any
+// other function is named by its symbol, whose settings cannot be read.
+func dialer(t testing.TB, f func(context.Context, string, string) (net.Conn, error)) string {
+	t.Helper()
 	if f == nil {
 		return "nil(zero net.Dialer: no timeout, keep-alive 15s)"
 	}
-	name := runtime.FuncForPC(reflect.ValueOf(f).Pointer()).Name()
-	if name != dialMethod {
-		return name
+	code := reflect.ValueOf(f).Pointer()
+	if code != dialMethod {
+		return runtime.FuncForPC(code).Name()
 	}
 	closure := *(**struct {
 		code uintptr
 		d    *net.Dialer
 	})(unsafe.Pointer(&f))
+	if closure.code != dialMethod || closure.d == nil {
+		t.Fatalf("dial function %s is not laid out as a (*net.Dialer).DialContext method value",
+			runtime.FuncForPC(code).Name())
+	}
+	for _, d := range []time.Duration{closure.d.Timeout, closure.d.KeepAlive} {
+		if d < -1 || d > maxDialSetting {
+			t.Fatalf("dialer setting %v is implausible: the read did not find a net.Dialer", d)
+		}
+	}
 	return fmt.Sprintf("net.Dialer(timeout:%s,keep-alive:%s)", duration(closure.d.Timeout), duration(closure.d.KeepAlive))
 }
 
 // RoundTripperField returns the http.RoundTripper held in the unexported
 // field of the struct p points to. It reads a handler's transport that the
-// package does not export, without changing the handler.
-func RoundTripperField(p any, field string) http.RoundTripper {
-	f := reflect.ValueOf(p).Elem().FieldByName(field)
+// package does not export, without changing the handler, and fails t when
+// the field is missing, is not a RoundTripper or holds none.
+func RoundTripperField(t testing.TB, p any, field string) http.RoundTripper {
+	t.Helper()
+	v := reflect.ValueOf(p)
+	if v.Kind() != reflect.Pointer || v.Elem().Kind() != reflect.Struct {
+		t.Fatalf("%T is not a pointer to a struct", p)
+	}
+	f := v.Elem().FieldByName(field)
 	if !f.IsValid() {
-		panic(fmt.Sprintf("%T has no field %s", p, field))
+		t.Fatalf("%T has no field %s", p, field)
 	}
 	value := reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Interface()
-	rt, _ := value.(http.RoundTripper)
+	rt, ok := value.(http.RoundTripper)
+	if !ok || rt == nil {
+		t.Fatalf("%T.%s holds %T, not an http.RoundTripper", p, field, value)
+	}
 	return rt
 }
 

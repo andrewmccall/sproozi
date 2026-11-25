@@ -59,7 +59,7 @@ func TestUpstreamClientsAreRecorded(t *testing.T) {
 			{Name: "K2-upstream", Client: newUpstreamClient(upstream.CallTimeout)},
 			{Name: "K3-key-check", Client: newUpstreamClient(time.Minute)},
 			{Name: "K4-refresh", Client: modelauth.NewRefreshClient()},
-			{Name: "K5-mcp", Transport: upstreamtest.RoundTripperField(mcp, "transport")},
+			{Name: "K5-mcp", Transport: upstreamtest.RoundTripperField(t, mcp, "transport")},
 			{Name: "K6-kubernetes", Client: kube},
 			{Name: "K7-tokenreview", Client: tokenReview},
 			{Name: "K8-runtime-client", Client: controlPlane},
