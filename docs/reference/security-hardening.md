@@ -177,6 +177,49 @@ rules](agentruntime.md#container-validation-rules) list what admission rejects.
 Runtime authors are trusted: keep provider credentials out of public ConfigMaps
 and literal environment values.
 
+### Outgoing proxy
+
+Both gateways send their own connections through the proxy that
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` name, in the gateway's environment
+([settings](required-secrets-and-config.md#gateway-proxy-settings),
+[ADR 0075](../adr/0075-gateway-connections-use-the-standard-proxy-variables.md)).
+This is separate from the sandbox's `HTTPS_PROXY`, which points at the gateway
+and lives only in the sandbox.
+
+What a proxy sees and doesn't:
+
+- **It sees** the host, port, time and size of every provider, GitHub,
+  package, egress, MCP and Kubernetes connection, and can block, delay or cut
+  any of them. It holds the proxy password the gateway sends.
+- **It does not see** request or response content, or any credential the
+  gateway attaches, while TLS is verified end to end, which it is for every
+  client, against the client's own roots. A plain-HTTP request is never sent
+  through a proxy.
+- **It resolves names and connects from its own address.** The gateway looks
+  up only the proxy's name. An approved upstream name can reach whatever it
+  resolves to from the proxy's network.
+
+What changes for address-based controls: a NetworkPolicy, firewall rule or
+egress log on the gateway Pod, or on the machine running the local service,
+sees one destination, the proxy. The effective outgoing boundary is the
+proxy's own policy. The Kubernetes gateway does not start when a proxy would
+carry its traffic to the cluster's API server; add the API's address to
+`NO_PROXY`.
+
+A TLS-inspecting proxy fails every call unless its CA is trusted, and once
+trusted it reads every API key, token and sign-in the gateway sends. Sproozi
+does not support one. On Kubernetes the gateway trusts its image's roots and,
+on Linux, anything `SSL_CERT_FILE` or `SSL_CERT_DIR` names; keep both unset.
+
+On macOS the local service verifies with the keychain. A debugging proxy such
+as mitmproxy or Charles, whose CA you installed in the keychain and whose
+address is in the shell that started the service, receives every provider key
+and sign-in token. The service takes its proxy variables from the command that
+started it and keeps them until it restarts; `sproozi service status` and
+`sproozi doctor` show the proxy in effect, and `doctor` says when the current
+shell's variables differ. Unset the variables and run `sproozi service stop`
+then `sproozi service start` to send provider traffic direct again.
+
 ### Gateway certificates
 
 Rotate gateway certificates before they expire. The Kubernetes gateway and the

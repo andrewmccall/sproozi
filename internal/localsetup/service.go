@@ -27,6 +27,9 @@ type ServiceStatus struct {
 	RestartPending string `json:"restartPending,omitempty"`
 	// Error is a problem reaching the service other than its not running.
 	Error string `json:"error,omitempty"`
+	// Proxy is the running service's outgoing proxy, by scheme, host and
+	// port only, from the environment of the command that started it.
+	Proxy string `json:"proxy,omitempty"`
 }
 
 // ServiceState asks the control socket for its session list; an answer means
@@ -44,6 +47,7 @@ func ServiceState(ctx context.Context, l Layout, c home.Config) ServiceStatus {
 		return status
 	}
 	status.Running = true
+	status.Proxy = response.OutgoingProxy
 	status.RestartPending = PendingRestart(l)
 	for _, s := range response.Sessions {
 		if s.Ownership == "home" && running(s.Phase) {

@@ -150,10 +150,25 @@ key, `token` for a sign-in token the gateway sends as a bearer (with
 Anthropic's OAuth beta header for Claude Code), or `chatgpt` for a ChatGPT plan
 sign-in the gateway refreshes
 ([ADR 0047](../adr/0047-harnesses-sign-in-to-their-own-model-providers.md)).
-The gateway refreshes a ChatGPT sign-in directly with `auth.openai.com`: it
-ignores `HTTPS_PROXY` and `HTTP_PROXY`, as its model calls do, never follows
-a redirect, and doesn't use `--provider-ca-file`
+The gateway refreshes a ChatGPT sign-in with `auth.openai.com`: it never
+follows a redirect and doesn't use `--provider-ca-file`
 ([ADR 0069](../adr/0069-a-failed-chatgpt-refresh-is-remembered.md)).
+
+The gateway's own connections, to providers, the refresh, GitHub, MCP servers
+and a configured Kubernetes API, use `HTTPS_PROXY`, `HTTP_PROXY` and
+`NO_PROXY`, or their lower-case forms, by Go's rules
+([ADR 0075](../adr/0075-gateway-connections-use-the-standard-proxy-variables.md)).
+The service reads them from the environment of the command that started it,
+such as `sproozi service start` or setup, and keeps them until it restarts; a
+variable exported later in another shell has no effect.
+`sproozi service status` and `sproozi doctor` show the proxy in effect by
+scheme, host and port, and `doctor` says when the current shell's variables
+would give a restarted service another one. The service does not start when a
+value can't be used exactly, such as a SOCKS proxy; the reasons and messages are
+in [gateway proxy settings](required-secrets-and-config.md#gateway-proxy-settings).
+`sproozi init`'s provider check takes the same path as the gateway. A
+debugging proxy whose CA is in your keychain reads every provider key it
+carries; see [security hardening](security-hardening.md#outgoing-proxy).
 
 The gateway connects to a provider as the Kubernetes gateway does: it waits up
 to 4 minutes 50 seconds for the provider's response headers, gives up on a

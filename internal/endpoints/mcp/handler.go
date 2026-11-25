@@ -48,20 +48,14 @@ type Handler struct {
 
 // NewHandler returns the handler for named MCP servers. Its upstream
 // transport is config.HTTPClient's or, without one, the upstream package's
-// standard transport. A caller's *http.Transport is copied without its proxy
-// function, so the handler's connections ignore the proxy environment
-// variables whatever the caller passed (ADR 0001).
+// standard transport, which uses the gateway's proxy variables like every
+// other outgoing client (ADR 0075).
 func NewHandler(config HandlerConfig) *Handler {
 	var transport http.RoundTripper
 	if config.HTTPClient != nil && config.HTTPClient.Transport != nil {
 		transport = config.HTTPClient.Transport
 	} else {
 		transport = upstream.NewTransport(upstream.TransportOptions{})
-	}
-	if base, ok := transport.(*http.Transport); ok {
-		copy := base.Clone()
-		copy.Proxy = nil
-		transport = copy
 	}
 	return &Handler{config: config, transport: transport}
 }

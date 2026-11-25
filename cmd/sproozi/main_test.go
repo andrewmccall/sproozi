@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream/upstreamtest"
 )
 
 // TestMain gives the tests their own home and configuration directories, so
@@ -21,6 +23,8 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	// A developer's own HTTPS_PROXY never routes the clients tests build.
+	upstreamtest.ClearProxyEnvironment()
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

@@ -117,6 +117,8 @@ type startupConfig struct {
 	gitBaseURL, apiBaseURL string
 	// modelDiagnostics turns on provider-response diagnostics on stderr.
 	modelDiagnostics bool
+	// proxy describes the outgoing proxy by scheme, host and port only.
+	proxy string
 }
 
 // Defaults for the settings an empty or unset variable leaves open.
@@ -263,6 +265,11 @@ func loadGitHubApp() (appID, installationID int64, privateKey []byte, err error)
 }
 
 func loadStartupConfig() (*startupConfig, error) {
+	// Go would ignore a proxy value it cannot use and connect directly.
+	proxy, err := upstream.Check()
+	if err != nil {
+		return nil, err
+	}
 	enabled, err := enabledCapabilities()
 	if err != nil {
 		return nil, err
@@ -390,6 +397,7 @@ func loadStartupConfig() (*startupConfig, error) {
 		gitBaseURL:          gitBaseURL,
 		apiBaseURL:          apiBaseURL,
 		modelDiagnostics:    os.Getenv(modelDiagnosticsEnv) == "true",
+		proxy:               proxy,
 	}, nil
 }
 
@@ -796,6 +804,7 @@ func main() {
 	} else {
 		log.Printf("Go memory limit is %d bytes, from %s", current, memory.source)
 	}
+	log.Printf("Outgoing proxy: %s", cfg.proxy)
 	// The authority watch cache logs through controller-runtime.
 	ctrl.SetLogger(zap.New())
 	drain := modelgateway.NewDrain()

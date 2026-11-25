@@ -242,6 +242,12 @@ doesn't stream receives its headers only when the model has finished, and
 was the home gateway's value, not a decision. Both gateways now build their
 provider clients with the same settings (`internal/gateway/upstream`).
 
+Corrected 2026-11-25: both gateways' provider clients now use the operator's
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` ([ADR 0075](0075-gateway-connections-use-the-standard-proxy-variables.md)). The
+response-header wait still starts when the request is written to the provider,
+inside the proxy's tunnel; a proxy that ends an idle tunnel before a
+non-streaming call's headers arrive gives the `upstream_error` estimate above.
+
 **Record how each call was charged.** Audit records gain `usageSource`
 (`provider`, `estimated`, `reservation`, `recovered` or `unsettled`) and `endReason` (`completed`,
 `client_cancelled`, `deadline`, `upstream_error`, `budget_cut`, `parse_limit`,

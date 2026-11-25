@@ -1,5 +1,7 @@
 package main
 
+import "github.com/andrewmccall/sproozi/internal/gateway/upstream"
+
 // The environment variables the gateway reads. Each is named once here or
 // beside the code that validates it (maxConnectionsEnv, openAIKeyEnv and the
 // others in main.go), and gatewayEnvironment lists them all.
@@ -28,8 +30,10 @@ const (
 	modelDiagnosticsEnv        = "MODEL_DIAGNOSTICS"
 )
 
-// gatewayEnvironment is every environment variable the gateway reads.
-var gatewayEnvironment = []string{
+// gatewayEnvironment is every environment variable the gateway reads,
+// ending with the proxy variables internal/gateway/upstream reads for every
+// outgoing client (upstream.Environment; its own test checks those reads).
+var gatewayEnvironment = append([]string{
 	enabledCapabilitiesEnv, maxConnectionsEnv, maxSessionsPerExecutionEnv, maxModelCallEnv, memoryLimitEnv,
 	goMemLimitEnv, budgetLedgerRetentionEnv,
 	gatewayHostEnv, gatewayCertFileEnv, gatewayKeyFileEnv,
@@ -39,4 +43,4 @@ var gatewayEnvironment = []string{
 	githubAppIDEnv, githubAppInstallationIDEnv, githubAppPrivateKeyPathEnv,
 	agentNamespaceEnv, credentialNamespaceEnv, budgetNamespaceEnv,
 	gitBaseURLEnv, apiBaseURLEnv, modelDiagnosticsEnv,
-}
+}, upstream.Environment...)

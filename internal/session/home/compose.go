@@ -81,6 +81,22 @@ func providerHosts(stack *localStack) []string {
 	return p.Hosts(credential == harness.CredentialSignIn || p.Models[0].SignedIn)
 }
 
+// sandboxProxyEnvironment points a sandbox's four proxy variables at its
+// gateway, with the sandbox's own credential in endpoint's user information,
+// and empties its NO_PROXY, so every request the harness makes goes to the
+// gateway. It is the container's environment only: the gateway's own
+// outgoing clients read this process's variables
+// (internal/gateway/upstream), and nothing passes one to the other.
+func sandboxProxyEnvironment(endpoint *url.URL) []string {
+	keys := []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"}
+	env := make([]string, 0, len(keys)+2)
+	env = append(env, "NO_PROXY=", "no_proxy=")
+	for _, key := range keys {
+		env = append(env, key+"="+endpoint.String())
+	}
+	return env
+}
+
 func (a *authority) InitializeAllocation(ctx context.Context, l session.Launch, i session.Incarnation) (runtimedocker.NativeAccess, error) {
 	token, err := a.owner.Initialize(ctx, l, i)
 	if err != nil {
@@ -92,10 +108,7 @@ func (a *authority) InitializeAllocation(ctx context.Context, l session.Launch, 
 	if err != nil {
 		return runtimedocker.NativeAccess{}, err
 	}
-	env = append(env, "NO_PROXY=", "no_proxy=")
-	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
-		env = append(env, key+"="+u.String())
-	}
+	env = append(env, sandboxProxyEnvironment(u)...)
 	capabilities := make([]api.CapabilityKind, 0, len(l.Allowances))
 	for capability := range l.Allowances {
 		capabilities = append(capabilities, api.CapabilityKind(capability))
@@ -224,6 +237,13 @@ func servingNames(c Config, stacks []*localStack) pki.Names {
 // Open constructs fixed production adapters. It performs no Docker launch or
 // inference; Serve starts the listener before any control request can activate.
 func Open(c Config, log io.Writer) (_ *Service, err error) {
+	// The gateway's outgoing clients use the proxy variables this process
+	// inherited from the command that started it; Go would ignore a value it
+	// cannot use and connect directly.
+	proxy, err := upstream.Check()
+	if err != nil {
+		return nil, fmt.Errorf("home: %w", err)
+	}
 	stacks, err := localConfigs(c)
 	if err != nil {
 		return nil, err
@@ -264,7 +284,8 @@ func Open(c Config, log io.Writer) (_ *Service, err error) {
 		return nil, err
 	}
 	s := &Service{config: c, duration: duration, ledger: ledger, placements: map[string]session.Placement{}, log: log,
-		images: engine, sweepStop: make(chan struct{})}
+		images: engine, sweepStop: make(chan struct{}), proxy: proxy}
+	s.logf("Outgoing proxy: %s\n", proxy)
 	defer func() {
 		if err != nil {
 			_ = s.Close()

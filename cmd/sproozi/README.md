@@ -197,8 +197,11 @@ login volume, and the gateway forwards its sign-in
 `providerTokenFile`, still holds a setup placeholder such as
 `REPLACE_WITH_PROVIDER_API_KEY`.
 `providerURL` accepts HTTPS; HTTP is permitted only for a literal loopback IP used
-by a controlled, credential-free verification fixture. Upstream redirects and
-environment proxy settings are disabled. If a certificate, key or CA file cannot
+by a controlled, credential-free verification fixture, which never goes
+through a proxy. Upstream redirects are refused. The gateway's connections use
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from the environment of the command
+that started the service; see
+[local installation](../../docs/reference/local-installation.md). If a certificate, key or CA file cannot
 be used, the service names its key and path, such as
 `gateway.certificateFile /absolute/private/gateway.crt: tls: failed to find any PEM data in certificate input`.
 For a private HTTPS provider, `gateway.providerCAFile` selects a private CA bundle

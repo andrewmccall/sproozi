@@ -7,6 +7,12 @@
 // http.Client anywhere else; TestOutgoingClientsAreBuiltOnlyHere enforces
 // that, with the exceptions it lists.
 //
+// Every client uses the proxy environment variables (HTTPS_PROXY,
+// HTTP_PROXY, NO_PROXY and their lower-case forms) by Go's rule, read when
+// the client is built, except that a plain http:// request is never sent
+// through a proxy (ADR 0075). The gateways call Check at start-up, which
+// refuses a value Go would ignore.
+//
 // Every setting is an explicit option, so each composition states its
 // values here and a recorded test per gateway
 // (cmd/gateway/testdata/upstream_clients.txt,
@@ -16,7 +22,6 @@ package upstream
 import (
 	"crypto/tls"
 	"net/http"
-	"net/url"
 	"time"
 
 	"k8s.io/client-go/rest"
@@ -52,14 +57,14 @@ type TransportOptions struct {
 	ResponseHeaderTimeout time.Duration
 }
 
-// NewTransport returns a transport with the options' settings.
-//
-// Its connections ignore the proxy environment variables (HTTPS_PROXY,
-// HTTP_PROXY, NO_PROXY): every request goes to the upstream it names
-// (ADR 0001, ADR 0069).
+// NewTransport returns a transport with the options' settings. Its
+// connections use the proxy the environment names when it is built
+// (ADR 0075). Through a proxy an https request still verifies the upstream
+// against the transport's own roots, and an https proxy's certificate is
+// verified against them too.
 func NewTransport(o TransportOptions) *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
+	transport.Proxy = readEnvironment().proxyFunc()
 	if o.TLS != nil {
 		transport.TLSClientConfig = o.TLS.Clone()
 	}
@@ -87,14 +92,13 @@ func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLa
 // NewKubernetesClient returns the client that carries requests to the
 // Kubernetes API with the credentials and CA in config, which it copies.
 // client-go builds the transport; o.Timeout becomes the config's timeout.
-// Like every other outgoing client it ignores the proxy environment
-// variables: client-go would use http.ProxyFromEnvironment for a config
-// without a Proxy function, so the copy's function chooses no proxy. It
-// refuses redirects, which would carry the config's credentials.
+// Like every other outgoing client it uses the proxy the environment names,
+// by this package's rule rather than client-go's default. It refuses
+// redirects, which would carry the config's credentials.
 func NewKubernetesClient(config *rest.Config, o ClientOptions) (*http.Client, error) {
 	copied := rest.CopyConfig(config)
 	copied.Timeout = o.Timeout
-	copied.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+	copied.Proxy = readEnvironment().proxyFunc()
 	client, err := rest.HTTPClientFor(copied)
 	if err != nil {
 		return nil, err
@@ -107,8 +111,8 @@ func NewKubernetesClient(config *rest.Config, o ClientOptions) (*http.Client, er
 // own clients share: the TokenReview clientset, the controller-runtime
 // client for the ledger and its leases, and the authority watch cache and
 // its read-through client. It copies config, keeps its credentials and CA,
-// and uses the proxy environment variables by Go's rule, as client-go's
-// default did for each of them before. It has no whole-call timeout, whatever
+// and uses the proxy environment variables by the same rule as every other
+// outgoing client. It has no whole-call timeout, whatever
 // config says: the cache's watches last as long as they run, and callers
 // bound other calls with their contexts. The copy gets client-go's default
 // user agent when config has none, so every request names the client, as the
