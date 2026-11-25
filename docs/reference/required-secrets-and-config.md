@@ -168,8 +168,8 @@ table and the code's list of variables in step.
 | `GITHUB_APP_ID` | The GitHub App's ID; required with `github.pull_request` | None | Secret `capability-proxy-github-app` key `app-id`, optional | [Objects](#objects) |
 | `GITHUB_APP_INSTALLATION_ID` | The GitHub App's installation ID; required with `github.pull_request` | None | Secret `capability-proxy-github-app` key `installation-id`, optional | [Objects](#objects) |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | Path of the GitHub App's private key; required with `github.pull_request` | None | Literal `/var/run/secrets/sproozi/github-app/private-key.pem`, from Secret `capability-proxy-github-app` key `private-key.pem` | [Objects](#objects) |
-| `GIT_BASE_URL` | Upstream for git smart HTTP in the pull request module | `https://github.com` | Not set by the install | None |
-| `API_BASE_URL` | Upstream for the GitHub REST and GraphQL API in the pull request module | `https://api.github.com` | Not set by the install | None |
+| `GIT_BASE_URL` | Upstream for git smart HTTP in the pull request module; an `https` URL with a host and no user information, query or fragment, or the gateway doesn't start | `https://github.com` | Not set by the install | None |
+| `API_BASE_URL` | Upstream for the GitHub REST and GraphQL API in the pull request module; an `https` URL with a host and no user information, query or fragment, or the gateway doesn't start. A path is allowed, such as GitHub Enterprise Server's `/api/v3` | `https://api.github.com` | Not set by the install | None |
 | `MODEL_DIAGNOSTICS` | When exactly `true`, writes bounded provider-error records to stderr, apart from the audit stream | Off | Not set by the install | None |
 
 ## Gateway name lookups

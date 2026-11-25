@@ -367,6 +367,14 @@ func loadStartupConfig() (*startupConfig, error) {
 		}
 		perHost[name] = certificate
 	}
+	gitBaseURL, err := githubOrigin(gitBaseURLEnv, envOrDefault(gitBaseURLEnv, defaultGitBaseURL))
+	if err != nil {
+		return nil, err
+	}
+	apiBaseURL, err := githubOrigin(apiBaseURLEnv, envOrDefault(apiBaseURLEnv, defaultGitHubAPIBaseURL))
+	if err != nil {
+		return nil, err
+	}
 	return &startupConfig{
 		enabled: enabled,
 		host:    host, listenerCert: certificate, certificates: perHost, certFile: certFile, keyFile: keyFile,
@@ -379,8 +387,8 @@ func loadStartupConfig() (*startupConfig, error) {
 		agentNamespace:      envOrDefault(agentNamespaceEnv, defaultAgentNamespace),
 		credentialNamespace: envOrDefault(credentialNamespaceEnv, defaultSystemNamespace),
 		budgetNamespace:     envOrDefault(budgetNamespaceEnv, defaultSystemNamespace),
-		gitBaseURL:          envOrDefault(gitBaseURLEnv, defaultGitBaseURL),
-		apiBaseURL:          envOrDefault(apiBaseURLEnv, defaultGitHubAPIBaseURL),
+		gitBaseURL:          gitBaseURL,
+		apiBaseURL:          apiBaseURL,
 		modelDiagnostics:    os.Getenv(modelDiagnosticsEnv) == "true",
 	}, nil
 }
@@ -1185,6 +1193,20 @@ func validateModelUpstream(name, value string) error {
 		return fmt.Errorf("%s must be an https origin", name)
 	}
 	return nil
+}
+
+// githubOrigin checks value, the GitHub upstream that the variable name set
+// or its default. GitHub calls carry the installation token, so a
+// set value must be an https URL with a host and no user information, query
+// or fragment. A path is allowed, as GitHub Enterprise Server's API has one.
+// The error names the variable, not its value, which could hold a secret.
+func githubOrigin(name, value string) (string, error) {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" ||
+		u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("%s must be an https URL with a host and no user information, query or fragment", name)
+	}
+	return value, nil
 }
 
 // warnSystemConfigWrites reports any grant that lets the gateway write the
