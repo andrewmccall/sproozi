@@ -403,8 +403,8 @@ it is not a claim that an execution stopped. Restart with the same configuration
 and recover the retained operation.
 
 Remote control requests to a remote executor default to a
-45-second timeout. This is separate from the home gateway's 45-second wait for
-a model provider's response headers, described in
+45-second timeout. This is separate from the home gateway's wait of up to 4
+minutes 50 seconds for a model provider's response headers, described in
 [long model calls](../../docs/guides/model-provider-auth.md#long-model-calls).
 If a turn takes longer,
 the response may be uncertain while its input gate remains closed. Use `status`
