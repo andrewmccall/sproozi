@@ -34,6 +34,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	gatewaydocker "github.com/andrewmccall/sproozi/internal/gateway/docker"
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	"github.com/andrewmccall/sproozi/internal/nativeconfig"
 	"github.com/andrewmccall/sproozi/internal/pki"
@@ -504,7 +505,7 @@ func provider(c GatewayConfig, kind harness.NativeKind) (model.HandlerConfig, er
 	}
 	// A model call has no whole-call timeout: it streams until its own
 	// deadline, and the model handler ends a response that goes idle.
-	result.HTTPClient = &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 45 * time.Second, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	result.HTTPClient = upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{Shape: upstream.Minimal, TLS: tlsConfig, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 45 * time.Second, IdleConnTimeout: 30 * time.Second}), upstream.ClientOptions{})
 	if c.PricingFile != "" {
 		data, err = readSetting("gateway.pricingFile", c.PricingFile, 128<<10)
 		if err != nil {
@@ -679,7 +680,7 @@ func nativeServices(c Config, certificate tls.Certificate, target *gatewaydocker
 		if err != nil {
 			return err
 		}
-		client := &http.Client{Timeout: 120 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		client := upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{Shape: upstream.Minimal, TLS: &tls.Config{MinVersion: tls.VersionTLS12}}), upstream.ClientOptions{Timeout: 120 * time.Second})
 		provider, err := githubgateway.NewAppTokenProvider(github.AppID, github.InstallationID, key, client)
 		if err != nil {
 			return err
@@ -706,11 +707,10 @@ func nativeServices(c Config, certificate tls.Certificate, target *gatewaydocker
 		if err != nil {
 			return err
 		}
-		client, err := rest.HTTPClientFor(&rest.Config{Host: kube.UpstreamURL, BearerToken: credential, TLSClientConfig: rest.TLSClientConfig{CAData: ca}, Timeout: 120 * time.Second, Proxy: func(*http.Request) (*url.URL, error) { return nil, nil }})
+		client, err := upstream.NewKubernetesClient(&rest.Config{Host: kube.UpstreamURL, BearerToken: credential, TLSClientConfig: rest.TLSClientConfig{CAData: ca}}, upstream.ClientOptions{Timeout: 120 * time.Second})
 		if err != nil {
 			return err
 		}
-		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		target.Kubernetes = &kubernetesgateway.HandlerConfig{Upstream: endpoint, Client: client, MaxResponseBytes: 8 << 20, MaxWatchSeconds: 300}
 	}
 	return nil

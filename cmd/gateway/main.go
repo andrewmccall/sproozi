@@ -54,6 +54,7 @@ import (
 	packagesgateway "github.com/andrewmccall/sproozi/internal/endpoints/packages"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	gatewaykubernetes "github.com/andrewmccall/sproozi/internal/gateway/kubernetes"
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	modelauthkube "github.com/andrewmccall/sproozi/internal/modelauth/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
@@ -1070,51 +1071,37 @@ const upstreamCallTimeout = proxytransport.MaxRequestDuration
 // inspected connection allows, as before.
 const modelHeaderTimeout = proxytransport.MaxRequestDuration
 
-// directTransport is the default transport without ambient proxy settings.
-// Upstream calls carry injected provider credentials; an HTTPS_PROXY added to
-// the gateway Pod by a mutating webhook or a debugging edit must not route them
-// elsewhere. The MCP bridge does the same (ADR 0001).
-func directTransport() *http.Transport {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	return transport
-}
-
-// newUpstreamClient returns a client for provider and service calls: no
-// ambient proxy, and no redirects, which could carry an injected credential
+// newUpstreamClient returns a client for GitHub, App token, package and
+// egress calls, built by the upstream package like every outgoing client
+// (ADR 0001). It refuses redirects, which could carry an injected credential
 // to a host the policy did not name.
 func newUpstreamClient(timeout time.Duration) *http.Client {
-	return &http.Client{
-		Timeout:       timeout,
-		Transport:     directTransport(),
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	return upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{}),
+		upstream.ClientOptions{Timeout: timeout})
 }
 
 // newModelClient returns the provider client. A harness that disconnects
-// cancels the upstream call.
+// cancels the upstream call. It follows redirects: the model handler and the
+// relays copy it and refuse them on their copy.
 func newModelClient() *http.Client {
-	transport := directTransport()
-	transport.ResponseHeaderTimeout = modelHeaderTimeout
-	return &http.Client{Transport: transport}
+	return upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{ResponseHeaderTimeout: modelHeaderTimeout}),
+		upstream.ClientOptions{FollowRedirects: true})
 }
 
 // newKubernetesUpstreamClient returns the client that carries sandbox
 // requests to the Kubernetes API with the gateway's own credentials, and the
-// API host. Like the other upstream clients it ignores ambient proxy
-// settings: client-go falls back to http.ProxyFromEnvironment when the
-// config's Proxy is nil (ADR 0001).
+// API host. upstream.NewKubernetesClient gives it the same proxy rule as the
+// other outgoing clients (ADR 0001). It follows redirects: the Kubernetes
+// handler refuses them on its copy.
 func newKubernetesUpstreamClient(config *rest.Config) (*http.Client, string, error) {
-	kubeConfig := rest.CopyConfig(config)
 	// The handler clears this Timeout for watches, which it bounds by their
 	// timeoutSeconds instead.
-	kubeConfig.Timeout = kubernetesReadTimeout
-	kubeConfig.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
-	kubeClient, err := rest.HTTPClientFor(kubeConfig)
+	kubeClient, err := upstream.NewKubernetesClient(config,
+		upstream.ClientOptions{Timeout: kubernetesReadTimeout, FollowRedirects: true})
 	if err != nil {
 		return nil, "", err
 	}
-	return kubeClient, kubeConfig.Host, nil
+	return kubeClient, config.Host, nil
 }
 
 // kubernetesReadTimeout bounds a get, list or log read. Watches last up to
@@ -1204,9 +1191,9 @@ func envOrDefault(key, fallback string) string {
 // to use the reserved semantic authority and cannot choose an upstream. Both
 // providers receive credentials, so each must be a bare https origin.
 func validateModelUpstream(name, value string) error {
-	upstream, err := url.Parse(value)
-	if err != nil || upstream.Scheme != "https" || upstream.Host == "" ||
-		upstream.User != nil || value != "https://"+upstream.Host {
+	origin, err := url.Parse(value)
+	if err != nil || origin.Scheme != "https" || origin.Host == "" ||
+		origin.User != nil || value != "https://"+origin.Host {
 		return fmt.Errorf("%s must be an https origin", name)
 	}
 	return nil
