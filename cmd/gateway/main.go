@@ -1067,23 +1067,25 @@ func newUpstreamClient(timeout time.Duration) *http.Client {
 }
 
 // newModelClient returns the provider client. A harness that disconnects
-// cancels the upstream call. It follows redirects: the model handler and the
-// relays copy it and refuse them on their copy.
+// cancels the upstream call. It refuses redirects, as the model handler and
+// the relays also do on their copies: Go would keep X-Api-Key on a redirect
+// to another host.
 func newModelClient() *http.Client {
 	transport := upstream.NewTransport(upstream.TransportOptions{ResponseHeaderTimeout: upstream.ModelHeaderTimeout})
-	return upstream.NewClient(transport, upstream.ClientOptions{FollowRedirects: true})
+	return upstream.NewClient(transport, upstream.ClientOptions{})
 }
 
 // newKubernetesUpstreamClient returns the client that carries sandbox
 // requests to the Kubernetes API with the gateway's own credentials, and the
 // API host. upstream.NewKubernetesClient gives it the same proxy rule as the
-// other outgoing clients (ADR 0001). It follows redirects: the Kubernetes
-// handler refuses them on its copy.
+// other outgoing clients (ADR 0001). It refuses redirects, as the Kubernetes
+// handler also does on its copy: client-go would send the gateway's bearer
+// token to the redirect's target.
 func newKubernetesUpstreamClient(config *rest.Config) (*http.Client, string, error) {
 	// The handler clears this Timeout for watches, which it bounds by their
 	// timeoutSeconds instead.
 	kubeClient, err := upstream.NewKubernetesClient(config,
-		upstream.ClientOptions{Timeout: kubernetesReadTimeout, FollowRedirects: true})
+		upstream.ClientOptions{Timeout: kubernetesReadTimeout})
 	if err != nil {
 		return nil, "", err
 	}

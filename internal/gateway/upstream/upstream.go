@@ -72,21 +72,13 @@ type ClientOptions struct {
 	// Timeout bounds the whole call, from the request to the last byte of
 	// the response body; zero is no bound.
 	Timeout time.Duration
-	// FollowRedirects keeps Go's redirect following. Without it a redirect
-	// is returned as the response, so a credential the gateway attached
-	// never reaches the redirect's target. A client that follows is for
-	// callers that refuse redirects on their own copy.
-	FollowRedirects bool
 }
 
 // NewClient returns a client that sends through rt with the options'
-// settings.
+// settings. It refuses redirects: a redirect is returned as the response, so
+// a credential the gateway attached never reaches the redirect's target.
 func NewClient(rt http.RoundTripper, o ClientOptions) *http.Client {
-	client := &http.Client{Transport: rt, Timeout: o.Timeout}
-	if !o.FollowRedirects {
-		client.CheckRedirect = refuseRedirect
-	}
-	return client
+	return &http.Client{Transport: rt, Timeout: o.Timeout, CheckRedirect: refuseRedirect}
 }
 
 // refuseRedirect returns a redirect to the caller as the response it is.
@@ -97,7 +89,8 @@ func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLa
 // client-go builds the transport; o.Timeout becomes the config's timeout.
 // Like every other outgoing client it ignores the proxy environment
 // variables: client-go would use http.ProxyFromEnvironment for a config
-// without a Proxy function, so the copy's function chooses no proxy.
+// without a Proxy function, so the copy's function chooses no proxy. It
+// refuses redirects, which would carry the config's credentials.
 func NewKubernetesClient(config *rest.Config, o ClientOptions) (*http.Client, error) {
 	copied := rest.CopyConfig(config)
 	copied.Timeout = o.Timeout
@@ -106,8 +99,6 @@ func NewKubernetesClient(config *rest.Config, o ClientOptions) (*http.Client, er
 	if err != nil {
 		return nil, err
 	}
-	if !o.FollowRedirects {
-		client.CheckRedirect = refuseRedirect
-	}
+	client.CheckRedirect = refuseRedirect
 	return client, nil
 }
