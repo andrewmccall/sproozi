@@ -3,6 +3,7 @@ package upstream
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -35,44 +36,73 @@ var scannedTrees = []string{"cmd/gateway", "internal/session/home", "internal/ga
 // whose connections go to the gateway and must never be built here.
 var neverImported = []string{"internal/nativeproxy", "cmd/native-session"}
 
-// outgoingSites are the scanned scopes that may still build a client or
-// dial without this package, keyed "file: scope", with how many such forms
-// each holds and why. Any other form, or another one inside a listed scope,
-// fails TestOutgoingClientsAreBuiltOnlyHere, and so does an entry that
-// matches nothing.
+// Forms the allow-list names more than once.
+const (
+	formClientset        = "k8s.io/client-go/kubernetes.NewForConfig"
+	formRuntimeClient    = "sigs.k8s.io/controller-runtime/pkg/client.New"
+	formDialerLiteral    = "net.Dialer literal"
+	formClientLiteral    = "net/http.Client literal"
+	formTransportLiteral = "net/http.Transport literal"
+	nameDial             = "Dial"
+)
+
+// outgoingSites are the scanned scopes that may still build a client, set a
+// proxy or dial function, or dial without this package, keyed "file:
+// scope", with how many of each form the scope holds and why. Any other
+// form, another one of a listed form, or a listed form that is gone fails
+// TestOutgoingClientsAreBuiltOnlyHere, so swapping one listed form for an
+// unlisted one in the same scope fails too.
 var outgoingSites = map[string]struct {
-	count  int
+	forms  map[string]int
 	reason string
 }{
 	// The Kubernetes gateway's control-plane clients (K7-K9). client-go
 	// builds them from ctrl.GetConfig, and they use the proxy environment
 	// variables through client-go's default. Moving them here is a later
 	// slice of docs/impl/2026-11-25-gateway-proxy/design.md (3.6, slice 5).
-	"cmd/gateway/main.go: main": {2, "K7 TokenReview clientset (authentication.NewForConfig) and K8 " +
-		"controller-runtime client (client.New), built by client-go from the gateway's rest.Config"},
-	"cmd/gateway/main.go: startAuthorityCache": {2, "K9 authority watch cache (cache.New) and its " +
-		"read-through client (client.New), built by client-go from the gateway's rest.Config"},
+	"cmd/gateway/main.go: main": {map[string]int{
+		formClientset:     1,
+		formRuntimeClient: 1,
+	}, "K7 TokenReview clientset and K8 controller-runtime client, built by client-go from the gateway's rest.Config"},
+	"cmd/gateway/main.go: startAuthorityCache": {map[string]int{
+		"sigs.k8s.io/controller-runtime/pkg/cache.New": 1,
+		formRuntimeClient: 1,
+	}, "K9 authority watch cache and its read-through client, built by client-go from the gateway's rest.Config"},
 	// The local service's own listener and control socket: never an upstream.
-	"internal/session/home/certificates.go: certificates.selfCheck": {2, "H6: a raw TLS dial to the " +
-		"gateway's own listener on a local address, to check the certificate it serves"},
-	"internal/session/home/control_unix.go: listenControl": {1, "a dial to the service's own control " +
-		"socket, to tell a stale socket from a live service"},
-	"internal/session/home/control_unix.go: dialControl": {1, "the CLI's dial to the service's own control socket"},
-	// Not gateway clients: sign-in and CLI paths in packages the local
-	// service imports. Each is built for its own reason.
-	"internal/modelauth/login.go: Login": {1, "the administrator's ChatGPT sign-in (cmd/chatgpt-login, " +
-		"sproozi init --chatgpt), run by the user, not the gateway"},
-	"internal/modelauth/login.go: CheckModel": {1, "the administrator sign-in helper's model check " +
-		"(cmd/chatgpt-login), run by the user, not the gateway"},
-	"internal/session/profile/client.go: Connect": {3, "the CLI's remote executor client: a transport over " +
-		"a Kubernetes port-forward dial, which must connect only through that dial"},
-	"internal/session/remote/tunnel.go: portForwarder": {2, "the CLI's port-forward to a remote executor, " +
-		"from the user's kubeconfig"},
-	"internal/session/remote/discover.go: openCluster": {1, "the CLI's discovery of remote executors, " +
-		"from the user's kubeconfig"},
+	"internal/session/home/certificates.go: certificates.selfCheck": {map[string]int{
+		formDialerLiteral: 1, "crypto/tls.DialWithDialer": 1,
+	}, "H6: a raw TLS dial to the gateway's own listener on a local address, to check the certificate it serves"},
+	"internal/session/home/control_unix.go: listenControl": {map[string]int{"net.DialTimeout": 1},
+		"a dial to the service's own control socket, to tell a stale socket from a live service"},
+	"internal/session/home/control_unix.go: dialControl": {map[string]int{formDialerLiteral: 1},
+		"the CLI's dial to the service's own control socket"},
+	// Not gateway clients: the administrator's sign-in, run by the user.
+	"internal/modelauth/login.go: Login": {map[string]int{formClientLiteral: 1},
+		"the administrator's ChatGPT sign-in (cmd/chatgpt-login, sproozi init --chatgpt), run by the user, " +
+			"not the gateway; it follows the environment as the user's other tools do"},
+	"internal/modelauth/login.go: CheckModel": {map[string]int{formClientLiteral: 1},
+		"the administrator sign-in helper's model check (cmd/chatgpt-login), run by the user, not the gateway"},
+	// A deliberate exception: clients that speak to a remote executor's
+	// cluster with the user's own kubeconfig. The CLI and the local service
+	// process (internal/session/home service.go, executors.go) both use them.
+	// They carry the user's kubeconfig credentials, not a gateway-held one,
+	// and follow kubeconfig and environment conventions as kubectl does,
+	// HTTPS_PROXY included.
+	"internal/session/remote/tunnel.go: portForwarder": {map[string]int{
+		"k8s.io/client-go/transport/spdy.RoundTripperFor": 1, formClientLiteral: 1,
+	}, "the port-forward to a remote executor, built by client-go from the user's kubeconfig"},
+	"internal/session/remote/discover.go: openCluster": {map[string]int{
+		formClientset: 1,
+	}, "discovery of remote executors, built by client-go from the user's kubeconfig"},
+	"internal/session/remote/discover.go: cluster.connection": {map[string]int{"Dial key in a literal": 1},
+		"the remote executor connection's dial: the kubeconfig port-forward to the executor's Service"},
+	"internal/session/profile/client.go: Connect": {map[string]int{
+		formTransportLiteral: 1, formClientLiteral: 2, "assignment to .DialContext": 1,
+	}, "the remote executor client: a transport whose only dial is the kubeconfig port-forward above, " +
+		"with the executor's own token and roots"},
 	// Test support.
-	"internal/gateway/routetest/routetest.go: Client": {1, "test support imported only by tests; its " +
-		"client answers every request in process and never dials"},
+	"internal/gateway/routetest/routetest.go: Client": {map[string]int{formClientLiteral: 1},
+		"test support imported only by tests; its client answers every request in process and never dials"},
 }
 
 // outgoingSite is one place a file builds a client, a transport or a
@@ -116,15 +146,17 @@ var builtTypes = map[string][]string{
 var usedNames = map[string][]string{
 	netHTTP: {"DefaultTransport", "DefaultClient", "Get", "Head", "Post", "PostForm",
 		"ProxyFromEnvironment", "ProxyURL"},
-	"net":               {"Dial", "DialTimeout", "DialTCP", "DialUDP", "DialIP", "DialUnix"},
-	"crypto/tls":        {"Dial", "DialWithDialer"},
-	"net/http/httputil": {"NewSingleHostReverseProxy"},
-	clientGoREST:        {"HTTPClientFor", "RESTClientFor", "UnversionedRESTClientFor", "TransportFor"},
-	clientGoSPDY:        {"RoundTripperFor"},
-	controllerClient:    {constructorNew, "NewWithWatch"},
-	controllerCache:     {constructorNew},
-	controllerRoot:      {"NewManager"},
-	controllerMgr:       {constructorNew},
+	"net":                             {nameDial, "DialTimeout", "DialTCP", "DialUDP", "DialIP", "DialUnix"},
+	"crypto/tls":                      {nameDial, "DialWithDialer"},
+	"net/http/httputil":               {"NewSingleHostReverseProxy"},
+	clientGoREST:                      {"HTTPClientFor", "RESTClientFor", "UnversionedRESTClientFor", "TransportFor"},
+	clientGoSPDY:                      {"RoundTripperFor"},
+	controllerClient:                  {constructorNew, "NewWithWatch"},
+	controllerCache:                   {constructorNew},
+	controllerRoot:                    {"NewManager"},
+	controllerMgr:                     {constructorNew},
+	"golang.org/x/net/http/httpproxy": {"FromEnvironment"},
+	"golang.org/x/net/proxy":          {"FromEnvironment"},
 }
 
 // clientsetBuilder reports whether name in a client-go package builds a
@@ -160,9 +192,48 @@ func importNames(f *ast.File) map[string]string {
 	return names
 }
 
+// routingFields are the transport and dialer fields that choose where a
+// connection goes. Outside this package only nil may be set on them.
+var routingFields = []string{"Proxy", "DialContext", nameDial, "DialTLS", "DialTLSContext"}
+
+// notNil reports whether e is anything but the identifier nil.
+func notNil(e ast.Expr) bool {
+	id, ok := e.(*ast.Ident)
+	return !ok || id.Name != "nil" || id.Obj != nil
+}
+
+// routingKeys reports each routingFields key of a composite literal given
+// a value other than nil.
+func routingKeys(x *ast.CompositeLit, add func(ast.Node, string)) {
+	for _, element := range x.Elts {
+		kv, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if key, ok := kv.Key.(*ast.Ident); ok && slices.Contains(routingFields, key.Name) && notNil(kv.Value) {
+			add(kv, key.Name+" key in a literal")
+		}
+	}
+}
+
+// routingAssignments reports each assignment of a value other than nil to a
+// routingFields field.
+func routingAssignments(x *ast.AssignStmt, add func(ast.Node, string)) {
+	for i, lhs := range x.Lhs {
+		sel, ok := lhs.(*ast.SelectorExpr)
+		if !ok || !slices.Contains(routingFields, sel.Sel.Name) {
+			continue
+		}
+		if len(x.Rhs) != len(x.Lhs) || notNil(x.Rhs[i]) {
+			add(x, "assignment to ."+sel.Sel.Name)
+		}
+	}
+}
+
 // findOutgoing reports where f builds an outgoing client, transport or
-// connection: a composite literal or new() of a builtTypes type, a use of a
-// usedNames name, or a client-go clientset builder.
+// connection: a composite literal, new() or value declaration of a
+// builtTypes type, a use of a usedNames name, a client-go clientset builder,
+// or a non-nil value given to a routingFields field.
 func findOutgoing(fset *token.FileSet, f *ast.File) []outgoingSite {
 	imports := importNames(f)
 	// qualified resolves pkg.Name to its import path when pkg is an import,
@@ -188,26 +259,39 @@ func findOutgoing(fset *token.FileSet, f *ast.File) []outgoingSite {
 	var sites []outgoingSite
 	for _, decl := range f.Decls {
 		scope := scopeOf(decl)
+		add := func(n ast.Node, form string) {
+			sites = append(sites, outgoingSite{scope: scope, line: fset.Position(n.Pos()).Line, form: form})
+		}
 		ast.Inspect(decl, func(n ast.Node) bool {
-			form := ""
 			switch x := n.(type) {
 			case *ast.CompositeLit:
 				if t := built(x.Type); t != "" {
-					form = t + " literal"
+					add(x, t+" literal")
 				}
+				routingKeys(x, add)
 			case *ast.CallExpr:
 				if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "new" && id.Obj == nil && len(x.Args) == 1 {
 					if t := built(x.Args[0]); t != "" {
-						form = "new(" + t + ")"
+						add(x, "new("+t+")")
 					}
 				}
 			case *ast.SelectorExpr:
 				if p, name, ok := qualified(x); ok && (slices.Contains(usedNames[p], name) || clientsetBuilder(p, name)) {
-					form = p + "." + name
+					add(x, p+"."+name)
 				}
-			}
-			if form != "" {
-				sites = append(sites, outgoingSite{scope: scope, line: fset.Position(n.Pos()).Line, form: form})
+			case *ast.AssignStmt:
+				routingAssignments(x, add)
+			case *ast.ValueSpec:
+				// var c http.Client is a client on http.DefaultTransport.
+				if t := built(x.Type); t != "" {
+					add(x, t+" value")
+				}
+			case *ast.StructType:
+				for _, field := range x.Fields.List {
+					if t := built(field.Type); t != "" {
+						add(field, t+" value")
+					}
+				}
 			}
 			return true
 		})
@@ -331,6 +415,41 @@ func scannedPackages(t *testing.T, fset *token.FileSet) map[string]map[string]*a
 	return packages
 }
 
+// foundSite is one finding of findOutgoing in a scanned file.
+type foundSite struct {
+	file string
+	outgoingSite
+}
+
+// siteProblems compares the findings with allowed, per scope and per form:
+// a form in an unlisted scope, a form a listed scope does not list, and a
+// listed form whose count differs are each a problem.
+func siteProblems(found []foundSite, allowed map[string]map[string]int) []string {
+	var problems []string
+	counts := map[string]map[string]int{}
+	for _, s := range found {
+		key := s.file + ": " + s.scope
+		forms, listed := allowed[key]
+		if _, formListed := forms[s.form]; !listed || !formListed {
+			problems = append(problems, fmt.Sprintf("%s:%d builds %s outside internal/gateway/upstream; build it "+
+				"with upstream.NewTransport, upstream.NewClient or upstream.NewKubernetesClient, or list the form "+
+				"under its scope in outgoingSites with the reason it must stay", s.file, s.line, s.form))
+		}
+		if counts[key] == nil {
+			counts[key] = map[string]int{}
+		}
+		counts[key][s.form]++
+	}
+	for _, key := range slices.Sorted(maps.Keys(allowed)) {
+		for _, form := range slices.Sorted(maps.Keys(allowed[key])) {
+			if got, want := counts[key][form], allowed[key][form]; got != want {
+				problems = append(problems, fmt.Sprintf("%s holds %d of %s; outgoingSites lists %d", key, got, form, want))
+			}
+		}
+	}
+	return problems
+}
+
 // TestOutgoingClientsAreBuiltOnlyHere fails when gateway code builds an
 // outgoing HTTP client, transport or connection anywhere but this package,
 // outside outgoingSites. It scans the non-test files of every package the
@@ -338,14 +457,21 @@ func scannedPackages(t *testing.T, fset *token.FileSet) map[string]map[string]*a
 // for every platform, and of every package under scannedTrees.
 //
 // The scan reads syntax, not types, so it does not see:
-//   - a client built in another module and handed in, such as a library
-//     that falls back to http.DefaultClient when given none;
-//   - a client copied by value (c := *client) or a transport cloned from
-//     one this package built, then changed;
-//   - a type alias or a named type of http.Transport or http.Client, a dot
-//     import, or an element of a slice or map literal whose type is elided;
-//   - an unaliased import whose package name differs from its path's last
-//     element (other than a ".vN" suffix or hyphens);
+//   - a type alias or a named type of http.Transport or http.Client, or a
+//     generic new(T) or var v T instantiated with one;
+//   - a dot import, or an unaliased import whose package name differs from
+//     its path's last element (other than a ".vN" suffix or hyphens);
+//   - a composite literal whose type is left out, as an element of a slice
+//     or map literal;
+//   - tls.Client or tls.Server over a connection made elsewhere;
+//   - client-go's discovery clients, transport.New and other builders not in
+//     usedNames, and oauth2 or OIDC clients, which build their own;
+//   - a library that falls back to its own or Go's default client when given
+//     none: an MCP SDK transport without HTTPClient, gorilla websocket's
+//     default dialer;
+//   - a client copied by value (c := *client) or a transport cloned from one
+//     this package built, then changed through a field this scan does not
+//     name;
 //   - a connection made through reflection, cgo or another process.
 func TestOutgoingClientsAreBuiltOnlyHere(t *testing.T) {
 	fset := token.NewFileSet()
@@ -355,24 +481,46 @@ func TestOutgoingClientsAreBuiltOnlyHere(t *testing.T) {
 			t.Errorf("the gateways import %s, the sandbox side, which must stay out of their closure", dir)
 		}
 	}
-	counts := map[string]int{}
+	var found []foundSite
 	for _, dir := range slices.Sorted(maps.Keys(packages)) {
 		files := packages[dir]
 		for _, file := range slices.Sorted(maps.Keys(files)) {
 			for _, s := range findOutgoing(fset, files[file]) {
-				key := file + ": " + s.scope
-				if _, listed := outgoingSites[key]; !listed {
-					t.Errorf("%s:%d builds %s outside internal/gateway/upstream; build it with upstream.NewTransport, "+
-						"upstream.NewClient or upstream.NewKubernetesClient, or list its scope in outgoingSites "+
-						"with the reason it must stay", file, s.line, s.form)
-				}
-				counts[key]++
+				found = append(found, foundSite{file: file, outgoingSite: s})
 			}
 		}
 	}
-	for key, want := range outgoingSites {
-		if got := counts[key]; got != want.count {
-			t.Errorf("%s holds %d outgoing forms; outgoingSites lists %d", key, got, want.count)
+	allowed := map[string]map[string]int{}
+	for key, site := range outgoingSites {
+		allowed[key] = site.forms
+	}
+	for _, problem := range siteProblems(found, allowed) {
+		t.Error(problem)
+	}
+}
+
+// TestSiteProblemsCountEachForm checks the allow-list per form: swapping a
+// listed builder for a client on http.DefaultTransport in the same function
+// keeps the function's count of forms but still fails.
+func TestSiteProblemsCountEachForm(t *testing.T) {
+	allowed := map[string]map[string]int{"cmd/gateway/main.go: main": {
+		"k8s.io/client-go/kubernetes.NewForConfig": 1, "sigs.k8s.io/controller-runtime/pkg/client.New": 1}}
+	site := func(form string) foundSite {
+		return foundSite{file: "cmd/gateway/main.go", outgoingSite: outgoingSite{scope: "main", line: 1, form: form}}
+	}
+	if problems := siteProblems([]foundSite{site("k8s.io/client-go/kubernetes.NewForConfig"),
+		site("sigs.k8s.io/controller-runtime/pkg/client.New")}, allowed); len(problems) != 0 {
+		t.Fatalf("the listed forms fail: %v", problems)
+	}
+	swapped := siteProblems([]foundSite{site("k8s.io/client-go/kubernetes.NewForConfig"),
+		site("net/http.Client literal")}, allowed)
+	want := []string{"net/http.Client literal outside", "holds 0 of sigs.k8s.io/controller-runtime/pkg/client.New"}
+	if len(swapped) != len(want) {
+		t.Fatalf("the swap gave %d problems, want %d: %v", len(swapped), len(want), swapped)
+	}
+	for i, problem := range swapped {
+		if !strings.Contains(problem, want[i]) {
+			t.Errorf("problem %d = %q, want it to name %q", i, problem, want[i])
 		}
 	}
 }
@@ -419,6 +567,31 @@ func f() { tls.Dial("tcp", "example.com:443", nil) }`, []string{"crypto/tls.Dial
 var d = &net.Dialer{}`, []string{"net.Dialer literal"}},
 		{"reverse proxy", `import "net/http/httputil"
 var p = &httputil.ReverseProxy{}`, []string{"net/http/httputil.ReverseProxy literal"}},
+		{"zero client variable", `import "net/http"
+func f(r *http.Request) { var c http.Client; c.Do(r) }`, []string{"net/http.Client value"}},
+		{"zero transport field", `import "net/http"
+type s struct{ t http.Transport }`, []string{"net/http.Transport value"}},
+		{"embedded client", `import "net/http"
+type s struct{ http.Client }`, []string{"net/http.Client value"}},
+		{"zero dialer variable", `import "net"
+var d net.Dialer`, []string{"net.Dialer value"}},
+		{"proxy assignment", `import "net/http"
+func f(t *http.Transport) { t.Proxy = http.ProxyURL(nil) }`, []string{"assignment to .Proxy", "net/http.ProxyURL"}},
+		{"proxy cleared", `import "net/http"
+func f(t *http.Transport) { t.Proxy = nil }`, nil},
+		{"dial assignment", `func f(t *T) { t.DialContext = dial }`, []string{"assignment to .DialContext"}},
+		{"dial tls assignment", `func f(t *T) { t.DialTLSContext, t.Dial = a, b }`,
+			[]string{"assignment to .DialTLSContext", "assignment to .Dial"}},
+		{"proxy key in a literal", `import "k8s.io/client-go/rest"
+var c = rest.Config{Proxy: p}`, []string{"Proxy key in a literal"}},
+		{"nil proxy key in a literal", `import "k8s.io/client-go/rest"
+var c = rest.Config{Proxy: nil}`, nil},
+		{"httpproxy from the environment", `import "golang.org/x/net/http/httpproxy"
+var c = httpproxy.FromEnvironment()`, []string{"golang.org/x/net/http/httpproxy.FromEnvironment"}},
+		{"x/net proxy from the environment", `import "golang.org/x/net/proxy"
+var d = proxy.FromEnvironment()`, []string{"golang.org/x/net/proxy.FromEnvironment"}},
+		{"pointer field", `import "net/http"
+type s struct{ c *http.Client; t *http.Transport }`, nil},
 		{"type in a signature", `import "net/http"
 func f(c *http.Client, t *http.Transport) http.RoundTripper { return t }`, nil},
 		{"local name shadows the import", `import "net/http"
