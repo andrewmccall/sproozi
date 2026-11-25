@@ -56,18 +56,6 @@ var outgoingSites = map[string]struct {
 	forms  map[string]int
 	reason string
 }{
-	// The Kubernetes gateway's control-plane clients (K7-K9). client-go
-	// builds them from ctrl.GetConfig, and they use the proxy environment
-	// variables through client-go's default. Moving them here is a later
-	// slice of docs/impl/2026-11-25-gateway-proxy/design.md (3.6, slice 5).
-	"cmd/gateway/main.go: main": {map[string]int{
-		formClientset:     1,
-		formRuntimeClient: 1,
-	}, "K7 TokenReview clientset and K8 controller-runtime client, built by client-go from the gateway's rest.Config"},
-	"cmd/gateway/main.go: startAuthorityCache": {map[string]int{
-		"sigs.k8s.io/controller-runtime/pkg/cache.New": 1,
-		formRuntimeClient: 1,
-	}, "K9 authority watch cache and its read-through client, built by client-go from the gateway's rest.Config"},
 	// The local service's own listener and control socket: never an upstream.
 	"internal/session/home/certificates.go: certificates.selfCheck": {map[string]int{
 		formDialerLiteral: 1, "crypto/tls.DialWithDialer": 1,
@@ -160,9 +148,34 @@ var usedNames = map[string][]string{
 }
 
 // clientsetBuilder reports whether name in a client-go package builds a
-// clientset: kubernetes.NewForConfig and every typed client's.
+// clientset with its own HTTP client: kubernetes.NewForConfig and every
+// typed client's. NewForConfigAndClient uses the client it is given.
 func clientsetBuilder(importPath, name string) bool {
-	return strings.HasPrefix(importPath, "k8s.io/client-go/") && strings.HasPrefix(name, "NewForConfig")
+	return strings.HasPrefix(importPath, "k8s.io/client-go/") && strings.HasPrefix(name, "NewForConfig") &&
+		name != "NewForConfigAndClient"
+}
+
+// givenHTTPClient reports whether a call passes an options literal with an
+// HTTPClient key, as controller-runtime's client.New and cache.New accept:
+// given one, they build none of their own.
+func givenHTTPClient(call *ast.CallExpr) bool {
+	for _, arg := range call.Args {
+		if unary, ok := arg.(*ast.UnaryExpr); ok {
+			arg = unary.X
+		}
+		literal, ok := arg.(*ast.CompositeLit)
+		if !ok {
+			continue
+		}
+		for _, element := range literal.Elts {
+			if kv, ok := element.(*ast.KeyValueExpr); ok {
+				if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "HTTPClient" && notNil(kv.Value) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // packageName is the name an unaliased import of p binds: its last element
@@ -257,6 +270,8 @@ func findOutgoing(fset *token.FileSet, f *ast.File) []outgoingSite {
 		return ""
 	}
 	var sites []outgoingSite
+	// exempt are the selectors of calls that are given an HTTP client.
+	exempt := map[ast.Expr]bool{}
 	for _, decl := range f.Decls {
 		scope := scopeOf(decl)
 		add := func(n ast.Node, form string) {
@@ -275,8 +290,12 @@ func findOutgoing(fset *token.FileSet, f *ast.File) []outgoingSite {
 						add(x, "new("+t+")")
 					}
 				}
+				if givenHTTPClient(x) {
+					exempt[x.Fun] = true
+				}
 			case *ast.SelectorExpr:
-				if p, name, ok := qualified(x); ok && (slices.Contains(usedNames[p], name) || clientsetBuilder(p, name)) {
+				if p, name, ok := qualified(x); ok && !exempt[x] &&
+					(slices.Contains(usedNames[p], name) || clientsetBuilder(p, name)) {
 					add(x, p+"."+name)
 				}
 			case *ast.AssignStmt:
@@ -504,15 +523,15 @@ func TestOutgoingClientsAreBuiltOnlyHere(t *testing.T) {
 // keeps the function's count of forms but still fails.
 func TestSiteProblemsCountEachForm(t *testing.T) {
 	allowed := map[string]map[string]int{"cmd/gateway/main.go: main": {
-		"k8s.io/client-go/kubernetes.NewForConfig": 1, "sigs.k8s.io/controller-runtime/pkg/client.New": 1}}
+		formClientset: 1, formRuntimeClient: 1}}
 	site := func(form string) foundSite {
 		return foundSite{file: "cmd/gateway/main.go", outgoingSite: outgoingSite{scope: "main", line: 1, form: form}}
 	}
-	if problems := siteProblems([]foundSite{site("k8s.io/client-go/kubernetes.NewForConfig"),
-		site("sigs.k8s.io/controller-runtime/pkg/client.New")}, allowed); len(problems) != 0 {
+	if problems := siteProblems([]foundSite{site(formClientset),
+		site(formRuntimeClient)}, allowed); len(problems) != 0 {
 		t.Fatalf("the listed forms fail: %v", problems)
 	}
-	swapped := siteProblems([]foundSite{site("k8s.io/client-go/kubernetes.NewForConfig"),
+	swapped := siteProblems([]foundSite{site(formClientset),
 		site("net/http.Client literal")}, allowed)
 	want := []string{"net/http.Client literal outside", "holds 0 of sigs.k8s.io/controller-runtime/pkg/client.New"}
 	if len(swapped) != len(want) {
@@ -558,9 +577,9 @@ func f() any { return &web.Transport{} }`, []string{"net/http.Transport literal"
 		{"rest client", `import "k8s.io/client-go/rest"
 func f(c *rest.Config) { rest.HTTPClientFor(c) }`, []string{"k8s.io/client-go/rest.HTTPClientFor"}},
 		{"typed clientset", `import authentication "k8s.io/client-go/kubernetes"
-func f(c any) { authentication.NewForConfig(c) }`, []string{"k8s.io/client-go/kubernetes.NewForConfig"}},
+func f(c any) { authentication.NewForConfig(c) }`, []string{formClientset}},
 		{"controller-runtime client", `import "sigs.k8s.io/controller-runtime/pkg/client"
-func f(c any) { client.New(c, client.Options{}) }`, []string{"sigs.k8s.io/controller-runtime/pkg/client.New"}},
+func f(c any) { client.New(c, client.Options{}) }`, []string{formRuntimeClient}},
 		{"raw tls dial", `import "crypto/tls"
 func f() { tls.Dial("tcp", "example.com:443", nil) }`, []string{"crypto/tls.Dial"}},
 		{"dialer literal", `import "net"
@@ -592,6 +611,14 @@ var c = httpproxy.FromEnvironment()`, []string{"golang.org/x/net/http/httpproxy.
 var d = proxy.FromEnvironment()`, []string{"golang.org/x/net/proxy.FromEnvironment"}},
 		{"pointer field", `import "net/http"
 type s struct{ c *http.Client; t *http.Transport }`, nil},
+		{"controller-runtime client given an HTTP client", `import "sigs.k8s.io/controller-runtime/pkg/client"
+func f(c, h any) { client.New(c, client.Options{HTTPClient: h}) }`, nil},
+		{"cache given an HTTP client", `import "sigs.k8s.io/controller-runtime/pkg/cache"
+func f(c, h any) { cache.New(c, &cache.Options{HTTPClient: h}) }`, nil},
+		{"controller-runtime client given a nil HTTP client", `import "sigs.k8s.io/controller-runtime/pkg/client"
+func f(c any) { client.New(c, client.Options{HTTPClient: nil}) }`, []string{formRuntimeClient}},
+		{"clientset given an HTTP client", `import "k8s.io/client-go/kubernetes"
+func f(c, h any) { kubernetes.NewForConfigAndClient(c, h) }`, nil},
 		{"type in a signature", `import "net/http"
 func f(c *http.Client, t *http.Transport) http.RoundTripper { return t }`, nil},
 		{"local name shadows the import", `import "net/http"

@@ -102,3 +102,30 @@ func NewKubernetesClient(config *rest.Config, o ClientOptions) (*http.Client, er
 	client.CheckRedirect = refuseRedirect
 	return client, nil
 }
+
+// NewControlPlaneClient returns the one HTTP client the Kubernetes gateway's
+// own clients share: the TokenReview clientset, the controller-runtime
+// client for the ledger and its leases, and the authority watch cache and
+// its read-through client. It copies config, keeps its credentials and CA,
+// and uses the proxy environment variables by Go's rule, as client-go's
+// default did for each of them before. It has no whole-call timeout, whatever
+// config says: the cache's watches last as long as they run, and callers
+// bound other calls with their contexts. The copy gets client-go's default
+// user agent when config has none, so every request names the client, as the
+// TokenReview clientset's did. It follows redirects, as client-go's clients
+// do.
+//
+// Sharing keeps one connection pool. client-go shared one transport among
+// these clients already, through its transport cache; a config with a Proxy
+// function is not cached, so without sharing each would build its own.
+// Rate limits stay per client: client-go keeps them in each REST client,
+// not in the HTTP client.
+func NewControlPlaneClient(config *rest.Config) (*http.Client, error) {
+	copied := rest.CopyConfig(config)
+	copied.Timeout = 0
+	copied.Proxy = readEnvironment().proxyFunc()
+	if copied.UserAgent == "" {
+		copied.UserAgent = rest.DefaultKubernetesUserAgent()
+	}
+	return rest.HTTPClientFor(copied)
+}

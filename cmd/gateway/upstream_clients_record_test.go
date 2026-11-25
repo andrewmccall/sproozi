@@ -31,10 +31,9 @@ const upstreamClientsRecord = "testdata/upstream_clients.txt"
 // The MCP row is the handler's transport: Handler.connect wraps it in a
 // client per connection, which the record cannot reach. The control-plane
 // rows (K7-K9) are built from an in-cluster style rest.Config, as
-// ctrl.GetConfig returns one in the Pod: K7 is the TokenReview clientset's
-// own client; K8 and K9 are rest.HTTPClientFor(config), which client.New
-// (controller-runtime pkg/client/client.go:127) and cache.New
-// (pkg/cache/cache.go:539) call when given no HTTPClient, as main gives them.
+// ctrl.GetConfig returns one in the Pod: main builds one shared client with
+// upstream.NewControlPlaneClient and gives it to all three; K7 is the
+// TokenReview clientset's client, read back from the clientset.
 func TestUpstreamClientsAreRecorded(t *testing.T) {
 	lines := upstreamtest.Record(t, func(t *testing.T) []upstreamtest.Client {
 		config := inClusterStyleConfig(t)
@@ -42,15 +41,15 @@ func TestUpstreamClientsAreRecorded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		clientset, err := authentication.NewForConfig(config)
+		controlPlane, err := upstream.NewControlPlaneClient(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clientset, err := authentication.NewForConfigAndClient(config, controlPlane)
 		if err != nil {
 			t.Fatal(err)
 		}
 		tokenReview := clientset.AuthenticationV1().RESTClient().(*rest.RESTClient).Client
-		controlPlane, err := rest.HTTPClientFor(config)
-		if err != nil {
-			t.Fatal(err)
-		}
 		// main passes gatewayDeps.mcp, which it never sets.
 		var deps gatewayDeps
 		mcp := mcpgateway.NewHandler(mcpgateway.HandlerConfig{HTTPClient: deps.mcp})

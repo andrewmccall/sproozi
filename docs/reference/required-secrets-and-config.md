@@ -230,8 +230,29 @@ spec:
 
 Don't lower `ndots`; see
 [security hardening](security-hardening.md#protect-transport-and-identities).
-The Docker gateway's model connections have no bound of their own on the dial
-or the lookup and use the host's resolver, which Sproozi doesn't configure.
+The Docker gateway's model connections give up on a dial, lookup included,
+after 30 seconds, as the Kubernetes gateway's do, and use the host's resolver,
+which Sproozi doesn't configure.
+
+## Gateway proxy settings
+
+The Kubernetes gateway's own clients for the cluster's API server (the
+TokenReview that authenticates each sandbox, the budget ledger and its leases,
+and the authority watch cache) share one connection pool and use
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, or their lower-case forms, by Go's
+rules. Upper case wins; loopback addresses and `localhost` never use the proxy;
+`NO_PROXY` takes host names, domain suffixes such as `.svc`, IP addresses and
+CIDR ranges.
+
+When a proxy is set for `https` and `NO_PROXY` does not exclude the API
+server's address, the gateway does not start. It names the variable and the
+address to add, for example:
+
+```text
+HTTPS_PROXY is set and NO_PROXY does not exclude the Kubernetes API at https://10.96.0.1:443: add 10.96.0.1, or the cluster's service address range, to NO_PROXY
+```
+
+The message never repeats the proxy's address or credentials.
 
 ## Controller flags
 

@@ -804,15 +804,24 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	clientset, err := authentication.NewForConfig(config)
+	// TokenReview, the ledger and the authority cache all reach this API; a
+	// proxy chosen by accident would hold the gateway's authentication path.
+	if err := upstream.CheckAPIHost(config.Host); err != nil {
+		log.Fatal(err)
+	}
+	controlPlane, err := upstream.NewControlPlaneClient(config)
 	if err != nil {
 		log.Fatal(err)
 	}
-	runtimeClient, err := client.New(config, client.Options{Scheme: scheme})
+	clientset, err := authentication.NewForConfigAndClient(config, controlPlane)
 	if err != nil {
 		log.Fatal(err)
 	}
-	authorityClient, err := startAuthorityCache(context.Background(), config, cfg.agentNamespace)
+	runtimeClient, err := client.New(config, client.Options{Scheme: scheme, HTTPClient: controlPlane})
+	if err != nil {
+		log.Fatal(err)
+	}
+	authorityClient, err := startAuthorityCache(context.Background(), config, controlPlane, cfg.agentNamespace)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -1113,8 +1122,10 @@ const kubernetesReadTimeout = 120 * time.Second
 // ConfigMaps and sandbox Pods carry the source revocation of a session move,
 // so a watch delay there could let source and destination overlap. Any other
 // cached type fails instead of silently starting a cluster-wide informer.
-func startAuthorityCache(ctx context.Context, config *rest.Config, agentNamespace string) (client.Client, error) {
+func startAuthorityCache(ctx context.Context, config *rest.Config, httpClient *http.Client,
+	agentNamespace string) (client.Client, error) {
 	authorityCache, err := cache.New(config, cache.Options{
+		HTTPClient:                  httpClient,
 		Scheme:                      scheme,
 		ReaderFailOnMissingInformer: true,
 		DefaultTransform:            cache.TransformStripManagedFields(),
@@ -1142,7 +1153,7 @@ func startAuthorityCache(ctx context.Context, config *rest.Config, agentNamespac
 		return nil, errors.New("authority watch cache did not sync: check the shared-gateway ClusterRole " +
 			"grants list and watch on agentruns, agenttemplates, agentpolicies and serviceaccounts")
 	}
-	return client.New(config, client.Options{Scheme: scheme, Cache: &client.CacheOptions{
+	return client.New(config, client.Options{Scheme: scheme, HTTPClient: httpClient, Cache: &client.CacheOptions{
 		Reader: authorityCache, DisableFor: []client.Object{&corev1.ConfigMap{}, &corev1.Pod{}},
 	}})
 }
