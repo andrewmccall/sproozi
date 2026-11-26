@@ -79,6 +79,10 @@ func TestGitHubUpstreamOriginsComeFromTheEnvironment(t *testing.T) {
 		{"only git set", customGitOrigin, "", customGitOrigin, publicAPIOrigin},
 		{"an API path, as GitHub Enterprise Server's", customGitOrigin, customAPIOrigin + "/api/v3",
 			customGitOrigin, customAPIOrigin + "/api/v3"},
+		{"a trailing slash is dropped from both", customGitOrigin + "/", customAPIOrigin + "/",
+			customGitOrigin, customAPIOrigin},
+		{"a trailing slash after a path", customGitOrigin + "/git/", customAPIOrigin + "/api/v3/",
+			customGitOrigin + "/git", customAPIOrigin + "/api/v3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			validGatewayEnvironment(t)

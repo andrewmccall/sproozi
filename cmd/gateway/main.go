@@ -1226,7 +1226,10 @@ func githubOrigin(name, value string) (string, error) {
 		u.ForceQuery || u.Fragment != "" {
 		return "", fmt.Errorf("%s must be an https URL with a host and no user information, query or fragment", name)
 	}
-	return value, nil
+	// The handlers append a path that begins with a slash, so a trailing
+	// slash would give "//owner/repo"; drop one, and keep a path such as
+	// /api/v3.
+	return strings.TrimSuffix(value, "/"), nil
 }
 
 // warnSystemConfigWrites reports any grant that lets the gateway write the
