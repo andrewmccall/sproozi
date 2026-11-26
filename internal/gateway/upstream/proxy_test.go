@@ -319,7 +319,7 @@ func TestCheckRefusesEveryValueGoCannotUse(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Check refused %q: %v", tc.value, err)
 			}
-			goes, err := (&httpproxy.Config{HTTPSProxy: tc.value}).ProxyFunc()(&neturl.URL{Scheme: "https", Host: "example.com"})
+			goes, err := (&httpproxy.Config{HTTPSProxy: tc.value}).ProxyFunc()(&neturl.URL{Scheme: "https", Host: "proxied.example"})
 			if err != nil || goes == nil {
 				t.Fatalf("Go would not use %q: %v, %v", tc.value, goes, err)
 			}

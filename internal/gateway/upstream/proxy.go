@@ -22,7 +22,8 @@ const (
 	NoProxyEnv      = "NO_PROXY"
 	noProxyLower    = "no_proxy"
 	// schemeHTTP is plain HTTP, which never goes through a proxy.
-	schemeHTTP = "http"
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
 	// requestMethodEnv set means the process runs as a CGI program, where
 	// Go ignores HTTP_PROXY, which a request could set.
 	requestMethodEnv = "REQUEST_METHOD"
@@ -131,11 +132,11 @@ func checkProxy(s proxySetting) (*url.URL, error) {
 	// and one with no host or only "http" or "https" for a host, is a proxy
 	// Go would build from the wrong text: a call through it fails to dial.
 	if (fellBack && strings.Contains(s.value, "://")) || u.Hostname() == "" ||
-		u.Hostname() == schemeHTTP || u.Hostname() == "https" {
+		u.Hostname() == schemeHTTP || u.Hostname() == schemeHTTPS {
 		return nil, fmt.Errorf("%s is not a proxy URL, and Go would not use it as written: it would read it as a proxy "+
 			"with no host or at a different address, not connect directly, so every proxied call would fail. "+write, s.name)
 	}
-	if u.Scheme != schemeHTTP && u.Scheme != "https" {
+	if u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS {
 		return nil, fmt.Errorf("%s names a %q proxy; only http and https proxies are supported", s.name, u.Scheme)
 	}
 	return u, nil
@@ -146,7 +147,7 @@ func checkProxy(s proxySetting) (*url.URL, error) {
 func describe(u *url.URL) string {
 	port := u.Port()
 	if port == "" {
-		port = map[string]string{schemeHTTP: "80", "https": "443"}[u.Scheme]
+		port = map[string]string{schemeHTTP: "80", schemeHTTPS: "443"}[u.Scheme]
 	}
 	return u.Scheme + "://" + net.JoinHostPort(u.Hostname(), port)
 }
