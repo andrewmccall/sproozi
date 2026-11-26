@@ -93,12 +93,13 @@ func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLa
 // Kubernetes API with the credentials and CA in config, which it copies.
 // client-go builds the transport; o.Timeout becomes the config's timeout.
 // Like every other outgoing client it uses the proxy the environment names,
-// by this package's rule rather than client-go's default. It refuses
+// by this package's rule rather than client-go's default, unless config sets
+// a Proxy itself (a kubeconfig's proxy-url does), which it keeps. It refuses
 // redirects, which would carry the config's credentials.
 func NewKubernetesClient(config *rest.Config, o ClientOptions) (*http.Client, error) {
 	copied := rest.CopyConfig(config)
 	copied.Timeout = o.Timeout
-	copied.Proxy = readEnvironment().proxyFunc()
+	useEnvironmentProxy(copied)
 	client, err := rest.HTTPClientFor(copied)
 	if err != nil {
 		return nil, err
@@ -112,7 +113,7 @@ func NewKubernetesClient(config *rest.Config, o ClientOptions) (*http.Client, er
 // client for the ledger and its leases, and the authority watch cache and
 // its read-through client. It copies config, keeps its credentials and CA,
 // and uses the proxy environment variables by the same rule as every other
-// outgoing client. It has no whole-call timeout, whatever
+// outgoing client, unless config sets a Proxy itself, which it keeps. It has no whole-call timeout, whatever
 // config says: the cache's watches last as long as they run, and callers
 // bound other calls with their contexts. The copy gets client-go's default
 // user agent when config has none, so every request names the client, as the
@@ -127,9 +128,18 @@ func NewKubernetesClient(config *rest.Config, o ClientOptions) (*http.Client, er
 func NewControlPlaneClient(config *rest.Config) (*http.Client, error) {
 	copied := rest.CopyConfig(config)
 	copied.Timeout = 0
-	copied.Proxy = readEnvironment().proxyFunc()
+	useEnvironmentProxy(copied)
 	if copied.UserAgent == "" {
 		copied.UserAgent = rest.DefaultKubernetesUserAgent()
 	}
 	return rest.HTTPClientFor(copied)
+}
+
+// useEnvironmentProxy gives config the environment's proxy rule unless it
+// already sets a Proxy. A kubeconfig's proxy-url is that explicit, more
+// specific setting, and the administrator chose it.
+func useEnvironmentProxy(config *rest.Config) {
+	if config.Proxy == nil {
+		config.Proxy = readEnvironment().proxyFunc()
+	}
 }

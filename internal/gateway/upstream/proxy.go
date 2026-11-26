@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"golang.org/x/net/http/httpproxy"
+	"k8s.io/client-go/rest"
 )
 
 // The proxy variables, in both spellings. Go reads the upper-case one and
@@ -193,12 +194,22 @@ func Check() (string, error) {
 // and keeps its budget ledger through that API, so it does not leave that
 // to a proxy by accident; the error names the variable and the host to add
 // to NO_PROXY. It never repeats a proxy URL, which can hold a password.
-func CheckAPIHost(host string) error {
-	u, err := url.Parse(host)
+//
+// It reads config.Host as client-go does (rest.DefaultServerUrlFor: a host
+// without a scheme is https when the config has a CA, a client certificate
+// or Insecure, else http), and passes when no proxy applies: none is set, or
+// the config names one itself, as a kubeconfig's proxy-url does, which the
+// administrator chose and the clients keep.
+func CheckAPIHost(config *rest.Config) error {
+	e := readEnvironment()
+	if config.Proxy != nil || (e.https.value == "" && e.http.value == "") {
+		return nil
+	}
+	host := config.Host
+	u, _, err := rest.DefaultServerUrlFor(config)
 	if err != nil || u.Host == "" {
 		return fmt.Errorf("the Kubernetes API host %q is not a URL", host)
 	}
-	e := readEnvironment()
 	proxy, err := e.choose()(u)
 	if err != nil {
 		return fmt.Errorf("the proxy for the Kubernetes API at %s cannot be chosen", host)

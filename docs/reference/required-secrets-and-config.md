@@ -282,7 +282,9 @@ sees. Store such a value in a Secret and set the variable with `valueFrom`.
 
 Set `NO_PROXY` to the Kubernetes API's address or the cluster's service range,
 and to `.svc,.cluster.local` when MCP servers or egress destinations are
-in-cluster Services: the proxy cannot resolve cluster names.
+in-cluster Services: the proxy cannot resolve cluster names. A `proxy-url` in
+the kubeconfig the gateway uses out of cluster takes precedence for the
+clients that reach the Kubernetes API, and the check above then passes.
 
 TLS is verified end to end against each client's own roots, inside the proxy's
 tunnel. An `https://` proxy's own certificate is verified with the same roots,

@@ -815,7 +815,7 @@ func main() {
 	}
 	// TokenReview, the ledger and the authority cache all reach this API; a
 	// proxy chosen by accident would hold the gateway's authentication path.
-	if err := upstream.CheckAPIHost(config.Host); err != nil {
+	if err := upstream.CheckAPIHost(config); err != nil {
 		log.Fatal(err)
 	}
 	controlPlane, err := upstream.NewControlPlaneClient(config)

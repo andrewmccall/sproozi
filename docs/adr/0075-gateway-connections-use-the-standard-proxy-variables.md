@@ -86,7 +86,15 @@ the gateways' credentials, each with a reason and a count per form.
   local loopback fixture, which is never proxied.
 - The Kubernetes gateway refuses to start when a proxy is set and `NO_PROXY`
   does not exclude its in-cluster API host, and names the variable and the
-  address to add. It does not exempt that host in code.
+  address to add. It does not exempt that host in code. It reads the host as
+  client-go does and checks nothing when no proxy is set.
+- A proxy the Kubernetes rest configuration already sets, as a kubeconfig's
+  `proxy-url` does when the gateway runs out of cluster, is kept by both
+  Kubernetes clients (the shared control-plane client and the client that
+  reaches the API on a workload's behalf): it is the explicit, more specific
+  setting. The environment rule applies only when the configuration sets none,
+  and the start-up check then does not refuse on account of the kubeconfig's
+  proxy.
 
 **The effective proxy is shown, never its credentials.** Each gateway logs
 `Outgoing proxy:` and the proxies' scheme, host and port, or that none is set,
