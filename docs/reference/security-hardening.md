@@ -207,18 +207,33 @@ carry its traffic to the cluster's API server; add the API's address to
 `NO_PROXY`.
 
 A TLS-inspecting proxy fails every call unless its CA is trusted, and once
-trusted it reads every API key, token and sign-in the gateway sends. Sproozi
+trusted it reads the API keys, tokens and sign-ins sent by the clients that
+trust it. Sproozi
 does not support one. On Kubernetes the gateway trusts its image's roots and,
 on Linux, anything `SSL_CERT_FILE` or `SSL_CERT_DIR` names; keep both unset.
 
 On macOS the local service verifies with the keychain. A debugging proxy such
 as mitmproxy or Charles, whose CA you installed in the keychain and whose
-address is in the shell that started the service, receives every provider key
-and sign-in token. The service takes its proxy variables from the command that
-started it and keeps them until it restarts; `sproozi service status` and
-`sproozi doctor` show the proxy in effect, and `doctor` says when the current
-shell's variables differ. Unset the variables and run `sproozi service stop`
-then `sproozi service start` to send provider traffic direct again.
+address is in the shell that started the service, can read what the local
+gateway's clients that verify with the system's roots send:
+
+- **Exposed** (they trust the keychain, so a proxy whose CA is there can
+  terminate their TLS): the model client when `gateway.providerCAFile` is
+  not set, which carries the provider key or the agent's own sign-in token;
+  the ChatGPT sign-in refresh, which carries the refresh token; GitHub, which
+  carries the installation token and the App's signed JWT; and MCP upstreams,
+  which carry the bearer tokens of their registrations.
+- **Not exposed** (they verify with their own pool, so a proxy their pool does
+  not trust fails the call before any credential is sent): the model client
+  when `gateway.providerCAFile` is set, and the local Kubernetes client, which
+  trusts only `gateway.kubernetes.caFile`. A proxy, or a pool that trusts it,
+  changes this.
+
+The service takes its proxy variables from the command that started it and
+keeps them until it restarts; `sproozi service status` and `sproozi doctor`
+show the proxy in effect, and `doctor` says when the current shell's
+variables differ. Unset the variables and run `sproozi service stop` then
+`sproozi service start` to send provider traffic direct again.
 
 ### Gateway certificates
 
