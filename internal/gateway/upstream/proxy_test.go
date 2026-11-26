@@ -5,8 +5,10 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"os"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/gateway/upstream/upstreamtest"
 	"github.com/andrewmccall/sproozi/internal/pki"
+	"golang.org/x/net/http/httpproxy"
 )
 
 func TestMain(m *testing.M) {
@@ -258,6 +261,75 @@ func TestHTTPSProxyIsVerifiedWithTheClientsOwnRoots(t *testing.T) {
 				if strings.Contains(err.Error(), proxyPassword) {
 					t.Fatalf("the error repeats the proxy's password: %v", err)
 				}
+			}
+		})
+	}
+}
+
+// Check refuses every value Go would not use as written, including one Go
+// reads again with "http://" in front and so takes for a proxy whose host
+// is "http:". It accepts the values Go reads as the proxy they describe,
+// and for each the description names the scheme, host and port of the proxy
+// golang.org/x/net/http/httpproxy would use.
+func TestCheckRefusesEveryValueGoCannotUse(t *testing.T) {
+	const (
+		dropped = "Go would ignore it and connect directly"
+		misread = "Go would not use it as written"
+	)
+	for _, tc := range []struct {
+		value string
+		// refused is "" for an accepted value, else text the refusal holds.
+		refused string
+	}{
+		{"http://h:3128", ""},
+		{"https://h:3128", ""},
+		{"h:3128", ""},
+		{"http://u:p%23ss@h:1", ""},
+		{"http://[::1]:3128", ""},
+		{"http://h:3128/", ""},
+		{"http://u:p#ss@h.example:1", misread},
+		{"http://u:p/ss@h.example:1", misread},
+		{"http://u:p?ss@h.example:1", misread},
+		{"http://u:p ss@h.example:1", misread},
+		{"http://", misread},
+		{"https://", misread},
+		{"http://p.example:badport", misread},
+		{"/foo", misread},
+		{"http:p.example", misread},
+		{"socks5://h:1080", "only http and https proxies are supported"},
+		{"ftp://h", "only http and https proxies are supported"},
+		{"http://h:1/%zz", dropped},
+		{" http://h:3128", dropped},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			setProxy(t, map[string]string{upstream.HTTPSProxyEnv: tc.value})
+			description, err := upstream.Check()
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("Check = %q, %v; want a refusal holding %q", description, err, tc.refused)
+				}
+				if strings.Contains(err.Error(), "ss@") || strings.Contains(err.Error(), "h.example") {
+					t.Fatalf("the refusal repeats the value: %v", err)
+				}
+				if tc.refused == misread && !strings.Contains(err.Error(), "percent-encoded") {
+					t.Fatalf("the refusal does not say to percent-encode: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Check refused %q: %v", tc.value, err)
+			}
+			goes, err := (&httpproxy.Config{HTTPSProxy: tc.value}).ProxyFunc()(&neturl.URL{Scheme: "https", Host: "example.com"})
+			if err != nil || goes == nil {
+				t.Fatalf("Go would not use %q: %v, %v", tc.value, goes, err)
+			}
+			port := goes.Port()
+			if port == "" {
+				port = map[string]string{"http": "80", "https": "443"}[goes.Scheme]
+			}
+			want := "HTTPS_PROXY " + goes.Scheme + "://" + net.JoinHostPort(goes.Hostname(), port)
+			if !strings.HasPrefix(description, want+",") {
+				t.Fatalf("Check describes %q as %q; Go would use %s", tc.value, description, want)
 			}
 		})
 	}

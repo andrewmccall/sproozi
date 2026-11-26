@@ -267,7 +267,8 @@ never its value:
 
 | Value | Message |
 | --- | --- |
-| Not a URL Go can read, such as one with a bad `%` escape | `HTTPS_PROXY is not a URL Go can use as a proxy; without the check Go would ignore it and connect directly. Set it to http://HOST:PORT or https://HOST:PORT` |
+| Not a URL Go can read, such as one with a bad `%` escape | `HTTPS_PROXY is not a URL Go can use as a proxy; Go would ignore it and connect directly. Set it to http://HOST:PORT or https://HOST:PORT, with any special character in a password (such as # / ? or a space) percent-encoded (%23, %2F, %3F, %20)` |
+| A URL Go reads as a proxy other than the one written: a password with an unescaped `#`, `/`, `?` or space, `http://` alone, a bad port, a value with no host | `HTTPS_PROXY is not a proxy URL, and Go would not use it as written: it would read it as a proxy with no host or at a different address, not connect directly, so every proxied call would fail.` and the same advice |
 | A scheme other than `http` or `https`, SOCKS included | `HTTPS_PROXY names a "socks5" proxy; only http and https proxies are supported` |
 | A proxy set for `https` that `NO_PROXY` does not bypass for the API server | `HTTPS_PROXY is set and NO_PROXY does not exclude the Kubernetes API at https://10.96.0.1:443: add 10.96.0.1, or the cluster's service address range, to NO_PROXY` |
 

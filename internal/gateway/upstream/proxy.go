@@ -100,28 +100,40 @@ func (e environment) proxyFunc() func(*http.Request) (*url.URL, error) {
 
 // parseProxy reads a proxy value as Go's rule does: a value that does not
 // parse as a URL with a scheme and host is read again with "http://" before
-// it. Go drops a value it still cannot parse and connects directly.
-func parseProxy(value string) (*url.URL, error) {
-	u, err := url.Parse(value)
+// it. fellBack reports that the second reading was the one used. Go drops a
+// value neither reading parses, which the error reports, and connects
+// directly.
+func parseProxy(value string) (u *url.URL, fellBack bool, err error) {
+	u, err = url.Parse(value)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		if again, againErr := url.Parse("http://" + value); againErr == nil {
-			return again, nil
+			return again, true, nil
 		}
 	}
-	return u, err
+	return u, false, err
 }
 
-// checkProxy refuses a proxy value Go would drop and one whose scheme is not
-// http or https, which includes SOCKS. Its errors name the variable and
-// never the value, which can hold a password.
+// checkProxy refuses a proxy value Go would drop, one Go would read as a
+// proxy other than the one written, and one whose scheme is not http or
+// https, which includes SOCKS. Its errors name the variable and never the
+// value, which can hold a password.
 func checkProxy(s proxySetting) (*url.URL, error) {
 	if s.value == "" {
 		return nil, nil
 	}
-	u, err := parseProxy(s.value)
-	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("%s is not a URL Go can use as a proxy; without the check Go would ignore it and "+
-			"connect directly. Set it to http://HOST:PORT or https://HOST:PORT", s.name)
+	const write = "Set it to http://HOST:PORT or https://HOST:PORT, with any special character in a password " +
+		"(such as # / ? or a space) percent-encoded (%%23, %%2F, %%3F, %%20)"
+	u, fellBack, err := parseProxy(s.value)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not a URL Go can use as a proxy; Go would ignore it and connect directly. "+write, s.name)
+	}
+	// A value that names a scheme but parsed only with "http://" in front,
+	// and one with no host or only "http" or "https" for a host, is a proxy
+	// Go would build from the wrong text: a call through it fails to dial.
+	if (fellBack && strings.Contains(s.value, "://")) || u.Hostname() == "" ||
+		u.Hostname() == schemeHTTP || u.Hostname() == "https" {
+		return nil, fmt.Errorf("%s is not a proxy URL, and Go would not use it as written: it would read it as a proxy "+
+			"with no host or at a different address, not connect directly, so every proxied call would fail. "+write, s.name)
 	}
 	if u.Scheme != schemeHTTP && u.Scheme != "https" {
 		return nil, fmt.Errorf("%s names a %q proxy; only http and https proxies are supported", s.name, u.Scheme)

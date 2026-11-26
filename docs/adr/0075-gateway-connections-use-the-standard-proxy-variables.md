@@ -75,7 +75,11 @@ the gateways' credentials, each with a reason and a count per form.
 - A variable that does not parse, or names a scheme other than `http` or
   `https`, stops the gateway at start-up with the variable's name and not its
   value. Go would otherwise drop it silently and connect directly. SOCKS is
-  refused.
+  refused. So is a value Go reads as another proxy than the one written: Go
+  reads again with `http://` in front a value that has no scheme and host, so
+  an unescaped `#`, `/`, `?` or space in a password, or `http://` alone, would
+  become a proxy whose host is `http:`. Special characters in a password must
+  be percent-encoded.
 - A plain `http://` request that the variables would send to a proxy fails.
   Go would write the whole request, credentials included, to the proxy.
   GitHub origins must be `https` too; the only plain-HTTP upstream left is a
