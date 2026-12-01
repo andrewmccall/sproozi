@@ -97,7 +97,11 @@ func NewHandler(config Config) (http.Handler, error) {
 	}
 	allowed := make(map[string]session.Allowance, len(config.Allowances))
 	for name, a := range config.Allowances {
-		if !validName(name) || !validLimit(a.Units) || !validLimit(a.CostMicros) {
+		// Fixed allowances come from the executor configuration, whose load
+		// refuses a bounded 0 (ADR 0051); this check has always also
+		// accepted an exhausted limit, and admission refuses a launch
+		// asking for one.
+		if !validName(name) || !a.Units.Valid() && !a.Units.Exhausted() || !a.CostMicros.Valid() && !a.CostMicros.Exhausted() {
 			return nil, errors.New("profile: invalid fixed allowance")
 		}
 		allowed[name] = a
@@ -158,16 +162,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = h.validateAction(action, input); err != nil {
-		h.fail(w, err)
+		h.fail(w, action, err)
 		return
 	}
 	output, err := h.perform(r, action, input)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, action, err)
 		return
 	}
 	if err = validateResponse(action, input, output, h.config.MaxCheckpointBytes); err != nil {
-		h.fail(w, err)
+		h.fail(w, action, err)
 		return
 	}
 	encoded, err := json.Marshal(output)
@@ -277,7 +281,7 @@ func (h *handler) validateAdmission(action string, l session.Launch) error {
 		}
 		for name, want := range l.Allowances {
 			ceiling, ok := h.config.Allowances[name]
-			if !ok || !limitFits(want.Units, ceiling.Units) || !limitFits(want.CostMicros, ceiling.CostMicros) || want.Units.Bounded && want.Units.Value == 0 || want.CostMicros.Bounded && want.CostMicros.Value == 0 {
+			if !ok || !want.Units.Fits(ceiling.Units) || !want.CostMicros.Fits(ceiling.CostMicros) || want.Units.Exhausted() || want.CostMicros.Exhausted() {
 				return &Rejection{Code: CodeDenied}
 			}
 		}
@@ -378,7 +382,8 @@ func (h *handler) abort(ctx context.Context, input request) (session.Observation
 	return h.config.Backend.Abort(ctx, input.Launch, *input.Incarnation)
 }
 
-func (h *handler) fail(w http.ResponseWriter, err error) {
+// fail answers action's failure err with its outcome.
+func (h *handler) fail(w http.ResponseWriter, action string, err error) {
 	if errors.Is(err, harness.ErrNativeTurnPending) {
 		// Still waiting is not unavailable: the client keeps the stop pending.
 		var pending *harness.NativeTurnPending
@@ -388,6 +393,15 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(response{Version: protocolVersion, Error: CodeTurnPending, Waiting: waitingText(waiting)})
+		return
+	}
+	var refused *session.StartRefused
+	if action == actionPrepare && errors.As(err, &refused) {
+		// The preparation can never be made: the home ends the start. A
+		// client accepts refused for a prepare only.
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(response{Version: protocolVersion, Error: CodeRefused,
+			Reason: session.RefusalReason(refused.Reason)})
 		return
 	}
 	var refusal *Rejection

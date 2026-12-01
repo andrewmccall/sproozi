@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,7 +46,7 @@ func openOwner(t *testing.T, c Config) *Owner {
 // startInteractive submits an interactive session and waits until it runs.
 func startInteractive(t *testing.T, o *Owner, q Submit) View {
 	t.Helper()
-	v, err := o.Submit(t.Context(), q)
+	v, err := submitRetained(t, o, CallerHome, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestClaudeExecutorRunsInteractiveSessionsAndRefusesCodex(t *testing.T) {
 		t.Fatalf("Claude first visit launched as %+v", launched)
 	}
 
-	if _, err := o.Submit(t.Context(), interactiveRequest()); code(err) != profile.CodeUnsupported {
+	if _, err := submitRetained(t, o, CallerHome, interactiveRequest()); code(err) != profile.CodeUnsupported {
 		t.Fatalf("Codex session accepted by a Claude executor: %v", err)
 	}
 	p.mu.Lock()
@@ -284,9 +285,18 @@ func TestResumeStartsAFreshExecutionOfTheSession(t *testing.T) {
 // A resumed execution that has not started when its deadline passes is ended,
 // not cancelled: the session stays stopped with the checkpoint its earlier
 // execution committed, says why, and resumes (ADR 0060).
+//
+// The resumed execution's deadline is a minute ahead, so its refused
+// preparation is seen before it however slow the machine; the coordinator,
+// whose clock the driver judges deadlines by, then moves two minutes on.
+// The owner's own deadline cap is an hour, so the last resume's deadline
+// lies past that clock.
 func TestResumeThatMissedItsDeadlineLeavesTheSessionResumable(t *testing.T) {
 	t.Parallel()
 	c, p := fixture(t)
+	c.MaxDuration = time.Hour
+	var offset atomic.Int64
+	c.Coordinator = reopenCoordinator(t, c, p, func() time.Time { return time.Now().Add(time.Duration(offset.Load())) })
 	o := openOwner(t, c)
 	v := startInteractive(t, o, interactiveRequest())
 	if _, err := o.Stop(t.Context(), v.ID, uuid.NewString()); err != nil {
@@ -295,7 +305,7 @@ func TestResumeThatMissedItsDeadlineLeavesTheSessionResumable(t *testing.T) {
 	p.mu.Lock()
 	p.refusePrepare = errors.New("node unavailable")
 	p.mu.Unlock()
-	late, err := o.Resume(t.Context(), v.ID, uuid.NewString(), "2s")
+	late, err := o.Resume(t.Context(), v.ID, uuid.NewString(), "1m")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +315,7 @@ func TestResumeThatMissedItsDeadlineLeavesTheSessionResumable(t *testing.T) {
 	p.mu.Lock()
 	p.refusePrepare = nil
 	p.mu.Unlock()
-	time.Sleep(time.Until(late.Deadline) + 10*time.Millisecond)
+	offset.Store(int64(2 * time.Minute))
 	if _, err = o.Recover(t.Context(), v.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -322,6 +332,23 @@ func TestResumeThatMissedItsDeadlineLeavesTheSessionResumable(t *testing.T) {
 		t.Fatalf("resume after the deadline: %+v %v", resumed, err)
 	}
 	waitPhase(t, o, v.ID, phaseActive)
+}
+
+// reopenCoordinator replaces the coordinator fixtureConfig opened for c,
+// whose only placement is p, with one on the same journal that judges
+// deadlines by now. Call it before the owner opens.
+func reopenCoordinator(t *testing.T, c Config, p *fixturePlacement, now func() time.Time) *session.Coordinator {
+	t.Helper()
+	if err := c.Coordinator.Close(); err != nil {
+		t.Fatal(err)
+	}
+	coordinator, err := session.Open(filepath.Join(filepath.Dir(c.Directory), "sessions"),
+		map[string]session.Placement{executorKubernetes: p}, testLimit, session.WithClock(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	return coordinator
 }
 
 // Resume takes a new deadline choice within the executor's cap; the owner's
@@ -411,7 +438,7 @@ func TestWorkTokenCannotUseInteractiveOwnerActions(t *testing.T) {
 	t.Parallel()
 	c, _ := fixture(t)
 	o := openOwner(t, c)
-	if _, err := o.SubmitAs(t.Context(), CallerWorkToken, interactiveRequest()); code(err) != profile.CodeDenied {
+	if _, err := submitRetained(t, o, CallerWorkToken, interactiveRequest()); code(err) != profile.CodeDenied {
 		t.Fatalf("the work token started an interactive session: %v", err)
 	}
 	v := startInteractive(t, o, interactiveRequest())
@@ -585,14 +612,22 @@ func TestInteractiveUploadIsValidatedLikeAMovedCheckpoint(t *testing.T) {
 	}
 	q := interactiveRequest()
 	q.Workspace = upload
-	v := startInteractive(t, o, q)
+	// An upload is kept, not captured, so this session starts as Submit does.
+	submitted, err := o.Submit(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if submitted.Mode != ModeInteractive {
+		t.Fatalf("submission lost its mode: %+v", submitted)
+	}
+	v := waitPhase(t, o, submitted.ID, phaseActive)
 	p.mu.Lock()
 	input := p.inputs[v.AllocationID]
 	p.mu.Unlock()
 	if restored, err := workspace.Inspect(input, testLimit); err != nil || restored.Revision != original.Revision {
 		t.Fatalf("the session did not start from its upload: %+v %v", restored, err)
 	}
-	if again, err := o.Submit(t.Context(), q); err != nil || again.ID != v.ID || again.AllocationID != v.AllocationID {
+	if again, err := submitRetained(t, o, CallerHome, q); err != nil || again.ID != v.ID || again.AllocationID != v.AllocationID {
 		t.Fatalf("upload replay: %+v %v", again, err)
 	}
 	for name, change := range map[string]func(*Submit){
@@ -610,14 +645,14 @@ func TestInteractiveUploadIsValidatedLikeAMovedCheckpoint(t *testing.T) {
 			bad := interactiveRequest()
 			bad.Workspace = upload
 			change(&bad)
-			if _, err := o.Submit(t.Context(), bad); code(err) != profile.CodeInvalid {
+			if _, err := submitRetained(t, o, CallerHome, bad); code(err) != profile.CodeInvalid {
 				t.Fatalf("%s upload accepted: %v", name, err)
 			}
 		})
 	}
 	byToken := interactiveRequest()
 	byToken.Workspace = upload
-	if _, err = o.SubmitAs(t.Context(), CallerWorkToken, byToken); code(err) != profile.CodeDenied {
+	if _, err = submitRetained(t, o, CallerWorkToken, byToken); code(err) != profile.CodeDenied {
 		t.Fatalf("the work token uploaded a workspace: %v", err)
 	}
 }

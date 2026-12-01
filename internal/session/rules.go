@@ -37,18 +37,27 @@ func validDigest(s string) bool {
 func validIncarnation(i Incarnation) bool {
 	return validName(i.ExecutionID) && validName(i.ResourceUID)
 }
-func validLimit(l Limit) bool { return l.Value >= 0 && (l.Bounded || l.Value == 0) }
 func validateAllowance(a map[string]Allowance) error {
 	if len(a) == 0 || len(a) > 32 {
 		return errors.New("session: capability allowances required")
 	}
 	for name, limit := range a {
-		if !validName(name) || !validLimit(limit.Units) || !validLimit(limit.CostMicros) {
+		// A journal entry carries remaining allowances, so a limit is valid
+		// or exhausted (ADR 0051).
+		if !validName(name) || !limit.Units.Valid() && !limit.Units.Exhausted() || !limit.CostMicros.Valid() && !limit.CostMicros.Exhausted() {
 			return errors.New("session: invalid capability allowance")
 		}
 	}
 	return nil
 }
+
+// validateLaunchArgs refuses harness arguments Sproozi controls, with the
+// validator's message. It runs where a launch is created and before a stored
+// launch is started, not when a record loads.
+func validateLaunchArgs(l Launch) error {
+	return harness.ValidateNativeArgs(l.Harness, l.HarnessArgs)
+}
+
 func validateLaunch(l Launch) error {
 	// Only a first visit from a Git workspace lacks a thread, and it then has
 	// no checkpoint either; every other launch names both.
@@ -59,7 +68,11 @@ func validateLaunch(l Launch) error {
 	if err := workspace.ValidateIgnoredPaths(l.IncludeIgnored); err != nil {
 		return err
 	}
-	if err := harness.ValidateNativeArgs(l.Harness, l.HarnessArgs); err != nil {
+	// Only the arguments' size is checked here, on every load and save: which
+	// arguments are refused is checked where a launch is created or started
+	// (validateLaunchArgs), so a record an earlier release wrote still loads
+	// and its session can still end.
+	if err := harness.NativeArgsBounded(l.HarnessArgs); err != nil {
 		return err
 	}
 	if l.Login != "" {
@@ -108,10 +121,10 @@ func CheckUsage(allowances map[string]Allowance, usage map[string]budget.Trusted
 		if !ok || used.Units < 0 || used.CostMicros < 0 {
 			return errors.New("session: invalid trusted usage")
 		}
-		if ceiling.Units.Bounded && used.Units > ceiling.Units.Value {
+		if !(Limit{Bounded: true, Value: used.Units}).Fits(ceiling.Units) {
 			return errors.New("session: receipt exceeds units allocation")
 		}
-		if ceiling.CostMicros.Bounded && used.CostMicros > ceiling.CostMicros.Value {
+		if !(Limit{Bounded: true, Value: used.CostMicros}).Fits(ceiling.CostMicros) {
 			return errors.New("session: receipt exceeds cost allocation")
 		}
 	}
@@ -316,7 +329,7 @@ func validateOperations(r Record) error {
 
 func spendable(a map[string]Allowance) error {
 	for _, v := range a {
-		if v.Units.Bounded && v.Units.Value == 0 || v.CostMicros.Bounded && v.CostMicros.Value == 0 {
+		if v.Units.Exhausted() || v.CostMicros.Exhausted() {
 			return errors.New("session: allowance exhausted")
 		}
 	}
