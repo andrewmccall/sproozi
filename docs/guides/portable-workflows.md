@@ -167,8 +167,8 @@ execution, visit and exact writer separately. The session ID outlives the Pod.
 Status returns the task phase and a size-limited final answer marked as
 untrusted output. The remote executor reports `retained` only after compatible native
 completion, confirmed sandbox stop, finalized usage accounting and checkpoint
-storage. A task whose turn is still running shows `stopping`, with a problem
-naming what the stop waits for. `unknown-stop` and `unknown-usage` cannot be
+storage. A task whose turn is still running shows `active`, with no problem,
+and `stopping` once its turn completed. `unknown-stop` and `unknown-usage` cannot be
 pulled or silently interpreted as stopped; the executor retries them by itself,
 and `recover` retries at once. The [command reference](../reference/session-commands.md#status-and-listing-output)
 lists every remote phase.
@@ -188,8 +188,9 @@ refund evidence.
 
 Leave out `--task` and `run --remote` starts an interactive Codex or Claude
 Code session that the remote executor owns, then connects your terminal to it.
-The session runs in the cluster until you stop it or its deadline passes. Your
-laptop can sleep, change network or shut down; nothing on it needs to stay up.
+The session runs in the cluster until you stop it, or until its deadline passes
+if it has one. Your laptop can sleep, change network or shut down; nothing on
+it needs to stay up.
 Any machine that reaches the cluster through a `sproozi` context (or
 `--context`) can attach. It needs an executor from this release; an older one
 refuses with `update the executor`.

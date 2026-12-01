@@ -1,6 +1,6 @@
 # Hermes with remote work
 
-This deployment connects the persistent stock Hermes coordinator to the remote
+This deployment connects the stock Hermes persistent assistant to the remote
 work endpoint of a [remote executor](../../GLOSSARY.md#remote-executor) at
 `/work/mcp`. Each Codex [remote work](../../GLOSSARY.md#remote-work) session runs
 in `sproozi-agents`; its conversation, supported Git workspace and bounded final
@@ -40,7 +40,7 @@ persistent Hermes Deployment. You need a default StorageClass or explicit PVC
 `storageClassName` values. Use quota-enforced remote executor storage: Git
 revision restoration stages retained objects on that PVC under the profile
 service container's
-resource limits. It selects the same Hermes coordinator names as the
+resource limits. It selects the same Hermes persistent assistant names as the
 older example; choose the intended MCP configuration before installation.
 
 Render and review a private copy:
@@ -80,7 +80,7 @@ Use your internal PKI or the test-CA procedure in the Hermes guide with this
 service hostname. Save the chain and private key as
 `.local/retained-work/owner.crt` and `owner.key`, and the issuing CA as
 `owner-ca.crt`, mode `0600`. Generate the Hermes work token, and save the
-coordinator's separate model credential directly to `model-key` using your
+persistent assistant's separate model credential directly to `model-key` using your
 secret tooling:
 
 ```sh
@@ -140,8 +140,10 @@ yours included, and `workTokenMaxDuration` must fit within it. Omit
 `retainedBytes`, optional, bounds what remote work keeps on the executor's
 volume, at least twice `maxCheckpointBytes`; it defaults to 1 GiB, or twice
 `maxCheckpointBytes` when that is larger. Keep it below the volume's size. A
-task is refused as unavailable while what is kept, plus one checkpoint for each
-unfinished task and the new one, would exceed it.
+task is refused with `retention_full` while what is kept, plus what each
+unfinished session and the new one may still keep, would exceed it, and with
+`sessions_full` at 1024 sessions. Make room with `sproozi rm ID --remote`
+([retention](../reference/remote-executors.md#retention)).
 
 Apply namespaces from the installation before creating these objects. The
 remote executor, its profile and credentials, and its managed runs live in
@@ -177,7 +179,7 @@ Combine Hermes's normal public roots with the remote executor's public CA as
 procedure. Create `hermes-task-trust` in `sproozi-coordinators` from that bundle.
 Hermes receives only the work token. Your CLI and service sign in as the
 `sproozi-cli` ServiceAccount, which additionally authorizes exclusive
-export/claim. The coordinator
+export/claim. The persistent assistant
 manifest, shared with the [task service](hermes-orchestration.md), reads its
 bearer token from the `hermes-coordinator` key `task-token`, so that key holds
 the work token here.
@@ -255,7 +257,7 @@ conversation. Cross-harness handoff is a separate deferred feature.
 | Hermes cannot discover tools | Inspect its native logs and the remote executor's TLS, CA and work token. All MCP output schemas must have object roots. |
 | Remote executor is unready | Inspect its logs, PVC permissions, mounted config/credentials and namespace-scoped RBAC. |
 | Remote phase is `unknown-stop` or `unknown-usage` | The executor retries by itself. Preserve the session/operation UUID and journals. Inspect the Pod and remote executor logs, then use `recover` to retry at once; do not manufacture a new submission. |
-| Remote phase is `stopping` with a problem | The task's turn is still running; the executor keeps waiting. `cancel` stops it now instead. |
+| Remote phase stays `active` | The task's turn is still running; the executor waits for it to complete. `cancel` stops it now instead. |
 | Remote phase is `preparing` with a problem | Preparation failed, for example a denied policy. Fix the cause, then `recover`. |
 | Native state is missing or incompatible | Retain the source evidence. Use the same harness and matching instructions. Check whether its saved state is supported. |
 | A deadline or cancellation stops work | Inspect status. Deadline/cancellation does not guarantee a resumable completed turn. Unknown stop or accounting prevents export. |

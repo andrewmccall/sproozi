@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	policyengine "github.com/andrewmccall/sproozi/internal/policy/kubernetes"
 	runtimekube "github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
+	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/workspace"
@@ -41,7 +43,7 @@ import (
 )
 
 const fixedTask = "Continue the admitted native session"
-const nativeContainer = "agent"
+const nativeContainer = sandboxpod.AgentContainer
 const helperPath = "/usr/local/bin/checkpoint"
 const nativePath = "/usr/local/bin/native-session"
 const helperCapture = "capture-stopped"
@@ -68,6 +70,16 @@ type Config struct {
 	Allowances         map[string]session.Allowance
 	MaxDuration        time.Duration
 	MaxCheckpointBytes int64
+	// Log, when set, receives a line for each stop that discards what its
+	// visit's harness did (ADR 0062).
+	Log io.Writer
+}
+
+// logf writes one line to the configured log.
+func (p *Placement) logf(format string, args ...any) {
+	if p.config.Log != nil {
+		_, _ = fmt.Fprintf(p.config.Log, format+"\n", args...)
+	}
 }
 
 type Placement struct {
@@ -77,7 +89,17 @@ type Placement struct {
 	exec     commandExecutor
 	mu       sync.RWMutex
 	journals session.JournalLocks
-	lock     *os.File
+	// contradictions holds each contradicted retained record already logged.
+	contradictions sync.Map
+	lock           *os.File
+	// abortWait bounds one AbortPreparation (abortPreparationWait).
+	abortWait time.Duration
+	// fenceWait bounds a cancellation's wait for its Pod's agent container
+	// to be seen to stop (fenceCancelledWait).
+	fenceWait time.Duration
+	// helperEndWait bounds a stop's wait, after its finish failed, for the
+	// Pod to show the checkpoint helper ended (helperEndWait).
+	helperEndWait time.Duration
 }
 
 // Open holds one filesystem owner lock for the configured profile. Kubernetes
@@ -121,14 +143,15 @@ func Open(config Config) (*Placement, error) {
 		_ = lock.Close()
 		return nil, err
 	}
-	return &Placement{config: config, registry: store, ledger: budgetkube.NewLedger(config.Kube, config.BudgetNamespace), exec: executor, lock: lock}, nil
+	return &Placement{config: config, registry: store, ledger: budgetkube.NewLedger(config.Kube, config.BudgetNamespace), exec: executor, lock: lock, abortWait: abortPreparationWait,
+		fenceWait: fenceCancelledWait, helperEndWait: helperEndWait}, nil
 }
 func validateConfig(config Config) error {
 	if config.Harness.Validate() != nil || config.Kube == nil || config.RESTConfig == nil || len(validation.IsDNS1123Label(config.Namespace)) != 0 || len(validation.IsDNS1123Label(config.BudgetNamespace)) != 0 || config.AgentNamespace != runtimekube.AgentsNamespace || len(validation.IsDNS1123Subdomain(config.TemplateName)) != 0 || config.Principal == "" || config.Name == "" || !digestValid(config.InstructionDigest) || config.MaxDuration < 0 || config.MaxCheckpointBytes <= 0 || config.MaxCheckpointBytes > 256<<20 || !filepath.IsAbs(config.Directory) || len(config.Allowances) == 0 || len(config.Allowances) > 32 {
 		return errors.New("placement: invalid fixed configuration")
 	}
 	for _, allowance := range config.Allowances {
-		if !allowance.Units.Bounded || allowance.Units.Value <= 0 || allowance.CostMicros.Value < 0 || !allowance.CostMicros.Bounded && allowance.CostMicros.Value != 0 || allowance.CostMicros.Bounded && allowance.CostMicros.Value == 0 {
+		if !allowance.Units.Bounded || !allowance.Units.Valid() || !allowance.CostMicros.Valid() {
 			return errors.New("placement: finite positive units and explicit cost limit required")
 		}
 	}
@@ -162,6 +185,33 @@ func (p *Placement) lockOperation(l session.Launch) (func(), error) {
 	}
 	return unlock, nil
 }
+
+// tryLockOperation is lockOperation that reports busy instead of waiting
+// while another operation holds the launch's session or allocation.
+func (p *Placement) tryLockOperation(l session.Launch) (unlock func(), busy bool, err error) {
+	if l.Harness != p.config.Harness || !idValid(l.ExecutionID) || !idValid(l.AllocationID) {
+		return nil, false, &profile.Rejection{Code: profile.CodeInvalid}
+	}
+	p.mu.RLock()
+	unlockSession, ok := p.journals.TryLock("session/" + l.ExecutionID)
+	if !ok {
+		p.mu.RUnlock()
+		return nil, true, nil
+	}
+	unlockAllocation, ok := p.journals.TryLock("allocation/" + l.AllocationID)
+	if !ok {
+		unlockSession()
+		p.mu.RUnlock()
+		return nil, true, nil
+	}
+	unlock = func() { unlockAllocation(); unlockSession(); p.mu.RUnlock() }
+	if p.lock == nil {
+		unlock()
+		return nil, false, errors.New("placement: closed")
+	}
+	return unlock, false, nil
+}
+
 func digestValid(s string) bool {
 	b, err := hex.DecodeString(s)
 	return err == nil && len(b) == 32 && hex.EncodeToString(b) == s
@@ -178,43 +228,79 @@ func inc(r registry.Record) session.Incarnation {
 	return session.Incarnation{ExecutionID: r.RunUID, ResourceUID: r.PodUID}
 }
 func account(r registry.Record, name api.CapabilityKind) budget.AccountKey {
-	return budget.AccountKey(r.RunUID + "/" + string(name))
+	return budget.AccountKey(budget.Account(r.RunUID, string(name)))
 }
 func (p *Placement) liveProfile(ctx context.Context, l session.Launch) (map[api.CapabilityKind]api.EndpointBudget, error) {
 	return p.liveProfileInput(ctx, l, false)
 }
 
+// liveProfileInput checks l against the live template and policy: the caller,
+// its instructions, capabilities, allowances and deadline. It does not apply
+// the runtime rules, which gate only the building of a Pod (ADR 0077):
+// Activate and Attach act on a session whose Pod exists, so a runtime edited
+// since does not deny or cut it.
 func (p *Placement) liveProfileInput(ctx context.Context, l session.Launch, initial bool) (map[api.CapabilityKind]api.EndpointBudget, error) {
+	ceilings, _, err := p.checkLaunch(ctx, l, initial)
+	return ceilings, err
+}
+
+// prepareProfile is liveProfileInput for Prepare. A launch that has no
+// registration yet would have its Pod built from the runtime, so one whose
+// runtime cannot launch a sandbox is refused with the reason a run's admission
+// would give (ADR 0067): until an administrator fixes the runtime it can never
+// start, so its start ends. A repeated Prepare of a registered launch is not
+// refused for the runtime: the controller checks it if the Pod is still to be
+// built, and the wait reports that run's end.
+func (p *Placement) prepareProfile(ctx context.Context, l session.Launch, initial bool) (map[api.CapabilityKind]api.EndpointBudget, error) {
+	ceilings, runtimeInvalid, err := p.checkLaunch(ctx, l, initial)
+	if err != nil || runtimeInvalid == "" {
+		return ceilings, err
+	}
+	if local, loadErr := p.load(l); loadErr == nil && local.Reference.UID != "" {
+		return ceilings, nil
+	}
+	return nil, refuse("%s", runtimeInvalid)
+}
+
+// checkLaunch makes liveProfileInput's checks and, beside them, says in
+// runtimeInvalid why the runtime cannot launch a sandbox, if it cannot. That
+// is returned only when every other check has passed, so a caller the
+// template, policy or deadline cap denies gets the bare denial and learns
+// nothing about the runtime.
+func (p *Placement) checkLaunch(ctx context.Context, l session.Launch, initial bool) (
+	ceilings map[api.CapabilityKind]api.EndpointBudget, runtimeInvalid string, err error,
+) {
 	if err := p.validateInput(l, initial); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if deadline.At(l.Deadline).Passed(time.Now()) {
-		return nil, &profile.Rejection{Code: profile.CodeExpired}
+		return nil, "", &profile.Rejection{Code: profile.CodeExpired}
 	}
 	var template api.AgentTemplate
 	var policy api.AgentPolicy
 	var runtime api.AgentRuntime
 	if err := p.config.Kube.Get(ctx, client.ObjectKey{Namespace: p.config.Namespace, Name: p.config.TemplateName}, &template); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if template.Annotations[registry.ManagedTemplateAnnotation] != "true" || registry.InstructionsDigest(template.Spec.Instructions) != l.InstructionDigest {
-		return nil, &profile.Rejection{Code: profile.CodeDenied}
+		return nil, "", &profile.Rejection{Code: profile.CodeDenied}
 	}
 	if err := p.config.Kube.Get(ctx, client.ObjectKey{Namespace: p.config.Namespace, Name: template.Spec.PolicyRef.Name}, &policy); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := p.config.Kube.Get(ctx, client.ObjectKey{Namespace: p.config.Namespace, Name: template.Spec.RuntimeRef.Name}, &runtime); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if runtime.Spec.ClientConfig.Harness != string(p.config.Harness) || runtime.Spec.ValidateRuntimeTemplate() != nil {
-		return nil, &profile.Rejection{Code: profile.CodeDenied}
+	if err := runtimekube.ValidateManagedTemplate(&runtime, p.config.Harness); err != nil {
+		// Reported last: see checkLaunch.
+		runtimeInvalid = runtimekube.RuntimeInvalidMessage(&runtime, err)
 	}
 	capabilities := make([]api.CapabilityKind, 0, len(l.Allowances))
 	for name := range l.Allowances {
 		capabilities = append(capabilities, api.CapabilityKind(name))
 	}
 	if policyengine.Evaluate(policy.Spec, template.Spec, api.AgentRunSpec{Capabilities: capabilities}, runtime.Spec) != nil {
-		return nil, &profile.Rejection{Code: profile.CodeDenied}
+		return nil, "", &profile.Rejection{Code: profile.CodeDenied}
 	}
 	// The executor's maxDuration and the policy's maxExecutionDuration each
 	// cap the deadline when set; under either cap a launch must have one.
@@ -224,19 +310,19 @@ func (p *Placement) liveProfileInput(ctx context.Context, l session.Launch, init
 		duration = limit
 	}
 	if !deadline.At(l.Deadline).Fits(time.Now(), duration) {
-		return nil, &profile.Rejection{Code: profile.CodeDenied}
+		return nil, "", &profile.Rejection{Code: profile.CodeDenied}
 	}
-	return p.ceilings(l, policy.Spec)
-}
-func limitFits(want, cap session.Limit) bool {
-	return !cap.Bounded || want.Bounded && want.Value <= cap.Value
+	if ceilings, err = p.ceilings(l, policy.Spec); err != nil {
+		return nil, "", err
+	}
+	return ceilings, runtimeInvalid, nil
 }
 func (p *Placement) ceilings(l session.Launch, policy api.AgentPolicySpec) (map[api.CapabilityKind]api.EndpointBudget, error) {
 	ceilings := make(map[api.CapabilityKind]api.EndpointBudget, len(l.Allowances))
 	for name, a := range l.Allowances {
 		fixed, ok := p.config.Allowances[name]
 		capability := api.CapabilityKind(name)
-		if !ok || !slices.Contains(policy.AllowedCapabilities, capability) || !a.Units.Bounded || a.Units.Value <= 0 || a.CostMicros.Value < 0 || !a.CostMicros.Bounded && a.CostMicros.Value != 0 || a.CostMicros.Bounded && a.CostMicros.Value == 0 || !limitFits(a.Units, fixed.Units) || !limitFits(a.CostMicros, fixed.CostMicros) {
+		if !ok || !slices.Contains(policy.AllowedCapabilities, capability) || !a.Units.Bounded || !a.Units.Valid() || !a.CostMicros.Valid() || !a.Units.Fits(fixed.Units) || !a.CostMicros.Fits(fixed.CostMicros) {
 			return nil, &profile.Rejection{Code: profile.CodeDenied}
 		}
 		live := policy.Budgets[capability]
@@ -280,10 +366,17 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 		return session.Incarnation{}, err
 	}
 	defer unlock()
+	if local, err := p.load(l); err == nil && local.PreparationAborted {
+		// An aborted preparation never starts. Its own launch is refused,
+		// so a coordinator whose end of it was unproven replays the abort
+		// (ADR 0067). load answers conflict for any other launch of the
+		// allocation.
+		return session.Incarnation{}, p.abortedRefusal(ctx, local)
+	}
 	if l.ThreadID == "" && l.CheckpointDigest == "" {
 		return p.prepareWorkspace(ctx, l, data)
 	}
-	ceilings, err := p.liveProfile(ctx, l)
+	ceilings, err := p.prepareProfile(ctx, l, false)
 	if err != nil {
 		return session.Incarnation{}, err
 	}
@@ -305,8 +398,7 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 	if err != nil {
 		return session.Incarnation{}, semantic(err)
 	}
-	local.Reference = record.Reference
-	if err = p.save(local); err != nil {
+	if local, err = p.adopt(local, record); err != nil {
 		return session.Incarnation{}, err
 	}
 	return p.prepare(ctx, local, record)
@@ -338,7 +430,7 @@ func (p *Placement) prepareWorkspace(ctx context.Context, l session.Launch, data
 	} else if loadErr != nil && !os.IsNotExist(loadErr) {
 		return session.Incarnation{}, loadErr
 	}
-	ceilings, err := p.liveProfileInput(ctx, l, true)
+	ceilings, err := p.prepareProfile(ctx, l, true)
 	if err != nil {
 		return session.Incarnation{}, err
 	}
@@ -358,7 +450,7 @@ func (p *Placement) prepareWorkspace(ctx context.Context, l session.Launch, data
 			return session.Incarnation{}, &profile.Rejection{Code: profile.CodeConflict}
 		}
 		local.WorkspaceDigest = digest
-		if err = p.save(local); err != nil {
+		if err = p.save(local, nil); err != nil {
 			return session.Incarnation{}, err
 		}
 	} else if local.WorkspaceDigest != digest {
@@ -373,8 +465,7 @@ func (p *Placement) prepareWorkspace(ctx context.Context, l session.Launch, data
 	if err != nil {
 		return session.Incarnation{}, semantic(err)
 	}
-	local.Reference = r.Reference
-	if err = p.save(local); err != nil {
+	if local, err = p.adopt(local, r); err != nil {
 		return session.Incarnation{}, err
 	}
 	return p.prepare(ctx, local, r)
@@ -386,6 +477,13 @@ func (p *Placement) prepare(ctx context.Context, local retained, r registry.Reco
 	}
 	if r.Phase != registry.Creating && r.Phase != registry.Bound {
 		return session.Incarnation{}, &profile.Rejection{Code: profile.CodeConflict}
+	}
+	if r.RunUID != "" {
+		// A registration that bound a run never gets another: a run that
+		// ended, was deleted or was replaced refuses the start (ADR 0067).
+		if refused := p.startRefused(ctx, r); refused != nil {
+			return session.Incarnation{}, refused
+		}
 	}
 	run, err := p.ensureRun(ctx, r)
 	if err != nil {
@@ -443,18 +541,22 @@ func (p *Placement) ensureRun(ctx context.Context, r registry.Record) (*api.Agen
 		task = fixedTask
 	}
 	wanted := &api.AgentRun{ObjectMeta: metav1.ObjectMeta{Namespace: p.config.Namespace, Name: r.IntendedRunName}, Spec: api.AgentRunSpec{TemplateRef: api.AgentTemplateReference{Name: p.config.TemplateName}, Task: task, Capabilities: caps}}
-	err := p.config.Kube.Create(ctx, wanted)
-	if err == nil {
-		return wanted, nil
-	}
-	if apierrors.IsInvalid(err) {
-		return nil, invalidRun(wanted.Name, err)
-	}
-	if !apierrors.IsAlreadyExists(err) {
-		return nil, err
+	// Only a registration with no run yet creates one: a bound run that is
+	// gone is never created again (ADR 0067).
+	if r.RunUID == "" {
+		err := p.config.Kube.Create(ctx, wanted)
+		if err == nil {
+			return wanted, nil
+		}
+		if apierrors.IsInvalid(err) {
+			return nil, invalidRun(wanted.Name, err)
+		}
+		if !apierrors.IsAlreadyExists(err) {
+			return nil, err
+		}
 	}
 	var existing api.AgentRun
-	if err = p.config.Kube.Get(ctx, client.ObjectKeyFromObject(wanted), &existing); err != nil {
+	if err := p.config.Kube.Get(ctx, client.ObjectKeyFromObject(wanted), &existing); err != nil {
 		return nil, err
 	}
 	if existing.Spec.TemplateRef != wanted.Spec.TemplateRef || existing.Spec.Task != task || !slices.Equal(existing.Spec.Capabilities, caps) || len(existing.Spec.EventContext) != 0 || existing.Spec.Cancel || r.RunUID != "" && string(existing.UID) != r.RunUID {

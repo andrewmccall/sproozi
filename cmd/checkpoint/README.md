@@ -79,6 +79,23 @@ workspace state travel. `--include-ignored` repeats for explicitly selected
 individual ignored files. The placement retains that immutable selection through
 all visits and seals. Missing selected files or unsafe paths fail capture.
 
+### Capture results
+
+`capture-stopped` says why it failed with its exit code, defined in
+`internal/checkpoint` (`exit_codes.go`), which the placements import
+([ADR 0062](../../docs/adr/0062-one-exit-rule-and-exits-over-the-wire.md)):
+
+| Code | Meaning |
+| --- | --- |
+| 0 | The artifact is on stdout. |
+| 65 | The stopped state was refused: it is a property of the fenced bytes, so capturing again fails the same way. The conversation file has no completed turn, names another conversation, is not a plain file, is absent, or cannot be read because of its own permissions; a native directory fails the safety checks; the state exceeds `--max-bytes`; or the continuity check against `--instruction-digest` fails. |
+| 74 | The capture could not be carried out: an I/O error from the volume, a Git failure, anything else. Repeating it may succeed. |
+
+Every other command exits 1 on any failure, as every command of a helper
+older than these codes does. The reason is on stderr either way, after the
+line prefix `Checkpoint operation failed:`, which every release writes
+(`checkpoint.HelperFailurePrefix`).
+
 Once the placement has retained the artifact and finalized usage receipt:
 
 ```sh
@@ -87,6 +104,16 @@ Once the placement has retained the artifact and finalized usage receipt:
 
 `finish` acknowledges termination to the helper's private PID 1. It supplies no
 proof that the agent stopped and must not precede capture/receipt retention.
+
+The helper's exit ends its container, which can kill the `finish` command
+before its exit status reaches the placement. So after it replies, the helper
+waits for `finish` to read the reply and close, at most 10 seconds, and then
+exits 0. It exits 0 only after a finish: its deadline, `SIGTERM` and every
+error exit 1. `finish` keeps its connection open for writing until it has
+read the reply; the helper half-closes after replying, which ends that read.
+A Kubernetes stop whose `finish` exec fails anyway is complete when the Pod
+shows this container terminated with code 0 within 15 seconds
+([ADR 0068](../../docs/adr/0068-a-lost-finish-is-proven-by-the-helpers-end.md)).
 
 ## Inert restore and limits
 

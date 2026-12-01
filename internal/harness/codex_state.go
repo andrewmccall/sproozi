@@ -28,6 +28,7 @@ type CodexState struct {
 // CaptureCodexState selects one native rollout after the supervisor has stopped
 // every native writer. A completed-turn marker alone does not prove process stop.
 // Only the selected native session file is selected; no home or index DB is copied.
+// A final row the stopped writer did not finish is left out (stoppedJournal).
 func CaptureCodexState(home, threadID string, maxBytes int64) (CodexState, error) {
 	if !codexThreadID.MatchString(threadID) || maxBytes <= 0 {
 		return CodexState{}, fmt.Errorf("invalid Codex checkpoint selection")
@@ -36,10 +37,10 @@ func CaptureCodexState(home, threadID string, maxBytes int64) (CodexState, error
 	var result CodexState
 	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return walkErr
+			return stateFileError(walkErr)
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("native session symlinks are unsupported")
+			return refusedState(fmt.Errorf("native session symlinks are unsupported"))
 		}
 		if entry.IsDir() || filepath.Ext(name) != ".jsonl" {
 			return nil
@@ -48,38 +49,96 @@ func CaptureCodexState(home, threadID string, maxBytes int64) (CodexState, error
 			return nil
 		}
 		if result.ThreadID != "" {
-			return fmt.Errorf("ambiguous native thread state")
+			return refusedState(fmt.Errorf("ambiguous native thread state"))
 		}
 		info, err := entry.Info()
 		if err != nil {
-			return err
+			return stateFileError(err)
 		}
 		if !info.Mode().IsRegular() || info.Size() > maxBytes {
-			return fmt.Errorf("native state exceeds checkpoint limit")
+			return refusedState(fmt.Errorf("native state exceeds checkpoint limit"))
 		}
 		data, err := os.ReadFile(name)
 		if err != nil {
-			return err
+			return stateFileError(err)
 		}
 		if int64(len(data)) > maxBytes {
-			return fmt.Errorf("native state exceeds checkpoint limit")
+			return refusedState(fmt.Errorf("native state exceeds checkpoint limit"))
 		}
 		relative, err := filepath.Rel(home, name)
 		if err != nil {
 			return err
 		}
-		result = CodexState{ThreadID: threadID, Path: filepath.ToSlash(relative), Rollout: data}
+		result = CodexState{ThreadID: threadID, Path: filepath.ToSlash(relative), Rollout: stoppedJournal(data)}
 		workspace, _, err := inspectCodexState(result, maxBytes)
 		result.Workspace = workspace
-		return err
+		return refusedState(err)
 	})
 	if err != nil {
 		return CodexState{}, err
 	}
 	if result.ThreadID == "" {
-		return CodexState{}, fmt.Errorf("native thread state is unavailable")
+		// The agent can delete its own rollout before it exits.
+		return CodexState{}, refusedState(fmt.Errorf("native thread state is unavailable"))
 	}
 	return result, nil
+}
+
+// captureCodex is Codex's Harness.CaptureState; Codex finds its rollout by
+// thread wherever the workspace was.
+func captureCodex(home, _, threadID string, maxBytes int64) (ConversationState, error) {
+	return capturedState(CaptureCodexState(home, threadID, maxBytes))
+}
+
+// Kind is NativeCodex.
+func (s CodexState) Kind() NativeKind { return NativeCodex }
+
+// Thread is the harness conversation ID (`threadId`).
+func (s CodexState) Thread() string { return s.ThreadID }
+
+// Size is the rollout's length.
+func (s CodexState) Size() int { return len(s.Rollout) }
+
+// CompletedTurn is CompletedCodexTurn.
+func (s CodexState) CompletedTurn(maxBytes int64) (string, error) {
+	return CompletedCodexTurn(s, maxBytes)
+}
+
+// Restore is RestoreCodexState; the rollout's path does not depend on the
+// workspace.
+func (s CodexState) Restore(home, _ string, maxBytes int64) error {
+	return RestoreCodexState(home, s, maxBytes)
+}
+
+// ValidateContinuity is ValidateCodexContinuity: Codex keeps the approved
+// instructions it started with in its rollout.
+func (s CodexState) ValidateContinuity(instructionDigest string, maxBytes int64) error {
+	return ValidateCodexContinuity(s, instructionDigest, maxBytes)
+}
+
+// codexEvent is the rollout row type of Codex's events.
+const codexEvent = "event_msg"
+
+// FinalText is the last_agent_message of the rollout's last task_complete
+// event.
+func (s CodexState) FinalText(maxBytes int64) (string, error) {
+	if _, err := CompletedCodexTurn(s, maxBytes); err != nil {
+		return "", err
+	}
+	var text string
+	for line := range bytes.SplitSeq(s.Rollout, []byte{'\n'}) {
+		var row struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Type string `json:"type"`
+				Last string `json:"last_agent_message"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(line, &row) == nil && row.Type == codexEvent && row.Payload.Type == "task_complete" {
+			text = row.Payload.Last
+		}
+	}
+	return text, nil
 }
 
 // CompletedCodexTurn observes the native completion event. The supervisor
@@ -118,24 +177,7 @@ func RestoreCodexState(home string, state CodexState, maxBytes int64) error {
 			return fmt.Errorf("unsafe native restore directory")
 		}
 	}
-	name := filepath.Join(home, filepath.FromSlash(state.Path))
-	file, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	_, writeErr := file.Write(state.Rollout)
-	if writeErr == nil {
-		writeErr = file.Sync()
-	}
-	closeErr := file.Close()
-	if writeErr != nil || closeErr != nil {
-		_ = os.Remove(name)
-		if writeErr != nil {
-			return writeErr
-		}
-		return closeErr
-	}
-	return nil
+	return writeStateFile(filepath.Join(home, filepath.FromSlash(state.Path)), state.Rollout)
 }
 
 func inspectCodexState(state CodexState, maxBytes int64) (string, string, error) {

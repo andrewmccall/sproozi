@@ -110,7 +110,7 @@ size and marks incomplete text explicitly. Missing or malformed native completio
 fails the container; output text does not determine task quality. The helper
 runs as PID 1, forwards signals to the native process group and reaps children.
 The official image's root/s6 startup is bypassed in bounded non-root sandboxes.
-The separate persistent coordinator uses stock image startup and native state.
+The separate persistent assistant uses stock image startup and native state.
 
 The Hermes runtime example opts into the gateway's native Kubernetes Pod-list
 MCP connection with `--kubernetes-mcp`. This is trusted configuration; calls
@@ -159,6 +159,10 @@ tasks and
 an executor answers a task for another harness `unsupported`. Codex and Claude Code on one cluster are two executors in two
 namespaces, which the CLI chooses with `--namespace`
 ([Claude Code executor example](../../examples/portable-workflows/kubernetes/claude/kustomization.yaml)).
+An executor configured with `repositories` or `projects` for a harness it
+cannot start work for, such as Copilot, fails at start-up with
+`work: fixed owner configuration required`; configured without them, it still
+runs sessions of its harness moved to it.
 A Claude Code session started on the cluster starts Claude Code fresh, as a
 local Docker session does: the supervisor writes onboarding as complete and
 the workspace as trusted before launch, so no first-run or folder-trust
@@ -240,6 +244,15 @@ see [ADR 0047](../adr/0047-harnesses-sign-in-to-their-own-model-providers.md),
 [AgentRuntime sign-in](agentruntime.md#harness-sign-in). The rest of this
 section describes gateway-held credentials.
 
+With a gateway-held credential, each client sends a public placeholder key,
+which the gateway replaces. In an AgentRun Pod, the controller sets
+`OPENAI_API_KEY` only for `codex`, whose provider configuration reads it
+(`env_key`), and for a runtime that names no harness. `claude-launch.py` sets
+Claude Code's `ANTHROPIC_API_KEY`, `hermes-launch.py` sets Hermes's
+`OPENAI_API_KEY`, and the OpenCode and Copilot examples set their key in the
+launch command (`apiKey`, `COPILOT_PROVIDER_API_KEY`). A managed session's
+supervisor gives its harness the placeholder in the launch environment.
+
 Codex, Hermes and the OpenCode and Copilot examples use the existing OpenAI
 Responses route. Copilot runs in its bring-your-own-key mode
 (`COPILOT_PROVIDER_BASE_URL`, `COPILOT_PROVIDER_WIRE_API=responses`), so it
@@ -282,6 +295,32 @@ Claude Code's own sign-in, described above. In API-key mode, at least one
 OpenAI or Anthropic key or token must be configured when model inference is
 enabled. Anthropic-only operation does not require an OpenAI key. Bedrock,
 Vertex and remote-control integration are outside this contract.
+
+### Headers on model calls
+
+The model endpoint treats the two provider protocols differently
+([ADR 0076](../adr/0076-the-model-endpoint-relays-headers-by-protocol.md)).
+Matching is by header name, ignoring case.
+
+| Direction | Anthropic Messages (`api.anthropic.com`, Copilot's `/messages`) | OpenAI (OpenAI, ChatGPT, Copilot's `/chat/completions`) |
+| --- | --- | --- |
+| Request to the provider | Only `Content-Type`, `Accept`, `Anthropic-Beta` and a credential. `Anthropic-Version` is always `2023-06-01`. Copilot's Messages route also forwards the harness's other headers. | Every header except those below. |
+| Response to the sandbox | Only `Content-Type` and `Request-Id`. A provider's non-2xx answer is replaced by the gateway's own error. | Every header except `Set-Cookie`, `Set-Cookie2`, `Openai-Organization` and `Openai-Project`. |
+
+Never forwarded to the provider, on any route: `Cookie`, `Proxy-Authorization`
+and `Content-Encoding`, and the gateway removes `Accept-Encoding` so its own
+transport negotiates compression. A gateway-held credential replaces the harness's `Authorization` and
+`X-Api-Key`; the harness's own sign-in is forwarded, so with its own Anthropic
+sign-in both headers reach Anthropic and the provider chooses. With a
+gateway-held OpenAI key, token or ChatGPT sign-in the gateway also removes the
+harness's `OpenAI-Organization`, `OpenAI-Project` and `ChatGPT-Account-ID`
+before it sends the credential; with the harness's own sign-in it forwards them.
+
+The four denied response headers are dropped in every credential mode, for
+streamed, JSON and non-2xx answers alike. The first two set cookies the gateway
+never sends back; the others name the organisation and project of the
+credential, which under a gateway-held key is the administrator's. A new
+identifying header from a provider is relayed until the list names it.
 
 The gateway certificate must cover `api.anthropic.com` when its handler is
 active. The sandbox trust bundle must include the inspection CA. A disabled
@@ -331,7 +370,10 @@ positive input, cached input and output rates. Cache creation also requires
 any consumed category. Rates are microdollars per million tokens. Missing model
 pricing denies Anthropic and OpenAI requests before inference, with a 403 and
 nothing charged; a consumed category without a rate charges the whole
-reservation, after the output has reached the client. Explicit one-hour cache
+reservation, after the output has reached the client. An interrupted call is
+charged the same way when its stream has already reported tokens in a category
+without a rate, instead of an estimate. A pricing file should therefore carry
+both cache-write rates for any model used with prompt caching. Explicit one-hour cache
 requests, hosted billable tools, nonstandard service tiers, `context-1m`
 long-context betas in `anthropic-beta` and other unpriced extras are denied
 under a monetary cap. The pricing table has no long-context premium rate.
@@ -348,7 +390,7 @@ different approved instructions is not supported. See
 [ADR 0008](../adr/0008-selected-native-and-git-checkpoints.md).
 
 
-Copilot is pinned to 1.0.103. Launches omit the removed `--no-remote` option;
+Copilot's pinned version is in [`hack/clients/copilot/package.json`](../../hack/clients/copilot/package.json). Launches omit the removed `--no-remote` option;
 no replacement remote-session setting is imposed. `--disable-builtin-mcps`
 disables its automatic GitHub MCP integration, while the explicitly rendered
 MCP configuration still loads. `--no-auto-update` keeps the image's tested
