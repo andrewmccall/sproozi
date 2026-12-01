@@ -86,6 +86,7 @@ func (o *Owner) stop(ctx context.Context, id, operation string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
+	o.interleaveAt(stepStopBound, id)
 	_, err = o.config.Coordinator.Finalize(ctx, execution, operation)
 	switch {
 	case errors.Is(err, harness.ErrNativeTurnPending):
@@ -93,6 +94,9 @@ func (o *Owner) stop(ctx context.Context, id, operation string) (View, error) {
 		return o.Info(ctx, id)
 	case errors.Is(err, session.ErrSessionCancelled):
 		return View{}, &profile.Rejection{Code: profile.CodeConflict}
+	case err != nil && o.wasRemoved(id):
+		// Removed after the binding, which left the lock: its journal is gone.
+		return View{}, &profile.Rejection{Code: profile.CodeInvalid}
 	case err != nil:
 		o.logf("Could not stop work session %s: %v", id, err)
 		return View{}, err
@@ -122,7 +126,7 @@ func (o *Owner) bindStop(r *record, operation string) (string, error) {
 		return "", err
 	}
 	if len(r.Operations) >= maxOperations {
-		return "", &profile.Rejection{Code: profile.CodeUnavailable}
+		return "", &profile.Rejection{Code: profile.CodeOperationsFull}
 	}
 	if r.Operations == nil {
 		r.Operations = map[string]boundOperation{}
@@ -180,8 +184,11 @@ func (o *Owner) Resume(ctx context.Context, id, operation, maxDuration string) (
 	if rec == nil || rec.Phase != session.PhaseIdle || rec.PendingOperation != "" || rec.CancelOperation != "" {
 		return View{}, &profile.Rejection{Code: profile.CodeConflict}
 	}
-	if len(r.Executions) >= maxExecutions || len(r.Operations) >= maxOperations {
-		return View{}, &profile.Rejection{Code: profile.CodeUnavailable}
+	if len(r.Executions) >= maxExecutions {
+		return View{}, &profile.Rejection{Code: profile.CodeExecutionsFull}
+	}
+	if len(r.Operations) >= maxOperations {
+		return View{}, &profile.Rejection{Code: profile.CodeOperationsFull}
 	}
 	execution, err := o.resumedExecution(r, *rec, operation, cmp.Or(maxDuration, r.DeadlineChoice))
 	if err != nil {
@@ -212,6 +219,14 @@ func (o *Owner) resumedExecution(r record, last session.Record, operation, choic
 		}
 		return existing, nil
 	} else if !os.IsNotExist(err) {
+		return session.Record{}, err
+	}
+	// A new execution will commit another checkpoint: admit it as a
+	// submission is admitted (admitRetention). An adopted one above was
+	// admitted before it was created.
+	o.retention.Lock()
+	defer o.retention.Unlock()
+	if err := o.admitRetention(false); err != nil {
 		return session.Record{}, err
 	}
 	_, until, err := o.taskDeadline(CallerHome, choice, time.Now())
@@ -265,12 +280,16 @@ func (o *Owner) recoverInteractive(ctx context.Context, r record, v View) (View,
 	if err != nil {
 		return View{}, err
 	}
+	o.interleaveAt(stepRecoverExecution, r.ID)
 	if rec == nil || rec.CancelOperation == "" && rec.Phase.Starting() {
 		o.wake(r.ID)
 		return v, nil
 	}
 	if _, err = o.config.Coordinator.Recover(ctx, rec.ID); errors.Is(err, harness.ErrNativeTurnPending) {
 		o.setProblem(r.ID, problemTurnPending)
+	} else if err != nil && o.wasRemoved(r.ID) {
+		// Settled and removed since the execution was read: its journal is gone.
+		return View{}, &profile.Rejection{Code: profile.CodeInvalid}
 	} else if err != nil {
 		return View{}, err
 	} else {
@@ -359,7 +378,12 @@ func (o *Owner) settleExit(ctx context.Context, id string) (bool, error) {
 	if err != nil || r.Intent.Mode != ModeInteractive || r.Transfer != "" {
 		return false, nil
 	}
+	o.interleaveAt(stepExitRead, id)
 	rec, err := o.execution(r)
+	if err != nil && o.wasRemoved(id) {
+		// Removed since the read: nothing exited.
+		return false, nil
+	}
 	if err != nil || rec == nil || rec.Phase != session.PhaseActive || rec.Active == nil || o.config.Terminal == nil {
 		return false, err
 	}
@@ -446,7 +470,8 @@ func (o *Owner) removeKeptUploads() {
 			if _, err = o.config.Coordinator.Inspect(r.Current); os.IsNotExist(err) {
 				continue
 			}
-		} else if err != nil && !os.IsNotExist(err) {
+		} else if err != nil && !os.IsNotExist(err) && !o.wasRemoved(id) {
+			// A removed session's upload goes; read answers it invalid.
 			continue
 		}
 		o.removeUpload(id)

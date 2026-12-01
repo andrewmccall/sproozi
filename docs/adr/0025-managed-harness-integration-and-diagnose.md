@@ -18,6 +18,9 @@ Constraints found in the code:
   are launched by `native-session`, which runs as the agent's UID. Ordinary
   AgentRuns are launched by the administrator's AgentRuntime command from a
   read-only contract ConfigMap; Hermes alone uses a Sproozi launcher.
+
+  Corrected 2026-11-16: managed native sessions include GitHub Copilot CLI
+  (ADR 0048), and Claude Code AgentRuns use a Sproozi launcher too (ADR 0054).
 - Approved instructions are bound by SHA-256 through the session registry,
   placements and work owner. Codex continuity hashes the first developer
   message of the rollout against that digest.
@@ -47,10 +50,18 @@ Constraints found in the code:
   `--plugin-dir` carries the skill (`sproozi:sproozi-access`); the control
   server is the only entry in the strict MCP config. Every setting source stays
   disabled.
+
+  Corrected 2026-11-16: named MCP servers a session is granted are rendered
+  beside the control server in that config (`cmd/native-session/claude.go`; ADR
+  0001's clarification of 2026-11-14).
 - Ordinary runs: the contract always contains the control connection in the
   harness's MCP config, `sproozi-instructions.md` and `sproozi-access.md`. The
   Hermes launcher appends both to its system prompt. The administrator command
   places them for the other harnesses; the examples show how.
+
+  Corrected 2026-11-16: `claude-launch.py` appends both for Claude Code as
+  well (`internal/harness/launchfiles`; ADR 0054). The administrator command
+  places them for the remaining harnesses.
 
 Approved instructions and their digest never change. The Sproozi text travels
 beside them, so sessions started before this change still resume.
@@ -71,6 +82,11 @@ in-memory journal that forwards every record unchanged and keeps recent
 `allowed: false` records per execution: 1024 executions, 64 records each, one
 hour. `diagnose` returns `denied` with those records, or `not_observed`. It
 never infers a cause it did not record.
+
+Corrected 2026-11-20: the journal does not keep `allowed: false` records whose
+`outcome` is `unrecorded`, which the dispatcher writes when a handler wrote no
+record
+([ADR 0070](0070-gateway-routes-declare-admission-and-requests-record-one-decision.md)).
 
 **Attributed destination denials.** The proxy authenticates and revalidates a
 CONNECT before checking the destination, then audits an unknown destination as
@@ -112,6 +128,13 @@ still receive no record and no routing information.
 - The journal is lost on gateway restart. It records every refusal, including
   upstream failures the gateway reports as errors; the `reason` says which. It
   does not yet say whether access could be requested.
+
+  Corrected 2026-11-20: it did not record every refusal. The dispatcher's
+  `budget_unavailable`, `allocation_denied` and handler-less
+  `destination_denied` refusals and `LeakGuard`'s URL and header refusal had
+  no audit record; ADR 0070 records them. The Kubernetes `/mcp` shape
+  refusals and the control connection's own refusals still have none, by
+  declared decision pending review.
 - Traffic blocked before the gateway, by NetworkPolicy or a client that ignores
   the proxy, leaves no record; `diagnose` reports `not_observed`.
 - Docker home configurations must set `gateway.mcpAuthority`, and the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -106,19 +107,52 @@ func (e entry) association() project.Association {
 
 func (o *Owner) path(id, suffix string) string { return filepath.Join(o.config.Directory, id+suffix) }
 
-// ids lists the catalogue's session IDs.
+// ids lists the catalogue's session IDs. A session with a removal mark is
+// left out, even while its record is still there because the removal is
+// unfinished: nothing lists, drives or counts a session being removed.
 func (o *Owner) ids() ([]string, error) {
 	entries, err := os.ReadDir(o.config.Directory)
 	if err != nil {
 		return nil, err
 	}
+	removed := map[string]bool{}
+	for _, e := range entries {
+		if id, ok := strings.CutSuffix(e.Name(), removedSuffix); ok {
+			removed[id] = true
+		}
+	}
 	var ids []string
 	for _, e := range entries {
-		if id, ok := strings.CutSuffix(e.Name(), ".json"); ok {
+		if id, ok := strings.CutSuffix(e.Name(), ".json"); ok && !removed[id] {
 			ids = append(ids, id)
 		}
 	}
 	return ids, nil
+}
+
+// readRecord reads id's record file. A session with a removal mark reads as
+// missing, finished or not, so no action and no driver takes it up again;
+// only Remove and Open's finishing of removals look past the mark. A mark
+// that cannot be checked is that error: the record is not taken up.
+func (o *Owner) readRecord(id string) ([]byte, error) {
+	if marked, err := o.removed(id); err != nil {
+		return nil, err
+	} else if marked {
+		return nil, &fs.PathError{Op: "read", Path: o.path(id, ".json"), Err: fs.ErrNotExist}
+	}
+	return privatefs.ReadFile(o.path(id, ".json"), maxRecordBytes)
+}
+
+// recordBytes is readRecord for a command that read the session before:
+// a removed session's record, gone or being removed, is invalid, as entry
+// answers, so a removal since that read answers as one that came first. Any
+// other missing record is os.ErrNotExist.
+func (o *Owner) recordBytes(id string) ([]byte, error) {
+	b, err := o.readRecord(id)
+	if os.IsNotExist(err) && o.wasRemoved(id) {
+		return nil, &profile.Rejection{Code: profile.CodeInvalid}
+	}
+	return b, err
 }
 
 // entry reads id's record in either format.
@@ -126,17 +160,23 @@ func (o *Owner) entry(id string) (entry, error) {
 	if !CanonicalID(id) {
 		return entry{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
-	b, err := privatefs.ReadFile(o.path(id, ".json"), maxRecordBytes)
+	b, err := o.readRecord(id)
 	if os.IsNotExist(err) {
 		return entry{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
 	if err != nil {
 		return entry{}, err
 	}
+	return o.decodeEntry(id, b)
+}
+
+// decodeEntry decodes the bytes of id's record, in either format.
+func (o *Owner) decodeEntry(id string, b []byte) (entry, error) {
+	defer o.interleaveAt(stepEntry, id)
 	var probe struct {
 		Version int `json:"version"`
 	}
-	if err = json.Unmarshal(b, &probe); err != nil {
+	if err := json.Unmarshal(b, &probe); err != nil {
 		return entry{}, err
 	}
 	if probe.Version == legacyVersion {
@@ -147,13 +187,15 @@ func (o *Owner) entry(id string) (entry, error) {
 	return entry{current: &r}, err
 }
 
-// read reads id's version 2 record. A missing record is os.ErrNotExist; a
-// version 1 record is refused, since nothing executes it any more.
+// read reads id's version 2 record through recordBytes, so a removed
+// session's record is invalid and any other missing record is
+// os.ErrNotExist. A version 1 record is refused, since nothing executes it
+// any more.
 func (o *Owner) read(id string) (record, error) {
 	if !CanonicalID(id) {
 		return record{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
-	b, err := privatefs.ReadFile(o.path(id, ".json"), maxRecordBytes)
+	b, err := o.recordBytes(id)
 	if err != nil {
 		return record{}, err
 	}
@@ -227,10 +269,22 @@ func (o *Owner) save(r record) error {
 }
 
 // execution reads the coordinator's record of the session's current
-// execution, or nil when the coordinator has not received it.
+// execution, or nil when the coordinator has not received it. When the
+// execution is missing because the session was removed after r was read, it
+// answers invalid, as entry does for a removed session, rather than nil,
+// which would describe the session as preparing. Remove marks the session
+// before it deletes any journal, and the mark stays. A mark that cannot be
+// checked is that error: a missing journal then proves neither a removal
+// nor an execution not received yet.
 func (o *Owner) execution(r record) (*session.Record, error) {
 	rec, err := o.config.Coordinator.Inspect(r.Current)
 	if os.IsNotExist(err) {
+		switch marked, markErr := o.removed(r.ID); {
+		case markErr != nil:
+			return nil, markErr
+		case marked:
+			return nil, &profile.Rejection{Code: profile.CodeInvalid}
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -240,8 +294,15 @@ func (o *Owner) execution(r record) (*session.Record, error) {
 }
 
 // replay answers a repeated submission from its retained session. replayed is
-// false only when no session exists yet.
+// false only when no session exists yet. A removed session's request is a
+// conflict, so it never starts again; a mark that cannot be checked refuses
+// with that error.
 func (o *Owner) replay(id, digest string) (View, bool, error) {
+	if marked, err := o.removed(id); err != nil {
+		return View{}, true, err
+	} else if marked {
+		return View{}, true, &profile.Rejection{Code: profile.CodeConflict}
+	}
 	if _, err := os.Lstat(o.path(id, ".json")); os.IsNotExist(err) {
 		return View{}, false, nil
 	}
@@ -252,11 +313,18 @@ func (o *Owner) replay(id, digest string) (View, bool, error) {
 	if err == nil && (e.legacy != nil || e.current.IntentDigest != digest) {
 		err = &profile.Rejection{Code: profile.CodeConflict}
 	}
+	var v View
+	if err == nil {
+		v, err = o.entryView(e)
+	}
+	if err != nil && o.wasRemoved(id) {
+		// Removed since the check above: answered as if removed first.
+		err = &profile.Rejection{Code: profile.CodeConflict}
+	}
 	if err != nil {
 		return View{}, true, err
 	}
-	v, err := o.entryView(e)
-	return v, true, err
+	return v, true, nil
 }
 
 func (o *Owner) entryView(e entry) (View, error) {
@@ -307,14 +375,18 @@ func (o *Owner) List(ctx context.Context, q SessionQuery) ([]View, error) {
 			return nil, ctx.Err()
 		}
 		e, err := o.entry(id)
-		if err != nil {
-			return nil, err
+		var v View
+		if err == nil {
+			a := e.association()
+			if o.access(a) != nil || q.Project != "" && a.Project != q.Project {
+				continue
+			}
+			v, err = o.entryView(e)
 		}
-		a := e.association()
-		if o.access(a) != nil || q.Project != "" && a.Project != q.Project {
+		if err != nil && o.wasRemoved(id) {
+			// Removed since it was listed: absent, as if removed first.
 			continue
 		}
-		v, err := o.entryView(e)
 		if err != nil {
 			return nil, err
 		}
@@ -349,6 +421,13 @@ func (o *Owner) view(r record, rec *session.Record) View {
 	}
 	if v.Problem == "" {
 		v.Problem = executionProblem(*rec, r.Intent.Mode == ModeInteractive)
+	}
+	if v.Problem == "" && rec.Phase == session.PhaseIdle && startEnded(*rec) {
+		// The driver did not record why the start ended (ADR 0067).
+		v.Problem = problemRefusedUnknown
+		if o.config.Coordinator.PastDeadline(*rec) {
+			v.Problem = problemExpired
+		}
 	}
 	return v
 }
@@ -395,45 +474,135 @@ func executionProblem(rec session.Record, interactive bool) string {
 	return ""
 }
 
-// admitRetention refuses a new session once the catalogue holds maxSessions
-// records, or once what is retained, plus one checkpoint for every unsettled
-// session and for the new one, would exceed RetainedBytes.
-func (o *Owner) admitRetention() error {
+// admitRetention admits a new session (newSession) or a new execution of a
+// kept one under the retention invariant; the caller holds o.retention until
+// it has saved what it admits.
+//
+// The invariant: RetainedBytes bounds what the executor keeps under work/
+// and sessions/ (ADR 0057). Only admission checks it, and admission reserves
+// everything the admitted execution may still come to keep, at most
+// MaxCheckpointBytes each: the input workspace the coordinator retains when
+// it starts (a submission's snapshot, revision or upload) and the checkpoint
+// its stop commits. A resume's input is the session's own kept checkpoint or
+// workspace, which the coordinator keeps once by digest, so it reserves only
+// its checkpoint. An admission is refused unless what is kept now, plus the
+// reservation of every admitted execution that may still add to it, plus the
+// new one's, fits. A stop, a checkpoint commit, a cancellation and a task's
+// tail write only what was reserved and never check the bound: refusing them
+// would lose work. A session stops reserving once it is settled, so an
+// interactive session reserves its checkpoint for as long as it runs. Records
+// and journals are bounded metadata and are not reserved; a kept upload is
+// counted twice, as kept and as its session's reserved input.
+//
+// Two things sit outside the bound. A removed session's mark is not counted
+// (see removedSuffix). Scratch space is not reserved: an upload's
+// validation before admission, and a driver's capture of a revision or an
+// empty workspace after it, each write up to MaxCheckpointBytes under the
+// catalogue's directory and delete it when done. While it exists a
+// concurrent admission counts it as kept, which only refuses work sooner,
+// but the volume may briefly hold that much beyond RetainedBytes.
+//
+// The catalogue's count, maxSessions, bounds records; a resume adds none.
+func (o *Owner) admitRetention(newSession bool) error {
 	ids, err := o.ids()
 	if err != nil {
 		return err
 	}
-	if len(ids) >= maxSessions {
-		return &profile.Rejection{Code: profile.CodeUnavailable}
+	if newSession && len(ids) >= maxSessions {
+		return &profile.Rejection{Code: profile.CodeSessionsFull}
 	}
 	reserved := int64(1)
+	if newSession {
+		reserved = 2
+	}
 	for _, id := range ids {
-		if v, err := o.info(id); err == nil && !v.Phase.Settled() {
-			reserved++
+		n, err := o.reserved(id)
+		if err != nil {
+			return err
 		}
+		reserved += n
 	}
 	_, coordinated, err := o.config.Coordinator.Retained()
 	if err != nil {
 		return err
 	}
-	var own int64
-	err = filepath.WalkDir(o.config.Directory, func(_ string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
-			return walkErr
-		}
-		info, err := d.Info()
-		if err == nil {
-			own += info.Size()
-		}
-		return err
+	// A removed session's mark is not counted: otherwise an executor at its
+	// smallest bound, room for one session, could never admit another after
+	// its first removal. Drivers of other sessions write while this sums;
+	// privatefs.Usage says what their replacements and scratch contribute.
+	own, err := privatefs.Usage(o.config.Directory, func(name string) bool {
+		return strings.HasSuffix(name, removedSuffix)
 	})
 	if err != nil {
 		return err
 	}
 	if coordinated+own+reserved*o.config.MaxCheckpointBytes > o.config.RetainedBytes {
-		return &profile.Rejection{Code: profile.CodeUnavailable}
+		return &profile.Rejection{Code: profile.CodeRetentionFull}
 	}
 	return nil
+}
+
+// reserved is how many checkpoint-sized reservations session id holds: one
+// for the checkpoint an unsettled session may still commit, and one more for
+// the input the coordinator has not retained yet. A settled session and a
+// version 1 record hold none.
+//
+// A record or journal that is gone holds none, and so does one that is
+// present and read but is not valid: no coordinator operation can load an
+// invalid journal, so nothing commits a checkpoint for it, and Remove cannot
+// clear it, so failing closed would refuse all work until the volume is
+// edited by hand. A record is gone if it was listed and removed before it was
+// read, or removed during the read (a removal mark, or a missing record or
+// journal), as privatefs.Usage skips an entry removed after its directory was
+// listed. A catalogue directory that went too fails admission in Usage, which
+// admitRetention calls next.
+//
+// A record or journal that is present but cannot be read (permission,
+// ownership, I/O, too many open files, not a regular file, over its bound, a
+// removal mark that cannot be checked, a closed coordinator) fails closed:
+// the error is returned and logged, and admission refuses with it, as it does
+// when the coordinator's or the catalogue's size cannot be summed. Treating
+// "could not look" as "nothing reserved" would admit work the limit refuses.
+func (o *Owner) reserved(id string) (int64, error) {
+	if !CanonicalID(id) {
+		return 0, nil // a stray file, not a session's record
+	}
+	b, err := o.readRecord(id)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, o.unreserved(id, err)
+	}
+	e, err := o.decodeEntry(id, b)
+	if err != nil || e.legacy != nil {
+		return 0, nil // content that is not a valid record
+	}
+	rec, err := o.execution(*e.current)
+	if err != nil {
+		var rejection *profile.Rejection
+		switch {
+		case errors.As(err, &rejection) && rejection.Code == profile.CodeInvalid:
+			return 0, nil // removed since the record was read
+		case errors.Is(err, session.ErrJournalInvalid):
+			return 0, nil // content that is not a valid journal
+		}
+		return 0, o.unreserved(id, err)
+	}
+	switch {
+	case derivePhase(*e.current, rec).Settled():
+		return 0, nil
+	case rec == nil:
+		return 2, nil
+	}
+	return 1, nil
+}
+
+// unreserved logs a session whose reservation could not be determined and
+// returns the error that refuses admission.
+func (o *Owner) unreserved(id string, err error) error {
+	o.logf("Could not determine reserved storage for work session %s: %v", id, err)
+	return fmt.Errorf("work: could not determine reserved storage: %w", err)
 }
 
 // lastExit is the exit of the execution's last stopped visit, if its harness

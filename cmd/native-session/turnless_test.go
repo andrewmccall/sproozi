@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -29,13 +30,13 @@ func setTurnlessSettle(t *testing.T, d time.Duration) {
 // A first interactive Codex visit with no native journal stops promptly
 // instead of waiting until its deadline for a turn that never comes.
 func TestTurnlessFirstVisitQuiescesWithoutConversation(t *testing.T) {
-	if codexJournalExists(nativeHome) {
+	if codexJournalExists(codexHome) {
 		t.Skip("a real Codex home is present")
 	}
 	setTurnlessSettle(t, 100*time.Millisecond)
 	native := startIdleNative(t)
 	deadline := time.Now().Add(time.Minute)
-	s := &server{native: native, state: harness.NativeActive, done: make(chan struct{}),
+	s := &server{native: native, life: lifecycle{phase: phaseActive}, done: make(chan struct{}),
 		config: config{Harness: harness.NativeCodex, Deadline: deadline}, deadline: deadline}
 	if r := s.gate(); r.Error != "" {
 		t.Fatal(r.Error)
@@ -65,13 +66,13 @@ func TestTurnlessNeedsAnInteractiveFirstVisit(t *testing.T) {
 		"task":            {Harness: harness.NativeCodex, Task: "fix it"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := &server{config: c, state: harness.NativeStopping, gatedAt: time.Now().Add(-time.Second)}
+			s := &server{config: c, life: lifecycle{phase: phaseGated, gatedAt: time.Now().Add(-time.Second)}}
 			if s.isTurnless() {
 				t.Fatal("visit with a conversation counted as turnless")
 			}
 		})
 	}
-	s := &server{config: config{Harness: harness.NativeCodex}, state: harness.NativeActive}
+	s := &server{config: config{Harness: harness.NativeCodex}, life: lifecycle{phase: phaseActive}}
 	if s.isTurnless() {
 		t.Fatal("ungated visit counted as turnless")
 	}
@@ -191,11 +192,11 @@ func TestClaudeCompletedTurnSurvivesSettledTerminalInput(t *testing.T) {
 	}
 	quiet := time.Now().Add(-time.Minute)
 	c.lastHook = quiet
-	s := &server{claude: c, inputGeneration: 3, state: harness.NativeActive, lastInputAt: time.Now()}
+	s := &server{claude: c, inputGeneration: 3, life: lifecycle{phase: phaseActive}, lastInputAt: time.Now()}
 	if s.claudeTurnReady() {
 		t.Fatal("ungated fresh input accepted the earlier Stop")
 	}
-	s.state, s.gatedAt = harness.NativeStopping, time.Now()
+	s.life.phase, s.life.gatedAt = phaseGated, time.Now()
 	if s.claudeTurnReady() {
 		t.Fatal("unsettled input accepted the earlier Stop")
 	}
@@ -219,7 +220,7 @@ func TestQuiesceReportsWhatItWaitsForWithoutStopping(t *testing.T) {
 	t.Cleanup(func() { quiesceWait = previous })
 	native := startIdleNative(t)
 	deadline := time.Now().Add(time.Minute)
-	s := &server{native: native, state: harness.NativeActive, threadID: selected, done: make(chan struct{}),
+	s := &server{native: native, life: lifecycle{phase: phaseActive}, threadID: selected, done: make(chan struct{}),
 		config: config{Harness: harness.NativeCodex, ThreadID: selected, Deadline: deadline}, deadline: deadline}
 	r := s.quiesce()
 	if r.Error != "" || r.State != harness.NativeStopping || r.Waiting == "" {
@@ -235,11 +236,42 @@ func TestQuiesceReportsWhatItWaitsForWithoutStopping(t *testing.T) {
 	}
 }
 
+// The Stop hook is the only report that a Claude Code turn ended; the
+// transcript is read only after it. A Stop that never arrives, such as a hook
+// killed by Claude Code's hook timeout before it reported, leaves the turn
+// running: each stop waits its bound, reports what it waits for and leaves
+// the harness running. Only a later turn's Stop, a forced stop or the
+// execution deadline ends that.
+func TestClaudeMissedStopLeavesTheTurnRunning(t *testing.T) {
+	previous := quiesceWait
+	quiesceWait = 200 * time.Millisecond
+	t.Cleanup(func() { quiesceWait = previous })
+	native := startIdleNative(t)
+	deadline := time.Now().Add(time.Minute)
+	s := &server{native: native, life: lifecycle{phase: phaseActive}, done: make(chan struct{}),
+		config: config{Harness: harness.NativeClaude, ThreadID: selected, Deadline: deadline}, deadline: deadline}
+	s.claude.id = selected
+	if err := s.claude.accept(claudeHook{Event: claudePromptSubmit}, 0); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		r := s.quiesce()
+		if r.Error != "" || r.State != harness.NativeStopping || r.Waiting != "the current Claude Code turn to finish" {
+			t.Fatalf("stop after a missed Stop: %+v", r)
+		}
+	}
+	select {
+	case <-native.Done():
+		t.Fatal("a stop ended the harness without a completed turn")
+	default:
+	}
+}
+
 // A resumed Claude visit with no new prompt keeps its restored conversation:
 // a stop needs no new turn once any terminal input has settled.
 func TestClaudeResumedVisitWithoutPromptStopsAsRestored(t *testing.T) {
-	s := &server{config: config{Harness: harness.NativeClaude, ThreadID: selected}, state: harness.NativeStopping,
-		gatedAt: time.Now()}
+	s := &server{config: config{Harness: harness.NativeClaude, ThreadID: selected},
+		life: lifecycle{phase: phaseGated, gatedAt: time.Now()}}
 	if !s.claudeRestoredUnchanged() {
 		t.Fatal("resumed visit without input is not its restored conversation")
 	}
@@ -257,7 +289,7 @@ func TestClaudeResumedVisitWithoutPromptStopsAsRestored(t *testing.T) {
 	if s.claudeRestoredUnchanged() {
 		t.Fatal("a submitted prompt still counts as the restored conversation")
 	}
-	first := &server{config: config{Harness: harness.NativeClaude}, state: harness.NativeStopping}
+	first := &server{config: config{Harness: harness.NativeClaude}, life: lifecycle{phase: phaseGated}}
 	if first.claudeRestoredUnchanged() {
 		t.Fatal("a first visit has no restored conversation")
 	}
@@ -297,6 +329,83 @@ func TestEveryManagedKindHasAnAdapter(t *testing.T) {
 		if _, err := adapterFor(kind); err != nil {
 			t.Errorf("managed harness %q has no supervisor adapter; add one to nativeAdapters in "+
 				"cmd/native-session/launch.go", kind)
+		}
+	}
+}
+
+// optionalAdapterFields are the nativeAdapter functions a managed kind may
+// leave unset, each with what leaving it unset means. Every other function
+// field is required, including one added later unless it is named here.
+var optionalAdapterFields = map[string]string{
+	"completion": "the harness reports no lifecycle diagnostics in status; only Claude Code's hooks give any",
+}
+
+// adapterProblems names each required function a supervisor adapter leaves
+// unset.
+func adapterProblems(adapter nativeAdapter) []string {
+	var missing []string
+	fields, values := reflect.TypeFor[nativeAdapter](), reflect.ValueOf(adapter)
+	for i := range fields.NumField() {
+		f := fields.Field(i)
+		if f.Type.Kind() == reflect.Func && values.Field(i).IsNil() && optionalAdapterFields[f.Name] == "" {
+			missing = append(missing, f.Name)
+		}
+	}
+	return missing
+}
+
+// requireCompleteAdapters stops a record test before it calls a managed
+// kind's adapter that is missing or leaves a required function unset: the
+// nil call would panic and hide every other test's report in this package.
+func requireCompleteAdapters(t *testing.T, consequence string) {
+	t.Helper()
+	for _, kind := range harness.ManagedKinds() {
+		if adapter, err := adapterFor(kind); err != nil || len(adapterProblems(adapter)) != 0 {
+			t.Fatalf("managed harness %q has no supervisor adapter with every required function, so %s; "+
+				"TestEveryManagedKindHasAnAdapter and TestEveryAdapterSetsEveryRequiredFunction name what to add",
+				kind, consequence)
+		}
+	}
+}
+
+// Every managed kind's supervisor adapter sets every function the supervisor
+// calls without checking, so a partly filled adapter fails here rather than
+// panicking at activation or stop in a sandbox.
+func TestEveryAdapterSetsEveryRequiredFunction(t *testing.T) {
+	fields := reflect.TypeFor[nativeAdapter]()
+	for name := range optionalAdapterFields {
+		if f, ok := fields.FieldByName(name); !ok || f.Type.Kind() != reflect.Func {
+			t.Errorf("optionalAdapterFields names %q, which is not a function of nativeAdapter; remove it", name)
+		}
+	}
+	for _, kind := range harness.ManagedKinds() {
+		adapter, err := adapterFor(kind)
+		if err != nil {
+			continue // TestEveryManagedKindHasAnAdapter reports it.
+		}
+		for _, name := range adapterProblems(adapter) {
+			t.Errorf("managed harness %q's supervisor adapter has no %s; set it in nativeAdapters in "+
+				"cmd/native-session/launch.go, or, if leaving it unset has a meaning, name it with that meaning in "+
+				"optionalAdapterFields", kind, name)
+		}
+	}
+	want := []string{"prepare", "observe", "turnless", "waiting", "finish", "settle"}
+	if got := adapterProblems(nativeAdapter{}); !slices.Equal(got, want) {
+		t.Errorf("an empty adapter misses %v; want the required functions %v", got, want)
+	}
+}
+
+// Each adapter launches the registry's executable for its kind, so the
+// supervisor keeps no path of its own.
+func TestAdaptersLaunchTheRegistryExecutable(t *testing.T) {
+	for _, kind := range harness.ManagedKinds() {
+		adapter, err := adapterFor(kind)
+		if err != nil {
+			continue
+		}
+		if want := harness.NativeExecutable(kind); want == "" || adapter.executable != want {
+			t.Errorf("managed harness %q launches %q, but its Executable in internal/harness/registry.go is %q",
+				kind, adapter.executable, want)
 		}
 	}
 }

@@ -25,16 +25,22 @@ later idempotent-delivery rework described below was never released.
 - **Authentication.** `X-Sproozi-Signature: sha256=<hex>` over
   `timestamp || rawBody`, with `X-Sproozi-Timestamp` in Unix seconds within a
   five-minute window. The key was the `hmac-key` entry of a Secret of at least
-  32 bytes, read only from `sproozi-webhooks`
-  ([ADR 0022](../../adr/0022-webhook-hmac-secrets-in-own-namespace.md)).
+  32 bytes, read only from `sproozi-webhooks`. That
+  kept the keys out of `sproozi-system`, which holds the provider credentials
+  and the GitHub App key, so a flaw in the receiver, which was reachable before
+  authentication, could not read them.
 - **Body.** `{"id": "...", "eventContext": {"k": "v"}}`, at most 512 KiB.
 - **Result.** An AgentRun with the fixed task `Process incoming webhook event`,
   the template's runtime and policy, every capability the policy allowed, and
   the event context as untrusted input.
 - **Replay protection.** One ConfigMap per accepted event in
   `sproozi-webhook-state`, kept for two replay windows after the event's
-  timestamp and swept once per window
-  ([ADR 0017](../../adr/0017-runtime-admission-and-replay-retention.md)).
+  timestamp and swept once per window: the sweep listed records by label in
+  pages and deleted expired ones with UID and resource-version preconditions,
+  so concurrent replicas did not conflict, and it kept a record whose expiry was
+  missing or unreadable, which kept blocking its event
+  ([ADR 0017](../../adr/README.md#removed), removed; its last text is linked
+  there).
 - **Limits.** Headers 64 KiB read within 10 s, whole request 45 s, response
   45 s, idle keep-alive 60 s.
 

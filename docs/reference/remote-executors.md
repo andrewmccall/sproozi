@@ -77,16 +77,22 @@ client certificate. Whatever context you use, the executor sees the
 
 The service and the executor upgrade together. A placement request that fails
 answers with one of these codes; status and messages never carry the
-executor's own error text.
+executor's own error text. The one exception is a `refused` answer's
+`reason`, which names the AgentRun and its `Ready` condition, or the
+AgentRuntime and the rule it breaks. A session the
+executor owns also shows its owner, in its problem, the cause of an end only
+an administrator can clear, which names the agent namespace and a Pod label;
+that is the session's own owner, so it is shown.
 
 | Code | HTTP status | Meaning |
 | --- | --- | --- |
 | `invalid_request` | 400, 404, 413, 415 | The request is malformed or names the wrong placement. |
-| `denied` | 401, 403, 426 | The token or the Kubernetes user was refused. |
+| `denied` | 401, 403, 426 | The token or the Kubernetes user was refused, or the launch is not allowed: the template is not managed or its instructions differ from the executor's, the policy does not allow its capabilities or allowances, or its deadline is past a cap. An `activate` or `attach` is not denied for `RuntimeInvalid` because its AgentRuntime was edited since its Pod was built ([ADR 0077](../adr/0077-runtime-rules-gate-the-building-of-a-pod.md)), and an attached terminal is not cut for it. An edit that also breaks the policy's resource bounds (a limit removed or raised, a container added) still fails the run with `ResourceLimitExceeded`, and denies `activate` and `attach`. |
 | `conflict` | 409 | The request conflicts with what the executor holds for that execution. |
 | `expired` | 410 | The execution's deadline has passed. |
 | `unsupported` | 422 | The executor cannot take this launch, such as a profile it does not keep. |
 | `unavailable` | 503 | The executor could not answer. A stop is then unproven: the session becomes `unknown-stop` until `recover` or another `stop` proves it. |
+| `refused` | 409 | Only `prepare`: the executor can never prepare this launch, because what it would start from has ended, such as an AgentRun that failed, was deleted or lost its registration before its Pod, or because, for a launch the executor has not registered yet, its AgentRuntime cannot launch a sandbox for it: it breaks a [container validation rule](agentruntime.md#container-validation-rules), names another harness than the executor's, or lacks the [managed shape](agentruntime.md#managed-native-sessions). The executor checks the runtime only after everything `denied` covers, so a denied caller never learns about it. Its `reason` field says why, in at most 512 printable bytes. Repeating it never helps: the service ends the start, keeping the session's work, and `resume` continues it ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). A service older than this code reports it as unavailable. |
 | `turn_pending` | 503 | A stop is still waiting for the agent's turn, about two minutes after it asked. Its `waiting` field says what for, in at most 160 printable bytes. The session stays `stopping`, as on this machine, and `stop`, `move` or `recover` again keeps waiting. |
 
 A code this Sproozi does not know counts as `unavailable`, so a stop is never
@@ -94,6 +100,108 @@ taken as proven. The message names the code and says `the executor is probably
 newer than this Sproozi, so update Sproozi and restart its service`. A service
 too old to know `turn_pending` reports `profile: invalid response` instead and
 records `unknown-stop`; update the service, then `recover` resumes the stop.
+
+### Cancelling a preparation
+
+`abort-preparation` cancels a visit whose `prepare` never answered with an
+incarnation, for example because its run waits under a concurrency cap. The
+request carries only the launch, as `inspect` does; an incarnation or a
+checkpoint is `invalid_request`. It is authorized like every placement
+action and is never `expired`: cancelling is accepted after the deadline.
+Success means no agent for that launch runs or can start; the answer has no
+fields besides `version`. One request waits at most 30 seconds once no
+other operation on the same visit holds it, under the service's 2-minute
+wait for it ([request timeouts](#request-timeouts-and-dropped-connections)); a Pod that uses its whole termination grace is seen to
+stop only by a later request. If the executor cannot prove the abort
+by then, because the controller has not ended the cancelled run or a Pod's
+agent container has not been seen to stop, it answers `503 unavailable`.
+The session stays `unknown-stop`, and `recover` sends the same request
+again, which resumes the abort. It answers `409 conflict` for a visit that
+may already have run (active, stopping or stopped), and when an
+administrator deleted the visit's registration or replaced its run
+([session commands](session-commands.md#status-and-listing-output)).
+
+| Service | Executor | What happens |
+| --- | --- | --- |
+| This release | This release | `abort-preparation`; the session ends `cancelled`. |
+| This release | Older | The executor answers `404 invalid_request`. The service inspects the visit as before: one never registered is `cancelled`, one already prepared is aborted, one active or in an unknown state is refused as not a preparation, and one still preparing stays `unknown-stop` with `the remote executor cannot abort a preparation that has not reported its Pod; it is older than this Sproozi`. Update the executor, then `recover`. |
+| Older | This release | The service never sends `abort-preparation`; nothing changes. |
+
+### Noticing an exit
+
+`exited` asks whether the agent of an active visit that home moved to the
+cluster exited by itself or at its deadline. Home's service asks every five
+seconds for each such session, and before an `attach`; when the answer is yes
+it stops the session through the ordinary `stop`, which keeps what
+[native control](native-control.md#what-a-stopped-visit-keeps) describes and
+records the exit. The request carries the launch and its incarnation, as
+`stop` does; a checkpoint is `invalid_request`. It is authorized like every
+placement action and is never `expired`: an agent that exited at its deadline
+is still reported. The answer is `{"version":1,"exited":true}`, or no
+`exited` field when the agent still runs, another operation on the visit,
+such as a stop, is in progress, or the visit is stopping, stopped
+or not yet active. It answers `409 conflict` for another incarnation, and
+`422 unsupported` when the executor's placement cannot observe exits.
+
+| Service | Executor | What happens |
+| --- | --- | --- |
+| This release | This release | `exited`; a session whose agent exited is stopped within about five seconds and shows `failed` or `retained` with its exit. |
+| This release | Older | The executor answers `404 invalid_request`. The service reads it, and `unsupported`, as no exit, logs nothing, and stops asking until it next connects to the executor: after a failed request, or before its executor token expires. The session stays `active` until `stop`, as before. |
+| Older | This release | The service never sends `exited`, and no other answer carries the field; nothing changes. |
+
+## Request timeouts and dropped connections
+
+Each request waits as long as the executor may take over it, plus a minute for
+the answer to arrive
+([ADR 0036](../adr/0036-remote-executors-through-kubeconfig-contexts.md#amendment-a-stop-outlives-its-request-2026-11-16)).
+
+| Request | The executor takes at most | The client waits |
+| --- | --- | --- |
+| Placement `stop`; owner `stop` and `recover` | 9 minutes 43 seconds: two 2-minute waits for a first visit's conversation and turn, the supervisor's 30-second wait for the agent to quit, 3 seconds after killing one that did not, and 10 seconds for its reply to be read ([native control](native-control.md)), then 5 minutes to end the container (at most 1 minute), seal usage and capture the checkpoint | 10 minutes 43 seconds |
+| Placement `prepare` | 2 minutes for an interactive visit's Pod to run, plus sending and restoring the checkpoint | 8 minutes |
+| Placement `abort`; owner `cancel` | The Pod's termination grace period, 30 seconds by default, and sealing usage. A wait for a deleted Pod's agent container to be seen to stop ends after 90 seconds, as on a lost node; the cancellation is then `unknown-stop`, and `recover` waits again ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)) | 2 minutes |
+| Placement `abort-preparation` | 30 seconds once no other operation on the same visit holds it ([cancelling a preparation](#cancelling-a-preparation)) | 2 minutes |
+| Everything else, including placement `exited`, and the wait for an `attach` to be admitted | A few API calls | 45 seconds |
+
+A stop still waiting for the turn answers `turn_pending` about two minutes
+after it asked (four for a first visit), well inside the client's wait.
+
+When the connection drops or the client gives up during a stop, because the
+laptop closed, the port-forward broke or the user pressed Ctrl-C, the executor
+carries the stop on to its outcome, for at most the time in the table. The
+session meanwhile reads `unknown-stop` at home, or `stopping` on the
+executor. Repeat `stop`, or run `recover`, with the same operation: the retry
+waits for the stop in progress and returns its result, the same checkpoint an
+uninterrupted stop keeps. `stop --remote` does this by itself after up to
+three dropped connections in a row. `cancel` still interrupts the stop at
+once. Other requests end with their connection and are retried the same way;
+none loses state. A load balancer in front of the API server that cuts idle
+connections (often after four minutes) can end a stop's request early in the
+same way: the stop still finishes on the executor.
+
+### Restarts and rollouts
+
+On `SIGTERM` the executor stops accepting requests, gives those in flight 10
+seconds and closes their connections, attachments included. It then waits up
+to 9 minutes 43 seconds for the stops it carries on and refuses new ones,
+interrupts any still running, waits up to 15 seconds for them to return, and
+exits. For a stop in flight at a rollout to finish, set the executor Pod's
+`terminationGracePeriodSeconds` above 608 seconds; the
+[examples](../../examples/portable-workflows/kubernetes/owner.yaml) set 620.
+With less, the kubelet kills the executor at the grace period. That is
+safe, since nothing half-written is kept, but like an interrupted stop it
+loses the reply of an agent's stop in flight: a Claude Code visit then keeps
+the checkpoint it started from; a Codex visit whose supervisor finished the
+handoff is stopped gracefully by the retry, which captures its conversation
+([native control](native-control.md#exit-reports)). The
+executor logs `Interrupted stops still running after … at shutdown; repeat
+each stop to finish it` when it had to interrupt any, and `Exited without
+closing the placement: …` when one still ran 15 seconds later.
+
+Stops of one visit with the same launch and incarnation share one run: a
+repeated stop while one runs gets that one's answer. An abort that names
+another incarnation answers `conflict` only once the visit's stop ends, which
+can be after home's two-minute wait for an abort.
 
 ## Interactive sessions
 
@@ -113,7 +221,8 @@ Codex and Claude Code on one cluster are two executors, one per namespace
 Owner requests are `POST` to `/work/ACTION` with a JSON body, over the same
 TLS connection as the placement protocol, and answer JSON: the session's
 status, or `{"error":"CODE"}` with the codes and HTTP statuses
-[above](#placement-outcomes) (`turn_pending` excepted).
+[above](#placement-outcomes) (`turn_pending` excepted), or one of the codes
+of a [full executor](#retention).
 
 | Action | Body | Answer |
 | --- | --- | --- |
@@ -121,6 +230,7 @@ status, or `{"error":"CODE"}` with the codes and HTTP statuses
 | `stop` | `id`, `operationId` | The session after a graceful stop that waits for the current turn: `retained`, or `failed` when the agent exited with a failure. `stopping`, with a `problem`, while it still waits; repeat the request with the same operation, or `cancel`. |
 | `resume` | `id`, `operationId`, optional `maxDuration` | The session with a new execution (`executionId`) that continues from the last checkpoint, or from the starting workspace when it stopped before any conversation. |
 | `attach` | One line `{"id":"..."}`, then terminal frames | A stream of terminal frames (below). |
+| `remove` | `id`, optional `pullFinished` | `{"id":"..."}` once the executor keeps nothing of the session ([removing sessions](#removing-sessions)). Tasks too. |
 | `cancel`, `recover`, `info`, `list` | as for tasks | as for tasks |
 
 Each `operationId` is a UUID the caller keeps for retries: repeating a `stop`
@@ -140,6 +250,27 @@ empty keeps the submission's choice. The executor's `maxDuration` caps it, so
 An interactive session does not recover by itself. When the executor cannot
 prove a stop or seal usage, the session stays `unknown-stop` or
 `unknown-usage`, after a restart too, until `recover` retries it once.
+
+A stop's last fixed command ends the sandbox's checkpoint helper. When that
+command's reply is lost, the executor reads the Pod for up to 15 seconds,
+since the kubelet reports a container's end about a second late. If the Pod
+shows the helper's container terminated with code 0, or the Pod is gone, the
+stop is complete, and the executor logs `Treated the finish of the checkpoint
+helper in Pod NAMESPACE/NAME as done, because …` with the lost command's
+error ([ADR 0068](../adr/0068-a-lost-finish-is-proven-by-the-helpers-end.md)).
+Otherwise the session stays `unknown-stop`, and `recover` (or, for a task,
+the executor's next retry) completes it once the helper has ended, whatever
+its exit code. The wait comes out of the stop's own time: the exit sweep
+gives one session 30 seconds for the check and the whole stop, and a stop
+that runs out of time stays unproven. While it waits, other commands on the
+same session wait too. A failed fixed command's error in the executor's log
+names the command, its container and what the exec reported, such as
+`placement: fixed command unavailable: checkpoint finish in container
+checkpoint: command terminated with exit code 137`, on one line of at most
+512 bytes. It never includes the exec request or its URL, which carries the
+command's arguments, or the command's output: a failed exec request is
+reported as `Post request: ` and the connection's error. Text the API server,
+kubelet or container runtime returned is kept as it comes.
 
 ### Starting from an approved repository or an upload
 
@@ -179,6 +310,109 @@ before either. Ending an attachment never stops the session.
 `attach` answers `conflict` before streaming when the session is not
 `active`, and `unsupported` when the server cannot stream both ways.
 
+### Retention
+
+`retainedBytes` bounds what the executor keeps under `directory/work` and
+`directory/sessions`; 1024 bounds its sessions. Only admitting new work
+checks them: a submission (`run`, with or without an upload) and a `resume`.
+Admission reserves what the work may still come to keep, `maxCheckpointBytes`
+each: a submission its input workspace and its checkpoint, a resume its
+checkpoint, since it starts from one the executor already keeps. It is
+refused while what is kept, plus the reservations of every session not yet
+`retained`, `failed`, `cancelled`, `exporting` or `pulled` (two for one whose
+first visit has not started, one after), plus its own, would exceed
+`retainedBytes`. A running interactive session therefore reserves a
+checkpoint until it stops. A stop, a cancellation and a task's completion are
+never refused for space: what they keep was reserved, and refusing them would
+lose work.
+
+Admission fails closed when it cannot check the bound. A session whose
+record (`directory/work`) or journal (`directory/sessions`) is there but cannot
+be read is not taken to reserve nothing: the submission or resume is refused
+as `unavailable`, and nothing changed. The causes are a file the executor
+cannot open or read (wrong owner, permission bits that allow group or other
+access, I/O errors, too many open files), a file that is not a regular file
+(a directory, a symbolic link), a file over its size bound, and a coordinator
+that is closed. The executor's log names the work session:
+`Could not determine reserved storage for work session <id>`. Restore the
+file's owner and mode (private to the executor's user) or the storage, then
+repeat the request. `remove` cannot clear such a session: it reads the record
+and journal first and fails the same way.
+
+These reserve nothing and do not refuse: a session removed while admission
+counts, and a record or journal that reads but is not valid (it does not
+parse, has trailing data, names another session or, for a journal, another
+execution, or fails its checks). Nothing
+can commit a checkpoint for such a session.
+
+Outside the bound: removal marks (below), and scratch space. Validating an
+upload before admission, and capturing a revision or an empty workspace for
+a task after it, each write up to `maxCheckpointBytes` under
+`directory/work` and delete it when done; a concurrent admission counts that
+as kept, but the volume may briefly hold that much beyond `retainedBytes`.
+
+At the smallest `retainedBytes`, twice `maxCheckpointBytes`, a submission is
+admitted only when the executor keeps nothing, so it keeps one session, and a
+resume only when that session's workspace, checkpoint and metadata fit in one
+`maxCheckpointBytes`: a larger session can be removed but not resumed there.
+
+| Code | HTTP status | Meaning |
+| --- | --- | --- |
+| `sessions_full` | 507 | The executor keeps 1024 sessions. Remove some, then retry. |
+| `retention_full` | 507 | What the executor keeps and has reserved leaves no room for this submission or resume. Remove sessions, stop running ones, or raise `retainedBytes`, then retry. |
+| `executions_full` | 507 | A `resume` of a session that has had 256 executions. Pull it, or start new work. |
+| `operations_full` | 507 | A `stop` or `resume` of a session with 1024 bound operations. Cancel it, or pull it once stopped. |
+
+Nothing changed when any of these answers, and repeating the request does
+not help until something changes. Hermes reads the same text from
+`sproozi_run`. A Sproozi older than these codes reports them as
+`unavailable`.
+
+### Removing sessions
+
+`remove` deletes a session the executor no longer needs: its record, its
+executions' journals, and the workspaces, checkpoints and profiles no other
+session names. Profiles the placement keeps by digest stay. Only the home
+principal removes; the work token gets `403`. The body is `id`, the
+session's, and `pullFinished`, which a pulled session needs.
+
+| Phase | `remove` |
+| --- | --- |
+| `retained`, `failed`, `cancelled` | Removed. |
+| `pulled` | Removed when `pullFinished` is `true`, otherwise `conflict`. Once removed, the executor answers neither `info` nor `claim` for it, so a home whose claim reply was lost could never finish its pull. `sproozi rm ID --remote` sends it only after this machine's service reports the session as its own. |
+| `preparing`, `activating`, `active`, `stopping` | `conflict`: wait for it to start or finish, or cancel it; an interactive session can also be stopped. A task is `active` while its turn runs and `stopping` only while its answer is recorded. |
+| `unknown-stop`, `unknown-usage`, `cancelling` | `conflict`: `recover` it first. |
+| `exporting` | `conflict`: finish the pull first. |
+| Any, while a session whose first visit has not started names it in `workspaceFrom` | `conflict`: that session's start reads this one's checkpoint. Wait for it to start, or cancel it. |
+| A version 1 record (`retained`, `cancelled`, `pulled`) | Removed with the checkpoint it kept, `pulled` with `pullFinished`; `exporting` answers `conflict`. |
+
+A removed session leaves a mark of about 50 bytes, outside `retainedBytes`
+and the session count, so its ID never starts again: a `run` that repeats its
+`requestId` answers `conflict`. A `run` whose `workspaceFrom` names it answers
+`invalid_request`, also when the removal lands while the `run` is still
+reading it; a `run` the executor kept before the removal began keeps the
+source instead (the `workspaceFrom` row above). Removing it again answers
+`{"id":"..."}`. An ID the executor never held answers `invalid_request`, and
+so does every other command on a removed session (`info`, `recover`, `stop`,
+`resume`, `cancel`, `attach`, `begin`, `claim`); `list` leaves it out. A
+command that reads the session after its removal began answers the same,
+whatever it read before. One whose last read of the session came before the
+removal answers from that read: `recover` of a `retained` session that is
+then removed returns it `retained`. If the executor cannot check a session's
+mark, for example because its catalogue directory cannot be read, the
+command answers `unavailable` rather than treating the session as removed or
+kept.
+
+Removal does not wait for other sessions: it takes only the removed
+session's executions, and waits at most five seconds for an operation on one
+of them before it answers `unavailable`; repeat it. The mark is written
+first, then the journals and the record go, and the mark shrinks last; after
+a crash the executor finishes the removal before it starts any session. A
+removal it cannot finish is logged (`Could not finish removing work session
+ID`) and the executor starts anyway; the session is not listed or run, and
+`remove` retries it. A pulled session can be removed only while the machine
+that pulled it still holds it: remove the cluster's record first.
+
 ### Agents that exit by themselves
 
 Every 15 seconds the executor checks each active interactive session's Pod.
@@ -186,9 +420,19 @@ When the agent's native container has ended, the executor stops the session
 through the ordinary stop, which reads the
 [exit report](native-control.md#exit-reports) and keeps the conversation of a
 completed Codex turn. A stopped container never proves a completed Claude Code
-turn, so a Claude Code session keeps no turns from that visit: the workspace
-it started from after a first visit, its previous checkpoint after a resumed
-one. The session then shows `failed` with its `exit` (code, cause
+turn, so a Claude Code session keeps no turns from that visit, even one whose
+earlier stop bound its conversation and was waiting for its turn: the
+workspace it started from after a first visit, its previous checkpoint after a
+resumed one. A Codex conversation the capture helper refuses, such as a turn
+the agent left unfinished, is kept the same way, and the executor logs the
+discard. A capture that fails otherwise fails the stop and leaves the
+session stopping: the sweep acts only on active sessions, so
+`sproozi stop ID --remote` or `sproozi recover ID --remote` retries it.
+With a runtime image older than the helper's result codes, a refused Codex
+conversation fails the stop on every such retry instead, as before; update
+the image, or `cancel` the session
+([what a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps)).
+The session then shows `failed` with its `exit` (code, cause
 and last output lines) for a nonzero exit, or `retained`. An `attach` to such
 a session stops it the same way and answers `conflict`. The executor needs
 `get` on `pods/log` in `sproozi-agents` to read the report.

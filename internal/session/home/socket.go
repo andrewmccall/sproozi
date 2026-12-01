@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -333,6 +334,11 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 		}
 		return
 	}
+	// Named before the command runs, which may retire the execution it names.
+	subject := q.ID
+	if q.Action != ActionSessions {
+		subject = s.sessionOf(q.ID)
+	}
 	var status Status
 	var sessions []Status
 	switch q.Action {
@@ -367,14 +373,14 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 	case ActionSessions:
 		sessions, err = s.Sessions(work.SessionQuery{Project: q.Project})
 	case ActionRemove:
-		status, err = s.Remove(q.ID)
+		status, err = s.Remove(ctx, q.ID)
 	}
 	response := Response{Sessions: sessions}
 	if status.ID != "" {
 		response.Status = &status
 	}
 	if err != nil {
-		err = needsRecovery(err, q.ID, s.continueCommand(q))
+		err = needsRecovery(err, subject, s.continueCommand(q))
 		response.Error = err.Error()
 		response.Rejected = errors.Is(err, ErrRejected)
 		if unknown, ok := s.unknownSession(q, err); ok {
@@ -403,14 +409,84 @@ func needsRecovery(err error, id, continueWith string) error {
 		return rejectedError(fmt.Sprintf("%v; run \"sproozi recover %s\" to finish the cancellation", err, id))
 	case errors.Is(err, session.ErrSessionCancelled):
 		return cancelledProblem(id)
+	case errors.Is(err, session.ErrEndUnproven):
+		return unprovenProblem(id, err)
+	case errors.Is(err, session.ErrStartRefused):
+		return refusedProblem(id, err)
+	case errors.Is(err, session.ErrDeadlinePassed):
+		return deadlineProblem(id)
 	}
 	return err
 }
 
+// unprovenProblem says a start or move reached its deadline, or was refused
+// by its destination, but could not be ended yet, because the placement has
+// not shown that nothing runs at the destination, and how each way on works
+// (ADRs 0060 and 0067).
+func unprovenProblem(id string, err error) error {
+	why, unproven := fmt.Sprintf("session %s reached its deadline before it started", id), err.Error()
+	var refused *session.StartRefused
+	if errors.As(err, &refused) {
+		// The refusal leads the reply; what is unproven follows once.
+		why = fmt.Sprintf("session %s can never start at its destination: %s", id, refusalReason(err))
+		unproven = strings.TrimSuffix(unproven, ": "+refused.Error())
+	}
+	return rejectedError(fmt.Sprintf("%s, but %s; repeat the command "+
+		"once Docker or the cluster is reachable to end the start with the work kept, or run \"sproozi cancel %s\", "+
+		"which records the cancellation now and finishes it once the placement can show that nothing runs there",
+		why, strings.TrimPrefix(unproven, "session: "), id))
+}
+
+// refusalReason is the reason of the placement's refusal err carries, or
+// what it says without one; "" when err carries none.
+func refusalReason(err error) string {
+	var refused *session.StartRefused
+	if !errors.As(err, &refused) {
+		return ""
+	}
+	if refused.Reason == "" {
+		return strings.TrimPrefix(session.ErrStartRefused.Error(), "session: ")
+	}
+	return refused.Reason
+}
+
+// refusedProblem says the destination refused a start or move for good, so
+// the session stopped with its work kept, and names the one command that
+// continues it (ADR 0067).
+func refusedProblem(id string, err error) error {
+	return rejectedError(fmt.Sprintf("session %s can never start at its destination: %s, so it is stopped with its "+
+		"work kept; continue it on this machine with \"sproozi resume %s\"", id, refusalReason(err), id))
+}
+
+// deadlineProblem says a start or move reached its deadline first, so the
+// session stopped with its work kept, and names the one command that
+// continues it (ADR 0060).
+func deadlineProblem(id string) error {
+	return rejectedError(fmt.Sprintf("session %s reached its deadline before it started, so it is stopped with its "+
+		"work kept; continue it on this machine with \"sproozi resume %s\", which gives it a new deadline", id, id))
+}
+
 // cancelledProblem says a cancelled session cannot continue and how to remove it.
 func cancelledProblem(id string) error {
-	return rejectedError(fmt.Sprintf("session %s was cancelled, so it cannot be stopped or resumed; remove it with "+
-		"\"sproozi rm %s\", and start new work with \"sproozi run\"", id, id))
+	return problem(id, state{phase: Phase(session.PhaseCancelled)})
+}
+
+// sessionOf is the session a refusal names for id: the session itself, or,
+// for the current execution of a catalogued session, that session, so a
+// command names the same session whichever ID it was given. An execution its
+// session no longer records, or that has none, is named as given.
+func (s *Service) sessionOf(id string) string {
+	if _, err := s.readCatalog(id); !os.IsNotExist(err) {
+		return id
+	}
+	execution, err := s.coordinator.Inspect(id)
+	if err != nil || execution.Session == "" {
+		return id
+	}
+	if owner, err := s.readCatalog(execution.Session); err == nil && owner.Current == id {
+		return execution.Session
+	}
+	return id
 }
 
 // continueCommand names the command that keeps waiting for a request's
@@ -422,7 +498,7 @@ func (s *Service) continueCommand(q Request) string {
 	case ActionMove:
 		return ActionRecover
 	}
-	execution, _, err := s.resolveSession(q.ID)
+	execution, _, err := s.resolveSession(q.ID, q.Action)
 	if err != nil {
 		return ActionRecover
 	}

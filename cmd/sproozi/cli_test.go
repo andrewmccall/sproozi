@@ -169,7 +169,7 @@ func TestUsageErrorsExitTwoBeforeReadingAnything(t *testing.T) {
 		`unknown command "stat"; did you mean "status"?`:            {"stat"},
 		`unknown command "start"`:                                   {"start"},
 		"sessions does not accept --jsn; did you mean --json?":      {"ls", "--jsn"},
-		"--harness must be codex, claude-code or copilot":           {"run", "--harness", "bogus"},
+		"--harness must be " + harness.ManagedKindList():            {"run", "--harness", "bogus"},
 		"status needs a session ID":                                 {"status"},
 		"--task applies only to a --remote run":                     {"run", "--task", "x"},
 		"a --remote run does not take agent arguments":              {"run", "--context", "c", "--task", "x", "--", "-x"},
@@ -387,6 +387,21 @@ func TestSessionPrefixesAndRetryHints(t *testing.T) {
 			strings.Contains(stderr, "home:") {
 			t.Errorf("%+v exited %d: %q", tc.response, code, stderr)
 		}
+	}
+}
+
+// A cancel the service refused because a resume recorded the execution
+// meanwhile did nothing, so the CLI gives no outcome-unknown hint.
+func TestRefusedCancelOfARecordedExecutionHasNoRetryHint(t *testing.T) {
+	id, execution := uuid.NewString(), uuid.NewString()
+	socket, _ := fakeService(t, func(r home.Request) home.Response {
+		return home.Response{Error: "home: session " + id + " now records execution " + execution +
+			"; run the cancellation again", Rejected: true}
+	})
+	code, _, stderr := runCLI("cancel", execution, testSocketFlag, socket)
+	if code != 1 || !strings.Contains(stderr, "now records execution "+execution) ||
+		strings.Contains(stderr, "outcome is unknown") || strings.Contains(stderr, "--operation") {
+		t.Fatalf("exited %d: %q", code, stderr)
 	}
 }
 
