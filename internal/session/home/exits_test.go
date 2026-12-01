@@ -17,9 +17,7 @@ import (
 func startedOn(t *testing.T, s *Service, repo, destination string) string {
 	t.Helper()
 	id := uuid.NewString()
-	if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	startSetup(t, s, id, uuid.NewString(), repo)
 	if destination != testLocal {
 		if _, err := s.Move(t.Context(), id, uuid.NewString(), destination); err != nil {
 			t.Fatal(err)
@@ -39,7 +37,8 @@ func TestAnUnreachablePlacementDelaysNoOtherExitCheck(t *testing.T) {
 	local.exited = &session.Exit{Code: 2}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	s.sweepExits(ctx)
+	checks := s.sweepExits(ctx)
+	goFor(s, func() { <-checks })
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		status, err := s.Status(exited)
@@ -56,7 +55,8 @@ func TestAnUnreachablePlacementDelaysNoOtherExitCheck(t *testing.T) {
 	if _, running := s.exitChecks.Load(held); !running {
 		t.Fatal("the unreachable placement's check ended before its bound")
 	}
-	s.sweepExits(ctx)
+	again := s.sweepExits(ctx)
+	goFor(s, func() { <-again })
 	cancel()
 }
 

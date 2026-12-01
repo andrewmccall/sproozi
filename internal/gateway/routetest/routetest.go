@@ -483,7 +483,7 @@ func spends(t *testing.T, name string, routes gateway.Dispatcher, authority stri
 		t.Errorf("%s: no budget tracker for %s", name, capability)
 		return
 	}
-	state, err := tracker.State(uid + "/" + string(capability))
+	state, err := tracker.State(budget.Account(uid, string(capability)))
 	if err != nil || state.UnitsUsed != 1 || state.ReservedUnits != 0 {
 		t.Errorf("%s: a served request left a one-unit %s budget at %+v (%v); it must spend it, or be listed as free",
 			name, capability, state, err)
@@ -494,8 +494,7 @@ func spends(t *testing.T, name string, routes gateway.Dispatcher, authority stri
 // the provider table does not name, by authority or authority and prefix.
 func ModelAuthorities(routes gateway.Dispatcher) map[string]string {
 	known := map[string]bool{}
-	for _, name := range []string{modelgateway.ProviderOpenAI, modelgateway.ProviderAnthropic, modelgateway.ProviderCopilot} {
-		provider, _ := modelgateway.ProviderFor(name)
+	for _, provider := range modelgateway.Providers() {
 		for _, m := range provider.Models {
 			known[m.Authority] = true
 		}

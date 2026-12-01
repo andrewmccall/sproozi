@@ -454,7 +454,8 @@ budget cut. It can't estimate an
 interrupted request that references input it can't size, a provider event over
 the 8 MiB parse limit or, under a cost cap, an Anthropic response that
 reports tokens in a category whose rate the administrator didn't set, such as a
-cache write. The charge applies only in the parts of the budget that have a
+cache write. An interrupted call is charged this way once its stream has
+reported such tokens; before that it is estimated. The charge applies only in the parts of the budget that have a
 limit. While an unbounded call streams, the gateway also performs a
 [budget cut](../../GLOSSARY.md#budget-cut): when the call's observed input plus
 its visible output bytes ÷ 4 reaches its reservation, it sends the protocol's error event,
@@ -491,7 +492,10 @@ OpenAI admission accepts only `GET /v1/models`, `POST /v1/responses` and
 retains its narrower Responses contract. Both OpenAI authentication modes remove
 workload organization, project and account selector headers before applying the
 trusted provider credential. Use a suitably scoped key; workload headers cannot
-select the provider identity.
+select the provider identity. In the other direction, OpenAI-protocol responses
+reach the sandbox without `Set-Cookie`, `Set-Cookie2`, `Openai-Organization`
+and `Openai-Project`, so the administrator's organisation ID stays on the
+gateway; see [headers on model calls](harnesses.md#headers-on-model-calls).
 
 The API-key route has no complete allowlist of billable request fields. The
 token ledger does not price provider-hosted tools, storage, image or audio work,
@@ -603,7 +607,6 @@ registrations in run namespaces are not yet removed automatically: list them
 with `kubectl get configmaps -A -l sessions.sproozi.com/registry=true` and delete those
 whose AgentRun is gone and whose sessions you no longer need to stop or
 resume. See
-[ADR 0041](../adr/0041-gateway-state-namespace-and-retained-state-owners.md) and
 [ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md).
 
 ## Restrict trusted services
@@ -628,7 +631,7 @@ The remote executor example's Roles are not limited to its own runs. In
 `sproozi-system` it can update any BudgetLedger, though no ConfigMap. A compromised executor therefore
 holds the authority of every Kubernetes run in the cluster. Run it only where
 all runs share one trust domain, and treat its ServiceAccount like the
-controller's ([ADR 0041](../adr/0041-gateway-state-namespace-and-retained-state-owners.md)).
+controller's ([ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md)).
 
 The gateway's only plain HTTP listener is its health port, 8081, for the
 kubelet readiness probe. It serves `GET /readyz` with a fixed `ok` body and
