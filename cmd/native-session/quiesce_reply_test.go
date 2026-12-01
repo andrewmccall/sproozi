@@ -15,13 +15,13 @@ import (
 // and can cut the exec stream that carries the reply. The supervisor waits
 // for the client, which closes only after it has written the reply out.
 func TestStoppedQuiesceWaitsForTheClientBeforeConcluding(t *testing.T) {
-	if codexJournalExists(nativeHome) {
+	if codexJournalExists(codexHome) {
 		t.Skip("a real Codex home is present")
 	}
 	setTurnlessSettle(t, 100*time.Millisecond)
 	native := startIdleNative(t)
 	deadline := time.Now().Add(time.Minute)
-	s := &server{native: native, state: harness.NativeActive, done: make(chan struct{}),
+	s := &server{native: native, life: lifecycle{phase: phaseActive}, done: make(chan struct{}),
 		config: config{Harness: harness.NativeCodex, Deadline: deadline}, deadline: deadline}
 	if r := s.gate(); r.Error != "" {
 		t.Fatal(r.Error)
@@ -53,7 +53,7 @@ func TestStoppedQuiesceWaitsForTheClientBeforeConcluding(t *testing.T) {
 
 // A client that never closes cannot hold the supervisor past the grace.
 func TestStoppedQuiesceConcludesAfterTheGrace(t *testing.T) {
-	if codexJournalExists(nativeHome) {
+	if codexJournalExists(codexHome) {
 		t.Skip("a real Codex home is present")
 	}
 	setTurnlessSettle(t, 100*time.Millisecond)
@@ -62,7 +62,7 @@ func TestStoppedQuiesceConcludesAfterTheGrace(t *testing.T) {
 	t.Cleanup(func() { quiesceReplyGrace = previous })
 	native := startIdleNative(t)
 	deadline := time.Now().Add(time.Minute)
-	s := &server{native: native, state: harness.NativeActive, done: make(chan struct{}),
+	s := &server{native: native, life: lifecycle{phase: phaseActive}, done: make(chan struct{}),
 		config: config{Harness: harness.NativeCodex, Deadline: deadline}, deadline: deadline}
 	if r := s.gate(); r.Error != "" {
 		t.Fatal(r.Error)
