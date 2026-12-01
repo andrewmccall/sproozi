@@ -108,11 +108,7 @@ type Handler struct {
 	protocol providerProtocol
 }
 
-type providerProtocol uint8
-
 const (
-	openAIProtocol providerProtocol = iota
-	anthropicProtocol
 	// Provider authorities are reserved even when their provider is disabled.
 	OpenAIAuthority    = "api.openai.com:443"
 	AnthropicAuthority = "api.anthropic.com:443"
@@ -180,7 +176,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	identity, ok := gateway.IdentityFromContext(ctx)
 	if !ok {
-		h.deny(w, e, http.StatusUnauthorized, "gateway identity required", "auth_error", "missing_gateway_identity")
+		h.deny(r.Context(), w, e, http.StatusUnauthorized, "gateway identity required", "auth_error", "missing_gateway_identity")
 		return
 	}
 	e = gateway.AuditEvent(ctx, r.URL.Path)
@@ -191,14 +187,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	limits, _, limitErr := identity.BudgetLimits(sprooziv1alpha1.CapabilityModelInference)
 	if limitErr != nil {
-		h.deny(w, e, http.StatusForbidden, "model allocation denied", "permission_error", "allocation_denied")
+		h.deny(r.Context(), w, e, http.StatusForbidden, "model allocation denied", "permission_error", "allocation_denied")
 		return
 	}
 	e.TokenBudget = limits.MaxUnits
 
 	// Resolve the supported operation before admission or provider credentials.
 	if h.protocol == openAIProtocol && !validOpenAIOperation(r) {
-		h.deny(w, e, http.StatusForbidden,
+		h.deny(r.Context(), w, e, http.StatusForbidden,
 			"unsupported OpenAI operation", "permission_error", "path_not_allowed")
 		return
 	}
@@ -213,7 +209,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(bodyBytes) != 0 {
 		if err := unambiguousJSON(bodyBytes); err != nil {
 			message, code := jsonRefusal(err)
-			h.deny(w, e, http.StatusBadRequest, message, "invalid_request_error", code)
+			h.deny(r.Context(), w, e, http.StatusBadRequest, message, "invalid_request_error", code)
 			return
 		}
 	}
@@ -221,46 +217,47 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.protocol == anthropicProtocol {
 		bodyBytes, err = h.prepareAnthropic(r, bodyBytes, limits)
 		if err != nil {
-			h.deny(w, e, http.StatusForbidden, err.Error(), "permission_error", refusalCode(err))
+			h.deny(r.Context(), w, e, http.StatusForbidden, err.Error(), "permission_error", refusalCode(err))
 			return
 		}
 	}
 	if len(bodyBytes) != 0 && json.Unmarshal(bodyBytes, &check) != nil {
-		h.deny(w, e, http.StatusBadRequest, "request body field stream must be a boolean",
+		h.deny(r.Context(), w, e, http.StatusBadRequest, "request body field stream must be a boolean",
 			"invalid_request_error", "invalid_field")
 		return
 	}
 	if check.Stream && r.URL.Path != responsesPath && h.protocol != anthropicProtocol {
-		h.deny(w, e, http.StatusForbidden,
+		h.deny(r.Context(), w, e, http.StatusForbidden,
 			"streaming responses are not supported by the model gateway",
 			"permission_error", "streaming_not_supported")
 		return
 	}
 	if err := detachedWork(bodyBytes); err != nil {
-		h.deny(w, e, http.StatusBadRequest, err.Error(), "invalid_request_error", "unsupported_request")
+		h.deny(r.Context(), w, e, http.StatusBadRequest, err.Error(), "invalid_request_error", "unsupported_request")
 		return
 	}
 	providerAuth := h.Config.ProviderAuth
 	if providerAuth == nil {
-		h.deny(w, e, http.StatusServiceUnavailable, "provider authentication is unavailable", "server_error", "provider_auth_unavailable")
+		h.deny(r.Context(), w, e, http.StatusServiceUnavailable, "provider authentication is unavailable", "server_error", "provider_auth_unavailable")
 		return
 	}
 	e.ProviderAuthMode = providerAuth.Mode()
 	if providerAuth.Mode() == modelauth.WorkloadMode && !modelauth.HasWorkloadCredential(r.Header) {
-		h.deny(w, e, http.StatusUnauthorized,
+		h.deny(r.Context(), w, e, http.StatusUnauthorized,
 			"the harness sent no provider credential; sign the harness in to its model provider",
 			"authentication_error", "provider_credential_missing")
 		return
 	}
 	if providerAuth.Mode() == modelauth.ChatGPTMode {
 		if err := validateChatGPTRequest(r, bodyBytes, limits.MaxCostMicros); err != nil {
-			h.deny(w, e, http.StatusForbidden, err.Error(), "permission_error", "chatgpt_request_not_supported")
+			e.Outcome = chatGPTRefusalOutcome(limits)
+			h.deny(r.Context(), w, e, http.StatusForbidden, err.Error(), "permission_error", "chatgpt_request_not_supported")
 			return
 		}
 	} else if h.protocol == openAIProtocol {
 		bodyBytes, err = h.prepareOpenAI(r, bodyBytes, limits)
 		if err != nil {
-			h.deny(w, e, http.StatusForbidden, err.Error(), "permission_error", refusalCode(err))
+			h.deny(r.Context(), w, e, http.StatusForbidden, err.Error(), "permission_error", refusalCode(err))
 			return
 		}
 	}
@@ -280,7 +277,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A stopping gateway refuses new calls and settles the ones in flight.
 	leave, open := h.Config.Drain.enter()
 	if !open {
-		h.deny(w, e, http.StatusServiceUnavailable, gatewayStoppingMessage, "server_error", gatewayStoppingCode)
+		h.deny(r.Context(), w, e, http.StatusServiceUnavailable, gatewayStoppingMessage, "server_error", gatewayStoppingCode)
 		return
 	}
 	defer leave()
@@ -300,6 +297,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	plan := h.planReservation(bodyBytes, limits)
 	call := &modelCall{h: h, ctx: callCtx, w: w, r: r, e: e, limits: limits,
 		plan: plan, body: bodyBytes, stream: check.Stream}
+	call.claim()
 	reservation, endAdmission, err := budget.FromContext(ctx).ReserveRequest(callCtx, plan.units, plan.costMicros,
 		plan.bounded, call.recovery())
 	if err != nil {
@@ -319,11 +317,14 @@ func (h *Handler) refuseReservation(w http.ResponseWriter, e audit.Event, call *
 	stopping := h.Config.Drain.Stopping()
 	if stopping || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		// No policy refused the call: it ended while it waited. Audit how.
-		e.Allowed, e.EndReason = true, call.cancelReason()
+		e.Allowed, e.EndReason, e.Outcome = true, call.cancelReason(), audit.Cancelled
 		if stopping {
 			e.EndReason = endGatewayRestart
 		}
-		h.Config.AuditLogger.Log(e)
+		if e.EndReason == endGatewayRestart {
+			e.Outcome = audit.Unavailable
+		}
+		gateway.Record(call.r.Context(), h.Config.AuditLogger, e)
 		if e.EndReason == endGatewayRestart {
 			h.writeError(w, http.StatusServiceUnavailable, gatewayStoppingMessage, "server_error", gatewayStoppingCode)
 			return
@@ -333,10 +334,16 @@ func (h *Handler) refuseReservation(w http.ResponseWriter, e audit.Event, call *
 		return
 	}
 	if errors.Is(err, budget.ErrTooManyPending) {
-		h.deny(w, e, http.StatusTooManyRequests, err.Error(), "rate_limit_error", "too_many_pending_calls")
+		h.deny(call.r.Context(), w, e, http.StatusTooManyRequests, err.Error(), "rate_limit_error", "too_many_pending_calls")
 		return
 	}
-	h.deny(w, e, http.StatusTooManyRequests, err.Error(), "budget_error", "budget_exhausted")
+	// A ledger that cannot reserve is answered as exhaustion; the record
+	// says which.
+	e.Outcome = audit.RefusedBudget
+	if !budget.IsExhausted(err) {
+		e.Outcome = audit.Unavailable
+	}
+	h.deny(call.r.Context(), w, e, http.StatusTooManyRequests, err.Error(), "budget_error", "budget_exhausted")
 }
 
 // forward sends the request upstream. Without a model call, as for model
@@ -345,39 +352,36 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 	limits sprooziv1alpha1.EndpointBudget, bodyBytes []byte, providerAuth modelauth.Authenticator, call *modelCall,
 ) {
 	ctx := r.Context()
-	var reservation *budget.Reservation
 	if call != nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(call.ctx)
 		defer cancel()
-		call.cancelUpstream, reservation = cancel, call.reservation
+		call.cancelUpstream = cancel
 	}
-	release := func() {
-		event := &e
+	// unsent ends a request that never reached the provider.
+	unsent := func(reply errorReply) {
 		if call != nil {
-			event = &call.e
+			call.end(ending{kind: endingUnsent, reply: reply})
+			return
 		}
-		h.release(event, reservation)
+		h.denyReply(r.Context(), w, e, reply)
 	}
 	upstreamReq, err := http.NewRequestWithContext(
 		ctx, r.Method, h.Config.UpstreamURL+h.upstreamTarget(r), bytes.NewReader(bodyBytes),
 	)
 	if err != nil {
-		release()
-		h.deny(w, e, http.StatusInternalServerError,
-			"failed to build upstream request", "server_error", "upstream_error")
+		unsent(internalFailureReply)
 		return
 	}
 	h.copyProviderHeaders(upstreamReq.Header, r.Header, providerAuth.Mode() == modelauth.WorkloadMode)
 	if err = providerAuth.Authorize(upstreamReq); err != nil {
-		release()
 		message := "provider authentication is unavailable"
 		// A failed refresh of the gateway's ChatGPT sign-in names its cause
 		// and what to do; its text carries no provider body or token.
 		if refreshErr := (*modelauth.RefreshError)(nil); errors.As(err, &refreshErr) {
 			message += ": " + refreshErr.Error()
 		}
-		h.deny(w, e, http.StatusServiceUnavailable, message, "server_error", "provider_auth_unavailable")
+		unsent(errorReply{http.StatusServiceUnavailable, message, serverError, "provider_auth_unavailable"})
 		return
 	}
 	// Let the trusted Go transport negotiate and decode compression. Forwarding
@@ -402,43 +406,11 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 	}
 	resp, err := providerClient.Do(upstreamReq)
 	if err != nil {
-		if call != nil && call.written.Load() != nil {
-			call.startedAt = *call.written.Load()
-			call.observeFailure("provider call ended before its response headers")
-			reason := endUpstreamError
-			if call.ctx.Err() != nil {
-				reason = call.cancelReason()
-			}
-			call.settleInterrupted(reason)
-			if reason == endClientCancelled {
-				// The harness left; nothing failed and no one reads a reply.
-				call.finish()
-				return
-			}
-			if reason == endGatewayRestart {
-				h.deny(w, call.e, http.StatusServiceUnavailable, gatewayStoppingMessage, "server_error", gatewayStoppingCode)
-				return
-			}
-			h.deny(w, call.e, http.StatusBadGateway,
-				"upstream request failed", "server_error", "upstream_error")
+		if call != nil {
+			call.noResponse()
 			return
 		}
-		// The provider never received the whole request, so it did no work:
-		// release the reservation so a retry can use it.
-		release()
-		if call != nil && call.cancelReason() == endClientCancelled && call.ctx.Err() != nil {
-			// The harness left while the request was written; nothing failed.
-			call.e.EndReason = endClientCancelled
-			call.finish()
-			return
-		}
-		if call != nil && call.cancelReason() == endGatewayRestart && call.ctx.Err() != nil {
-			call.e.EndReason = endGatewayRestart
-			h.deny(w, call.e, http.StatusServiceUnavailable, gatewayStoppingMessage, "server_error", gatewayStoppingCode)
-			return
-		}
-		h.deny(w, e, http.StatusBadGateway,
-			"upstream request failed", "server_error", "upstream_error")
+		h.denyReply(r.Context(), w, e, upstreamFailedReply)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -461,25 +433,41 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 		call.relay(resp)
 		return
 	}
-	// Provider errors and model discovery are small and carry no model
-	// output; relay them whole. Provider errors do not represent successful
-	// model consumption, so release the admission for a retry.
-	release()
+	if call != nil {
+		// A provider error is not model consumption: end releases the
+		// admission for a retry.
+		if call.written.Load() != nil {
+			call.mark(eventWrote)
+		}
+		call.end(ending{kind: endingRejected, response: resp})
+		return
+	}
+	h.relayWhole(w, r, e, resp, diagnostic, credential, limits)
+}
+
+// relayWhole answers with a provider error or model discovery, which are
+// small and carry no model output, so they are read and relayed whole. An
+// Anthropic provider's error is replaced, not relayed.
+func (h *Handler) relayWhole(w http.ResponseWriter, r *http.Request, e audit.Event, resp *http.Response,
+	diagnostic *ResponseDiagnostic, credential string, limits sprooziv1alpha1.EndpointBudget,
+) {
 	body, err := readBounded(resp.Body, maxModelBodyBytes)
 	if diagnostic != nil {
+		runUID := diagnostic.RunUID
 		*diagnostic = describeResponse(resp, body, credential)
-		diagnostic.RunUID = identity.Execution.UID
+		diagnostic.RunUID = runUID
 	}
 	if err != nil {
 		if diagnostic != nil {
 			diagnostic.ValidationError = "response read failed or exceeded body limit"
 		}
-		h.deny(w, e, http.StatusBadGateway,
+		h.deny(r.Context(), w, e, http.StatusBadGateway,
 			"failed to read upstream response", "server_error", "upstream_error")
 		return
 	}
 	if h.protocol == anthropicProtocol {
-		h.deny(w, e, resp.StatusCode, "provider rejected request", "api_error", "provider_rejected")
+		e.Outcome = audit.UpstreamFailed
+		h.deny(r.Context(), w, e, resp.StatusCode, "provider rejected request", "api_error", "provider_rejected")
 		return
 	}
 	h.copyResponseHeaders(w.Header(), resp.Header)
@@ -488,9 +476,29 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 	h.auditModelSuccess(r.Context(), e, resp.StatusCode, 0, budget.FromContext(r.Context()), limits)
 }
 
+// deniedResponseHeaders are the provider response headers the gateway never
+// relays to a sandbox, by canonical name. A header belongs here when it
+// identifies the account, organisation or project of the credential the
+// gateway sent, which is the administrator's under a gateway-held key, or
+// when it sets client state the gateway will never send back: it strips
+// Cookie from every request. A provider's other headers, such as request IDs
+// and rate limits, stay relayed on OpenAI-protocol routes (ADR 0076).
+var deniedResponseHeaders = map[string]bool{
+	"Set-Cookie":          true,
+	"Set-Cookie2":         true,
+	"Openai-Organization": true,
+	"Openai-Project":      true,
+}
+
+// copyResponseHeaders relays the provider's response headers to the sandbox:
+// only Content-Type and Request-Id on the Messages protocol, and all but
+// deniedResponseHeaders on the OpenAI protocol.
 func (h *Handler) copyResponseHeaders(target, source http.Header) {
 	for k, vv := range source {
 		if h.protocol == anthropicProtocol && !strings.EqualFold(k, "Content-Type") && !strings.EqualFold(k, "Request-ID") {
+			continue
+		}
+		if deniedResponseHeaders[http.CanonicalHeaderKey(k)] {
 			continue
 		}
 		for _, v := range vv {
@@ -634,11 +642,43 @@ func readBounded(reader io.Reader, limit int64) ([]byte, error) {
 
 // deny writes an OpenAI-compatible JSON error response, sets the HTTP status, and logs
 // a denied audit event.
-func (h *Handler) deny(w http.ResponseWriter, e audit.Event, status int, message, errType, code string) {
+func (h *Handler) deny(ctx context.Context, w http.ResponseWriter, e audit.Event, status int, message, errType, code string) {
 	e.Allowed = false
 	e.DenyReason = message
-	h.Config.AuditLogger.Log(e)
+	if e.Outcome == "" {
+		e.Outcome = refusalOutcome(status, code)
+	}
+	gateway.Record(ctx, h.Config.AuditLogger, e)
 	h.writeError(w, status, message, errType, code)
+}
+
+// denyReply refuses with an error reply the gateway writes itself.
+func (h *Handler) denyReply(ctx context.Context, w http.ResponseWriter, e audit.Event, reply errorReply) {
+	h.deny(ctx, w, e, reply.status, reply.message, reply.errType, reply.code)
+}
+
+// chatGPTRefusalOutcome is the outcome of a refused ChatGPT request: a dollar
+// cap cannot apply to plan usage, as pricing cannot, so it is a budget
+// refusal; anything else takes its outcome from the refusal code.
+func chatGPTRefusalOutcome(limits sprooziv1alpha1.EndpointBudget) audit.Outcome {
+	if limits.MaxCostMicros > 0 {
+		return audit.RefusedBudget
+	}
+	return ""
+}
+
+// refusalOutcome is the outcome of a refusal by its cause: an operation,
+// option or protocol the gateway does not support is a malformed request,
+// a model without administrator pricing under a cost cap is a budget
+// refusal, and the rest follow the status.
+func refusalOutcome(status int, code string) audit.Outcome {
+	switch code {
+	case "path_not_allowed", "unsupported_operation", "streaming_not_supported", "chatgpt_request_not_supported":
+		return audit.RefusedRequest
+	case "pricing_unavailable":
+		return audit.RefusedBudget
+	}
+	return gateway.RefusalOutcome(status)
 }
 
 // writeError writes the protocol's error body.
@@ -683,12 +723,12 @@ func (h *Handler) readBody(w http.ResponseWriter, r *http.Request, e audit.Event
 	body, err := decodedBody(r, maxModelBodyBytes)
 	switch {
 	case errors.Is(err, errUnsupportedEncoding):
-		h.deny(w, e, http.StatusUnsupportedMediaType,
+		h.deny(r.Context(), w, e, http.StatusUnsupportedMediaType,
 			"request body uses an unsupported content encoding", "invalid_request_error", "unsupported_encoding")
 	case errors.Is(err, errUndecodableBody):
-		h.deny(w, e, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_encoding")
+		h.deny(r.Context(), w, e, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_encoding")
 	case err != nil:
-		h.deny(w, e, http.StatusRequestEntityTooLarge,
+		h.deny(r.Context(), w, e, http.StatusRequestEntityTooLarge,
 			"request body exceeds gateway limit", "invalid_request_error", "request_too_large")
 	default:
 		return body, true
@@ -709,7 +749,10 @@ func (h *Handler) upstreamTarget(r *http.Request) string {
 }
 
 // copyProviderHeaders never forwards cookies or the gateway credential. It
-// forwards the workload's own provider credential only in workload mode.
+// forwards the workload's own provider credential only in workload mode. On
+// the OpenAI protocol it forwards every other header on purpose: harness
+// clients add feature and beta headers often, and the account selectors are
+// removed by the authenticator (ADR 0076).
 func (h *Handler) copyProviderHeaders(target, source http.Header, workloadCredential bool) {
 	for k, vv := range source {
 		name := strings.ToLower(k)
@@ -879,6 +922,9 @@ func (h *Handler) auditModelSuccess(ctx context.Context, e audit.Event, upstream
 	state, stateErr := meter.State(ctx)
 	// Emit success audit event.
 	e.Allowed = true
+	if e.Outcome == "" {
+		e.Outcome = audit.Served
+	}
 	e.UpstreamStatus = upstreamStatus
 	e.TokensUsed = tokensUsed
 	switch {
@@ -894,5 +940,5 @@ func (h *Handler) auditModelSuccess(ctx context.Context, e audit.Event, upstream
 		h.Config.Diagnostics(ResponseDiagnostic{Kind: "model-budget-observation", RunUID: e.RunUID,
 			ErrorCode: "budget_state_unavailable", ValidationError: "remaining model budget is unavailable"})
 	}
-	h.Config.AuditLogger.Log(e)
+	gateway.Record(ctx, h.Config.AuditLogger, e)
 }

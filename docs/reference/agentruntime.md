@@ -67,6 +67,15 @@ workload containers. Every capability uses that identity and HTTPS proxy
 endpoint. Client-specific destination URLs belong in ordinary client settings.
 No additional egress token or local proxy process is injected.
 
+Workload containers get `OPENAI_API_KEY=sproozi-local-placeholder` only when
+their harness's client reads its key from the Pod's environment: for
+`harness: codex`, and for a runtime that names no harness, whose own launch
+command Sproozi can't inspect. Other harnesses get no key variable from the
+controller; their launch file or the runtime's command sets the placeholder
+the client reads (see [model providers](harnesses.md#model-providers)). A
+runtime with [`signIn`](#harness-sign-in) gets no key placeholder. See
+[ADR 0071](../adr/0071-a-pod-gets-a-key-placeholder-only-for-a-client-that-reads-it.md).
+
 `spec.gatewayEndpoint` names the gateway as an `https` URL whose host the
 gateway's TLS certificate covers. Sandboxes resolve no names, so the controller
 resolves that host itself when it creates each Pod and writes the address into
@@ -121,12 +130,23 @@ The trust ConfigMap must be in `sproozi-agents`, immutable and contain public CA
 material only. Runtime, policy, template and run references resolve within the
 run's namespace.
 
-These rules are checked when a run is admitted, not when the `AgentRuntime` is
-created, and again on every later reconcile of an active run. A runtime that breaks
-any of them fails the run with reason `RuntimeInvalid` before it is admitted,
-so it never counts against a concurrency cap. The `Ready` condition message names the runtime and the rule, for
+These rules, and for a managed run the [managed rules](#managed-native-sessions),
+are checked when a run is admitted, not when the `AgentRuntime` is
+created, and again just before the run's Pod is built. A runtime that breaks
+any of them fails a queued run with reason `RuntimeInvalid` before it is admitted,
+so it never counts against a concurrency cap, and fails an admitted run that
+has no Pod yet when its Pod would be built. A run or session that already has
+its Pod is not failed with `RuntimeInvalid` when its runtime is edited to break
+a rule, or when the edit is reverted
+([ADR 0077](../adr/0077-runtime-rules-gate-the-building-of-a-pod.md)). An edit
+that also breaks the policy's resource bounds (a limit removed or raised, a
+container added) still fails the run with `ResourceLimitExceeded`. To take
+running work off a runtime, ask each session's owner to stop it, which keeps a
+checkpoint, or set `spec.cancel: true` on its AgentRun. The `Ready` condition message names the runtime and the rule, for
 example `AgentRuntime codex: cannot launch a sandbox: container "agent" image
-must be digest pinned`. Fix the runtime, then create a new run.
+must be digest pinned`. Fix the runtime. Then create a new ordinary run, or
+start a managed session again from the session command that created it, such
+as `resume`.
 
 ## Ordinary run completion
 
@@ -229,7 +249,8 @@ write, for example through the Pod's `fsGroup`; the supervisor creates the
 login file in an empty claim.
 
 With `signIn`, workload containers don't receive the `OPENAI_API_KEY`
-placeholder, which most clients would prefer over their own sign-in. A client
+placeholder, even for Codex, because most clients would prefer it over their
+own sign-in. A client
 that needs a writable credential file, such as Codex's `auth.json`, copies the
 mounted file into its home in the runtime's command. The gateway still
 inspects and counts every model call, and refuses the forwarded credential on
@@ -313,8 +334,27 @@ This fragment supplements a complete managed runtime, which must have:
 
 - exactly two containers, named `agent` and `checkpoint`, with
   `workloadContainers: [agent]`;
+- a `checkpoint` container with no `env`, `envFrom`, `volumeMounts`,
+  `volumeDevices`, `lifecycle` or `ports`;
+- no template volume named `checkpoint-tmp`, which the controller reserves for
+  the helper;
 - non-root UID and GID 1000, read-only root filesystems and dropped capabilities;
 - explicit resources and a bounded memory-backed workspace.
+
+The first three are the managed shape. With `clientConfig.harness` naming the
+session's harness, they are the managed rules. A managed run's admission checks
+them with the [container validation rules](#container-validation-rules), so a
+runtime that breaks one fails the run with `RuntimeInvalid` before it takes a
+place under a cap, for example `AgentRuntime codex: cannot launch a sandbox:
+checkpoint helper cannot receive credentials, mounts or workload hooks` or
+`AgentRuntime codex: cannot launch a sandbox: managed runtime harness
+"claude-code" does not match the session's harness "codex"`. The remote
+executor refuses such a start with the same reason before it creates a run
+(see [placement outcomes](remote-executors.md#placement-outcomes)). An ordinary
+run on the same runtime is not checked against the managed rules. A managed
+session that already has its Pod is not checked again, so it can still be
+activated, attached to and stopped after such an edit, and one whose stop has
+completed builds no Pod, so it ends `Succeeded` with `SessionStopped`.
 
 The controller sets the supervisor and checkpoint-helper commands. The helper
 mounts the workspace and a private temporary volume. It gets no provider

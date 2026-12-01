@@ -75,7 +75,8 @@ type PlacementConfig struct {
 	AgentLimits, HelperLimits, AnchorLimits        ResourceLimits
 	VolumeBytes, MaxCheckpointBytes, RetainedBytes int64
 	// SignIn mounts the harness's own persistent sign-in file into every
-	// agent, because the gateway forwards that credential (ADR 0047).
+	// agent, because the gateway forwards that credential (ADR 0047). The
+	// login store is ADR 0049's.
 	SignIn bool
 	// ProfileDirectory is the user's profile folder, set by the home from the
 	// configuration file's location, never from its contents. Each launch
@@ -141,7 +142,7 @@ func (p *Placement) validateLaunch(l session.Launch) error {
 		return errors.New("invalid initial/resume native identity")
 	}
 	for name, a := range l.Allowances {
-		if !resourceName.MatchString(name) || a.Units.Value < 0 || a.CostMicros.Value < 0 || (!a.Units.Bounded && a.Units.Value != 0) || (!a.CostMicros.Bounded && a.CostMicros.Value != 0) || (a.Units.Bounded && a.Units.Value == 0) || (a.CostMicros.Bounded && a.CostMicros.Value == 0) {
+		if !resourceName.MatchString(name) || !a.Units.Valid() || !a.CostMicros.Valid() {
 			return errors.New("invalid or exhausted Docker allowance")
 		}
 	}
