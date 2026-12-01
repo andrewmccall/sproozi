@@ -95,7 +95,7 @@ var commands = []command{
 			"With --remote, start the session in a Kubernetes cluster instead and connect to it. It\n" +
 			"belongs to --repository or --project and starts from that approved repository, or from\n" +
 			"PATH when given, which this command copies as it does here and uploads. Ctrl-] detaches\n" +
-			"and leaves it running; attach, stop, resume, status and cancel with --remote reach it.\n" +
+			"and leaves it running; attach, stop, resume, status, cancel and rm with --remote reach it.\n" +
 			"With --task or --task-file, submit a task the cluster runs to completion instead.",
 		flags: []string{"harness", "login", "detach", "include-ignored", "max-duration", "remote", "context", "namespace",
 			"task", "task-file",
@@ -126,7 +126,7 @@ var commands = []command{
 		flags:   []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
 	{name: cmdRemove, operands: "ID", group: groupSessions, session: true,
 		summary: "Delete a stopped or cancelled session and its saved work",
-		flags:   []string{"json", "root"}, hiddenFlags: sessionPlumbing(false)},
+		flags:   []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
 	{name: cmdMove, operands: "ID --local|--remote", group: groupRemote, session: true,
 		summary: "Move a running session between this machine and a cluster",
 		about: "Move a running session after the agent's current turn: --local brings it to this machine,\n" +
@@ -155,8 +155,9 @@ var commands = []command{
 		flags: []string{"leave-running", "json", "root"}, hiddenFlags: []string{"config"}},
 	{name: cmdCredentials, operands: "set AGENT|PROVIDER | list", group: groupSetup,
 		summary: "Set or list provider keys",
-		about: "Store or replace the provider key an agent uses (codex or openai, claude-code or anthropic),\n" +
-			"or list the stored keys. Keys stay outside the agent's container and are never printed.",
+		about: "Store or replace the provider key an agent uses, named by the agent or its provider\n" +
+			"(" + credentialNameList() + "), or list the stored keys.\n" +
+			"Keys stay outside the agent's container and are never printed.",
 		verbs: []string{verbSet, verbList}, operandVerbs: []string{verbSet},
 		flags: []string{"credential-file", "credential-stdin", "skip-credential-check", "json", "root"}},
 	{name: cmdImages, operands: "status|prepare|build", group: groupSetup,
@@ -170,6 +171,12 @@ var commands = []command{
 		summary: "Show or maintain this machine's certificate authority",
 		verbs:   []string{verbStatus, verbRenew, verbRotateCA, verbReplaceCA}, flags: []string{"json", "root"}},
 	{name: cmdVersion, group: groupSetup, summary: "Show the version", flags: []string{"json"}},
+}
+
+// credentialNameList names what "credentials set" accepts: "a, b or c".
+func credentialNameList() string {
+	names := credentialNames()
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
 }
 
 // deadlineHelp says how long a session runs and where that is set.
@@ -263,6 +270,8 @@ var commandFlagHelp = map[string]map[string]string{
 		"context": "resume a session in this cluster: a kubeconfig context or file"},
 	cmdCancel: {"remote": "cancel a session in the cluster (the sproozi context unless --context)",
 		"context": "cancel a session in this cluster: a kubeconfig context or file"},
+	cmdRemove: {"remote": "delete a session in the cluster (the sproozi context unless --context)",
+		"context": "delete a session in this cluster: a kubeconfig context or file"},
 	cmdRecover: {"remote": "recover a session in the cluster (the sproozi context unless --context)",
 		"context": "recover a session in this cluster: a kubeconfig context or file"},
 	cmdPull: {"context": "cluster to pull from, the first time: a kubeconfig context or file"},
@@ -336,8 +345,8 @@ func (c command) printUsage(w io.Writer) {
 
 // printTopUsage writes the grouped command list.
 func printTopUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Sproozi runs coding agents (Codex, Claude Code) in isolated containers. Your provider\n"+
-		"keys stay outside the container, and every request the agent makes is checked.\n\n"+
+	_, _ = fmt.Fprintln(w, "Sproozi runs coding agents in isolated containers. Your provider keys stay outside\n"+
+		"the container, and every request the agent makes is checked.\n\n"+
 		"Usage: sproozi COMMAND [ARGS] [flags]")
 	width := 0
 	for _, c := range commands {

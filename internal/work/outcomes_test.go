@@ -4,12 +4,14 @@ package work
 import (
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/google/uuid"
 )
@@ -88,7 +90,7 @@ func TestWorkHTTPAndMCPShareActionableRejections(t *testing.T) {
 			if err = json.Unmarshal(w.Body.Bytes(), &failure); err != nil || w.Code != tc.status || failure.Error != tc.code {
 				t.Fatalf("got %d %s: %v", w.Code, w.Body.String(), err)
 			}
-			_, refusal := o.Submit(t.Context(), tc.input)
+			_, refusal := submitRetained(t, o, CallerHome, tc.input)
 			result, _, err := tool(View{}, refusal)
 			content, marshalErr := json.Marshal(result)
 			if err != nil || marshalErr != nil || result == nil || !result.IsError || !strings.Contains(string(content), string(tc.code)) {
@@ -120,6 +122,55 @@ func TestWorkStatusRetainsSafeAsyncRecoveryCategory(t *testing.T) {
 	}
 }
 
+// contradictedRecord is a placement's contradicted record of a visit.
+type contradictedRecord struct{}
+
+func (contradictedRecord) Error() string {
+	return "placement: the retained record of visit V records a stop, but its session registration was never active"
+}
+
+func (contradictedRecord) Contradiction() string {
+	return "the retained record of visit V records a stop, but its session registration was never active"
+}
+
+func (contradictedRecord) Unwrap() []error {
+	return []error{session.ErrRecordContradicted, &profile.Rejection{Code: profile.CodeConflict}}
+}
+
+// A placement's contradicted record of the visit is permanent: the problem
+// states the contradiction alone, without the errors the coordinator wraps
+// it in, and says how to end the session: cancel a task, which cannot be
+// stopped, and stop or cancel an interactive session; never recover it.
+func TestWorkStatusNamesAContradictedPlacementRecord(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []Mode{"task", ModeInteractive} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			c, p := fixture(t)
+			p.refusePrepare = fmt.Errorf("session: preparing under /private/executor/state: %w", contradictedRecord{})
+			o, err := Open(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = o.Close() }()
+			want := "conflict: the retained record of visit V records a stop, but its session registration was never active; "
+			var id string
+			if mode == ModeInteractive {
+				v, err := submitRetained(t, o, CallerHome, interactiveRequest())
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, want = v.ID, want+"stop or cancel this session"
+			} else {
+				id, want = submit(t, o).ID, want+"cancel this session"
+			}
+			if status := waitDriver(t, o, id); status.Problem != want {
+				t.Fatalf("problem of a contradicted placement record:\n got %q\nwant %q", status.Problem, want)
+			}
+		})
+	}
+}
+
 func TestExportProjectMetadataRejectionsRemainUnsupported(t *testing.T) {
 	t.Parallel()
 	c, _ := projectFixture(t)
@@ -128,7 +179,7 @@ func TestExportProjectMetadataRejectionsRemainUnsupported(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = o.Close() }()
-	v, err := o.Submit(t.Context(), projectRequest("sproozi-dev"))
+	v, err := submitRetained(t, o, CallerHome, projectRequest("sproozi-dev"))
 	if err != nil {
 		t.Fatal(err)
 	}

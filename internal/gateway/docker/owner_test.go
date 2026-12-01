@@ -469,12 +469,148 @@ func TestRevokeFromInitializingKeepsSealPossible(t *testing.T) {
 	}
 }
 
+// A grant left initializing is revoked after its deadline, and still seals.
+// Revoke finishes the accounts first, which is the work initialized does, so
+// a deadline check on that step would leave the grant with no exit; the
+// table test sees only revoke's own row.
+func TestRevokeFromInitializingAfterDeadline(t *testing.T) {
+	f := newOwner(t)
+	ledger := &failingInitialization{Ledger: f.ledger, fail: true}
+	if err := f.owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.config.Ledger = ledger
+	owner, err := gatewaydocker.Open(f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.owner = owner
+	if _, err = f.owner.Initialize(t.Context(), f.launch, f.instance); err == nil {
+		t.Fatal("initialization succeeded without accounting")
+	}
+	ledger.fail = false
+	late := f.launch.Deadline.Add(time.Hour)
+	gatewaydocker.SetClock(f.owner, func() time.Time { return late })
+	if err = f.owner.Revoke(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatalf("revoke of an initializing grant after the deadline: %v", err)
+	}
+	if _, err = f.owner.Seal(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatalf("seal after the deadline: %v", err)
+	}
+}
+
 // Revoking a grant that was never initialized reports it missing, so a
 // cancelled preparation can tell it had nothing to revoke.
 func TestRevokeMissingGrantReportsAbsence(t *testing.T) {
 	f := newOwner(t)
 	if err := f.owner.Revoke(t.Context(), f.launch, f.instance); !errors.Is(err, runtimedocker.ErrGrantMissing) {
 		t.Fatalf("revoke of missing grant: %v", err)
+	}
+}
+
+// Initializing or activating a grant that already holds the outcome replays
+// it after the deadline; a new grant is refused (ADR 0058).
+func TestGrantReplaysAfterDeadline(t *testing.T) {
+	f := newOwner(t)
+	token := f.initialized(t)
+	if err := f.owner.Activate(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatal(err)
+	}
+	late := f.launch.Deadline.Add(time.Hour)
+	gatewaydocker.SetClock(f.owner, func() time.Time { return late })
+	if again, err := f.owner.Initialize(t.Context(), f.launch, f.instance); err != nil || again != token {
+		t.Fatalf("initialize replay after the deadline: %v", err)
+	}
+	if err := f.owner.Activate(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatalf("activate replay after the deadline: %v", err)
+	}
+	if _, err := f.owner.Authenticate(t.Context(), token); err == nil {
+		t.Fatal("grant authenticated after its deadline")
+	}
+	fresh := f.launch
+	fresh.AllocationID = "allocation-2"
+	instance := f.instance
+	instance.ExecutionID = fresh.AllocationID
+	if _, err := f.owner.Initialize(t.Context(), fresh, instance); err == nil || !strings.Contains(err.Error(), "deadline") {
+		t.Fatalf("new grant after its deadline: %v", err)
+	}
+	if err := f.owner.Revoke(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatalf("revoke after the deadline: %v", err)
+	}
+	if _, err := f.owner.Seal(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatalf("seal after the deadline: %v", err)
+	}
+}
+
+// Save refuses a grant that load would refuse.
+func TestGrantSaveValidates(t *testing.T) {
+	f := newOwner(t)
+	f.initialized(t)
+	for name, change := range map[string]struct {
+		phase   string
+		receipt bool
+	}{
+		"unknown phase":         {phase: "paused"},
+		"no phase":              {phase: ""},
+		"receipt before revoke": {phase: "inactive", receipt: true},
+	} {
+		if err := gatewaydocker.SaveRetained(f.owner, allocationID, change.phase, change.receipt); err == nil {
+			t.Errorf("%s: save accepted the record", name)
+		}
+	}
+	// The same receipt is accepted on a revoked grant, so only the phase rule
+	// refused it above.
+	if err := gatewaydocker.SaveRetained(f.owner, allocationID, "revoked", true); err != nil {
+		t.Fatalf("valid revoked record refused: %v", err)
+	}
+	if err := gatewaydocker.SaveRetained(f.owner, allocationID, "inactive", false); err != nil {
+		t.Fatalf("valid record refused: %v", err)
+	}
+}
+
+// A revoked grant whose receipt used more than its allowance, or whose
+// receipt does not name exactly the allocated capabilities, is refused on
+// save and so never retained; one that used exactly its bound is kept.
+func TestGrantSaveRefusesAReceiptBeyondItsAllowance(t *testing.T) {
+	f := newOwner(t)
+	f.initialized(t)
+	use := func(units, cost int64) map[string]budget.TrustedUsage {
+		return map[string]budget.TrustedUsage{modelCapability: {Units: units, CostMicros: cost}}
+	}
+	for _, c := range []struct {
+		name    string
+		receipt map[string]budget.TrustedUsage
+		ok      bool
+	}{
+		{"units at the bound", use(5, 0), true},
+		{"cost at the bound", use(0, 50), true},
+		{"units one over the bound", use(6, 0), false},
+		{"cost one over the bound", use(0, 51), false},
+		{"a capability the allowances do not have", map[string]budget.TrustedUsage{"github.pullRequest": {}}, false},
+		{"a capability the receipt misses", map[string]budget.TrustedUsage{}, false},
+	} {
+		err := gatewaydocker.SaveRevoked(f.owner, allocationID, c.receipt)
+		if c.ok != (err == nil) {
+			t.Errorf("%s: save returned %v, want success %t", c.name, err, c.ok)
+		}
+	}
+}
+
+// An Activate replay of an active grant answers from the record and no longer
+// re-observes the container, so it succeeds after the container stopped; the
+// next Authenticate, which observes it on every request, refuses.
+func TestGrantActivateReplayDoesNotReobserveAndAuthenticateRefuses(t *testing.T) {
+	f := newOwner(t)
+	token := f.initialized(t)
+	if err := f.owner.Activate(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatal(err)
+	}
+	f.observer.state.Running, f.observer.state.Status, f.observer.state.PID = false, "exited", 0
+	if err := f.owner.Activate(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatalf("activation replay: %v", err)
+	}
+	if _, err := f.owner.Authenticate(t.Context(), token); !errors.Is(err, gateway.ErrGrantRevoked) {
+		t.Fatalf("authenticated a grant whose container stopped: %v", err)
 	}
 }
 

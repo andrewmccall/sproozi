@@ -83,6 +83,10 @@ type Config struct {
 	// executor refuses interactive sessions.
 	Terminal Terminal
 	Log      io.Writer
+	// Stops tracks the stops the owner's handler carries on after their
+	// requests end, so the executor can drain them at shutdown. Without it
+	// the handler keeps its own.
+	Stops *profile.Stops
 
 	// retry bounds the driver's automatic recovery of an unproven stop or
 	// unsealed usage; zero values take the defaults.
@@ -90,6 +94,16 @@ type Config struct {
 	// exitInterval is how often the exit sweep looks for interactive
 	// sessions whose harness ended; zero takes exitWatchInterval.
 	exitInterval time.Duration
+	// interleave, when set, runs at each named step (the step constants in
+	// revision.go) with the ID of the session the step read. Only tests set
+	// it, to remove that session between two steps of a command. stepEntry
+	// also runs with o.retention or a jobs lock held (admitRetention,
+	// checkNoDependants, Remove's own entry, the replay under the lock), so a
+	// hook must not call Remove there. The tests' interleaving fires once,
+	// for the one session it names, and is armed only when nothing else runs
+	// on the owner, so the step that fires it is the command's own, taken
+	// without either lock; it is disarmed before Remove's own entry.
+	interleave func(step, id string)
 }
 
 // Terminal attaches to an active visit's native terminal and reports a
@@ -203,13 +217,16 @@ type Owner struct {
 	// native turn.
 	jobs session.JournalLocks
 	// retention serializes the retention check with the save it admits.
-	retention  sync.Mutex
-	lock       *os.File
-	ctx        context.Context
-	stopAll    context.CancelFunc
-	running    map[string]*driver
-	wg         sync.WaitGroup
-	closeOnce  sync.Once
+	retention sync.Mutex
+	lock      *os.File
+	ctx       context.Context
+	stopAll   context.CancelFunc
+	running   map[string]*driver
+	wg        sync.WaitGroup
+	closeOnce sync.Once
+	// unproven holds each session and cause of an unproven end of a
+	// refused start already logged.
+	unproven   sync.Map
 	closeError error
 }
 
@@ -251,6 +268,12 @@ func Open(c Config) (*Owner, error) {
 	c.Repositories = maps.Clone(c.Repositories)
 	c.Projects = project.Clone(c.Projects)
 	o := &Owner{config: c, lock: f, ctx: ctx, stopAll: cancel, running: map[string]*driver{}}
+	// A removal a crash interrupted is finished before anything starts, so a
+	// record whose journals are gone is never started again.
+	if err = o.finishRemovals(); err != nil {
+		_ = o.Close()
+		return nil, fmt.Errorf("work: finish removing sessions: %w", err)
+	}
 	ids, err := o.ids()
 	if err != nil {
 		_ = o.Close()
@@ -354,7 +377,7 @@ func (o *Owner) SubmitAs(ctx context.Context, caller Caller, q Submit) (View, er
 		}
 	}
 	if q.WorkspaceFrom != nil {
-		if _, err = o.revisionSource(*q.WorkspaceFrom, association); err != nil {
+		if err = o.checkSource(*q.WorkspaceFrom, association); err != nil {
 			return View{}, err
 		}
 	}
@@ -365,8 +388,15 @@ func (o *Owner) SubmitAs(ctx context.Context, caller Caller, q Submit) (View, er
 	}
 	o.retention.Lock()
 	defer o.retention.Unlock()
-	if err = o.admitRetention(); err != nil {
+	if err = o.admitRetention(true); err != nil {
 		return View{}, err
+	}
+	// Removal holds the same lock: the session this one starts from is
+	// still there, and is now kept until this one has started.
+	if q.WorkspaceFrom != nil {
+		if err = o.sourceKept(q.WorkspaceFrom.SessionID); err != nil {
+			return View{}, err
+		}
 	}
 	if len(upload) > 0 {
 		// Kept until the coordinator retains it as the first visit's input.
@@ -568,7 +598,14 @@ func (o *Owner) cancelExecution(ctx context.Context, id, op, problem string) err
 		}
 		return unlock, nil
 	}
-	_, err = o.config.Coordinator.CancelUnsettled(ctx, r.Current, op, admit)
+	cancel := o.config.Coordinator.CancelUnsettled
+	if rec, inspectErr := o.config.Coordinator.Inspect(r.Current); inspectErr == nil &&
+		r.Intent.Mode != ModeInteractive && startEnded(rec) {
+		// A task whose start the deadline ended is idle with nothing to
+		// keep, so the cancellation it is owed is not refused as a stop.
+		cancel = o.config.Coordinator.Cancel
+	}
+	_, err = cancel(ctx, r.Current, op, admit)
 	switch {
 	case errors.Is(err, errCancelledBeforeStart):
 		return nil
@@ -622,16 +659,8 @@ func (c Config) validateLimits() error {
 	return nil
 }
 
-// executorHarness reports whether an executor may run kind: Codex and Claude
-// Code each run tasks and interactive sessions. A Claude task's completion is
-// bound to its prompt's turn by the supervisor's UserPromptSubmit hook (ADR
-// 0057).
-func executorHarness(kind harness.NativeKind) bool {
-	return kind == harness.NativeCodex || kind == harness.NativeClaude
-}
-
 func (c Config) validate() error {
-	if !filepath.IsAbs(c.Directory) || c.Principal == "" || !executorHarness(c.Harness) || c.Placement == "" || len(c.InstructionDigest) != 64 || c.MaxDuration < 0 || c.MaxCheckpointBytes <= 0 || c.MaxCheckpointBytes > 64<<20 || c.Coordinator == nil || c.Profiles == nil || len(c.Repositories)+len(c.Projects) == 0 || len(c.Allowances) == 0 {
+	if !filepath.IsAbs(c.Directory) || c.Principal == "" || !harness.RemoteExecutorKind(c.Harness) || c.Placement == "" || len(c.InstructionDigest) != 64 || c.MaxDuration < 0 || c.MaxCheckpointBytes <= 0 || c.MaxCheckpointBytes > 64<<20 || c.Coordinator == nil || c.Profiles == nil || len(c.Repositories)+len(c.Projects) == 0 || len(c.Allowances) == 0 {
 		return errors.New("work: fixed owner configuration required")
 	}
 	if err := c.validateLimits(); err != nil {

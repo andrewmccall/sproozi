@@ -37,6 +37,59 @@ const (
 	actionAbort    = "abort"
 	actionAttach   = "attach"
 	actionDescribe = "describe"
+	// actionAbortPreparation fences a launch whose preparation never
+	// reported an incarnation. An executor older than this action answers
+	// 404 invalid_request, as for any unknown action.
+	actionAbortPreparation = "abort-preparation"
+	// actionExited asks whether an active visit's harness exited on its own
+	// or at its deadline. An executor older than this action answers 404
+	// invalid_request, and the client then reports no exit (ADR 0062).
+	actionExited = "exited"
+)
+
+// How long the executor and its client take over each placement action (ADR
+// 0036, amendment of 2026-11-16). A stop's graceful handoff lasts at most
+// stopHandoffBound: a first visit waits up to harness.NativeQuiesceWait for
+// its conversation ID and as long again for its turn (ADR 0035), then the
+// supervisor waits harness.NativeQuitWait for the harness to exit after its
+// quit, harness.NativeForcedStopWait after killing it, and
+// harness.NativeQuiesceReplyGrace for its reply to be read.
+// What follows (revoking the grant, the container ending, sealing usage,
+// capturing and recording the checkpoint) gets stopSettleBound. The executor
+// carries a stop on for StopBound after its request ends; the client waits
+// answerMargin longer than an executor may take, so even an answer at the
+// bound arrives.
+const (
+	stopHandoffBound = 2*harness.NativeQuiesceWait + harness.NativeQuitWait + harness.NativeForcedStopWait +
+		harness.NativeQuiesceReplyGrace
+	stopSettleBound = 5 * time.Minute
+	// StopBound is how long an executor carries one stop on, whether or not
+	// its request is still there to read the answer.
+	StopBound    = stopHandoffBound + stopSettleBound
+	answerMargin = time.Minute
+	// interactivePodWait is how long a preparation waits for an interactive
+	// visit's Pod to run; sending and restoring its checkpoint gets five
+	// minutes more.
+	interactivePodWait = 2 * time.Minute
+	prepareWait        = interactivePodWait + 5*time.Minute + answerMargin
+	// abortWait covers the Pod's termination grace period, 30 seconds by
+	// default, and sealing usage; for abort-preparation, the Kubernetes
+	// placement's 30-second bound once it holds the visit's lock.
+	abortWait = 2 * time.Minute
+	stopWait  = StopBound + answerMargin
+	// defaultTimeout bounds every other request, and the wait for an
+	// attachment to be admitted. Exited is one of them: it reads the visit's
+	// Pod.
+	defaultTimeout = 45 * time.Second
+	// ShutdownRequestGrace is how long an executor shutting down gives the
+	// requests in flight before it closes their connections and drains the
+	// stops it carries on, for up to StopBound and then DrainTail. An
+	// executor Pod's terminationGracePeriodSeconds must exceed their sum for
+	// a stop in flight at a rollout to finish.
+	ShutdownRequestGrace = 10 * time.Second
+	// DrainTail bounds the wait, after a drain interrupted the stops still
+	// running, for them to let go of their locks.
+	DrainTail = 15 * time.Second
 )
 
 // Code describes a stable transport outcome. Unavailable never means absence.
@@ -53,7 +106,32 @@ const (
 	// changed, the writer runs with input gated and repeating the stop waits
 	// again. Only a stop answers with it, together with what it waits for.
 	CodeTurnPending Code = "turn_pending"
+	// CodeRefused is a preparation the executor can never make: what the
+	// launch would start from has ended, such as an AgentRun that failed
+	// before its sandbox started. Repeating it never helps, so the home
+	// ends the start (ADR 0067). Only a prepare answers with it, together
+	// with the reason. A client older than it reads it as unavailable.
+	CodeRefused Code = "refused"
+	// CodeSessionsFull and CodeRetentionFull are a remote executor's owner
+	// refusing to start or resume work because it keeps as many sessions,
+	// or as many bytes, as it may. Nothing changed; removing sessions or
+	// raising the bound makes room. Only the owner protocol uses them.
+	CodeSessionsFull  Code = "sessions_full"
+	CodeRetentionFull Code = "retention_full"
+	// CodeExecutionsFull and CodeOperationsFull are a remote executor's owner
+	// refusing a resume or stop because one session already has as many
+	// executions, or bound owner operations, as it may. Nothing changed, and
+	// repeating the request never helps.
+	CodeExecutionsFull Code = "executions_full"
+	CodeOperationsFull Code = "operations_full"
 )
+
+// OwnerFull reports a remote executor's owner refusing work because a bound
+// was reached: nothing changed, so the request is not repeated.
+func OwnerFull(code Code) bool {
+	return code == CodeSessionsFull || code == CodeRetentionFull || code == CodeExecutionsFull ||
+		code == CodeOperationsFull
+}
 
 // waitingMax bounds what a turn_pending answer says the stop waits for.
 const waitingMax = 160
@@ -94,12 +172,16 @@ type RemoteError struct {
 	Transport    error
 	Waiting      string
 	Unrecognized Code
+	// Reason is why a refused preparation can never be made.
+	Reason string
 }
 
 func (r *RemoteError) Error() string {
 	switch {
 	case r.Code == CodeTurnPending:
 		return (&harness.NativeTurnPending{Waiting: r.Waiting}).Error()
+	case r.Code == CodeRefused:
+		return fmt.Sprintf("session profile: %s (HTTP %d): %v", r.Code, r.Status, &session.StartRefused{Reason: r.Reason})
 	case r.Status == 0:
 		return fmt.Sprintf("session profile: %s (no HTTP response)", r.Code)
 	case r.Unrecognized != "":
@@ -111,10 +193,15 @@ func (r *RemoteError) Error() string {
 }
 
 // Unwrap makes a turn_pending answer read as harness.ErrNativeTurnPending, so
-// the coordinator keeps the stop pending exactly as it does for a local one.
+// the coordinator keeps the stop pending exactly as it does for a local one,
+// and a refused answer as session.StartRefused, so it ends the start as it
+// does for a local refusal.
 func (r *RemoteError) Unwrap() error {
-	if r.Code == CodeTurnPending {
+	switch r.Code {
+	case CodeTurnPending:
 		return &harness.NativeTurnPending{Waiting: r.Waiting}
+	case CodeRefused:
+		return &session.StartRefused{Reason: r.Reason}
 	}
 	return nil
 }
@@ -122,7 +209,7 @@ func (r *RemoteError) Unwrap() error {
 // knownCode reports an outcome code this version of the protocol defines.
 func knownCode(c Code) bool {
 	switch c {
-	case CodeInvalid, CodeDenied, CodeConflict, CodeExpired, CodeUnsupported, CodeUnavailable, CodeTurnPending:
+	case CodeInvalid, CodeDenied, CodeConflict, CodeExpired, CodeUnsupported, CodeUnavailable, CodeTurnPending, CodeRefused:
 		return true
 	}
 	return false
@@ -174,8 +261,14 @@ type response struct {
 	Stopped     *session.Stopped     `json:"stopped,omitempty"`
 	Checkpoint  []byte               `json:"checkpoint,omitempty"`
 	Error       Code                 `json:"error,omitempty"`
+	// Exited is an exited answer's report that the visit's harness ended
+	// without a stop, and nothing else.
+	Exited bool `json:"exited,omitempty"`
 	// Waiting is what a turn_pending stop waits for, and nothing else.
 	Waiting string `json:"waiting,omitempty"`
+	// Reason is why a refused preparation can never be made, and nothing
+	// else.
+	Reason string `json:"reason,omitempty"`
 }
 
 func bodyLimit(max int64) (int64, error) {
@@ -270,13 +363,14 @@ func validateLaunch(l session.Launch) error {
 		return errors.New("profile: harness arguments are not supported on remote placements")
 	}
 	for capability, a := range l.Allowances {
-		if !validName(capability) || !validLimit(a.Units) || !validLimit(a.CostMicros) {
+		// A wire launch carries remaining allowances, so a limit is valid
+		// or exhausted (ADR 0051); admission then refuses an exhausted one.
+		if !validName(capability) || !a.Units.Valid() && !a.Units.Exhausted() || !a.CostMicros.Valid() && !a.CostMicros.Exhausted() {
 			return errors.New("profile: invalid allowance")
 		}
 	}
 	return nil
 }
-func validLimit(l session.Limit) bool { return l.Value >= 0 && (l.Bounded || l.Value == 0) }
 func incarnationValid(i session.Incarnation) bool {
 	return validName(i.ExecutionID) && validName(i.ResourceUID)
 }
@@ -286,9 +380,6 @@ func sameLaunch(a, b session.Launch) bool {
 	x, errA := json.Marshal(a)
 	y, errB := json.Marshal(b)
 	return errA == nil && errB == nil && bytes.Equal(x, y)
-}
-func limitFits(want, ceiling session.Limit) bool {
-	return !ceiling.Bounded || want.Bounded && want.Value <= ceiling.Value
 }
 func ensureAlive(at time.Time) error {
 	if deadline.At(at).Passed(time.Now()) {
