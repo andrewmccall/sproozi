@@ -7,7 +7,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -34,8 +37,24 @@ type Allowance struct {
 	CostMicros Limit `json:"costMicros"`
 }
 
-// Valid reports a positive bound, or no bound with a zero value.
+// Valid is the one validity rule for a configured limit (ADR 0051): a
+// positive bound, or no bound with a zero value. Every layer that checks a
+// limit calls it. A bound of 0 is never configured; to forbid a capability
+// an administrator leaves its allowance out.
 func (l Limit) Valid() bool { return l.Value >= 0 && l.Bounded == (l.Value > 0) }
+
+// Exhausted reports a bounded zero: an allowance spent to its bound, with
+// nothing of this limit left. It is legitimate only where remaining
+// allowances are carried, a journal entry and a wire launch, whose checks
+// accept Valid() || Exhausted(). The executor's profile.NewHandler accepts
+// one too, behind a configuration load that refuses it.
+func (l Limit) Exhausted() bool { return l.Bounded && l.Value == 0 }
+
+// Fits is the one fit rule for a limit: l asks for no more than ceiling
+// allows. Anything fits under no bound; under a bound, only a bound no larger.
+func (l Limit) Fits(ceiling Limit) bool {
+	return !ceiling.Bounded || l.Bounded && l.Value <= ceiling.Value
+}
 
 // Valid reports an allowance a session may receive for capability: each
 // limit is a positive bound or none. Only model inference may run without a
@@ -165,6 +184,30 @@ type Observation struct {
 // repeats only the seal and capture, never the native handoff.
 var ErrUsageUnsealed = errors.New("session: writer stopped but usage is not sealed")
 
+// ErrRecordContradicted matches a placement refusing to start or extend
+// work because what it retains about the visit contradicts itself or the
+// placement's other records (ADR 0066). Retrying never helps; stopping or
+// cancelling the session ends the visit.
+var ErrRecordContradicted = errors.New("session: the placement's record of the visit contradicts itself; stop or cancel the session")
+
+// RecordContradiction is an ErrRecordContradicted error that can state the
+// contradiction alone, without the errors it is wrapped in, for a problem
+// its session's owner reads.
+type RecordContradiction interface {
+	error
+	Contradiction() string
+}
+
+// UnprovenEnd is a placement's failure to show that nothing runs for a
+// launch whose cause only an administrator can settle, such as a run an
+// administrator replaced. UnprovenEnd states that cause, and what to check,
+// alone, without the errors it is wrapped in, for a problem its session's
+// owner reads (ADR 0067).
+type UnprovenEnd interface {
+	error
+	UnprovenEnd() string
+}
+
 // ErrRecoveryRequired matches a refusal of a new move or stop because an
 // earlier one on the same execution must be recovered or cancelled first.
 var ErrRecoveryRequired = errors.New("session: recovery required")
@@ -187,13 +230,80 @@ var ErrSessionCancelled = errors.New("session: session cancelled")
 // Recover finishes it.
 var ErrCancellationUnfinished = errors.New("session: cancellation unfinished")
 
+// ErrStartEnded reports that the coordinator ended a move or first visit
+// before its destination became active, without a new visit: its deadline
+// passed (ErrDeadlinePassed), or its placement refused it for good
+// (ErrStartRefused). The execution is idle with its last checkpoint, and a
+// new execution continues it (ADRs 0060 and 0067).
+var ErrStartEnded = errors.New("session: the start ended before its destination became active; " +
+	"it is stopped with its last checkpoint")
+
+// startEnded is a reason ErrStartEnded matches.
+type startEnded string
+
+func (e startEnded) Error() string        { return string(e) }
+func (e startEnded) Is(target error) bool { return target == ErrStartEnded }
+
 // ErrDeadlinePassed reports that the execution's deadline passed before a
 // move or first visit made its destination active. The coordinator ended
 // that operation without a new visit, so the execution is idle with its last
 // checkpoint; a new execution continues it (ADR 0060). A move of an idle
 // execution whose deadline passed is refused with it too.
-var ErrDeadlinePassed = errors.New("session: the execution's deadline passed before it started at its destination; " +
+var ErrDeadlinePassed error = startEnded("session: the execution's deadline passed before it started at its destination; " +
 	"it is stopped with its last checkpoint")
+
+// ErrStartRefused reports that a placement can never prepare a launch: what
+// it would start from has ended, such as a Kubernetes AgentRun that failed
+// before its sandbox existed. Repeating Prepare meets the same refusal, so
+// the coordinator ends the start as it ends one its deadline overtook (ADR
+// 0067). StartRefused carries the placement's reason.
+var ErrStartRefused = errors.New("session: the placement can never start it")
+
+// reasonMax bounds a refusal's reason, which a placement takes from a
+// controller's status and which crosses the placement protocol.
+const reasonMax = 512
+
+// StartRefused is a placement's refusal of a launch it can never prepare,
+// with its reason in plain text. Ended marks the coordinator's report that
+// it then ended the start, which ErrStartEnded also matches.
+type StartRefused struct {
+	Reason string
+	Ended  bool
+}
+
+// RefusalReason is s as one bounded line of printable text: what a refusal
+// may carry.
+func RefusalReason(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(s, "?"))
+	if len(s) <= reasonMax {
+		return s
+	}
+	cut := reasonMax - len("…")
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
+}
+
+func (e *StartRefused) Error() string {
+	message := ErrStartRefused.Error()
+	if e.Reason != "" {
+		message += ": " + e.Reason
+	}
+	if e.Ended {
+		message += "; it is stopped with its last checkpoint"
+	}
+	return message
+}
+
+func (e *StartRefused) Is(target error) bool {
+	return target == ErrStartRefused || e.Ended && target == ErrStartEnded
+}
 
 // ErrEndUnproven reports that the deadline passed before a move or first
 // visit made its destination active, but the placement has not yet shown
@@ -264,6 +374,13 @@ type Placement interface {
 // Cancellation uses it in place of Inspect for such a pending visit.
 type PreparationAborter interface {
 	AbortPreparation(context.Context, Launch) error
+}
+
+// ExitObserver is implemented by placements that can tell when an active
+// visit's harness exited on its own or at its deadline, without a stop being
+// requested. Stopping such a visit reports the exit.
+type ExitObserver interface {
+	Exited(context.Context, Launch, Incarnation) (bool, error)
 }
 
 // Checkpoint identifies a committed private file within the coordinator directory.

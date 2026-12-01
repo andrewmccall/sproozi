@@ -91,7 +91,8 @@ request reserves. Unit ceilings must be finite and positive, except for
 `model.inference`, whose units may be unbounded (`bounded:false` with `value:0`;
 [ADR 0051](../../docs/adr/0051-interactive-sessions-may-run-without-a-model-budget.md)). A
 cost limit with `bounded:false` and `value:0` explicitly has no monetary cap;
-a bounded cost limit must be positive and requires administrator pricing. A value of the wrong JSON type is reported
+a bounded cost limit must be positive and requires administrator pricing. A
+bound of 0 is refused: to forbid a capability, leave its allowance out. A value of the wrong JSON type is reported
 by its key, for example `local.gatewayPort: number -1 is not a whole number from
 0 to 65535`.
 
@@ -192,8 +193,9 @@ from `providerTokenFile`; `providerTokenKind` marks a sign-in token (`token`)
 or ChatGPT plan sign-in (`chatgpt`) there instead. With no `providerTokenFile`,
 the harness signs in itself: the worker gets no placeholder and mounts its
 login volume, and the gateway forwards its sign-in
-([ADR 0047](../../docs/adr/0047-harnesses-sign-in-to-their-own-model-providers.md)). The service refuses to start while that file still holds
-a setup placeholder such as `REPLACE_WITH_PROVIDER_API_KEY`.
+([ADR 0047](../../docs/adr/0047-harnesses-sign-in-to-their-own-model-providers.md)). The service refuses to start while that file, or a further harness's
+`providerTokenFile`, still holds a setup placeholder such as
+`REPLACE_WITH_PROVIDER_API_KEY`.
 `providerURL` accepts HTTPS; HTTP is permitted only for a literal loopback IP used
 by a controlled, credential-free verification fixture. Upstream redirects and
 environment proxy settings are disabled. If a certificate, key or CA file cannot
@@ -241,8 +243,7 @@ records, subagents, compaction and broad long-history portability are unproved.
 
 ### Named MCP
 
-Local Codex sessions can use configured MCP servers; Claude Code sessions get
-none. The `gateway.mcp*` keys and `mcp.<name>` allowances are described in
+Local Codex, Claude Code and Copilot sessions can use configured MCP servers. The `gateway.mcp*` keys and `mcp.<name>` allowances are described in
 [configured MCP: local sessions](../../docs/reference/configured-mcp.md#local-sessions).
 
 ## Remote executors
@@ -271,8 +272,11 @@ nohup sproozi service run --config /absolute/private/config.json </dev/null >/ab
 ```
 
 `service run` checks in order and exits at the first check that fails. It first
-lists every missing or invalid setting by JSON key, including a provider token
-file that still holds the placeholder `REPLACE_WITH_PROVIDER_API_KEY`. It then
+lists every missing or invalid setting by JSON key, including invalid
+`nativeOptions` and a provider token file that still holds the placeholder
+`REPLACE_WITH_PROVIDER_API_KEY`, for every harness (a further harness's key
+starts `harnesses[N].`). `sproozi doctor` reports the same list as failed
+`config` checks. It then
 checks Docker once, before writing anything: `dockerBinary`, `dockerSocket`
 and `local.nativeImageID` must be usable. It then checks, still before writing
 anything, that the gateway port is free; if a service already answers on this

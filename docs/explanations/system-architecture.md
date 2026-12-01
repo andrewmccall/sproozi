@@ -71,7 +71,7 @@ graph LR
 The system uses separate namespaces:
 
 - `sproozi-system` holds the trusted controller, gateway and gateway-held provider credentials, and the gateway's budget ledgers. Ledgers are [BudgetLedger](../reference/budgetledger.md) resources, so the gateway's write access to them never reaches the ConfigMaps that hold its configuration ([ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md)).
-- `sproozi-sessions` holds the remote executor, its managed runs and their registrations, so the executor's ConfigMap write access never reaches the gateway's configuration in `sproozi-system` ([ADR 0041](../adr/0041-gateway-state-namespace-and-retained-state-owners.md)).
+- `sproozi-sessions` holds the remote executor, its managed runs and their registrations, so the executor's ConfigMap write access never reaches the gateway's configuration in `sproozi-system` ([ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md)).
 - `sproozi-agents` holds untrusted sandbox Pods and their run identities, network policies and input contracts.
 - Approved target namespaces, such as `sproozi-demo`, hold resources that an agent can inspect.
 
@@ -178,6 +178,15 @@ The Kubernetes adapter creates disposable Pods directly; see
 [cluster dependencies](../reference/dependencies.md). Each run receives an immutable input
 contract, a projected gateway token and a run-specific NetworkPolicy. Its
 ServiceAccount has no direct Kubernetes read grant.
+
+The controller, the gateway and the remote executor each read a sandbox Pod
+with their own client and permissions, and read what it shows through one
+pure function, `sandboxpod.Observe`
+(`internal/runtime/kubernetes/sandboxpod`): its phase, whether it is being
+deleted or never ran, and for the agent and capture containers whether each
+runs and how it ended. Only an end the container runtime reported proves a
+writer stopped; the kubelet's `ContainerStatusUnknown` placeholder does not
+([ADR 0010](../adr/0010-managed-session-authority-and-admission.md)).
 
 ## Managed session continuity
 

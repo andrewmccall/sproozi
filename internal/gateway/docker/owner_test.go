@@ -469,6 +469,36 @@ func TestRevokeFromInitializingKeepsSealPossible(t *testing.T) {
 	}
 }
 
+// A grant left initializing is revoked after its deadline, and still seals.
+// Revoke finishes the accounts first, which is the work initialized does, so
+// a deadline check on that step would leave the grant with no exit; the
+// table test sees only revoke's own row.
+func TestRevokeFromInitializingAfterDeadline(t *testing.T) {
+	f := newOwner(t)
+	ledger := &failingInitialization{Ledger: f.ledger, fail: true}
+	if err := f.owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.config.Ledger = ledger
+	owner, err := gatewaydocker.Open(f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.owner = owner
+	if _, err = f.owner.Initialize(t.Context(), f.launch, f.instance); err == nil {
+		t.Fatal("initialization succeeded without accounting")
+	}
+	ledger.fail = false
+	late := f.launch.Deadline.Add(time.Hour)
+	gatewaydocker.SetClock(f.owner, func() time.Time { return late })
+	if err = f.owner.Revoke(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatalf("revoke of an initializing grant after the deadline: %v", err)
+	}
+	if _, err = f.owner.Seal(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatalf("seal after the deadline: %v", err)
+	}
+}
+
 // Revoking a grant that was never initialized reports it missing, so a
 // cancelled preparation can tell it had nothing to revoke.
 func TestRevokeMissingGrantReportsAbsence(t *testing.T) {
@@ -535,6 +565,34 @@ func TestGrantSaveValidates(t *testing.T) {
 	}
 	if err := gatewaydocker.SaveRetained(f.owner, allocationID, "inactive", false); err != nil {
 		t.Fatalf("valid record refused: %v", err)
+	}
+}
+
+// A revoked grant whose receipt used more than its allowance, or whose
+// receipt does not name exactly the allocated capabilities, is refused on
+// save and so never retained; one that used exactly its bound is kept.
+func TestGrantSaveRefusesAReceiptBeyondItsAllowance(t *testing.T) {
+	f := newOwner(t)
+	f.initialized(t)
+	use := func(units, cost int64) map[string]budget.TrustedUsage {
+		return map[string]budget.TrustedUsage{modelCapability: {Units: units, CostMicros: cost}}
+	}
+	for _, c := range []struct {
+		name    string
+		receipt map[string]budget.TrustedUsage
+		ok      bool
+	}{
+		{"units at the bound", use(5, 0), true},
+		{"cost at the bound", use(0, 50), true},
+		{"units one over the bound", use(6, 0), false},
+		{"cost one over the bound", use(0, 51), false},
+		{"a capability the allowances do not have", map[string]budget.TrustedUsage{"github.pullRequest": {}}, false},
+		{"a capability the receipt misses", map[string]budget.TrustedUsage{}, false},
+	} {
+		err := gatewaydocker.SaveRevoked(f.owner, allocationID, c.receipt)
+		if c.ok != (err == nil) {
+			t.Errorf("%s: save returned %v, want success %t", c.name, err, c.ok)
+		}
 	}
 }
 

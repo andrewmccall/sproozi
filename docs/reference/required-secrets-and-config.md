@@ -120,6 +120,119 @@ seconds, so an administrator's replacement or removal of the Secret reaches
 every model request that authorizes 10 seconds or more after it, without a
 restart.
 
+When a refresh of that sign-in fails, model requests that the stored access
+token can no longer serve get a 503 `provider_auth_unavailable` whose message
+names the cause. A refusal, a 400 or 401 whose `error` is `invalid_grant`, is
+not tried again: an administrator must sign in again and load the new
+credential into the Secret, which model requests use within 10 seconds. Any
+other failure (no reply, a timeout, a redirect, any other status or an
+unusable reply) is tried again by the first model request 10 seconds after
+it. Each refresh step is bounded at 30 seconds, and no model request waits
+past its own deadline.
+See [ChatGPT sign-in failures](../guides/model-provider-auth.md#chatgpt-sign-in-failures).
+
+## Gateway environment
+
+The gateway has no flags. Every setting is an environment variable, and this
+table lists all of them. It is an index: the pages in the last column explain
+a setting where one does. A variable the install does not set takes the
+default shown. An empty value counts as unset. `cmd/gateway`'s tests keep this
+table and the code's list of variables in step.
+
+| Variable | Sets | Default | Release install | More |
+| --- | --- | --- | --- | --- |
+| `SPROOZI_ENABLED_CAPABILITIES` | The modules the gateway serves, comma-separated | `kubernetes.read` | Literal in `config/manager/gateway.yaml`: all five modules | [Objects](#objects) |
+| `SPROOZI_GATEWAY_HOST` | The gateway's own name, lower-cased; its certificate must cover it | `sproozi-gateway.sproozi-system.svc` | Literal, the default | [Objects](#objects) |
+| `SPROOZI_GATEWAY_CERT_FILE` | Path of the serving certificate | None; required | Literal `/var/run/sproozi-gateway/tls.crt`, from Secret `sproozi-gateway-tls` | [Objects](#objects) |
+| `SPROOZI_GATEWAY_KEY_FILE` | Path of the serving certificate's key | None; required | Literal `/var/run/sproozi-gateway/tls.key`, from Secret `sproozi-gateway-tls` | [Objects](#objects) |
+| `SPROOZI_GATEWAY_MAX_CONNECTIONS` | Connection limit | 2048 | Literal `2048` | [Objects](#objects) |
+| `SPROOZI_GATEWAY_MAX_SESSIONS_PER_EXECUTION` | Inspected connections one execution may hold | 16, or the connection limit if lower | Not set by the install | [Objects](#objects) |
+| `SPROOZI_GATEWAY_MAX_MODEL_CALL_SECONDS` | Longest one model call may stream, in seconds | 1200 | Not set by the install | [Objects](#objects), [Model call deadline](agentpolicy.md#model-call-deadline) |
+| `SPROOZI_GATEWAY_MEMORY_LIMIT` | The container memory limit in bytes, from which the Go memory limit is derived | None | Container `limits.memory` through `resourceFieldRef` | [Objects](#objects) |
+| `GOMEMLIMIT` | An explicit Go memory limit that takes precedence over the derived one | None | Not set by the install | [Objects](#objects) |
+| `BUDGET_LEDGER_RETENTION` | How long a settled ledger of a deleted run is kept, as a Go duration | `168h` | Not set by the install | [State and deployment controls](#state-and-deployment-controls), [BudgetLedger](budgetledger.md) |
+| `BUDGET_NAMESPACE` | Namespace of the budget ledgers | `sproozi-system` | Literal, the default | [State and deployment controls](#state-and-deployment-controls), [BudgetLedger](budgetledger.md) |
+| `CREDENTIAL_NAMESPACE` | Namespace of the ChatGPT sign-in Secret, read in `chatgpt` mode | `sproozi-system` | Not set by the install | [State and deployment controls](#state-and-deployment-controls) |
+| `AGENT_NAMESPACE` | Namespace of the AgentRuns the gateway authenticates | `sproozi-agents` | Literal, the default | [Objects](#objects) |
+| `EGRESS_PROFILES_PATH` | Path of the egress profiles, read only with `network.egress` | `/etc/sproozi/egress/profiles.json` | Literal, the default, from ConfigMap `sproozi-egress-gateway-profiles` key `profiles.json` | [Egress profile format](#egress-profile-format) |
+| `MCP_SERVERS_PATH` | Path of the remote MCP registry | None, which gives an empty registry | Literal `/etc/sproozi/mcp/servers.json`, from ConfigMap `sproozi-mcp-servers` key `servers.json` | [Remote MCP registration](#remote-mcp-registration), [Configured MCP](configured-mcp.md) |
+| `MODEL_PRICING_PATH` | Path of the model pricing table, read only with `model.inference` | `/etc/sproozi/model/pricing.json` | Literal, the default, from ConfigMap `sproozi-model-gateway-pricing` key `pricing.json` | [Model pricing format](#model-pricing-format) |
+| `MODEL_AUTH_MODE` | How the model module authenticates: `api_key`, `chatgpt` or `workload` | `api_key` | ConfigMap `model-gateway-auth` key `mode`, optional | [Model provider authentication](../guides/model-provider-auth.md) |
+| `OPENAI_API_KEY` | The gateway-held OpenAI API key | None | Secret `model-gateway-credentials` key `openai-api-key`, optional | [Model provider authentication](../guides/model-provider-auth.md) |
+| `ANTHROPIC_API_KEY` | The gateway-held Anthropic API key | None | Secret `model-gateway-credentials` key `anthropic-api-key`, optional | [Model provider authentication](../guides/model-provider-auth.md) |
+| `OPENAI_SIGN_IN_TOKEN` | A gateway-held OpenAI sign-in token | None | Secret `model-gateway-credentials` key `openai-sign-in-token`, optional | [Objects](#objects) |
+| `ANTHROPIC_SIGN_IN_TOKEN` | A gateway-held Anthropic sign-in token | None | Secret `model-gateway-credentials` key `anthropic-sign-in-token`, optional | [Objects](#objects) |
+| `COPILOT_SIGN_IN_TOKEN` | A gateway-held GitHub token for Copilot's hosts | None | Secret `model-gateway-credentials` key `copilot-sign-in-token`, optional | [Objects](#objects) |
+| `OPENAI_UPSTREAM_URL` | Origin the OpenAI routes forward to, a bare `https` origin; read only with `model.inference` | `https://api.openai.com` | Not set by the install | [Security hardening](security-hardening.md#model-budgets-are-not-hard-spending-ceilings) |
+| `ANTHROPIC_UPSTREAM_URL` | Origin the Anthropic routes forward to, a bare `https` origin; read only with `model.inference` | `https://api.anthropic.com` | Not set by the install | [Security hardening](security-hardening.md#model-budgets-are-not-hard-spending-ceilings) |
+| `GITHUB_APP_ID` | The GitHub App's ID; required with `github.pull_request` | None | Secret `capability-proxy-github-app` key `app-id`, optional | [Objects](#objects) |
+| `GITHUB_APP_INSTALLATION_ID` | The GitHub App's installation ID; required with `github.pull_request` | None | Secret `capability-proxy-github-app` key `installation-id`, optional | [Objects](#objects) |
+| `GITHUB_APP_PRIVATE_KEY_PATH` | Path of the GitHub App's private key; required with `github.pull_request` | None | Literal `/var/run/secrets/sproozi/github-app/private-key.pem`, from Secret `capability-proxy-github-app` key `private-key.pem` | [Objects](#objects) |
+| `GIT_BASE_URL` | Upstream for git smart HTTP in the pull request module | `https://github.com` | Not set by the install | None |
+| `API_BASE_URL` | Upstream for the GitHub REST and GraphQL API in the pull request module | `https://api.github.com` | Not set by the install | None |
+| `MODEL_DIAGNOSTICS` | When exactly `true`, writes bounded provider-error records to stderr, apart from the audit stream | Off | Not set by the install | None |
+
+## Gateway name lookups
+
+The Kubernetes gateway looks up a provider's host name itself, with Go's
+resolver and its Pod's `resolv.conf`, whenever it opens a new connection to
+that provider. A connection left idle is kept for up to 90 seconds, and a call
+that finds one free needs no lookup. A provider that speaks HTTP/2 carries
+concurrent calls on one connection; without HTTP/2 the gateway keeps at most
+two idle connections per host, so a call beyond those opens a new connection
+and looks the name up.
+
+The install sets these resolver options on the `sproozi-gateway` Pod's
+`dnsConfig` and leaves `ndots`, the search list and the nameserver to the
+cluster:
+
+| Option | Install value | Kubernetes default | Effect |
+| --- | --- | --- | --- |
+| `timeout` | `1` | 5 | How long one query waits for its reply. A lost query or reply delays the call by this much. |
+| `attempts` | `3` | 2 | How many queries the resolver sends for each name before it gives up on that name. |
+
+Each attempt is a new query with its own deadline, so a reply later than a
+second is never read. Each name the resolver asks therefore takes at most 3
+seconds. With the default `ndots:5` and three search domains, a lookup of a
+name with fewer than five dots, such as `api.anthropic.com`, asks up to four
+names in turn and fails after at most 12 seconds. When every attempt for the
+name that would have answered is lost, the resolver goes on to the name as
+written, which the cluster's DNS forwards to public DNS, and the call fails
+with `no such host` rather than a timeout.
+
+The cost: a cluster DNS that steadily answers more slowly than a second now
+fails lookups that the default five seconds let succeed. A DNS server without
+a cache that answers every name after 1.2 seconds failed a lookup after 12
+seconds, where the defaults succeeded in 3.6 seconds; one that answers only
+forwarded names after 1.2 seconds failed `api.anthropic.com` after 3 seconds.
+A CoreDNS that caches the late answer may answer a later attempt in time; that
+was not measured. If model calls fail with lookup timeouts on your cluster,
+raise `timeout` with a patch of the gateway Deployment in your kustomize
+overlay over `config/install`. The patch replaces the whole option list, so
+list both options:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sproozi-gateway
+  namespace: sproozi-system
+spec:
+  template:
+    spec:
+      dnsConfig:
+        options:
+        - name: timeout
+          value: "3"
+        - name: attempts
+          value: "3"
+```
+
+Don't lower `ndots`; see
+[security hardening](security-hardening.md#protect-transport-and-identities).
+The Docker gateway's model connections have no bound of their own on the dial
+or the lookup and use the host's resolver, which Sproozi doesn't configure.
+
 ## Controller flags
 
 | Flag | Default | Effect |
@@ -170,7 +283,12 @@ positive input, cached-input and output rates before OpenAI API-key or Anthropic
 inference. OpenAI selects the standard `default` service tier and refuses explicit
 nondefault tiers under that cap. Token-only API-key requests and model discovery
 do not require a price row. Unknown consumed categories can still fail settlement
-after provider work. This table does not price all non-token provider charges or
+after provider work. Under a cost cap, Anthropic usage in a category with no
+rate, such as `cacheWrite5mMicrosPerMillionTokens` or
+`cacheWrite1hMicrosPerMillionTokens` for cache writes, is charged the call's
+whole reservation, whether the call completes or is interrupted after the
+stream reported it ([ADR 0078](../adr/0078-an-interrupted-model-call-that-cannot-be-priced-is-charged-its-reservation.md)). Carry both cache-write rates for any model used with
+prompt caching. This table does not price all non-token provider charges or
 establish a hard spending ceiling.
 
 Prices are integer millionths of a US dollar per million tokens:

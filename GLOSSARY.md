@@ -25,7 +25,27 @@ into each run's contract. Every registered harness is one; see the
 An AgentRun harness that is also a native kind for managed sessions
 (`sproozi run`, `stop`, `resume`, `move`): Sproozi supervises its terminal,
 observes completed turns and checkpoints its conversation. Codex, Claude
-Code and GitHub Copilot CLI. Also seen as: native kind, native harness.
+Code and GitHub Copilot CLI. Also seen as: native harness.
+
+### Managed kind
+
+The value that names a [managed harness](#managed-harness) in a launch, a
+session and a checkpoint (`harness.NativeKind` in code), equal to its
+selector, such as `codex` or `claude-code`. Each has a constant in
+`internal/harness/native_kind.go`. Also seen as: native kind.
+
+### Supervisor
+
+The trusted `native-session` command that runs a managed harness on a
+terminal inside its sandbox, as the agent container's PID 1. It takes the
+control actions (`configure`, `activate`, `gate`, `status`, `quiesce`,
+`attach`), stops the harness at the execution deadline, and writes an exit
+report when the harness ends without a graceful stop. Its lifecycle is one
+declared state, though it stores nothing; see
+[ADR 0058](docs/adr/0058-lifecycle-records-declare-states-and-transitions.md).
+It is not the terminal it runs the harness on (`nativepty.Supervisor`, the
+"terminal supervisor" of ADR 0061), and not a managed session.
+Also seen as: native supervisor.
 
 ### Run contract
 
@@ -83,9 +103,29 @@ refuse to start without `sproozi`. See
 
 ### Managed wiring
 
-The per-kind code a [managed harness](#managed-harness) needs outside the
-registry: its supervisor adapter, checkpoint format and native configuration
-check. Guard tests require each one.
+The per-kind code a [managed harness](#managed-harness) needs beyond its
+registry facts: its [conversation state](#conversation-state), its
+[supervisor adapter](#supervisor-adapter) and its native configuration check.
+Guard tests require each one; see
+[ADR 0072](docs/adr/0072-the-managed-harness-contract.md).
+
+### Conversation state
+
+A managed harness's conversation as a [checkpoint](#checkpoint) carries it:
+the selected native file, such as Codex's rollout, Claude Code's transcript or
+Copilot's events journal, never configuration or credentials. Each kind's
+state type implements `harness.ConversationState` (its thread, completed turn,
+size, restore, final text and continuity check), and its registry entry
+captures it (`CaptureState`). Also seen as: native state (in older records;
+`NativeState` in code is the supervisor's lifecycle state).
+
+### Supervisor adapter
+
+The per-kind part of the [supervisor](#supervisor): one entry in
+`nativeAdapters` (`cmd/native-session/launch.go`) holding the functions that
+prepare a managed harness's launch, observe its completed turn, describe what
+a graceful stop waits for and stop it. Every function is required unless the
+guard names it optional. Also seen as: native adapter.
 
 ### Deterministic provider
 
@@ -161,8 +201,9 @@ agent containers mount it.
 ### Sign-in relay
 
 The gateway route that passes a harness's own sign-in and token-refresh
-requests to its provider unchanged, without recording or charging them, such as
-`platform.claude.com` for Claude Code or `auth.openai.com` for Codex.
+requests to its provider unchanged, without charging them, such as
+`platform.claude.com` for Claude Code or `auth.openai.com` for Codex. It
+audits each request, never its body or tokens.
 
 ### Control connection
 
@@ -175,6 +216,24 @@ capability and grants none. See
 
 The gateway's bounded, in-memory record of each execution's recent refused
 requests, kept from its audit records. `diagnose` reads it.
+
+### Outcome
+
+How the gateway's audit record says one request ended: `served`,
+`refused_request`, `refused_policy`, `refused_budget`, `unavailable`,
+`upstream_failed`, `cancelled`, or `unrecorded` when the handler wrote no
+record and the dispatcher wrote one for the route. Recorded as `outcome`,
+beside `allowed`. See
+[audit records](docs/reference/gateway-certificates.md#audit-records).
+
+### Route admission
+
+What a gateway route declares about who admits its requests: the dispatcher
+for its capability (`AdmitCapability`), or its handler for a capability it
+selects from the request (`AdmitSelected`, named MCP). The gateway refuses to
+start with a route that has a handler and no valid declaration, and refuses a
+request to one. See
+[ADR 0070](docs/adr/0070-gateway-routes-declare-admission-and-requests-record-one-decision.md).
 
 ### Sproozi integration
 
@@ -490,6 +549,18 @@ that doesn't match it (`SessionBindingRejected`). It carries the label
 `sessions.sproozi.com/registry=true` and is not yet removed automatically.
 Also seen as: registry record, session registry record.
 
+### Retained record
+
+The remote executor's private file for one Kubernetes visit, beside its
+[session registration](#session-registration): the exact launch, the
+registration's reference and what a stop or cancellation has established so
+far (a quiet source, an exit, a turnless visit, a fenced writer, the kept
+output) or an aborted preparation. It stores no phase. Its facts are checked
+against each other on every load and save, and against the registration
+once it exists; see
+[ADR 0066](docs/adr/0066-a-contradicted-retained-record-refuses-work-and-never-blocks-an-end.md).
+Also seen as: `retained`.
+
 ### Harness conversation ID
 
 The harness's own ID for its conversation, shown as `threadId` in session
@@ -505,6 +576,20 @@ held in a Kubernetes Secret. One active gateway owns it. It is not a
 [session](#session); write "ChatGPT sign-in" or "ChatGPT credential". See
 [model provider authentication](docs/guides/model-provider-auth.md).
 Also seen as: ChatGPT session.
+
+### Refresh hold
+
+The 10 seconds after a transient failure to refresh the
+[ChatGPT credential](#chatgpt-credential) during which the gateway sends no
+further refresh for it; the first model request after the hold tries again,
+and until 30 seconds before the access token expires requests still use
+it. A refused refresh
+(`invalid_grant`: the provider rejected the refresh token) is not held but
+remembered until an administrator signs in again or the gateway restarts.
+Neither waits on time: a new sign-in ends both within the 10-second reload
+interval. See
+[ADR 0069](docs/adr/0069-a-failed-chatgpt-refresh-is-remembered.md). Also
+seen as: refresh backoff, failed-until state.
 
 ### Execution
 
@@ -555,9 +640,8 @@ Also seen as: `session.Record`.
 A trusted record that steps a writer through declared phases: a typed phase
 validated on load and save, a `(from, event) → to` table that says which events
 the deadline refuses, and one apply function used by live code and recovery.
-The execution journal, the Docker placement record and the Docker gateway
-grant are lifecycle records; the ADR lists the records still adopting the
-pattern. See
+The execution journal, the Docker placement record, the Docker gateway grant
+and the Kubernetes session registration are lifecycle records. See
 [ADR 0058](docs/adr/0058-lifecycle-records-declare-states-and-transitions.md).
 
 ### Turnless visit
@@ -567,6 +651,16 @@ submitted, or, for Claude Code, every prompt ended on a provider error before
 any turn completed. `stop` ends it without waiting for a turn and keeps no
 checkpoint; the session keeps the workspace it started from. See
 [ADR 0032](docs/adr/0032-stopping-a-visit-with-no-native-conversation.md).
+
+### Refused start
+
+A move or first visit whose placement can never prepare it, because what it
+would start from has ended: a Kubernetes AgentRun that failed, timed out, was
+cancelled or deleted, or lost its session registration, before its sandbox Pod
+existed. The coordinator ends it as `abandoned`, deadline or none, keeping the
+execution's last checkpoint; the placement protocol answers it `refused`. A
+queued or quota-blocked run is not refused. See
+[ADR 0067](docs/adr/0067-a-start-ends-when-its-run-has-ended.md).
 
 ### Exit cause
 
@@ -670,6 +764,17 @@ One certificate authority in the gateway's certificate store. A worker trusts
 the generations in the bundle it received at launch; rotation adds a new
 generation and retires the old one only after every consumer has the new one.
 
+### Rotation phase
+
+Where the gateway certificate store's rotation is: `single` (one trust
+generation, which serves), `prepared` (the old and new generations trusted,
+the old one serving) or `switched` (both trusted, the new one serving). It is
+derived from which generations are trusted and which serves, and a store whose
+record no phase describes is refused rather than repaired; only an explicit
+replace moves it on, to a new authority. The certificate
+controller's `sproozi.com/rotation-stage` annotation reports it as `none`,
+`prepared N to M` or `switched N to M`. Also seen as: rotation stage.
+
 ### Certificate controller
 
 The optional `/certificates` program in a Kubernetes installation. It keeps the
@@ -718,10 +823,22 @@ any other name is a remote executor. Remote commands select one with
 are lowercase DNS labels of 1 to 63 characters. See
 [remote commands](docs/reference/session-commands.md#remote-commands).
 
+### Unrecorded execution
+
+An execution whose journal names a home session that the session's
+catalogue entry neither lists nor names as current. Only an interrupted
+`resume` leaves one, and the session's next `resume` or `rm` releases it
+([ADR 0063](docs/adr/0063-a-session-releases-executions-it-never-recorded.md)).
+Also seen as: orphan, orphaned execution.
+
 ### Catalogue
 
 The list of sessions that one owner holds. `sproozi sessions` combines this
-machine's catalogue with each cluster's. See
+machine's catalogue with each cluster's. On this machine each session has a
+catalogue entry: what the session keeps between its executions and which
+execution is current. The session's phase is derived from the entry and that
+execution's journal: `importing` until a pull's claim is recorded, `retained`
+or `failed` once stopped, and otherwise the execution's own phase. See
 [status and listing output](docs/reference/session-commands.md#status-and-listing-output).
 
 ### Persistent assistant

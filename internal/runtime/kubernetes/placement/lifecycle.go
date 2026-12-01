@@ -1,6 +1,7 @@
 package placement
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,10 +18,12 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	runtimekube "github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
+	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,7 +31,9 @@ import (
 
 var errWriterFenceUnknown = errors.New("placement: writer fence remains unknown")
 
-const containerStatusUnknown = "ContainerStatusUnknown"
+// errRunUnavailable is a read of a visit's Pod whose run is not the bound one
+// or has no sandbox: queued, or ended before its sandbox started.
+var errRunUnavailable = errors.New("placement: exact admitted run unavailable")
 
 // podStopWait bounds a stop's wait for the native container to end after the
 // supervisor's graceful handoff, within the stop's settle allowance
@@ -36,11 +41,100 @@ const containerStatusUnknown = "ContainerStatusUnknown"
 // unproven, and its retry waits again. Tests shorten it.
 var podStopWait = time.Minute
 
+// retained reads l's retained record and its session registration for an
+// operation that starts or extends work. A record that contradicts itself or
+// its registration is refused: nothing gains authority from it.
 func (p *Placement) retained(ctx context.Context, l session.Launch) (retained, registry.Record, error) {
-	local, err := p.load(l)
-	if err != nil {
-		return local, registry.Record{}, err
+	return p.retainedRecord(ctx, l, true)
+}
+
+// observing reads them for an operation that only observes the visit:
+// Inspect and Exited. A contradiction must not keep a visit from being
+// listed, stopped, cancelled and removed, so these continue from the facts
+// that hold, observing a forgotten fact again or reporting it unknown. They
+// do not save the record to correct it, so it keeps its contradiction until
+// an operation that ends the visit reads it; a save Inspect makes for its
+// own reason, such as a fence it observes, writes the corrected record.
+func (p *Placement) observing(ctx context.Context, l session.Launch) (retained, registry.Record, error) {
+	local, r, err := p.retainedRecord(ctx, l, false)
+	return local, r, forgiven(err)
+}
+
+// settling reads them for an operation that ends the visit: Stop and
+// Abort. It continues as observing does, and first saves the record as
+// corrected (ADR 0066).
+func (p *Placement) settling(ctx context.Context, l session.Launch) (retained, registry.Record, error) {
+	local, r, err := p.retainedRecord(ctx, l, false)
+	var contradicted *contradiction
+	if errors.As(err, &contradicted) {
+		return local, r, p.save(local, &r)
 	}
+	return local, r, err
+}
+
+// forgiven is err unless it is only a contradiction, which an operation
+// that ends or observes the visit continues past.
+func forgiven(err error) error {
+	var contradicted *contradiction
+	if errors.As(err, &contradicted) {
+		return nil
+	}
+	return err
+}
+
+// noted logs a contradiction in err once per contradiction and process, and
+// returns err. The sweep for exited harnesses reads an active visit every
+// few seconds; logging each read would repeat the line until it stops.
+func (p *Placement) noted(err error) error {
+	var contradicted *contradiction
+	if !errors.As(err, &contradicted) {
+		return err
+	}
+	if _, seen := p.contradictions.LoadOrStore(contradicted.Error(), struct{}{}); !seen {
+		p.logf("Found that %v; operations that start work refuse it until the visit is stopped or cancelled", contradicted)
+	}
+	return err
+}
+
+// retainedRecord reads l's retained record and registration. With refuse, a
+// contradiction is returned before anything changes; without, the read
+// continues from the facts that hold and returns the contradiction last.
+func (p *Placement) retainedRecord(ctx context.Context, l session.Launch, refuse bool) (retained, registry.Record, error) {
+	local, loaded := p.load(l)
+	var contradicted *contradiction
+	if loaded != nil && (refuse || !errors.As(loaded, &contradicted)) {
+		return local, registry.Record{}, loaded
+	}
+	local, r, err := p.registered(ctx, l, local)
+	if err != nil && (refuse || !errors.As(err, &contradicted)) {
+		return local, r, err
+	}
+	created := err
+	local, err = local.check(&r)
+	if err = p.noted(err); err != nil && refuse {
+		return local, r, err
+	}
+	return local, r, errors.Join(loaded, created, err)
+}
+
+// adopt records the registration r in local, the record of r's launch,
+// takes from r what its phase proves and saves the result, before anything
+// else reads it. Create replays a registration that already exists, which
+// may have moved on while this record was lost: saving the bare reference
+// beside a stopped registration would be refused, and every later read with
+// it. It returns the contradiction it corrected, if any, once saved.
+func (p *Placement) adopt(local retained, r registry.Record) (retained, error) {
+	local.Reference = r.Reference
+	local, checked := local.check(&r)
+	if err := p.save(local, &r); err != nil {
+		return local, err
+	}
+	return local, p.noted(checked)
+}
+
+// registered reads, or creates, the registration local names, and checks
+// that it is the registration of l, local's launch.
+func (p *Placement) registered(ctx context.Context, l session.Launch, local retained) (retained, registry.Record, error) {
 	if local.PreparationAborted {
 		// An aborted preparation never creates its registration, and nothing
 		// activates, stops or attaches to it: only AbortPreparation, which
@@ -58,8 +152,8 @@ func (p *Placement) retained(ctx context.Context, l session.Launch) (retained, r
 		if err != nil {
 			return local, r, semantic(err)
 		}
-		local.Reference = r.Reference
-		return local, r, p.save(local)
+		local, err = p.adopt(local, r)
+		return local, r, err
 	}
 	r, err := p.registry.Get(ctx, local.Reference)
 	if err != nil {
@@ -87,12 +181,26 @@ func ceilingsMatch(l session.Launch, ceilings map[api.CapabilityKind]api.Endpoin
 	return true
 }
 func (p *Placement) pod(ctx context.Context, r registry.Record) (*corev1.Pod, error) {
+	run, err := p.readRun(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	return p.podOf(ctx, r, run)
+}
+
+// readRun reads the AgentRun r names.
+func (p *Placement) readRun(ctx context.Context, r registry.Record) (*api.AgentRun, error) {
 	var run api.AgentRun
 	if err := p.config.Kube.Get(ctx, client.ObjectKey{Namespace: p.config.Namespace, Name: r.IntendedRunName}, &run); err != nil {
 		return nil, err
 	}
+	return &run, nil
+}
+
+// podOf reads the exact Pod of run, the AgentRun r names.
+func (p *Placement) podOf(ctx context.Context, r registry.Record, run *api.AgentRun) (*corev1.Pod, error) {
 	if string(run.UID) != r.RunUID || run.Status.Identity.SandboxName == "" {
-		return nil, errors.New("placement: exact admitted run unavailable")
+		return nil, errRunUnavailable
 	}
 	var pod corev1.Pod
 	if err := p.config.Kube.Get(ctx, client.ObjectKey{Namespace: p.config.AgentNamespace, Name: run.Status.Identity.SandboxName}, &pod); err != nil {
@@ -103,15 +211,6 @@ func (p *Placement) pod(ctx context.Context, r registry.Record) (*corev1.Pod, er
 	}
 	return &pod, nil
 }
-func running(pod *corev1.Pod, name string) bool {
-	for _, c := range pod.Status.ContainerStatuses {
-		if c.Name == name && c.State.Running != nil && c.ContainerID != "" {
-			return true
-		}
-	}
-	return false
-}
-
 func (p *Placement) activePod(ctx context.Context, r registry.Record) (*corev1.Pod, error) {
 	var run api.AgentRun
 	if err := p.config.Kube.Get(ctx, client.ObjectKey{Namespace: p.config.Namespace, Name: r.IntendedRunName}, &run); err != nil {
@@ -124,16 +223,6 @@ func (p *Placement) activePod(ctx context.Context, r registry.Record) (*corev1.P
 		return nil, semantic(err)
 	}
 	return p.pod(ctx, r)
-}
-func terminated(pod *corev1.Pod) bool {
-	for _, c := range pod.Status.ContainerStatuses {
-		state := c.State.Terminated
-		if c.Name == nativeContainer && state != nil && c.ContainerID != "" &&
-			state.ContainerID == c.ContainerID && !state.FinishedAt.IsZero() && state.Reason != containerStatusUnknown {
-			return true
-		}
-	}
-	return false
 }
 func (p *Placement) waitPod(ctx context.Context, r registry.Record, wantRunning bool) (*corev1.Pod, error) {
 	// An interactive visit must be running within two minutes; otherwise the
@@ -151,18 +240,38 @@ func (p *Placement) waitPod(ctx context.Context, r registry.Record, wantRunning 
 	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	for {
-		pod, err := p.pod(ctx, r)
+	for poll := 0; ; poll++ {
+		run, runErr := p.readRun(ctx, r)
+		var pod *corev1.Pod
+		err := runErr
 		if err == nil {
-			if wantRunning && running(pod, nativeContainer) && running(pod, runtimekube.CaptureContainer) && pod.DeletionTimestamp.IsZero() {
+			pod, err = p.podOf(ctx, r, run)
+		}
+		if err == nil {
+			seen := sandboxpod.Observe(pod)
+			if wantRunning && seen.Agent.Running && seen.Capture.Running && !seen.Deleting {
 				return pod, nil
 			}
-			if !wantRunning && terminated(pod) {
+			if !wantRunning && seen.Agent.Ended() {
 				return pod, nil
 			}
 		}
 		if err != nil && !apierrors.IsNotFound(err) && r.PodUID != "" {
 			return nil, err
+		}
+		if wantRunning {
+			// A start whose run can no longer get a Pod would otherwise wait
+			// for the deadline, or for ever without one (ADR 0067). The run
+			// read above serves; the registration, which only an
+			// administrator or a lost local record changes meanwhile, is read
+			// once a second.
+			refused := runRefusal(r, run, runErr)
+			if refused == nil && poll%registrationPolls == 0 {
+				refused = p.registrationRefusal(ctx, r)
+			}
+			if refused != nil {
+				return nil, refused
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -171,6 +280,138 @@ func (p *Placement) waitPod(ctx context.Context, r registry.Record, wantRunning 
 		}
 	}
 }
+
+// registrationPolls is how many of waitPod's 100-millisecond polls pass
+// between its reads of the registration.
+const registrationPolls = 10
+
+// refuse is a start refusal with the reason format describes.
+func refuse(format string, args ...any) error {
+	return &session.StartRefused{Reason: session.RefusalReason(fmt.Sprintf(format, args...))}
+}
+
+// startRefused is the refusal of a start whose bound run can no longer get
+// a running Pod, or nil while it still can: runRefusal of the run read now,
+// then registrationRefusal.
+func (p *Placement) startRefused(ctx context.Context, r registry.Record) error {
+	run, err := p.readRun(ctx, r)
+	if refused := runRefusal(r, run, err); refused != nil {
+		return refused
+	}
+	return p.registrationRefusal(ctx, r)
+}
+
+// runRefusal is the refusal of a start whose bound run, read as run or
+// failing with err, can no longer get a running Pod, or nil while it still
+// can. A run can no longer get one once it is terminal, cancelled, deleted
+// or replaced: the controller creates a Pod only for a live run that a bound
+// registration names. A run that is queued under a cap, admitted while a
+// ResourceQuota refuses its Pod, or that named a Pod not yet created, can
+// still get one, so it is not refused. A read that fails is no evidence
+// either way: the wait reads again.
+func runRefusal(r registry.Record, run *api.AgentRun, err error) error {
+	switch {
+	case apierrors.IsNotFound(err):
+		return refuse("AgentRun %s was deleted before its sandbox started", r.IntendedRunName)
+	case err != nil:
+		return nil
+	case string(run.UID) != r.RunUID:
+		return refuse("AgentRun %s was replaced before its sandbox started: it now has UID %s, not %s",
+			r.IntendedRunName, run.UID, r.RunUID)
+	case run.Status.Phase.IsTerminal():
+		return refuse("%s", runEnded(run))
+	case run.Spec.Cancel:
+		return refuse("AgentRun %s was cancelled before its sandbox started", r.IntendedRunName)
+	}
+	return nil
+}
+
+// registrationRefusal is the refusal of a start whose registration has left
+// Creating and Bound, or was deleted, or nil. While Prepare holds the
+// launch's lock nothing in the executor changes it: only an administrator,
+// or another executor's abort of a launch whose local record was lost,
+// does. A read that fails is no evidence either way.
+func (p *Placement) registrationRefusal(ctx context.Context, r registry.Record) error {
+	current, err := p.registry.Get(ctx, r.Reference)
+	switch {
+	case errors.Is(err, registry.ErrGone):
+		return refuse("the session registration for AgentRun %s was deleted before its sandbox started", r.IntendedRunName)
+	case err != nil:
+		return nil
+	case current.Phase != registry.Creating && current.Phase != registry.Bound:
+		return refuse("the session registration for AgentRun %s is %s, so its sandbox can never start",
+			r.IntendedRunName, current.Phase)
+	}
+	return nil
+}
+
+// abortedRefusal is the refusal of a launch whose preparation local's
+// tombstone records as aborted. It says what became of the run the
+// registration bound, as a waiting Prepare would: deleted, replaced, ended
+// or cancelled, or that the registration was deleted; when none of these
+// can be read, only that the preparation was aborted.
+func (p *Placement) abortedRefusal(ctx context.Context, local retained) error {
+	name := runName(local.Launch)
+	if local.Reference.UID != "" {
+		r, err := p.registry.Get(ctx, local.Reference)
+		if errors.Is(err, registry.ErrGone) {
+			return refuse("the session registration for AgentRun %s was deleted before its sandbox started", name)
+		}
+		if err == nil && r.RunUID != "" {
+			run, err := p.readRun(ctx, r)
+			if refused := runRefusal(r, run, err); refused != nil {
+				return refused
+			}
+		}
+	}
+	return refuse("the preparation of AgentRun %s was aborted before its sandbox started", name)
+}
+
+// runEnded says how a terminal run ended before its sandbox started, with
+// the reason and message of its Ready condition when it has one.
+func runEnded(run *api.AgentRun) string {
+	how := map[api.AgentRunPhase]string{api.AgentRunPhaseFailed: "failed", api.AgentRunPhaseTimedOut: "timed out",
+		api.AgentRunPhaseCancelled: "was cancelled", api.AgentRunPhaseSucceeded: "succeeded"}[run.Status.Phase]
+	s := fmt.Sprintf("AgentRun %s %s before its sandbox started", run.Name, how)
+	if ready := apimeta.FindStatusCondition(run.Status.Conditions, readyCondition); ready != nil && ready.Reason != "" {
+		s += ": " + ready.Reason
+		if ready.Message != "" {
+			s += ": " + ready.Message
+		}
+	}
+	return s
+}
+
+// abortedObservation is Inspect's observation of l when its preparation was
+// aborted, and false for any other launch; load refuses another launch of
+// the allocation. An aborted preparation is always preparing, even once its
+// abort has settled: only AbortPreparation proves that nothing runs, which
+// a coordinator still pending on the launch reaches through Prepare's
+// refusal, so Inspect claims no more than that (ADR 0067). A registration
+// that may have had authority, not cancelled or cancelled with spent usage,
+// is left to the existing path, which answers conflict.
+func (p *Placement) abortedObservation(ctx context.Context, l session.Launch) (session.Observation, bool) {
+	local, err := p.load(l)
+	if err != nil || !local.PreparationAborted {
+		return session.Observation{}, false
+	}
+	o := session.Observation{Launch: local.Launch, State: session.PlacementPreparing}
+	if local.Reference.UID == "" {
+		return o, true
+	}
+	r, err := p.registry.Get(ctx, local.Reference)
+	switch {
+	case err != nil, r.Phase == registry.Creating, r.Phase == registry.Bound, r.Phase == registry.Prepared,
+		r.Phase == registry.Cancelled && unspent(r.Receipt):
+		return o, true
+	}
+	return session.Observation{}, false
+}
+
+// readyCondition is the AgentRun condition that carries the controller's
+// reason for the run's phase.
+const readyCondition = "Ready"
+
 func (p *Placement) Activate(ctx context.Context, l session.Launch, i session.Incarnation) error {
 	unlock, err := p.lockOperation(l)
 	if err != nil {
@@ -194,7 +435,7 @@ func (p *Placement) Activate(ctx context.Context, l session.Launch, i session.In
 	if err != nil {
 		return err
 	}
-	if !running(pod, nativeContainer) || !pod.DeletionTimestamp.IsZero() {
+	if seen := sandboxpod.Observe(pod); !seen.Agent.Running || seen.Deleting {
 		return errors.New("placement: inert worker unavailable")
 	}
 	// This record change enables only the already bound worker, never a new Run.
@@ -218,7 +459,10 @@ func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Obse
 		return session.Observation{}, err
 	}
 	defer unlock()
-	local, r, err := p.retained(ctx, l)
+	if o, aborted := p.abortedObservation(ctx, l); aborted {
+		return o, nil
+	}
+	local, r, err := p.observing(ctx, l)
 	if os.IsNotExist(err) {
 		var cm corev1.ConfigMap
 		lookupErr := p.config.Kube.Get(ctx, client.ObjectKey{Namespace: p.config.Namespace, Name: registry.NameForRun(runName(l))}, &cm)
@@ -245,7 +489,9 @@ func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Obse
 			o.Incarnation = session.Incarnation{}
 		}
 		pod, err := p.pod(ctx, r)
-		if apierrors.IsNotFound(err) {
+		if apierrors.IsNotFound(err) || r.PodUID == "" && errors.Is(err, errRunUnavailable) {
+			// No Pod is bound yet: recovery calls Prepare again, which waits
+			// for one or refuses a run that can never get it (ADR 0067).
 			o.State = session.PlacementPreparing
 			return o, nil
 		}
@@ -262,7 +508,7 @@ func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Obse
 		if err != nil {
 			return o, err
 		}
-		if !running(pod, nativeContainer) {
+		if !sandboxpod.Observe(pod).Agent.Running {
 			return o, nil
 		}
 		data, err := p.native(pod)(ctx, harness.NativeStatus)
@@ -277,7 +523,7 @@ func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Obse
 		if err != nil {
 			return o, err
 		}
-		if !running(pod, nativeContainer) || !pod.DeletionTimestamp.IsZero() {
+		if seen := sandboxpod.Observe(pod); !seen.Agent.Running || seen.Deleting {
 			return o, nil
 		}
 		data, err := p.native(pod)(ctx, harness.NativeStatus)
@@ -330,7 +576,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		return session.Stopped{}, err
 	}
 	defer unlock()
-	local, r, err := p.retained(ctx, l)
+	local, r, err := p.settling(ctx, l)
 	if err != nil {
 		return session.Stopped{}, err
 	}
@@ -359,7 +605,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 	if err != nil {
 		return session.Stopped{}, semantic(err)
 	}
-	if !terminated(pod) {
+	if !sandboxpod.Observe(pod).Agent.Ended() {
 		pod, err = p.waitPod(ctx, r, false)
 		if err != nil {
 			return session.Stopped{}, err
@@ -379,27 +625,11 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		}
 		seals[name] = seal
 	}
-	if !terminated(pod) || !running(pod, runtimekube.CaptureContainer) {
+	if seen := sandboxpod.Observe(pod); !seen.Agent.Ended() || !seen.Capture.Running {
 		return session.Stopped{}, errors.New("placement: exact stopped writer and capture helper unavailable")
 	}
-	// A turnless visit started from the workspace the execution retains and
-	// had no conversation, so nothing is captured and its receipt names no
-	// checkpoint.
-	switch {
-	case local.Turnless:
-	case local.Exited != nil && !harness.ProvesCompletion(r.Harness) && !local.fresh():
-		// A stopped container never proves a completed turn of this
-		// harness, so a resumed visit keeps the checkpoint it started from,
-		// as the Docker placement does (ADR 0038).
-		local, err = p.keepInput(local)
-		if err != nil {
-			return session.Stopped{}, err
-		}
-	default:
-		local, err = p.capture(ctx, local, local.thread(r), pod)
-		if err != nil {
-			return session.Stopped{}, err
-		}
+	if local, err = p.keep(ctx, local, r, pod); err != nil {
+		return session.Stopped{}, err
 	}
 	r, err = p.registry.CompleteStop(ctx, r.Reference, local.OutputDigest, seals)
 	if err != nil {
@@ -409,7 +639,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 	if err != nil {
 		return s, err
 	}
-	if _, err = p.control(ctx, pod, runtimekube.CaptureContainer, []string{helperPath, helperFinish}, nil, 64<<10); err != nil {
+	if err = p.finish(ctx, local, r, pod); err != nil {
 		return session.Stopped{}, err
 	}
 	if err = p.releaseWriterFence(ctx, local, r); err != nil {
@@ -430,20 +660,15 @@ func (p *Placement) quietSource(ctx context.Context, local retained, r registry.
 	if local.NativeQuiet {
 		return local, r, nil
 	}
-	if !harness.ProvesCompletion(r.Harness) && r.Phase == registry.Stopping && !terminated(pod) {
+	if !harness.ProvesCompletion(r.Harness) && r.Phase == registry.Stopping && !sandboxpod.Observe(pod).Agent.Ended() {
 		return local, r, fmt.Errorf("placement: %s graceful completion acknowledgement unavailable", r.Harness)
 	}
 	switch {
-	case terminated(pod):
+	case sandboxpod.Observe(pod).Agent.Ended():
 		var err error
-		if local, r, err = p.recordExit(ctx, local, r, pod); err != nil {
+		if local, r, err = p.ended(ctx, local, r, pod); err != nil {
 			return local, r, err
 		}
-		// A first visit that ended before any completed turn has no
-		// conversation to capture (ADR 0032). A stopped container never
-		// proves a completed turn of a harness such as Claude Code (ADR
-		// 0011), so its first visit binds none and is turnless too.
-		local.Turnless = local.thread(r) == ""
 	case r.Phase == registry.Stopping:
 		data, err := p.native(pod)(ctx, harness.NativeStatus)
 		if err != nil {
@@ -464,70 +689,140 @@ func (p *Placement) quietSource(ctx context.Context, local retained, r registry.
 			return nil
 		}
 		thread, err := harness.QuiesceNative(ctx, p.native(pod), local.thread(r), local.Launch.Deadline, bind)
-		if err != nil {
+		switch {
+		case err == nil:
+			// Only a turnless first visit quiesces without a bound thread;
+			// it has no conversation to capture (ADR 0032).
+			local.Turnless = thread == ""
+		case errors.Is(err, harness.ErrQuiesceUnacknowledged) && harness.ProvesCompletion(r.Harness) && ctx.Err() == nil:
+			// The reply is usually lost because the container ended first,
+			// as on Docker: the container's end decides.
+			ended, ok := p.endsWithin(ctx, r, lostReplyWait)
+			if !ok {
+				return local, r, err
+			}
+			if local, r, err = p.ended(ctx, local, r, ended); err != nil {
+				return local, r, err
+			}
+		default:
 			return local, r, err
 		}
-		// Only a turnless first visit quiesces without a bound thread; it
-		// has no conversation to capture (ADR 0032).
-		local.Turnless = thread == ""
 	}
 	local.NativeQuiet = true
-	return local, r, p.save(local)
+	return local, r, p.save(local, &r)
+}
+
+// ended settles a stop of a visit whose native container already ended, once
+// a stop was requested. A harness whose state proves completion, whose
+// supervisor exited 0 and whose output, read in full, holds no exit report
+// was stopped by a graceful quiesce: this placement asked for it and lost the
+// reply, as the Docker placement treats a lost reply. The supervisor writes a
+// report for every other ending (ADR 0038). Anything else is an exit
+// (recordExit). A Claude Code container never proves its turn, so a lost
+// reply there is an exit, which keeps what the visit started from, as on
+// Docker (ADR 0011).
+//
+// A first visit that ended before any completed turn has no conversation to
+// capture (ADR 0032). A stopped container never proves a completed turn of a
+// harness such as Claude Code, so its first visit binds none and is turnless
+// too. One that bound a conversation before it exited keeps nothing of it
+// (keep).
+func (p *Placement) ended(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) (retained, registry.Record, error) {
+	if local.Exited == nil {
+		var code int32 // the caller saw the native container end
+		if ended := sandboxpod.Observe(pod).Agent.Terminated; ended != nil {
+			code = ended.ExitCode
+		}
+		logs, logErr := p.exec.Logs(ctx, pod.Namespace, pod.Name, nativeContainer)
+		graceful := harness.ProvesCompletion(r.Harness) && code == 0 && logErr == nil &&
+			!bytes.Contains(logs, []byte(harness.NativeExitReportPrefix))
+		if !graceful {
+			var err error
+			if local, r, err = p.recordExit(ctx, local, r, code, logs, logErr); err != nil {
+				return local, r, err
+			}
+		}
+	}
+	local.Turnless = local.thread(r) == ""
+	return local, r, nil
+}
+
+// helperEndWait bounds a stop's wait, after its finish exec failed, for a
+// read of the Pod to show the checkpoint helper ended. The helper ends within
+// its own reply grace (finishReplyGrace in cmd/checkpoint, 10 seconds) of the
+// request, and the kubelet reports a container's end at its next relist,
+// about a second later; the caller's context still ends the wait sooner.
+const helperEndWait = 15 * time.Second
+
+// lostReplyWait bounds a stop's wait, after its quiesce reply was lost, for
+// the native container to be seen to end, as the Docker placement waits for
+// its agent container. Tests shorten it.
+var lostReplyWait = 10 * time.Second
+
+// endsWithin reports the visit's Pod once its native container is seen to
+// end within wait.
+func (p *Placement) endsWithin(ctx context.Context, r registry.Record, wait time.Duration) (*corev1.Pod, bool) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if pod, err := p.pod(ctx, r); err == nil && sandboxpod.Observe(pod).Agent.Ended() {
+			return pod, true
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-ticker.C:
+		}
+	}
 }
 
 // recordExit keeps what the supervisor reported when its harness ended
 // without a graceful stop, as the Docker placement does: the report in the
 // native container's last output lines, or the container's exit code when
 // there is none, with the deadline then decided by this host's clock. A
-// first Codex visit binds the thread of a completed turn it reported, so the
-// stop can still checkpoint that conversation.
-func (p *Placement) recordExit(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) (retained, registry.Record, error) {
-	if local.Exited == nil {
-		var code int32
-		for _, c := range pod.Status.ContainerStatuses {
-			if c.Name == nativeContainer && c.State.Terminated != nil {
-				code = c.State.Terminated.ExitCode
-			}
-		}
-		report := harness.NativeExitReport{Code: int(code)}
-		if logs, err := p.exec.Logs(ctx, pod.Namespace, pod.Name, nativeContainer); err == nil {
-			if reported, ok := harness.ParseNativeExitReport(logs); ok {
-				report = reported
-			}
-		}
-		exit := &session.Exit{Code: report.Code, Output: report.Output, Cause: report.Cause}
-		switch report.Cause {
-		case harness.NativeExitDeadline:
-			exit.Deadline = true
-		case harness.NativeExitSelf, harness.NativeExitFailed:
-		default:
-			exit.Deadline = deadline.At(local.Launch.Deadline).Passed(time.Now())
-		}
-		if harness.ProvesCompletion(r.Harness) && local.thread(r) == "" && report.Thread != "" {
-			bound, err := p.registry.BindNative(ctx, r.Reference, report.Thread)
-			if err != nil {
-				return local, r, semantic(err)
-			}
-			r = bound
-		}
-		local.Exited = exit
-		if err := p.save(local); err != nil {
-			return local, r, err
+// first visit of a harness whose state proves completion binds the thread of
+// a completed turn it reported, so the stop can still checkpoint that
+// conversation.
+func (p *Placement) recordExit(ctx context.Context, local retained, r registry.Record, code int32, logs []byte, logErr error) (retained, registry.Record, error) {
+	report := harness.NativeExitReport{Code: int(code)}
+	if logErr == nil {
+		if reported, ok := harness.ParseNativeExitReport(logs); ok {
+			report = reported
 		}
 	}
-	return local, r, nil
+	exit := &session.Exit{Code: report.Code, Output: report.Output, Cause: report.Cause}
+	switch report.Cause {
+	case harness.NativeExitDeadline:
+		exit.Deadline = true
+	case harness.NativeExitSelf, harness.NativeExitFailed:
+	default:
+		exit.Deadline = deadline.At(local.Launch.Deadline).Passed(time.Now())
+	}
+	if harness.ProvesCompletion(r.Harness) && local.thread(r) == "" && report.Thread != "" {
+		bound, err := p.registry.BindNative(ctx, r.Reference, report.Thread)
+		if err != nil {
+			return local, r, semantic(err)
+		}
+		r = bound
+	}
+	local.Exited = exit
+	return local, r, p.save(local, &r)
 }
 
 // Exited reports whether an active visit's native container ended without a
 // stop being requested: its harness exited on its own or at its deadline.
-// Stopping the visit then reports the exit.
+// Stopping the visit then reports the exit. A visit another operation holds,
+// such as a stop in progress, is being acted on: Exited reports no exit
+// rather than wait for it.
 func (p *Placement) Exited(ctx context.Context, l session.Launch, i session.Incarnation) (bool, error) {
-	unlock, err := p.lockOperation(l)
-	if err != nil {
+	unlock, busy, err := p.tryLockOperation(l)
+	if err != nil || busy {
 		return false, err
 	}
 	defer unlock()
-	local, r, err := p.retained(ctx, l)
+	local, r, err := p.observing(ctx, l)
 	if err != nil {
 		return false, err
 	}
@@ -541,7 +836,7 @@ func (p *Placement) Exited(ctx context.Context, l session.Launch, i session.Inca
 	if err != nil {
 		return false, err
 	}
-	return terminated(pod), nil
+	return sandboxpod.Observe(pod).Agent.Ended(), nil
 }
 
 // native runs fixed supervisor operations on the exact admitted native container.
@@ -551,11 +846,11 @@ func (p *Placement) native(pod *corev1.Pod) harness.NativeControl {
 	}
 }
 
-func (p *Placement) capture(ctx context.Context, local retained, thread string, pod *corev1.Pod) (retained, error) {
+func (p *Placement) capture(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) (retained, error) {
 	if local.OutputDigest != "" {
 		return local, nil
 	}
-	l := local.Launch
+	l, thread := local.Launch, local.thread(r)
 	directory, err := harness.NativeDirectory(l.Harness)
 	if err != nil {
 		return local, err
@@ -566,26 +861,78 @@ func (p *Placement) capture(ctx context.Context, local retained, thread string, 
 	}
 	data, err := p.control(ctx, pod, runtimekube.CaptureContainer, args, nil, p.config.MaxCheckpointBytes)
 	if err != nil {
-		return local, err
+		return local, captureFailure(err)
 	}
+	// What came back is the fenced state's checkpoint: a failure of these
+	// checks is the state's, and capturing again finds the same.
 	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
 	if err != nil || meta.Harness != l.Harness || meta.ThreadID != thread {
-		return local, errors.New("placement: captured checkpoint invalid")
+		return local, fmt.Errorf("%w: placement: captured checkpoint invalid", session.ErrUncapturable)
 	}
 	if err = checkpoint.ValidateContinuity(data, l.Harness, l.InstructionDigest, p.config.MaxCheckpointBytes); err != nil {
-		return local, err
+		return local, fmt.Errorf("%w: %w", session.ErrUncapturable, err)
 	}
 	if err = p.atomic(p.artifactPath(l.AllocationID, "output"), data); err != nil {
 		return local, err
 	}
 	local.OutputDigest = meta.SHA256
-	return local, p.save(local)
+	return local, p.save(local, &r)
+}
+
+// captureFailure maps a failed capture-stopped command onto the shared rule
+// (session.FallsBack, ADR 0062). The helper's checkpoint.ExitStateRefused is
+// a refusal of the fenced state, session.ErrUncapturable. Its
+// ExitCaptureFailed, an exec or stream failure, a killed helper and any other
+// code fail the stop, and its retry captures again. Code 1 is what a helper
+// image older than the codes returns for every failure, which cannot be told
+// apart: this placement fails the stop for it, as it did before the codes,
+// and a newer image says which it is. The legacy mapping goes once images
+// older than the codes are no longer supported.
+func captureFailure(err error) error {
+	var failed *commandFailed
+	if errors.As(err, &failed) && failed.exited && failed.code == checkpoint.ExitStateRefused {
+		return fmt.Errorf("%w: the capture helper refused the stopped state", session.ErrUncapturable)
+	}
+	return err
+}
+
+// keep retains what the fenced visit keeps, by the rule every placement
+// shares (session.StopKeeps, ADR 0062). A turnless first visit, or a first
+// visit whose harness exited without proving a completed turn, keeps no
+// checkpoint: the session keeps the workspace it started from. A resumed
+// visit that proved nothing keeps the checkpoint it started from. An exited
+// harness whose captured state does not validate keeps the same instead of
+// failing the stop on every retry (session.FallsBack), and the discard is
+// logged; every other capture failure fails the stop, and its retry captures
+// again. A resumed visit's fallback is retained before the receipt is
+// recorded: only a failure of the fenced state reaches it, which a retry
+// would meet again.
+func (p *Placement) keep(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) (retained, error) {
+	keep, onFailure := session.StopKeeps(session.VisitEnd{First: local.fresh(), Turnless: local.Turnless,
+		Exited: local.Exited != nil, ProvesCompletion: harness.ProvesCompletion(r.Harness), Conversation: local.thread(r) != ""})
+	if keep == session.KeptCapture {
+		captured, err := p.capture(ctx, local, r, pod)
+		if err == nil {
+			return captured, nil
+		}
+		if !session.FallsBack(ctx, err, onFailure) {
+			return local, err
+		}
+		p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s it started from: %v",
+			local.Launch.AllocationID, local.Launch.ExecutionID, map[session.Kept]string{session.KeptInput: "checkpoint",
+				session.KeptWorkspace: "workspace"}[onFailure], err)
+		keep = onFailure
+	}
+	if keep == session.KeptInput {
+		return p.keepInput(local, r)
+	}
+	return local, nil
 }
 
 // keepInput makes the checkpoint a resumed visit started from its output:
 // the visit's harness ended without proving a completed turn, so nothing it
 // did is kept.
-func (p *Placement) keepInput(local retained) (retained, error) {
+func (p *Placement) keepInput(local retained, r registry.Record) (retained, error) {
 	if local.OutputDigest != "" {
 		return local, nil
 	}
@@ -602,7 +949,7 @@ func (p *Placement) keepInput(local retained) (retained, error) {
 		return local, err
 	}
 	local.OutputDigest = meta.SHA256
-	return local, p.save(local)
+	return local, p.save(local, &r)
 }
 
 func (p *Placement) stopped(local retained, r registry.Record) (session.Stopped, error) {
@@ -615,10 +962,12 @@ func (p *Placement) stopped(local retained, r registry.Record) (session.Stopped,
 	}
 	i := inc(r)
 	s := session.Stopped{Launch: local.Launch, Incarnation: i, ActualStopped: true, ThreadID: local.thread(r), Receipt: &session.Receipt{Launch: local.Launch, Incarnation: i, Usage: usage}, Exit: local.Exited}
-	// The registry keeps a receipt with no checkpoint only for a turnless
-	// first visit with no native identity: no thread and nothing to return.
+	// The registry keeps a receipt with no checkpoint only for a first visit:
+	// a turnless one, with no thread, or one whose harness exited without
+	// proving its conversation, which reports that thread with its exit, as
+	// the Docker placement does. Neither has anything to return.
 	if r.Receipt.CheckpointDigest == "" {
-		if s.ThreadID != "" {
+		if s.ThreadID != "" && local.Exited == nil {
 			return session.Stopped{}, errors.New("placement: stop without a checkpoint names a native thread")
 		}
 		return s, nil
@@ -645,12 +994,12 @@ func (p *Placement) physicalFence(ctx context.Context, local *retained, r regist
 	if err != nil {
 		return false, err
 	}
-	if !terminated(pod) {
+	if !sandboxpod.Observe(pod).Agent.Ended() {
 		return false, nil
 	}
 	if !local.WriterFenced {
 		local.WriterFenced = true
-		if err = p.save(*local); err != nil {
+		if err = p.save(*local, &r); err != nil {
 			local.WriterFenced = false
 			return false, err
 		}
@@ -669,7 +1018,7 @@ func (p *Placement) releaseWriterFence(ctx context.Context, local retained, r re
 	if err != nil {
 		return err
 	}
-	if !terminated(pod) && !neverScheduled(pod) {
+	if seen := sandboxpod.Observe(pod); !seen.Agent.Ended() && !seen.NeverScheduled {
 		return errors.New("placement: exact writer is not terminated")
 	}
 	if !slices.Contains(pod.Finalizers, runtimekube.ManagedWriterFenceFinalizer) {
@@ -688,12 +1037,91 @@ func (p *Placement) finishStopped(ctx context.Context, local retained, r registr
 	if err != nil {
 		return err
 	}
-	if running(pod, runtimekube.CaptureContainer) {
-		if _, err = p.control(ctx, pod, runtimekube.CaptureContainer, []string{helperPath, helperFinish}, nil, 64<<10); err != nil {
+	if sandboxpod.Observe(pod).Capture.Running {
+		if err = p.finish(ctx, local, r, pod); err != nil {
 			return err
 		}
 	}
 	return p.releaseWriterFence(ctx, local, r)
+}
+
+// finish ends the capture helper of pod, the Pod of the stopped
+// registration r, once local retains its fence, checkpoint and receipt: the
+// last fixed command of a stop. The helper is its container's main process,
+// so its own end can cut the exec that carries finish's exit status, and the
+// acknowledgement is lost although the finish happened. A failed finish is
+// therefore done when a fresh read proves it (helperFinished); otherwise it
+// fails as before, and the stop stays unproven (ADR 0068).
+func (p *Placement) finish(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) error {
+	_, err := p.control(ctx, pod, runtimekube.CaptureContainer, []string{helperPath, helperFinish}, nil, 64<<10)
+	if err == nil {
+		return nil
+	}
+	proof, ok := p.helperFinished(ctx, local, r)
+	if !ok {
+		return err
+	}
+	p.logf("Treated the finish of the checkpoint helper in Pod %s/%s as done, because %s: %v", pod.Namespace, pod.Name, proof, err)
+	return nil
+}
+
+// helperFinished reports what proves that the capture helper of r's exact
+// Pod has finished, and whether anything does. The registration must be
+// stopped with its receipt and local's writer fenced, which that receipt
+// proves (ADR 0066). Then it reads the Pod afresh, every 100 milliseconds
+// for at most p.helperEndWait, since the kubelet reports a container's end
+// only at its next relist, until either the Pod is gone, so no helper is
+// left to finish, as the replay of a stopped visit takes it (finishStopped),
+// or the reading proves the finish (finishReading). A reading that can no
+// longer become proof (a helper ended with another code, a replaced Pod)
+// ends the wait at once. A helper still running when the wait ends, a
+// termination the runtime did not report for that container, or reads that
+// fail prove nothing.
+func (p *Placement) helperFinished(ctx context.Context, local retained, r registry.Record) (string, bool) {
+	if r.Phase != registry.Stopped || r.Receipt == nil || !local.WriterFenced {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(ctx, p.helperEndWait)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		pod, err := p.exactPod(ctx, r)
+		var rejection *profile.Rejection
+		switch {
+		case apierrors.IsNotFound(err):
+			return "the Pod is gone", true
+		case errors.As(err, &rejection):
+			return "", false
+		case err == nil:
+			proven, final := finishReading(pod)
+			if proven {
+				return "the helper ended with code 0", true
+			}
+			if final {
+				return "", false
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", false
+		case <-ticker.C:
+		}
+	}
+}
+
+// finishReading reports whether one reading of a stopped visit's Pod proves
+// that its capture helper finished, and whether the reading is final: it can
+// never become proof. The helper's container ended, by the runtime's own
+// report, with code 0, which the helper returns only from a finish it
+// acknowledged: its deadline, SIGTERM and every error exit 1, and the Pod
+// never restarts a container. Ended with another code is final.
+func finishReading(pod *corev1.Pod) (proven, final bool) {
+	helper := sandboxpod.Observe(pod).Capture
+	if !helper.Ended() {
+		return false, false
+	}
+	return helper.Terminated.ExitCode == 0, true
 }
 func (p *Placement) exactPod(ctx context.Context, r registry.Record) (*corev1.Pod, error) {
 	var pod corev1.Pod
@@ -711,7 +1139,7 @@ func (p *Placement) Abort(ctx context.Context, l session.Launch, i session.Incar
 		return session.Observation{}, err
 	}
 	defer unlock()
-	local, r, err := p.retained(ctx, l)
+	local, r, err := p.settling(ctx, l)
 	if err != nil {
 		return session.Observation{}, err
 	}
@@ -755,6 +1183,17 @@ func (p *Placement) Abort(ctx context.Context, l session.Launch, i session.Incar
 	return o, nil
 }
 
+// fenceCancelledWait bounds fenceCancelled's wait for the agent container of
+// a deleted Pod to be seen to stop. It covers the Pod's default termination
+// grace of 30 seconds and the seal, and stays under the home's 2-minute wait
+// for an abort (abortWait in profile), so a remote caller receives the
+// executor's answer. A container never seen to stop, as on a lost node,
+// whose Pod the writer-fence finalizer keeps, would otherwise hold the
+// cancellation, and a caller with no deadline such as the executor's
+// driver, for ever: past the bound the fence is reported unknown, the
+// coordinator records unknown-stop and a recover waits again.
+const fenceCancelledWait = 90 * time.Second
+
 // fenceCancelled forcibly stops the exact Pod bound to a cancelled
 // registration and returns once its writer is fenced: its native container
 // was observed terminated, or the Pod was never scheduled. It then seals the
@@ -774,6 +1213,8 @@ func (p *Placement) fenceCancelled(ctx context.Context, local *retained, r regis
 	} else if !local.WriterFenced {
 		return r, errors.New("placement: absent Pod has no retained writer fence")
 	}
+	ctx, cancel := context.WithTimeout(ctx, p.fenceWait)
+	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -810,12 +1251,12 @@ func (p *Placement) unscheduledFence(ctx context.Context, local *retained, r reg
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
-	if err != nil || !neverScheduled(pod) {
+	if err != nil || !sandboxpod.Observe(pod).NeverScheduled {
 		return false, err
 	}
 	if !local.WriterFenced {
 		local.WriterFenced = true
-		if err = p.save(*local); err != nil {
+		if err = p.save(*local, &r); err != nil {
 			local.WriterFenced = false
 			return false, err
 		}
@@ -877,7 +1318,7 @@ func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Inca
 	if err != nil {
 		return err
 	}
-	if !running(pod, nativeContainer) || !pod.DeletionTimestamp.IsZero() {
+	if seen := sandboxpod.Observe(pod); !seen.Agent.Running || seen.Deleting {
 		return &profile.Rejection{Code: profile.CodeConflict}
 	}
 	ctx, cancel := deadline.At(l.Deadline).Context(ctx)
@@ -904,7 +1345,7 @@ func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Inca
 					return
 				}
 				currentPod, err := p.activePod(ctx, current)
-				if err != nil || !running(currentPod, nativeContainer) || !currentPod.DeletionTimestamp.IsZero() {
+				if err != nil || !sandboxpod.Observe(currentPod).Agent.Running || sandboxpod.Observe(currentPod).Deleting {
 					cancel()
 					return
 				}

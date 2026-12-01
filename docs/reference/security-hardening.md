@@ -133,8 +133,32 @@ the home configuration's `gateway.maxModelCallSeconds` sets. See
 [concurrency and gateway capacity](#concurrency-and-gateway-capacity) before
 changing them.
 
+Don't lower `ndots` on the Kubernetes gateway Pod. The gateway looks up
+provider names with its Pod's resolver, and a name with at least `ndots` dots
+is asked as written before the cluster's search list, so CoreDNS forwards it
+to public DNS first. At `ndots:2`, any two-dot in-cluster name, a Service
+name, its namespace and `svc`, leaves the cluster that way, and at 3 or 4 so
+does any in-cluster name with that many dots. At
+`ndots:1`, a partly qualified name such as `models.ai`, meant as Service
+`models` in namespace `ai`, can resolve to a public host of that name instead.
+The install's resolver settings are in
+[gateway name lookups](required-secrets-and-config.md#gateway-name-lookups).
+
 The projected token lifetime is two hours, and the kubelet refreshes the file
-before it expires. A managed session's supervisor never puts the token in the
+before it expires. The controller mounts the token volume's directory,
+`/var/run/sproozi/tokens/gateway`, which holds only the token, at
+`/var/run/sproozi/tokens/gateway/token`; Kubernetes never refreshes a file
+mounted through `subPath`. A sandbox Pod created by a controller from before
+this mount, which mounted the token through `subPath`, keeps the token it
+started with and loses the gateway two hours after it started; stop and resume
+such a session to give it a new Pod. Upgrading the controller leaves these
+Pods running, because the controller does not compare a Pod again once its run
+has recorded it. A run whose Pod the earlier controller created but had not yet
+recorded when it was replaced is refused instead: the controller logs
+`Reconciler error` with `existing sandbox ... has unsafe Pod settings:
+containers` and retries. Cancel and resubmit such an AgentRun, or stop and
+resume such a session; the controller still removes the Pod.
+A managed session's supervisor never puts the token in the
 harness's environment: it runs a loopback forwarder that reads the current
 token for each gateway connection, so a session outlives any one token
 ([ADR 0056](../adr/0056-whoever-starts-work-sets-its-deadline.md)). The
@@ -278,8 +302,9 @@ sandbox Pod. The run stays `Running` with `Ready` reason `QuotaExceeded` and
 keeps counting against the caps. The controller retries with a backoff from 5
 seconds up to one minute, and the wait counts toward the run's execution
 deadline. If the quota still rejects the Pod at the deadline, the run ends
-`TimedOut`. The controller recognises a quota rejection from the API server's
-error, a `Forbidden` response whose message contains `exceeded quota`; other
+`TimedOut`. A run without a deadline keeps retrying until the Pod fits or the
+run is cancelled. The controller recognises a quota rejection from the API
+server's error, a `Forbidden` response whose message contains `exceeded quota`; other
 Pod creation errors are retried without that condition. See the
 [AgentRun reasons](agentrun.md#ready-condition-reasons).
 
@@ -429,7 +454,8 @@ budget cut. It can't estimate an
 interrupted request that references input it can't size, a provider event over
 the 8 MiB parse limit or, under a cost cap, an Anthropic response that
 reports tokens in a category whose rate the administrator didn't set, such as a
-cache write. The charge applies only in the parts of the budget that have a
+cache write. An interrupted call is charged this way once its stream has
+reported such tokens; before that it is estimated. The charge applies only in the parts of the budget that have a
 limit. While an unbounded call streams, the gateway also performs a
 [budget cut](../../GLOSSARY.md#budget-cut): when the call's observed input plus
 its visible output bytes ÷ 4 reaches its reservation, it sends the protocol's error event,
@@ -466,7 +492,10 @@ OpenAI admission accepts only `GET /v1/models`, `POST /v1/responses` and
 retains its narrower Responses contract. Both OpenAI authentication modes remove
 workload organization, project and account selector headers before applying the
 trusted provider credential. Use a suitably scoped key; workload headers cannot
-select the provider identity.
+select the provider identity. In the other direction, OpenAI-protocol responses
+reach the sandbox without `Set-Cookie`, `Set-Cookie2`, `Openai-Organization`
+and `Openai-Project`, so the administrator's organisation ID stays on the
+gateway; see [headers on model calls](harnesses.md#headers-on-model-calls).
 
 The API-key route has no complete allowlist of billable request fields. The
 token ledger does not price provider-hosted tools, storage, image or audio work,
@@ -578,7 +607,6 @@ registrations in run namespaces are not yet removed automatically: list them
 with `kubectl get configmaps -A -l sessions.sproozi.com/registry=true` and delete those
 whose AgentRun is gone and whose sessions you no longer need to stop or
 resume. See
-[ADR 0041](../adr/0041-gateway-state-namespace-and-retained-state-owners.md) and
 [ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md).
 
 ## Restrict trusted services
@@ -603,7 +631,7 @@ The remote executor example's Roles are not limited to its own runs. In
 `sproozi-system` it can update any BudgetLedger, though no ConfigMap. A compromised executor therefore
 holds the authority of every Kubernetes run in the cluster. Run it only where
 all runs share one trust domain, and treat its ServiceAccount like the
-controller's ([ADR 0041](../adr/0041-gateway-state-namespace-and-retained-state-owners.md)).
+controller's ([ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md)).
 
 The gateway's only plain HTTP listener is its health port, 8081, for the
 kubelet readiness probe. It serves `GET /readyz` with a fixed `ok` body and

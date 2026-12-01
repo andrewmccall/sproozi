@@ -127,6 +127,24 @@ func (s *server) claudeCompletion() *claudeCompletion {
 	return d
 }
 
+// claudeWaiting is what a graceful stop of Claude Code waits for, from its
+// completion observation.
+func (s *server) claudeWaiting() string {
+	switch s.claudeCompletion().Observation {
+	case pendingTools:
+		return "a running Claude Code tool to finish"
+	case inputChanged:
+		return "terminal input sent after the last Claude Code turn to settle"
+	case "identity_unavailable":
+		return "Claude Code to report its conversation"
+	case "lifecycle_incomplete":
+		return "the current Claude Code turn to finish"
+	case "settled":
+		return "Claude Code to stop"
+	}
+	return "Claude Code's transcript to settle"
+}
+
 func claudeJournalDiagnostic(err error) string {
 	// Match only fixed adapter errors. Unknown content-block names and OS path
 	// errors must not cross the diagnostic boundary as native payloads.
@@ -148,9 +166,8 @@ func claudeJournalDiagnostic(err error) string {
 func (s *server) claudeHook(h *claudeHook) response {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r := response{Op: opClaudeHook, State: s.state}
-	if h == nil || s.config.Harness != harness.NativeClaude ||
-		(s.state != harness.NativeActive && s.state != harness.NativeStopping) {
+	r := response{Op: opClaudeHook, State: s.life.phase.wire()}
+	if h == nil || !nativeAdapters[s.config.Harness].observesHooks || !s.life.phase.running() {
 		r.Error = "Claude lifecycle observer is unavailable"
 		s.claude.rejected = "observer_unavailable"
 		return r
@@ -314,8 +331,10 @@ func claudePreferences(env []string) map[string]any {
 	preferences := map[string]any{"theme": "dark", "hasCompletedOnboarding": true,
 		"bypassPermissionsModeAccepted": true,
 		"projects":                      map[string]any{workspace: map[string]any{"hasTrustDialogAccepted": true}}}
+	// The registry names the variable that carries the placeholder key.
+	claude, _ := harness.Managed(harness.NativeClaude)
 	for _, entry := range env {
-		if key, ok := strings.CutPrefix(entry, "ANTHROPIC_API_KEY="); ok && key != "" {
+		if key, ok := strings.CutPrefix(entry, claude.KeyEnv+"="); ok && key != "" {
 			tail := key[max(0, len(key)-20):]
 			preferences["customApiKeyResponses"] = map[string]any{"approved": []string{tail}, "rejected": []string{}}
 		}
@@ -413,17 +432,49 @@ func installClaudeJSON(path string, value any) error {
 // completion rather than settling it.
 const claudeHookMaxBytes = 4 << 20
 
+// readClaudeHook returns as soon as one whole JSON object has arrived, not
+// at the end of the input: the hook's report must not depend on when Claude
+// Code closes the hook's stdin. Input that never completes an object holds
+// the hook until Claude Code's hook timeout kills it; without an object there
+// is nothing to report sooner. Bytes already read after the object, other
+// than whitespace, refuse the payload. The bound counts every byte read: the
+// object and whatever was read with it.
 func readClaudeHook(input io.Reader) (*claudeHook, error) {
-	data, err := io.ReadAll(io.LimitReader(input, claudeHookMaxBytes+1))
-	if err != nil || len(data) > claudeHookMaxBytes {
+	counted := &countingReader{r: io.LimitReader(input, claudeHookMaxBytes+1)}
+	decoder := json.NewDecoder(counted)
+	var raw json.RawMessage
+	err := decoder.Decode(&raw)
+	if counted.n > claudeHookMaxBytes {
 		return nil, errors.New("claude hook payload exceeds limit")
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, errors.New("claude hook payload is incomplete")
+	}
+	if err != nil {
+		return nil, err
+	}
+	trailing, _ := io.ReadAll(decoder.Buffered())
+	if len(bytes.TrimSpace(trailing)) != 0 {
+		return nil, errors.New("claude hook payload has trailing data")
 	}
 	var h claudeHook
 	// Pinned hook payloads also contain tool-input and tool-output fields.
 	// They are opaque; only the selected lifecycle identity, the tool's name
 	// and ID, and a submitted prompt (compared with a task) are consumed here.
-	if err = json.Unmarshal(data, &h); err != nil {
+	if err := json.Unmarshal(raw, &h); err != nil {
 		return nil, err
 	}
 	return &h, nil
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }

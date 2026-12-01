@@ -58,8 +58,12 @@ Queued -> Admitted -> Running -> Succeeded | Failed | TimedOut | Cancelled
 
 While a run is `Queued`, `Admitted` or `Running`, each reconcile re-checks it
 against its live template, policy, runtime and session binding. A missing
-reference, a policy denial or an `AgentRuntime` that cannot launch a sandbox
-(`RuntimeInvalid`) moves it to `Failed`. The `Ready` condition holds the reason
+reference or a policy denial moves it to `Failed`. The runtime's own rules
+(`RuntimeInvalid`) are checked only when the run is admitted and just before
+its Pod is built, so an edit to its `AgentRuntime` never fails a run that has
+its Pod with `RuntimeInvalid` ([ADR 0077](../adr/0077-runtime-rules-gate-the-building-of-a-pod.md)). An edit that also
+breaks the policy's resource bounds (a limit removed or raised, a container
+added) still fails the run with `ResourceLimitExceeded`. The `Ready` condition holds the reason
 and message. A queued run that fails this check is never admitted. Until its
 own reconcile fails it, it can briefly hold a place in the admission queue and
 delay later runs under the cluster cap. A run whose template or policy is
@@ -127,19 +131,29 @@ otherwise, with one exception: a `Running` run whose sandbox Pod a ResourceQuota
 rejected has `Ready` `False` with reason `QuotaExceeded` until the Pod is
 created.
 
+A remote executor's session whose run is terminal, cancelled or deleted
+before its sandbox Pod exists shows the run's phase, reason and message as
+its problem, `it can never start: AgentRun NAME failed
+before its sandbox started: REASON: MESSAGE`; a task is then cancelled and an
+interactive session retained. A `Queued` or `QuotaExceeded` run is not
+ended: a task stays `preparing` with no problem until its Pod runs or its
+deadline passes; an interactive session's start gives up waiting after 2
+minutes and shows the executor's `unavailable` problem until `recover`
+([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)).
+
 | Reason | Phase | Meaning | What to do |
 | --- | --- | --- | --- |
 | `Initialized` | `Queued` | Created and waiting for its first admission check. | Nothing. |
 | `WaitingForConcurrencyCap` | `Queued` | A concurrency cap is full. The message names the policy cap, the cluster cap or both, for example `AgentRun is held by a concurrency cap: policy cap 1 (AgentPolicy sre) reached`, and ends `; waiting for earlier queued runs` when earlier queued runs are ahead. | Nothing; it is admitted when capacity frees. To admit it sooner, cancel other runs or raise the cap. |
 | `Admitted` | `Admitted` | Admitted under the AgentPolicy recorded in `status.policyName`. | Nothing. |
 | `Running` | `Running` | Run identity exists; the sandbox Pod is starting or running. | Nothing. |
-| `QuotaExceeded` | `Running` | A namespace ResourceQuota rejected the sandbox Pod. The run stays active and counts against the caps. The controller retries with a backoff from 5 seconds up to one minute until the Pod is created or the run passes its execution deadline. | Free quota in `sproozi-agents`, raise the quota, or cancel the run. The wait counts toward the run's execution duration. |
+| `QuotaExceeded` | `Running` | A namespace ResourceQuota rejected the sandbox Pod. The run stays active and counts against the caps. The controller retries with a backoff from 5 seconds up to one minute until the Pod is created, the run is cancelled or, if it has one, the run passes its execution deadline. | Free quota in `sproozi-agents`, raise the quota, or cancel the run. The wait counts toward the run's execution duration. |
 | `SessionCancelled` | `Cancelled` | The remote executor aborted this managed run and cancelled its session registration. The run ends `Cancelled` even if the controller sees the cancelled registration before `spec.cancel`, including a run cancelled while it was queued, before the executor bound it to the registration. Once a run's phase is `Cancelled` it never gets a sandbox Pod. Setting `spec.cancel` alone does not promise that: a reconcile already past its check may still create the Pod before the run ends. | Start a new run or session. |
 | `SessionStopped` | `Succeeded` | A managed session's stop completed: its checkpoint and finalized usage are in the session registration. The controller waits for the sandbox to finish before ending the run. The agent's exit code is not the outcome. | Resume the session to continue. |
 | `ExecutionSucceeded` | `Succeeded` | The `agent` container exited with code 0. | Review any proposed PR. |
 | `TemplateNotFound`, `PolicyNotFound`, `RuntimeNotFound` | `Failed` | A referenced `AgentTemplate`, `AgentPolicy` or `AgentRuntime` is missing from the namespace. Deleting an AgentPolicy fails every non-terminal run whose template currently references it, running ones included, with `PolicyNotFound`, and stops their sandboxes. | Create the named object, or fix the reference, then create a new run. |
 | `PolicyChanged` | `Failed` | The run's template was re-pointed to another policy after admission. The message is `AgentTemplate T now references AgentPolicy B, but this run was admitted under AgentPolicy A; submit a new run`. The gateway denies the run's new connections at once and closes its open ones within the [revocation bound](security-hardening.md#protect-transport-and-identities), under 16 seconds. A run admitted before `status.policyName` existed has no recorded policy, so it isn't failed: its new connections are checked against the policy the template now references. | Submit a new run, which is admitted under the policy the template now references. |
-| `RuntimeInvalid` | `Failed` | The `AgentRuntime` cannot launch a sandbox; the message names the problem. | Fix the runtime, then create a new run. |
+| `RuntimeInvalid` | `Failed` | The `AgentRuntime` cannot launch a sandbox; the message names the problem. It is checked when the run is admitted and just before its Pod is built, never once the run has its Pod. The [runtime rules](agentruntime.md#container-validation-rules) apply to every run; a managed run's runtime must also pass the [managed rules](agentruntime.md#managed-native-sessions), unless its session stop has completed. | Fix the runtime. Then create a new ordinary run, or start a managed session again from the session command that created it. |
 | `CapabilityNotAllowed`, `EgressProfileNotAllowed`, `ResourceLimitExceeded`, `PackageScopeInvalid`, `MCPScopeInvalid` | `Failed` | The policy denied the run, template or runtime; the message names the capability, profile or limit. | Request fewer capabilities, or have an administrator change the policy or runtime. |
 | `InvalidRunInput` | `Failed` | The run, its template and its runtime cannot form a valid [agent contract](agent-contract.md): for example a task or instructions containing a NUL character, or an event context whose JSON encoding is over 16 KiB. The API server already rejects an empty or oversized task or instructions and a repeated capability when the object is created. The controller checks this before admission, so the run never takes a place under a cap. | Fix the template or submit a corrected run. |
 | `SessionBindingRejected` | `Failed` | The run does not match the visit the remote executor registered for it, or that registration no longer exists. | Start the work again from the session command that created it. |

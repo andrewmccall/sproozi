@@ -13,6 +13,11 @@ registration uses the shared gateway and named run grants.
 | Local sessions (`sproozi run`) | Codex, Claude Code and Copilot | `config.json`; see [local sessions](#local-sessions). |
 | Sessions on a remote executor | Codex, Claude Code and Copilot | The executor's allowances and the cluster's policy. |
 
+A remote executor runs sessions of the one managed harness it is configured
+for, including sessions moved to it from this machine, and they get its named
+servers; it starts tasks and interactive sessions itself only for Codex and
+Claude Code ([remote executors](harnesses.md#managed-interactive-sessions)).
+
 This path enforces the [Protocol tier](../../GLOSSARY.md#protocol-tier).
 Tool names, descriptions and schemas cannot establish read-only behaviour or
 service semantics. A reviewed server, restricted provider credential and
@@ -344,7 +349,8 @@ Add a unit allowance for each server to the top-level `allowances` object in
 `"allowances": {"mcp.deepwiki": {"units": {"bounded": true, "value": 10}}}`
 beside the allowances already there, then restart the service with
 `sproozi service stop --leave-running` and `sproozi service start`. Monetary MCP
-allowances are rejected because MCP has no trusted pricing. Sproozi generates
+allowances are rejected because MCP has no trusted pricing. A unit bound must be
+positive; leave a server's allowance out to forbid it. Sproozi generates
 the client configuration for each session from these allowances: Codex
 `mcp_servers` options, Claude Code's `--strict-mcp-config` file and
 Copilot's `--additional-mcp-config`, each beside the `sproozi` control
