@@ -20,6 +20,7 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -422,7 +423,7 @@ func TestChatGPTStartupDoesNotRequireAPIKeyAndPinsPublicUpstream(t *testing.T) {
 func TestDisabledModulesDoNotRequireProviderCredentials(t *testing.T) {
 	validGatewayEnvironment(t)
 	t.Setenv("SPROOZI_ENABLED_CAPABILITIES", "kubernetes.read")
-	for _, key := range []string{"OPENAI_API_KEY",
+	for _, key := range []string{openAIKeyEnv,
 		"GITHUB_APP_ID",
 		"GITHUB_APP_INSTALLATION_ID",
 		"GITHUB_APP_PRIVATE_KEY_PATH",
@@ -452,7 +453,8 @@ func TestConfiguredDestinationRoutesAndSemanticPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &startupConfig{enabled: map[api.CapabilityKind]bool{api.CapabilityNetworkEgress: true}, profiles: profiles}
+	cfg := &startupConfig{host: defaultHost,
+		enabled: map[api.CapabilityKind]bool{api.CapabilityNetworkEgress: true}, profiles: profiles}
 	routes := composeDispatcher(cfg,
 		map[api.CapabilityKind]http.Handler{api.CapabilityNetworkEgress: http.NotFoundHandler()}, nil, nil)
 	if !routes.Allows("registry.example:8443") || routes.Allows("registry.example:443") {
@@ -480,7 +482,7 @@ func TestAnthropicStartupAndReservedRoute(t *testing.T) {
 	if _, ok := cfg.certificates["api.openai.com"]; ok {
 		t.Fatal("inactive OpenAI authority requires inspection")
 	}
-	routes := composeDispatcher(cfg, nil, nil, http.NotFoundHandler())
+	routes := composeDispatcher(cfg, nil, nil, testModelRoutes(cfg))
 	if !routes.Allows("api.anthropic.com:443") || routes.Allows("api.openai.com:443") {
 		t.Fatal("provider activation incorrect")
 	}
@@ -500,6 +502,11 @@ func TestAnthropicStartupAndReservedRoute(t *testing.T) {
 
 const anthropicHost, openAIHost = "api.anthropic.com", "api.openai.com"
 
+// testModelRoutes are the provider routes main composes for cfg.
+func testModelRoutes(cfg *startupConfig) []modelgateway.ServedRoute {
+	return modelRoutes(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil)
+}
+
 // A gateway-held Anthropic key with no Copilot sign-in must still inspect
 // github.com, Copilot's sign-in host, for pull requests: git clones and pushes
 // there.
@@ -518,7 +525,7 @@ func TestModelPruningKeepsHostsOtherCapabilitiesRoute(t *testing.T) {
 		}
 	}
 	routes := composeDispatcher(cfg, map[api.CapabilityKind]http.Handler{
-		api.CapabilityGitHubPullRequest: http.NotFoundHandler()}, nil, http.NotFoundHandler())
+		api.CapabilityGitHubPullRequest: http.NotFoundHandler()}, nil, testModelRoutes(cfg))
 	if !routes.Allows("github.com:443") || !routes.Allows("api.github.com:443") {
 		t.Fatal("pull-request authorities are not routed")
 	}
@@ -552,12 +559,10 @@ func TestWorkloadModeForwardsEachHarnessSignIn(t *testing.T) {
 			t.Fatalf("%s is not inspected in workload mode", host)
 		}
 	}
-	openAI, anthropic, signedIn := modelHandlers(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil)
-	if openAI == nil || anthropic == nil {
+	routes := composeDispatcher(cfg, nil, nil, testModelRoutes(cfg))
+	if routes[openAIHost+":443"].Handler == nil || routes[anthropicHost+":443"].Handler == nil {
 		t.Fatal("both provider routes are enabled in workload mode")
 	}
-	handlers := map[api.CapabilityKind]http.Handler{api.CapabilityModelInference: openAI}
-	routes := composeDispatcher(cfg, handlers, nil, anthropic, signedIn)
 	for _, authority := range []string{"api.openai.com:443", "api.anthropic.com:443", "chatgpt.com:443"} {
 		if !routes.Allows(authority) || !routes[authority].ProviderCredential {
 			t.Fatalf("%s does not forward the harness's own credential", authority)
@@ -578,9 +583,8 @@ func TestWorkloadModeForwardsEachHarnessSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openAI, anthropic, signedIn = modelHandlers(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil)
-	handlers = map[api.CapabilityKind]http.Handler{api.CapabilityModelInference: openAI}
-	routes = composeDispatcher(cfg, handlers, nil, anthropic, signedIn)
+	routes = composeDispatcher(cfg, nil, nil, testModelRoutes(cfg))
+	openAI := routes[openAIHost+":443"].Handler
 	if routes["api.openai.com:443"].ProviderCredential || !routes["api.anthropic.com:443"].ProviderCredential ||
 		routes.Allows("chatgpt.com:443") || !routes.Allows("platform.claude.com:443") {
 		t.Fatal("a mixed gateway forwarded the wrong provider's credential")
@@ -935,11 +939,8 @@ func TestCopilotHostsServeAForwardedSignInOrAGatewayToken(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		openAI, anthropic, signedIn := modelHandlers(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil)
-		git := http.NotFoundHandler()
-		handlers := map[api.CapabilityKind]http.Handler{api.CapabilityModelInference: openAI,
-			api.CapabilityGitHubPullRequest: git}
-		routes := composeDispatcher(cfg, handlers, nil, anthropic, signedIn)
+		handlers := map[api.CapabilityKind]http.Handler{api.CapabilityGitHubPullRequest: http.NotFoundHandler()}
+		routes := composeDispatcher(cfg, handlers, nil, testModelRoutes(cfg))
 		// Copilot's own sign-in runs GitHub's device flow on github.com as a
 		// path route; the rest of github.com stays the GitHub capability's.
 		login, _, _ := routes.Select("github.com:443", "/login/device/code")
@@ -999,14 +1000,47 @@ func TestCopilotHostsServeAForwardedSignInOrAGatewayToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openAI, anthropic, signedIn := modelHandlers(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil)
-	handlers := map[api.CapabilityKind]http.Handler{api.CapabilityModelInference: openAI}
-	routes := composeDispatcher(cfg, handlers, nil, anthropic, signedIn)
+	routes := composeDispatcher(cfg, nil, nil, testModelRoutes(cfg))
 	if routes.Allows("api.individual.githubcopilot.com:443") {
 		t.Fatal("Copilot's host opened without a credential")
 	}
 	account, _, _ := routes.Select("api.github.com:443", "/copilot/mcp_registry")
 	if account.Capability == api.CapabilityModelInference && account.Handler != nil {
 		t.Fatal("Copilot account route opened without a GitHub credential mechanism")
+	}
+}
+
+// The Kubernetes upstream client carries sandbox requests with the gateway's
+// own credentials, so it ignores ambient proxy settings too. client-go uses
+// http.ProxyFromEnvironment when the config's Proxy is nil, and that function
+// reads the environment once per process, so the test unwraps the client's
+// round-trippers to the *http.Transport and calls its Proxy function.
+func TestKubernetesUpstreamClientIgnoresProxy(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+	t.Setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+	c, host, err := newKubernetesUpstreamClient(&rest.Config{Host: "https://kubernetes.invalid:443", BearerToken: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host != "https://kubernetes.invalid:443" {
+		t.Fatalf("host = %q", host)
+	}
+	rt := c.Transport
+	for {
+		wrapper, ok := rt.(interface{ WrappedRoundTripper() http.RoundTripper })
+		if !ok {
+			break
+		}
+		rt = wrapper.WrappedRoundTripper()
+	}
+	transport, ok := rt.(*http.Transport)
+	if !ok || transport.Proxy == nil {
+		t.Fatalf("innermost transport = %#v, want an *http.Transport with a Proxy function", rt)
+	}
+	for _, target := range []string{"https://kubernetes.invalid:443/api", "http://kubernetes.invalid/api"} {
+		req, _ := http.NewRequest(http.MethodGet, target, nil)
+		if proxy, err := transport.Proxy(req); err != nil || proxy != nil {
+			t.Fatalf("proxy for %s = %v, %v; want none", target, proxy, err)
+		}
 	}
 }
