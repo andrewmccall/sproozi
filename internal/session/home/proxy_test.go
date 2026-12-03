@@ -55,7 +55,7 @@ func TestEveryLocalClientUsesTheProxy(t *testing.T) {
 	defer origin.Close()
 	proxy := upstreamtest.NewConnectProxy(t, origin.Listener.Addr().String())
 	setLocalProxy(t, map[string]string{upstream.HTTPSProxyEnv: proxy.ProxyURL(localProxyUser, localProxyPassword)})
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	write := func(name string, data []byte) string {
 		path := filepath.Join(dir, name)
 		if err := testutil.WriteFile(path, data, 0o600); err != nil {

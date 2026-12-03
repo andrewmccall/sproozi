@@ -44,7 +44,7 @@ const upstreamClientsRecord = "testdata/upstream_clients.txt"
 // which the record cannot reach.
 func TestUpstreamClientsAreRecorded(t *testing.T) {
 	lines := upstreamtest.Record(t, func(t *testing.T) []upstreamtest.Client {
-		dir := t.TempDir()
+		dir := testutil.PrivateDir(t)
 		write := func(name string, data []byte) string {
 			path := filepath.Join(dir, name)
 			if err := testutil.WriteFile(path, data, 0o600); err != nil {
