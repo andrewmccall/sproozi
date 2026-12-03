@@ -1,4 +1,3 @@
-//nolint:goconst // Operation and project names stay literal, as the outcome table prints them.
 package work
 
 import (

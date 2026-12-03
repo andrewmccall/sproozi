@@ -1,4 +1,3 @@
-//nolint:goconst // Command lines in tests use literal flags to show the public interface.
 package main
 
 import (

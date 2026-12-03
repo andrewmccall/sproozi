@@ -1,4 +1,3 @@
-//nolint:goconst // Configuration durations stay literal test inputs.
 package main
 
 import (

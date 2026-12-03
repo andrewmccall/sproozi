@@ -194,7 +194,7 @@ func managedSessionDocs(t *testing.T) []map[string]any {
 		claudeExampleDir(t),
 		filepath.Join(claudeExampleDir(t), "cli-access"),
 	}
-	docs := make([]map[string]any, 0, 256)
+	var docs []map[string]any
 	for _, path := range paths {
 		docs = append(docs, renderKustomization(t, path)...)
 	}

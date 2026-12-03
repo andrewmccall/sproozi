@@ -1,4 +1,3 @@
-//nolint:goconst // Test identity values remain literal inputs.
 package work
 
 import (
