@@ -41,6 +41,7 @@ examples/                     Runnable example resources (not config/samples)
 docs/                         Guides, explanations, references and ADRs
 test/                         envtest, e2e, manifests, integration and acceptance tests
 hack/verify/                  Verification scripts behind the make targets
+hack/lint/                    This repository's analyzers, a golangci-lint plugin: each rule's message names the fix
 ```
 
 Generated, never edited by hand: `config/crd/bases/*.yaml` and

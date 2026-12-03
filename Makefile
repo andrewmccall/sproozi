@@ -101,7 +101,8 @@ test-e2e-existing: ## Run the e2e suite against an existing caller-owned Kind cl
 	@KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -timeout=45m -ginkgo.v
 
 .PHONY: lint
-lint: golangci-lint ## Run golangci-lint. CI (Lint).
+lint: golangci-lint ## Run golangci-lint, after the repository's own analyzers' tests. CI (Lint).
+	cd hack/lint && go test ./...
 	GOTOOLCHAIN=$(LINT_TOOLCHAIN) "$(GOLANGCI_LINT)" run
 
 .PHONY: lint-fix
@@ -396,15 +397,16 @@ $(ENVTEST): | $(LOCALBIN)
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
-$(GOLANGCI_LINT): | $(LOCALBIN)
+# The binary is rebuilt when its plugins change, and a failed plugin build
+# fails: a stale or plugin-less binary would lint without the plugins' rules.
+LINT_PLUGIN_SOURCES := .custom-gcl.yml $(shell find hack/lint -type f \( -name '*.go' -o -name go.mod -o -name go.sum \))
+$(GOLANGCI_LINT): $(LINT_PLUGIN_SOURCES) | $(LOCALBIN)
 	@[ -f "$(GOLANGCI_LINT)-$(GOLANGCI_LINT_VERSION)" ] || \
 		GOLANGCI_LINT_VERSION='$(GOLANGCI_LINT_VERSION)' bash hack/verify/install-golangci-lint.sh "$(GOLANGCI_LINT)-$(GOLANGCI_LINT_VERSION)"
 	@ln -sf "$$(realpath "$(GOLANGCI_LINT)-$(GOLANGCI_LINT_VERSION)")" "$(GOLANGCI_LINT)"
-	@test -f .custom-gcl.yml && { \
-		echo "Building custom golangci-lint with plugins..." && \
-		GOTOOLCHAIN=$(LINT_TOOLCHAIN) $(GOLANGCI_LINT) custom --destination $(LOCALBIN) --name golangci-lint-custom && \
-		mv -f $(LOCALBIN)/golangci-lint-custom $(GOLANGCI_LINT); \
-	} || true
+	@echo "Building custom golangci-lint with plugins..."
+	GOTOOLCHAIN=$(LINT_TOOLCHAIN) "$(GOLANGCI_LINT)" custom --destination $(LOCALBIN) --name golangci-lint-custom
+	mv -f $(LOCALBIN)/golangci-lint-custom $(GOLANGCI_LINT)
 
 # go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary

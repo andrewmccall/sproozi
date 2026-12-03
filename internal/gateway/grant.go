@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/budget"
+	"k8s.io/apimachinery/pkg/api/equality"
 )
 
 var ErrTokenInvalid = errors.New("gateway: token invalid or expired")
@@ -103,7 +103,7 @@ func (g *ExecutionGrant) SameAuthority(fresh *ExecutionGrant) bool {
 	if g == nil || fresh == nil {
 		return false
 	}
-	return reflect.DeepEqual(g.authority(), fresh.authority())
+	return equality.Semantic.DeepEqual(g.authority(), fresh.authority())
 }
 
 // authority is the grant without the fields that SameAuthority ignores.

@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +26,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"k8s.io/apimachinery/pkg/api/equality"
 )
 
 const (
@@ -144,7 +144,7 @@ func TestGatewayProxyTokenModes(t *testing.T) {
 			if response.StatusCode != http.StatusOK {
 				t.Fatalf("status = %d", response.StatusCode)
 			}
-			if got == identity || !reflect.DeepEqual(got, identity) {
+			if got == identity || !equality.Semantic.DeepEqual(got, identity) {
 				t.Fatal("handler did not receive authenticated identity")
 			}
 		})

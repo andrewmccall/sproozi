@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/workspace"
+	"k8s.io/apimachinery/pkg/api/equality"
 )
 
 const engineRunning = "running"
@@ -574,11 +574,11 @@ func (o *Owner) Revalidate(ctx context.Context, grant *gateway.ExecutionGrant) e
 		return gateway.ErrGrantRevoked
 	}
 	r, err := o.activeRecord(grant.Execution.Name)
-	if err != nil || !reflect.DeepEqual(o.grant(r), grant) || o.bound(ctx, r, true) != nil {
+	if err != nil || !equality.Semantic.DeepEqual(o.grant(r), grant) || o.bound(ctx, r, true) != nil {
 		return gateway.ErrGrantRevoked
 	}
 	r, err = o.activeRecord(grant.Execution.Name)
-	if err != nil || !reflect.DeepEqual(o.grant(r), grant) {
+	if err != nil || !equality.Semantic.DeepEqual(o.grant(r), grant) {
 		return gateway.ErrGrantRevoked
 	}
 	return nil

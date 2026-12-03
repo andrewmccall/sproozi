@@ -6,6 +6,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/gateway"
@@ -154,5 +157,21 @@ func TestSameAuthorityIgnoresOnlyAdmissionFields(t *testing.T) {
 	}
 	if admitted.SameAuthority(nil) {
 		t.Fatal("a missing grant kept the session")
+	}
+}
+
+// A policy whose resource bounds were formatted on one side only is still the
+// same authority: resource.Quantity caches its string form lazily, so a
+// structural comparison revoked an open session for an unchanged policy.
+func TestSameAuthorityComparesQuantitiesByValue(t *testing.T) {
+	admitted := dockerGrant()
+	admitted.Policy.Spec.ResourceBounds.Max = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")}
+	fresh := admitted.Clone()
+	fresh.Policy.Spec.ResourceBounds.Max = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")}
+	memory := admitted.Policy.Spec.ResourceBounds.Max[corev1.ResourceMemory]
+	_ = memory.String()
+	admitted.Policy.Spec.ResourceBounds.Max[corev1.ResourceMemory] = memory
+	if !admitted.SameAuthority(fresh) {
+		t.Fatal("an unchanged policy revoked the grant")
 	}
 }
