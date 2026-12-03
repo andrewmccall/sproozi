@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 )
 
 // TestAuthorityCacheServesAuthorityObjectsAndReadsMovesLive starts the
@@ -50,7 +51,11 @@ func TestAuthorityCacheServesAuthorityObjectsAndReadsMovesLive(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cached, err := startAuthorityCache(ctx, config, agents)
+	shared, err := upstream.NewControlPlaneClient(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, err := startAuthorityCache(ctx, config, shared, agents)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -165,6 +165,14 @@ at that moment, so the token never enters the harness's environment and a
 session outlives any one token. See
 [ADR 0056](docs/adr/0056-whoever-starts-work-sets-its-deadline.md).
 
+### Outgoing proxy
+
+The operator's HTTP proxy that a [gateway](#gateway)'s own connections go
+through, named by `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the gateway's
+environment. It is not the gateway acting as a sandbox's proxy, and not the
+[gateway forwarder](#gateway-forwarder). See
+[gateway proxy settings](docs/reference/required-secrets-and-config.md#gateway-proxy-settings).
+
 ### Harness sign-in
 
 A harness's own credential for its model provider, such as a Claude or ChatGPT

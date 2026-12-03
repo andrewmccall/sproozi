@@ -307,8 +307,8 @@ harness opens a new tunnel for its next request:
 
 Three other timers apply to a model call:
 
-- **Response headers.** The shared gateway waits up to 4 minutes 50 seconds
-  for the provider's response headers, and the home gateway waits 45 seconds.
+- **Response headers.** The shared gateway and the home gateway each wait up
+  to 4 minutes 50 seconds for the provider's response headers.
   A streamed response sends its headers within seconds. A call that doesn't
   stream (`stream` false or absent) sends them only once the model has
   finished, so it must finish within that wait. If the headers don't arrive,
@@ -316,9 +316,7 @@ Three other timers apply to a model call:
   `upstream_error`), or, if the gateway [stopped](#gateway-restarts) first, a
   503 with `the model gateway is shutting down; retry the call` (for OpenAI,
   code `gateway_stopping`; `endReason` `gateway_restart`). Either way the
-  provider already had the request, so the call is charged an estimate; see [interrupted calls](#interrupted-calls). The home gateway's wait is separate from the CLI's 45-second
-  timeout for requests to a remote executor, described in
-  [the home CLI reference](../../cmd/sproozi/README.md#recover-or-cancel).
+  provider already had the request, so the call is charged an estimate; see [interrupted calls](#interrupted-calls).
 - **Idle provider.** The gateway ends a response that sends nothing for 5
   minutes, and charges it as [interrupted](#interrupted-calls) (`endReason`
   `upstream_error`).

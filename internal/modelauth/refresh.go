@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 )
 
 // RefreshHold is how long after a transient refresh failure the gateway sends
@@ -251,13 +253,13 @@ type tokenEndpointError struct {
 func (e *tokenEndpointError) Error() string { return e.message }
 
 // NewRefreshClient returns the client both the cluster and the local gateway
-// refresh their ChatGPT sign-in with: no ambient proxy, a refreshTimeout
-// bound and no redirects, which would re-send the refresh token to the
-// redirect's target.
+// refresh their ChatGPT sign-in with, built by the upstream package like
+// every outgoing gateway client: its proxy rule, a refreshTimeout bound and
+// no redirects, which would re-send the refresh token to the redirect's
+// target.
 func NewRefreshClient() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	return &http.Client{Timeout: refreshTimeout, Transport: transport, CheckRedirect: refuseRedirect}
+	return upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{}),
+		upstream.ClientOptions{Timeout: refreshTimeout})
 }
 
 // refuseRedirect returns a redirect to the caller as the reply it is.

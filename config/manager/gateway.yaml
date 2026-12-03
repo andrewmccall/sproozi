@@ -44,8 +44,11 @@ spec:
       # SIGTERM drains model calls for up to 30 s so each settles its
       # reservation (cmd/gateway drainTimeout); leave room for that.
       terminationGracePeriodSeconds: 45
-      # The gateway dials providers by name with Go's own resolver, which reads
-      # these options from resolv.conf. A lost DNS query or reply costs one
+      # Without an outgoing proxy (HTTPS_PROXY) the gateway dials providers by
+      # name with Go's own resolver, which reads these options from
+      # resolv.conf; through a proxy it looks up only the proxy's name
+      # (docs/reference/required-secrets-and-config.md#gateway-proxy-settings).
+      # A lost DNS query or reply costs one
       # timeout; Kubernetes' default of 5 s stalled model calls by 5 s on a
       # loaded cluster. timeout 1 bounds that at about a second. Each attempt
       # is a new query with its own one-second deadline, so a reply later than

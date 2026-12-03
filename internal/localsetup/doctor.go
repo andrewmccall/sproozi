@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/pki"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session/home"
@@ -173,6 +174,7 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 		return r
 	}
 	r.add("service", nil, fmt.Sprintf("running with %d active session(s); log %s", len(service.Active), service.Log))
+	r.add("proxy", nil, proxyDetail(service.Proxy))
 	if ip := net.ParseIP(inst.Endpoint.ListenHost); ip != nil && ip.IsUnspecified() {
 		r.add("network", nil, fmt.Sprintf("warning: the gateway listens on every interface because no narrower address "+
 			"reached workers; allow its ports only from the Docker network in the host firewall (ports %v)", ports(inst)))
@@ -335,4 +337,23 @@ func checkProfile(r *Report, folder string) {
 	if ignored, err := agentprofile.Ignored(folder); err == nil && len(ignored) > 0 {
 		r.add("profile", nil, "ignored because no harness reads them: "+strings.Join(ignored, ", "))
 	}
+}
+
+// proxyDetail says which outgoing proxy the running service's gateway uses.
+// The service keeps the environment of the command that started it, so it
+// also says when this command's environment would give a service started
+// from it another proxy, or would stop it starting.
+func proxyDetail(service string) string {
+	detail := "the gateway's outgoing proxy: " + service
+	if service == "" {
+		detail = "the running service does not report its outgoing proxy; restart it to see it"
+	}
+	own, err := upstream.Check()
+	switch {
+	case err != nil:
+		detail += "; a service started from this environment would not start: " + err.Error()
+	case service != "" && own != service:
+		detail += "; a service started from this environment would use " + own
+	}
+	return detail
 }
