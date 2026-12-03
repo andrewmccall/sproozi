@@ -21,6 +21,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/gateway/routetest"
 	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/gateway/upstream/upstreamtest"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // TestProxyCredentialsReachNoWorkloadRecordOrLog composes every route with
@@ -32,7 +33,7 @@ import (
 func TestProxyCredentialsReachNoWorkloadRecordOrLog(t *testing.T) {
 	validGatewayEnvironment(t)
 	t.Setenv("EGRESS_PROFILES_PATH", egressProfiles(t))
-	registry := filepath.Join(t.TempDir(), "servers.json")
+	registry := filepath.Join(testutil.PrivateDir(t), "servers.json")
 	if err := os.WriteFile(registry, []byte(registryJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}

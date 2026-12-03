@@ -7,6 +7,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -32,7 +33,7 @@ func TestCoordinatorRunsFirstKubernetesVisitFromWorkspace(t *testing.T) {
 			p, kube, e, l, data := setupKind(t, test.kind)
 			l = freshLaunch(t, e, l, data, "")
 			l.Epoch = 1
-			coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+			coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,7 +78,7 @@ func TestCoordinatorKeepsCheckpointOfExitedResumedClaudeVisit(t *testing.T) {
 	t.Parallel()
 	p, kube, e, l, data := setupKind(t, harness.NativeClaude)
 	l.Epoch = 1
-	coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+	coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +110,7 @@ func TestCoordinatorFinishesTurnPendingClaudeFirstVisitThatExited(t *testing.T) 
 	p, kube, e, l, data := setupKind(t, harness.NativeClaude)
 	l = freshLaunch(t, e, l, data, "")
 	l.Epoch = 1
-	coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+	coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +148,7 @@ func TestCoordinatorStopsExitedFreshClaudeVisitTurnless(t *testing.T) {
 	p, kube, e, l, data := setupKind(t, harness.NativeClaude)
 	l = freshLaunch(t, e, l, data, "")
 	l.Epoch = 1
-	coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+	coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}

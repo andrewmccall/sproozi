@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // conversationContract is what a managed kind's conformance fixture must
@@ -70,7 +71,7 @@ func TestEveryManagedKindConformsToTheCheckpointFormat(t *testing.T) {
 			if err != nil || turn == "" {
 				t.Fatalf("fixture has no completed turn: %q, %v", turn, err)
 			}
-			home := t.TempDir()
+			home := testutil.PrivateDir(t)
 			if err = state.Restore(home, repository, checkpointLimit); err != nil {
 				t.Fatalf("Restore: %v", err)
 			}
@@ -92,7 +93,7 @@ func TestEveryManagedKindConformsToTheCheckpointFormat(t *testing.T) {
 			}
 			checkJournal(t, data, contract.evidence, state, captured)
 
-			target := filepath.Join(t.TempDir(), "placement")
+			target := filepath.Join(testutil.PrivateDir(t), "placement")
 			if restored, err := Restore(t.Context(), data, target, checkpointLimit); err != nil || restored != meta {
 				t.Fatalf("Restore: %+v, %v", restored, err)
 			}

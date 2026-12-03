@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -42,20 +44,20 @@ func TestStateFileErrorDecidesByKind(t *testing.T) {
 func TestClaudeAndCopilotRefuseStatesTheirAgentCanLeave(t *testing.T) {
 	t.Parallel()
 	const thread = "01a126e8-288d-7350-9b52-627e16048343"
-	home, workspace := t.TempDir(), t.TempDir()
+	home, workspace := testutil.PrivateDir(t), testutil.PrivateDir(t)
 	if _, err := CaptureClaudeState(home, workspace, thread, 1<<20); !errors.Is(err, ErrStateRefused) {
 		t.Fatalf("absent Claude transcript: %v", err)
 	}
 	if _, err := CaptureCopilotState(home, thread, 1<<20); !errors.Is(err, ErrStateRefused) {
 		t.Fatalf("absent Copilot journal: %v", err)
 	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(home, "projects")); err != nil {
+	if err := os.Symlink(testutil.PrivateDir(t), filepath.Join(home, "projects")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := CaptureClaudeState(home, workspace, thread, 1<<20); !errors.Is(err, ErrStateRefused) {
 		t.Fatalf("Claude native directory replaced with a link: %v", err)
 	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(home, "session-state")); err != nil {
+	if err := os.Symlink(testutil.PrivateDir(t), filepath.Join(home, "session-state")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := CaptureCopilotState(home, thread, 1<<20); !errors.Is(err, ErrStateRefused) {

@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"os"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const claudeToolsWorkspace = "/workspace/session/workspace"
@@ -76,7 +78,7 @@ func TestClaudeStockTranscriptWithMCPAndFailedToolsSettles(t *testing.T) {
 			if text, err := ClaudeFinalText(tc.state, 1<<20); err != nil || text != "FINAL_ANSWER" {
 				t.Fatalf("final text %q: %v", text, err)
 			}
-			home := t.TempDir()
+			home := testutil.PrivateDir(t)
 			if err = RestoreClaudeState(home, claudeToolsWorkspace, tc.state, 1<<20); err != nil {
 				t.Fatal(err)
 			}

@@ -26,7 +26,7 @@ func TestProviderCheckUsesTheGatewaysProxy(t *testing.T) {
 	}))
 	defer origin.Close()
 	proxy := upstreamtest.NewConnectProxy(t, origin.Listener.Addr().String())
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	key, ca := filepath.Join(dir, "key"), filepath.Join(dir, "ca.pem")
 	if err := testutil.WriteFile(key, []byte("sk-check"), 0o600); err != nil {
 		t.Fatal(err)

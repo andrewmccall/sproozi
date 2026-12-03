@@ -13,6 +13,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -317,7 +318,7 @@ func TestHomeEndsAStartTheExecutorRefusesOverTheProtocol(t *testing.T) {
 	kube.reconcile = cancelReconcile(t, kube)
 	l.Epoch = 1
 	home := serveProfile(t, p, l, time.Minute)
-	coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: home}, fixtureMax)
+	coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: home}, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +445,7 @@ func TestCoordinatorEndsAKubernetesStartWhoseRunEndedBeforeItsPod(t *testing.T) 
 			p, kube, e, l := waitingTask(t)
 			kube.reconcile = cancelReconcile(t, kube)
 			l.Epoch = 1
-			coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+			coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
 			if err != nil {
 				t.Fatal(err)
 			}

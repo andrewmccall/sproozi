@@ -9,6 +9,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -62,7 +63,7 @@ func TestWaitingTextIsBounded(t *testing.T) {
 // its one remote placement and starts a first visit there.
 func remoteCoordinator(t *testing.T, c *Client, l session.Launch, data []byte) (*session.Coordinator, session.Launch) {
 	t.Helper()
-	coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: c}, testMax)
+	coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: c}, testMax)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/coreos/go-oidc/v3/oidc"
 	jose "github.com/go-jose/go-jose/v4"
 	"golang.org/x/oauth2"
@@ -106,7 +107,7 @@ func TestLoginFlowRegistersReauthorizesAndPreservesAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &http.Client{Transport: issuerTransport{target: target}, Timeout: 5 * time.Second}
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	path, host := filepath.Join(dir, "session.json"), filepath.Join(dir, "host.json")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

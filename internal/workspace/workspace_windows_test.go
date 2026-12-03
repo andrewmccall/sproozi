@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func assertRestoredMode(t *testing.T, path string, _ os.FileMode) {
@@ -39,7 +41,7 @@ func TestWindowsCaptureUsesIndexExecutableModeAndSafeNewFileMode(t *testing.T) {
 	if modes["tracked-tool"] != 0755 || modes["untracked-tool"] != 0644 {
 		t.Fatalf("captured modes=%#v", modes)
 	}
-	target := filepath.Join(t.TempDir(), "restored")
+	target := filepath.Join(testutil.PrivateDir(t), "restored")
 	if err = Restore(t.Context(), data, target, testLimit); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +52,7 @@ func TestWindowsCaptureUsesIndexExecutableModeAndSafeNewFileMode(t *testing.T) {
 
 func TestWindowsCaptureRejectsJunction(t *testing.T) {
 	root := newFixture(t)
-	target := t.TempDir()
+	target := testutil.PrivateDir(t)
 	if err := os.WriteFile(filepath.Join(target, "selected"), []byte("selected"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +71,8 @@ func TestWindowsRestoreRejectsJunctionParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	realParent := t.TempDir()
-	junction := filepath.Join(t.TempDir(), "junction")
+	realParent := testutil.PrivateDir(t)
+	junction := filepath.Join(testutil.PrivateDir(t), "junction")
 	cmd := exec.Command("cmd", "/c", "mklink", "/J", junction, realParent)
 	if output, junctionErr := cmd.CombinedOutput(); junctionErr != nil {
 		t.Skipf("junction setup unavailable: %v: %s", junctionErr, output)

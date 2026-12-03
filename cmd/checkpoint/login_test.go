@@ -4,10 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func TestPrepareLoginCreatesAnEmptyPrivateFileOnce(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "login")
+	dir := filepath.Join(testutil.PrivateDir(t), "login")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +34,7 @@ func TestPrepareLoginCreatesAnEmptyPrivateFileOnce(t *testing.T) {
 }
 
 func TestPrepareLoginRefusesALinkOrAWiderMode(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "login")
+	dir := filepath.Join(testutil.PrivateDir(t), "login")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +65,7 @@ func TestInitLoginOnlyWritesInsideTheLoginMount(t *testing.T) {
 }
 
 func TestPrepareLoginKeepsTheDirectoryAndTightensItsMode(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "login")
+	dir := filepath.Join(testutil.PrivateDir(t), "login")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

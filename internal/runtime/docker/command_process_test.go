@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/privatefs"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 type helperInvocation struct {
@@ -23,7 +24,7 @@ type helperInvocation struct {
 
 func buildDockerCommandHelper(t *testing.T, osType, logPath string) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	source := filepath.Join(dir, "main.go")
 	program := fmt.Sprintf(`package main
 import (
@@ -94,7 +95,7 @@ func environmentMap(values []string) map[string]string {
 }
 
 func TestDockerCommandsUseFixedEndpointAndSanitizedEnvironment(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "commands.log")
+	logPath := filepath.Join(testutil.PrivateDir(t), "commands.log")
 	engine, err := NewEngine(buildDockerCommandHelper(t, "linux", logPath), fixtureDockerEndpoint(t), privateDockerConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +145,7 @@ func TestDockerCommandsUseFixedEndpointAndSanitizedEnvironment(t *testing.T) {
 }
 
 func TestDockerChecksLinuxBeforeFirstMutation(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "commands.log")
+	logPath := filepath.Join(testutil.PrivateDir(t), "commands.log")
 	engine, err := NewEngine(buildDockerCommandHelper(t, "windows", logPath), fixtureDockerEndpoint(t), privateDockerConfig(t))
 	if err != nil {
 		t.Fatal(err)

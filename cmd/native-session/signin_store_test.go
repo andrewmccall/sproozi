@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // errStalled is a store write that never finished: the volume stalled, or
@@ -129,9 +131,9 @@ func TestUnfinishedStoreIsNeverCopiedIntoTheHarness(t *testing.T) {
 // A session that starts while the store is unfinished starts without a
 // login, rather than failing to start or taking the unfinished bytes.
 func TestStartWithAnUnfinishedStoreStartsWithoutALogin(t *testing.T) {
-	store := t.TempDir()
+	store := testutil.PrivateDir(t)
 	write(t, filepath.Join(store, "auth.json"), `{"refresh":"r`)
-	l := &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(t.TempDir(), "auth.json"),
+	l := &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(testutil.PrivateDir(t), "auth.json"),
 		quit: make(chan struct{}), stopped: make(chan struct{}), diagnostics: &lockedBuffer{}, wait: testSaveWait}
 	if err := l.begin(); err != nil {
 		t.Fatal(err)
@@ -148,7 +150,7 @@ func TestStartWithAnUnfinishedStoreStartsWithoutALogin(t *testing.T) {
 // Once a save's bound has passed nothing is written: not a free lock taken
 // late, and not a write begun after it.
 func TestNothingIsWrittenOnceTheSaveGaveUp(t *testing.T) {
-	stored := filepath.Join(t.TempDir(), "auth.json")
+	stored := filepath.Join(testutil.PrivateDir(t), "auth.json")
 	write(t, stored, refreshedR3)
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -12,6 +12,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // lockedByPeer holds the store's exclusive lock, as another session's
@@ -67,7 +68,8 @@ func runningEvery(t *testing.T, interval time.Duration) *loginSync {
 // runningWithin is runningEvery with its syncs bounded by wait.
 func runningWithin(t *testing.T, interval, wait time.Duration) *loginSync {
 	t.Helper()
-	l := &loginSync{stored: filepath.Join(t.TempDir(), "auth.json"), native: filepath.Join(t.TempDir(), "auth.json"),
+	l := &loginSync{stored: filepath.Join(testutil.PrivateDir(t), "auth.json"),
+		native:   filepath.Join(testutil.PrivateDir(t), "auth.json"),
 		interval: interval, quit: make(chan struct{}), stopped: make(chan struct{}), diagnostics: &lockedBuffer{},
 		wait: wait}
 	if err := l.sync(); err != nil {
@@ -125,11 +127,12 @@ func TestStopDoesNotWaitForALockedLoginStore(t *testing.T) {
 
 // The first sync, under activate's action lock, has the same bound.
 func TestActivationDoesNotWaitForALockedLoginStore(t *testing.T) {
-	store := t.TempDir()
+	store := testutil.PrivateDir(t)
 	write(t, filepath.Join(store, "auth.json"), refreshedR3)
 	lockedByPeer(t, filepath.Join(store, "auth.json"))
-	l := &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(t.TempDir(), "auth.json"),
-		wait: testSaveWait}
+	l := &loginSync{stored: filepath.Join(store, "auth.json"),
+		native: filepath.Join(testutil.PrivateDir(t), "auth.json"),
+		wait:   testSaveWait}
 	if err := l.sync(); err == nil || !strings.Contains(err.Error(), "locked") {
 		t.Fatalf("a sync of a locked store: %v", err)
 	}

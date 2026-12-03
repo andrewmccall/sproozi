@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -42,7 +43,7 @@ func claudeResultArtifact(t *testing.T, rows ...[]byte) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	state := harness.ClaudeState{ThreadID: claudeResultID, Workspace: repository, Path: path,
 		Transcript: []byte(strings.Join(func() []string {
 			s := make([]string, len(rows))

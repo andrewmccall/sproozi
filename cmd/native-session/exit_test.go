@@ -9,6 +9,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -16,7 +17,7 @@ import (
 func startNative(t *testing.T, script string, deadline time.Time) *nativepty.Supervisor {
 	t.Helper()
 	native, err := nativepty.Start(nativepty.Launch{Executable: "/bin/sh", Args: []string{"-c", script},
-		Env: []string{testPathEnvironment, testTerminalEnvironment}, Dir: t.TempDir(), Deadline: deadline,
+		Env: []string{testPathEnvironment, testTerminalEnvironment}, Dir: testutil.PrivateDir(t), Deadline: deadline,
 		Size: nativepty.Size{Rows: 24, Columns: 80}})
 	if err != nil {
 		t.Fatal(err)

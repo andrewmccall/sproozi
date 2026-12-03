@@ -12,6 +12,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // waitingOutcomes records, for every managed kind and an unregistered one,
@@ -46,7 +47,7 @@ func outcomeKinds() []harness.NativeKind {
 // restores the supervisor's own homes afterwards.
 func recordedHomes(t *testing.T) (codex, claude, copilot string) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	previousCodex, previousClaude, previousCopilot := codexHome, claudeHome, copilotHome
 	codexHome, claudeHome, copilotHome = filepath.Join(dir, "codex"), filepath.Join(dir, "claude"),
 		filepath.Join(dir, "copilot")

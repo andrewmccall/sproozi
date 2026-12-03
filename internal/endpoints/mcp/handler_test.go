@@ -32,6 +32,7 @@ import (
 	remote "github.com/andrewmccall/sproozi/internal/endpoints/mcp"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -139,7 +140,7 @@ func newFixture(t *testing.T, change func(*gateway.ExecutionGrant)) *fixture {
 	f.otherIdentity.Execution.UID = "second-run"
 	f.otherIdentity.Policy.Spec.MCPServers[docsName] = api.MCPServerScope{Tools: map[string]api.MCPToolScope{searchTool: {Arguments: &runtime.RawExtension{Raw: []byte(`{"required":["collection"],"properties":{"collection":{"const":"other-team"}}}`)}}}}
 	registry := map[string]any{}
-	credentialDir := t.TempDir()
+	credentialDir := testutil.PrivateDir(t)
 	tokenFiles := make([]string, 0, 2)
 	roots := x509.NewCertPool()
 	for _, name := range []string{docsName, inventoryName} {
@@ -546,8 +547,8 @@ func TestUnsupportedProviderSchemaFailsBeforeToolExecution(t *testing.T) {
 }
 
 func TestRegistryCredentialsStayWithinDedicatedSecretMount(t *testing.T) {
-	root := t.TempDir()
-	outside := filepath.Join(t.TempDir(), "gateway-token")
+	root := testutil.PrivateDir(t)
+	outside := filepath.Join(testutil.PrivateDir(t), "gateway-token")
 	inside := filepath.Join(root, "token")
 	for _, path := range []string{outside, inside} {
 		if err := os.WriteFile(path, []byte("provider-token"), 0600); err != nil {
@@ -575,7 +576,7 @@ func TestRegistryCredentialsStayWithinDedicatedSecretMount(t *testing.T) {
 }
 
 func TestRegistryCredentialErrorsNameTheSecretMount(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateDir(t)
 	raw, _ := json.Marshal(map[string]any{registryServersField: map[string]any{docsName: map[string]string{
 		registryURLField: "https://safe.example/mcp", tokenFileField: filepath.Join(root, "missing")}}})
 	_, err := remote.LoadRegistry(raw, root)

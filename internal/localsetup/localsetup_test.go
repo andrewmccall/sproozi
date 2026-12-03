@@ -183,7 +183,7 @@ func TestCredentialInputsStorePrivatelyAndRejectBadValues(t *testing.T) {
 	if _, err = StoreCredential(l, "openai", CredentialInput{Prompt: func(string) (string, error) { return "has space", nil }}); err == nil {
 		t.Fatal("credential with whitespace accepted")
 	}
-	public := filepath.Join(t.TempDir(), "public-key")
+	public := filepath.Join(testutil.PrivateDir(t), "public-key")
 	if err = os.WriteFile(public, []byte("sk"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +445,7 @@ func TestStoreProviderCACopiesAPrivateFile(t *testing.T) {
 		t.Skip("POSIX permission bits")
 	}
 	l, _ := testInstallation(t)
-	source := filepath.Join(t.TempDir(), "ca.pem")
+	source := filepath.Join(testutil.PrivateDir(t), "ca.pem")
 	if err := os.WriteFile(source, testCAPEM(t), 0o644); err != nil {
 		t.Fatal(err)
 	}

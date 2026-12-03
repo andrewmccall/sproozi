@@ -15,6 +15,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -28,7 +29,7 @@ const (
 
 func initialWorkspace(t *testing.T, data []byte) []byte {
 	t.Helper()
-	pair := filepath.Join(t.TempDir(), "pair")
+	pair := filepath.Join(testutil.PrivateDir(t), "pair")
 	if _, err := checkpoint.Restore(t.Context(), data, pair, fixtureMax); err != nil {
 		t.Fatal(err)
 	}

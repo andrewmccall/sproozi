@@ -14,6 +14,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/mcppolicy"
 	policy "github.com/andrewmccall/sproozi/internal/policy/kubernetes"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // mcpExample is one directory holding a registry and the resources that use it.
@@ -43,7 +44,7 @@ func loadMCPExample(t *testing.T, dir string) mcpExample {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.registry, err = mcp.LoadRegistry(data, t.TempDir()); err != nil {
+	if e.registry, err = mcp.LoadRegistry(data, testutil.PrivateDir(t)); err != nil {
 		t.Fatalf("%s/servers.json: %v", dir, err)
 	}
 	readStrict(t, filepath.Join(dir, "agentpolicy.yaml"), &e.policy)

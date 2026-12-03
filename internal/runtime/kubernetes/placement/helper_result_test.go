@@ -12,6 +12,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // exitStatus is an exec whose command ended with that code, as the
@@ -27,7 +28,7 @@ func (e exitStatus) ExitStatus() int { return int(e) }
 // whose turn started and never completed, as the helper does in its container.
 func unfinishedCodexCapture(t *testing.T) func(context.Context) ([]byte, error) {
 	t.Helper()
-	repo, home := t.TempDir(), t.TempDir()
+	repo, home := testutil.PrivateDir(t), testutil.PrivateDir(t)
 	const gitInit = "init"
 	for _, args := range [][]string{{gitInit, "-q", "-b", "main"}, {"add", "fact.txt"}, {"commit", "-q", "-m", "fixture"}} {
 		if args[0] == "add" {

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const twoContexts = `apiVersion: v1
@@ -47,7 +49,7 @@ func writeConfig(t *testing.T, dir, name, content string) string {
 }
 
 func TestSelectResolvesContextsFilesAndNamespaces(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	defaults := writeConfig(t, dir, "config", twoContexts)
 	file := writeConfig(t, dir, "qa.kubeconfig", fileOnly)
 	t.Setenv("KUBECONFIG", defaults)
@@ -78,7 +80,7 @@ func TestSelectResolvesContextsFilesAndNamespaces(t *testing.T) {
 }
 
 func TestSelectPrefersAContextOverAFileOfTheSameName(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	defaults := writeConfig(t, dir, "config", twoContexts)
 	writeConfig(t, dir, "admin", fileOnly)
 	t.Setenv("KUBECONFIG", defaults)
@@ -90,7 +92,7 @@ func TestSelectPrefersAContextOverAFileOfTheSameName(t *testing.T) {
 }
 
 func TestSelectExplainsEachFailure(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	defaults := writeConfig(t, dir, "config", twoContexts)
 	noSproozi := writeConfig(t, dir, "plain", fileOnly)
 	noCurrent := writeConfig(t, dir, "nocurrent", strings.Replace(fileOnly, "current-context: kind-qa\n", "", 1))
@@ -135,7 +137,7 @@ func TestRecordedSelectionMustBeAbsoluteAndComplete(t *testing.T) {
 }
 
 func TestRecordedContextThatDisappearsNamesTheFix(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	file := writeConfig(t, dir, "qa", fileOnly)
 	_, err := Selection{Kubeconfig: []string{file}, Context: "gone", Namespace: "ns"}.restConfig()
 	if err == nil || !strings.Contains(err.Error(), `context "gone" is no longer`) || !strings.Contains(err.Error(), "--context") {

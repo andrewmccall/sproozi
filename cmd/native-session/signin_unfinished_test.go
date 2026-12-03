@@ -5,6 +5,8 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // markedStore is a Copilot store whose writer stopped after its marker: no
@@ -16,9 +18,10 @@ const markedStore = "#/ Copilot settings\n{\"logged_in_users\":[{\"login\":\"oct
 // workspace trust it merges into config.json before launch.
 func copilotStartingAgainst(t *testing.T, stored string) *loginSync {
 	t.Helper()
-	store := t.TempDir()
+	store := testutil.PrivateDir(t)
 	write(t, filepath.Join(store, "config.json"), stored)
-	l := &loginSync{stored: filepath.Join(store, "config.json"), native: filepath.Join(t.TempDir(), "config.json"),
+	l := &loginSync{stored: filepath.Join(store, "config.json"),
+		native:   filepath.Join(testutil.PrivateDir(t), "config.json"),
 		interval: quietInterval, quit: make(chan struct{}), stopped: make(chan struct{}),
 		diagnostics: &lockedBuffer{}, wait: testSaveWait}
 	if err := l.begin(); err != nil {

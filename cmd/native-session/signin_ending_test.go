@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // liveLogin is a login sync as activate leaves it once the launch is
@@ -16,8 +17,9 @@ import (
 // ending reaches, so an ending that waited for its bound would never end.
 func liveLogin(t *testing.T) *loginSync {
 	t.Helper()
-	l := &loginSync{stored: filepath.Join(t.TempDir(), "auth.json"), native: filepath.Join(t.TempDir(), "auth.json"),
-		quit: make(chan struct{}), stopped: make(chan struct{}), diagnostics: &lockedBuffer{}, wait: unreachedSaveWait}
+	l := &loginSync{stored: filepath.Join(testutil.PrivateDir(t), "auth.json"),
+		native: filepath.Join(testutil.PrivateDir(t), "auth.json"),
+		quit:   make(chan struct{}), stopped: make(chan struct{}), diagnostics: &lockedBuffer{}, wait: unreachedSaveWait}
 	write(t, l.stored, refreshedR3)
 	if err := l.sync(); err != nil {
 		t.Fatal(err)

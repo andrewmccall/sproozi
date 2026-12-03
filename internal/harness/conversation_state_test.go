@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // FinalText of a state with no completed turn returns CompletedTurn's error,
@@ -42,8 +44,8 @@ func TestFinalTextRefusesAStateWithNoCompletedTurn(t *testing.T) {
 // The directory walk checks the native home itself: a home that is a link,
 // even to a real directory, is refused on capture and on restore.
 func TestNativeStateRefusesALinkedHome(t *testing.T) {
-	real := t.TempDir()
-	home := filepath.Join(t.TempDir(), "home")
+	real := testutil.PrivateDir(t)
+	home := filepath.Join(testutil.PrivateDir(t), "home")
 	if err := os.Symlink(real, home); err != nil {
 		t.Fatal(err)
 	}

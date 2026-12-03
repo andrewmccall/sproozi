@@ -7,6 +7,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/localsetup"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // "credentials set" with an unknown name lists each accepted name once, though
@@ -60,7 +61,7 @@ func TestCredentialsListAttributesNoProviderToAnUnknownHarness(t *testing.T) {
 		{Harness: harness.NativeCodex, Credential: "/credentials/openai"},
 	}}
 	q := &options{verb: verbList}
-	p, err := q.credentialsCommand(t.Context(), localsetup.Layout{Root: t.TempDir()}, inst)
+	p, err := q.credentialsCommand(t.Context(), localsetup.Layout{Root: testutil.PrivateDir(t)}, inst)
 	if err != nil {
 		t.Fatal(err)
 	}

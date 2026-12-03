@@ -11,6 +11,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
@@ -21,7 +22,7 @@ const testLimit = int64(8 << 20)
 func privateHelper(t *testing.T) {
 	t.Helper()
 	previousDirectory, previousTarget := helperDirectory, helperTarget
-	helperDirectory, helperTarget = t.TempDir(), filepath.Join(t.TempDir(), "session")
+	helperDirectory, helperTarget = testutil.PrivateDir(t), filepath.Join(testutil.PrivateDir(t), "session")
 	t.Cleanup(func() { helperDirectory, helperTarget = previousDirectory, previousTarget })
 	// hold creates its directory private.
 	if err := os.Chmod(helperDirectory, 0700); err != nil {
@@ -32,10 +33,10 @@ func privateHelper(t *testing.T) {
 // workspaceArtifact captures a one-file Git workspace.
 func workspaceArtifact(t *testing.T) []byte {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOME", testutil.PrivateDir(t))
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	root := t.TempDir()
+	root := testutil.PrivateDir(t)
 	for _, args := range [][]string{{"init", "-q"}, {"add", "README.md"}, {"commit", "-q", "-m", "fixture"}} {
 		if args[0] == "add" {
 			if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("fixture\n"), 0600); err != nil {

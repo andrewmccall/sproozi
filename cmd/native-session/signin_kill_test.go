@@ -12,6 +12,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -30,7 +31,7 @@ func ignoringTerminal(t *testing.T, login *loginSync) nativepty.Launch {
 	t.Helper()
 	launch := terminalLaunch("/bin/sh", []string{"-c", ignoresQuit},
 		[]string{testPathEnvironment, testTerminalEnvironment}, login)
-	launch.Dir = t.TempDir()
+	launch.Dir = testutil.PrivateDir(t)
 	return launch
 }
 
@@ -201,9 +202,10 @@ func TestTheHarnessTerminalRecordsItsKills(t *testing.T) {
 func TestFirstSyncReplacesAHalfWrittenLogin(t *testing.T) {
 	for name, stored := range map[string]string{"signed in": refreshedR3, "signed out": ""} {
 		t.Run(name, func(t *testing.T) {
-			store := t.TempDir()
+			store := testutil.PrivateDir(t)
 			write(t, filepath.Join(store, "auth.json"), stored)
-			l := &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(t.TempDir(), "auth.json"),
+			l := &loginSync{stored: filepath.Join(store, "auth.json"),
+				native:   filepath.Join(testutil.PrivateDir(t), "auth.json"),
 				interval: quietInterval, quit: make(chan struct{}), stopped: make(chan struct{}),
 				diagnostics: &lockedBuffer{}, wait: testSaveWait}
 			write(t, l.native, `{"refresh":"r`)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -27,9 +28,9 @@ func stoppedCodex(t *testing.T, thread, rows string) (home, repository string) {
 	if err := writeReceipt(restored); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOME", testutil.PrivateDir(t))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	repository, home = t.TempDir(), t.TempDir()
+	repository, home = testutil.PrivateDir(t), testutil.PrivateDir(t)
 	const gitAdd = "add"
 	steps := [][]string{{"init", "-q", "-b", "main"}, {gitAdd, "README.md"}, {"commit", "-q", "-m", "fixture"}}
 	for _, args := range steps {

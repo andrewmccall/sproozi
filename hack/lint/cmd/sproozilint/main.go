@@ -5,7 +5,8 @@ package main
 import (
 	"golang.org/x/tools/go/analysis/multichecker"
 
+	"github.com/andrewmccall/sproozi/hack/lint/privatetemp"
 	"github.com/andrewmccall/sproozi/hack/lint/semanticequal"
 )
 
-func main() { multichecker.Main(semanticequal.Analyzer) }
+func main() { multichecker.Main(privatetemp.Analyzer, semanticequal.Analyzer) }

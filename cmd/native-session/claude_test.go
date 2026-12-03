@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func TestClaudeLifecycleWaitsForForegroundToolsAndFreshInput(t *testing.T) {
@@ -243,7 +244,7 @@ func TestExplicitHarnessContractAndClaudeOptionBoundary(t *testing.T) {
 	}
 }
 func TestClaudePrivateSettingsRetryIsExact(t *testing.T) {
-	path := t.TempDir() + "/settings.json"
+	path := testutil.PrivateDir(t) + "/settings.json"
 	value := map[string]any{claudeHooksKey: map[string]any{}}
 	if err := installClaudeJSON(path, value); err != nil {
 		t.Fatal(err)

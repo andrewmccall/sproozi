@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"github.com/Microsoft/go-winio"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"golang.org/x/sys/windows"
 )
 
@@ -177,7 +178,7 @@ func TestWindowsControlRejectsNonlocalAddresses(t *testing.T) {
 }
 
 func TestWindowsControlCanonicalAddress(t *testing.T) {
-	directory := t.TempDir()
+	directory := testutil.PrivateDir(t)
 	want := SocketPath(directory)
 	if want == "" || want != SocketPath(strings.ToUpper(directory)) || want != SocketPath(filepath.Join(directory, ".")) {
 		t.Fatal("equivalent home paths have different control addresses")

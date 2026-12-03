@@ -20,6 +20,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -248,7 +249,7 @@ func (r *recording) loginState() string {
 // waits are long, so a save the machine's load delays still finishes before
 // the step ends.
 func recordedLogin(t *testing.T) *loginSync {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	l := &loginSync{stored: filepath.Join(dir, "store.json"), native: filepath.Join(dir, "auth.json"),
 		interval: quietInterval, quit: make(chan struct{}), stopped: make(chan struct{}),
 		diagnostics: &lockedBuffer{}, wait: 10 * time.Second}
@@ -272,7 +273,7 @@ func (r *recording) launch() response {
 	l := recordedLogin(r.t)
 	launch := recordedTerminal(r.s, []string{"-c", recordedHarness},
 		[]string{testPathEnvironment, testTerminalEnvironment}, l)
-	launch.Dir, launch.Size = r.t.TempDir(), nativepty.Size{Rows: 24, Columns: 80}
+	launch.Dir, launch.Size = testutil.PrivateDir(r.t), nativepty.Size{Rows: 24, Columns: 80}
 	recordKill := launch.BeforeKill
 	launch.BeforeKill = func() {
 		recordKill()
@@ -933,7 +934,7 @@ func recordedWorlds() []world {
 // has seen it end, and then stops the harness as the supervisor does.
 func TestRecordedHarnessEndsByAKillThatReachesItsReaderFirst(t *testing.T) {
 	native, err := nativepty.Start(nativepty.Launch{Executable: recordedShell, Args: []string{"-c", recordedHarness},
-		Env: []string{testPathEnvironment, testTerminalEnvironment}, Dir: t.TempDir(),
+		Env: []string{testPathEnvironment, testTerminalEnvironment}, Dir: testutil.PrivateDir(t),
 		Size: nativepty.Size{Rows: 24, Columns: 80}})
 	if err != nil {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // signedInFixture is a Claude Code launch whose login store holds
@@ -136,7 +137,7 @@ func TestClaudeLaunchStoreWriteNeverStopsInAStateAReaderActsOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	script := filepath.Join(dir, "launch.py")
 	if err = os.WriteFile(script, []byte(harness.ClaudeLaunch), 0o600); err != nil {
 		t.Fatal(err)
@@ -217,7 +218,7 @@ func TestClaudeLaunchStopIsBoundedAndReadsTheWholeStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	script := filepath.Join(dir, "launch.py")
 	if err = os.WriteFile(script, []byte(harness.ClaudeLaunch), 0o600); err != nil {
 		t.Fatal(err)

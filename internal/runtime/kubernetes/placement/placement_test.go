@@ -28,6 +28,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -707,7 +708,7 @@ func cachedFixtureArtifact(t *testing.T, kind harness.NativeKind, note string) (
 
 func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note string) ([]byte, checkpoint.Metadata) {
 	t.Helper()
-	repo := t.TempDir()
+	repo := testutil.PrivateDir(t)
 	git := func(args ...string) {
 		t.Helper()
 		c := exec.Command("git", args...)
@@ -723,7 +724,7 @@ func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note string
 	}
 	git("add", ".")
 	git("commit", "--quiet", "-m", "Fixture")
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	rollout := `{"type":"session_meta","payload":{"id":"01a126e8-288d-7350-9b52-627e16048343","cli_version":"0.161.0","cwd":"/workspace"}}
 {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Approved immutable instructions"}]}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture"}}
@@ -777,7 +778,7 @@ func setupKind(t *testing.T, kind harness.NativeKind) (*Placement, *admissionCli
 	nativeRuntime.Spec.ClientConfig.Harness = string(kind)
 	kube := &admissionClient{Client: fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.AgentRun{}, &corev1.Pod{}).WithObjects(template, policy, nativeRuntime).Build()}
 	a := map[string]session.Allowance{string(api.CapabilityModelInference): {Units: session.Limit{Bounded: true, Value: 100}, CostMicros: session.Limit{Bounded: true, Value: 1000}}}
-	p, err := Open(Config{Harness: kind, Kube: kube, RESTConfig: &rest.Config{Host: "https://fixture.invalid"}, Namespace: fixtureNamespace, TemplateName: fixtureTemplate, Principal: "developer", Directory: filepath.Join(t.TempDir(), "profile"), Name: "remote", InstructionDigest: registry.InstructionsDigest(fixtureInstruction), Allowances: a, MaxDuration: time.Hour, MaxCheckpointBytes: fixtureMax})
+	p, err := Open(Config{Harness: kind, Kube: kube, RESTConfig: &rest.Config{Host: "https://fixture.invalid"}, Namespace: fixtureNamespace, TemplateName: fixtureTemplate, Principal: "developer", Directory: filepath.Join(testutil.PrivateDir(t), "profile"), Name: "remote", InstructionDigest: registry.InstructionsDigest(fixtureInstruction), Allowances: a, MaxDuration: time.Hour, MaxCheckpointBytes: fixtureMax})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/diagnose"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -103,7 +104,7 @@ func composedRoutes(t *testing.T) gateway.Dispatcher {
 // TestComposedRoutesAreRecorded records the Kubernetes composition's route
 // table for each credential mode and module selection.
 func TestComposedRoutesAreRecorded(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	registry := filepath.Join(dir, "servers.json")
 	servers := []byte(`{"servers":{"docs":{"url":"https://docs.mcp.example/mcp"}}}`)
 	if err := os.WriteFile(registry, servers, 0o600); err != nil {

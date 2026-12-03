@@ -6,6 +6,7 @@ import (
 	"github.com/golangci/plugin-module-register/register"
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/andrewmccall/sproozi/hack/lint/privatetemp"
 	"github.com/andrewmccall/sproozi/hack/lint/semanticequal"
 )
 
@@ -16,7 +17,7 @@ func init() {
 type plugin struct{}
 
 func (plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
-	return []*analysis.Analyzer{semanticequal.Analyzer}, nil
+	return []*analysis.Analyzer{privatetemp.Analyzer, semanticequal.Analyzer}, nil
 }
 
 func (plugin) GetLoadMode() string { return register.LoadModeTypesInfo }

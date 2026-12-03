@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness/mcpfake"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // checkMCPBridge is the test hook for a harness that loads MCP through a
@@ -45,7 +46,7 @@ func bridgeProblems(t *testing.T, h Harness, bridge string) []string {
 	}
 	server := httptest.NewServer(mcpfake.Handler(nil))
 	t.Cleanup(server.Close)
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	path := filepath.Join(dir, h.Loader.Bridge)
 	if err = os.WriteFile(path, []byte(bridge), 0600); err != nil {
 		t.Fatal(err)

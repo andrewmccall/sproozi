@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -56,7 +57,7 @@ func hermesFixture(t *testing.T, scenario string) (*exec.Cmd, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	files := map[string]string{"hermes": "#!" + python + "\n" + fakeHermes, "launch.py": harness.HermesLaunch, "input.json": `{"run":{"uid":"fixture-run-uid"}}`, "request.json": `{"task":"Untrusted task"}`, "instructions.txt": "Trusted template", "sproozi-instructions.md": "Sproozi environment", "sproozi-access.md": "Sproozi access skill", "hermes-mcp.json": `{"mcp_servers":{"sproozi-mcp-docs":{"url":"https://gateway.svc/mcp/docs"}}}`}
 	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0700); err != nil {
