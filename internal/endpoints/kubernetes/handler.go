@@ -106,7 +106,9 @@ func (h *Handler) authorizeAndForward(ctx context.Context, identity *gateway.Exe
 		event.DenyReason, event.Outcome = "operation not permitted by policy", audit.RefusedPolicy
 		return nil, fmt.Errorf("kubernetes: operation denied")
 	}
-	if h.Config.Upstream == nil {
+	// Both compositions set the upstream and its client; without either the
+	// route is not configured.
+	if h.Config.Upstream == nil || h.Config.Client == nil {
 		event.Outcome = audit.Unavailable
 		return nil, fmt.Errorf("kubernetes: upstream is not configured")
 	}
@@ -129,9 +131,6 @@ func (h *Handler) authorizeAndForward(ctx context.Context, identity *gateway.Exe
 	// in-cluster rest.Config transport. Never derive or forward a workload
 	// credential from the authenticated run identity.
 	client := h.Config.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
 	// Copy the caller-owned client: every composition must refuse redirects,
 	// including transports that inject credentials on each request.
 	upstreamClient := *client

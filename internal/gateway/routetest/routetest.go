@@ -334,6 +334,57 @@ func serve(routes gateway.Dispatcher, authority string, r request, grant *gatewa
 	return response
 }
 
+// Served is one route's answer to its served request, and the answer of the
+// control connection's diagnose tool for the same run afterwards.
+type Served struct {
+	Route    string
+	Response *httptest.ResponseRecorder
+	Diagnose string
+}
+
+// ServeEach sends every route's served request once, each with its own run,
+// and asks the control connection's diagnose tool about that run. It returns
+// what a sandbox sees, for tests of what reaches a workload when an upstream
+// fails.
+func ServeEach(routes gateway.Dispatcher) []Served {
+	control := ""
+	for _, authority := range slices.Sorted(maps.Keys(routes)) {
+		if routes[authority].Admission == gateway.AdmitSelected && routes[authority].Handler != nil {
+			control = authority
+			break
+		}
+	}
+	var served []Served
+	n := 0
+	for _, authority := range slices.Sorted(maps.Keys(routes)) {
+		owner := routes[authority]
+		one := func(name string, route gateway.Route) {
+			r, known := servedRequest(authority, route)
+			if route.Handler == nil || !known {
+				return
+			}
+			n++
+			capability := route.Capability
+			if route.Admission == gateway.AdmitSelected {
+				capability = r.capability
+			}
+			grant := Grant(fmt.Sprintf("served-%d", n), "", capability)
+			s := Served{Route: name, Response: serve(routes, authority, r, grant)}
+			if control != "" {
+				call := request{method: http.MethodPost, path: controlPath,
+					body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"diagnose","arguments":{}}}`}
+				s.Diagnose = serve(routes, control, call, grant).Body.String()
+			}
+			served = append(served, s)
+		}
+		one(authority, owner)
+		for _, p := range owner.Paths {
+			one(authority+p.Prefix, p.Route)
+		}
+	}
+	return served
+}
+
 // Diagnoses causes a refusal through the composed routes, a run without the
 // capability of the first capability route, and reads it back through the
 // composed control connection, so the control connection and the handlers

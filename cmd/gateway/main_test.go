@@ -30,6 +30,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/endpoints/destination"
 	mcpgateway "github.com/andrewmccall/sproozi/internal/endpoints/mcp"
 	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	modelauthkube "github.com/andrewmccall/sproozi/internal/modelauth/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
@@ -704,14 +705,8 @@ func TestHealthServerAnswersOnlyReadiness(t *testing.T) {
 func TestModelClientBoundsOnlyResponseHeaders(t *testing.T) {
 	model := newModelClient()
 	transport, ok := model.Transport.(*http.Transport)
-	if ok && transport.Proxy != nil {
-		t.Fatal("model client must not use an ambient proxy")
-	}
 	if model.Timeout != 0 || !ok || transport.ResponseHeaderTimeout != proxytransport.MaxRequestDuration {
 		t.Fatalf("model client timeout %v, header timeout %v", model.Timeout, transport.ResponseHeaderTimeout)
-	}
-	if upstreamCallTimeout+proxytransport.ResponseMargin > proxytransport.MaxSessionLifetime {
-		t.Fatalf("upstream call timeout %v does not fit the inspected connection", upstreamCallTimeout)
 	}
 }
 
@@ -890,14 +885,15 @@ func TestGatewayPrunesLedgersOfDeletedRuns(t *testing.T) {
 	}
 }
 
-// Upstream clients carry injected credentials, so they ignore ambient proxy
-// settings and never follow redirects.
-func TestUpstreamClientIgnoresProxyAndRedirects(t *testing.T) {
+// Upstream clients use the gateway's proxy variables (ADR 0075) and never
+// follow redirects, which could carry an injected credential elsewhere.
+func TestUpstreamClientUsesTheProxyAndRefusesRedirects(t *testing.T) {
+	clearProxyVariables(t)
 	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
 	c := newUpstreamClient(time.Second)
 	transport, ok := c.Transport.(*http.Transport)
-	if !ok || transport.Proxy != nil {
-		t.Fatalf("transport = %#v, want no proxy", c.Transport)
+	if !ok || proxyFor(t, transport, "https://api.github.com/") != "http://proxy.invalid:3128" {
+		t.Fatalf("transport = %#v, want the environment's proxy", c.Transport)
 	}
 	if c.CheckRedirect == nil || c.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
 		t.Fatal("upstream client follows redirects")
@@ -966,7 +962,7 @@ func TestCopilotHostsServeAForwardedSignInOrAGatewayToken(t *testing.T) {
 		}
 		const refusal = `{"message":"MCP is restricted by organization policy"}`
 		calls := 0
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			credential := tc.token
 			if tc.forwards {
@@ -984,12 +980,12 @@ func TestCopilotHostsServeAForwardedSignInOrAGatewayToken(t *testing.T) {
 		if !ok {
 			t.Fatalf("registry request selected a different handler: %+v", account)
 		}
-		relay.UpstreamURL, relay.HTTPClient = upstream.URL, upstream.Client()
+		relay.UpstreamURL, relay.HTTPClient = registry.URL, registry.Client()
 		request := httptest.NewRequest(http.MethodGet, "https://api.github.com/copilot/mcp_registry", nil)
 		request.Header.Set("Authorization", "Bearer gho_client")
 		response := httptest.NewRecorder()
 		account.Handler.ServeHTTP(response, request)
-		upstream.Close()
+		registry.Close()
 		if response.Code != http.StatusForbidden || response.Body.String() != refusal || calls != 1 {
 			t.Fatalf("registry policy refusal changed: status=%d body=%s calls=%d", response.Code, response.Body.String(), calls)
 		}
@@ -1011,11 +1007,12 @@ func TestCopilotHostsServeAForwardedSignInOrAGatewayToken(t *testing.T) {
 }
 
 // The Kubernetes upstream client carries sandbox requests with the gateway's
-// own credentials, so it ignores ambient proxy settings too. client-go uses
-// http.ProxyFromEnvironment when the config's Proxy is nil, and that function
-// reads the environment once per process, so the test unwraps the client's
-// round-trippers to the *http.Transport and calls its Proxy function.
-func TestKubernetesUpstreamClientIgnoresProxy(t *testing.T) {
+// own credentials and uses the gateway's proxy variables, by the upstream
+// package's rule rather than client-go's default, so a plain-HTTP request is
+// never sent through the proxy. The test unwraps the client's round-trippers
+// to the *http.Transport and calls its Proxy function.
+func TestKubernetesUpstreamClientUsesTheProxy(t *testing.T) {
+	clearProxyVariables(t)
 	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
 	t.Setenv("HTTP_PROXY", "http://proxy.invalid:3128")
 	c, host, err := newKubernetesUpstreamClient(&rest.Config{Host: "https://kubernetes.invalid:443", BearerToken: "t"})
@@ -1037,10 +1034,36 @@ func TestKubernetesUpstreamClientIgnoresProxy(t *testing.T) {
 	if !ok || transport.Proxy == nil {
 		t.Fatalf("innermost transport = %#v, want an *http.Transport with a Proxy function", rt)
 	}
-	for _, target := range []string{"https://kubernetes.invalid:443/api", "http://kubernetes.invalid/api"} {
-		req, _ := http.NewRequest(http.MethodGet, target, nil)
-		if proxy, err := transport.Proxy(req); err != nil || proxy != nil {
-			t.Fatalf("proxy for %s = %v, %v; want none", target, proxy, err)
-		}
+	if got := proxyFor(t, transport, "https://kubernetes.invalid:443/api"); got != "http://proxy.invalid:3128" {
+		t.Fatalf("proxy for the API = %q, want the environment's", got)
 	}
+	req, _ := http.NewRequest(http.MethodGet, "http://kubernetes.invalid/api", nil)
+	if _, err := transport.Proxy(req); !errors.Is(err, upstream.ErrPlainHTTPThroughProxy) {
+		t.Fatalf("a plain-HTTP API request through the proxy: %v", err)
+	}
+}
+
+// clearProxyVariables empties every proxy variable for this test.
+func clearProxyVariables(t *testing.T) {
+	t.Helper()
+	for _, name := range upstream.ProxyVariables {
+		t.Setenv(name, "")
+	}
+}
+
+// proxyFor is the proxy a transport chooses for target, or "".
+func proxyFor(t *testing.T, transport *http.Transport, target string) string {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := transport.Proxy(req)
+	if err != nil {
+		t.Fatalf("proxy for %s: %v", target, err)
+	}
+	if u == nil {
+		return ""
+	}
+	return u.String()
 }

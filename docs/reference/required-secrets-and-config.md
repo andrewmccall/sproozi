@@ -168,13 +168,17 @@ table and the code's list of variables in step.
 | `GITHUB_APP_ID` | The GitHub App's ID; required with `github.pull_request` | None | Secret `capability-proxy-github-app` key `app-id`, optional | [Objects](#objects) |
 | `GITHUB_APP_INSTALLATION_ID` | The GitHub App's installation ID; required with `github.pull_request` | None | Secret `capability-proxy-github-app` key `installation-id`, optional | [Objects](#objects) |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | Path of the GitHub App's private key; required with `github.pull_request` | None | Literal `/var/run/secrets/sproozi/github-app/private-key.pem`, from Secret `capability-proxy-github-app` key `private-key.pem` | [Objects](#objects) |
-| `GIT_BASE_URL` | Upstream for git smart HTTP in the pull request module | `https://github.com` | Not set by the install | None |
-| `API_BASE_URL` | Upstream for the GitHub REST and GraphQL API in the pull request module | `https://api.github.com` | Not set by the install | None |
+| `GIT_BASE_URL` | Upstream for git smart HTTP in the pull request module; an `https` URL with a host and no user information, query or fragment, or the gateway doesn't start; one trailing `/` is dropped | `https://github.com` | Not set by the install | None |
+| `API_BASE_URL` | Upstream for the GitHub REST and GraphQL API in the pull request module; an `https` URL with a host and no user information, query or fragment, or the gateway doesn't start; one trailing `/` is dropped. A path is allowed, such as GitHub Enterprise Server's `/api/v3` | `https://api.github.com` | Not set by the install | None |
 | `MODEL_DIAGNOSTICS` | When exactly `true`, writes bounded provider-error records to stderr, apart from the audit stream | Off | Not set by the install | None |
+| `HTTPS_PROXY` | Proxy for every outgoing `https` connection the gateway makes, its own and on a workload's behalf; `https_proxy` when this is empty. An `http` or `https` URL, user information allowed; anything else, SOCKS included, stops the gateway | None; outgoing connections are direct | Not set by the install | [Gateway proxy settings](#gateway-proxy-settings) |
+| `HTTP_PROXY` | Proxy for outgoing plain `http` connections; `http_proxy` when this is empty. The gateway never sends a plain-HTTP request through a proxy: such a request fails | None | Not set by the install | [Gateway proxy settings](#gateway-proxy-settings) |
+| `NO_PROXY` | Hosts, domain suffixes, addresses and CIDR ranges the gateway reaches directly; `no_proxy` when this is empty. With a proxy set it must exclude the Kubernetes API's address | None | Not set by the install | [Gateway proxy settings](#gateway-proxy-settings) |
 
 ## Gateway name lookups
 
-The Kubernetes gateway looks up a provider's host name itself, with Go's
+Through a proxy the gateway looks up only the proxy's name; the proxy resolves
+each upstream itself. Without one, the Kubernetes gateway looks up a provider's host name itself, with Go's
 resolver and its Pod's `resolv.conf`, whenever it opens a new connection to
 that provider. A connection left idle is kept for up to 90 seconds, and a call
 that finds one free needs no lookup. A provider that speaks HTTP/2 carries
@@ -230,8 +234,66 @@ spec:
 
 Don't lower `ndots`; see
 [security hardening](security-hardening.md#protect-transport-and-identities).
-The Docker gateway's model connections have no bound of their own on the dial
-or the lookup and use the host's resolver, which Sproozi doesn't configure.
+The Docker gateway's model connections give up on a dial, lookup included,
+after 30 seconds, as the Kubernetes gateway's do, and use the host's resolver,
+which Sproozi doesn't configure.
+
+## Gateway proxy settings
+
+Every outgoing connection of the gateway uses `HTTPS_PROXY`, `HTTP_PROXY` and
+`NO_PROXY`, or their lower-case forms, by Go's rules
+([ADR 0075](../adr/0075-gateway-connections-use-the-standard-proxy-variables.md)):
+model providers and their sign-in and account relays, the ChatGPT refresh,
+GitHub and its App tokens, packages, egress destinations, MCP servers,
+Kubernetes reads on a workload's behalf, and the gateway's own clients for the
+cluster's API server (the TokenReview that authenticates each sandbox, the
+budget ledger and its leases, and the authority watch cache), which share one
+connection pool. Upper case wins; loopback addresses and `localhost` never use
+the proxy; `NO_PROXY` takes host names, domain suffixes such as `.svc`, IP
+addresses and CIDR ranges. The Docker gateway follows the same rules with the
+environment of the command that started the local service; see
+[local installation](local-installation.md).
+
+At start-up the gateway logs the proxies by scheme, host and port, never user
+information:
+
+```text
+Outgoing proxy: HTTPS_PROXY http://proxy.corp.example:3128, HTTP_PROXY unset, NO_PROXY 10.96.0.0/12,.svc,.cluster.local
+Outgoing proxy: no proxy (HTTPS_PROXY and HTTP_PROXY are unset)
+```
+
+It does not start when a value can't be used exactly, naming the variable and
+never its value:
+
+| Value | Message |
+| --- | --- |
+| Not a URL Go can read, such as one with a bad `%` escape | `HTTPS_PROXY is not a URL Go can use as a proxy; Go would ignore it and connect directly. Set it to http://HOST:PORT or https://HOST:PORT, with any special character in a password (such as # / ? or a space) percent-encoded (%23, %2F, %3F, %20)` |
+| A URL Go reads as a proxy other than the one written: a password with an unescaped `#`, `/`, `?` or space, `http://` alone, a bad port, a value with no host | `HTTPS_PROXY is not a proxy URL, and Go would not use it as written: it would read it as a proxy with no host or at a different address, not connect directly, so every proxied call would fail.` and the same advice |
+| A scheme other than `http` or `https`, SOCKS included | `HTTPS_PROXY names a "socks5" proxy; only http and https proxies are supported` |
+| A proxy set for `https` that `NO_PROXY` does not bypass for the API server | `HTTPS_PROXY is set and NO_PROXY does not exclude the Kubernetes API at https://10.96.0.1:443: add 10.96.0.1, or the cluster's service address range, to NO_PROXY` |
+
+A value without a scheme is read as `http://`, as Go reads it. A plain
+`http://` request that the variables would send through a proxy fails instead
+of going out; every credential-carrying upstream is `https`, so this affects
+none of them. A proxy that needs a password takes it in the URL's user
+information and receives it as Basic `Proxy-Authorization`; it never appears
+in a log line, an audit record, a `diagnose` answer or an error a workload
+sees. Store such a value in a Secret and set the variable with `valueFrom`.
+
+Set `NO_PROXY` to the Kubernetes API's address or the cluster's service range,
+and to `.svc,.cluster.local` when MCP servers or egress destinations are
+in-cluster Services: the proxy cannot resolve cluster names. A `proxy-url` in
+the kubeconfig the gateway uses out of cluster takes precedence for the
+clients that reach the Kubernetes API, and the check above then passes.
+
+TLS is verified end to end against each client's own roots, inside the proxy's
+tunnel. An `https://` proxy's own certificate is verified with the same roots,
+so a client with a private pool, such as the Kubernetes clients with the
+cluster CA, reaches its upstream through an `https://` proxy only when that
+pool also trusts the proxy; otherwise the call fails before the `CONNECT`. A
+TLS-inspecting proxy fails every call unless its CA is trusted, and then reads
+every credential the gateway sends; it is not supported. What a proxy does and
+doesn't see is in [security hardening](security-hardening.md#outgoing-proxy).
 
 ## Controller flags
 

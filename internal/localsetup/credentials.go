@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 )
@@ -199,8 +200,13 @@ func CheckCredential(ctx context.Context, kind harness.NativeKind, providerURL, 
 		tlsConfig.RootCAs = x509.NewCertPool()
 		tlsConfig.RootCAs.AppendCertsFromPEM(data)
 	}
-	client := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsConfig, Proxy: nil},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// The check takes the path the gateway will: the same client, the same
+	// proxy variables and the same refusal of a value Go would ignore.
+	if _, err = upstream.Check(); err != nil {
+		return fail("provider", err, "fix or unset the variable, then run setup again")
+	}
+	client := upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{TLS: tlsConfig}),
+		upstream.ClientOptions{Timeout: 20 * time.Second})
 	response, err := client.Do(request)
 	var unknownAuthority x509.UnknownAuthorityError
 	var verification *tls.CertificateVerificationError

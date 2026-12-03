@@ -12,6 +12,11 @@ Current compatibility policy: [ADR 0015](0015-default-clients-and-native-tool-sc
 replaces exact client-version selection and the combined MCP discovery schema.
 Other decisions in this record remain in effect.
 
+Superseded in part 2026-11-25: [ADR 0075](0075-gateway-connections-use-the-standard-proxy-variables.md) replaces the rule that
+the MCP upstream client ignores ambient proxy configuration: it uses the
+gateway's `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, like every other gateway
+client. Other decisions in this record remain in effect.
+
 ## Decision
 
 Native MCP delivery reuses the existing service handler and capability. The
@@ -58,7 +63,11 @@ Registration may read bearer files only within a dedicated MCP credential mount,
 including symlinks contained within it. Otherwise a registry edit would acquire
 authority to read unrelated gateway credentials. The upstream client does not
 inherit workload headers, cookies, session IDs or ambient proxy configuration.
-Redirects and tool retries are disabled. A failure or uncertain result must not
+Redirects and tool retries are disabled.
+
+Superseded in part 2026-11-25 by [ADR 0075](0075-gateway-connections-use-the-standard-proxy-variables.md): the upstream client now uses
+the gateway's proxy variables. It still inherits no workload headers, cookies or
+session IDs, and redirects and tool retries stay disabled. A failure or uncertain result must not
 silently send the same operation again or move it to another destination.
 
 Use the official MCP SDK and a JSON Schema library behind one `http.Handler`,
