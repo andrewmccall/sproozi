@@ -197,8 +197,11 @@ login volume, and the gateway forwards its sign-in
 `providerTokenFile`, still holds a setup placeholder such as
 `REPLACE_WITH_PROVIDER_API_KEY`.
 `providerURL` accepts HTTPS; HTTP is permitted only for a literal loopback IP used
-by a controlled, credential-free verification fixture. Upstream redirects and
-environment proxy settings are disabled. If a certificate, key or CA file cannot
+by a controlled, credential-free verification fixture, which never goes
+through a proxy. Upstream redirects are refused. The gateway's connections use
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from the environment of the command
+that started the service; see
+[local installation](../../docs/reference/local-installation.md). If a certificate, key or CA file cannot
 be used, the service names its key and path, such as
 `gateway.certificateFile /absolute/private/gateway.crt: tls: failed to find any PEM data in certificate input`.
 For a private HTTPS provider, `gateway.providerCAFile` selects a private CA bundle
@@ -217,7 +220,7 @@ range, however large, even `1e1000000000`, the service lists `gateway.maxModelCa
 seconds; omit it for 1200)` among the settings to fix. A fraction, even one as small
 as `1e-1000000000`, a quoted number or any other JSON type except `null` fails with `gateway.maxModelCallSeconds: X is
 not a whole number of seconds`, where X is the value as written. JSON `null`
-counts as omitted. The home gateway waits 45
+counts as omitted. The home gateway waits up to 4 minutes 50
 seconds for a provider's response headers, and ends a response that sends
 nothing for 5 minutes. A call whose headers don't arrive in time is charged an
 estimate, because the provider already had the request. See
@@ -403,8 +406,8 @@ it is not a claim that an execution stopped. Restart with the same configuration
 and recover the retained operation.
 
 Remote control requests to a remote executor default to a
-45-second timeout. This is separate from the home gateway's 45-second wait for
-a model provider's response headers, described in
+45-second timeout. This is separate from the home gateway's wait of up to 4
+minutes 50 seconds for a model provider's response headers, described in
 [long model calls](../../docs/guides/model-provider-auth.md#long-model-calls).
 If a turn takes longer,
 the response may be uncertain while its input gate remains closed. Use `status`

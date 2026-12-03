@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 )
 
 // TestChatGPTRefreshNeverFollowsARedirect: a token endpoint that redirects
@@ -39,11 +41,21 @@ func TestChatGPTRefreshNeverFollowsARedirect(t *testing.T) {
 			})
 		}
 	}
+	for _, name := range upstream.ProxyVariables {
+		t.Setenv(name, "")
+	}
+	t.Setenv(upstream.HTTPSProxyEnv, "http://proxy.invalid:3128")
 	client := NewRefreshClient()
 	if client.Timeout != refreshTimeout {
 		t.Fatalf("refresh client timeout = %s, want %s", client.Timeout, refreshTimeout)
 	}
-	if transport, ok := client.Transport.(*http.Transport); !ok || transport.Proxy != nil {
-		t.Fatal("the refresh client uses an ambient proxy")
+	// The refresh uses the gateway's proxy variables (ADR 0075).
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("refresh transport is %T", client.Transport)
+	}
+	req, _ := http.NewRequest(http.MethodPost, Issuer+"/oauth/token", nil)
+	if proxy, err := transport.Proxy(req); err != nil || proxy == nil || proxy.Host != "proxy.invalid:3128" {
+		t.Fatalf("the refresh client's proxy = %v, %v; want the environment's", proxy, err)
 	}
 }

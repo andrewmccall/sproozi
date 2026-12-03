@@ -94,6 +94,8 @@ Replace the numeric IDs and scope with your approved App installation. Step 5 of
 [Getting started](pr-demo.md#5-create-a-github-app) gives its required
 repository permissions and protected key file. The inspection certificate must additionally cover
 `github.com` and `api.github.com`, retaining its model and gateway-IP SANs.
+The local gateway always sends GitHub calls to `https://github.com` and
+`https://api.github.com`; it has no setting for another GitHub origin.
 For remote work, configure the same approved repository/base scope and finite
 `github.pull_request` budget on the managed AgentPolicy, and provision the App
 credentials only in the shared gateway as described in that setup.

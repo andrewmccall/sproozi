@@ -73,6 +73,11 @@ type Response struct {
 	Status   *Status  `json:"status,omitempty"`
 	Error    string   `json:"error,omitempty"`
 	Sessions []Status `json:"sessions,omitempty"`
+	// Proxy describes the gateway's outgoing proxy, by scheme, host and
+	// port only, on a session listing. The service takes it from the
+	// environment of the command that started it, which the asking command's
+	// own environment need not match.
+	OutgoingProxy string `json:"proxy,omitempty"`
 	// UnknownSession says Error reports that home retains no such session.
 	UnknownSession bool `json:"unknownSession,omitempty"`
 	// Rejected says Error reports a request home refused before recording
@@ -376,6 +381,9 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 		status, err = s.Remove(ctx, q.ID)
 	}
 	response := Response{Sessions: sessions}
+	if q.Action == ActionSessions {
+		response.OutgoingProxy = s.proxy
+	}
 	if status.ID != "" {
 		response.Status = &status
 	}

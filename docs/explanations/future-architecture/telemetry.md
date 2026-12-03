@@ -63,11 +63,11 @@ and supervisor) have no such shared seam. Each would need its own design.
    No ADR says whether identifiers such as session, execution, policy and
    model names, or free text such as a denial reason, may be exported. An
    allow-list would settle it.
-3. The exporter's outbound connection. The gateway's upstream clients ignore
-   ambient proxy settings
-   ([ADR 0001](../../adr/0001-mcp-capabilities-through-shared-gateway.md)), so
-   an exporter would need the same, and network policy would need egress to the
-   collector.
+3. The exporter's outbound connection. The gateway's upstream clients use the
+   gateway's proxy variables
+   ([ADR 0075](../../adr/0075-gateway-connections-use-the-standard-proxy-variables.md)),
+   so an exporter would follow the same rule, and network policy would need
+   egress to the collector or the proxy.
 4. Environment variables. Every variable the gateway reads is a listed
    constant with a row in the
    [gateway environment](../../reference/required-secrets-and-config.md#gateway-environment)
