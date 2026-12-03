@@ -40,6 +40,20 @@ func waitDriver(t *testing.T, o *Owner, id string) View {
 	}
 }
 
+// waitDrivers waits until no background driver runs. Open and every action
+// register the drivers they start before they return, so once none runs,
+// nothing the test did can start a step later.
+func waitDrivers(t *testing.T, o *Owner) {
+	t.Helper()
+	if !testutil.Eventually(time.Minute, func() bool {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		return len(o.running) == 0
+	}) {
+		t.Fatal("a driver did not settle")
+	}
+}
+
 // A task whose turn outlasts the supervisor's quiesce wait keeps stopping
 // until the turn completes; it is never reported as an unknown stop.
 func TestTaskLongerThanTheQuiesceWaitKeepsStopping(t *testing.T) {

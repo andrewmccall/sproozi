@@ -115,6 +115,10 @@ func TestLockProcessExclusionAndRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The child holds the lock until its input closes; the test kills it first.
+	if _, err = child.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
 	if err = child.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +166,7 @@ func TestLockProcessHelper(t *testing.T) {
 	}
 	fmt.Println("acquired")
 	if os.Getenv("SPROOZI_PRIVATEFS_TEST_MODE") == "hold" {
-		time.Sleep(time.Minute)
+		_, _ = io.Copy(io.Discard, os.Stdin)
 	}
 	_ = UnlockClose(f)
 	os.Exit(0)

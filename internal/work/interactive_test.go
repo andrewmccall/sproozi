@@ -203,7 +203,8 @@ func TestInteractiveSessionIsNotRecoveredAutomatically(t *testing.T) {
 	if _, err := o.Stop(t.Context(), v.ID, uuid.NewString()); err == nil {
 		t.Fatal("an unproven stop succeeded")
 	}
-	time.Sleep(50 * time.Millisecond)
+	// A driver the stop started would be registered by now, so waitDriver
+	// waits for it, and any retry it made shows in the stop count.
 	if got := waitDriver(t, o, v.ID); got.Phase != phaseUnknownStop {
 		t.Fatalf("phase=%s", got.Phase)
 	}

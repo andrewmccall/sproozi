@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 type lockedBuffer struct {
@@ -77,10 +78,7 @@ func TestRevokedConnectionsAreLoggedOncePerExecutionWindow(t *testing.T) {
 		strings.Contains(first, "token") {
 		t.Fatalf("first revocation log = %q", first)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(logs.String(), "Revoked further inspected connections") && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Eventually(10*time.Second, func() bool { return strings.Contains(logs.String(), "Revoked further inspected connections") })
 	if summary := logs.String(); !strings.Contains(summary, "Revoked further inspected connections") ||
 		!strings.Contains(summary, "count=2") {
 		t.Fatalf("summary log = %q", summary)
@@ -121,10 +119,7 @@ func TestLimitRejectionsAreLoggedOncePerExecutionWindow(t *testing.T) {
 		strings.Contains(first, "token") {
 		t.Fatalf("first limit log = %q", first)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(logs.String(), "Rejected further") && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Eventually(10*time.Second, func() bool { return strings.Contains(logs.String(), "Rejected further") })
 	if summary := logs.String(); !strings.Contains(summary,
 		"Rejected further inspected connections at per-execution limit") || !strings.Contains(summary, "count=2 limit=1") {
 		t.Fatalf("summary log = %q", summary)

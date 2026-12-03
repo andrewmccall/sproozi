@@ -790,16 +790,13 @@ func TestGatewaySweepsBudgetLedgers(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go sweepLedgers(ctx, c, "budgets", time.Hour)
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		state, err := ledger.State(t.Context(), "idle")
-		if err == nil && state.UnitsUsed == 40 && state.ReservedUnits == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("expired lease not swept: state=%+v err=%v", state, err)
-		}
-		time.Sleep(10 * time.Millisecond)
+	var state budget.State
+	var err error
+	if !testutil.Eventually(10*time.Second, func() bool {
+		state, err = ledger.State(t.Context(), "idle")
+		return err == nil && state.UnitsUsed == 40 && state.ReservedUnits == 0
+	}) {
+		t.Fatalf("expired lease not swept: state=%+v err=%v", state, err)
 	}
 }
 

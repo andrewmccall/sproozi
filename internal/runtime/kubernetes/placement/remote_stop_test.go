@@ -337,17 +337,16 @@ func TestStopWhoseContainerNeverEndsIsUnprovenAtTheBound(t *testing.T) {
 // and revoked the visit's grant, so it now waits for the container.
 func awaitQuietStop(t *testing.T, p *Placement, l session.Launch) {
 	t.Helper()
-	for range 500 {
+	if !testutil.Eventually(30*time.Second, func() bool {
 		local, err := p.load(l)
-		if err == nil && local.NativeQuiet {
-			r, err := p.registry.Get(t.Context(), local.Reference)
-			if err == nil && r.Phase == registry.Stopping {
-				return
-			}
+		if err != nil || !local.NativeQuiet {
+			return false
 		}
-		time.Sleep(10 * time.Millisecond)
+		r, err := p.registry.Get(t.Context(), local.Reference)
+		return err == nil && r.Phase == registry.Stopping
+	}) {
+		t.Fatal("the placement did not record the quiet handoff")
 	}
-	t.Fatal("the placement did not record the quiet handoff")
 }
 
 // endNativeContainer ends the visit's native container, as the supervisor's

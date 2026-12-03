@@ -27,9 +27,11 @@ func overtaken(t *testing.T, kind harness.NativeKind,
 	})
 	var reports *lockedBuffer
 	var watched chan struct{}
-	s, reports, watched = slowlyWatched(t, readyHarness(t))
+	var release func()
+	s, reports, watched, release = slowlyWatched(t, readyHarness(t))
 	s.config.Harness = kind
 	r := s.quiesce()
+	release()
 	return r, onlyReport(t, s, reports, watched), s
 }
 
@@ -93,7 +95,7 @@ func TestTurnlessStopOvertakenByAForcedStopIsNotAcknowledged(t *testing.T) {
 		a.turnless = func(*server) bool { return true }
 	})
 	n := readyHarness(t)
-	s, reports, watched := slowlyWatched(t, n)
+	s, reports, watched, release := slowlyWatched(t, n)
 	s.config.ThreadID, s.threadID = "", ""
 	previous := forceStop
 	forceStop = func(n *nativepty.Supervisor, ctx context.Context) (nativepty.Exit, error) {
@@ -102,6 +104,7 @@ func TestTurnlessStopOvertakenByAForcedStopIsNotAcknowledged(t *testing.T) {
 	}
 	t.Cleanup(func() { forceStop = previous })
 	r := s.quiesce()
+	release()
 	report := onlyReport(t, s, reports, watched)
 	if r.State != harness.NativeStopping || r.Turnless ||
 		!strings.Contains(r.Error, string(harness.NativeExitTerminated)) ||

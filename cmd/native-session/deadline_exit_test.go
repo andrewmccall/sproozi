@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,9 +26,11 @@ func readyHarness(t *testing.T) *nativepty.Supervisor {
 }
 
 // slowlyWatched is an active supervisor running n whose exit watcher takes
-// slowly to its lock, as one saving a sign-in does. watched is closed when
-// the watcher returns.
-func slowlyWatched(t *testing.T, n *nativepty.Supervisor) (s *server, reports *lockedBuffer, watched chan struct{}) {
+// slowly to its lock, as one saving a sign-in does: it waits, after the exit,
+// until release is called, so the test acts first whatever the machine's
+// speed. watched is closed when the watcher returns.
+func slowlyWatched(t *testing.T, n *nativepty.Supervisor) (s *server, reports *lockedBuffer, watched chan struct{},
+	release func()) {
 	t.Helper()
 	s = newServer(config{Harness: harness.NativeCodex, ThreadID: selected, Deadline: time.Now().Add(time.Hour)},
 		false)
@@ -38,11 +41,15 @@ func slowlyWatched(t *testing.T, n *nativepty.Supervisor) (s *server, reports *l
 	s.apply(change{event: evActivate})
 	s.mu.Unlock()
 	watched = make(chan struct{})
+	released := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(released) }) }
+	t.Cleanup(release)
 	go func() {
-		s.watch(n, func() { time.Sleep(300 * time.Millisecond) })
+		s.watch(n, func() { <-released })
 		close(watched)
 	}()
-	return s, reports, watched
+	return s, reports, watched, release
 }
 
 // exitsByItself makes n exit with code 3 and waits for it.
@@ -89,9 +96,10 @@ func TestQuiesceFindingAnOwnExitAndThePassedDeadlineReportsTheExit(t *testing.T)
 		}
 	})
 	for range 5 {
-		s, reports, watched := slowlyWatched(t, readyHarness(t))
+		s, reports, watched, release := slowlyWatched(t, readyHarness(t))
 		deadlineIn(s, -time.Second)
 		r := s.quiesce()
+		release()
 		report := onlyReport(t, s, reports, watched)
 		if r.Error != "native process stopped before completed turn observation" ||
 			report.Cause != harness.NativeExitSelf || report.Code != 3 || supervisorExitCode(s) != 3 {
@@ -104,10 +112,11 @@ func TestQuiesceFindingAnOwnExitAndThePassedDeadlineReportsTheExit(t *testing.T)
 // watcher has not yet settled the exit, leaves the exit the harness's own.
 func TestDeadlineRaisedAfterAnOwnExitLeavesItTheHarnessesOwn(t *testing.T) {
 	n := readyHarness(t)
-	s, reports, watched := slowlyWatched(t, n)
+	s, reports, watched, release := slowlyWatched(t, n)
 	exitsByItself(t, n)
 	deadlineIn(s, -time.Second)
 	s.expire()
+	release()
 	report := onlyReport(t, s, reports, watched)
 	if report.Cause != harness.NativeExitSelf || report.Code != 3 || supervisorExitCode(s) != 3 {
 		t.Fatalf("report %+v, exit code %d", report, supervisorExitCode(s))
@@ -122,10 +131,11 @@ func TestDeadlineRaisedAfterAnOwnExitLeavesItTheHarnessesOwn(t *testing.T) {
 func TestExitWatcherDoesNotConcludeAGracefulStop(t *testing.T) {
 	completedCodexTurn(t)
 	for range 5 {
-		s, _, watched := slowlyWatched(t, readyHarness(t))
+		s, _, watched, release := slowlyWatched(t, readyHarness(t))
 		if r := s.quiesce(); r.State != harness.NativeStopped || r.Error != "" {
 			t.Fatalf("quiesce: %+v", r)
 		}
+		release()
 		<-watched
 		select {
 		case <-s.done:

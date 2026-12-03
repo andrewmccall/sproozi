@@ -455,12 +455,10 @@ func abandonedToolCall(t *testing.T) string {
 	<-stopped
 	<-done
 	var recorded []audit.Event
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	testutil.Eventually(10*time.Second, func() bool {
 		recorded = append(recorded, events.taken()...)
-		if slices.ContainsFunc(recorded, func(e audit.Event) bool { return e.Operation == "mcp.tools.call" }) {
-			break
-		}
-	}
+		return slices.ContainsFunc(recorded, func(e audit.Event) bool { return e.Operation == "mcp.tools.call" })
+	})
 	slices.SortFunc(recorded, func(a, b audit.Event) int { return strings.Compare(string(a.Outcome), string(b.Outcome)) })
 	// The response is written to a client that has left, so only what was
 	// charged and recorded is meaningful.

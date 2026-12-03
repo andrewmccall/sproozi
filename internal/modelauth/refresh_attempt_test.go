@@ -9,24 +9,20 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // settle waits until no reload or refresh is running, so a test may read
 // what the last one left.
 func settle(t *testing.T, auth *ChatGPT) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	if !testutil.Eventually(10*time.Second, func() bool {
 		auth.mu.Lock()
-		idle := auth.inflight == nil
-		auth.mu.Unlock()
-		if idle {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("a reload or refresh did not finish")
-		}
-		time.Sleep(time.Millisecond)
+		defer auth.mu.Unlock()
+		return auth.inflight == nil
+	}) {
+		t.Fatal("a reload or refresh did not finish")
 	}
 }
 

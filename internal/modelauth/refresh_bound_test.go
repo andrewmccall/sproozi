@@ -55,13 +55,21 @@ func TestChatGPTRefreshStepIsBoundedWhateverTheClient(t *testing.T) {
 func TestChatGPTRechecksTheSessionUnderTheLock(t *testing.T) {
 	store := &memoryStore{session: fixtureSession()}
 	auth := NewChatGPT(store, http.DefaultClient)
+	// The request reads the clock once it has found no session loaded; from
+	// then on it goes for the lock, however late it gets there.
+	missed := make(chan struct{})
+	var once sync.Once
+	auth.now = func() time.Time {
+		once.Do(func() { close(missed) })
+		return time.Now()
+	}
 	auth.mu.Lock()
 	done := make(chan error, 1)
 	go func() {
 		// Nothing is loaded yet, so this request goes for the lock.
 		done <- auth.Authorize(httptest.NewRequest(http.MethodPost, Resource+"/responses", nil))
 	}()
-	time.Sleep(50 * time.Millisecond) // let it reach the lock
+	<-missed
 	// An attempt finishes while the request waits: it read the store once.
 	if _, err := auth.reload(); err != nil {
 		t.Fatal(err)

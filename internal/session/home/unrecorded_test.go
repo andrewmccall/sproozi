@@ -181,10 +181,12 @@ func goroutineID() string {
 func waitForLock(id string, done <-chan error, function string) error {
 	prefix := "goroutine " + id + " ["
 	buf := make([]byte, 1<<20)
-	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	var returned error
+	waiting := testutil.Eventually(time.Minute, func() bool {
 		select {
 		case err := <-done:
-			return fmt.Errorf("the goroutine did not wait for the session's lock: %v", err)
+			returned = fmt.Errorf("the goroutine did not wait for the session's lock: %v", err)
+			return true
 		default:
 		}
 		for buf = buf[:cap(buf)]; ; buf = make([]byte, 2*len(buf)) {
@@ -196,9 +198,16 @@ func waitForLock(id string, done <-chan error, function string) error {
 		for stack := range strings.SplitSeq(string(buf), "\n\n") {
 			if strings.HasPrefix(stack, prefix) && strings.Contains(stack, function) &&
 				strings.Contains(stack, "session.(*JournalLocks).Lock") {
-				return nil
+				return true
 			}
 		}
+		return false
+	})
+	switch {
+	case returned != nil:
+		return returned
+	case !waiting:
+		return errors.New("the goroutine never waited for the session's lock")
 	}
-	return errors.New("the goroutine never waited for the session's lock")
+	return nil
 }
