@@ -362,10 +362,14 @@ ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
   printf '%s\n' "$$v" | sed -E 's/^v?[0-9]+\.([0-9]+).*/1.\1/')
 
 GOLANGCI_LINT_VERSION ?= v2.12.2
-# golangci-lint v2.12.2 reads compiler export data only from Go 1.26, so lint
-# loads packages with CI's toolchain whatever Go is installed; the go command
-# downloads it once if it is missing.
-LINT_TOOLCHAIN ?= go1.26.11
+# Every Go command a recipe runs uses go.mod's toolchain line, the version CI
+# pins, whatever Go is installed: GOTOOLCHAIN=auto would pick a newer local Go,
+# whose different defaults failed tests CI passes. The go command downloads the
+# pinned toolchain once if it is missing. Override with make GOTOOLCHAIN=...
+GO_TOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.mod)
+export GOTOOLCHAIN := $(GO_TOOLCHAIN)
+# golangci-lint v2.12.2 reads compiler export data only from Go 1.26.
+LINT_TOOLCHAIN ?= $(GO_TOOLCHAIN)
 # golangci-lint's default cache is shared by every checkout of this module, and
 # it replays a cached issue with the path of the checkout that found it, so
 # lint-fix in one worktree rewrote files in another. Keep one cache per checkout.
