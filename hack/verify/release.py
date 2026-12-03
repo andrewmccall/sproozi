@@ -62,24 +62,30 @@ def check_workflows() -> None:
 
 
 def check_go_builders() -> None:
-    """Every Go builder image must match the toolchain CI and lint use.
+    """Every copy of the Go version must match go.mod's toolchain line.
 
-    A release built with an older Go keeps standard-library vulnerabilities
-    that `make verify-deps` reports fixed.
+    The Makefile runs every Go command on that toolchain; CI workflows, the
+    devcontainer and the builder images copy the version, and a copy that
+    lags builds or tests with another Go: an older one keeps standard-library
+    vulnerabilities that `make verify-deps` reports fixed.
     """
-    makefile = (ROOT / "Makefile").read_text()
-    match = re.search(r"^LINT_TOOLCHAIN \?= go(\S+)$", makefile, re.M)
+    match = re.search(r"^toolchain go(\S+)$", (ROOT / "go.mod").read_text(), re.M)
     if not match:
-        fail("Makefile has no LINT_TOOLCHAIN pin")
+        fail("go.mod has no toolchain line")
     want = match.group(1)
+    fix = f"; set it to {want}, go.mod's toolchain"
     files = [p for p in ROOT.rglob("*") if p.is_file() and (p.name.endswith("Dockerfile") or p.name.endswith(".sh"))
              and not any(part.startswith(".") for part in p.relative_to(ROOT).parts)]
-    for path in sorted(files):
+    files += sorted((ROOT / ".github" / "workflows").glob("*.y*ml")) + [ROOT / ".devcontainer" / "devcontainer.json"]
+    for path in sorted(set(files)):
         for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
-            for image in re.findall(r"golang:([0-9][^@\s]*)@", line):
+            where = f"{path.relative_to(ROOT)}:{number}"
+            for image in re.findall(r"golang:([0-9][^@\s\"]*)", line):
                 if image.split("-")[0] != want:
-                    fail(f"{path.relative_to(ROOT)}:{number}: golang:{image} does not match LINT_TOOLCHAIN go{want}")
-
+                    fail(f"{where}: golang:{image} does not match go{want}{fix}")
+            for version in re.findall(r"go-version:\s*['\"]?([0-9][^'\"\s]*)", line):
+                if version != want:
+                    fail(f"{where}: go-version {version} does not match go{want}{fix}")
 
 if __name__ == "__main__":
     main()
