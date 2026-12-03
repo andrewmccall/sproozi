@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -32,13 +33,13 @@ func startedAgainst(t *testing.T, stored string) *loginSync {
 }
 
 // trusting is Copilot's launch preparation as it touches the login: it
-// merges workspace trust into config.json, then takes slow to finish.
-func trusting(l *loginSync, slow time.Duration) nativeAdapter {
+// merges workspace trust into config.json, then runs slow before it finishes.
+func trusting(l *loginSync, slow func()) nativeAdapter {
 	return nativeAdapter{prepare: func(_ config, _ string, env []string) ([]string, []string, error) {
 		if err := trustCopilotWorkspace(l.native); err != nil {
 			return nil, nil, err
 		}
-		time.Sleep(slow)
+		slow()
 		return nil, env, nil
 	}}
 }
@@ -46,22 +47,26 @@ func trusting(l *loginSync, slow time.Duration) nativeAdapter {
 // The launch preparation's write to the login file, however long the
 // preparation takes, never reaches a store that held no whole login when the
 // session started: the periodic sync starts only once preparation is done,
-// and then takes the prepared file as its starting point.
+// and then takes the prepared file as its starting point. The bubble's clock
+// makes the slow preparation span its ticks whatever the machine's speed.
 func TestLaunchPreparationNeverReachesAnUnfinishedStore(t *testing.T) {
 	for name, slow := range map[string]time.Duration{"quick": 0, "slower than several syncs": 10 * syncsEvery} {
 		t.Run(name, func(t *testing.T) {
-			l := startedAgainst(t, markedStore)
-			if _, _, err := prepareLaunch(trusting(l, slow), config{}, "", nil, l); err != nil {
-				t.Fatal(err)
-			}
-			for range 2 {
-				if err := l.sync(); !errors.Is(err, errStoreNotWhole) {
-					t.Fatalf("a sync of the unfinished store: %v", err)
+			synctest.Test(t, func(t *testing.T) {
+				l := startedAgainst(t, markedStore)
+				preparing := trusting(l, func() { time.Sleep(slow) })
+				if _, _, err := prepareLaunch(preparing, config{}, "", nil, l); err != nil {
+					t.Fatal(err)
 				}
-			}
-			if got := content(t, l.stored); got != markedStore {
-				t.Fatalf("the launch preparation's write reached the store: %q", got)
-			}
+				for range 2 {
+					if err := l.sync(); !errors.Is(err, errStoreNotWhole) {
+						t.Fatalf("a sync of the unfinished store: %v", err)
+					}
+				}
+				if got := content(t, l.stored); got != markedStore {
+					t.Fatalf("the launch preparation's write reached the store: %q", got)
+				}
+			})
 		})
 	}
 }
@@ -69,17 +74,19 @@ func TestLaunchPreparationNeverReachesAnUnfinishedStore(t *testing.T) {
 // A session whose preparation writes nothing to its login still has its
 // periodic sync running once it is prepared: a sign-in reaches the store.
 func TestPreparedSessionKeepsItsLoginInStep(t *testing.T) {
-	l := startedAgainst(t, "")
-	plain := nativeAdapter{prepare: func(_ config, _ string, env []string) ([]string, []string, error) {
-		return nil, env, nil
-	}}
-	if _, _, err := prepareLaunch(plain, config{}, "", nil, l); err != nil {
-		t.Fatal(err)
-	}
-	write(t, l.native, refreshedR3)
-	for until := time.Now().Add(5 * time.Second); content(t, l.stored) != refreshedR3; time.Sleep(syncsEvery) {
-		if time.Now().After(until) {
-			t.Fatalf("no periodic sync shared the sign-in: the store holds %q", content(t, l.stored))
+	synctest.Test(t, func(t *testing.T) {
+		l := startedAgainst(t, "")
+		plain := nativeAdapter{prepare: func(_ config, _ string, env []string) ([]string, []string, error) {
+			return nil, env, nil
+		}}
+		if _, _, err := prepareLaunch(plain, config{}, "", nil, l); err != nil {
+			t.Fatal(err)
 		}
-	}
+		write(t, l.native, refreshedR3)
+		time.Sleep(5 * syncsEvery) // several periodic syncs, on the bubble's clock
+		synctest.Wait()
+		if got := content(t, l.stored); got != refreshedR3 {
+			t.Fatalf("no periodic sync shared the sign-in: the store holds %q", got)
+		}
+	})
 }

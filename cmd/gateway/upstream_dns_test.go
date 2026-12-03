@@ -197,21 +197,26 @@ func newFakeDNS(t *testing.T) *fakeDNS {
 }
 
 func (f *fakeDNS) serveStream(conn net.Conn) {
-	defer func() { _ = conn.Close() }()
 	var size [2]byte
 	if _, err := io.ReadFull(conn, size[:]); err != nil {
+		_ = conn.Close()
 		return
 	}
 	message := make([]byte, int(size[0])<<8|int(size[1]))
 	if _, err := io.ReadFull(conn, message); err != nil {
+		_ = conn.Close()
 		return
 	}
 	reply, wait := f.reply(message, "tcp")
 	if reply == nil {
+		_ = conn.Close()
 		return
 	}
-	time.Sleep(wait)
-	_, _ = conn.Write(append([]byte{byte(len(reply) >> 8), byte(len(reply))}, reply...))
+	// The delay is the slow answer under test, sent as the UDP one is.
+	time.AfterFunc(wait, func() {
+		_, _ = conn.Write(append([]byte{byte(len(reply) >> 8), byte(len(reply))}, reply...))
+		_ = conn.Close()
+	})
 }
 
 // reply builds the answer to message, or nil to drop it, and how long to

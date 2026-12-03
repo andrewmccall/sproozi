@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -30,34 +31,31 @@ func startedOn(t *testing.T, s *Service, repo, destination string) string {
 // other session's exit check: each sweep asks each placement on its own.
 func TestAnUnreachablePlacementDelaysNoOtherExitCheck(t *testing.T) {
 	t.Parallel()
-	s, local, remote, repo := testService(t)
-	held := startedOn(t, s, repo, testRemote)
-	exited := startedOn(t, s, repo, testLocal)
-	remote.blockExited = true
-	local.exited = &session.Exit{Code: 2}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	checks := s.sweepExits(ctx)
-	goFor(s, func() { <-checks })
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		status, err := s.Status(exited)
-		if err == nil && status.Phase == string(PhaseFailed) {
-			break
-		}
-		if time.Now().After(deadline) {
+	// In the bubble the unreachable placement's bound never passes while
+	// the test looks: Wait returns once every check has finished or blocks.
+	synctest.Test(t, func(t *testing.T) {
+		s, local, remote, repo := testService(t)
+		held := startedOn(t, s, repo, testRemote)
+		exited := startedOn(t, s, repo, testLocal)
+		remote.blockExited = true
+		local.exited = &session.Exit{Code: 2}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		checks := s.sweepExits(ctx)
+		goFor(s, func() { <-checks })
+		synctest.Wait()
+		if status, err := s.Status(exited); err != nil || status.Phase != string(PhaseFailed) {
 			t.Fatalf("the exited session waited for the unreachable placement: %+v %v", status, err)
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	// The held session's check is still running, so a second sweep does
-	// not start another.
-	if _, running := s.exitChecks.Load(held); !running {
-		t.Fatal("the unreachable placement's check ended before its bound")
-	}
-	again := s.sweepExits(ctx)
-	goFor(s, func() { <-again })
-	cancel()
+		// The held session's check is still running, so a second sweep does
+		// not start another.
+		if _, running := s.exitChecks.Load(held); !running {
+			t.Fatal("the unreachable placement's check ended before its bound")
+		}
+		again := s.sweepExits(ctx)
+		goFor(s, func() { <-again })
+		cancel()
+	})
 }
 
 // A session removed while its exit check was failing leaves nothing behind.

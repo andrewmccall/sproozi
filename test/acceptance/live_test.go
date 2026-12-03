@@ -23,6 +23,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 const (
@@ -420,35 +422,48 @@ func (k kubectlClient) apply(t *testing.T, manifest []byte) error {
 
 func (k kubectlClient) waitForRun(t *testing.T, cfg liveConfig, name string, timeout time.Duration) (*runDocument, bool, error) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
 	observed := false
-	for time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		out, err := k.json(ctx, "get", "agentrun", name, "-n", cfg.namespace, "-o", "json")
-		cancel()
-		if err != nil {
-			return nil, observed, err
-		}
-		var run runDocument
-		if err := json.Unmarshal(out, &run); err != nil {
-			return nil, observed, fmt.Errorf("decode AgentRun: %w", err)
-		}
-		if run.Metadata.UID == "" {
-			return &run, observed, errors.New("API did not assign AgentRun UID")
-		}
-		if run.Status.Phase == "Running" && run.Status.Identity.SandboxName != "" && !observed {
-			if err := k.observeSandbox(t, cfg, &run); err != nil {
-				return &run, observed, err
+	var found *runDocument
+	var failed error
+	poll := wait.PollUntilContextTimeout(context.Background(), 2*time.Second, timeout, true,
+		func(context.Context) (bool, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			out, err := k.json(ctx, "get", "agentrun", name, "-n", cfg.namespace, "-o", "json")
+			cancel()
+			if err != nil {
+				failed = err
+				return true, nil
 			}
-			observed = true
-		}
-		switch run.Status.Phase {
-		case "Succeeded", "Failed", "TimedOut", "Cancelled":
-			return &run, observed, nil
-		}
-		time.Sleep(2 * time.Second)
+			var run runDocument
+			if err := json.Unmarshal(out, &run); err != nil {
+				failed = fmt.Errorf("decode AgentRun: %w", err)
+				return true, nil
+			}
+			found = &run
+			if run.Metadata.UID == "" {
+				failed = errors.New("API did not assign AgentRun UID")
+				return true, nil
+			}
+			if run.Status.Phase == "Running" && run.Status.Identity.SandboxName != "" && !observed {
+				if err := k.observeSandbox(t, cfg, &run); err != nil {
+					failed = err
+					return true, nil
+				}
+				observed = true
+			}
+			switch run.Status.Phase {
+			case "Succeeded", "Failed", "TimedOut", "Cancelled":
+				return true, nil
+			}
+			return false, nil
+		})
+	switch {
+	case failed != nil:
+		return found, observed, failed
+	case poll != nil:
+		return nil, observed, fmt.Errorf("AgentRun %s did not reach a terminal phase within %s", name, timeout)
 	}
-	return nil, observed, fmt.Errorf("AgentRun %s did not reach a terminal phase within %s", name, timeout)
+	return found, observed, nil
 }
 
 func (k kubectlClient) observeSandbox(t *testing.T, cfg liveConfig, run *runDocument) error {
@@ -661,17 +676,16 @@ func (k kubectlClient) cleanup(t *testing.T, cfg liveConfig, runName, runUID str
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	_, _ = k.json(ctx, "delete", "agentrun", runName, "-n", cfg.namespace, "--ignore-not-found", "--wait=false")
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
-		out, err := k.json(ctx, "get", "agentrun", runName, "-n", cfg.namespace, "-o", "name")
-		if err != nil {
-			if strings.Contains(strings.ToLower(err.Error()), "not found") {
-				break
-			}
-			return fmt.Errorf("could not verify AgentRun deletion: %w", err)
+	var failed error
+	_ = wait.PollUntilContextTimeout(ctx, 2*time.Second, 2*time.Minute, true, func(ctx context.Context) (bool, error) {
+		_, err := k.json(ctx, "get", "agentrun", runName, "-n", cfg.namespace, "-o", "name")
+		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "not found") {
+			failed = fmt.Errorf("could not verify AgentRun deletion: %w", err)
 		}
-		_ = out
-		time.Sleep(2 * time.Second)
+		return err != nil, nil
+	})
+	if failed != nil {
+		return failed
 	}
 	if out, err := k.json(ctx, "get", "agentrun", runName, "-n", cfg.namespace, "-o", "name"); err == nil && strings.TrimSpace(string(out)) != "" {
 		return fmt.Errorf("AgentRun %s was not deleted", runName)

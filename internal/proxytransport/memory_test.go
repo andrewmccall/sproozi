@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -48,6 +49,9 @@ func TestInspectedSessionMemory(t *testing.T) {
 		t.Skip("measures memory across hundreds of TLS sessions")
 	}
 	var upstreamAddress atomic.Value
+	// relayed counts the sessions whose first chunk the gateway has written
+	// and flushed, after which the session is idle until it closes.
+	var relayed atomic.Int64
 	upstream := &http.Transport{
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, //nolint:gosec // local test upstream
 		ForceAttemptHTTP2: false, MaxIdleConnsPerHost: memoryWarmSessions + memorySessions,
@@ -78,13 +82,16 @@ func TestInspectedSessionMemory(t *testing.T) {
 			w.WriteHeader(response.StatusCode)
 			flusher := w.(http.Flusher)
 			buffer := make([]byte, 32<<10)
-			for {
+			for first := true; ; first = false {
 				n, err := response.Body.Read(buffer)
 				if n > 0 {
 					if _, err := w.Write(buffer[:n]); err != nil {
 						return
 					}
 					flusher.Flush()
+				}
+				if first {
+					relayed.Add(1)
 				}
 				if err != nil {
 					return
@@ -134,11 +141,20 @@ func TestInspectedSessionMemory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The child reads each session's first chunk as the gateway flushes it,
+	// so the gateway settles once every handler has counted its write.
+	settled := func(sessions int64) {
+		if !testutil.Eventually(time.Minute, func() bool { return relayed.Load() == sessions }) {
+			t.Fatalf("the gateway relayed %d first chunks, want %d", relayed.Load(), sessions)
+		}
+	}
 	signal()
 	expect("WARM") // first sessions paid for one-off TLS and HTTP setup
+	settled(memoryWarmSessions)
 	before, beforeGoroutines := liveMemory(), runtime.NumGoroutine()
 	signal()
 	expect("READY")
+	settled(memoryWarmSessions + memorySessions)
 	after, afterGoroutines := liveMemory(), runtime.NumGoroutine()
 	signal()
 
@@ -212,7 +228,6 @@ func runMemoryChild(t *testing.T) {
 	fmt.Println("WARM")
 	wait()
 	open(memoryWarmSessions, memorySessions)
-	time.Sleep(100 * time.Millisecond) // let the gateway settle after the last write
 	fmt.Println("READY")
 	wait()
 	close(release)

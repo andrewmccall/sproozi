@@ -169,26 +169,23 @@ func TestRevokedProjectStillFencesUnfinishedWriterAfterRestart(t *testing.T) {
 	}
 	defer func() { _ = o.Close() }()
 	// Public access is revoked, but owner cleanup must independently finish.
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		r, readErr := c.Coordinator.Inspect(v.ID)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		if r.Phase == session.PhaseCancelled {
-			if len(r.Visits) != 1 || !r.Visits[0].ActualStopped || r.Visits[0].Receipt == nil ||
-				r.Visits[0].Incarnation.ResourceUID != "exact-resource" {
-				t.Fatalf("Revocation lost fencing/accounting: %#v", r)
-			}
-			if w, err := o.read(v.ID); err != nil || w.Problem != problemRevoked {
-				t.Fatalf("Revocation not explained: %#v %v", w, err)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Revoked writer remains %s", r.Phase)
-		}
-		time.Sleep(5 * time.Millisecond)
+	var r session.Record
+	var readErr error
+	if !testutil.Eventually(time.Minute, func() bool {
+		r, readErr = c.Coordinator.Inspect(v.ID)
+		return readErr != nil || r.Phase == session.PhaseCancelled
+	}) {
+		t.Fatalf("Revoked writer remains %s", r.Phase)
+	}
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(r.Visits) != 1 || !r.Visits[0].ActualStopped || r.Visits[0].Receipt == nil ||
+		r.Visits[0].Incarnation.ResourceUID != "exact-resource" {
+		t.Fatalf("Revocation lost fencing/accounting: %#v", r)
+	}
+	if w, err := o.read(v.ID); err != nil || w.Problem != problemRevoked {
+		t.Fatalf("Revocation not explained: %#v %v", w, err)
 	}
 	if _, err = o.Info(t.Context(), v.ID); err == nil {
 		t.Fatal("Cleanup restored user access")

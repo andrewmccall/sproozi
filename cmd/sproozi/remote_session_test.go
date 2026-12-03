@@ -227,10 +227,7 @@ func TestRemoteAttachDetachesOnCtrlBracketAndLeavesTheSessionRunning(t *testing.
 	if err != nil || !attached {
 		t.Fatalf("attachment ended with %v (attached %v)", err, attached)
 	}
-	until := time.Now().Add(5 * time.Second)
-	for len(f.recorded("attach")) == 0 && time.Now().Before(until) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Eventually(10*time.Second, func() bool { return len(f.recorded("attach")) != 0 })
 	calls := f.recorded("attach")
 	if len(calls) != 1 || string(calls[0].body) != `{"id":"`+remoteTestID+"\"}\n" ||
 		!strings.Contains(calls[0].frames, `{"op":"write","data":"aGk="}`) || strings.Contains(calls[0].frames, "aWdub3Jl") {
@@ -325,23 +322,28 @@ func TestRemoteStopShowsTheWaitingNoticeAndRepeatsTheSameOperation(t *testing.T)
 // says why it waits after stopNoticeAfter, as a local stop does, even while
 // its one request has not been answered yet.
 func TestRemoteStopShowsTheWaitingNoticeWhileItsRequestWaits(t *testing.T) {
+	const notice = "Waiting for the agent's current turn in session 4215d7d1 to finish;"
 	f := serveFakeExecutor(t, interactiveView(phaseRunning))
 	answer := f.answerView(interactiveView(work.PhaseRetained))
+	// The executor answers only once the CLI has shown the notice.
+	written, noticed := watchStderr(t, notice)
 	f.reply("stop", func(w http.ResponseWriter) {
-		time.Sleep(300 * time.Millisecond)
+		select {
+		case <-noticed:
+		case <-time.After(30 * time.Second):
+			t.Error("the CLI showed no notice while its stop request waited")
+		}
 		answer(w)
 	})
 	previous := stopNoticeAfter
 	stopNoticeAfter = 50 * time.Millisecond
 	t.Cleanup(func() { stopNoticeAfter = previous })
-	var code int
-	var out, errOut string
-	stderr := captureStderr(t, func() { code, out, errOut = runCLI("stop", "4215", "--remote") })
+	code, out, errOut := runCLI("stop", "4215", "--remote")
+	stderr := written()
 	if code != 0 || !strings.Contains(out, "Stopped session "+remoteTestID+"; its work is kept.") {
 		t.Fatalf("stop exited %d: %s %s", code, out, errOut)
 	}
-	if strings.Count(stderr, "Waiting for the agent's current turn in session 4215d7d1 to finish;") != 1 ||
-		len(f.recorded("stop")) != 1 {
+	if strings.Count(stderr, notice) != 1 || len(f.recorded("stop")) != 1 {
 		t.Fatalf("notice %q after %d requests", stderr, len(f.recorded("stop")))
 	}
 }
@@ -793,4 +795,47 @@ func TestRemoteStatusShowsModeAndExit(t *testing.T) {
 		!strings.Contains(out, "bad flag") {
 		t.Fatalf("status exited %d: %s %s", code, out, errOut)
 	}
+}
+
+// watchStderr sends os.Stderr to a pipe until the test ends and closes
+// noticed once what was written contains text. written ends the capture and
+// returns everything written.
+func watchStderr(t *testing.T, text string) (written func() string, noticed <-chan struct{}) {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stderr
+	os.Stderr = writer
+	seen := make(chan struct{})
+	var all bytes.Buffer
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		shown := false
+		buf := make([]byte, 4096)
+		for {
+			n, err := reader.Read(buf)
+			all.Write(buf[:n])
+			if !shown && strings.Contains(all.String(), text) {
+				close(seen)
+				shown = true
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	written = func() string {
+		once.Do(func() {
+			os.Stderr = previous
+			_ = writer.Close()
+			<-read
+		})
+		return all.String()
+	}
+	t.Cleanup(func() { written() })
+	return written, seen
 }

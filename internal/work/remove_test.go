@@ -452,7 +452,7 @@ func TestOpenStartsWhenARemovalCannotFinish(t *testing.T) {
 		t.Fatalf("a later remove did not finish the removal: %v", err)
 	}
 	assertRemoved(t, c, o, v.ID, v.ExecutionID)
-	time.Sleep(50 * time.Millisecond)
+	waitDrivers(t, o)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.initial != started {
@@ -525,7 +525,7 @@ func TestOpenFinishesInterruptedRemovals(t *testing.T) {
 			if listed, err := o.List(t.Context(), SessionQuery{}); err != nil || len(listed) != 0 {
 				t.Fatalf("listed after reopening: %+v %v", listed, err)
 			}
-			time.Sleep(50 * time.Millisecond)
+			waitDrivers(t, o)
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			if p.initial != started {

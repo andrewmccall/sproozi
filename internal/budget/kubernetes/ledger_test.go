@@ -7,6 +7,7 @@ import (
 	"math"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -314,52 +315,60 @@ func TestInitializedAllocationCannotRecreateDeletedUsage(t *testing.T) {
 	}
 }
 
-// slowClient adds API latency so concurrent read-modify-write cycles overlap.
-type slowClient struct{ client.Client }
+// slowClient runs latency before each read and write, so concurrent
+// read-modify-write cycles overlap.
+type slowClient struct {
+	client.Client
+	latency func()
+}
 
 func (c slowClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	time.Sleep(2 * time.Millisecond)
+	c.latency()
 	return c.Client.Get(ctx, key, obj, opts...)
 }
 
 func (c slowClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
-	time.Sleep(2 * time.Millisecond)
+	c.latency()
 	return c.Client.Update(ctx, obj, opts...)
 }
 
 // Many calls settling one account at once conflict on the ledger; every
-// settlement still lands, with exact totals.
+// settlement still lands, with exact totals. In the bubble every call's API
+// latency ends at the same instant, so the cycles overlap on any machine.
 func TestConcurrentSettlementsAllSucceed(t *testing.T) {
-	ctx := context.Background()
-	ledger := budgetkubernetes.NewLedger(slowClient{ledgerClient(t)}, "ledger")
-	const calls = 16
-	reservations := make([]*budget.LedgerReservation, calls)
-	for i := range reservations {
-		r, err := ledger.Reserve(ctx, "account", budget.UsageReservation{MaxUnits: 10_000, Units: 100})
-		if err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		ledger := budgetkubernetes.NewLedger(slowClient{ledgerClient(t), func() { time.Sleep(2 * time.Millisecond) }},
+			"ledger")
+		const calls = 16
+		reservations := make([]*budget.LedgerReservation, calls)
+		for i := range reservations {
+			r, err := ledger.Reserve(ctx, "account", budget.UsageReservation{MaxUnits: 10_000, Units: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reservations[i] = r
 		}
-		reservations[i] = r
-	}
-	var wg sync.WaitGroup
-	errs := make(chan error, calls)
-	for _, r := range reservations {
-		wg.Go(func() {
-			settleCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			defer cancel()
-			errs <- ledger.Settle(settleCtx, r, budget.TrustedUsage{Units: 57})
-		})
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent settlement failed: %v", err)
+		var wg sync.WaitGroup
+		errs := make(chan error, calls)
+		for _, r := range reservations {
+			wg.Go(func() {
+				settleCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				errs <- ledger.Settle(settleCtx, r, budget.TrustedUsage{Units: 57})
+			})
 		}
-	}
-	if state := observedLedgerState(t, ledger, ctx, "account"); state.UnitsUsed != calls*57 || state.ReservedUnits != 0 {
-		t.Fatalf("state=%+v", state)
-	}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("concurrent settlement failed: %v", err)
+			}
+		}
+		if state := observedLedgerState(t, ledger, ctx, "account"); state.UnitsUsed != calls*57 || state.ReservedUnits != 0 {
+			t.Fatalf("state=%+v", state)
+		}
+	})
 }
 
 // The periodic sweep recovers an idle account's expired lease without any

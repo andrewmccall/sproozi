@@ -23,6 +23,10 @@ type heldBackend struct {
 	lock sync.Mutex
 	// abortPanics makes Abort panic.
 	abortPanics bool
+	// aborting, when set, is closed as Abort is called, before it waits for
+	// a running stop: the executor has already interrupted the stops it
+	// would. Set it under mu.
+	aborting chan struct{}
 	// stopTakes is how long each stop lasts.
 	stopTakes time.Duration
 	// entered, when set, is closed as the first stop starts; that stop then
@@ -63,6 +67,12 @@ func (b *heldBackend) Stop(ctx context.Context, l session.Launch, i session.Inca
 }
 
 func (b *heldBackend) Abort(ctx context.Context, l session.Launch, i session.Incarnation) (session.Observation, error) {
+	b.mu.Lock()
+	if b.aborting != nil {
+		close(b.aborting)
+		b.aborting = nil
+	}
+	b.mu.Unlock()
 	b.lock.Lock()
 	defer b.lock.Unlock()
 	if b.abortPanics {

@@ -760,8 +760,10 @@ func TestModelOutcomesAreRecorded(t *testing.T) {
 
 		// Reservation (rows 1-4).
 		{name: "row 1/openai cancelled while waiting for the budget", path: testResponsesPath, body: chatBody,
+			bubble:  true,
 			prepare: func(run *caseRun) { run.blocker(false) },
-			drive:   func(run *caseRun) { time.Sleep(50 * time.Millisecond); run.cancel() }},
+			// Cancel the call once it waits for the blocker.
+			drive: func(run *caseRun) { synctest.Wait(); run.cancel() }},
 		{name: "row 1/anthropic deadline while waiting for the budget", anthropic: true, body: messagesBody, grant: oneSecondCall,
 			prepare: func(run *caseRun) { run.blocker(true) }},
 		{name: "row 2/anthropic gateway stopping while waiting for the budget", anthropic: true, body: messagesBody, useDrain: true,

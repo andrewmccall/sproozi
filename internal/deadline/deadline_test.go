@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 var t0 = time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
@@ -266,10 +268,7 @@ func TestContextCancellationIsNotADeadline(t *testing.T) {
 		t.Fatalf("Err = %v, Cause = %v, want the parent's", ctx.Err(), context.Cause(ctx))
 	}
 	cancel()
-	deadlineAt := time.Now().Add(time.Second)
-	for runtime.NumGoroutine() > before && time.Now().Before(deadlineAt) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(10*time.Second, func() bool { return runtime.NumGoroutine() <= before })
 	if got := runtime.NumGoroutine(); got > before {
 		t.Fatalf("goroutines = %d, want at most %d: cancel left one behind", got, before)
 	}

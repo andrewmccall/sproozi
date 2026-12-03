@@ -125,11 +125,15 @@ func TestStaleAbortLeavesTheStopRunning(t *testing.T) {
 	stale := i
 	stale.ResourceUID = uuid.NewString()
 	aborted := make(chan error, 1)
+	aborting := make(chan struct{})
+	b.mu.Lock()
+	b.aborting = aborting
+	b.mu.Unlock()
 	go func() {
 		_, err := c.Abort(t.Context(), l, stale)
 		aborted <- err
 	}()
-	time.Sleep(100 * time.Millisecond)
+	awaitSignal(t, aborting, "the stale abort reaching the placement")
 	if ends := b.stopEnds(); len(ends) != 0 {
 		t.Fatalf("a stale abort interrupted the stop: %v", ends)
 	}

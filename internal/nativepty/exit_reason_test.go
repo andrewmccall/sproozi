@@ -4,6 +4,7 @@ package nativepty_test
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"syscall"
@@ -37,7 +38,9 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	case "linger":
-		time.Sleep(time.Second)
+		// Hold the terminal until the supervisor closes it: reading it
+		// fails once its other end is closed.
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -60,8 +63,8 @@ func TestNaturalExitIsNotRelabelledByALateStop(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The leader has been reaped once signal 0 no longer reaches it.
-		for unix.Kill(s.PID(), 0) == nil {
-			time.Sleep(time.Millisecond)
+		if !testutil.Eventually(time.Minute, func() bool { return unix.Kill(s.PID(), 0) != nil }) {
+			t.Fatal("the harness's leader was never reaped")
 		}
 		raced := true
 		select {

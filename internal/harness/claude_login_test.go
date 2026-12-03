@@ -63,13 +63,11 @@ func terminateWhenReady(t *testing.T, f claudeFixture) {
 		t.Fatal(err)
 	}
 	ready := filepath.Join(f.dir, "ready")
-	for until := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		}
-		if time.Now().After(until) {
-			t.Fatal("the fixture never became ready")
-		}
+	if !testutil.Eventually(30*time.Second, func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	}) {
+		t.Fatal("the fixture never became ready")
 	}
 	if err := f.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)

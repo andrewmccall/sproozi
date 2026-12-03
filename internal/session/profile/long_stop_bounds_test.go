@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // The executor's own bound ends a stop whose request ended, so nothing it
@@ -27,16 +28,12 @@ func TestStopWhoseRequestEndedIsBounded(t *testing.T) {
 	leave()
 	<-first
 	awaitSignal(t, ended, "the executor noticing that home left")
-	for range 200 {
-		if ends := b.stopEnds(); len(ends) == 1 {
-			if !errors.Is(ends[0], context.DeadlineExceeded) {
-				t.Fatalf("the bounded stop ended with %v", ends[0])
-			}
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testutil.Eventually(30*time.Second, func() bool { return len(b.stopEnds()) == 1 }) {
+		t.Fatal("the executor carried the stop on past its bound")
 	}
-	t.Fatal("the executor carried the stop on past its bound")
+	if ends := b.stopEnds(); !errors.Is(ends[0], context.DeadlineExceeded) {
+		t.Fatalf("the bounded stop ended with %v", ends[0])
+	}
 }
 
 // The client waits for each action at least as long as the executor may

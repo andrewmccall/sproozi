@@ -799,22 +799,26 @@ func TestDrainSettlesCallsInFlight(t *testing.T) {
 
 // A harness that leaves while its call waits for the budget is audited as
 // client_cancelled, not as a refusal; it still gets the 408 if it listens.
+// The bubble's Wait returns once the second call waits for the budget.
 func TestCancelWhileWaitingForTheBudgetIsAuditedHonestly(t *testing.T) {
-	provider, client := newPipeProvider()
-	g := responsesGateway(t, api.EndpointBudget{MaxUnits: 10_000}, client, fixedClock())
-	_, cancelFirst, firstDone := g.start(testResponsesPath, responsesStreamRequest)
-	<-provider.requests
-	waiting, cancel, done := g.start(testResponsesPath, responsesStreamRequest)
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-	finished(t, done)
-	e := g.audit.events[0]
-	if waiting.status != http.StatusRequestTimeout || !e.Allowed || e.DenyReason != "" || e.EndReason != "client_cancelled" ||
-		!strings.Contains(waiting.String(), "model request cancelled while waiting for its budget") {
-		t.Fatalf("status=%d audit=%+v body=%s", waiting.status, e, waiting.String())
-	}
-	cancelFirst()
-	finished(t, firstDone)
+	synctest.Test(t, func(t *testing.T) {
+		provider, client := newPipeProvider()
+		g := responsesGateway(t, api.EndpointBudget{MaxUnits: 10_000}, client, fixedClock())
+		_, cancelFirst, firstDone := g.start(testResponsesPath, responsesStreamRequest)
+		<-provider.requests
+		waiting, cancel, done := g.start(testResponsesPath, responsesStreamRequest)
+		synctest.Wait()
+		cancel()
+		finished(t, done)
+		e := g.audit.events[0]
+		if waiting.status != http.StatusRequestTimeout || !e.Allowed || e.DenyReason != "" || e.EndReason != "client_cancelled" ||
+			!strings.Contains(waiting.String(), "model request cancelled while waiting for its budget") {
+			t.Fatalf("status=%d audit=%+v body=%s", waiting.status, e, waiting.String())
+		}
+		cancelFirst()
+		_ = provider.body.Close()
+		finished(t, firstDone)
+	})
 }
 
 // A harness that leaves before the provider has the whole request releases
@@ -878,29 +882,39 @@ func TestTooManyPendingCallsIsRetryable(t *testing.T) {
 
 // A drain answers a call waiting for its headers, or for its budget, with
 // the retryable 503 rather than a provider failure or a timeout.
+// The provider is in memory so that the test runs in a bubble, whose Wait
+// returns once the second call waits for the budget.
 func TestDrainRepliesGatewayStopping(t *testing.T) {
-	server, received := blockingProvider(t)
-	drain := model.NewDrain()
-	g := anthropicGatewayAt(t, server.URL, server.Client(), fixedClock(), drain)
-	unbounded := `{"model":"claude-fixture","max_tokens":64000,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.test/a.png"}}]}]}`
-	first, cancelFirst, firstDone := g.start("/v1/messages", unbounded)
-	defer cancelFirst()
-	<-received
-	waiting, cancelWaiting, waitingDone := g.start("/v1/messages", nonStreamingRequest)
-	defer cancelWaiting()
-	time.Sleep(20 * time.Millisecond)
-	ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
-	defer stop()
-	if err := drain.Shutdown(ctx); err != nil {
-		t.Fatal(err)
-	}
-	finished(t, firstDone)
-	finished(t, waitingDone)
-	for name, recorder := range map[string]*streamRecorder{"waiting for headers": first, "waiting for the budget": waiting} {
-		if recorder.status != http.StatusServiceUnavailable || !strings.Contains(recorder.String(), "the model gateway is shutting down; retry the call") {
-			t.Fatalf("%s: %d %s", name, recorder.status, recorder.String())
+	synctest.Test(t, func(t *testing.T) {
+		received := make(chan struct{}, 1)
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			_, _ = io.ReadAll(r.Body)
+			received <- struct{}{}
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})}
+		drain := model.NewDrain()
+		g := anthropicGatewayAt(t, "https://api.anthropic.com", client, fixedClock(), drain)
+		unbounded := `{"model":"claude-fixture","max_tokens":64000,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.test/a.png"}}]}]}`
+		first, cancelFirst, firstDone := g.start("/v1/messages", unbounded)
+		defer cancelFirst()
+		<-received
+		waiting, cancelWaiting, waitingDone := g.start("/v1/messages", nonStreamingRequest)
+		defer cancelWaiting()
+		synctest.Wait()
+		ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		if err := drain.Shutdown(ctx); err != nil {
+			t.Fatal(err)
 		}
-	}
+		finished(t, firstDone)
+		finished(t, waitingDone)
+		for name, recorder := range map[string]*streamRecorder{"waiting for headers": first, "waiting for the budget": waiting} {
+			if recorder.status != http.StatusServiceUnavailable || !strings.Contains(recorder.String(), "the model gateway is shutting down; retry the call") {
+				t.Fatalf("%s: %d %s", name, recorder.status, recorder.String())
+			}
+		}
+	})
 }
 
 // Each body the JSON check refuses names its own fault; ambiguous_json means

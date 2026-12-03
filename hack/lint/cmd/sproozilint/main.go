@@ -7,6 +7,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/hack/lint/privatetemp"
 	"github.com/andrewmccall/sproozi/hack/lint/semanticequal"
+	"github.com/andrewmccall/sproozi/hack/lint/testsleep"
 )
 
-func main() { multichecker.Main(privatetemp.Analyzer, semanticequal.Analyzer) }
+func main() { multichecker.Main(privatetemp.Analyzer, semanticequal.Analyzer, testsleep.Analyzer) }
