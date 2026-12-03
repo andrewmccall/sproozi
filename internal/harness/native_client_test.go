@@ -10,6 +10,7 @@ import (
 	"time"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func TestNativeMCPConnectionsRejectClientAuthorityAndUnknownHarness(t *testing.T) {
@@ -45,7 +46,7 @@ func TestStockCodexParsesGeneratedNativeMCPConnections(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, binary, args...)
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "CODEX_HOME=" + t.TempDir()}
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + testutil.PrivateDir(t), "CODEX_HOME=" + testutil.PrivateDir(t)}
 	data, err := command.Output()
 	if err != nil {
 		t.Fatalf("stock Codex MCP configuration: %v", err)

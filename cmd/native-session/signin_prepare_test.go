@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // syncsEvery is the periodic interval the start-up tests use, short enough
@@ -16,9 +18,10 @@ const syncsEvery = 20 * time.Millisecond
 // activate leaves it before preparing the launch.
 func startedAgainst(t *testing.T, stored string) *loginSync {
 	t.Helper()
-	store := t.TempDir()
+	store := testutil.PrivateDir(t)
 	write(t, filepath.Join(store, "config.json"), stored)
-	l := &loginSync{stored: filepath.Join(store, "config.json"), native: filepath.Join(t.TempDir(), "config.json"),
+	l := &loginSync{stored: filepath.Join(store, "config.json"),
+		native:   filepath.Join(testutil.PrivateDir(t), "config.json"),
 		interval: syncsEvery, quit: make(chan struct{}), stopped: make(chan struct{}),
 		diagnostics: &lockedBuffer{}, wait: testSaveWait}
 	if err := l.begin(); err != nil {

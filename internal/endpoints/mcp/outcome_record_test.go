@@ -27,6 +27,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/budget"
 	remote "github.com/andrewmccall/sproozi/internal/endpoints/mcp"
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // The recorded executions' namespace, policy and template.
@@ -189,7 +190,7 @@ func recordedMCPUpstream(t *testing.T) (*remote.Registry, *http.Client) {
 	down := httptest.NewTLSServer(http.NotFoundHandler())
 	downURL := down.URL
 	down.Close()
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	token := filepath.Join(dir, "docs.token")
 	if err := os.WriteFile(token, []byte("docs-credential"), 0o600); err != nil {
 		t.Fatal(err)
@@ -374,7 +375,7 @@ func abandonedDuringConnection(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry, err := remote.LoadRegistry(data, t.TempDir())
+	registry, err := remote.LoadRegistry(data, testutil.PrivateDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +425,7 @@ func abandonedToolCall(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry, err := remote.LoadRegistry(data, t.TempDir())
+	registry, err := remote.LoadRegistry(data, testutil.PrivateDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

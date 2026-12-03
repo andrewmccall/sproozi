@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
@@ -213,7 +214,7 @@ func readOutcomes(t *testing.T, data []byte) map[string]any {
 		}
 	}
 	o["continuity"] = continuity
-	parent, err := filepath.EvalSymlinks(t.TempDir())
+	parent, err := filepath.EvalSymlinks(testutil.PrivateDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +296,7 @@ func fixtureArchive(t *testing.T, update bool) []byte {
 func captureOutcomes(t *testing.T, repository string, f stateFixture) map[string]any {
 	t.Helper()
 	state := f.state(t, repository)
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	restoreHome(t, home, repository, state)
 	data, meta, err := CaptureStopped(t.Context(), f.kind, home, repository, state.Thread(), nil, checkpointLimit)
 	o := map[string]any{"harness": meta.Harness, "threadId": meta.ThreadID, "turnId": meta.TurnID, keyError: outcomeError(err)}
@@ -331,7 +332,7 @@ func refusedCaptures(t *testing.T, repository string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	for _, kind := range continuityKinds() {
-		home := t.TempDir()
+		home := testutil.PrivateDir(t)
 		_, _, err := CaptureStopped(t.Context(), kind, home, repository, fixtureThread, nil, checkpointLimit)
 		text := strings.ReplaceAll(outcomeError(err), home, "<home>")
 		out[string(kind)] = strings.ReplaceAll(text, repository, "<repository>")

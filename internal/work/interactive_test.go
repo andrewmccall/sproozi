@@ -24,6 +24,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
 )
@@ -97,7 +98,7 @@ func TestClaudeExecutorRunsInteractiveSessionsAndRefusesCodex(t *testing.T) {
 // Only executors for Codex and Claude Code are configurable.
 func TestConfigAcceptsCodexAndClaudeExecutorsOnly(t *testing.T) {
 	t.Parallel()
-	c := fixtureConfig(t, filepath.Join(t.TempDir(), "repository"), &fixturePlacement{})
+	c := fixtureConfig(t, filepath.Join(testutil.PrivateDir(t), "repository"), &fixturePlacement{})
 	c.RetainedBytes = 2 * c.MaxCheckpointBytes
 	for kind, valid := range map[harness.NativeKind]bool{harness.NativeCodex: true, harness.NativeClaude: true,
 		"opencode": false, harness.NativeCopilot: false, "": false} {

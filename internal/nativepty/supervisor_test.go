@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func start(t *testing.T, script string, limit int, deadline time.Time) *nativepty.Supervisor {
 	t.Helper()
 	s, err := nativepty.Start(nativepty.Launch{Executable: "/bin/sh", Args: []string{"-c", script},
-		Env: []string{"PATH=/usr/bin:/bin", "TERM=xterm"}, Dir: t.TempDir(), Deadline: deadline,
+		Env: []string{"PATH=/usr/bin:/bin", "TERM=xterm"}, Dir: testutil.PrivateDir(t), Deadline: deadline,
 		Size: nativepty.Size{Rows: 24, Columns: 80}, ReplayBytes: limit})
 	if err != nil {
 		t.Fatal(err)

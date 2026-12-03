@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const claudeProofID = "26386254-894d-4504-9bac-23ab929077cd"
@@ -220,7 +222,7 @@ func TestClaudeActualCapturedTranscriptLeaf(t *testing.T) {
 }
 
 func TestClaudeExactTranscriptCaptureAndFreshProjectRestore(t *testing.T) {
-	source, destination := t.TempDir(), t.TempDir()
+	source, destination := testutil.PrivateDir(t), testutil.PrivateDir(t)
 	state := claudeProofState(t)
 	if err := RestoreClaudeState(source, state.Workspace, state, 8192); err != nil {
 		t.Fatal(err)
@@ -322,7 +324,7 @@ func TestClaudeIncompleteForeignOrUnsupportedStateRejected(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			state := claudeProofState(t)
 			change(&state)
-			home := t.TempDir()
+			home := testutil.PrivateDir(t)
 			if err := RestoreClaudeState(home, "/workspace", state, 8192); err == nil {
 				t.Fatal("unsupported transcript restored")
 			}
@@ -341,7 +343,7 @@ func TestClaudeCaptureAndRestoreRejectSymlinks(t *testing.T) {
 	state := claudeProofState(t)
 	for _, operation := range []string{"capture", "restore"} {
 		t.Run(operation, func(t *testing.T) {
-			home, outside := t.TempDir(), t.TempDir()
+			home, outside := testutil.PrivateDir(t), testutil.PrivateDir(t)
 			if err := os.Symlink(outside, filepath.Join(home, "projects")); err != nil {
 				t.Fatal(err)
 			}
@@ -360,11 +362,11 @@ func TestClaudeCaptureAndRestoreRejectSymlinks(t *testing.T) {
 			}
 		})
 	}
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	if err := os.MkdirAll(filepath.Join(home, filepath.Dir(state.Path)), 0700); err != nil {
 		t.Fatal(err)
 	}
-	outside := filepath.Join(t.TempDir(), "foreign")
+	outside := filepath.Join(testutil.PrivateDir(t), "foreign")
 	if err := os.WriteFile(outside, []byte(claudeProofTranscript), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +416,7 @@ func TestClaudeActualTUITranscriptCaptureAndFreshRestore(t *testing.T) {
 	if err != nil || leaf != "615526d8-792c-4c8b-bd53-e74739c5f541" {
 		t.Fatalf("actual TUI chain rejected: leaf=%q error=%v", leaf, err)
 	}
-	source, destination := t.TempDir(), t.TempDir()
+	source, destination := testutil.PrivateDir(t), testutil.PrivateDir(t)
 	if err = RestoreClaudeState(source, state.Workspace, state, 32768); err != nil {
 		t.Fatal(err)
 	}
@@ -645,7 +647,7 @@ func TestClaudeConversationCanSpanClientVersions(t *testing.T) {
 	if _, err := ClaudeTranscriptLeaf(state, 8192); err != nil {
 		t.Fatal(err)
 	}
-	destination := t.TempDir()
+	destination := testutil.PrivateDir(t)
 	if err := RestoreClaudeState(destination, claudeProofWorkspace, state, 8192); err != nil {
 		t.Fatal(err)
 	}

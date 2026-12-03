@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // testServerName is the name in httptest's certificate.
@@ -65,7 +67,7 @@ func basic(password string) string {
 
 func start(t *testing.T, g *fakeGateway, token string) (*Forwarder, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "token")
+	path := filepath.Join(testutil.PrivateDir(t), "token")
 	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +182,7 @@ func TestForwarderRefusesPlainHTTPRequests(t *testing.T) {
 func TestForwarderRefusesAnUntrustedGateway(t *testing.T) {
 	t.Parallel()
 	g := newFakeGateway(t)
-	path := filepath.Join(t.TempDir(), "token")
+	path := filepath.Join(testutil.PrivateDir(t), "token")
 	if err := os.WriteFile(path, []byte("token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +206,7 @@ func TestStartRequiresAReadableToken(t *testing.T) {
 	t.Parallel()
 	endpoint, _ := url.Parse("https://gateway.invalid:8443")
 	for name, content := range map[string]string{"missing": "", "empty": "\n", "spaced": "a b"} {
-		path := filepath.Join(t.TempDir(), "token")
+		path := filepath.Join(testutil.PrivateDir(t), "token")
 		if content != "" {
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
@@ -231,7 +233,7 @@ type projectedVolume struct {
 
 func newProjectedVolume(t *testing.T, token string) *projectedVolume {
 	t.Helper()
-	v := &projectedVolume{t: t, dir: t.TempDir()}
+	v := &projectedVolume{t: t, dir: testutil.PrivateDir(t)}
 	v.publish(token)
 	if err := os.Symlink(filepath.Join("..data", "token"), filepath.Join(v.dir, "token")); err != nil {
 		t.Fatal(err)

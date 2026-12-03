@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -23,7 +24,7 @@ func TestCancelOfAPodNeverSeenToStopIsBoundedAndUnproven(t *testing.T) {
 	p.fenceWait = 300 * time.Millisecond
 	l = freshLaunch(t, e, l, data, "")
 	l.Epoch = 1
-	coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+	coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // The supervisor reads Copilot's credential from the environment that
@@ -34,7 +35,7 @@ func TestCopilotCredentialReadsTheBaseEnvironment(t *testing.T) {
 // shell's environment file at its fixed sandbox path.
 func prepareTestCopilot(t *testing.T, env []string) (args, out []string, mcp string) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	home, oldHome, oldMCP, oldProfile := filepath.Join(dir, "copilot"), copilotHome, copilotMCP, profileArchive
 	copilotHome, copilotMCP, profileArchive = home, filepath.Join(dir, "native", "copilot-mcp.json"),
 		filepath.Join(dir, "absent-profile")

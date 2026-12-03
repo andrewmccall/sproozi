@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -56,7 +57,7 @@ func launchFixture(t *testing.T, scenario string) (*exec.Cmd, string) {
 	if err != nil {
 		t.Fatal("OpenCode launch verification requires Python 3", err)
 	}
-	directory := t.TempDir()
+	directory := testutil.PrivateDir(t)
 	for name, data := range map[string]string{
 		"opencode":  "#!" + python + "\n" + fakeOpenCode,
 		"launch.py": harness.OpenCodeLaunch,

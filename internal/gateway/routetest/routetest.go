@@ -31,6 +31,7 @@ import (
 	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // MCPServer is the named MCP server MCPRegistry registers, with one tool.
@@ -145,7 +146,7 @@ func reply(w http.ResponseWriter, contentType, body string) {
 // MCPRegistry registers MCPServer at the endpoint Client serves.
 func MCPRegistry(t testing.TB) *mcpgateway.Registry {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	token := filepath.Join(dir, "docs.token")
 	if err := os.WriteFile(token, []byte("docs-credential"), 0o600); err != nil {
 		t.Fatal(err)

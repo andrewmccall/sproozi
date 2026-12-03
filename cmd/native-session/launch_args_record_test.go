@@ -10,6 +10,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // launchArgumentsRecord holds the full launch arguments each managed
@@ -54,7 +55,7 @@ func recordedLaunch(t *testing.T, kind harness.NativeKind, args []string) []stri
 		c.ThreadID = selected
 		return claudeArguments(c, agentprofile.Profile{}, false)
 	case harness.NativeCopilot:
-		dir := t.TempDir()
+		dir := testutil.PrivateDir(t)
 		oldHome, oldMCP, oldProfile := copilotHome, copilotMCP, profileArchive
 		copilotHome, copilotMCP, profileArchive = filepath.Join(dir, "copilot"),
 			filepath.Join(dir, "native", "copilot-mcp.json"), filepath.Join(dir, "absent-profile")

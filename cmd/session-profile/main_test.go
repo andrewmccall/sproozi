@@ -10,6 +10,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/work"
 )
 
@@ -21,7 +22,7 @@ func TestServerConfigurationRequiresExplicitSupportedNativeKind(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := filepath.Join(t.TempDir(), "config.json")
+			path := filepath.Join(testutil.PrivateDir(t), "config.json")
 			if err = os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -127,7 +128,7 @@ func TestReadConfigNamesTheMissingListenerField(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := filepath.Join(t.TempDir(), "config.json")
+			path := filepath.Join(testutil.PrivateDir(t), "config.json")
 			if err = os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
 			}

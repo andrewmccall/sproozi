@@ -164,7 +164,7 @@ func TestCommandHelpListsVisibleFlagsOnce(t *testing.T) {
 
 // A command line that cannot run as written exits 2 before reading anything.
 func TestUsageErrorsExitTwoBeforeReadingAnything(t *testing.T) {
-	t.Setenv("SPROOZI_ROOT", filepath.Join(t.TempDir(), "absent"))
+	t.Setenv("SPROOZI_ROOT", filepath.Join(testutil.PrivateDir(t), "absent"))
 	for want, args := range map[string][]string{
 		`unknown command "stat"; did you mean "status"?`:            {"stat"},
 		`unknown command "start"`:                                   {"start"},
@@ -221,7 +221,7 @@ func TestParseOperandsAndAgentArguments(t *testing.T) {
 }
 
 func TestVersionNeedsNoInstallation(t *testing.T) {
-	t.Setenv("SPROOZI_ROOT", filepath.Join(t.TempDir(), "absent"))
+	t.Setenv("SPROOZI_ROOT", filepath.Join(testutil.PrivateDir(t), "absent"))
 	for _, args := range [][]string{{"version"}, {"--version"}, {"-v"}} {
 		if code, out, _ := runCLI(args...); code != 0 || out != sourceBuildLine+"\n" {
 			t.Fatalf("%v exited %d: %q", args, code, out)
@@ -348,7 +348,7 @@ func TestSessionsNeverStartsTheService(t *testing.T) {
 }
 
 func TestMissingInstallationNamesInit(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "absent")
+	root := filepath.Join(testutil.PrivateDir(t), "absent")
 	code, _, stderr := runCLI("status", "abcd", "--root", root)
 	if code != 1 || !strings.Contains(stderr, "no Sproozi installation at "+root+`; run "sproozi init"`) {
 		t.Fatalf("exited %d: %q", code, stderr)
@@ -557,7 +557,7 @@ func TestSourceBuildsReportTheirCommit(t *testing.T) {
 // With --json, an error is one JSON object on standard error with the next
 // step; flags given before the command work.
 func TestJSONErrorsAndFlagsBeforeTheCommand(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "absent")
+	root := filepath.Join(testutil.PrivateDir(t), "absent")
 	code, out, stderr := runCLI("--json", "ls", "--root", root)
 	var reply struct {
 		Error, Next string
@@ -605,7 +605,7 @@ func TestRetryHintsRepeatTheSameRequest(t *testing.T) {
 	})
 	hinted := regexp.MustCompile(`repeat the command with ((?:--id \S+ )?--operation \S+)`)
 	last := func() home.Request { return (*requests)[len(*requests)-1] }
-	repo := t.TempDir()
+	repo := testutil.PrivateDir(t)
 	for _, args := range [][]string{{"run", repo, "-d"}, {"stop", id}, {"resume", id, "-d"}, {"cancel", id},
 		{"move", id, "--local"}} {
 		_, _, stderr := runCLI(append(args, testSocketFlag, socket)...)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const testPathEnvironment = "PATH=/usr/bin:/bin"
@@ -38,7 +39,7 @@ func journal(extra string) string {
 }
 func writeJournal(t *testing.T, data string) string {
 	t.Helper()
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	dir := filepath.Join(home, "sessions", "2026", "10", "11")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -93,7 +94,7 @@ func TestTrustedContract(t *testing.T) {
 	c := config{Harness: harness.NativeCodex, Deadline: time.Now().Add(time.Minute), Instructions: instructions,
 		InstructionDigest: digest(), ClientConfig: testClients,
 		Env: []string{testPathEnvironment}, RolloutMaxBytes: 8192}
-	path := filepath.Join(t.TempDir(), "config.json")
+	path := filepath.Join(testutil.PrivateDir(t), "config.json")
 	data, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +138,7 @@ func TestNativeLaunchRejectsReservedAndUnboundedOptions(t *testing.T) {
 func TestFixedAttachmentReconnectAndGate(t *testing.T) {
 	native, err := nativepty.Start(nativepty.Launch{Executable: "/bin/sh",
 		Args: []string{"-c", "stty -echo; while IFS= read -r line; do printf 'SEEN:%s\\n' \"$line\"; done"},
-		Env:  []string{testPathEnvironment, "TERM=xterm"}, Dir: t.TempDir(),
+		Env:  []string{testPathEnvironment, "TERM=xterm"}, Dir: testutil.PrivateDir(t),
 		Deadline: time.Now().Add(15 * time.Second), Size: nativepty.Size{Rows: 24, Columns: 80}})
 	if err != nil {
 		t.Fatal(err)

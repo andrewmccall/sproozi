@@ -21,6 +21,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -840,7 +841,7 @@ func TestCoordinatorCancelsKubernetesDestinationQueuedUnderCap(t *testing.T) {
 	kube.queued = true
 	kube.reconcile = cancelReconcile(t, kube)
 	l.Epoch = 1
-	coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+	coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}

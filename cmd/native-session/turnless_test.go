@@ -13,6 +13,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func startIdleNative(t *testing.T) *nativepty.Supervisor {
@@ -79,7 +80,7 @@ func TestTurnlessNeedsAnInteractiveFirstVisit(t *testing.T) {
 }
 
 func TestCodexJournalExists(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	if codexJournalExists(home) {
 		t.Fatal("empty home has a journal")
 	}

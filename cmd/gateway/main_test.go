@@ -34,6 +34,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	modelauthkube "github.com/andrewmccall/sproozi/internal/modelauth/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -54,7 +55,7 @@ func validGatewayEnvironment(t *testing.T) {
 	t.Helper()
 	t.Setenv("MCP_SERVERS_PATH", "")
 	t.Setenv("ANTHROPIC_API_KEY", "")
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
 	// A matching certificate/key pair is sufficient for tls.LoadX509KeyPair;
 	// certificate contents need not be trusted during configuration loading.
@@ -314,25 +315,25 @@ func TestLoadStartupConfigFailsClosedBeforeListener(t *testing.T) {
 		"GitHub app id":     func(t *testing.T) { t.Setenv("GITHUB_APP_ID", "not-an-id") },
 		"GitHub app material": func(t *testing.T) {
 			t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH",
-				filepath.Join(t.TempDir(),
+				filepath.Join(testutil.PrivateDir(t),
 					"missing"))
 		},
 
-		"egress profiles": func(t *testing.T) { t.Setenv("EGRESS_PROFILES_PATH", filepath.Join(t.TempDir(), "missing")) },
+		"egress profiles": func(t *testing.T) { t.Setenv("EGRESS_PROFILES_PATH", missingFile(t)) },
 		"TLS certificate": func(t *testing.T) {
 			t.Setenv("SPROOZI_GATEWAY_CERT_FILE",
-				filepath.Join(t.TempDir(),
+				filepath.Join(testutil.PrivateDir(t),
 					"missing"))
 		},
 
 		"TLS key": func(t *testing.T) {
 			t.Setenv("SPROOZI_GATEWAY_KEY_FILE",
-				filepath.Join(t.TempDir(),
+				filepath.Join(testutil.PrivateDir(t),
 					"missing"))
 		},
 
 		"inspection host": func(t *testing.T) { t.Setenv("SPROOZI_ENABLED_CAPABILITIES", "unknown") },
-		"model pricing":   func(t *testing.T) { t.Setenv("MODEL_PRICING_PATH", filepath.Join(t.TempDir(), "missing")) },
+		"model pricing":   func(t *testing.T) { t.Setenv("MODEL_PRICING_PATH", missingFile(t)) },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -365,17 +366,17 @@ func TestStartupCredentialErrorsNameTheirSource(t *testing.T) {
 		"GitHub installation id": {func(t *testing.T) { t.Setenv("GITHUB_APP_INSTALLATION_ID", "") },
 			[]string{githubAppSource, "installation-id"}},
 		"GitHub private key": {func(t *testing.T) {
-			t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", filepath.Join(t.TempDir(), "missing"))
+			t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", missingFile(t))
 		}, []string{githubAppSource, "private-key.pem"}},
 		"GitHub app id missing": {func(t *testing.T) { t.Setenv("GITHUB_APP_ID", "") },
 			[]string{"GITHUB_APP_ID is missing", githubAppSource, "app-id"}},
 		"GitHub private key missing": {func(t *testing.T) { t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", "") },
 			[]string{"private key is missing", githubAppSource, "private-key.pem"}},
-		"MCP registry": {func(t *testing.T) { t.Setenv("MCP_SERVERS_PATH", filepath.Join(t.TempDir(), "missing")) },
+		"MCP registry": {func(t *testing.T) { t.Setenv("MCP_SERVERS_PATH", missingFile(t)) },
 			[]string{"ConfigMap sproozi-system/sproozi-mcp-servers", "servers.json"}},
-		"egress profiles": {func(t *testing.T) { t.Setenv("EGRESS_PROFILES_PATH", filepath.Join(t.TempDir(), "missing")) },
+		"egress profiles": {func(t *testing.T) { t.Setenv("EGRESS_PROFILES_PATH", missingFile(t)) },
 			[]string{"ConfigMap sproozi-system/sproozi-egress-gateway-profiles", "profiles.json"}},
-		"model pricing": {func(t *testing.T) { t.Setenv("MODEL_PRICING_PATH", filepath.Join(t.TempDir(), "missing")) },
+		"model pricing": {func(t *testing.T) { t.Setenv("MODEL_PRICING_PATH", missingFile(t)) },
 			[]string{"ConfigMap sproozi-system/sproozi-model-gateway-pricing", "pricing.json"}},
 		"OpenAI key with newline": {func(t *testing.T) { t.Setenv("OPENAI_API_KEY", "model-secret\nsecond-line") },
 			[]string{"OPENAI_API_KEY is invalid", modelCredentialsSource, openAIKeyName, "single line"}},
@@ -619,7 +620,7 @@ func TestGitHubAppAcceptsPKCS8PrivateKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "pkcs8.pem")
+	path := filepath.Join(testutil.PrivateDir(t), "pkcs8.pem")
 	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1066,4 +1067,9 @@ func proxyFor(t *testing.T, transport *http.Transport, target string) string {
 		return ""
 	}
 	return u.String()
+}
+
+// missingFile is a path in a private directory that does not exist.
+func missingFile(t *testing.T) string {
+	return filepath.Join(testutil.PrivateDir(t), "missing")
 }

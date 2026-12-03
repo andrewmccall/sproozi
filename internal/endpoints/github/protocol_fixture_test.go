@@ -34,6 +34,7 @@ import (
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -139,7 +140,7 @@ func decodeStatelessRPC(data []byte) ([]byte, error) {
 func TestPinnedGitReceivePackProtocolFixture(t *testing.T) {
 	_ = requireProtocolFixture(t, "git")
 
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	work := filepath.Join(dir, "work")
 	remote := filepath.Join(dir, "remote.git")
 	commands := [][]string{

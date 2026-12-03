@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -264,7 +266,7 @@ func TestChatGPTRefreshErrorsDoNotLeakProviderBody(t *testing.T) {
 }
 
 func TestPrivateCredentialFilesAndRequiredPlanScope(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "session.json")
+	path := filepath.Join(testutil.PrivateDir(t), "session.json")
 	session := fixtureSession()
 	if err := WritePrivateJSON(path, session); err != nil {
 		t.Fatal(err)
@@ -278,7 +280,7 @@ func TestPrivateCredentialFilesAndRequiredPlanScope(t *testing.T) {
 	if _, err := LoadFile(path); err == nil {
 		t.Fatal("public credential file accepted")
 	}
-	link := filepath.Join(t.TempDir(), "link.json")
+	link := filepath.Join(testutil.PrivateDir(t), "link.json")
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +344,7 @@ func TestTokenInstallsTheGatewaySignInWithProviderHeaders(t *testing.T) {
 }
 
 func TestFileSessionStoreReplacesOnlyTheSessionItRead(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "private")
+	dir := filepath.Join(testutil.PrivateDir(t), "private")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

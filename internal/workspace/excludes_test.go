@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const fixtureSecret = ".env"
@@ -12,7 +14,7 @@ const fixtureSecret = ".env"
 // global config, so tests never read the developer's own Git settings.
 func userHome(t *testing.T) string {
 	t.Helper()
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -25,7 +27,7 @@ func userHome(t *testing.T) string {
 
 func restoredFiles(t *testing.T, data []byte) string {
 	t.Helper()
-	dst := filepath.Join(t.TempDir(), "restored")
+	dst := filepath.Join(testutil.PrivateDir(t), "restored")
 	if err := Restore(t.Context(), data, dst, testLimit); err != nil {
 		t.Fatal(err)
 	}

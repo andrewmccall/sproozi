@@ -18,6 +18,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // anyLoopbackPort asks the system for a free loopback port.
@@ -344,7 +345,7 @@ func TestCheckListenNamesTheGatewayAddressInUse(t *testing.T) {
 	}
 	defer func() { _ = held.Close() }()
 	address := held.Addr().String()
-	missing := t.TempDir() + "/home"
+	missing := testutil.PrivateDir(t) + "/home"
 	err = CheckListen(controlContext(t), Config{Directory: missing, Gateway: GatewayConfig{Listen: address}})
 	want := "home: gateway.listen \"" + address + "\": address already in use; stop the other process or choose " +
 		"another port (and local.gatewayPort)"
