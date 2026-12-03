@@ -31,6 +31,7 @@ go.work.sum
 .DS_Store
 /.agents/skills/*
 !/.agents/skills/verify-sproozi/
+!/.agents/skills/verify-stop-protocol/
 /.claude/skills/
 /skills-lock.json
 /CONTEXT.md
