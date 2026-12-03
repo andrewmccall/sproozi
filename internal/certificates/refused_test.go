@@ -3,13 +3,13 @@ package certificates
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/pki"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -54,7 +54,7 @@ func TestAReconcileOfARefusedRecordWritesNothing(t *testing.T) {
 			t.Errorf("request %q: %v", req, err)
 		}
 		afterSecrets, afterCMs := clusterObjects(t, client)
-		if !reflect.DeepEqual(secrets, afterSecrets) || !reflect.DeepEqual(cms, afterCMs) {
+		if !equality.Semantic.DeepEqual(secrets, afterSecrets) || !equality.Semantic.DeepEqual(cms, afterCMs) {
 			t.Errorf("request %q changed the cluster", req)
 		}
 	}

@@ -24,11 +24,15 @@ linters:
     - unparam
     - unused
     - logcheck
+    - sproozilint
   settings:
     custom:
       logcheck:
         type: "module"
         description: Checks Go logging calls for Kubernetes logging conventions.
+      sproozilint:
+        type: "module"
+        description: This repository's analyzers (hack/lint); each message names the fix.
     depguard:
       rules:
         forbid-sort-pkg:

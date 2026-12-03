@@ -18,7 +18,6 @@ package v1alpha1
 
 import (
 	"fmt"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/nativeconfig"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -125,7 +125,7 @@ func validateRuntimeVolume(v corev1.Volume) error {
 	if v.DownwardAPI != nil {
 		sources++
 	}
-	if sources != 1 || !reflect.DeepEqual(v.VolumeSource, approved) {
+	if sources != 1 || !equality.Semantic.DeepEqual(v.VolumeSource, approved) {
 		return fmt.Errorf("volume %q uses an unapproved source", v.Name)
 	}
 	if v.EmptyDir != nil && (v.EmptyDir.SizeLimit == nil || v.EmptyDir.SizeLimit.Sign() <= 0) {
