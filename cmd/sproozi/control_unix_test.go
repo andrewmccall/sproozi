@@ -1,6 +1,5 @@
 //go:build !windows
 
-//nolint:goconst // Keep independent literal behavior expectations.
 package main
 
 import (

@@ -265,7 +265,7 @@ func outcome(t *testing.T, kind outcomeKind, clock outcomeClock, state *stored, 
 // before its transitions moved into a table (ADR 0058), so the table changed
 // no accepted phase, written phase or refusal.
 func TestMutatorOutcomesMatchTheRecordedTable(t *testing.T) {
-	lines := make([]string, 0, 2048)
+	var lines []string
 	for _, kind := range outcomeKinds() {
 		for _, clock := range outcomeClocks {
 			reg := kind.reg()

@@ -483,7 +483,7 @@ func recordOutcome(t *testing.T, base string, ev outcomeEvent) string {
 func outcomeLines(t *testing.T) []string {
 	t.Helper()
 	bases := buildStates(t)
-	lines := make([]string, 0, 1024)
+	var lines []string
 	for _, state := range outcomeStates() {
 		root := bases[state.name]
 		lines = append(lines, fmt.Sprintf("state %s | start | %s", state.name, describeStore(root, leafOf(root))))
