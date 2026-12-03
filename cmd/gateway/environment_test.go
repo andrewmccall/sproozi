@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 )
 
 const environmentPage = "../../docs/reference/required-secrets-and-config.md"
@@ -132,6 +134,11 @@ func TestEveryEnvironmentReadNamesAListedVariable(t *testing.T) {
 	fset := token.NewFileSet()
 	files, constants := sourceFiles(t, fset)
 	read := map[string]bool{}
+	// The shared package reads the proxy variables, and its own test checks
+	// each read names one of them.
+	for _, name := range upstream.Environment {
+		read[name] = true
+	}
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			function, ok := decl.(*ast.FuncDecl)

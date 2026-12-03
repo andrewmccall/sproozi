@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -19,7 +20,8 @@ const (
 )
 
 // The namespaces, GitHub origins and diagnostics switch are read once by the
-// loader. An empty value counts as unset, and none is validated.
+// loader. An empty value counts as unset. A namespace is kept as written;
+// the GitHub origins are checked by TestGitHubOriginsMustBeHTTPS.
 func TestLoaderReadsNamespacesOriginsAndDiagnostics(t *testing.T) {
 	type settings struct {
 		agent, credential, budget, git, api string
@@ -40,8 +42,8 @@ func TestLoaderReadsNamespacesOriginsAndDiagnostics(t *testing.T) {
 		{"all set", map[string]string{agentNamespaceEnv: "a", credentialNamespaceEnv: "c", budgetNamespaceEnv: "b",
 			gitBaseURLEnv: customGitOrigin, apiBaseURLEnv: customAPIOrigin, modelDiagnosticsEnv: "true"},
 			settings{"a", "c", "b", customGitOrigin, customAPIOrigin, true}},
-		{"values are kept as written", map[string]string{agentNamespaceEnv: "Not A Namespace", gitBaseURLEnv: "::"},
-			settings{"Not A Namespace", systemNamespaceValue, systemNamespaceValue, "::", publicAPIOrigin, false}},
+		{"a namespace is kept as written", map[string]string{agentNamespaceEnv: "Not A Namespace"},
+			settings{"Not A Namespace", systemNamespaceValue, systemNamespaceValue, publicGitOrigin, publicAPIOrigin, false}},
 		{"diagnostics only for true", map[string]string{modelDiagnosticsEnv: "1"}, defaults},
 		{"diagnostics is case-sensitive", map[string]string{modelDiagnosticsEnv: "True"}, defaults},
 	} {
@@ -67,7 +69,7 @@ func TestLoaderReadsNamespacesOriginsAndDiagnostics(t *testing.T) {
 }
 
 // The GitHub upstream origins default to github.com and api.github.com, an
-// empty value counts as unset, and a set value is kept as written.
+// empty value counts as unset, and a set https origin is kept as written.
 func TestGitHubUpstreamOriginsComeFromTheEnvironment(t *testing.T) {
 	for _, tc := range []struct {
 		name, git, api, wantGit, wantAPI string
@@ -75,7 +77,12 @@ func TestGitHubUpstreamOriginsComeFromTheEnvironment(t *testing.T) {
 		{"neither set", "", "", publicGitOrigin, publicAPIOrigin},
 		{"both set", customGitOrigin, customAPIOrigin, customGitOrigin, customAPIOrigin},
 		{"only git set", customGitOrigin, "", customGitOrigin, publicAPIOrigin},
-		{"set to anything", "not a url", "x", "not a url", "x"},
+		{"an API path, as GitHub Enterprise Server's", customGitOrigin, customAPIOrigin + "/api/v3",
+			customGitOrigin, customAPIOrigin + "/api/v3"},
+		{"a trailing slash is dropped from both", customGitOrigin + "/", customAPIOrigin + "/",
+			customGitOrigin, customAPIOrigin},
+		{"a trailing slash after a path", customGitOrigin + "/git/", customAPIOrigin + "/api/v3/",
+			customGitOrigin + "/git", customAPIOrigin + "/api/v3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			validGatewayEnvironment(t)
@@ -101,5 +108,38 @@ func TestGitHubUpstreamOriginsComeFromTheEnvironment(t *testing.T) {
 					handler.Config.GitBaseURL, handler.Config.APIBaseURL, tc.wantGit, tc.wantAPI)
 			}
 		})
+	}
+}
+
+// A GitHub origin receives the installation token, so the gateway refuses to
+// start unless each set origin is https with a host, no user information,
+// query or fragment. The error names the variable and not its value.
+func TestGitHubOriginsMustBeHTTPS(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{"plain http", "http://git.example"},
+		{"plain http loopback", "http://127.0.0.1:8080"},
+		{"no scheme", "git.example"},
+		{"not a URL", "::"},
+		{"other scheme", "ftp://git.example"},
+		{"no host", "https://"},
+		{"user information", "https://token:secret@git.example"},
+		{"query", "https://git.example?x=1"},
+		{"fragment", "https://git.example#x"},
+	} {
+		for _, name := range []string{gitBaseURLEnv, apiBaseURLEnv} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				validGatewayEnvironment(t)
+				t.Setenv(gitBaseURLEnv, "")
+				t.Setenv(apiBaseURLEnv, "")
+				t.Setenv(name, tc.value)
+				_, err := loadStartupConfig()
+				if err == nil || !strings.Contains(err.Error(), name+" must be an https URL") {
+					t.Fatalf("%s=%q: err = %v, want a refusal naming %s", name, tc.value, err, name)
+				}
+				if strings.Contains(err.Error(), "secret") {
+					t.Fatalf("the refusal repeats the value: %v", err)
+				}
+			})
+		}
 	}
 }

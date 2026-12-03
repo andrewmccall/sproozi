@@ -23,6 +23,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/mcppolicy"
 )
 
@@ -45,15 +46,16 @@ type Handler struct {
 	transport http.RoundTripper
 }
 
+// NewHandler returns the handler for named MCP servers. Its upstream
+// transport is config.HTTPClient's or, without one, the upstream package's
+// standard transport, which uses the gateway's proxy variables like every
+// other outgoing client (ADR 0075).
 func NewHandler(config HandlerConfig) *Handler {
-	var transport = http.DefaultTransport
+	var transport http.RoundTripper
 	if config.HTTPClient != nil && config.HTTPClient.Transport != nil {
 		transport = config.HTTPClient.Transport
-	}
-	if base, ok := transport.(*http.Transport); ok {
-		copy := base.Clone()
-		copy.Proxy = nil
-		transport = copy
+	} else {
+		transport = upstream.NewTransport(upstream.TransportOptions{})
 	}
 	return &Handler{config: config, transport: transport}
 }
@@ -203,7 +205,7 @@ func supportedRequest(request *jsonrpc.Request) bool {
 	}
 }
 
-func (h *Handler) prepare(ctx context.Context, upstream *sdk.ClientSession,
+func (h *Handler) prepare(ctx context.Context, remote *sdk.ClientSession,
 	rules map[string]*mcppolicy.Constraint, event audit.Event, meter *budget.Meter,
 	called *atomic.Bool,
 ) (*sdk.Server, error) {
@@ -215,7 +217,7 @@ func (h *Handler) prepare(ctx context.Context, upstream *sdk.ClientSession,
 	var offered []string
 	cursor := ""
 	for range 8 {
-		tools, err := upstream.ListTools(ctx, &sdk.ListToolsParams{Cursor: cursor})
+		tools, err := remote.ListTools(ctx, &sdk.ListToolsParams{Cursor: cursor})
 		if err != nil {
 			return nil, fmt.Errorf("MCP discovery failed")
 		}
@@ -273,7 +275,7 @@ func (h *Handler) prepare(ctx context.Context, upstream *sdk.ClientSession,
 					}
 					// Use the parsed, validated value, never raw request headers or
 					// metadata. Disable transport retries to avoid duplicate work.
-					result, err := upstream.CallTool(workCtx, &sdk.CallToolParams{Name: name, Arguments: value})
+					result, err := remote.CallTool(workCtx, &sdk.CallToolParams{Name: name, Arguments: value})
 					if err != nil {
 						callEvent.DenyReason, callEvent.Outcome = "MCP upstream call failed", audit.UpstreamFailed
 						if errors.Is(ctx.Err(), context.Canceled) || errors.Is(workCtx.Err(), context.Canceled) {
@@ -369,10 +371,8 @@ func compileInput(input any) (*jsonschema.Schema, *jsonschema.Resolved, error) {
 }
 
 func (h *Handler) connect(ctx context.Context, registration registration) (*sdk.ClientSession, error) {
-	client := &http.Client{Timeout: 30 * time.Second,
-		Transport:     credentialTransport{base: h.transport, registration: registration},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	client := upstream.NewClient(credentialTransport{base: h.transport, registration: registration},
+		upstream.ClientOptions{Timeout: 30 * time.Second})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	// Connect and discovery share the overall request deadline, so negotiation
 	// cannot extend setup by consuming several independent HTTP timeouts. The

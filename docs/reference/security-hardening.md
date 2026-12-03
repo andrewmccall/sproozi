@@ -110,7 +110,7 @@ Both gateway backends (Kubernetes and Docker) apply these default limits:
 | TCP connections before TLS and header parsing, shared by all runs | 2048 | Excess connections close. Exhausted CONNECT capacity returns 503. |
 | Inspected connections per execution | 16, or the connection limit if lower | The gateway returns 429 with `execution inspected-connection limit reached`. The first refusal logs `Rejected inspected connection at per-execution limit` with `backend`, `namespace`, `execution`, `executionUID` and `limit`; later refusals for that execution within 10 seconds log one `Rejected further inspected connections at per-execution limit` with the same keys and a `count`. |
 | Inspected connection lifetime, including CONNECT and TLS setup | 5 minutes | The connection closes. Each request on it other than a model call must finish by the request deadline, 10 seconds earlier, so one such request, such as a watch, has at most 4 minutes 50 seconds from the CONNECT. A model call has its own deadline (next row), and the connection stays open for it until it ends. At the request deadline the gateway turns off keep-alive: an idle connection closes, and a running request's reply carries `Connection: close` if its headers haven't been sent. A request other than a model call still running then gets its handler's reply, and a watch ends; the gateway logs `Ended inspected request at connection lifetime` with `execution`, `host`, `method` and `lifetime`. A request that arrives after the deadline gets a 503 with `Connection: close` and `gateway connection reached its lifetime; open a new connection and retry`. |
-| Model call deadline, from when the gateway receives the call | 20 minutes; `SPROOZI_GATEWAY_MAX_MODEL_CALL_SECONDS` on Kubernetes, `gateway.maxModelCallSeconds` at home, both 1–3600 seconds | The stream ends without an error event and the call is charged an estimate ([interrupted calls](../guides/model-provider-auth.md#interrupted-calls)). `AgentPolicy.spec.maxModelCallSeconds` can lower it for a policy's runs. A call still waiting for budget gets a 408 (for OpenAI with code `request_cancelled`) and is not charged. The shared gateway waits up to 4 minutes 50 seconds for a provider's response headers and the home gateway 45 seconds; a call whose headers don't arrive gets a 502 and, because the provider had the request, is charged an estimate. A response that sends nothing for 5 minutes ends and is charged an estimate. |
+| Model call deadline, from when the gateway receives the call | 20 minutes; `SPROOZI_GATEWAY_MAX_MODEL_CALL_SECONDS` on Kubernetes, `gateway.maxModelCallSeconds` at home, both 1–3600 seconds | The stream ends without an error event and the call is charged an estimate ([interrupted calls](../guides/model-provider-auth.md#interrupted-calls)). `AgentPolicy.spec.maxModelCallSeconds` can lower it for a policy's runs. A call still waiting for budget gets a 408 (for OpenAI with code `request_cancelled`) and is not charged. The shared gateway and the home gateway each wait up to 4 minutes 50 seconds for a provider's response headers; a call whose headers don't arrive gets a 502 and, because the provider had the request, is charged an estimate. A response that sends nothing for 5 minutes ends and is charged an estimate. |
 | Authentication and authority lookup | 5 seconds each | The lookup times out; see above. |
 
 Every admitted CONNECT becomes an inspected connection: the gateway terminates
@@ -176,6 +176,64 @@ long-running sidecar. The [AgentRuntime container
 rules](agentruntime.md#container-validation-rules) list what admission rejects.
 Runtime authors are trusted: keep provider credentials out of public ConfigMaps
 and literal environment values.
+
+### Outgoing proxy
+
+Both gateways send their own connections through the proxy that
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` name, in the gateway's environment
+([settings](required-secrets-and-config.md#gateway-proxy-settings),
+[ADR 0075](../adr/0075-gateway-connections-use-the-standard-proxy-variables.md)).
+This is separate from the sandbox's `HTTPS_PROXY`, which points at the gateway
+and lives only in the sandbox.
+
+What a proxy sees and doesn't:
+
+- **It sees** the host, port, time and size of every provider, GitHub,
+  package, egress, MCP and Kubernetes connection, and can block, delay or cut
+  any of them. It holds the proxy password the gateway sends.
+- **It does not see** request or response content, or any credential the
+  gateway attaches, while TLS is verified end to end, which it is for every
+  client, against the client's own roots. A plain-HTTP request is never sent
+  through a proxy.
+- **It resolves names and connects from its own address.** The gateway looks
+  up only the proxy's name. An approved upstream name can reach whatever it
+  resolves to from the proxy's network.
+
+What changes for address-based controls: a NetworkPolicy, firewall rule or
+egress log on the gateway Pod, or on the machine running the local service,
+sees one destination, the proxy. The effective outgoing boundary is the
+proxy's own policy. The Kubernetes gateway does not start when a proxy would
+carry its traffic to the cluster's API server; add the API's address to
+`NO_PROXY`.
+
+A TLS-inspecting proxy fails every call unless its CA is trusted, and once
+trusted it reads the API keys, tokens and sign-ins sent by the clients that
+trust it. Sproozi
+does not support one. On Kubernetes the gateway trusts its image's roots and,
+on Linux, anything `SSL_CERT_FILE` or `SSL_CERT_DIR` names; keep both unset.
+
+On macOS the local service verifies with the keychain. A debugging proxy such
+as mitmproxy or Charles, whose CA you installed in the keychain and whose
+address is in the shell that started the service, can read what the local
+gateway's clients that verify with the system's roots send:
+
+- **Exposed** (they trust the keychain, so a proxy whose CA is there can
+  terminate their TLS): the model client when `gateway.providerCAFile` is
+  not set, which carries the provider key or the agent's own sign-in token;
+  the ChatGPT sign-in refresh, which carries the refresh token; GitHub, which
+  carries the installation token and the App's signed JWT; and MCP upstreams,
+  which carry the bearer tokens of their registrations.
+- **Not exposed** (they verify with their own pool, so a proxy their pool does
+  not trust fails the call before any credential is sent): the model client
+  when `gateway.providerCAFile` is set, and the local Kubernetes client, which
+  trusts only `gateway.kubernetes.caFile`. A proxy, or a pool that trusts it,
+  changes this.
+
+The service takes its proxy variables from the command that started it and
+keeps them until it restarts; `sproozi service status` and `sproozi doctor`
+show the proxy in effect, and `doctor` says when the current shell's
+variables differ. Unset the variables and run `sproozi service stop` then
+`sproozi service start` to send provider traffic direct again.
 
 ### Gateway certificates
 

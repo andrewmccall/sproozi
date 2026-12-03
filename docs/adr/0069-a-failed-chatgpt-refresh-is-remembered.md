@@ -3,6 +3,10 @@
 Status: accepted
 Date: 2026-11-17
 
+Superseded in part 2026-11-25: [ADR 0075](0075-gateway-connections-use-the-standard-proxy-variables.md) replaces the rule that
+the refresh client uses no ambient proxy: it uses the gateway's proxy
+variables. Other decisions in this record remain in effect.
+
 ## Problem and constraints
 
 In `chatgpt` mode the gateway holds an administrator's ChatGPT sign-in and
@@ -111,6 +115,9 @@ There is no deadline column: no execution deadline applies.
   proxy, a 30-second timeout and no redirects, which would re-send the
   refresh token to the redirect's target. `NewChatGPT` also refuses redirects
   on any client it is given.
+  Superseded in part 2026-11-25 by [ADR 0075](0075-gateway-connections-use-the-standard-proxy-variables.md): `NewRefreshClient` now
+  uses the gateway's proxy variables. The 30-second timeout and the refusal of
+  redirects are unchanged.
 - **What a caller sees.** The gateway's existing 503 with type `server_error`
   and code `provider_auth_unavailable`. Its message, and the audit record's
   `denyReason`, add the cause, built from fixed phrases, an HTTP status and
@@ -170,6 +177,8 @@ lost, as ADR 0026 records for a crash.
 - The local gateway's refresh no longer uses an ambient `HTTPS_PROXY` or
   `HTTP_PROXY`. The cluster gateway's never did, and the local gateway's model
   calls already ignored them.
+  Superseded in part 2026-11-25 by [ADR 0075](0075-gateway-connections-use-the-standard-proxy-variables.md): both gateways' refresh,
+  model and other clients now use `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
 - An administrator's new sign-in can take up to 10 seconds to reach model
   requests after a failure, as it does when the sign-in is healthy.
 - A provider that wrongly answers `invalid_grant` to a good refresh token

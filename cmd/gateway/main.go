@@ -54,6 +54,7 @@ import (
 	packagesgateway "github.com/andrewmccall/sproozi/internal/endpoints/packages"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	gatewaykubernetes "github.com/andrewmccall/sproozi/internal/gateway/kubernetes"
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	modelauthkube "github.com/andrewmccall/sproozi/internal/modelauth/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
@@ -116,6 +117,8 @@ type startupConfig struct {
 	gitBaseURL, apiBaseURL string
 	// modelDiagnostics turns on provider-response diagnostics on stderr.
 	modelDiagnostics bool
+	// proxy describes the outgoing proxy by scheme, host and port only.
+	proxy string
 }
 
 // Defaults for the settings an empty or unset variable leaves open.
@@ -262,6 +265,11 @@ func loadGitHubApp() (appID, installationID int64, privateKey []byte, err error)
 }
 
 func loadStartupConfig() (*startupConfig, error) {
+	// Go would ignore a proxy value it cannot use and connect directly.
+	proxy, err := upstream.Check()
+	if err != nil {
+		return nil, err
+	}
 	enabled, err := enabledCapabilities()
 	if err != nil {
 		return nil, err
@@ -366,6 +374,14 @@ func loadStartupConfig() (*startupConfig, error) {
 		}
 		perHost[name] = certificate
 	}
+	gitBaseURL, err := githubOrigin(gitBaseURLEnv, envOrDefault(gitBaseURLEnv, defaultGitBaseURL))
+	if err != nil {
+		return nil, err
+	}
+	apiBaseURL, err := githubOrigin(apiBaseURLEnv, envOrDefault(apiBaseURLEnv, defaultGitHubAPIBaseURL))
+	if err != nil {
+		return nil, err
+	}
 	return &startupConfig{
 		enabled: enabled,
 		host:    host, listenerCert: certificate, certificates: perHost, certFile: certFile, keyFile: keyFile,
@@ -378,9 +394,10 @@ func loadStartupConfig() (*startupConfig, error) {
 		agentNamespace:      envOrDefault(agentNamespaceEnv, defaultAgentNamespace),
 		credentialNamespace: envOrDefault(credentialNamespaceEnv, defaultSystemNamespace),
 		budgetNamespace:     envOrDefault(budgetNamespaceEnv, defaultSystemNamespace),
-		gitBaseURL:          envOrDefault(gitBaseURLEnv, defaultGitBaseURL),
-		apiBaseURL:          envOrDefault(apiBaseURLEnv, defaultGitHubAPIBaseURL),
+		gitBaseURL:          gitBaseURL,
+		apiBaseURL:          apiBaseURL,
 		modelDiagnostics:    os.Getenv(modelDiagnosticsEnv) == "true",
+		proxy:               proxy,
 	}, nil
 }
 
@@ -787,6 +804,7 @@ func main() {
 	} else {
 		log.Printf("Go memory limit is %d bytes, from %s", current, memory.source)
 	}
+	log.Printf("Outgoing proxy: %s", cfg.proxy)
 	// The authority watch cache logs through controller-runtime.
 	ctrl.SetLogger(zap.New())
 	drain := modelgateway.NewDrain()
@@ -795,21 +813,30 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	clientset, err := authentication.NewForConfig(config)
+	// TokenReview, the ledger and the authority cache all reach this API; a
+	// proxy chosen by accident would hold the gateway's authentication path.
+	if err := upstream.CheckAPIHost(config); err != nil {
+		log.Fatal(err)
+	}
+	controlPlane, err := upstream.NewControlPlaneClient(config)
 	if err != nil {
 		log.Fatal(err)
 	}
-	runtimeClient, err := client.New(config, client.Options{Scheme: scheme})
+	clientset, err := authentication.NewForConfigAndClient(config, controlPlane)
 	if err != nil {
 		log.Fatal(err)
 	}
-	authorityClient, err := startAuthorityCache(context.Background(), config, cfg.agentNamespace)
+	runtimeClient, err := client.New(config, client.Options{Scheme: scheme, HTTPClient: controlPlane})
+	if err != nil {
+		log.Fatal(err)
+	}
+	authorityClient, err := startAuthorityCache(context.Background(), config, controlPlane, cfg.agentNamespace)
 	if err != nil {
 		log.Fatal(err)
 	}
 	authenticator := gatewaykubernetes.NewAuthenticator(clientset, "sproozi-gateway", runtimeClient, cfg.agentNamespace).
 		WithWatchCache(authorityClient)
-	httpClient := newUpstreamClient(upstreamCallTimeout)
+	httpClient := newUpstreamClient(upstream.CallTimeout)
 	modelClient := newModelClient()
 	// The journal forwards every audit record unchanged and retains recent
 	// denials for each execution's own sproozi diagnose tool.
@@ -1056,65 +1083,39 @@ func drainOnSignal(signals <-chan os.Signal, stopAccepting func() error, drain *
 // authority objects. The gateway is not ready until the cache has synced.
 const authorityCacheSyncTimeout = 2 * time.Minute
 
-// upstreamCallTimeout bounds one GitHub, package or egress call, from request
-// to the last byte of the response. A call cannot outlast the inspected
-// connection that carries it, so this is the longest request that connection
-// allows (4m50s).
-const upstreamCallTimeout = proxytransport.MaxRequestDuration
-
-// modelHeaderTimeout bounds the wait for a provider's response headers. A
-// model call has no whole-call timeout: its response streams until its
-// deadline, and the model handler ends a response idle for
-// modelgateway.DefaultIdleTimeout. A non-streaming call sends its headers
-// only once the model has finished, so this allows the longest request one
-// inspected connection allows, as before.
-const modelHeaderTimeout = proxytransport.MaxRequestDuration
-
-// directTransport is the default transport without ambient proxy settings.
-// Upstream calls carry injected provider credentials; an HTTPS_PROXY added to
-// the gateway Pod by a mutating webhook or a debugging edit must not route them
-// elsewhere. The MCP bridge does the same (ADR 0001).
-func directTransport() *http.Transport {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	return transport
-}
-
-// newUpstreamClient returns a client for provider and service calls: no
-// ambient proxy, and no redirects, which could carry an injected credential
+// newUpstreamClient returns a client for GitHub, App token, package and
+// egress calls, built by the upstream package like every outgoing client
+// (ADR 0001). It refuses redirects, which could carry an injected credential
 // to a host the policy did not name.
 func newUpstreamClient(timeout time.Duration) *http.Client {
-	return &http.Client{
-		Timeout:       timeout,
-		Transport:     directTransport(),
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	return upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{}),
+		upstream.ClientOptions{Timeout: timeout})
 }
 
 // newModelClient returns the provider client. A harness that disconnects
-// cancels the upstream call.
+// cancels the upstream call. It refuses redirects, as the model handler and
+// the relays also do on their copies: Go would keep X-Api-Key on a redirect
+// to another host.
 func newModelClient() *http.Client {
-	transport := directTransport()
-	transport.ResponseHeaderTimeout = modelHeaderTimeout
-	return &http.Client{Transport: transport}
+	transport := upstream.NewTransport(upstream.TransportOptions{ResponseHeaderTimeout: upstream.ModelHeaderTimeout})
+	return upstream.NewClient(transport, upstream.ClientOptions{})
 }
 
 // newKubernetesUpstreamClient returns the client that carries sandbox
 // requests to the Kubernetes API with the gateway's own credentials, and the
-// API host. Like the other upstream clients it ignores ambient proxy
-// settings: client-go falls back to http.ProxyFromEnvironment when the
-// config's Proxy is nil (ADR 0001).
+// API host. upstream.NewKubernetesClient gives it the same proxy rule as the
+// other outgoing clients (ADR 0001). It refuses redirects, as the Kubernetes
+// handler also does on its copy: client-go would send the gateway's bearer
+// token to the redirect's target.
 func newKubernetesUpstreamClient(config *rest.Config) (*http.Client, string, error) {
-	kubeConfig := rest.CopyConfig(config)
 	// The handler clears this Timeout for watches, which it bounds by their
 	// timeoutSeconds instead.
-	kubeConfig.Timeout = kubernetesReadTimeout
-	kubeConfig.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
-	kubeClient, err := rest.HTTPClientFor(kubeConfig)
+	kubeClient, err := upstream.NewKubernetesClient(config,
+		upstream.ClientOptions{Timeout: kubernetesReadTimeout})
 	if err != nil {
 		return nil, "", err
 	}
-	return kubeClient, kubeConfig.Host, nil
+	return kubeClient, config.Host, nil
 }
 
 // kubernetesReadTimeout bounds a get, list or log read. Watches last up to
@@ -1130,8 +1131,10 @@ const kubernetesReadTimeout = 120 * time.Second
 // ConfigMaps and sandbox Pods carry the source revocation of a session move,
 // so a watch delay there could let source and destination overlap. Any other
 // cached type fails instead of silently starting a cluster-wide informer.
-func startAuthorityCache(ctx context.Context, config *rest.Config, agentNamespace string) (client.Client, error) {
+func startAuthorityCache(ctx context.Context, config *rest.Config, httpClient *http.Client,
+	agentNamespace string) (client.Client, error) {
 	authorityCache, err := cache.New(config, cache.Options{
+		HTTPClient:                  httpClient,
 		Scheme:                      scheme,
 		ReaderFailOnMissingInformer: true,
 		DefaultTransform:            cache.TransformStripManagedFields(),
@@ -1159,7 +1162,7 @@ func startAuthorityCache(ctx context.Context, config *rest.Config, agentNamespac
 		return nil, errors.New("authority watch cache did not sync: check the shared-gateway ClusterRole " +
 			"grants list and watch on agentruns, agenttemplates, agentpolicies and serviceaccounts")
 	}
-	return client.New(config, client.Options{Scheme: scheme, Cache: &client.CacheOptions{
+	return client.New(config, client.Options{Scheme: scheme, HTTPClient: httpClient, Cache: &client.CacheOptions{
 		Reader: authorityCache, DisableFor: []client.Object{&corev1.ConfigMap{}, &corev1.Pod{}},
 	}})
 }
@@ -1204,12 +1207,29 @@ func envOrDefault(key, fallback string) string {
 // to use the reserved semantic authority and cannot choose an upstream. Both
 // providers receive credentials, so each must be a bare https origin.
 func validateModelUpstream(name, value string) error {
-	upstream, err := url.Parse(value)
-	if err != nil || upstream.Scheme != "https" || upstream.Host == "" ||
-		upstream.User != nil || value != "https://"+upstream.Host {
+	origin, err := url.Parse(value)
+	if err != nil || origin.Scheme != "https" || origin.Host == "" ||
+		origin.User != nil || value != "https://"+origin.Host {
 		return fmt.Errorf("%s must be an https origin", name)
 	}
 	return nil
+}
+
+// githubOrigin checks value, the GitHub upstream that the variable name set
+// or its default. GitHub calls carry the installation token, so a
+// set value must be an https URL with a host and no user information, query
+// or fragment. A path is allowed, as GitHub Enterprise Server's API has one.
+// The error names the variable, not its value, which could hold a secret.
+func githubOrigin(name, value string) (string, error) {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" ||
+		u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("%s must be an https URL with a host and no user information, query or fragment", name)
+	}
+	// The handlers append a path that begins with a slash, so a trailing
+	// slash would give "//owner/repo"; drop one, and keep a path such as
+	// /api/v3.
+	return strings.TrimSuffix(value, "/"), nil
 }
 
 // warnSystemConfigWrites reports any grant that lets the gateway write the

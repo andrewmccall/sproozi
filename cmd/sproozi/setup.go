@@ -227,6 +227,9 @@ func (s serviceReport) text(w io.Writer) {
 		_, _ = fmt.Fprintln(w, "The Sproozi service is not running. Session commands start it when they need it;\n"+
 			"to start it now: sproozi service start")
 	}
+	if s.Running && s.Proxy != "" {
+		_, _ = fmt.Fprintln(w, "Outgoing proxy: "+s.Proxy+".")
+	}
 	if s.RestartPending != "" {
 		_, _ = fmt.Fprintln(w, "Restart pending: "+s.RestartPending+".")
 	}
