@@ -343,7 +343,9 @@ past its deadline, with its launch saved, reads unchanged, and the next
   `internal/session/home/exits.go`, `internal/work/driver.go`,
   `cmd/sproozi/output.go`
 - Tests: `internal/session/phase_test.go`
-  (`TestEveryPhaseHasAnExitAfterTheDeadline`),
+  (`TestTransitionTable`; corrected 2026-12-04: the deadline exit of every
+  lifecycle table is checked by `internal/testutil/lifecycletest`, see
+  [ADR 0058](0058-lifecycle-records-declare-states-and-transitions.md)),
   `internal/session/abandoned_test.go`, `internal/session/deadline_test.go`,
   `internal/session/home/late_test.go`, `internal/work/interactive_test.go`,
   `cmd/sproozi/deadline_test.go`

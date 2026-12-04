@@ -11,6 +11,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/lifecycletest"
 	"github.com/google/uuid"
 )
 
@@ -186,147 +187,54 @@ func TestCreateAndIdleCancelPhases(t *testing.T) {
 	}
 }
 
-// Every declared transition names known phases, every phase is reachable
-// from creation and every phase but cancelled has a way on.
-func TestTransitionTableIsClosed(t *testing.T) {
-	reached := map[Phase]bool{phaseNone: true}
-	for changed := true; changed; {
-		changed = false
-		for ev, rule := range transitions {
-			for from, to := range rule.to {
-				if from != phaseNone && !from.valid() || !to.valid() {
-					t.Fatalf("%s: unknown phase in %q -> %q", ev, from, to)
-				}
-				if reached[from] && !reached[to] {
-					reached[to], changed = true, true
-				}
-			}
-		}
-	}
-	for _, p := range phases {
-		if !reached[p] {
-			t.Errorf("phase %s is unreachable", p)
-		}
-		leaves := false
-		for _, rule := range transitions {
-			if to, ok := rule.to[p]; ok && to != p {
-				leaves = true
-			}
-		}
-		if leaves == (p == PhaseCancelled) {
-			t.Errorf("phase %s: has a way on = %v", p, leaves)
-		}
-	}
-}
-
-// No phase depends on the deadline to end, and a passed deadline never leaves
-// cancellation as the only way on (ADR 0060). Every phase but cancelled has
-// an event the deadline never refuses that leads to another phase other than
-// cancelled, and is not a cancellation. Every phase without cancellation
-// intent reaches idle, where the last checkpoint stands and a new execution
-// continues it, through such events alone.
+// The execution journal's table passes the checks every lifecycle table
+// shares (ADR 0058, ADR 0060). Only cancelled is terminal; idle is where the
+// last checkpoint stands and a new execution continues it.
 //
-// From preparing and activating, finalized is left out: it follows only a
-// pending stop, and the deadline strands a pending move or first visit there,
-// which cannot rely on it. From the other phases a stop may lead through
-// finalized. The table still cannot tell which operation is pending, so
-// abandoned_test.go drives each starting state through every command past
-// its deadline.
-func TestEveryPhaseHasAnExitAfterTheDeadline(t *testing.T) {
-	for _, p := range phases {
-		if p == PhaseCancelled {
-			continue
-		}
-		cancels := []event{evCancel, evCancelUnsettled, evCancelled}
-		if p.Starting() {
-			cancels = append(cancels, evFinalized)
-		}
-		exit := false
-		for ev, rule := range transitions {
-			if to, ok := rule.to[p]; ok && !rule.refusedAfterDeadline && !slices.Contains(cancels, ev) &&
-				to != p && to != PhaseCancelled {
-				exit = true
+// A passed deadline never leaves cancellation as the only way on, so a
+// cancellation is not a way out. From preparing and activating, finalized is
+// not one either: it follows only a pending stop, and the deadline strands a
+// pending move or first visit there, which cannot rely on it. From the other
+// phases a stop may lead through finalized. The table still cannot tell
+// which operation is pending, so abandoned_test.go drives each starting state
+// through every command past its deadline.
+func TestTransitionTable(t *testing.T) {
+	at := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	cancels := []event{evCancel, evCancelUnsettled, evCancelled}
+	lifecycletest.Check(t, lifecycletest.Table[Phase, event]{
+		Name:     "execution journal",
+		States:   phases,
+		Initial:  []Phase{phaseNone},
+		Moves:    lifecycletest.Rows(transitions, func(r rule) map[Phase]Phase { return r.to }),
+		Terminal: []Phase{PhaseCancelled},
+		Settled:  []Phase{PhaseIdle},
+		Deadline: &lifecycletest.Deadline[Phase, event]{
+			RefusedAfter: func(ev event) bool { return transitions[ev].refusedAfterDeadline },
+			StartsWork:   []event{evCreate, evPrepared, evActivated},
+			NotAnExit: func(from Phase, ev event) bool {
+				return slices.Contains(cancels, ev) || from.Starting() && ev == evFinalized
+			},
+		},
+		Apply: func(from Phase, ev event) (Phase, error) {
+			r := Record{Phase: from}
+			err := apply(&r, ev)
+			if err != nil && !strings.Contains(err.Error(), "refused") {
+				t.Errorf("%s from %q: refusal does not say so: %v", ev, from, err)
 			}
-		}
-		if !exit {
-			t.Errorf("phase %s has no exit after the deadline", p)
-		}
-		if p == PhaseCancelling {
-			continue
-		}
-		reached := map[Phase]bool{p: true}
-		for changed := true; changed; {
-			changed = false
-			for ev, rule := range transitions {
-				if rule.refusedAfterDeadline || slices.Contains(cancels, ev) {
-					continue
-				}
-				for from, to := range rule.to {
-					if reached[from] && !reached[to] {
-						reached[to], changed = true, true
-					}
-				}
+			return r.Phase, err
+		},
+		Admit: func(from Phase, ev event, when lifecycletest.When) error {
+			c := &Coordinator{now: func() time.Time { return at }}
+			r := Record{Phase: from, Deadline: at}
+			switch when {
+			case lifecycletest.Before:
+				r.Deadline = at.Add(time.Second)
+			case lifecycletest.NoDeadline:
+				r.Deadline = time.Time{}
 			}
-		}
-		if !reached[PhaseIdle] {
-			t.Errorf("phase %s cannot reach idle after the deadline without cancelling", p)
-		}
-	}
-}
-
-// apply refuses a transition the table does not declare and leaves the
-// record unchanged.
-func TestApplyRefusesUndeclaredTransition(t *testing.T) {
-	for _, tc := range []struct {
-		from Phase
-		ev   event
-	}{
-		{PhaseIdle, evActivated},
-		{PhaseActive, evCreate},
-		{PhaseCancelled, evMove},
-		{PhaseCancelled, evCancel},
-		{PhaseIdle, evCancelUnsettled},
-		{PhasePreparing, evStopped},
-		{PhaseStopping, evPrepared},
-		{PhaseUnknownStop, evFinalized},
-		{PhaseCancelling, evMove},
-	} {
-		r := Record{Phase: tc.from}
-		err := apply(&r, tc.ev)
-		if err == nil || r.Phase != tc.from || !strings.Contains(err.Error(), "refused") {
-			t.Errorf("%s on %s: %v, phase now %s", tc.ev, tc.from, err, r.Phase)
-		}
-	}
-	r := Record{Phase: PhaseActive}
-	if err := apply(&r, evMove); err != nil || r.Phase != PhaseStopping {
-		t.Fatalf("declared move: %v %s", err, r.Phase)
-	}
-}
-
-// Events that start work are refused once the deadline passes; events that
-// stop, account or cancel are not. No deadline refuses nothing.
-func TestDeadlineRefusesOnlyEventsThatStartWork(t *testing.T) {
-	deadline := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
-	c := &Coordinator{now: func() time.Time { return deadline }}
-	starting := []event{evCreate, evPrepared, evActivated}
-	for ev, rule := range transitions {
-		if rule.refusedAfterDeadline != slices.Contains(starting, ev) {
-			t.Errorf("%s: refusedAfterDeadline = %v", ev, rule.refusedAfterDeadline)
-		}
-		for from := range rule.to {
-			r := Record{Phase: from, Deadline: deadline}
-			if err := c.admit(r, ev); (err != nil) != rule.refusedAfterDeadline {
-				t.Errorf("%s from %s past the deadline: %v", ev, from, err)
-			}
-			r.Deadline = time.Time{}
-			if err := c.admit(r, ev); err != nil {
-				t.Errorf("%s from %s without a deadline: %v", ev, from, err)
-			}
-		}
-	}
-	if err := c.admit(Record{Phase: PhaseIdle}, evActivated); err == nil {
-		t.Fatal("admitted an undeclared event")
-	}
+			return c.admit(r, ev)
+		},
+	})
 }
 
 // A journal written before phases were derived may say cancelling for a

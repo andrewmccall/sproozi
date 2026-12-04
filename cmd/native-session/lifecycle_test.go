@@ -2,139 +2,52 @@ package main
 
 import (
 	"errors"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil/lifecycletest"
 )
 
-// starts are the phases serve starts the supervisor in.
-var starts = []phase{phaseUnconfigured, phasePrepared}
-
-// reachable is every phase reachable from starts through events allowed by
-// take.
-func reachable(from []phase, take func(event, rule) bool) map[phase]bool {
-	reached := map[phase]bool{}
-	for _, p := range from {
-		reached[p] = true
-	}
-	for changed := true; changed; {
-		changed = false
-		for e, r := range transitions {
-			if !take(e, r) {
-				continue
-			}
-			for f, to := range r.to {
-				if reached[f] && !reached[to] {
-					reached[to], changed = true, true
+// The supervisor's table passes the checks every lifecycle table shares
+// (ADR 0058, ADR 0060). Serve starts the supervisor unconfigured or
+// prepared, and ended is the only terminal phase. Only configure and
+// activate, which start work, are refused after the deadline. The deadline
+// event is not a way out, so every phase ends without it, and a supervisor
+// with no deadline ends too. A refused change leaves the whole lifecycle,
+// not only its phase, unchanged.
+func TestLifecycleTable(t *testing.T) {
+	lifecycletest.Check(t, lifecycletest.Table[phase, event]{
+		Name:     "supervisor",
+		States:   phases,
+		Initial:  []phase{phaseUnconfigured, phasePrepared},
+		Moves:    lifecycletest.Rows(transitions, func(r rule) map[phase]phase { return r.to }),
+		Terminal: []phase{phaseEnded},
+		Deadline: &lifecycletest.Deadline[phase, event]{
+			RefusedAfter: func(e event) bool { return transitions[e].refusedAfterDeadline },
+			StartsWork:   []event{evConfigure, evActivate},
+			NotAnExit:    func(_ phase, e event) bool { return e == evDeadline },
+		},
+		Apply: func(from phase, e event) (phase, error) {
+			l := lifecycle{phase: from, gatedAt: time.Unix(1, 0)}
+			before := l
+			if !l.apply(change{event: e, at: time.Now()}) {
+				if l != before {
+					t.Errorf("refused %s in %s changed the lifecycle: %+v", e, from, l)
 				}
+				return l.phase, errUndeclared
 			}
-		}
-	}
-	return reached
-}
-
-// Every phase is reachable from a start, the table names no other phase, and
-// ended is the only phase with no way on.
-func TestLifecycleTableIsClosed(t *testing.T) {
-	for e, r := range transitions {
-		for from, to := range r.to {
-			if !slices.Contains(phases, from) || !slices.Contains(phases, to) {
-				t.Fatalf("%s: unknown phase in %q -> %q", e, from, to)
+			return l.phase, nil
+		},
+		Admit: func(from phase, e event, when lifecycletest.When) error {
+			err := lifecycle{phase: from}.admit(e, when == lifecycletest.Past)
+			if err != nil && !errors.Is(err, errUndeclared) && !errors.Is(err, errPastDeadline) {
+				t.Errorf("%s in %s %s: unexpected refusal %v", e, from, when, err)
 			}
-		}
-	}
-	reached := reachable(starts, func(event, rule) bool { return true })
-	for _, p := range phases {
-		if !reached[p] {
-			t.Errorf("phase %s is unreachable", p)
-		}
-		leaves := false
-		for _, r := range transitions {
-			if to, ok := r.to[p]; ok && to != p {
-				leaves = true
-			}
-		}
-		if leaves == (p == phaseEnded) {
-			t.Errorf("phase %s: has a way on = %v", p, leaves)
-		}
-	}
-}
-
-// No phase waits on the deadline to end (ADR 0060). Every phase but ended
-// has an event the deadline never refuses that leads to another phase, and
-// reaches ended through such events without the deadline event, so a
-// supervisor with no deadline ends too.
-func TestEveryPhaseEndsWithoutTheDeadline(t *testing.T) {
-	for _, p := range phases {
-		if p == phaseEnded {
-			continue
-		}
-		exit := false
-		for e, r := range transitions {
-			if to, ok := r.to[p]; ok && to != p && !r.refusedAfterDeadline && e != evDeadline {
-				exit = true
-			}
-		}
-		if !exit {
-			t.Errorf("phase %s has no exit that works with no deadline", p)
-		}
-		reached := reachable([]phase{p}, func(e event, r rule) bool {
-			return !r.refusedAfterDeadline && e != evDeadline
-		})
-		if !reached[phaseEnded] {
-			t.Errorf("phase %s cannot end without the deadline", p)
-		}
-	}
-}
-
-// The deadline refuses only the events that start work. Stopping, quiescing
-// and ending are never refused (ADR 0058, rule 5).
-func TestDeadlineRefusesOnlyWhatStartsWork(t *testing.T) {
-	for e, r := range transitions {
-		if r.refusedAfterDeadline != (e == evConfigure || e == evActivate) {
-			t.Errorf("%s: refused after the deadline = %v", e, r.refusedAfterDeadline)
-		}
-	}
-	l := lifecycle{phase: phasePrepared}
-	if err := l.admit(evActivate, true); !errors.Is(err, errPastDeadline) {
-		t.Fatalf("activate after the deadline: %v", err)
-	}
-	if err := l.admit(evActivate, false); err != nil {
-		t.Fatalf("activate before the deadline: %v", err)
-	}
-	for _, p := range phases {
-		for _, e := range []event{evGate, evFinish, evFinished, evTerminate, evDeadline, evFail, evExited} {
-			l := lifecycle{phase: p}
-			if errors.Is(l.admit(e, true), errPastDeadline) {
-				t.Errorf("%s in %s refused after the deadline", e, p)
-			}
-		}
-	}
-}
-
-// apply refuses a change the table does not declare and leaves the
-// lifecycle unchanged.
-func TestApplyRefusesUndeclaredChange(t *testing.T) {
-	for _, tc := range []struct {
-		from phase
-		e    event
-	}{
-		{phasePrepared, evGate}, {phaseUnconfigured, evActivate}, {phaseActive, evConfigure},
-		{phaseEnded, evActivate}, {phaseEnded, evGate}, {phaseActive, evFinish}, {phasePrepared, evExited},
-		{phaseGated, evFinished}, {phaseForcing, evGate},
-	} {
-		l := lifecycle{phase: tc.from, gatedAt: time.Unix(1, 0)}
-		before := l
-		if l.apply(change{event: tc.e, at: time.Now()}) || l != before {
-			t.Errorf("%s in %s: applied, now %+v", tc.e, tc.from, l)
-		}
-		if !errors.Is(before.admit(tc.e, false), errUndeclared) {
-			t.Errorf("%s in %s admitted", tc.e, tc.from)
-		}
-	}
+			return err
+		},
+	})
 }
 
 // The cause is decided once, by the event that forces or settles the end,

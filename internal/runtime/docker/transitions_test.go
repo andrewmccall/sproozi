@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/lifecycletest"
 	"github.com/google/uuid"
 )
 
@@ -209,114 +209,44 @@ func TestCancelledPreparationRevokesItsGrant(t *testing.T) {
 	assertReleasedPreparation(t, p, f, l)
 }
 
-// Every declared transition names known phases, every phase is reachable from
-// no record, and exactly stopped, aborted and preparation-aborting have no way
-// on (their release is a sub-state, not a phase).
-func TestPlacementTransitionTableIsClosed(t *testing.T) {
+// The placement record's table passes the checks every lifecycle table
+// shares (ADR 0058, ADR 0060). Stopped, aborted and preparation-aborting are
+// terminal: their release is a sub-state, not a phase. Only events that start
+// or extend work are refused after the launch's deadline; recording an
+// activation that happened is not.
+func TestPlacementTransitionTable(t *testing.T) {
 	t.Parallel()
-	reached := map[dockerPhase]bool{phaseNone: true}
-	for changed := true; changed; {
-		changed = false
-		for ev, rule := range placementTransitions {
-			for from, to := range rule.to {
-				if from != phaseNone && !slices.Contains(dockerPhases, from) || !slices.Contains(dockerPhases, to) {
-					t.Fatalf("%s: unknown phase in %q -> %q", ev, from, to)
-				}
-				if reached[from] && !reached[to] {
-					reached[to], changed = true, true
-				}
-			}
-		}
-	}
-	terminal := []dockerPhase{phaseStopped, phaseAborted, phasePreparationAborting}
-	for _, p := range dockerPhases {
-		if !reached[p] {
-			t.Errorf("phase %s is unreachable", p)
-		}
-		leaves := false
-		for _, rule := range placementTransitions {
-			if to, ok := rule.to[p]; ok && to != p {
-				leaves = true
-			}
-		}
-		if leaves == slices.Contains(terminal, p) {
-			t.Errorf("phase %s: has a way on = %v", p, leaves)
-		}
-	}
-}
-
-// apply refuses every transition the table does not declare and leaves the
-// record unchanged.
-func TestPlacementApplyRefusesUndeclaredTransitions(t *testing.T) {
-	t.Parallel()
-	for ev, rule := range placementTransitions {
-		for _, from := range append([]dockerPhase{phaseNone}, dockerPhases...) {
+	at := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	lifecycletest.Check(t, lifecycletest.Table[dockerPhase, placementEvent]{
+		Name:     "docker placement",
+		States:   dockerPhases,
+		Initial:  []dockerPhase{phaseNone},
+		Moves:    lifecycletest.Rows(placementTransitions, func(r placementRule) map[dockerPhase]dockerPhase { return r.to }),
+		Terminal: []dockerPhase{phaseStopped, phaseAborted, phasePreparationAborting},
+		Deadline: &lifecycletest.Deadline[dockerPhase, placementEvent]{
+			RefusedAfter: func(ev placementEvent) bool { return placementTransitions[ev].refusedAfterDeadline },
+			StartsWork:   []placementEvent{evCreate, evPrepared, evActivate, evAttach},
+		},
+		Apply: func(from dockerPhase, ev placementEvent) (dockerPhase, error) {
 			r := placementRecord{Phase: from}
 			err := r.apply(ev)
-			want, declared := rule.to[from]
-			switch {
-			case declared && (err != nil || r.Phase != want):
-				t.Errorf("%s from %q: %v, phase %s, want %s", ev, from, err, r.Phase, want)
-			case !declared && (err == nil || r.Phase != from || !strings.Contains(err.Error(), "refused")):
-				t.Errorf("undeclared %s from %q: %v, phase now %s", ev, from, err, r.Phase)
+			if err != nil && !strings.Contains(err.Error(), "refused") {
+				t.Errorf("%s from %q: refusal does not say so: %v", ev, from, err)
 			}
-		}
-	}
-}
-
-// Events that start or extend work are refused once the launch deadline has
-// passed; stopping and cancelling are not, nor is recording an activation
-// that happened. A launch without a deadline refuses nothing.
-func TestPlacementDeadlineRefusesOnlyEventsThatStartWork(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
-	starting := []placementEvent{evCreate, evPrepared, evActivate, evAttach}
-	for ev, rule := range placementTransitions {
-		if rule.refusedAfterDeadline != slices.Contains(starting, ev) {
-			t.Errorf("%s: refusedAfterDeadline = %v", ev, rule.refusedAfterDeadline)
-		}
-		for from := range rule.to {
+			return r.Phase, err
+		},
+		Admit: func(from dockerPhase, ev placementEvent, when lifecycletest.When) error {
 			r := placementRecord{Phase: from, Launch: session.Launch{Deadline: at}}
-			if err := r.admit(ev, at); (err != nil) != rule.refusedAfterDeadline {
-				t.Errorf("%s from %q past the deadline: %v", ev, from, err)
-			}
-			if err := r.admit(ev, at.Add(-time.Second)); err != nil {
-				t.Errorf("%s from %q before the deadline: %v", ev, from, err)
+			switch when {
+			case lifecycletest.Before:
+				return r.admit(ev, at.Add(-time.Second))
+			case lifecycletest.Past:
+				return r.admit(ev, at)
 			}
 			r.Launch.Deadline = time.Time{}
-			if err := r.admit(ev, at.Add(100*365*24*time.Hour)); err != nil {
-				t.Errorf("%s from %q without a deadline: %v", ev, from, err)
-			}
-		}
-	}
-	if err := (placementRecord{Phase: phaseStopped}).admit(evActivate, at); err == nil {
-		t.Fatal("admitted an undeclared event")
-	}
-}
-
-// No phase waits on the deadline to end (ADR 0060). Terminal means stopped,
-// aborted and preparation-aborting, whose release is a sub-state; an exit is
-// an event that admit accepts past the launch's deadline and that leads to a
-// different phase. Every other phase has one.
-func TestEveryPlacementPhaseHasAnExitAfterTheDeadline(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
-	terminal := []dockerPhase{phaseStopped, phaseAborted, phasePreparationAborting}
-	for _, p := range dockerPhases {
-		if slices.Contains(terminal, p) {
-			continue
-		}
-		r := placementRecord{Phase: p, Launch: session.Launch{Deadline: at}}
-		exit := false
-		for ev, rule := range placementTransitions {
-			if to, ok := rule.to[p]; ok && to != p && r.admit(ev, at) == nil {
-				exit = true
-			}
-		}
-		if !exit {
-			t.Errorf("phase %s has no exit after the deadline", p)
-		}
-	}
+			return r.admit(ev, at.Add(100*365*24*time.Hour))
+		},
+	})
 }
 
 // A preparation that never completed is cancelled after its deadline: the
