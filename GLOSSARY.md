@@ -441,7 +441,8 @@ gateway charges the whole reservation. See
 ### Budget cut
 
 The gateway ending an unbounded streaming model call whose observed usage, its
-input plus its visible output bytes ÷ 4, reached its reservation. Unlike an
+input plus its visible output bytes ÷ 4, reached its reservation, or, under a
+cost cap, has tokens in a category the model's pricing has no rate for. Unlike an
 estimated charge, which counts each visible byte as one token, the cut divides
 visible bytes by 4. Bounded calls are never cut, and neither are unbounded
 calls whose request references input the gateway can't size. The harness receives the
