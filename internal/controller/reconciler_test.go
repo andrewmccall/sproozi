@@ -834,7 +834,8 @@ func TestReconcilerRunWithoutPolicyDurationNeverTimesOut(t *testing.T) {
 				WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 				Build()
 
-			result, err := reconcileRun(t, c, runOne)
+			r := &controller.AgentRunReconciler{Client: c, APIReader: c, SandboxClient: &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusPending}}
+			result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: runOne, Namespace: testNS}})
 			if err != nil {
 				t.Fatalf("Reconcile() error = %v", err)
 			}
@@ -1136,7 +1137,7 @@ func TestReconcilerRecordsSandboxNameAfterStatusConflict(t *testing.T) {
 			return c.SubResource(sub).Update(ctx, obj, opts...)
 		},
 	})
-	r := &controller.AgentRunReconciler{Client: c, APIReader: live, SandboxClient: &k8sresources.FakeSandboxClient{}}
+	r := &controller.AgentRunReconciler{Client: c, APIReader: live, SandboxClient: &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusPending}}
 
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: run.Name, Namespace: testNS}}); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
@@ -1481,6 +1482,15 @@ func TestReconcilerStoppedManagedSessionIgnoresManagedShape(t *testing.T) {
 
 func checkStoppedManagedSessionEnds(t *testing.T, pastDeadline bool, shapes ...func(*sprooziv1alpha1.AgentRuntime)) {
 	t.Helper()
+	c := newStoppedManagedSession(t, pastDeadline, shapes...)
+	sandbox := &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusRunning, ExitCode: 137}
+	checkStoppedManagedSessionEndsWith(t, c, sandbox)
+}
+
+// newStoppedManagedSession returns a client holding a Running managed run
+// whose session registration has stopped.
+func newStoppedManagedSession(t *testing.T, pastDeadline bool, shapes ...func(*sprooziv1alpha1.AgentRuntime)) client.Client {
+	t.Helper()
 	objs := fixtures()
 	for _, shape := range shapes {
 		shape(objs[0].(*sprooziv1alpha1.AgentRuntime))
@@ -1532,8 +1542,11 @@ func checkStoppedManagedSessionEnds(t *testing.T, pastDeadline bool, shapes ...f
 			registration["originalDeadline"] = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
 		}
 	})
+	return c
+}
 
-	sandbox := &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusRunning, ExitCode: 137}
+func checkStoppedManagedSessionEndsWith(t *testing.T, c client.Client, sandbox *k8sresources.FakeSandboxClient) {
+	t.Helper()
 	r := &controller.AgentRunReconciler{Client: c, APIReader: c, SandboxClient: sandbox}
 	reconcile := func() {
 		t.Helper()
