@@ -406,6 +406,12 @@ mark, for example because its catalogue directory cannot be read, the
 command answers `unavailable` rather than treating the session as removed or
 kept.
 
+A `resume` interrupted after the executor created its execution and before
+it recorded it, then run again with a new operation, leaves an execution the
+session never recorded. Removal cancels each such execution, which ends any
+visit it has, and removes it with the session. If that cancellation fails,
+the session is kept; repeat the removal.
+
 Removal does not wait for other sessions: it takes only the removed
 session's executions, and waits at most five seconds for an operation on one
 of them before it answers `unavailable`; repeat it. The mark is written
