@@ -37,6 +37,20 @@ rules and the managed rules (`ValidateManagedTemplate`) before it creates a
 run, and its `Prepare` refuses a start that fails them with the admission's
 message as the reason (ADR 0067).
 
+Corrected 2026-12-05: revalidation of an ordinary run did not check the
+sandbox Pod. A new connection's token had to come from the run's live sandbox
+Pod, by name and UID, but the per-request, one-second and live checks of an
+open connection resolved only its ServiceAccount, so the connection kept the
+run's authority after that Pod was deleted or replaced, until the run left
+Running or the connection reached its lifetime. The grant now keeps the Pod
+(`ExecutionGrant.Sandbox`), and the live recheck reads it with the same check
+as a new connection, which also refuses a Pod that has Succeeded or Failed.
+The cached checks still don't read Pods, so this adds no API read per request.
+"Each execution with open inspected connections also gets a live recheck"
+below is now each execution and sandbox Pod: a connection from a replacement
+Pod cannot take the replaced Pod's recheck. An ordinary run's live recheck
+makes five GETs instead of four.
+
 ## Problem and constraints
 
 The controller admitted one active AgentRun per cluster. `handleQueued` listed

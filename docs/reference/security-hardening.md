@@ -43,9 +43,28 @@ to a Secret. The Pod name must be the run's sandbox name, and the Pod UID must
 equal the UID of the sandbox Pod the gateway reads live from `sproozi-agents`
 when the connection opens. A token from any other Pod is refused, even if that
 Pod uses the run's ServiceAccount, and so is a token from an earlier Pod with
-the sandbox's name. Every refusal returns the same `401 invalid gateway
-identity`; the gateway logs the cause, never the token, once per cause every
-10 seconds, with a count of the repeats.
+the sandbox's name. Since 2026-12-05, a token from the sandbox Pod itself is
+also refused once that Pod has Succeeded or Failed: a Pod with no running
+container has no legitimate caller. Every refusal returns the same `401 invalid
+gateway identity`; the gateway logs the cause, never the token, once per cause
+every 10 seconds, with a count of the repeats.
+
+An open connection keeps the authority of the Pod that opened it, not of the
+ServiceAccount alone. Each live recheck (below) reads that Pod again, by name
+and UID, and closes the connection once the Pod is deleted, replaced by a Pod
+of the same name, or has Succeeded or Failed, even while the run and its
+ServiceAccount remain: under 16 seconds, as for a stalled watch below. If the
+Pod can't be read, the recheck closes the connection.
+
+Two Pod states keep their connections, because the Pod still exists with the
+same UID:
+
+- A Pod that is being deleted keeps them until it stops, so a `preStop` hook
+  can still call the gateway.
+- A Pod whose phase is `Unknown`, such as one on a lost node, keeps them until
+  the run ends or the connection reaches its own lifetime cap (5 minutes, or
+  longer while a model call holds it; see the limits table below). Ending a run
+  on a lost node is the controller's decision, not the gateway's.
 
 The CNI must also enforce a Pod's policy from the moment the Pod starts.
 Sproozi creates each run's NetworkPolicy before its Pod, but some
@@ -70,7 +89,9 @@ API server load doesn't grow with connections times checks. When the cache
 disagrees with what the connection was admitted under, the gateway confirms
 with a live read before it closes the connection. Each execution with open
 connections also gets a live recheck at least every 10 seconds, so a stalled
-watch can't hide a revocation for long.
+watch can't hide a revocation for long. The recheck is scheduled separately for
+each sandbox Pod with open connections, and it also reads that Pod: 5 GETs
+every 10 seconds per execution and Pod, and none per request.
 
 Managed-session registrations and sandbox Pods are always read live, because a
 session move revokes the source through them. For a managed session, API reads
@@ -80,7 +101,7 @@ therefore do grow with connections and checks:
 | --- | --- |
 | Each managed session, every second | 2 GETs |
 | Each inspected request | 2 more GETs |
-| 10-second live recheck | about 0.4 per second more per execution |
+| 10-second live recheck | about 0.5 per second more per execution |
 | Each new CONNECT | 1 TokenReview and 9 GETs |
 
 Authentication and each authority lookup have a five-second deadline. A
