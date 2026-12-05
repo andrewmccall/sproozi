@@ -50,8 +50,13 @@ type Allocation struct {
 // ExecutionGrant contains resolved authorization snapshots, without requiring
 // a Kubernetes AgentRun for other execution backends.
 type ExecutionGrant struct {
-	Execution    Reference
-	Authority    Reference
+	Execution Reference
+	Authority Reference
+	// Sandbox is the sandbox the authenticated token was issued to, for a
+	// backend that binds tokens to one: the sandbox Pod on Kubernetes.
+	// Revalidation keeps the grant only while it is still the execution's
+	// sandbox.
+	Sandbox      Reference
 	Policy       PolicySnapshot
 	Template     TemplateSnapshot
 	Capabilities []api.CapabilityKind
