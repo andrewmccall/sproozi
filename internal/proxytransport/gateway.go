@@ -366,11 +366,21 @@ func (g *Gateway) serveInspected(
 		http.Error(w, "revoked gateway identity", http.StatusForbidden)
 		return
 	}
-	if (request.Host != net.JoinHostPort(host, port) && (port != "443" || request.Host != host)) || request.URL.IsAbs() || request.Method == http.MethodConnect || request.Header.Get("Upgrade") != "" || request.Header.Get("Transfer-Encoding") != "" || len(request.TransferEncoding) != 0 {
+	if reason := unsupported(request, host, port); reason != "" {
+		if g.config.AuditLogger != nil {
+			event := gateway.AuditEvent(request.Context(), request.Method+" "+net.JoinHostPort(host, port))
+			event.DenyReason, event.Outcome = "unsupported inspected request: "+reason, audit.RefusedRequest
+			g.config.AuditLogger.Log(event)
+		}
 		request.Close = true
-		http.Error(w, "unsupported inspected request", http.StatusForbidden)
+		http.Error(w, "unsupported inspected request: "+reason, http.StatusForbidden)
 		return
 	}
+	// The handler reads the body Go's server decoded and sees none of the
+	// client's framing, so every upstream request, including one a handler
+	// clones, is framed by Go's transport (ADR 0090).
+	request.TransferEncoding, request.Trailer = nil, nil
+	removeHopByHop(request.Header)
 	// Client authentication is never provider authority, even when the local
 	// adapter has been replaced by attacker-controlled code, except the
 	// harness's own sign-in on a route that forwards it.
@@ -381,6 +391,58 @@ func (g *Gateway) serveInspected(
 	request.Header.Del("Cookie")
 	request.URL.Scheme, request.URL.Host = "https", net.JoinHostPort(host, port)
 	g.config.Handler.ServeHTTP(w, request)
+}
+
+// What an inspected request uses that the gateway does not serve.
+const (
+	unsupportedHost     = "the Host header does not match the CONNECT target"
+	unsupportedTarget   = "an absolute request target"
+	unsupportedConnect  = "CONNECT inside an inspected connection"
+	unsupportedUpgrade  = "a protocol upgrade"
+	unsupportedTrailers = "declared trailers"
+)
+
+// unsupported names what an inspected request uses that the gateway does not
+// serve, or returns "". Go's server has already answered any transfer coding
+// other than a single chunked with 501, and dropped a Content-Length sent with
+// chunked, so a chunked body is accepted. Declared trailers are refused: no
+// client the gateway serves sends them, and handlers forward headers only, so
+// dropping them would surprise the client.
+func unsupported(request *http.Request, host, port string) string {
+	switch {
+	case request.Host != net.JoinHostPort(host, port) && (port != "443" || request.Host != host):
+		return unsupportedHost
+	case request.URL.IsAbs():
+		return unsupportedTarget
+	case request.Method == http.MethodConnect:
+		return unsupportedConnect
+	case request.Header.Get("Upgrade") != "":
+		return unsupportedUpgrade
+	case len(request.Trailer) != 0:
+		return unsupportedTrailers
+	}
+	return ""
+}
+
+// hopByHopHeaders belong to the client's connection to the gateway (RFC 9110
+// section 7.6.1).
+var hopByHopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
+	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
+
+// removeHopByHop drops the headers that belong to the client's connection,
+// the standard set and every header its Connection header names, so no
+// handler can copy one to an upstream.
+func removeHopByHop(header http.Header) {
+	for _, value := range header.Values("Connection") {
+		for name := range strings.SplitSeq(value, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				header.Del(name)
+			}
+		}
+	}
+	for _, name := range hopByHopHeaders {
+		header.Del(name)
+	}
 }
 
 // proxyToken accepts Bearer for explicit fixtures and Basic user-info emitted

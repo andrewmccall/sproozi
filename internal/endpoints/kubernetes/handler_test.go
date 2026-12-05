@@ -184,6 +184,25 @@ func TestAllowedOperationForwardsWithoutWorkloadCredentials(t *testing.T) {
 	}
 }
 
+// A read is a GET, so a body the workload sends with it, chunked or with a
+// length, never reaches the API server.
+func TestAllowedOperationSendsNoBody(t *testing.T) {
+	called := make(chan *http.Request, 1)
+	u, _ := url.Parse("https://kubernetes.test")
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { called <- r; return response(), nil })}
+	h := &Handler{Config: HandlerConfig{Upstream: u, Client: client}}
+	req := httptest.NewRequest(http.MethodGet, demoPodsPath, io.NopCloser(strings.NewReader("smuggled body")))
+	req.ContentLength = -1
+	if _, err := h.authorizeAndForward(context.Background(), identity(), req); err != nil {
+		t.Fatal(err)
+	}
+	r := <-called
+	if r.Body != nil && r.Body != http.NoBody || r.ContentLength != 0 {
+		body, _ := io.ReadAll(r.Body)
+		t.Fatalf("forwarded a body: length=%d %q", r.ContentLength, body)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

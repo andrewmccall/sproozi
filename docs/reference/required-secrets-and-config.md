@@ -175,6 +175,38 @@ table and the code's list of variables in step.
 | `HTTP_PROXY` | Proxy for outgoing plain `http` connections; `http_proxy` when this is empty. The gateway never sends a plain-HTTP request through a proxy: such a request fails | None | Not set by the install | [Gateway proxy settings](#gateway-proxy-settings) |
 | `NO_PROXY` | Hosts, domain suffixes, addresses and CIDR ranges the gateway reaches directly; `no_proxy` when this is empty. With a proxy set it must exclude the Kubernetes API's address | None | Not set by the install | [Gateway proxy settings](#gateway-proxy-settings) |
 
+## Gateway request bodies
+
+The gateway accepts a request body with a `Content-Length` or sent chunked,
+which git uses for a push larger than its 1 MiB `http.postBuffer`. It refuses
+a request that declares trailers, and Go answers any transfer coding other
+than `chunked` with 501. Headers that belong to the connection, and any the
+client's `Connection` header names, are not forwarded
+([ADR 0090](../adr/0090-inspected-requests-accept-chunked-bodies.md)).
+
+| Route | Request body limit |
+| --- | --- |
+| Model routes | 1 MiB, before and after decoding; a larger body gets 413 |
+| Sign-in and account relay | 64 KiB; a GET sends none upstream |
+| Named MCP and the control connection | 64 KiB |
+| GitHub pull request create and GraphQL | 1 MiB |
+| git push | 64 KiB of ref commands; the pack is streamed |
+| git fetch | Streamed |
+| Egress destination | Streamed |
+| Kubernetes read, git discovery, packages | None sent upstream |
+
+A streamed body, such as a git pack or an upload to an egress destination,
+passes through without being held in memory. It is bounded by time, not
+bytes: the request must finish before its deadline, at most about 290 seconds
+after its connection opened (see
+[Kubernetes read scope](permissions-and-capabilities.md#kubernetes-read-scope)).
+
+The gateway refuses each request form it doesn't serve with 403
+`unsupported inspected request: ...`, naming the Host header that doesn't
+match the CONNECT target, an absolute request target, CONNECT inside an
+inspected connection, a protocol upgrade or declared trailers. The refusal is
+recorded, so `sproozi diagnose` shows it.
+
 ## Gateway name lookups
 
 Through a proxy the gateway looks up only the proxy's name; the proxy resolves
