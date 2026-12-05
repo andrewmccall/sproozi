@@ -597,7 +597,7 @@ file. Records the code wrote before still load.
 
 - Implementation: `internal/session/phase.go`, `internal/session/coordinator.go`,
   `internal/session/cancel.go`, `internal/session/finalize.go`,
-  `internal/session/store.go`, `internal/session/remove.go`,
+  `internal/session/store.go`, `internal/session/room.go`, `internal/session/remove.go`,
   `internal/session/home/exits.go`, `internal/session/home/remove.go`,
   `internal/session/home/phase.go`, `internal/session/home/reconcile.go`,
   `cmd/sproozi/output.go`, `internal/deadline`,
@@ -650,3 +650,48 @@ already active. A move of an idle execution after its deadline is refused
 before anything is recorded. One test now checks that every phase has an exit
 the deadline never refuses, and that every phase without cancellation intent
 can reach `idle` without cancelling.
+
+## Later correction (2026-12-05)
+
+The execution journal is written whole, and `save` refuses a record larger
+than the 1 MiB `load` reads. Its only other guard counted operations, at
+most 1000. Each move adds about three copies of its launch (the operation's,
+the visit's and its receipt's), so with one allowance the byte bound came at
+about move 434, with 32 allowances with long names at about move 39, and with the most and
+longest harness arguments at the first move. A move past it had already
+recorded its intent and often stopped the source, then failed a later write:
+the execution stayed `preparing`, `activating`, `stopping` or `cancelling`,
+and every `recover`, `stop` and `cancel` failed the same write.
+
+The execution journal now keeps the reserve the certificate store keeps
+(the 2026-11-17 correction above), sized for each execution. `Create` and
+`Move`, the operations that start work, are refused with `ErrJournalFull`
+before they record anything unless the record could also keep everything
+that can follow: a running source's stop, the destination's preparation and
+activation, its stop and a cancellation, each ended visit with a receipt for
+every allowance and the largest exit report, and the operation for that
+stop, plus 4096 bytes for fields rewritten in place. The size comes from the
+execution's own next launch, since harness arguments alone can make a
+launch about 256 KiB. `Move` is also refused when one operation would be
+left, so a stop of the active writer always has its own. `Finalize`,
+`Cancel` and `Recover` are never checked: the room they need was kept when
+their visit started. With one allowance the refusal now comes at about move
+410; a first visit with the most and longest harness arguments is refused.
+A refused move leaves the execution running, and the reply names `stop` and
+then `resume`, which continues the session in a new execution with its own
+journal.
+
+`finalize` from `idle` is no longer declared: a stop of an idle execution
+records nothing and returns it unchanged.
+
+A journal an earlier release moved past the reserve but not the bound still
+stops: a test goes on moving past the refusal the old way, and a stop
+commits from every record before the move that crossed the bound. That
+move, with one allowance and with large harness arguments, left `preparing`
+with no launch: `recover` fails the same write, and `stop` and `move` reply
+that the move requires recovery, but `cancel` ends it. The first move of an
+execution with the most and longest harness arguments ends the same way.
+With 32 allowances with long names, a run left `activating`, whose
+cancellation must retire a visit that does not fit; no command ends such an
+execution, and this correction adds nothing for it.
+
