@@ -16,8 +16,9 @@ import (
 
 const (
 	pythonFilesHost = "files.pythonhosted.org"
+	pythonIndexHost = "pypi.org"
 	// The handler serves the PyPI index and the file host it links to.
-	IndexAuthority = "pypi.org:443"
+	IndexAuthority = pythonIndexHost + ":443"
 	FilesAuthority = pythonFilesHost + ":443"
 )
 
@@ -121,7 +122,7 @@ func packageUpstreamURL(base, requestHost, path string) (string, error) {
 	if err != nil || baseURL.Scheme != "https" || baseURL.User != nil || baseURL.RawQuery != "" || baseURL.Fragment != "" {
 		return "", fmt.Errorf("package base URL is not canonical")
 	}
-	if requestHost != "pypi.org" && requestHost != pythonFilesHost {
+	if requestHost != pythonIndexHost && requestHost != pythonFilesHost {
 		return "", fmt.Errorf("package host is not approved")
 	}
 	baseURL.Host = requestHost

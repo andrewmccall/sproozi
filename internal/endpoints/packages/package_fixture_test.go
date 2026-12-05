@@ -156,7 +156,7 @@ func TestPackageRegistryErrorStatusReachesClientWhole(t *testing.T) {
 	}
 	h := protocolHandler(client, &protocolAuditWriter{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.URL.Scheme, r.URL.Host = "https", "pypi.org"
+		r.URL.Scheme, r.URL.Host = "https", pythonIndexHost
 		h.ServeHTTP(w, r.WithContext(gateway.WithIdentity(r.Context(), identity)))
 	}))
 	defer server.Close()
