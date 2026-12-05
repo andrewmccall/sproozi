@@ -19,6 +19,12 @@ import (
 // and write of that run's accounts, as an unavailable store does.
 const outageMarker = "-ledger-outage"
 
+// deletedMarker in a run's UID makes the ledger of a Tracker report that
+// run's account as present when it is read, at admission, while it reserves
+// from the real, uninitialized account: the account was deleted between the
+// two.
+const deletedMarker = "-account-deleted"
+
 // budgetUnavailable is the code every route answers a ledger outage with.
 const budgetUnavailable = "budget_unavailable"
 
@@ -68,6 +74,9 @@ func (l outageLedger) Reserve(ctx context.Context, key budget.AccountKey,
 func (l outageLedger) State(ctx context.Context, key budget.AccountKey) (budget.State, error) {
 	if down(key) {
 		return budget.State{}, errLedgerOutage
+	}
+	if id, _, _ := budget.SplitAccount(string(key)); strings.Contains(id, deletedMarker) {
+		return budget.State{}, nil
 	}
 	return l.Ledger.State(ctx, key)
 }
@@ -136,6 +145,59 @@ func ledgerOutage(name string, routes gateway.Dispatcher, authority string, serv
 			}
 			problems = append(problems, fmt.Sprintf("%s recorded %v, want %s/%s", label, outcomes, capability,
 				audit.Unavailable))
+		}
+	}
+	return problems
+}
+
+// absentRows are the two places a managed account the ledger confirms is
+// absent reaches a route: admission, for an account never initialized or
+// deleted before the request, and the handler's charge, for one deleted after
+// admission read it.
+func absentRows(uid string, capability api.CapabilityKind) []struct {
+	name  string
+	grant *gateway.ExecutionGrant
+} {
+	return []struct {
+		name  string
+		grant *gateway.ExecutionGrant
+	}{
+		{"admission", managedGrant(uid+"-account-missing", capability)},
+		{"charge", managedGrant(uid+deletedMarker, capability)},
+	}
+}
+
+// accountAbsent serves the route's request for a managed run whose account
+// the ledger confirms is absent, and returns what is wrong with each answer.
+// Absence is a definite answer, not an outage: every route must refuse the
+// request with its own refusal, never 503 budget_unavailable, and record
+// refused_budget (ADR 0082).
+func accountAbsent(name string, routes gateway.Dispatcher, authority string, served request,
+	capability api.CapabilityKind, uid string, events *Recorder,
+) []string {
+	var problems []string
+	for _, row := range absentRows(uid, capability) {
+		response := serve(routes, authority, served, row.grant)
+		recorded := events.Take()
+		label := name + ": managed account absent at " + row.name
+		for _, e := range recorded {
+			if e.Outcome == audit.Unrecorded {
+				problems = append(problems, label+": the handler wrote no record")
+			}
+		}
+		if response.Code == http.StatusServiceUnavailable || strings.Contains(response.Body.String(), budgetUnavailable) {
+			problems = append(problems, fmt.Sprintf("%s answered %d %q, want the route's refusal, not 503 %s", label,
+				response.Code, strings.TrimSpace(response.Body.String()), budgetUnavailable))
+		}
+		if !slices.ContainsFunc(recorded, func(e audit.Event) bool {
+			return !e.Allowed && e.Outcome == audit.RefusedBudget && e.Capability == string(capability)
+		}) {
+			outcomes := make([]string, 0, len(recorded))
+			for _, e := range recorded {
+				outcomes = append(outcomes, fmt.Sprintf("%s/%s", e.Capability, e.Outcome))
+			}
+			problems = append(problems, fmt.Sprintf("%s recorded %v, want %s/%s", label, outcomes, capability,
+				audit.RefusedBudget))
 		}
 	}
 	return problems

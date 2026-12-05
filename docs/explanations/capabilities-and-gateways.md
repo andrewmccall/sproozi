@@ -176,9 +176,11 @@ the route, so a handler built without an audit writer is visible rather than
 silent. A sandbox cannot cause an `unrecorded` record: one means a handler
 omitted a record. Per-request handlers charge with `gateway.Spend`, whose error says
 whether the budget refused the request (`gateway.ErrRefusedBudget`) or could
-not be read (`gateway.ErrBudgetUnavailable`). Only a budget that refused is a
-refusal: any other budget error, one the gateway does not recognise included,
-is an outage, and every route answers it 503 `budget_unavailable`
+not be read (`gateway.ErrBudgetUnavailable`). Only a definite answer from the
+budget is a refusal: an exhausted allowance, a monetary cap without pricing,
+or a managed account the ledger confirms is absent. Any other budget error,
+one the gateway does not recognise included, is an outage, and every route
+answers it 503 `budget_unavailable`
 ([ADR 0082](../adr/0082-a-budget-the-gateway-cannot-account-is-answered-503-on-every-route.md)).
 A handler answers a budget error with `gateway.BudgetRefusal`, or an error
 that may come from `Spend` or its upstream call with

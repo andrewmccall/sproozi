@@ -191,7 +191,10 @@ See [Security hardening](security-hardening.md) for deployment controls.
 
 ### Budget answers
 
-A request the budget refuses gets its route's refusal. A request whose
+A request the budget refuses gets its route's refusal and is recorded with
+`outcome` `refused_budget`. So does a managed session's request whose account
+the ledger reports absent, for example because its BudgetLedger was deleted:
+retrying it would not help. A request whose
 [budget ledger](../../GLOSSARY.md#budget-ledger) the gateway cannot read or
 write gets 503 `budget_unavailable` on every route and is recorded with
 `outcome` `unavailable`; the charge that failed is not made
@@ -199,9 +202,9 @@ write gets 503 `budget_unavailable` on every route and is recorded with
 Clients that retry server errors, such as the model SDKs the harnesses use,
 retry it; retry the request yourself once the ledger is back.
 
-| Route | Budget exhausted or allocation denied | Ledger unavailable |
+| Route | Budget exhausted, allocation denied or managed account absent | Ledger unavailable |
 | --- | --- | --- |
-| Any capability, managed allocation missing or exhausted (checked before the handler) | 403, code `allocation_denied` | 503 JSON, code `budget_unavailable` |
+| Any capability, managed allocation missing or exhausted, or its account absent (checked before the handler) | 403, code `allocation_denied` | 503 JSON, code `budget_unavailable` |
 | `model.inference` | 429, type `budget_error` (OpenAI code `budget_exhausted`); too many pending calls: 429, type `rate_limit_error` (OpenAI code `too_many_pending_calls`) | 503 JSON, code `budget_unavailable` |
 | `packages.install`, `network.egress` | 429, text with the budget's message | 503 text |
 | `github.pull_request` | 502 `upstream request failed` or the operation's own failure; 403 `repository not permitted by policy` while resolving a GraphQL repository | 503 text |

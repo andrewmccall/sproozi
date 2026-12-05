@@ -342,7 +342,8 @@ gateway deletes it once the run is gone, it is settled and it has not been
 written for `BUDGET_LEDGER_RETENTION` (seven days by default). The local
 service keeps ledgers in files. A request whose ledger the gateway cannot read
 or write is answered 503 `budget_unavailable` on every route, never as an
-exhausted or denied budget. Also seen as: ledger, budget ConfigMap (the
+exhausted or denied budget; one whose managed account the ledger reports
+absent is refused. Also seen as: ledger, budget ConfigMap (the
 earlier storage).
 
 ### Allowance

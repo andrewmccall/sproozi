@@ -10,8 +10,9 @@ import (
 	"github.com/andrewmccall/sproozi/internal/budget"
 )
 
-// ErrRefusedBudget: the budget refused the request, because it is exhausted
-// or because it has a monetary cap on an endpoint without pricing.
+// ErrRefusedBudget: the budget refused the request, because it is exhausted,
+// because it has a monetary cap on an endpoint without pricing, or because the
+// ledger confirms the run's managed account does not exist.
 var ErrRefusedBudget = errors.New("gateway: budget refused the request")
 
 // Spend charges one upstream request to the meter in ctx; a request without a
@@ -22,18 +23,21 @@ func Spend(ctx context.Context) error {
 }
 
 // ClassifyBudget classifies an error the budget returned, keeping its text.
-// Only a refusal the budget made, an exhausted allowance or a monetary cap on
-// an endpoint without pricing, matches ErrRefusedBudget. Every other error,
-// including one the gateway does not recognise, matches ErrBudgetUnavailable:
-// an error that does not say the budget refused says only that the gateway
-// could not account. An error already classified is returned unchanged.
+// Only a definite answer from the budget matches ErrRefusedBudget: an
+// exhausted allowance, a monetary cap on an endpoint without pricing, or an
+// account the ledger confirms is absent, which a live read reports and which
+// no retry brings back. Every other error, including one the gateway does not
+// recognise, matches ErrBudgetUnavailable: an error that does not say the
+// budget refused says only that the gateway could not account. An error
+// already classified is returned unchanged.
 func ClassifyBudget(err error) error {
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, ErrRefusedBudget) || errors.Is(err, ErrBudgetUnavailable):
 		return err
-	case budget.IsExhausted(err) || errors.Is(err, budget.ErrNoMonetaryPricing):
+	case budget.IsExhausted(err) || errors.Is(err, budget.ErrNoMonetaryPricing) ||
+		errors.Is(err, budget.ErrAccountNotFound):
 		return spendError{kind: ErrRefusedBudget, err: err}
 	default:
 		return spendError{kind: ErrBudgetUnavailable, err: err}

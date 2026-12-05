@@ -497,7 +497,11 @@ A model call costs nothing in these cases, grouped by where it stopped:
   Nothing was reserved. The harness's client retries it as it retries any
   server error, so an agent waits out a short outage instead of stopping as
   if its budget were spent or denied; it is never answered as a 429
-  `budget_exhausted` or a 403 `allocation_denied`. See
+  `budget_exhausted` or a 403 `allocation_denied`. A managed session whose
+  budget account the ledger reports absent, because its BudgetLedger was
+  deleted, is refused instead, since retrying would not bring it back: 403
+  `allocation_denied`, or 429 `budget_exhausted` for a call admitted just
+  before the deletion. See
   [budget answers](../reference/agentpolicy.md#budget-answers).
 - **Refused while waiting for its budget.** The 408 in
   [long model calls](#long-model-calls), including a harness that leaves

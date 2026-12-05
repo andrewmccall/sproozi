@@ -43,7 +43,10 @@ func TestBudgetAnswersFollowTheClassifiedCause(t *testing.T) {
 			withOutcome(failed, audit.UpstreamFailed)},
 		{"ledger unavailable", errLedgerUnavailable, unavailable, withOutcome(failed, audit.UpstreamFailed)},
 		{"ledger unavailable, classified", gateway.ClassifyBudget(errLedgerUnavailable), unavailable, unavailable},
-		{"account not found", budget.ErrAccountNotFound, unavailable, withOutcome(failed, audit.UpstreamFailed)},
+		{"account not found", budget.ErrAccountNotFound, withOutcome(refused, audit.RefusedBudget),
+			withOutcome(failed, audit.UpstreamFailed)},
+		{"account not found, classified", gateway.ClassifyBudget(fmt.Errorf("reserve: %w", budget.ErrAccountNotFound)),
+			withOutcome(refused, audit.RefusedBudget), withOutcome(failed, audit.RefusedBudget)},
 		{"unrecognised", errors.New("anything"), unavailable, withOutcome(failed, audit.UpstreamFailed)},
 	} {
 		if got := gateway.BudgetRefusal(capability, tc.err, refused); got != tc.budget {

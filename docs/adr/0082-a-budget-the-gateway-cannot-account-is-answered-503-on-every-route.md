@@ -47,6 +47,10 @@ Constraints:
 - Real refusals keep their answers. An exhausted budget, a missing or
   exhausted managed allocation, a monetary cap on an endpoint without
   pricing and too many pending model calls answer as before.
+- A definite answer is not an outage. A managed account the ledger confirms
+  is absent, for example because its BudgetLedger was deleted, does not come
+  back when the request is retried, so it is refused like a denied
+  allocation; answering it 503 would make agents retry it until the run ends.
 - A stopping gateway still answers model calls 503 `gateway_stopping`, before
   any budget cause.
 - Each protocol keeps its body format: model clients parse the OpenAI or
@@ -59,13 +63,15 @@ Constraints:
 
 1. **The cause decides the answer, in one place.** `internal/gateway/spend.go`
    holds the rule:
-   - `ClassifyBudget(err)` classifies an error from the budget. Only an
-     exhausted allowance or a monetary cap without pricing matches
-     `ErrRefusedBudget`; every other error, including one the gateway does not
-     recognise, matches `ErrBudgetUnavailable`. `Spend` uses it, and
-     `ExecutionGrant.Meter` classifies its own errors: a denied managed
-     allocation is refused, and a missing tracker or a managed account it
-     cannot read, including one the ledger does not hold, is unavailable.
+   - `ClassifyBudget(err)` classifies an error from the budget. Only a
+     definite answer matches `ErrRefusedBudget`: an exhausted allowance, a
+     monetary cap without pricing, or `budget.ErrAccountNotFound`, a managed
+     account the ledger confirms is absent. Every other error, including one
+     the gateway does not recognise, matches `ErrBudgetUnavailable`. `Spend`
+     uses it, and `ExecutionGrant.Meter` classifies its own errors: a denied
+     managed allocation, or a managed account the ledger confirms is absent,
+     is refused, and a missing tracker or a managed account it cannot read
+     is unavailable.
    - `BudgetUnavailable(capability)` is the one outage answer: 503, type
      `api_error`, code `budget_unavailable`, message `budget accounting for
      <capability> is unavailable; retry later`, outcome `unavailable`.
@@ -79,6 +85,21 @@ Constraints:
 
    A handler passes its existing literal as `refused` or `failed`, so a real
    refusal keeps its answer and an outage can never be given it.
+
+   Absence is a definite answer because every read that reports it is
+   authoritative. The gateway's Kubernetes ledger reads BudgetLedgers with
+   an uncached client (`client.New` without a cache; only the authority
+   reads use the watch cache) and reports `ErrAccountNotFound` only for a
+   `NotFound` from the API server; the local service's file ledger reads the
+   file; the in-memory ledger reads its map. Every other read error is
+   returned as it is, and is unavailable. A managed account cannot be absent
+   because it is not created yet: the Kubernetes placement initializes every
+   account before it records the session prepared, and the Docker gateway
+   before it activates the grant, so no request authenticates first. A
+   managed reservation that finds the account absent, because it was
+   deleted after admission read it, returns an error wrapping
+   `ErrAccountNotFound` too, so the handler's charge refuses it the same
+   way.
 
 2. **Every route uses them.**
 
@@ -114,7 +135,11 @@ Constraints:
    where the handler's charge meets the outage, and once for a run with a
    managed allocation, where admission reads the account. Each must answer
    503 with `budget_unavailable` and record `unavailable` for the route's
-   capability. Compositions build their budgets with `routetest.Tracker`,
+   capability. It also serves each route's request twice for a managed run
+   whose account the ledger confirms is absent: once never initialized, found
+   at admission, and once deleted after admission read it, found by the
+   handler's charge. Each must answer the route's refusal, not 503
+   `budget_unavailable`, and record `refused_budget`. Compositions build their budgets with `routetest.Tracker`,
    whose ledger fails every account of a run with a marker in its UID; a
    route whose tracker cannot be taken down fails, naming the route. A new
    route gets the rows with its served request; only a route listed as free
@@ -142,11 +167,17 @@ Constraints:
   retry a tool error either way, but the route would answer an outage
   differently from every other route and the guard would need an exception.
   Rejected for replacing the reply while nothing has been written.
-- **Treat a managed account the ledger does not hold as a denied
-  allocation.** The placement initialized it before the execution started, so
-  its absence means the ledger lost it, not that the run has no allowance;
-  the managed meter's own rule is that a deleted account is unavailable, and
-  its outcome was already `unavailable`. Rejected.
+- **Answer a managed account the ledger does not hold 503, as an outage.**
+  The placement initialized it before the execution started, so its absence
+  means the ledger lost it. But the read that reports it is authoritative,
+  and nothing brings the account back: the run would be answered 503 on
+  every request until it ends, and agents would retry it indefinitely, which
+  is the mistake class in reverse. Rejected; it is refused as a denied
+  allocation is, with outcome `refused_budget`.
+- **Confirm an absence with a second, live read before refusing.** Needed
+  only for a read that can lag. Every ledger read that reports absence is
+  already live, so a second read adds a round trip and proves nothing.
+  Rejected while that holds; see the revisit conditions.
 
 ## Tradeoffs and consequences
 
@@ -155,9 +186,10 @@ Constraints:
   exhausted"; a long outage costs their retries and then fails with
   `budget accounting ... is unavailable; retry later`. pip retries a 503;
   git and kubectl report it.
-- A managed run whose BudgetLedger was deleted is answered 503 on every
-  request until it ends, where it was answered 403. The audit record and
-  `diagnose` give the same reason as for any outage.
+- A managed run whose BudgetLedger was deleted is refused: 403
+  `allocation_denied` at admission, as before, or the route's own refusal
+  for a request admitted before the deletion. Its audit records say
+  `refused_budget`, where admission recorded `unavailable` before.
 - On GitHub, an outage met after a pull request was created, while reading it
   back, is now 503, where it was 502; a client that retries the create meets
   GitHub's refusal of a second pull request for the same branch.
@@ -166,8 +198,9 @@ Constraints:
   which is a budget refusal, with 503 `MCP budget accounting unavailable`.
   Neither is changed here.
 - The recorded outcomes of each handler (`testdata/outcomes.txt`) change only
-  in the rows that meet an outage: their status and body; every such row
-  was already `unavailable`.
+  in the rows that meet an outage, in their status and body (every such row
+  was already `unavailable`), and in the dispatcher's managed account
+  missing row, which keeps its 403 and now records `refused_budget`.
 
 ## Revisit conditions
 
@@ -177,6 +210,10 @@ Constraints:
 - The MCP library starts writing a tool call's reply before the tool returns;
   the ledger outage rows then fail on the MCP routes.
 - A budget error appears that is neither a refusal nor an outage.
+- A ledger read that can report absence goes through a cache or informer, or
+  accounts start being created after their grant authenticates. An absence
+  must then be confirmed with a live read before it is refused, and answered
+  503 otherwise.
 
 ## Links
 
@@ -186,7 +223,8 @@ Constraints:
   `internal/endpoints/destination/handler.go`,
   `internal/endpoints/github/handler.go`, `internal/endpoints/github/graphql.go`,
   `internal/endpoints/kubernetes/handler.go`,
-  `internal/endpoints/kubernetes/mcp.go`, `internal/endpoints/mcp/handler.go`
+  `internal/endpoints/kubernetes/mcp.go`, `internal/endpoints/mcp/handler.go`,
+  `internal/budget/ledger.go` (a managed reservation's absent account)
 - Tests: `internal/gateway/routetest/outage.go` run by both
   `routes_contract_test.go`, `internal/gateway/routetest/outage_test.go`,
   `internal/gateway/spend_test.go`,

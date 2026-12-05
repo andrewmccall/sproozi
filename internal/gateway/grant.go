@@ -154,8 +154,9 @@ func tighter(policy, allocation int64) int64 {
 
 // Meter selects the account and limits together for every capability
 // entrypoint. Its error matches ErrRefusedBudget for an allocation the grant
-// denies, and ErrBudgetUnavailable when there is no tracker or a managed
-// account cannot be read, including one the ledger does not hold.
+// denies or a managed account the ledger confirms is absent, and
+// ErrBudgetUnavailable when there is no tracker or a managed account cannot be
+// read.
 func (g *ExecutionGrant) Meter(ctx context.Context, tracker *budget.Tracker, cap api.CapabilityKind) (*budget.Meter, error) {
 	limits, configured, err := g.BudgetLimits(cap)
 	if err != nil || !configured {
@@ -167,7 +168,7 @@ func (g *ExecutionGrant) Meter(ctx context.Context, tracker *budget.Tracker, cap
 	if g.Managed {
 		meter := tracker.InitializedMeter(g.Allocations[cap].AccountKey, limits)
 		if _, err := meter.State(ctx); err != nil {
-			return nil, spendError{kind: ErrBudgetUnavailable, err: err}
+			return nil, ClassifyBudget(err)
 		}
 		return meter, nil
 	}

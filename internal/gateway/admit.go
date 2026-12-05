@@ -36,9 +36,9 @@ func Admit(ctx context.Context, capability api.CapabilityKind) (context.Context,
 	}
 	meter, err := identity.Meter(ctx, route.Budgets, capability)
 	if err != nil {
-		// A missing or exhausted allocation refuses the request. A ledger the
-		// gateway cannot read, or a managed account missing from it, is
-		// unavailable (ADR 0082).
+		// A missing or exhausted allocation, or a managed account the ledger
+		// confirms is absent, refuses the request. A ledger the gateway cannot
+		// read is unavailable (ADR 0082).
 		refusal := BudgetRefusal(capability, err, Refusal{Status: http.StatusForbidden, Type: "permission_error",
 			Code: "allocation_denied", Message: "the " + string(capability) + " allocation for this run is missing or exhausted"})
 		return ctx, &refusal

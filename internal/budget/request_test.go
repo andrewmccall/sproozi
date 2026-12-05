@@ -111,8 +111,8 @@ func TestInitializedMeterRequiresAccountForObservationAndSpend(t *testing.T) {
 	if _, err := meter.State(t.Context()); !errors.Is(err, budget.ErrAccountNotFound) {
 		t.Fatalf("missing initialized observation: %v", err)
 	}
-	if err := meter.SpendRequest(t.Context()); err == nil {
-		t.Fatal("missing initialized account admitted usage")
+	if err := meter.SpendRequest(t.Context()); !errors.Is(err, budget.ErrAccountNotFound) {
+		t.Fatalf("missing initialized account: spend returned %v, want ErrAccountNotFound", err)
 	}
 	if err := tracker.Initialize("placement/model"); err != nil {
 		t.Fatal(err)
