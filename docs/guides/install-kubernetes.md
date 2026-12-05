@@ -15,7 +15,7 @@ runtimes, templates and policies.
 
 ## Before you start
 
-You need kubectl 1.31 or later and a Linux cluster (Kind on macOS counts: its
+You need Kubernetes 1.32 or later, kubectl 1.31 or later and a Linux cluster (Kind on macOS counts: its
 nodes are Linux containers) whose network plugin
 enforces NetworkPolicy from the moment a Pod starts, such as Calico or
 Cilium. Kind's default network isn't enough: it lets a new Pod's first
