@@ -758,7 +758,7 @@ func TestAbortPreparationOfRunNeverBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ceilings, err := p.liveProfile(ctx, l)
+	ceilings, err := p.liveProfileInput(ctx, l, false)
 	if err != nil {
 		t.Fatal(err)
 	}
