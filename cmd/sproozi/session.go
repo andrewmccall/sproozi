@@ -84,7 +84,7 @@ func (q *options) session(ctx context.Context) error {
 			"run \"sproozi attach %s\" from a terminal\n", shortID(q.id))
 	}
 	if attachNow {
-		return q.homeError(attach(ctx, q.socket, q.id))
+		return q.homeError(attach(ctx, q.socket, q.id, q.allowClipboard))
 	}
 	return nil
 }
@@ -113,7 +113,7 @@ func (q *options) request(ctx context.Context) (home.Request, bool, error) {
 	case cmdRun:
 		request.Workspace = q.path
 	case cmdAttach:
-		return request, true, q.homeError(attach(ctx, q.socket, q.id))
+		return request, true, q.homeError(attach(ctx, q.socket, q.id, q.allowClipboard))
 	case cmdMove:
 		if q.local {
 			request.Destination = home.LocalAlias

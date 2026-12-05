@@ -441,6 +441,26 @@ own provider credential, where a gateway-held key never enters the sandbox.
   removes the sign-in.
 - Whether a provider's terms allow a mechanism is the administrator's call.
 
+## The attached terminal is a path out of the sandbox
+
+While you are attached, the agent's terminal output reaches your terminal
+emulator, and your terminal's replies reach the agent. The CLI drops the
+clipboard sequences it knows (OSC 52, kitty's OSC 5522 and iTerm2's
+pasteboard commands) and never passes a clipboard read; `--allow-clipboard`
+passes writes. See [Attaching](session-commands.md#attaching) and
+[ADR 0085](../adr/0085-attach-drops-clipboard-sequences-and-restores-the-terminal.md).
+
+- Other sequences pass unchanged, including ones some terminals act on
+  outside the screen: iTerm2 file downloads (`OSC 1337 ; File=`), kitty file
+  transfer and remote control, and user-defined keys (`DECUDK`). Turn these
+  off in your terminal's settings, or attach from a terminal that does not
+  support them, if the agent may be steered by untrusted input.
+- Replies to the agent's queries (device attributes, cursor position,
+  colours, and a window title where your terminal reports it) go to the
+  agent while you are attached.
+- With `--allow-clipboard`, read what you copied from a session before you
+  paste it into a shell.
+
 ## Model budgets are not hard spending ceilings
 
 This section is the reference for how budget limits behave. Field syntax is in

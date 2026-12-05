@@ -201,8 +201,8 @@ func (q *options) serve(ctx context.Context) error {
 var errNoTerminal = errors.New("attach needs an interactive terminal, and standard input is not one; " +
 	"run it from a terminal, where Ctrl-] detaches")
 
-func attach(ctx context.Context, socket, id string) error {
-	return attachTerminal(ctx, id, "", func(ctx context.Context, input io.Reader, output io.Writer,
+func attach(ctx context.Context, socket, id string, allowClipboard bool) error {
+	return attachTerminal(ctx, id, "", allowClipboard, func(ctx context.Context, input io.Reader, output io.Writer,
 		sizes <-chan home.TerminalSize, attached func()) error {
 		return home.AttachTerminalNotify(ctx, socket, id, input, output, sizes, attached)
 	})
@@ -215,9 +215,11 @@ type attachment func(ctx context.Context, input io.Reader, output io.Writer, siz
 	attached func()) error
 
 // attachTerminal puts the user's terminal in raw mode, follows its size and
-// runs connect on it; afterwards it restores the terminal and names the
-// session's next commands, followed by flags, such as --remote.
-func attachTerminal(ctx context.Context, id, flags string, connect attachment) error {
+// runs connect on it, passing the session's output through a terminalFilter
+// that drops clipboard sequences (allowClipboard passes writes). Afterwards it
+// restores the terminal and names the session's next commands, followed by
+// flags, such as --remote.
+func attachTerminal(ctx context.Context, id, flags string, allowClipboard bool, connect attachment) error {
 	sizes := make(chan home.TerminalSize, 1)
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
@@ -231,8 +233,16 @@ func attachTerminal(ctx context.Context, id, flags string, connect attachment) e
 	// session's output reaches the terminal only after it accepted the
 	// attachment, so only then are its modes reset.
 	accepted := false
+	screen := &terminalFilter{out: os.Stdout, allowClipboard: allowClipboard}
 	var once sync.Once
-	restore := func() { once.Do(func() { restoreTerminal(fd, state, accepted) }) }
+	restore := func() {
+		once.Do(func() {
+			if accepted {
+				resetTerminal(fd, screen.alternateScreen)
+			}
+			_ = term.Restore(fd, state)
+		})
+	}
 	defer restore()
 	var last home.TerminalSize
 	update := func() {
@@ -253,7 +263,7 @@ func attachTerminal(ctx context.Context, id, flags string, connect attachment) e
 	defer cancel()
 	stopResize := watchResize(run, update)
 	defer stopResize()
-	err = connect(run, os.Stdin, os.Stdout, sizes, func() {
+	err = connect(run, os.Stdin, screen, sizes, func() {
 		accepted = true
 		_, _ = fmt.Fprint(os.Stderr, "Attached to the agent's terminal; Ctrl-] detaches\r\n")
 	})
@@ -266,25 +276,29 @@ func attachTerminal(ctx context.Context, id, flags string, connect attachment) e
 	return err
 }
 
-// restoreTerminal returns the user's terminal to the state attach found it
-// in. When the session drew on it, terminalReset first turns off every mode
-// the agent may have set; the terminal is still raw then, so it echoes no
-// focus or mouse report that arrives before the reset takes effect.
-func restoreTerminal(fd int, state *term.State, drawn bool) {
-	if drawn {
-		_, _ = io.WriteString(os.Stdout, terminalReset)
+// resetTerminal returns a terminal the session drew on to a plain shell,
+// while it is still raw, so it echoes no focus or mouse report that arrives
+// before the reset takes effect. It leaves the alternate screen only when the
+// session's output left the terminal on it (alternate is the mode that
+// switched it, or 0), then writes terminalReset and discards terminal input
+// still pending, such as a reply to the agent's last query, so none of it
+// reaches the user's shell.
+func resetTerminal(fd, alternate int) {
+	reset := terminalReset
+	if alternate != 0 {
+		reset = fmt.Sprintf("\x1b[?%dl", alternate) + reset
 	}
-	_ = term.Restore(fd, state)
+	_, _ = io.WriteString(os.Stdout, reset)
+	discardInput(fd)
 }
 
-// terminalReset returns a terminal the agent drew on to a plain shell. It
-// ends synchronized output and the alternate screen; turns off focus
-// reporting, every mouse mode and encoding, bracketed paste, application
-// cursor keys and keypad, and enhanced keyboards (the whole kitty keyboard
-// stack and modifyOtherKeys); shows the cursor; resets colours; and clears
-// below a new line, so nothing the agent drew shows through what follows.
+// terminalReset ends synchronized output; turns off focus reporting, every
+// mouse mode and encoding, bracketed paste, application cursor keys and
+// keypad, and enhanced keyboards (the whole kitty keyboard stack and
+// modifyOtherKeys); shows the cursor; resets colours; and clears below a new
+// line, so nothing the agent drew shows through what follows. Each part is
+// harmless on a terminal that never had the mode on.
 const terminalReset = "\x1b[?2026l" +
-	"\x1b[?1049l\x1b[?1047l\x1b[?47l" +
 	"\x1b[?1004l" +
 	"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l" +
 	"\x1b[?2004l" +
