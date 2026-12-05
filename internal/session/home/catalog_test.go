@@ -18,6 +18,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
 	"github.com/google/uuid"
 )
@@ -28,6 +29,8 @@ type workSourceFixture struct {
 	claims    int
 	lostClaim bool
 	denyClaim bool
+	// refuseClaim, when set, is the source's answer to every claim.
+	refuseClaim error
 }
 
 func (f *workSourceFixture) BeginExport(_ context.Context, id, operation string) (work.Export, error) {
@@ -40,6 +43,9 @@ func (f *workSourceFixture) BeginExport(_ context.Context, id, operation string)
 
 func (f *workSourceFixture) Claim(_ context.Context, id, operation, digest string) (work.Export, error) {
 	f.claims++
+	if f.refuseClaim != nil {
+		return work.Export{}, f.refuseClaim
+	}
 	if f.denyClaim || id != f.export.ID || operation != f.export.OperationID || digest != f.export.Stopped.CheckpointDigest {
 		return work.Export{}, errors.New("claim denied")
 	}
@@ -180,6 +186,49 @@ func TestPullRejectsUnknownSourceAndChangedClaim(t *testing.T) {
 			}
 			if _, err := s.Resume(t.Context(), source.export.ID, uuid.NewString(), nil); err == nil || local.activations != 0 {
 				t.Fatal("invalid source activated local writer")
+			}
+		})
+	}
+}
+
+// A pull whose claim the source refuses, because it no longer holds the
+// session for this pull (another machine pulled it and the cluster's record
+// was removed, or another pull holds it), discards the unfinished copy it
+// wrote: no claim of this one can succeed, so nothing would end its
+// importing state. An answer that is not a refusal keeps it, so the same
+// pull can repeat a claim whose reply was lost.
+func TestPullRefusedByItsSourceDiscardsTheUnfinishedCopy(t *testing.T) {
+	t.Parallel()
+	for name, refusal := range map[string]*profile.RemoteError{
+		"removed": {Code: profile.CodeInvalid, Status: 400}, "taken": {Code: profile.CodeConflict, Status: 409}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, _, source := importedFixture(t)
+			id, operation := source.export.ID, source.export.OperationID
+			source.refuseClaim = fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeUnavailable})
+			if _, err := s.Pull(t.Context(), id, operation, testRemote); err == nil {
+				t.Fatal("an unanswered claim finished the pull")
+			}
+			if status, err := s.Status(id); err != nil || status.Phase != string(PhaseImporting) {
+				t.Fatalf("an unanswered claim discarded the pull: %+v %v", status, err)
+			}
+			source.refuseClaim = fmt.Errorf("work owner: %w", refusal)
+			reply := exchange(t, s, Request{Action: ActionPull, ID: id, OperationID: operation})
+			if !reply.Rejected || !strings.Contains(reply.Error, `"sproozi ls"`) {
+				t.Fatalf("refused pull replied %+v", reply)
+			}
+			if _, err := s.readCatalog(id); !os.IsNotExist(err) {
+				t.Fatalf("a refused pull left its unfinished copy: %v", err)
+			}
+			if gone := exchange(t, s, Request{Action: ActionRemove, ID: id}); !gone.UnknownSession {
+				t.Fatalf("rm of the discarded pull replied %+v", gone)
+			}
+			if artifacts, _ := filepath.Glob(filepath.Join(s.config.Directory, "sessions", "*.checkpoint")); len(artifacts) != 0 {
+				t.Fatalf("the discarded pull kept its checkpoint: %v", artifacts)
+			}
+			source.refuseClaim = nil
+			if _, err := s.Pull(t.Context(), id, operation, testRemote); err != nil {
+				t.Fatalf("a later pull of the session: %v", err)
 			}
 		})
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/project"
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
 	"github.com/google/uuid"
 )
@@ -316,6 +317,9 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 		}
 	}
 	e, err := source.Claim(ctx, id, operation, r.Original.Stopped.CheckpointDigest)
+	if claimRefused(err) {
+		return Status{}, s.discardPull(id, err)
+	}
 	if err != nil {
 		return Status{}, err
 	}
@@ -333,6 +337,31 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 		return Status{}, err
 	}
 	return s.catalogStatus(r)
+}
+
+// claimRefused reports the source's answer that it holds no claim this pull
+// could make or repeat: the session is gone, as after another machine pulled
+// it and its record was removed, or another pull holds it. A claim recorded
+// with a lost reply replays instead, so this pull's copy can never finish.
+func claimRefused(err error) bool {
+	var answer *profile.RemoteError
+	return errors.As(err, &answer) && answer.Status != 0 &&
+		(answer.Code == profile.CodeInvalid || answer.Code == profile.CodeConflict)
+}
+
+// discardPull removes the unfinished copy a pull wrote, and the checkpoint
+// only it named, once the source refused its claim. The caller holds the
+// session's lock.
+func (s *Service) discardPull(id string, refused error) error {
+	if err := s.removeCatalog(id); err != nil {
+		return err
+	}
+	if err := s.collectCatalogArtifacts(); err != nil {
+		return err
+	}
+	return rejectedError(fmt.Sprintf("home: the cluster refused to hand session %s to this machine (%v), as when "+
+		"another machine pulled it first, so this machine discarded its unfinished pull; \"sproozi ls\" lists the "+
+		"sessions you can reach", id, refused))
 }
 
 func sameExportSource(a, b work.Export) bool {

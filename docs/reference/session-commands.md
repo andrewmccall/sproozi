@@ -388,7 +388,16 @@ over a file of the same name. `--namespace` overrides the context's namespace.
 `move --remote` and `pull` hand the selection to the service, which reaches the
 cluster itself and remembers the executor, so it keeps working after the
 command exits. `move ID --local` needs no context. A `pull` the service already
-began continues from the same executor when you repeat it.
+began continues from the same executor when you repeat it. If the executor
+refuses to hand the session over, because it no longer holds the session for
+that pull (for example, another machine pulled it first and removed the
+cluster's record), the pull discards the unfinished copy it kept here and
+fails with `the cluster refused to hand session ID to this machine (...), as
+when another machine pulled it first, so this machine discarded its
+unfinished pull; "sproozi ls" lists the sessions you can reach`. The session
+is then no longer `importing` here, and `pull` can be run again. An answer
+that is not a refusal, such as a lost connection, keeps the copy, so
+repeating `pull` finishes it.
 
 `sessions` without `--remote` lists this machine and, when the `sproozi`
 context exists, its cluster; an unreachable cluster is reported by its context
