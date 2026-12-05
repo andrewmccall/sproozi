@@ -27,6 +27,13 @@ base images, Kind and git downloads are pinned by digest or checksum.
 Repository settings require approval for outside pull requests and code-owner
 review.
 
+Corrected 2026-12-05: GoReleaser, which builds the release archives, was
+pinned only by its release tag. `goreleaser-action` checked the download
+against `checksums.txt` fetched from the same release, and skipped that check
+when the file could not be fetched.
+[`install-goreleaser.sh`](../../hack/release/install-goreleaser.sh) now holds
+its SHA-256 and the `Releases` workflow runs the binary it verified.
+
 ## Decision
 
 Pull request CI and the documented verifiers execute only inputs pinned in this

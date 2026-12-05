@@ -176,12 +176,19 @@ jobs:
             native=$(python3 -c 'import json; print(json.load(open(".local/release-images/images.json"))["images"]["native"]["reference"])')
           fi
           echo "SPROOZI_NATIVE_IMAGE=$native" >> "$GITHUB_ENV"
+      # ADR 0021: execute only pinned inputs. The script holds GoReleaser's
+      # version and SHA-256; raise them deliberately.
+      - name: Install the pinned GoReleaser
+        run: |
+          bash hack/release/install-goreleaser.sh "$RUNNER_TEMP/goreleaser"
+          echo "$RUNNER_TEMP/goreleaser" >> "$GITHUB_PATH"
       - name: Build CLI archives
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de
-        with:
-          # ADR 0021: execute only pinned inputs. Raise deliberately.
-          version: v2.18.3
-          args: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && 'release --clean --skip=publish' || 'release --clean --skip=publish --snapshot' }}
+        env:
+          SNAPSHOT: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && 'false' || 'true' }}
+        run: |
+          snapshot=()
+          if [ "$SNAPSHOT" = true ]; then snapshot=(--snapshot); fi
+          goreleaser release --clean --skip=publish "${snapshot[@]}"
       - id: version
         name: Bundle source and verify the complete inventory
         run: |
