@@ -184,8 +184,6 @@ func forbiddenPodSecurity(p corev1.PodSpec) bool {
 		p.SecurityContext != nil && len(p.SecurityContext.Sysctls) > 0
 }
 
-func boolPtr(v bool) *bool { return &v }
-
 // AgentRuntimeSpec defines the administrator-owned configuration for a Sandbox.
 type AgentRuntimeSpec struct {
 	// PodTemplate is the administrator-owned template copied into each Sandbox.

@@ -103,15 +103,6 @@ func RememberRoot(root string) error {
 	return privatefs.Replace(filepath.Dir(pointer), filepath.Base(pointer), []byte(root+"\n"))
 }
 
-// DefaultConfigPath is the configuration of the root ResolveRoot selects.
-func DefaultConfigPath() (string, error) {
-	root, err := ResolveRoot("")
-	if err != nil {
-		return "", err
-	}
-	return Layout{Root: root}.Config(), nil
-}
-
 // Installation is the provisioning journal. Each stage records what it
 // created or verified so an interrupted setup resumes without duplicates.
 type Installation struct {
