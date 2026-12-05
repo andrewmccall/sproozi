@@ -55,13 +55,13 @@ func forkJournal(t *testing.T, dir string, local, remote *fakePlacement) (*Coord
 			return err
 		}
 		if d.IsDir() {
-			return os.MkdirAll(filepath.Join(fork, rel), 0o700)
+			return testutil.MkdirAll(filepath.Join(fork, rel), 0o700)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(fork, rel), data, 0o600)
+		return testutil.WriteFile(filepath.Join(fork, rel), data, 0o600)
 	})
 	if err != nil {
 		t.Fatal(err)
