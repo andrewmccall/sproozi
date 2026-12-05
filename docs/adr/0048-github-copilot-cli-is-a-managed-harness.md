@@ -65,9 +65,14 @@ pinned version is in `hack/clients/copilot/package.json`.
   refused as harness arguments.
 
   Corrected 2026-12-05: the login store carries only `config.json`'s sign-in
-  members, `copilotTokens` and `loggedInUsers` (registry `SignInFields`), so
-  the trust merged here, and any setting Copilot writes to the file, stays in
-  its session ([ADR 0049](0049-named-logins-share-a-live-store.md)).
+  and identity members (registry `SignInFields`), so the trust merged here,
+  and any setting Copilot writes to the file, stays in its session
+  ([ADR 0049](0049-named-logins-share-a-live-store.md)). `copilotTokens` and
+  `loggedInUsers` come from this record's evidence with 1.0.102 (below);
+  `authTokens` and `lastLoggedInUser` are names present in the pinned
+  1.0.105 runtime, and a signed-in `config.json` holds them beside the
+  first two. Which of the four Copilot reads at sign-in is not established
+  by this repository.
 - **One provider for each mechanism.** A gateway-held key runs Copilot
   offline in bring-your-own-key mode on the OpenAI route. A gateway-held
   GitHub token (`--token` locally, `nativeSession.signInToken` on Kubernetes)

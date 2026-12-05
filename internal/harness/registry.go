@@ -294,8 +294,12 @@ var registry = []Harness{
 			{Label: "A GitHub token with Copilot access, held by the gateway", Answer: AnswerToken},
 			{Label: "An OpenAI API key, held by the gateway (no Copilot plan needed)", Answer: AnswerKey},
 		},
-		// Where Copilot keeps its /login without a keychain (ADR 0048).
-		SignInFields: []string{"copilotTokens", "loggedInUsers"},
+		// Copilot's sign-in and identity members of config.json (ADR 0048):
+		// copilotTokens and loggedInUsers hold its /login without a keychain
+		// in 1.0.102; authTokens and lastLoggedInUser are named in the pinned
+		// 1.0.105 runtime. Which of them it reads at sign-in is not
+		// established here.
+		SignInFields: []string{"authTokens", "copilotTokens", "lastLoggedInUser", "loggedInUsers"},
 		CaptureState: captureCopilot,
 		ModelFlag:    modelFlag,
 		RequestFiles: true, Loader: NativeMCP,

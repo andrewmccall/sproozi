@@ -200,7 +200,8 @@ copies only a whole login, in either direction: one that is not a JSON object
 (after Copilot's comment header) stays where it is. Empty, missing and `{}`
 mean "not signed in". For Copilot, whose `config.json` also holds its own
 settings and folder trust, the sync copies only the members that hold its
-sign-in, `copilotTokens` and `loggedInUsers`, each strings in objects and
+sign-in, `authTokens`, `copilotTokens`, `lastLoggedInUser` and
+`loggedInUsers`, each strings in objects and
 arrays at most three deep; every other member stays in its session, which
 trusts only its own workspace. A store an earlier release wrote with the
 whole `config.json` gives sessions only those members, and the next sign-in,

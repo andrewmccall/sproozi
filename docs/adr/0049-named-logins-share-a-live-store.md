@@ -57,8 +57,9 @@ whether a provider's terms allow a mechanism stays the person's choice.
   which also holds Copilot's settings and folder trust, so one session's
   harness could carry them into every later session of its login, which the
   "persist the whole harness home" alternative below rejects. Only the members
-  the registry names as the sign-in (`SignInFields`: `copilotTokens` and
-  `loggedInUsers`, from ADR 0048's evidence), each strings in objects and
+  the registry names as the sign-in (`SignInFields`: `authTokens`,
+  `copilotTokens`, `lastLoggedInUser` and `loggedInUsers`; ADR 0048 gives
+  their evidence), each strings in objects and
   arrays at most three deep, now pass either way; the rest of the file stays
   in its session. A store an earlier release wrote gives up only those
   members, and its next write drops the rest. Codex's and Claude Code's login

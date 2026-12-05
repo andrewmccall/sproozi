@@ -15,10 +15,11 @@ import (
 // config.json.
 const copilotHeader = "// User settings belong in settings.json.\n// This file is managed automatically.\n"
 
-// copilotSignedIn is a Copilot login as ADR 0048 records it: the token and
-// the user it belongs to, in config.json after Copilot's comment header.
+// copilotSignedIn is a Copilot login: the token, the user it belongs to and
+// the user last signed in, in config.json after Copilot's comment header.
 const copilotSignedIn = copilotHeader +
 	`{"copilotTokens":{"https://github.com:octocat":"gho_one"},` +
+	`"lastLoggedInUser":{"host":"https://github.com","login":"octocat"},` +
 	`"loggedInUsers":[{"host":"https://github.com","login":"octocat"}]}` + "\n"
 
 // copilotLaunched is a Copilot session's login sync on a store shared with
@@ -122,7 +123,7 @@ func TestCopilotStoreCarriesOnlyTheSignIn(t *testing.T) {
 		t.Errorf("the sign-in did not reach this session: %s", content(t, second.native))
 	}
 	got := decoded(t, store+"/config.json")
-	if !reflect.DeepEqual(slices.Sorted(maps.Keys(got)), copilotEntry.SignInFields) {
+	if !slices.Equal(slices.Sorted(maps.Keys(got)), []string{"copilotTokens", "lastLoggedInUser", "loggedInUsers"}) {
 		t.Errorf("the store holds more than the sign-in: %v", got)
 	}
 }
