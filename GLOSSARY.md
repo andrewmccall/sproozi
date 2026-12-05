@@ -37,7 +37,9 @@ selector, such as `codex` or `claude-code`. Each has a constant in
 ### Supervisor
 
 The trusted `native-session` command that runs a managed harness on a
-terminal inside its sandbox, as the agent container's PID 1. It takes the
+terminal inside its sandbox, as the only child of the agent container's
+PID 1, which reaps what the harness leaves behind
+([ADR 0094](docs/adr/0094-the-agent-containers-pid-1-reaps-and-the-supervisor-is-its-child.md)). It takes the
 control actions (`configure`, `activate`, `gate`, `status`, `quiesce`,
 `attach`), stops the harness at the execution deadline, and writes an exit
 report when the harness ends without a graceful stop. Its lifecycle is one
