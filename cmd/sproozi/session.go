@@ -375,7 +375,13 @@ func (q *options) remoteSession(ctx context.Context) error {
 			q.operation = uuid.NewString()
 		}
 		if view, err = client.Cancel(ctx, q.id, q.operation); err != nil {
-			return &retryError{err: err, id: q.id, operation: q.operation}
+			// A cancel the cluster refused has a known outcome; only an
+			// unavailable executor or a lost connection leaves it unknown.
+			var remote *profile.RemoteError
+			if errors.As(err, &remote) && remote.Code != profile.CodeUnavailable {
+				return err
+			}
+			return &retryError{err: err, id: q.id, operation: q.operation, remote: q.remoteFlags()}
 		}
 	case cmdAttach:
 		return q.attachRemote(ctx, target, q.id)
