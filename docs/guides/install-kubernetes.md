@@ -67,10 +67,10 @@ creates; read the file itself if you need to audit it. It creates the
 namespaces `sproozi-system` and `sproozi-agents`; the
 controller and gateway Deployments in `sproozi-system`; and these cluster-wide permissions:
 
-- The controller reads Pods, ServiceAccounts, NetworkPolicies, ConfigMaps,
-  AgentPolicies, AgentRuntimes and AgentTemplates in every namespace, and
-  updates and deletes AgentRuns in every namespace. It creates and deletes
-  sandbox objects only in `sproozi-agents`. Nothing Sproozi installs creates
+- The controller reads ConfigMaps, AgentPolicies, AgentRuntimes and
+  AgentTemplates in every namespace, and updates and deletes AgentRuns in
+  every namespace. It reads, creates and deletes sandbox Pods,
+  ServiceAccounts and NetworkPolicies only in `sproozi-agents`. Nothing Sproozi installs creates
   AgentRuns; users and tools create them.
 - The gateway reads Pods and their logs, events, ServiceAccounts, Services,
   Deployments, ReplicaSets and StatefulSets, and Sproozi's AgentRuns,
@@ -223,6 +223,9 @@ Delete the runs in every namespace first, while the controller is still
 running: it removes each run's sandbox and then its `sproozi.com/agentrun-cleanup`
 finalizer. A run left behind after the controller is gone keeps that
 finalizer, and its namespace cannot be deleted until you remove it by hand.
+Removing it leaves the run's sandbox objects in `sproozi-agents`: a controller
+that starts again releases them, and deleting the overlay deletes that
+namespace with them.
 
 ```bash
 kubectl delete agentruns --all --all-namespaces --wait=true --timeout=5m

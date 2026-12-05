@@ -96,6 +96,25 @@ finishes or is deleted, or a policy changes, the controller re-checks every
 queued run. See
 [Limit concurrent runs](../guides/install-from-checkout.md#limit-concurrent-runs).
 
+### Deleting a run
+
+A run carries the `sproozi.com/agentrun-cleanup` finalizer. When it is
+deleted, the controller deletes its sandbox Pod, waits until the Pod has
+stopped, removes its contract, NetworkPolicy and ServiceAccount from
+`sproozi-agents`, and then removes the finalizer.
+
+If the finalizer is removed by hand, or the run is gone while the controller
+is not running, the controller still releases the run's sandbox objects in the
+same order. It finds them by the run UID it labelled them with, when the run is
+deleted or, for a run deleted while it was down, when it starts. It releases
+them only once a live read shows the run is gone or was replaced by a new run
+of the same name. Until the Pod stops, it is outside AgentRun concurrency
+accounting: it counts against no cap, but still runs within its Pod limits and
+any ResourceQuota on `sproozi-agents`, and the gateway refuses its requests. A
+managed session's Pod keeps the remote executor's writer-fence finalizer until
+the executor releases it
+([ADR 0093](../adr/0093-the-controller-releases-sandbox-objects-of-deleted-runs.md)).
+
 ### Policy edits
 
 The controller checks every non-terminal run against its live AgentPolicy on

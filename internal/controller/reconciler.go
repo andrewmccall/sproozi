@@ -73,21 +73,23 @@ const (
 	agentTemplateRuntimeIndex = "sproozi.com/agenttemplate-runtime"
 )
 
-// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns,verbs=get;list;watch;update;patch;delete
-// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns/finalizers,verbs=update
+// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns,verbs=get;list;watch;update;delete
+// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns/status,verbs=update
 // +kubebuilder:rbac:groups=sproozi.com,resources=agenttemplates,verbs=get;list;watch
 // +kubebuilder:rbac:groups=sproozi.com,resources=agentpolicies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=sproozi.com,resources=agentruntimes,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch
-// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get
+// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=pods;serviceaccounts,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,namespace=sproozi-agents,resources=networkpolicies,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=configmaps,verbs=get;create;delete
+// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=persistentvolumeclaims,verbs=create
 
-// Sandbox writes (Pods, ServiceAccounts, NetworkPolicies and contract
-// ConfigMaps) happen only in sproozi-agents. The Role in config/agent-rbac
-// grants them there; markers cannot express it because the default
-// kustomization moves every generated object into sproozi-system.
+// Every sandbox object (Pods, ServiceAccounts, NetworkPolicies, contract
+// ConfigMaps and login claims) is in sproozi-agents, and cmd/main.go scopes
+// the sandbox informers there. The generated config/rbac/role.yaml is not
+// installed: config/rbac/controller_manager_role.yaml and the Role in
+// config/agent-rbac grant these rules, and leader election's Lease and events
+// are in config/rbac/leader_election_role.yaml.
 
 // AgentRunReconciler reconciles AgentRun objects.
 type AgentRunReconciler struct {
@@ -875,6 +877,9 @@ func (r *AgentRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return obj.GetLabels()[k8sresources.ManagedByLabel] == k8sresources.ManagedByValue
 	})
 
+	if err := r.setupDeletedRunRelease(mgr, managedBySproozi); err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(ctrlcontroller.Options{
 			// One reconciler at a time keeps admission counts and FIFO order
