@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/endpoints/destination"
 	mcpgateway "github.com/andrewmccall/sproozi/internal/endpoints/mcp"
 	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	modelauthkube "github.com/andrewmccall/sproozi/internal/modelauth/kubernetes"
@@ -464,6 +466,80 @@ func TestConfiguredDestinationRoutesAndSemanticPrecedence(t *testing.T) {
 	}
 	if routes.Allows("api.github.com:443") {
 		t.Fatal("disabled semantic service fell back to weaker egress")
+	}
+}
+
+// More inspected hosts than the transport serves are refused while the
+// startup configuration loads, with a message naming the limit, the count and
+// the ConfigMap that lists the destinations, not later by the transport with
+// a message that names none of them.
+func TestEgressDestinationsBeyondTheInspectedHostLimitAreRefusedAtStartup(t *testing.T) {
+	validGatewayEnvironment(t)
+	dir := testutil.PrivateDir(t)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: bigOne, DNSNames: []string{
+		defaultHost, "kubernetes.default.svc", "api.openai.com", "github.com", "api.github.com",
+		"pypi.org", "files.pythonhosted.org", "*.egress.example"}},
+		&x509.Certificate{SerialNumber: bigOne}, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+	if err := os.WriteFile(certFile, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SPROOZI_GATEWAY_CERT_FILE", certFile)
+	t.Setenv("SPROOZI_GATEWAY_KEY_FILE", keyFile)
+	withDestinations := func(n int) {
+		var entries []string
+		for i := range n {
+			// Two ports on one host are one inspected host.
+			entries = append(entries, fmt.Sprintf(`{"scheme":"https","host":"h%d.egress.example","port":443}`, i),
+				fmt.Sprintf(`{"scheme":"https","host":"h%d.egress.example","port":8443}`, i))
+		}
+		profiles := filepath.Join(dir, fmt.Sprintf("profiles-%d.json", n))
+		if err := os.WriteFile(profiles, []byte(`{"internal":[`+strings.Join(entries, ",")+`]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("EGRESS_PROFILES_PATH", profiles)
+	}
+	withDestinations(0)
+	cfg, err := loadStartupConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := proxytransport.MaxInspectedHosts - len(cfg.certificates)
+
+	withDestinations(room)
+	cfg, err = loadStartupConfig()
+	if err != nil {
+		t.Fatalf("%d destination hosts fill the limit exactly and must load: %v", room, err)
+	}
+	if _, err := proxytransport.New(proxytransport.Config{Certificates: cfg.certificates,
+		Authenticate: func(context.Context, string) (*gateway.ExecutionGrant, error) { return nil, nil },
+		Revalidate:   func(context.Context, *gateway.ExecutionGrant) error { return nil },
+		Handler:      http.NotFoundHandler(), AllowedAuthority: func(string) bool { return true }}); err != nil {
+		t.Fatalf("the transport must serve the hosts startup accepted: %v", err)
+	}
+
+	withDestinations(room + 1)
+	_, err = loadStartupConfig()
+	want := fmt.Sprintf("the gateway inspects at most %d hosts, but this configuration needs %d, %d of them "+
+		"destination hosts in key profiles.json of %s: list at most %d destination hosts there",
+		proxytransport.MaxInspectedHosts, proxytransport.MaxInspectedHosts+1, room+1, egressProfilesSource, room)
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
 	}
 }
 
