@@ -32,7 +32,7 @@ checkout and a directory holding other files, with a `root` error that suggests
 | `state/` | Journals, accounting, grants, placement records, retained checkpoints and the control socket. | No |
 | `docker-cli/` | A private Docker CLI configuration with no registry credentials. | No |
 | `logs/service.log` | Service log. | No |
-| `service.pid` | Process ID of a service started by `sproozi service start`. | No |
+| `service.pid` | Written only by earlier releases' `sproozi service start`. `service status` and `service stop` read it only for a running service of such a release, which does not name its own process; `service stop` removes it. | No |
 | `restart-pending` | Why the running service still uses earlier settings, written when `init` or `credentials set` could not restart it over running sessions; starting the service removes it. `doctor` and `service status` report it. | No |
 
 Directories are created with mode `0700` and files with `0600`. Setup and the

@@ -341,7 +341,7 @@ func TestSessionsNeverStartsTheService(t *testing.T) {
 		"start it too)\n" {
 		t.Fatalf("exited %d: %q %q", code, out, stderr)
 	}
-	if _, err := os.Stat(filepath.Join(root, "service.pid")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, "logs", "service.log")); !os.IsNotExist(err) {
 		t.Fatal("sessions started the service")
 	}
 }

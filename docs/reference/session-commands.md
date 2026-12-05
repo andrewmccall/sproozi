@@ -64,7 +64,10 @@ runs the service in the foreground, which `service start` does for you.
   connection, ends with `the outcome is unknown: check with "sproozi status
   ID", and to try again repeat the command with --operation OP`. A refused
   request, an unknown session or a service that is not running has no retry
-  hint: nothing was recorded, so run the command again as it is.
+  hint: nothing was recorded, so run the command again as it is. Of the
+  `stop`s that found a session on this machine already stopped, the service
+  keeps only the latest operation, so repeating an earlier one after a
+  `resume` stops the resumed session.
 - **The service.** The service only needs to run while you use sessions, and
   it may not be running: that is normal, not a problem. `status`, `attach`,
   `stop`, `resume`, `cancel`, `rm`, `move`, `pull` and `run` start it if it is
@@ -74,7 +77,10 @@ runs the service in the foreground, which `service start` does for you.
   sessions can't be listed; start it with "sproozi service start" (run,
   attach, stop and resume start it too)`. `service status` says whether it
   runs; `service stop` prints `Stopped the Sproozi service.`, or `The Sproozi
-  service was not running.`
+  service was not running.` It stops the process that answers on the
+  service's control socket, whether `service start`, a session command or
+  `sproozi service run` in a terminal started it. On Windows it cannot stop
+  the service; stop `sproozi service run` where it runs.
 - **Plain names.** This machine is `local` everywhere: in `move --local`, in
   the `placement`, `ownership` and `executor` values, and in text output.
 
@@ -281,9 +287,9 @@ A stopped session's phase is `retained`, or `failed` after its agent exited
 with an error. `resume` continues either; `attach`, `move`, `cancel` and
 `recover` refuse it with `session ID is retained (stopped, with its work
 kept); "sproozi resume ID" continues it`, or the `failed` message above. A
-pull whose claim is not recorded yet is `importing`; every command but `pull`
-and `status` refuses it with `session ID is still being pulled; finish with
-"sproozi pull ID" first`. A stop whose record of the session could not be
+pull whose claim is not recorded yet is `importing`; every command but `pull`,
+`status` and `rm` refuses it with `session ID is still being pulled; finish
+with "sproozi pull ID" first`. A stop whose record of the session could not be
 saved after its agent stopped, for example because the service's catalogue
 was full, still reads as `retained` or `failed` with that stop's checkpoint,
 and the next `resume`, `stop` or `rm` records it. Every other phase is the
@@ -297,7 +303,7 @@ session's current execution instead of the session gets the same reply:
 
 | State | Refused | Reply |
 | --- | --- | --- |
-| `importing` | `resume`, `attach`, `stop`, `move`, `recover`, `cancel`, `rm` | `session ID is still being pulled; finish with "sproozi pull ID" first` |
+| `importing` | `resume`, `attach`, `stop`, `move`, `recover`, `cancel` | `session ID is still being pulled; finish with "sproozi pull ID" first` |
 | `retained` | `attach`, `move`, `recover`, `cancel` | `session ID is retained (stopped, with its work kept); "sproozi resume ID" continues it` |
 | `failed` | `attach`, `move`, `recover`, `cancel` | `session ID stopped because its agent exited with code N; see "sproozi status ID", then "sproozi resume ID" to continue it or "sproozi rm ID" to remove it` |
 | `preparing` or `activating` | `resume`, `attach`, `rm` | `session ID is still starting or moving; run "sproozi recover ID" to finish that first, or "sproozi cancel ID" to stop it now` |
@@ -340,6 +346,13 @@ each finished container. Besides the replies in the table above, it refuses:
 | Reply | Cause | Run |
 | --- | --- | --- |
 | `another operation is in progress; run the command again shortly` | Another command on this session held it for more than five seconds. Operations on other sessions never delay `rm`. | `rm` again. |
+| `session ID is still being pulled, and its cluster did not say whether it hands the session over (...); finish with "sproozi pull ID" first` | `rm` of an `importing` session whose cluster could not be reached. | `sproozi pull ID`. |
+| `session ID was not removed: its cluster handed it to this machine, which finished pulling it, so it is now retained here; run "sproozi rm ID" again to remove it, or "sproozi resume ID" to continue it` | `rm` of an `importing` session whose cluster then handed it over. | `rm` again, or `resume`. |
+
+`rm` of an `importing` session first asks the cluster again to hand it over,
+with the pull's own request, which the cluster answers as before if it
+already did. It deletes the copy and its checkpoint only when the cluster
+refuses, as when another machine pulled the session first.
 | `session ID has execution EXECUTION, which the session never recorded and which may hold work; it is kept until you remove it: see "sproozi status EXECUTION", run "sproozi cancel EXECUTION" if it still runs, then "sproozi rm EXECUTION", then remove the session` | The session has an execution it never recorded that ran. No command of this release leaves one. | The commands it names, then `rm ID`. `rm EXECUTION` of an unrecorded execution that has not settled replies the same. |
 
 When an earlier operation blocks a command, the service refuses it and names
@@ -388,7 +401,31 @@ over a file of the same name. `--namespace` overrides the context's namespace.
 `move --remote` and `pull` hand the selection to the service, which reaches the
 cluster itself and remembers the executor, so it keeps working after the
 command exits. `move ID --local` needs no context. A `pull` the service already
-began continues from the same executor when you repeat it.
+began continues from the same executor when you repeat it. If the executor
+refuses to hand the session over, because it no longer holds the session for
+that pull (for example, another machine pulled it first and removed the
+cluster's record), the pull fails with `the cluster did not hand session ID
+over to this machine (...), as when another machine pulled it first, so this
+machine's copy cannot run; "sproozi rm ID" removes it`. The copy stays
+`importing`, since it may be the only one of the session's work. Any other
+failure, such as a lost connection, also keeps it, and repeating `pull`
+finishes it.
+
+If the service no longer knows the executor a pull began with, for example
+after `executors.json` was moved aside, `pull` of the `importing` session
+replies `no remote executor named "NAME" is known to this service; reach it
+with --context`, and `rm` refuses it as still being pulled. `pull ID
+--context CONTEXT` records the executor
+again only if it reports the name `NAME` and still holds this pull, and then
+continues the pull. Otherwise it changes nothing and replies `this context
+reaches the remote executor "OTHER", but the pull of session ID began with
+"NAME"; ...` or `the remote executor "NAME" this context reaches does not
+hold the pull of session ID: it may be a different cluster's executor of the
+same name, or the cluster no longer holds the session; nothing was changed`.
+In the last case, if the cluster the pull began with no longer holds the
+session, no command removes the `importing` copy: it stays until you
+[discard every local session](local-installation.md#refused-placement-records)
+by deleting `state/`.
 
 `sessions` without `--remote` lists this machine and, when the `sproozi`
 context exists, its cluster; an unreachable cluster is reported by its context
