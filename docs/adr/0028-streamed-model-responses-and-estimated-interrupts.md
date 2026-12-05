@@ -120,6 +120,16 @@ answers 408 `model request cancelled while waiting for its budget`), before
 the write completed (the reservation is released) or after it (the estimate is
 charged).
 
+Corrected 2026-12-05: Go's transport could send a written request to the
+provider again on a new connection: over HTTP/1 when the workload's request
+carries `Idempotency-Key` or `X-Idempotency-Key` and a reused connection fails
+before the response, and over HTTP/2 when the provider resets the stream with
+`PROTOCOL_ERROR`. The provider then had the request twice and the account
+counted one copy. The gateway still forwards those headers, but lets the
+transport send a model request again only before it was written
+(`internal/endpoints/model/handler.go` `forward`). A connection that fails
+after the write ends the call as above, with a 502 and the estimate.
+
 The time floor means cancelling while the model reasons, where its output is
 hidden, doesn't avoid paying for that reasoning. Both the input divisor and R
 are estimates. They can under-charge relative to the provider's bill, for

@@ -723,6 +723,67 @@ func TestUnreachedProviderReleasesTheReservation(t *testing.T) {
 	}
 }
 
+// A workload's Idempotency-Key makes Go's HTTP/1 transport treat a POST as
+// replayable, and it re-sends a request on a reused connection that failed
+// after the whole request was written. The account would count only the
+// second copy. The gateway still forwards the header, but never re-sends a
+// written request: the provider receives it once and the call is charged as
+// written.
+func TestWrittenRequestIsNotResentWithAnIdempotencyKey(t *testing.T) {
+	for _, header := range []string{"", "Idempotency-Key", "X-Idempotency-Key"} {
+		t.Run("header="+header, func(t *testing.T) {
+			var mu sync.Mutex
+			var keys []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				mu.Lock()
+				keys = append(keys, r.Header.Get(header))
+				n := len(keys)
+				mu.Unlock()
+				if n == 2 {
+					// The provider has the whole request, then the reused
+					// connection drops before any response byte.
+					conn, _, _ := w.(http.Hijacker).Hijack()
+					_ = conn.Close()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"id":"x","usage":{"total_tokens":7,"prompt_tokens":5,"completion_tokens":2}}`)
+			}))
+			defer server.Close()
+			g := responsesGateway(t, api.EndpointBudget{MaxUnits: 100_000}, server.Client(), newManualClock().Now)
+			g.serve.(*identityHandler).Config.UpstreamURL = server.URL
+			const body = `{"model":"test","max_tokens":4000,"messages":[{"role":"user","content":"hi"}]}`
+			serve := func() *streamRecorder {
+				recorder := newStreamRecorder()
+				request := httptest.NewRequest(http.MethodPost, "https://api.openai.com"+testChatCompletionsPath, strings.NewReader(body))
+				if header != "" {
+					request.Header.Set(header, "key-1")
+				}
+				g.serve.ServeHTTP(recorder, request)
+				return recorder
+			}
+			serve() // opens a keep-alive connection; charged 7
+			recorder := serve()
+			mu.Lock()
+			defer mu.Unlock()
+			last, state := g.audit.events[len(g.audit.events)-1], g.state(t)
+			if len(keys) != 2 {
+				t.Fatalf("provider received %d requests for 2 calls; second call status=%d usageSource=%q used=%d",
+					len(keys), recorder.status, last.UsageSource, state.UnitsUsed)
+			}
+			if want := int64(7) + inputEstimate(body); recorder.status != http.StatusBadGateway || last.UsageSource != "estimated" ||
+				last.EndReason != "upstream_error" || state.UnitsUsed != want || state.ReservedUnits != 0 {
+				t.Fatalf("status=%d audit=%+v state=%+v, want 502, estimated upstream_error, %d units",
+					recorder.status, last, state, want)
+			}
+			if header != "" && (keys[0] != "key-1" || keys[1] != "key-1") {
+				t.Fatalf("provider received %s %q, want it forwarded", header, keys)
+			}
+		})
+	}
+}
+
 // settledDenied checks a call that ended in an error reply but was charged.
 func (g *streamGateway) settledDenied(t *testing.T, source, reason string, units int64) audit.Event {
 	t.Helper()
