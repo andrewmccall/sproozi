@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 )
 
 const chain = "SPROOZI_NATIVE"
@@ -112,19 +114,14 @@ func verify(ctx context.Context, ip, port string) error {
 func table(ctx context.Context, binary string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "/usr/sbin/"+binary, append([]string{"-w", "2"}, args...)...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/bin", "LC_ALL=C"}
-	var output boundedOutput
-	cmd.Stdout = &output
-	if err := cmd.Run(); err != nil {
+	output := &boundedio.Buffer{Max: 64 << 10}
+	cmd.Stdout = output
+	err := cmd.Run()
+	if output.Exceeded() {
+		return nil, fmt.Errorf("network anchor %s rule listing exceeds 64 KiB", binary)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("network anchor %s operation failed: %w", binary, err)
 	}
 	return output.Bytes(), nil
-}
-
-type boundedOutput struct{ bytes.Buffer }
-
-func (b *boundedOutput) Write(data []byte) (int, error) {
-	if len(data) > (64<<10)-b.Len() {
-		return 0, errors.New("network anchor rule listing exceeds limit")
-	}
-	return b.Buffer.Write(data)
 }

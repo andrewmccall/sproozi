@@ -190,3 +190,24 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func response() *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok"))}
 }
+
+func TestResponseLimitForwardsABodyAtTheLimitAndRefusesOneByteMore(t *testing.T) {
+	u, _ := url.Parse("https://kubernetes.test")
+	for _, tc := range []struct {
+		size    int
+		refused bool
+	}{{size: 64}, {size: 65, refused: true}} {
+		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(strings.Repeat("x", tc.size)))}, nil
+		})}
+		h := &Handler{Config: HandlerConfig{Upstream: u, Client: client, MaxResponseBytes: 64}}
+		resp, err := h.authorizeAndForward(context.Background(), identity(), httptest.NewRequest(http.MethodGet, demoPodsPath, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		if (err != nil) != tc.refused || len(data) > 64 {
+			t.Errorf("%d-byte body with a 64-byte limit: read %d bytes, err=%v", tc.size, len(data), err)
+		}
+	}
+}

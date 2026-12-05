@@ -13,7 +13,6 @@ package workspace
 
 import (
 	"archive/tar"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -30,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 )
 
@@ -72,17 +72,6 @@ var ErrUnbornRepository = errors.New("workspace: the repository has no commits")
 // of an ordinary Git repository.
 var ErrNotRepository = errors.New("workspace: ordinary Git directory required")
 
-type boundedBuffer struct {
-	bytes.Buffer
-	limit int64
-}
-
-func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if int64(len(p)) > b.limit-int64(b.Len()) {
-		return 0, ErrByteLimit
-	}
-	return b.Buffer.Write(p)
-}
 func (g gitRunner) run(ctx context.Context, root string, args ...string) ([]byte, error) {
 	base := make([]string, 0, 20+len(args))
 	base = append(base, "-c", "core.hooksPath="+os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.attributesFile="+os.DevNull, "-c", "core.autocrlf=false", "-c", "core.fileMode=true", "-c", "core.longpaths=true", "-c", "core.ignoreCase=false", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true")
@@ -92,11 +81,17 @@ func (g gitRunner) run(ctx context.Context, root string, args ...string) ([]byte
 	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
 	cmd.Dir = root
 	cmd.Env = append(gitPlatformEnvironment(), "PATH="+os.Getenv("PATH"), "HOME="+g.home, "XDG_CONFIG_HOME="+g.home, "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_AUTHOR_NAME=Sproozi", "GIT_AUTHOR_EMAIL=checkpoint@invalid", "GIT_COMMITTER_NAME=Sproozi", "GIT_COMMITTER_EMAIL=checkpoint@invalid")
-	out := &boundedBuffer{limit: g.limit}
-	stderr := &boundedBuffer{limit: 4096}
+	out := &boundedio.Buffer{Max: g.limit}
+	stderr := &boundedio.Buffer{Max: 4096, Truncate: true}
 	cmd.Stdout = out
 	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if out.Exceeded() {
+		// The output stopped at the limit, so Git may also have failed on the
+		// closed pipe: the limit is the cause.
+		return nil, fmt.Errorf("workspace: git %s output: %w", args[0], ErrByteLimit)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("workspace: git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
 	return out.Bytes(), nil
@@ -511,13 +506,16 @@ func encode(m manifest, bundle []byte, files [][]byte, max int64) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	out := &boundedBuffer{limit: max}
+	out := &boundedio.Buffer{Max: max}
 	tw := tar.NewWriter(out)
 	write := func(name string, b []byte) error {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(b)), Typeflag: tar.TypeReg, Format: tar.FormatUSTAR}); err != nil {
-			return err
+		err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(b)), Typeflag: tar.TypeReg, Format: tar.FormatUSTAR})
+		if err == nil {
+			_, err = tw.Write(b)
 		}
-		_, err := tw.Write(b)
+		if out.Exceeded() {
+			return ErrByteLimit
+		}
 		return err
 	}
 	if err = write("manifest.json", meta); err != nil {
@@ -531,7 +529,9 @@ func encode(m manifest, bundle []byte, files [][]byte, max int64) ([]byte, error
 			return nil, err
 		}
 	}
-	if err = tw.Close(); err != nil {
+	if err = tw.Close(); out.Exceeded() {
+		return nil, ErrByteLimit
+	} else if err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
