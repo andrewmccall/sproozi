@@ -52,11 +52,11 @@ func writeJournal(t *testing.T, data string) string {
 }
 func TestCompletedTurnObserver(t *testing.T) {
 	home := writeJournal(t, journal(""))
-	id, turn, err := observeTurn(home, selected, digest(), 8192)
+	id, turn, err := observeTaskTurn(home, selected, digest(), 8192, "")
 	if err != nil || id != selected || turn != firstFixtureTurn {
 		t.Fatalf("selected completed turn: id=%s turn=%s error=%v", id, turn, err)
 	}
-	id, turn, err = observeTurn(home, "", digest(), 8192)
+	id, turn, err = observeTaskTurn(home, "", digest(), 8192, "")
 	if err != nil || id != selected || turn != firstFixtureTurn {
 		t.Fatalf("new native selection: %s %s %v", id, turn, err)
 	}
@@ -73,7 +73,7 @@ func TestCompletedTurnObserver(t *testing.T) {
 `), digest()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, err := observeTurn(writeJournal(t, tc.data), selected, tc.hash, 8192); err == nil {
+			if _, _, err := observeTaskTurn(writeJournal(t, tc.data), selected, tc.hash, 8192, ""); err == nil {
 				t.Fatal("unsafe native observation accepted")
 			}
 		})
@@ -83,10 +83,10 @@ func TestCompletedTurnObserver(t *testing.T) {
 {"type":"event_msg","payload":{"type":"exec_command_end","call_id":"exec-one"}}
 {"type":"response_item","payload":{"type":"function_call_output","call_id":"tool-one"}}
 `)
-	if _, _, err := observeTurn(writeJournal(t, resolved), selected, digest(), 8192); err != nil {
+	if _, _, err := observeTaskTurn(writeJournal(t, resolved), selected, digest(), 8192, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := observeTurn(home, selected, digest(), 32); err == nil {
+	if _, _, err := observeTaskTurn(home, selected, digest(), 32, ""); err == nil {
 		t.Fatal("oversized journal accepted")
 	}
 }
