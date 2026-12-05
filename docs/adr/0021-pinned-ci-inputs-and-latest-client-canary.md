@@ -27,6 +27,13 @@ base images, Kind and git downloads are pinned by digest or checksum.
 Repository settings require approval for outside pull requests and code-owner
 review.
 
+Corrected 2026-12-05: GoReleaser, which builds the release archives, was
+pinned only by its release tag. `goreleaser-action` checked the download
+against `checksums.txt` fetched from the same release, and skipped that check
+when the file could not be fetched.
+[`install-goreleaser.sh`](../../hack/release/install-goreleaser.sh) now holds
+its SHA-256 and the `Releases` workflow runs the binary it verified.
+
 ## Decision
 
 Pull request CI and the documented verifiers execute only inputs pinned in this
@@ -49,6 +56,12 @@ repository, and changes to those pins are reviewed by a code owner.
 - **Ownership.** [`.github/CODEOWNERS`](../../.github/CODEOWNERS) names the
   maintainer as owner of workflows, `hack/`, `config/`, the Makefile,
   Dockerfiles, Go module files and package lockfiles.
+
+Corrected 2026-12-05: ownership also covers the release archive
+configuration (`.goreleaser.yaml`), the lint configuration and plugin
+selection (`.golangci.yml`, `.custom-gcl.yml`) and the development container
+(`.devcontainer/`). Until then a change to them merged without the
+maintainer's review.
 
 Corrected 2026-11-16: the clients are four, not three. GitHub Copilot CLI is
 pinned the same way in `hack/clients/copilot`, beside Codex, Claude Code and
@@ -109,6 +122,48 @@ runner, so this grants no new access.
 Revisit if a cached input stops being pinned, if GitHub changes cache scoping
 for pull requests, or if a cache hit is ever found to hide a build failure.
 
+## Amendment: unversioned system packages
+
+Added 2026-12-05. Packages installed with `apt-get` on top of a pinned base are
+an exception to "pinned by digest or checksum". They are installed by name,
+with no version and no snapshot mirror:
+
+- `iptables` in the native worker image
+  (`internal/runtime/docker/image/Dockerfile`), which Sproozi releases.
+- `ca-certificates`, `curl` and `libexpat1` in the Codex client image
+  (`hack/demo/codex.Dockerfile`), the base of the native worker image, and
+  the compiler and libraries its `git-build` stage uses to build the
+  checksum-pinned git source.
+- `python3`, `ca-certificates`, `curl` and `git` in the acceptance images
+  under `hack/verify/orchestration-kind/`.
+- `python3-yaml` on the `E2E` runner, from the runner's own Ubuntu archive.
+
+Why: Debian's archive keeps only the current version of each package in a
+suite. A version pin breaks the build as soon as a point release or security
+update replaces that version, with no change in this repository, and it
+holds back security fixes. A dated `snapshot.debian.org` source would fix the
+versions, but it is a slow, rate-limited service, and every security fix
+would then wait for a deliberate bump.
+
+What bounds the risk: each Dockerfile's base is pinned by digest, which fixes
+the suite (Debian 12, bookworm), the apt sources and the archive keyring.
+apt refuses a package that the suite's signed index does not list, so a
+mirror or network attacker cannot substitute one. Drift is limited to
+versions Debian publishes to bookworm and its security and stable updates.
+Each published release image records what it installed: it is pushed by
+digest with an SBOM attestation, and its contents do not change after
+publication.
+
+What is not bounded: two builds of the same commit can install different
+package versions, so the images are not reproducible; the recipe hash in
+`images.json` does not change when a package does; a broken or compromised
+Debian stable update reaches the next build without a change here. The `E2E`
+runner's Ubuntu image and archive are chosen by GitHub and not pinned at all.
+
+Revisit if releases must be reproducible bit for bit, if a Debian update is
+found to have broken or compromised a build, or if a snapshot mirror becomes
+reliable enough to pin by date.
+
 ## Alternatives and tradeoffs
 
 - **Keep upstream defaults in PR CI.** This finds upstream breakage sooner
@@ -156,6 +211,9 @@ need a separate client release policy.
   [`test-e2e.yml`](../../.github/workflows/test-e2e.yml) and
   [`latest-clients.yml`](../../.github/workflows/latest-clients.yml).
 - [Running acceptance checks](../../test/acceptance/running.md#harnesses-and-hermes-in-kind).
+- [ADR 0089](0089-releases-need-green-checks-on-main-and-an-approval.md): a
+  release publishes only after these pinned checks pass on `main` and the
+  owner approves it.
 - Checks for this change: the pinned clients image was built for linux/arm64
   and linux/amd64 and each `--version` passed with install scripts disabled;
   `make test-e2e` passed on linux/arm64 with the pinned clients, Hermes digest

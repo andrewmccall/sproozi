@@ -5,10 +5,49 @@ and Windows on x86-64. The target list is
 [`hack/release/targets.json`](../../hack/release/targets.json). Every target runs
 native host tests and executes its extracted release archive.
 
+## Set up the release gate
+
+The **Releases** workflow publishes nothing until two jobs pass:
+`release-checks`, which refuses a tag unless its commit is on `main` and its
+newest Tests, Lint and E2E runs from the push to `main` all passed, and
+`release-approval`, which waits for an approval of the `release` environment.
+Image pushes, the image index and the GitHub release all wait for that
+approval. The Homebrew tap follows the published GitHub release.
+
+The environment lives in the repository settings, not in the repository. Set
+it up once, before the first release:
+
+1. In **Settings > Environments**, create an environment named `release`.
+2. Under **Deployment protection rules**, select **Required reviewers** and add
+   each maintainer who may approve a release.
+3. Leave **Prevent self-review** off while there is a single maintainer. With
+   it on, the maintainer who pushed the tag cannot approve it, and no release
+   can be approved.
+4. Under **Deployment branches and tags**, choose **Selected branches and
+   tags** and add the tag rule `v*`.
+5. Recommended: in **Settings > Rules > Rulesets**, add a tag ruleset for `v*`
+   that restricts creating, updating and deleting those tags to the
+   maintainers.
+
+`release-checks` also refuses while the `release` environment has no required
+reviewers, because GitHub creates an environment a job names, with no
+protection rules, if it does not exist.
+
+What the gate does not cover: it runs from the `release.yml` in the tagged
+commit, so a tag on a commit whose own `release.yml` drops the gate is not
+held by it. Only who may create `v*` tags limits that, which is why step 5
+is recommended. The gate also checks the workflow runs, not the native
+platform or release snapshot jobs; the release runs those itself.
+[ADR 0089](../adr/0089-releases-need-green-checks-on-main-and-an-approval.md)
+records why the gate works this way.
+
 ## Prepare
 
 1. Merge the intended changes and check that Tests, Lint, E2E, Native platforms
-   and the release snapshot jobs pass for that commit.
+   and the release snapshot jobs pass for that commit. `main` cancels a running
+   workflow when a newer commit lands, so a commit merged just before another
+   can have cancelled runs. The release refuses it until you re-run the
+   cancelled workflow for that commit from its run page.
 2. Review changes to commands, configuration and platform limits. Update the
    affected guides and architecture decisions. Run `make verify-docs`.
 3. Run the applicable runtime acceptance checks in
@@ -31,7 +70,10 @@ git tag -a v0.1.0 -m 'Sproozi v0.1.0'
 git push origin v0.1.0
 ```
 
-Replace `v0.1.0` with the new version. The **Releases** workflow first builds the
+Replace `v0.1.0` with the new version. The **Releases** workflow first runs
+`release-checks`; if it refuses, its log names each workflow run to fix. It
+then waits for a maintainer to approve the `release` environment from the
+workflow run page. After approval it builds the
 native and control images on native amd64 and arm64 runners with
 [`hack/release/docker-bake.hcl`](../../hack/release/docker-bake.hcl). It pushes
 them by digest to `ghcr.io/OWNER/sproozi-native` and `ghcr.io/OWNER/sproozi`
@@ -45,7 +87,7 @@ formula on macOS and Linux, uploads a draft, downloads the assets
 again and compares their hashes before publishing. A public release cannot be
 overwritten. To retry a failed release, run **Releases** manually and enter the
 existing tag in the `tag` field. This checks out that tag and repeats every
-release gate. Leave the field empty to test a snapshot without publishing.
+release gate, including `release-checks` and the approval. Leave the field empty to test a snapshot without publishing.
 An interrupted draft can be retried.
 
 The public [Homebrew tap](https://github.com/andrewmccall/homebrew-tap) checks

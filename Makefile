@@ -188,10 +188,14 @@ verify-workflow-fixtures: ## Run offline Python and shell regressions for fixtur
 	python3 hack/verify/quickstart_test.py
 	python3 hack/verify/docs_test.py
 	python3 hack/release/publish_test.py
+	python3 hack/release/checks_test.py
+	python3 hack/release/workflow_test.py
+	bash hack/release/install-goreleaser-test.sh
 	bash hack/verify/kind-test.sh
 	bash hack/demo/setup-test.sh
 	python3 hack/demo/render_test.py
 	bash hack/demo/run-test.sh
+	bash hack/demo/install-kubectl-test.sh
 
 .PHONY: verify-protocol
 verify-protocol: protocol-tools ## Run the pinned gh/git protocol fixtures; zero matched or skipped tests fail. CI.
@@ -210,7 +214,7 @@ verify-live: ## Run opt-in live acceptance on a provisioned cluster; creates a r
 	bash hack/verify/live.sh
 
 .PHONY: verify-release
-verify-release: ## Run the CI gates, Kind e2e, live acceptance and the release image build; no push.
+verify-release: ## Run the CI gates, Kind e2e, release install and local onboarding proofs, live acceptance and the release image build; no push.
 	bash hack/verify/release.sh
 
 .PHONY: verify-docs

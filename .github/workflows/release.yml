@@ -24,6 +24,9 @@ jobs:
     timeout-minutes: 60
     outputs:
       matrix: ${{ steps.targets.outputs.matrix }}
+      # The one definition of a publishing run: a v* tag push, or a manual run
+      # naming a tag. The release gate and every publishing job read it.
+      publish: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -32,15 +35,59 @@ jobs:
       - id: targets
         run: echo "matrix=$(python3 -c 'import json; print(json.dumps({"include":json.load(open("hack/release/targets.json"))}))')" >> "$GITHUB_OUTPUT"
   native:
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+    needs: targets
+    if: needs.targets.outputs.publish == 'true'
     uses: ./.github/workflows/platforms.yml
     with:
       ref: ${{ inputs.tag || github.ref }}
+  # The release gate. Nothing publishes until the tagged commit is on main with
+  # green Tests, Lint and E2E runs and an owner has approved the `release`
+  # environment. Every job that publishes needs release-approval to succeed.
+  release-checks:
+    needs: targets
+    if: needs.targets.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Fetch the release tag and main
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          git fetch --force origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG" \
+            "refs/heads/main:refs/remotes/origin/main"
+      - name: Require the tagged commit on main with green Tests, Lint and E2E
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: python3 hack/release/checks.py --tag "$RELEASE_TAG"
+  release-approval:
+    needs: [targets, release-checks]
+    if: needs.targets.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Required reviewers on this environment approve each release; see
+    # docs/contributing/releases.md.
+    environment: release
+    permissions: {}
+    steps:
+      - name: Record the approval
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: echo "Release $RELEASE_TAG approved"
   # Release images are built natively on each architecture, so no emulator is
-  # needed. Tags push by digest; pull requests only prove the recipe builds.
-  # Pull requests prove the image recipes build, with no registry permission.
+  # needed. A publishing run pushes by digest after approval; pull requests and
+  # snapshot runs only prove the recipes build, with no registry permission.
   images-check:
-    if: github.event_name == 'pull_request'
+    needs: targets
+    if: needs.targets.outputs.publish != 'true'
     strategy:
       fail-fast: true
       matrix:
@@ -52,8 +99,6 @@ jobs:
     permissions:
       contents: read
     env:
-      PUBLISH: 'false'
-      TAG: ${{ inputs.tag || github.ref_name }}
       REPOSITORY: ghcr.io/${{ github.repository_owner }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -65,14 +110,11 @@ jobs:
           driver-opts: image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - name: Build release images
         run: |
-          version=snapshot
-          if [ "$PUBLISH" = true ]; then version=${TAG#v}; fi
-          push=()
-          if [ "$PUBLISH" = true ]; then push=(--push); fi
           python3 hack/release/images.py build --platform "${{ matrix.platform }}" --repository "${REPOSITORY,,}" \
-            --version "$version" --output "digests-${{ matrix.arch }}.json" "${push[@]}"
+            --version snapshot --output "digests-${{ matrix.arch }}.json"
   images:
-    if: github.event_name != 'pull_request'
+    needs: [targets, release-approval]
+    if: needs.targets.outputs.publish == 'true' && needs.release-approval.result == 'success'
     strategy:
       fail-fast: true
       matrix:
@@ -85,7 +127,6 @@ jobs:
       contents: read
       packages: write
     env:
-      PUBLISH: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && 'true' || 'false' }}
       TAG: ${{ inputs.tag || github.ref_name }}
       REPOSITORY: ghcr.io/${{ github.repository_owner }}
     steps:
@@ -97,27 +138,22 @@ jobs:
         with:
           driver-opts: image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - name: Sign in to the registry
-        if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
         run: echo "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
-      - name: Build release images
+      - name: Build and push release images
         run: |
-          version=snapshot
-          if [ "$PUBLISH" = true ]; then version=${TAG#v}; fi
-          push=()
-          if [ "$PUBLISH" = true ]; then push=(--push); fi
           python3 hack/release/images.py build --platform "${{ matrix.platform }}" --repository "${REPOSITORY,,}" \
-            --version "$version" --output "digests-${{ matrix.arch }}.json" "${push[@]}"
+            --version "${TAG#v}" --output "digests-${{ matrix.arch }}.json" --push
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: image-digests-${{ matrix.arch }}
           path: digests-${{ matrix.arch }}.json
           retention-days: 7
   image-index:
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
-    needs: images
+    needs: [targets, release-approval, images]
+    if: needs.targets.outputs.publish == 'true' && needs.release-approval.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -147,9 +183,12 @@ jobs:
           name: release-images
           path: dist/images.json
           retention-days: 7
+  # Snapshot runs skip the gate and images; a publishing run builds only
+  # after the approval, so a refused check or a rejected approval runs no
+  # build, smoke or Homebrew job.
   package:
-    needs: [images, image-index]
-    if: ${{ !failure() && !cancelled() }}
+    needs: [targets, release-approval, images, image-index]
+    if: ${{ !failure() && !cancelled() && (needs.targets.outputs.publish != 'true' || needs.release-approval.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -176,12 +215,19 @@ jobs:
             native=$(python3 -c 'import json; print(json.load(open(".local/release-images/images.json"))["images"]["native"]["reference"])')
           fi
           echo "SPROOZI_NATIVE_IMAGE=$native" >> "$GITHUB_ENV"
+      # ADR 0021: execute only pinned inputs. The script holds GoReleaser's
+      # version and SHA-256; raise them deliberately.
+      - name: Install the pinned GoReleaser
+        run: |
+          bash hack/release/install-goreleaser.sh "$RUNNER_TEMP/goreleaser"
+          echo "$RUNNER_TEMP/goreleaser" >> "$GITHUB_PATH"
       - name: Build CLI archives
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de
-        with:
-          # ADR 0021: execute only pinned inputs. Raise deliberately.
-          version: v2.18.3
-          args: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && 'release --clean --skip=publish' || 'release --clean --skip=publish --snapshot' }}
+        env:
+          SNAPSHOT: ${{ needs.targets.outputs.publish != 'true' }}
+        run: |
+          snapshot=()
+          if [ "$SNAPSHOT" = true ]; then snapshot=(--snapshot); fi
+          goreleaser release --clean --skip=publish "${snapshot[@]}"
       - id: version
         name: Bundle source and verify the complete inventory
         run: |
@@ -268,8 +314,8 @@ jobs:
       - name: Build and test the source formula offline
         run: python3 hack/release/brew.py
   publish:
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
-    needs: [package, smoke, native, homebrew]
+    needs: [targets, release-approval, package, smoke, native, homebrew]
+    if: needs.targets.outputs.publish == 'true' && needs.release-approval.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
