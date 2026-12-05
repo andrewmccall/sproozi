@@ -439,6 +439,12 @@ own provider credential, where a gateway-held key never enters the sandbox.
   account; budgets still apply to every call.
 - Locally, a harness's login volume outlives its sessions. `docker volume rm`
   removes the sign-in.
+- On Kubernetes, sign-ins are separate per namespace: a runtime mounts only
+  login claims and sign-in Secrets in `sproozi-agents` whose names start with
+  its own namespace and a dot
+  ([ADR 0084](../adr/0084-each-namespace-has-its-own-sign-ins.md)). Anyone
+  who can create Secrets or claims in `sproozi-agents` can still give one to
+  any namespace, so keep that right with cluster administrators.
 - Whether a provider's terms allow a mechanism is the administrator's call.
 
 ## Model budgets are not hard spending ceilings

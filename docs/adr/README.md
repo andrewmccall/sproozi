@@ -77,7 +77,8 @@ at their recovery charge, an estimate, once their leases expire. ADR 0048 makes
 Copilot, first an AgentRun harness, a managed one. ADR 0049 replaces ADR
 0047's login storage with a live store per named login. ADR 0077 replaces
 ADR 0027's failing of an active run whose runtime is edited: runtime rules
-gate only the building of a Pod.
+gate only the building of a Pod. ADR 0084 replaces ADR 0049's cluster-wide
+Kubernetes claim name: each namespace has its own claims and sign-in Secrets.
 
 ADR 0040 removes ADR 0014's kube-dns exception: Kubernetes sandboxes resolve
 no names.
@@ -185,6 +186,7 @@ driver settles it as it settles a task's.
 | [0076](0076-the-model-endpoint-relays-headers-by-protocol.md) | Extends ADRs 0002 and 0047. The model endpoint forwards and relays headers by protocol: Anthropic Messages uses fixed lists in both directions; the OpenAI protocol forwards every request header that is not a credential, cookie or account selector, and relays every response header except `Set-Cookie`, `Set-Cookie2`, `Openai-Organization` and `Openai-Project`, in every credential mode. A new identifying provider header is relayed until it joins the list. |
 | [0077](0077-runtime-rules-gate-the-building-of-a-pod.md) | Partly supersedes ADR 0027. Runtime rules gate the building of a Pod: the controller checks an `AgentRuntime` when a run is admitted and just before it builds the run's Pod, and fails the run with `RuntimeInvalid` on any `ErrInvalidRuntime` from either; a run or session that has its Pod keeps running when its runtime is edited into an invalid state, and a completed stop is never checked; the remote executor's `Prepare` refuses a new launch on a broken runtime, while a repeated `Prepare`, `Activate` and `Attach` do not apply the runtime rules. |
 | [0078](0078-an-interrupted-model-call-that-cannot-be-priced-is-charged-its-reservation.md) | Extends ADR 0028. An Anthropic call under a cost cap that is interrupted after its stream reported a non-zero count in any token category the model's price has no rate for is charged its whole reservation, as a completed call is, instead of an estimate; the check asks `costAnthropic`, which prices a completed call. |
+| [0084](0084-each-namespace-has-its-own-sign-ins.md) | Partly supersedes ADR 0049. Each namespace has its own sign-ins: a login claim is `<namespace>.sproozi-login-<harness>-<login>`, named by `LoginClaim` from the runtime as read and labelled `sproozi.com/login-namespace`, so sessions share a login only within one namespace; `signIn.secretName` must start with the runtime's namespace and a dot, or the run fails with `RuntimeInvalid`; a claim under the old name is not adopted, and the reference gives the command that removes old claims. |
 
 ## Reserved numbers
 
