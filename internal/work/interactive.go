@@ -107,7 +107,10 @@ func (o *Owner) stop(ctx context.Context, id, operation string) (View, error) {
 
 // bindStop binds a stop operation to the session's current execution and
 // saves the record; the caller holds the session's lock. A replay names the
-// execution the operation was bound to.
+// execution the operation was bound to. A session already stopped has
+// nothing to stop: its execution is named without binding, so repeated
+// stops never spend the session's operations, and finalizing it records
+// nothing.
 func (o *Owner) bindStop(r *record, operation string) (string, error) {
 	if r.Transfer != "" || operation == r.Intent.RequestID {
 		return "", &profile.Rejection{Code: profile.CodeConflict}
@@ -124,6 +127,9 @@ func (o *Owner) bindStop(r *record, operation string) (string, error) {
 		return "", &profile.Rejection{Code: profile.CodeConflict}
 	} else if err != nil {
 		return "", err
+	}
+	if rec.Phase == session.PhaseIdle {
+		return r.Current, nil
 	}
 	if len(r.Operations) >= maxOperations {
 		return "", &profile.Rejection{Code: profile.CodeOperationsFull}
