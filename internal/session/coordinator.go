@@ -138,7 +138,9 @@ func (c *Coordinator) Move(ctx context.Context, id, operationID, destination str
 	if r.Active == nil && spendable(r.Remaining) != nil {
 		// Nothing runs and its allowance can start nothing: refuse before
 		// recording intent, as a start that ended does (ADR 0067).
-		return r, &StartRefused{Reason: reasonSpent, Ended: true}
+		ended := refusedSpent()
+		ended.Ended = true
+		return r, ended
 	}
 	// The move's visit carries the execution's arguments; refuse them before
 	// recording intent, so the session can still be stopped and removed.
@@ -315,7 +317,9 @@ func (c *Coordinator) abandon(ctx context.Context, r Record, index int, refused 
 		return r, err
 	}
 	if refused != nil {
-		return r, &StartRefused{Reason: refused.Reason, Ended: true}
+		ended := *refused
+		ended.Ended = true
+		return r, &ended
 	}
 	return r, ErrDeadlinePassed
 }
@@ -478,7 +482,7 @@ func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index in
 			// no destination can start, and drive ends the move before any
 			// placement is asked to prepare it.
 			if spendable(r.Remaining) != nil {
-				return r, &StartRefused{Reason: reasonSpent}
+				return r, refusedSpent()
 			}
 			// Without a kept conversation the visit starts again from the
 			// retained workspace, with no thread or checkpoint.
@@ -499,7 +503,7 @@ func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index in
 			return r, err
 		}
 		if spendable(op.Launch.Allowances) != nil {
-			return r, &StartRefused{Reason: reasonSpent}
+			return r, refusedSpent()
 		}
 		p, ok := c.placement(op.Destination)
 		if !ok {

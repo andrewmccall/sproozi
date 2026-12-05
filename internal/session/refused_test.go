@@ -215,6 +215,9 @@ func TestMoveOfASpentAllowanceEndsIdle(t *testing.T) {
 	move := uuid.NewString()
 	r, err = c.Move(t.Context(), r.ID, move, testLocal)
 	requireEnded(t, err, reasonSpent)
+	if strings.Contains(err.Error(), "placement") {
+		t.Fatalf("the coordinator's refusal blames the placement: %v", err)
+	}
 	checkAbandoned(t, c, r, nil, nil)
 	if !r.Abandoned(move) || len(r.Visits) != 2 || r.Remaining[testCapability].Units != (Limit{Bounded: true, Value: 0}) {
 		t.Fatalf("spent move: abandoned %t, visits %d, remaining %+v", r.Abandoned(move), len(r.Visits), r.Remaining)
