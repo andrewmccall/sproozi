@@ -46,7 +46,10 @@ const (
 )
 
 const maxModelBodyBytes = 1 << 20
-const responsesPath = "/v1/responses"
+const (
+	responsesPath       = "/v1/responses"
+	chatCompletionsPath = "/v1/chat/completions"
+)
 
 // HandlerConfig holds all dependencies for Handler.
 type HandlerConfig struct {
@@ -125,14 +128,13 @@ type requestStreamCheck struct {
 	Stream bool `json:"stream"`
 }
 
-// requestTokenBounds captures the bounded output-token fields used by the
-// OpenAI chat-completions and responses APIs. A pointer distinguishes an
-// omitted field from a field explicitly set to zero, although both result in
-// a conservative reservation of all remaining policy capacity.
-type requestTokenBounds struct {
-	MaxTokens           *int64 `json:"max_tokens"`
-	MaxCompletionTokens *int64 `json:"max_completion_tokens"`
-	MaxOutputTokens     *int64 `json:"max_output_tokens"`
+// outputBoundFields are the request body fields that bound each operation's
+// output, keyed by its inspected path. A field another operation uses bounds
+// nothing, because the provider does not apply it to this one.
+var outputBoundFields = map[string][]string{
+	anthropicMessagesPath: {"max_tokens"},
+	responsesPath:         {"max_output_tokens"},
+	chatCompletionsPath:   {"max_completion_tokens", "max_tokens"},
 }
 
 // responseUsage is deliberately strict: a successful inference response must
@@ -165,6 +167,16 @@ type openAIErrorDetail struct {
 	Message string `json:"message"`
 	Type    string `json:"type"`
 	Code    string `json:"code"`
+}
+
+// modelCallLimit is how long a model call may stream past the inspected
+// connection's request deadline: the policy's limit, or zero for the gateway
+// maximum, which the policy can only lower.
+func modelCallLimit(identity *gateway.ExecutionGrant) time.Duration {
+	if seconds := identity.Policy.Spec.MaxModelCallSeconds; seconds != nil && *seconds > 0 {
+		return time.Duration(*seconds) * time.Second
+	}
+	return 0
 }
 
 // ServeHTTP implements http.Handler. It validates the request, enforces capability
@@ -268,11 +280,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.forward(w, r, e, identity, limits, bodyBytes, providerAuth, nil)
 		return
 	}
-	// A model call may stream past the inspected connection's request
-	// deadline, up to the gateway maximum, which the policy can only lower.
-	var limit time.Duration
-	if seconds := identity.Policy.Spec.MaxModelCallSeconds; seconds != nil && *seconds > 0 {
-		limit = time.Duration(*seconds) * time.Second
+	// A self-contained request with an output bound reserves a bounded
+	// amount and may run alongside other bounded calls; any other request
+	// reserves all remaining capacity and runs alone.
+	plan, err := h.planReservation(bodyBytes, r.URL.Path, limits)
+	if err != nil {
+		h.deny(r.Context(), w, e, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_field")
+		return
 	}
 	// A stopping gateway refuses new calls and settles the ones in flight.
 	leave, open := h.Config.Drain.enter()
@@ -281,7 +295,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer leave()
-	callCtx, endCall := proxytransport.ExtendModelCall(ctx, limit)
+	callCtx, endCall := proxytransport.ExtendModelCall(ctx, modelCallLimit(identity))
 	defer endCall()
 	if h.Config.Drain != nil {
 		var stop context.CancelCauseFunc
@@ -289,12 +303,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer stop(context.Canceled)
 		defer context.AfterFunc(h.Config.Drain.ctx, func() { stop(errGatewayStopping) })()
 	}
-	// Reserve capacity atomically before forwarding. A self-contained request
-	// with an output bound reserves a bounded amount and may run alongside
-	// other bounded calls; any other request reserves all remaining capacity
-	// and runs alone. The ledger can recover the reservation if this gateway
-	// stops without settling it.
-	plan := h.planReservation(bodyBytes, limits)
+	// Reserve capacity atomically before forwarding. The ledger can recover
+	// the reservation if this gateway stops without settling it.
 	call := &modelCall{h: h, ctx: callCtx, w: w, r: r, e: e, limits: limits,
 		plan: plan, body: bodyBytes, stream: check.Stream}
 	call.claim()
@@ -518,20 +528,29 @@ func invalidTokenUsage(
 			usageResp.Usage.CompletionTokens == nil))
 }
 
-func requestTokenEstimate(body []byte) int64 {
-	var request requestTokenBounds
+// requestTokenEstimate is the largest output bound the request states in
+// fields and the field that states it, or 0 when it states none. A bound it
+// cannot read as an integer bounds nothing, so the call reserves all
+// remaining capacity.
+func requestTokenEstimate(body []byte, fields []string) (estimate int64, field string) {
+	var request map[string]json.RawMessage
 	if err := json.Unmarshal(body, &request); err != nil {
-		return 0
+		return 0, ""
 	}
-	var estimate int64
-	for _, bound := range []*int64{
-		request.MaxTokens, request.MaxCompletionTokens, request.MaxOutputTokens,
-	} {
-		if bound != nil && *bound > estimate {
-			estimate = *bound
+	for _, name := range fields {
+		raw, present := request[name]
+		if !present || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			continue
+		}
+		var bound int64
+		if json.Unmarshal(raw, &bound) != nil {
+			return 0, ""
+		}
+		if bound > estimate {
+			estimate, field = bound, name
 		}
 	}
-	return estimate
+	return estimate, field
 }
 
 // unambiguousJSON rejects request bodies whose meaning depends on the parser.

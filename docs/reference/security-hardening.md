@@ -449,8 +449,9 @@ This section is the reference for how budget limits behave. Field syntax is in
 The deployed gateway stores reservations atomically in Kubernetes, keyed by Run
 UID and capability. Before a model call, the gateway reserves capacity:
 
-- A self-contained request with an output bound (`max_tokens`,
-  `max_completion_tokens` or `max_output_tokens`) makes a
+- A self-contained request with its operation's output bound (Anthropic
+  Messages' `max_tokens`, Responses' `max_output_tokens`, or chat completions'
+  `max_completion_tokens` or `max_tokens`) makes a
   [bounded reservation](../../GLOSSARY.md#bounded-reservation): its bytes plus
   the output bound in units and, under a cost limit, its bytes at the highest
   input or cache-write rate plus the output bound at the output rate. Claude

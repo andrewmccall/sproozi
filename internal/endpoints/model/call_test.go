@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,9 +18,9 @@ func TestPlanReservationBoundsSelfContainedRequests(t *testing.T) {
 		InputMicrosPerMillionTokens: 3_000_000, CachedInputMicrosPerMillionTokens: 300_000,
 		CacheWrite5mMicrosPerMillionTokens: 3_750_000, OutputMicrosPerMillionTokens: 15_000_000})}}})
 	body := []byte(`{"model":"m","max_tokens":1000,"messages":[{"role":"user","content":"hi"}]}`)
-	plan := h.planReservation(body, api.EndpointBudget{MaxUnits: 100_000, MaxCostMicros: 1_000_000})
+	plan, err := h.planReservation(body, anthropicMessagesPath, api.EndpointBudget{MaxUnits: 100_000, MaxCostMicros: 1_000_000})
 	// ceil((75 × 3.75 + 1000 × 15) micro-dollars) = 15282.
-	if !plan.bounded || !plan.sizable || plan.units != int64(len(body))+1000 || plan.costMicros != 15282 {
+	if err != nil || !plan.bounded || !plan.sizable || plan.units != int64(len(body))+1000 || plan.costMicros != 15282 {
 		t.Fatalf("plan = %+v for %d bytes", plan, len(body))
 	}
 	for name, unbounded := range map[string]string{
@@ -34,7 +35,12 @@ func TestPlanReservationBoundsSelfContainedRequests(t *testing.T) {
 		"chat remote image":         `{"model":"m","max_tokens":10,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://example.test/a.png"}}]}]}`,
 		"nested tool result":        `{"model":"m","max_tokens":10,"messages":[{"role":"user","content":[{"type":"tool_result","content":[{"type":"document","source":{"type":"file","file_id":"f"}}]}]}]}`,
 	} {
-		if plan := h.planReservation([]byte(unbounded), api.EndpointBudget{MaxUnits: 100}); plan.bounded || plan.units != 0 {
+		// Each body carries the output bound of the operation it is planned for.
+		path := anthropicMessagesPath
+		if strings.Contains(unbounded, "max_output_tokens") {
+			path = responsesPath
+		}
+		if plan, err := h.planReservation([]byte(unbounded), path, api.EndpointBudget{MaxUnits: 100}); err != nil || plan.bounded || plan.units != 0 {
 			t.Errorf("%s: plan = %+v, want all remaining capacity", name, plan)
 		}
 	}

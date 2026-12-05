@@ -205,6 +205,7 @@ the OpenAI body only; the Anthropic body has no code field:
 | Data after the body's one JSON value | 400 `trailing_data` | `request body must be exactly one JSON value; remove the data after it` |
 | A body that repeats a key, or has keys that differ only by case in the request, its messages or their content blocks | 400 `ambiguous_json` | `request body must be one JSON value without duplicate keys; the keys of the request, its messages and their content blocks are compared without case` |
 | `stream` other than omitted, `null`, `true` or `false`, such as `"true"` or `1` | 400 `invalid_field` | `request body field stream must be a boolean` |
+| An output bound so large that it plus the request's bytes exceeds 2^63 − 1, so no reservation can hold it | 400 `invalid_field` | `request body field max_tokens is too large`, naming the operation's largest output bound |
 | `background` other than omitted, `null` or `false` | 400 `unsupported_request` | `background responses are not supported by the model gateway; background must be omitted or the boolean false` |
 | `n` other than omitted, `null` or a JSON number equal to 1, such as `1`, `1.0` or `1e0` (a quoted `"1"`, 0 and 128 are refused) | 400 `unsupported_request` | `n must be 1 (or omitted): the model gateway bounds one output per request; send one request per output` |
 | `best_of` other than omitted, `null` or a JSON number equal to 1, as for `n` | 400 `unsupported_request` | `best_of must be 1 (or omitted): the model gateway bounds one output per request; send one request per output` |
@@ -375,8 +376,7 @@ An interrupted call is charged an estimate, never more than its
 - **Output.** The larger of the visible output bytes the harness received,
   counted as one token each, and 250 tokens for each second since the request
   was fully written to the provider, but no more than the request's output
-  bound (`max_tokens`, `max_completion_tokens` or `max_output_tokens`), when it
-  has one. The seconds count from the response headers only if the transport
+  bound, when it has one. The seconds count from the response headers only if the transport
   doesn't report the write. Visible output is the streamed text, tool-call
   arguments and thinking; a call interrupted before its headers has none. On
   Anthropic, once `message_delta` has reported the exact output, the output is
@@ -578,7 +578,10 @@ of the 502 in either case (for OpenAI, code `gateway_stopping`).
 
 Before forwarding a call, the gateway reserves what it may use. A
 [bounded reservation](../../GLOSSARY.md#bounded-reservation) applies when the
-request is self-contained and carries an output bound:
+request is self-contained and carries its operation's output bound: Anthropic
+Messages' `max_tokens`, Responses' `max_output_tokens`, or chat completions'
+`max_completion_tokens` or `max_tokens`, the larger if it sends both. Another
+operation's field bounds nothing, because the provider doesn't apply it:
 
 - **Units:** the request's bytes plus its output bound. A token is at least one
   byte, so the bytes bound the input.

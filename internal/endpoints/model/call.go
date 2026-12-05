@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"slices"
@@ -92,12 +93,18 @@ type reservationPlan struct {
 }
 
 // planReservation bounds a self-contained request with an output bound. A
-// token is at least one byte, so request bytes bound its input.
-func (h *Handler) planReservation(body []byte, limits sprooziv1alpha1.EndpointBudget) reservationPlan {
-	plan := reservationPlan{outputBound: requestTokenEstimate(body), sizable: !unsizableReference(body)}
+// token is at least one byte, so request bytes bound its input. It refuses an
+// output bound that cannot be added to the request bytes, which no reservation
+// or estimate of the call could hold.
+func (h *Handler) planReservation(body []byte, path string, limits sprooziv1alpha1.EndpointBudget) (reservationPlan, error) {
+	outputBound, field := requestTokenEstimate(body, outputBoundFields[path])
+	if outputBound > math.MaxInt64-int64(len(body)) {
+		return reservationPlan{}, fmt.Errorf("request body field %s is too large", field)
+	}
+	plan := reservationPlan{outputBound: outputBound, sizable: !unsizableReference(body)}
 	plan.bounded = plan.sizable && plan.outputBound > 0 && !providerTools(body)
 	if !plan.bounded {
-		return reservationPlan{outputBound: plan.outputBound, sizable: plan.sizable}
+		return reservationPlan{outputBound: plan.outputBound, sizable: plan.sizable}, nil
 	}
 	plan.units = int64(len(body)) + plan.outputBound
 	if limits.MaxCostMicros > 0 {
@@ -105,11 +112,11 @@ func (h *Handler) planReservation(body []byte, limits sprooziv1alpha1.EndpointBu
 		cost, err := modelPrice.Cost(price.Tokens{Category: highestInputRate(modelPrice), Count: int64(len(body))},
 			price.Tokens{Category: price.Output, Count: plan.outputBound})
 		if err != nil || cost <= 0 {
-			return reservationPlan{outputBound: plan.outputBound, sizable: plan.sizable}
+			return reservationPlan{outputBound: plan.outputBound, sizable: plan.sizable}, nil
 		}
 		plan.costMicros = cost
 	}
-	return plan
+	return plan, nil
 }
 
 // highestInputRate is the input-side category the price rates highest of

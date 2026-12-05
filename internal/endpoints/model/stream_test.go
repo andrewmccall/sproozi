@@ -186,8 +186,15 @@ type streamGateway struct {
 // anthropicGateway routes the Messages handler with shared accounting.
 func anthropicGateway(t *testing.T, limits api.EndpointBudget, client *http.Client, now func() time.Time) *streamGateway {
 	t.Helper()
+	return anthropicGatewayPriced(t, limits, client, now, anthropicFixturePricing())
+}
+
+// anthropicGatewayPriced is anthropicGateway with the administrator's pricing.
+func anthropicGatewayPriced(t *testing.T, limits api.EndpointBudget, client *http.Client, now func() time.Time,
+	pricing *model.PricingTable) *streamGateway {
+	t.Helper()
 	g := &streamGateway{tracker: budget.NewTracker(), audit: &captureWriter{}, logs: &bytes.Buffer{}, account: anthropicAccount}
-	h := model.NewAnthropicHandler(model.HandlerConfig{Pricing: anthropicFixturePricing(),
+	h := model.NewAnthropicHandler(model.HandlerConfig{Pricing: pricing,
 		ProviderAuth: modelauth.AnthropicAPIKey{Key: testAnthropicSecret}, UpstreamURL: testModelUpstream,
 		HTTPClient: client, AuditLogger: g.audit, Logger: slog.New(slog.NewTextHandler(g.logs, nil)), Now: now})
 	identity := testExecutionGrant()
@@ -457,12 +464,16 @@ func TestStreamIsCutAtItsReservation(t *testing.T) {
 // writes, on a model priced without a cache-write rate, is cut at once, as
 // settlement and an interrupt charge such usage the whole reservation. Under
 // a cost cap Anthropic admission refuses provider-run tools, so the request is
-// unbounded because its output bound is too large to price.
+// unbounded because its output bound, 2^62 tokens at two micro-dollars each,
+// is too large to price, though its units are not too large to reserve.
 func TestUnpricedUsageCutsAnUnboundedCall(t *testing.T) {
 	provider, client := newPipeProvider()
-	g := anthropicGateway(t, api.EndpointBudget{MaxUnits: 1_000_000, MaxCostMicros: 1_000_000}, client, fixedClock())
+	rates := anthropicFixtureRates()
+	rates.OutputMicrosPerMillionTokens = 2_000_000
+	g := anthropicGatewayPriced(t, api.EndpointBudget{MaxUnits: 1_000_000, MaxCostMicros: 1_000_000}, client, fixedClock(),
+		fixturePricing(rates))
 	recorder, cancel, done := g.start("/v1/messages",
-		`{"model":"claude-fixture","max_tokens":9223372036854775807,"stream":true,"messages":[{"role":"user","content":"list"}]}`)
+		`{"model":"claude-fixture","max_tokens":4611686018427387904,"stream":true,"messages":[{"role":"user","content":"list"}]}`)
 	defer cancel()
 	upstream := <-provider.requests
 	events := fixtureEvents(t, "anthropic-thinking-tool-use.sse")

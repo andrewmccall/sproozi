@@ -200,3 +200,35 @@ func TestAnthropicDeniesUnpricedModelBeforeInference(t *testing.T) {
 		t.Fatalf("status=%d calls=%d", response.Code, calls.Load())
 	}
 }
+
+// An output bound so large that its bounded reservation cannot be represented
+// is an invalid request: it is refused before anything is reserved, naming
+// the field, rather than answered as a budget refusal.
+func TestOutputBoundTooLargeToReserveIsInvalidRequest(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, anthropicSuccess)
+	}))
+	defer upstream.Close()
+	tracker := budget.NewTracker()
+	h := model.NewAnthropicHandler(model.HandlerConfig{ProviderAuth: modelauth.AnthropicAPIKey{Key: testAnthropicSecret},
+		UpstreamURL: upstream.URL, HTTPClient: upstream.Client(), AuditLogger: audit.NewLogger(io.Discard)})
+	routes := gateway.Dispatcher{model.AnthropicAuthority: {Capability: api.CapabilityModelInference, Handler: h, Budgets: tracker}}
+	req := httptest.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages",
+		strings.NewReader(`{"model":"claude-fixture","max_tokens":9223372036854775807,"messages":[{"role":"user","content":"hi"}]}`))
+	req = req.WithContext(gateway.WithIdentity(req.Context(), testExecutionGrant()))
+	w := httptest.NewRecorder()
+	routes.ServeHTTP(w, req)
+	var reply struct {
+		Error struct{ Message, Type string } `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &reply)
+	if w.Code != http.StatusBadRequest || reply.Error.Type != "invalid_request_error" ||
+		!strings.Contains(reply.Error.Message, "max_tokens") || calls.Load() != 0 {
+		t.Fatalf("status=%d upstream calls=%d body=%s", w.Code, calls.Load(), w.Body.String())
+	}
+	if state := observedState(t, tracker, testRunUID+"/model.inference"); state != (budget.State{}) {
+		t.Fatalf("budget state = %+v, want nothing reserved or charged", state)
+	}
+}

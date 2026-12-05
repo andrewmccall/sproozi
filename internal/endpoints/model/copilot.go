@@ -16,7 +16,7 @@ const (
 // that serve them: OpenAI Responses, Anthropic Messages and chat completions.
 var copilotRoutes = map[string]string{
 	"/responses":        responsesPath,
-	"/chat/completions": "/v1/chat/completions",
+	"/chat/completions": chatCompletionsPath,
 }
 
 // copilot serves one Copilot model API host. Model calls pass through the
