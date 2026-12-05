@@ -19,6 +19,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/diagnose"
+	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/gateway/routetest"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
@@ -184,8 +185,18 @@ func receivePack(ref string, pack []byte) []byte {
 	return append([]byte(pktLine(command)+"0000"), pack...)
 }
 
-const modelHeaders = "Content-Type: application/json\r\nAuthorization: Bearer " + routetest.ProviderCredential +
-	"\r\nChatGPT-Account-Id: acct\r\nCopilot-Integration-Id: copilot-developer-cli\r\n"
+// modelHeaders carries provider's own credential: the leak guard refuses one
+// provider's credential on another provider's routes, so each has its own.
+func modelHeaders(provider string) string {
+	return "Content-Type: application/json\r\nAuthorization: Bearer " + routetest.ProviderCredential + "-" + provider +
+		"\r\nChatGPT-Account-Id: acct\r\nCopilot-Integration-Id: copilot-developer-cli\r\n"
+}
+
+var (
+	anthropicHeaders = modelHeaders(modelgateway.ProviderAnthropic)
+	copilotHeaders   = modelHeaders(modelgateway.ProviderCopilot)
+	openAIHeaders    = modelHeaders(modelgateway.ProviderOpenAI)
+)
 
 // A client that sends a chunked body reaches every handler family, and each
 // upstream request is framed by the gateway's own transport, with no trailer
@@ -212,11 +223,11 @@ func TestChunkedRequestsReachEveryUpstreamFramedByTheGateway(t *testing.T) {
 			[]byte(`{"query":"query RepositoryInfo($owner: String!, $name: String!) { repository(owner: $owner, name: $name) ` +
 				`{ id name owner { login } defaultBranchRef { name } } }","variables":{"owner":"owner","name":"repo"}}`),
 			false, false},
-		{"Anthropic messages", "api.anthropic.com", "/v1/messages", modelHeaders,
+		{"Anthropic messages", "api.anthropic.com", "/v1/messages", anthropicHeaders,
 			[]byte(`{"model":"claude-fixture","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`), false, false},
-		{"Copilot", "api.individual.githubcopilot.com", "/chat/completions", modelHeaders,
+		{"Copilot", "api.individual.githubcopilot.com", "/chat/completions", copilotHeaders,
 			[]byte(`{"model":"gpt-fixture","messages":[{"role":"user","content":"hi"}]}`), false, false},
-		{"ChatGPT backend", "chatgpt.com", "/backend-api/codex/responses", modelHeaders + "Accept: text/event-stream\r\n",
+		{"ChatGPT backend", "chatgpt.com", "/backend-api/codex/responses", openAIHeaders + "Accept: text/event-stream\r\n",
 			[]byte(`{"model":"gpt-fixture","stream":true,"store":false}`), false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -256,7 +267,7 @@ func TestChunkedRequestsKeepEveryCheckAndBound(t *testing.T) {
 		{"push to a branch the run does not own", "github.com", "/" + repository + ".git/git-receive-pack",
 			"Content-Type: application/x-git-receive-pack-request\r\n",
 			receivePack("refs/heads/main", []byte("PACKopaque")), http.StatusForbidden},
-		{"model body past 1 MiB", "api.anthropic.com", "/v1/messages", modelHeaders,
+		{"model body past 1 MiB", "api.anthropic.com", "/v1/messages", anthropicHeaders,
 			[]byte(`{"model":"claude-fixture","max_tokens":1,"messages":[{"role":"user","content":"` +
 				strings.Repeat("a", 1<<20) + `"}]}`), http.StatusRequestEntityTooLarge},
 		{"pull request body past 1 MiB", "api.github.com", "/repos/" + repository + "/pulls",
@@ -289,7 +300,8 @@ func TestReadOnlyRoutesSendNoBody(t *testing.T) {
 		{"Copilot account read", "api.github.com", "/copilot_internal/user"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			status, reply := sendChunked(t, address, tc.host, http.MethodGet, tc.path, modelHeaders, []byte("smuggled body"))
+			status, reply := sendChunked(t, address, tc.host, http.MethodGet, tc.path, copilotHeaders,
+				[]byte("smuggled body"))
 			received := u.taken()
 			if len(received) == 0 {
 				t.Fatalf("no upstream request; the gateway answered %d %q", status, reply)
@@ -313,9 +325,9 @@ func TestHopByHopHeadersReachNoUpstream(t *testing.T) {
 		{"Kubernetes", "kubernetes.default.svc", http.MethodGet, "/api/v1/namespaces/" + routetest.Namespace + "/pods", ""},
 		{"git", "github.com", http.MethodGet, "/" + routetest.Repository + ".git/info/refs?service=git-upload-pack", ""},
 		{"egress destination", routetest.EgressHost, http.MethodGet, "/package", ""},
-		{"OpenAI protocol", "api.openai.com", http.MethodPost, "/v1/responses", modelHeaders},
-		{"ChatGPT backend", "chatgpt.com", http.MethodPost, "/backend-api/codex/responses", modelHeaders},
-		{"Copilot account relay", "api.github.com", http.MethodGet, "/copilot_internal/user", modelHeaders},
+		{"OpenAI protocol", "api.openai.com", http.MethodPost, "/v1/responses", openAIHeaders},
+		{"ChatGPT backend", "chatgpt.com", http.MethodPost, "/backend-api/codex/responses", openAIHeaders},
+		{"Copilot account relay", "api.github.com", http.MethodGet, "/copilot_internal/user", copilotHeaders},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := []byte(`{"model":"gpt-5.3-codex","stream":true,"store":false,"input":[]}`)

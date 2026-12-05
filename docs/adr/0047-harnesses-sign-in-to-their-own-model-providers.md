@@ -82,6 +82,33 @@ would have to be repeated for each new harness.
   forwarding routes. So a run that presents more than 64 sign-in values, for
   example through many refreshes, or one longer than 8 KiB, loses its other
   requests; nothing the guard refused before is now allowed.
+
+  Extended 2026-12-05: the guard checked nothing on a forwarding route, so a
+  credential a run sent to one provider could be sent to another provider's
+  forwarding route, as that provider's credential or in the body. Each
+  forwarding route now names its provider (`gateway.Route.ProviderCredential`,
+  set from the provider table's `Name`), and a remembered value belongs to
+  the first provider it was sent to rather than to a route. Every forwarding
+  route of one provider shares its sign-in: OpenAI's API and the `chatgpt.com`
+  backend; Copilot's three plan hosts and its account routes on
+  `api.github.com`; Anthropic's one API host. On a forwarding route the guard
+  now refuses another provider's value in the credential headers, the URL,
+  other headers and the body, as it does on every other route; the
+  provider's own values pass, and a new value is remembered for it. The
+  `api.github.com` routes outside Copilot's account prefixes forward nothing,
+  so Copilot's token is still refused in a pull request there. Past the
+  bounds, a provider's remembered values keep working on its routes, another
+  provider's are refused there and a new value is refused. A body is checked
+  only when the run holds another provider's value, with the same streaming
+  check as other routes: nothing is buffered beyond the last 8 KiB − 1
+  bytes, and the whole body is checked however long; the model handler and
+  relays refuse a stopped body with `credential_leak_denied`, recorded
+  without the value. Still accepted: a value is recognized only after it has
+  been sent once, so a value sent first to the wrong provider belongs to that
+  provider and the harness's own calls with it are then refused; a
+  compressed request body is checked as sent, before the gateway decodes it,
+  so a value inside one is not recognized; encoded or split values and
+  uninspected traffic get past it as before.
 - **Budgets keep counting tokens.** Reservations, settlement and the optional
   pricing table are unchanged for every mechanism.
 - **MCP, GitHub and destination credentials stay on the gateway.**

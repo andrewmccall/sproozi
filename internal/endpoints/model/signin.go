@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"path"
@@ -87,6 +88,10 @@ func (h *Relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := readBounded(r.Body, maxRelayRequestBytes)
+	if errors.Is(err, gateway.ErrCredentialLeak) {
+		h.refuse(r.Context(), w, e, http.StatusForbidden, err.Error())
+		return
+	}
 	if err != nil {
 		h.refuse(r.Context(), w, e, http.StatusRequestEntityTooLarge, "relayed request exceeds gateway limit")
 		return

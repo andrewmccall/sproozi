@@ -30,7 +30,7 @@ func TestLeakGuardRecordNeverContainsTheCredential(t *testing.T) {
 			journal := diagnose.NewJournal(stdout, diagnose.Limits{})
 			ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 			guard := gateway.NewLeakGuard(gateway.Dispatcher{
-				providerAuthority: {Capability: api.CapabilityModelInference, Handler: ok, ProviderCredential: true, AuditLogger: journal},
+				providerAuthority: {Capability: api.CapabilityModelInference, Handler: ok, ProviderCredential: fixtureProvider, AuditLogger: journal},
 				otherAuthority:    {Capability: api.CapabilityNetworkEgress, Handler: ok, AuditLogger: journal},
 			}, nil)
 			grant := leakGrant(fixtureExecutionUID)

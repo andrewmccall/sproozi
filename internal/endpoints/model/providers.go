@@ -167,7 +167,8 @@ func (p Provider) HasAPIAuthority() bool {
 // provider's API authority, or every model authority of a provider with no
 // API authority, such as Copilot, with its account requests. When auth
 // forwards the harness's own sign-in, every model authority and the account
-// requests forward it, and the sign-in relay serves its sign-in and refresh.
+// requests forward it, named for the provider so the leak guard treats them
+// as one sign-in, and the sign-in relay serves its sign-in and refresh.
 // No other authority is served: an authority outside the table has no route,
 // and a provider without a credential has none.
 func (p Provider) Routes(auth modelauth.Authenticator, c RouteConfig) []ServedRoute {
@@ -177,8 +178,11 @@ func (p Provider) Routes(auth modelauth.Authenticator, c RouteConfig) []ServedRo
 	forwards := auth.Mode() == modelauth.WorkloadMode
 	apiRoute := p.HasAPIAuthority()
 	route := func(handler http.Handler, credential bool) gateway.Route {
-		return gateway.Route{Capability: api.CapabilityModelInference, Tier: audit.TierSemantic, Handler: handler,
-			ProviderCredential: credential}
+		r := gateway.Route{Capability: api.CapabilityModelInference, Tier: audit.TierSemantic, Handler: handler}
+		if credential {
+			r.ProviderCredential = p.Name
+		}
+		return r
 	}
 	var served []ServedRoute
 	for _, m := range p.Models {
