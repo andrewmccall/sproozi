@@ -193,7 +193,13 @@ don't accept Copilot tasks yet.
 | `claude-code` | One same-UUID primary project transcript | Fresh prompt/tool/Stop hooks plus a settled transcript with paired foreground Bash, MCP and `Skill` calls, including Bash and MCP calls that failed |
 | `copilot` | One `session-state/<id>/events.jsonl` journal, for the ID the supervisor chose with `--session-id` | The main agent's last `assistant.turn_end` after an answer with no tool requests, every tool finished and no error or abort after it, once terminal input has settled ([ADR 0048](../adr/0048-github-copilot-cli-is-a-managed-harness.md)) |
 
-The supervisor owns the PTY across attachment disconnects. It uses the installed
+The supervisor owns the PTY across attachment disconnects. On Linux it runs
+as the only child of the agent container's PID 1, the same `native-session`
+binary, which forwards SIGTERM and SIGINT to it, continues it if it is
+stopped, reaps every process the harness leaves behind and exits with the
+supervisor's status. The checkpoint helper, PID 1 of its own container,
+reaps the same way ([ADR 0094](../adr/0094-the-agent-containers-pid-1-reaps-and-the-supervisor-is-its-child.md)).
+It uses the installed
 client without an exact-version check. The
 [recorded round trips](../../test/acceptance/reports/verified-session-mobility.md)
 used Codex 0.161.0 and Claude Code 2.1.27; movement hasn't been re-recorded with

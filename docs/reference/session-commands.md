@@ -166,6 +166,17 @@ mode for codex sessions; remove --sandbox`. The refused flags are:
 | --- | --- |
 | `codex` | `--sandbox`, `-s`, `--ask-for-approval`, `-a`, `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--approve-for-me`, `--full-auto`, `--cd`, `-C`, `--worktree`, `--oss`, `--local-provider`, `--profile`, `-p`, `--remote`, `--remote-auth-token-env`, `--no-daemon`, `--no-alt-screen`; `-c`/`--config` for `developer_instructions`, `instructions`, `model_instructions_file`, `experimental_instructions_file`, `model_provider`, `model_providers`, `mcp_servers` (every connection, approved or control), `projects`, `sandbox_mode`, `sandbox_workspace_write`, `approval_policy`, `approvals_reviewer`, `check_for_update_on_startup`, `profile`, `profiles`, `notice`, the keys below them and a table that holds one, however TOML quotes, escapes or spaces the key; a `-c` value that is not a TOML key followed by `=` |
 | `claude-code` | `--permission-mode`, `--permission-prompts`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--tools`, `--allowedTools`, `--allowed-tools`, `--mcp-config`, `--strict-mcp-config`, `--plugin-dir`, `--plugin-url`, `--settings`, `--setting-sources`, `--bare`, `--safe-mode`, `--restricted`, `--system-prompt`, `--system-prompt-file`, `--append-system-prompt`, `--append-system-prompt-file`, `--resume`, `-r`, `--continue`, `-c`, `--session-id`, `--fork-session`, `--from-pr`, `--teleport`, `--no-session-persistence`, `--print`, `-p`, `--output-format`, `--input-format`, `--remote-control`, `--cloud`, `--environment`, `--bg`, `--background`, `--desktop`, `--tmux`, `--worktree`, `-w` |
+| `copilot` | `--allow-all`, `--yolo`, `--allow-all-tools`, `--allow-all-paths`, `--allow-all-urls`, `--additional-mcp-config`, `--disable-mcp-server`, `--mcp-github-auth`, `--plugin-dir`, `--bash-env`, `--disable-builtin-mcps`, `--enable-all-github-mcp-tools`, `--no-custom-instructions`, `--no-auto-update`, `--no-bash-env`, `--trust-folder`, `--add-github-mcp-tool`, `--add-github-mcp-toolset`, `--resume`, `-r`, `--continue`, `--session-id`, `--connect`, `--prompt`, `-p`, `--output-format`, `--stream`, `--share`, `--acp`, `--remote`, `--remote-export`, `--silent`, `-s`, `--share-gist` |
+
+A long flag is refused with or without `=VALUE`, even one that takes no
+value. A single-dash argument with more than one character after the dash,
+such as `-cp` or `-mNAME`, is refused whatever it holds, because the agent
+reads it as several short options or as an option and its value: write each
+short option as a separate argument and give a value as the next argument
+(`-c -p`, `-m NAME`), and each is then judged on its own. A value or prompt
+of that form, such as `-10`, is refused too. An abbreviated long flag
+such as `--cont` is not refused: none of the pinned agent programs expands it
+to `--continue`; each rejects it as an unknown option.
 
 A second `--` is refused too, and so is `-c`, `--config`, `--model` or Codex
 `-m` given as a separate argument whose value begins with `-` or is missing:

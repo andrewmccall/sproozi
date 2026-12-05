@@ -88,6 +88,14 @@ forbids for contradicted records.
    settings, such as its native image, does the placement refuse the old
    record, and then it refuses every operation on it, not only the start.
 
+Corrected 2026-12-05: a user's `-c=KEY=VALUE`, `-cKEY=VALUE` and `-mNAME`
+are refused before their key or model is read: every single-dash argument
+with more than one character after the dash is refused, for every managed harness, so
+that a cluster of short options cannot hide a refused one
+([ADR 0033](0033-harness-arguments-from-the-command-line.md), correction of
+the same date). An override is written `-c KEY=VALUE` or `--config=KEY=VALUE`,
+and is then read as decision 1 describes.
+
 ## Alternatives
 
 - **Control only the MCP names Sproozi renders.** It keeps a user's own
