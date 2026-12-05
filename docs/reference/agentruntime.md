@@ -181,10 +181,10 @@ Set exactly one source:
 
 | Field | Meaning |
 | --- | --- |
-| `secretName` | A Secret in `sproozi-agents` holding the sign-in. You create it from a credential the provider issued you, such as the output of `claude setup-token`. |
+| `secretName` | A Secret in `sproozi-agents` holding the sign-in. You create it from a credential the provider issued you, such as the output of `claude setup-token`. Its name must start with the runtime's namespace and a dot, such as `team-a.claude-sign-in`, so that no other namespace's runtime can mount it; otherwise the run fails with `RuntimeInvalid`. |
 | `key` | Required with `secretName`. The controller mounts that key read-only at `/etc/sproozi/sign-in/<key>` in each workload container. For a managed session, name it after the harness's login file (`.credentials.json`, `auth.json` or `config.json`). |
 | `env` | Optional, with `secretName` only. Also sets the sign-in as this environment variable, such as `CLAUDE_CODE_OAUTH_TOKEN`. Variables the controller sets itself, such as `SSL_CERT_FILE` or `HTTPS_PROXY`, are refused. |
-| `claims` | Keep each named login in its own PersistentVolumeClaim, `sproozi-login-<harness>-<login>` in `sproozi-agents`. The controller creates a missing claim before the Pod and never deletes it, and mounts it read-write at `/etc/sproozi/sign-in`. Needs `clientConfig.harness`. |
+| `claims` | Keep each named login in its own PersistentVolumeClaim, `<namespace>.sproozi-login-<harness>-<login>` in `sproozi-agents`, where `<namespace>` is the runtime's. The controller creates a missing claim before the Pod, labelled `sproozi.com/login=true` and `sproozi.com/login-namespace=<namespace>`, never deletes it, and mounts it read-write at `/etc/sproozi/sign-in`. Needs `clientConfig.harness`. |
 | `claims.storageClassName` | Optional. The claims' StorageClass; empty uses the cluster default. |
 | `claims.accessMode` | Optional, default `ReadWriteOnce`. Sessions of one login on different nodes need `ReadWriteMany` and a StorageClass that supports it. |
 
@@ -224,7 +224,23 @@ signs in once with this cluster's store of its login.
 
 A session uses the login it was started with, `default` unless
 `sproozi run --login NAME` named another; an AgentRun has no session and uses
-`default`.
+`default`. Sessions of one login share its claim only within one namespace:
+runtimes in different namespaces use different claims and sign in separately
+([ADR 0084](../adr/0084-each-namespace-has-its-own-sign-ins.md)).
+
+Claims made before each namespace had its own, named
+`sproozi-login-<harness>-<login>`, are no longer mounted: the first session in
+each namespace signs in again. List the old claims, and delete them once no
+Pod uses them, with:
+
+```sh
+kubectl -n sproozi-agents get pvc -l 'sproozi.com/login=true,!sproozi.com/login-namespace'
+kubectl -n sproozi-agents delete pvc -l 'sproozi.com/login=true,!sproozi.com/login-namespace'
+```
+
+A Secret named without its runtime's namespace fails that runtime's new runs
+with `RuntimeInvalid`. Recreate it in `sproozi-agents` as `<namespace>.<name>`
+and set `secretName` to the new name.
 
 An AgentRun has no supervisor. For Claude Code, `claude-launch.py` (the stock
 example's launch) does the same: it copies `.credentials.json` from the store
@@ -257,11 +273,13 @@ inspects and counts every model call, and refuses the forwarded credential on
 any other inspected route. The agent can read its own sign-in.
 
 ```yaml
+metadata:
+  namespace: team-a
 spec:
   clientConfig:
     harness: claude-code
     signIn:
-      secretName: claude-sign-in
+      secretName: team-a.claude-sign-in
       key: token
       env: CLAUDE_CODE_OAUTH_TOKEN
 ```
