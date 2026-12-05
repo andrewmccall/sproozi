@@ -72,11 +72,10 @@ func ValidateExport(e Export, max int64) error {
 // stoppedVisit is the coordinator's evidence for a stopped execution, as an
 // export describes it: the last visit's launch, incarnation and sealed
 // receipt, the execution's thread, and its committed checkpoint. The
-// execution must be idle, with nothing pending, not cancelled, and a
-// checkpoint committed.
+// execution must be idle, which the coordinator holds only with nothing
+// pending and no cancellation, and have a checkpoint committed.
 func (o *Owner) stoppedVisit(rec *session.Record) (session.Stopped, []byte, error) {
-	if rec == nil || rec.Phase != session.PhaseIdle || rec.PendingOperation != "" || rec.CancelOperation != "" ||
-		rec.Checkpoint.Path == "" || len(rec.Visits) == 0 {
+	if rec == nil || rec.Phase != session.PhaseIdle || rec.Checkpoint.Path == "" || len(rec.Visits) == 0 {
 		return session.Stopped{}, nil, &profile.Rejection{Code: profile.CodeConflict}
 	}
 	last := rec.Visits[len(rec.Visits)-1]
