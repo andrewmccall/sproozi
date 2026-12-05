@@ -2,23 +2,13 @@ package workspace
 
 import (
 	"errors"
-	"io"
 	"strings"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
-// exec.Cmd copies a non-file Stdout with io.Copy, which would use a promoted
-// ReadFrom and skip the bounded Write.
-func TestBoundedBufferHoldsItsLimitThroughCopy(t *testing.T) {
-	b := &boundedBuffer{limit: 16}
-	_, err := io.Copy(b, struct{ io.Reader }{strings.NewReader(strings.Repeat("x", 100000))})
-	if !errors.Is(err, ErrByteLimit) || len(b.Bytes()) > 16 {
-		t.Errorf("100000 bytes into a 16-byte buffer: err=%v kept=%d", err, len(b.Bytes()))
-	}
-}
-
+// exec.Cmd copies Git's output through io.Copy (see internal/boundedio).
 func TestGitOutputOverTheLimitFailsWithErrByteLimit(t *testing.T) {
 	g := gitRunner{home: testutil.PrivateDir(t), limit: 16}
 	out, err := g.run(t.Context(), testutil.PrivateDir(t), "help", "-a")

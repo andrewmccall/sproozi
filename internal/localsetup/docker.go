@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 )
 
@@ -111,8 +112,11 @@ func (d Docker) prepareConfig() error {
 
 // Output runs one Docker CLI command and returns bounded stdout.
 func (d Docker) Output(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
-	var stdout, stderr bytes.Buffer
-	err := d.Stream(ctx, stdin, &limited{w: &stdout, n: 4 << 20}, &limited{w: &stderr, n: 16 << 10}, args...)
+	stdout, stderr := &boundedio.Buffer{Max: 4 << 20}, &boundedio.Buffer{Max: 16 << 10, Truncate: true}
+	err := d.Stream(ctx, stdin, stdout, stderr, args...)
+	if stdout.Exceeded() {
+		return "", errors.New("docker output exceeds 4 MiB")
+	}
 	if err != nil {
 		message := strings.TrimSpace(stderr.String())
 		if message == "" {
@@ -130,17 +134,4 @@ func (d Docker) Stream(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + d.Config, "LC_ALL=C", "DOCKER_BUILDKIT=1"}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	return cmd.Run()
-}
-
-type limited struct {
-	w io.Writer
-	n int
-}
-
-func (l *limited) Write(p []byte) (int, error) {
-	if len(p) > l.n {
-		return 0, errors.New("docker output exceeds bound")
-	}
-	l.n -= len(p)
-	return l.w.Write(p)
 }

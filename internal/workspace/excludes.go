@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 )
 
 // CaptureLocal is Capture for a workspace on the user's own machine. It also
@@ -79,12 +81,12 @@ func configPath(ctx context.Context, scope ...string) (string, error) {
 	args = append(args, "--no-includes", "--type=path", "--get", "core.excludesFile")
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = os.TempDir()
-	out := &boundedBuffer{limit: 8192}
-	stderr := &boundedBuffer{limit: 4096, truncate: true}
+	out := &boundedio.Buffer{Max: 8192}
+	stderr := &boundedio.Buffer{Max: 4096, Truncate: true}
 	cmd.Stdout = out
 	cmd.Stderr = stderr
 	err := cmd.Run()
-	if out.exceeded {
+	if out.Exceeded() {
 		return "", errors.New("workspace: core.excludesFile is longer than 8 KiB")
 	}
 	if err != nil {
