@@ -148,10 +148,6 @@ verify-mcp: ## Race-test the MCP and gateway packages, check examples/*/servers.
 	python3 hack/verify/mcp-live-test.py
 	python3 hack/mcp_tools_test.py
 
-.PHONY: verify-mcp-client
-verify-mcp-client: ## Load generated MCP config in the installed stock Codex CLI; no model request.
-	python3 hack/verify/mcp-client.py
-
 .PHONY: verify-harness-clients
 verify-harness-clients: ## Load generated MCP config in installed Codex, Claude Code, OpenCode and Copilot; no model request.
 	python3 hack/verify/harness-clients.py
