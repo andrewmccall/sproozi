@@ -293,13 +293,18 @@ func (l *loginSync) settled() {
 // part way, or it holds something else.
 var errStoreNotWhole = errors.New("the login store is not a whole login")
 
+// errStoreUnbounded is a store that is not a bounded regular file inside its
+// directory: one a harness grew past maxSignInBytes, or replaced.
+var errStoreUnbounded = errors.New("the login store is not a bounded regular file")
+
 // begin runs the first sync; settled starts the periodic one. A store that
-// holds no whole login starts the harness without one, rather than failing
-// the launch or giving it the store's bytes; its own sign-in then replaces
-// it. A store that cannot be read fails the launch.
+// holds no whole login, or is not a bounded regular file, starts the harness
+// without one, rather than failing the launch or giving it the store's
+// bytes; its own sign-in then replaces it. A store that cannot be read
+// fails the launch.
 func (l *loginSync) begin() error {
 	err := l.sync()
-	if errors.Is(err, errStoreNotWhole) {
+	if errors.Is(err, errStoreNotWhole) || errors.Is(err, errStoreUnbounded) {
 		l.diagnose("Started the harness without a sign-in: %v", err)
 		l.problem = err.Error()
 		l.mu.Lock()
@@ -531,10 +536,12 @@ func (l *loginSync) exchange(ctx context.Context, native, login []byte, changed 
 // supervisor may write it, creating it in a writable claim, and shared when
 // it may only read it, as for a Secret. A store that is missing and can't be
 // created is nil. A link may only resolve inside the sign-in directory, as a
-// Secret's keys do. The wait for the lock ends with ctx.
+// Secret's keys do, and the store must be a regular file within
+// maxSignInBytes; one grown past it is reclaimed (reclaimStore). The wait
+// for the lock ends with ctx.
 func openStore(ctx context.Context, name string) (*os.File, bool, error) {
 	if err := storeInside(name); err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("%w: %w", errStoreUnbounded, err)
 	}
 	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o600)
 	writable := err == nil
@@ -543,6 +550,9 @@ func openStore(ctx context.Context, name string) (*os.File, bool, error) {
 	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
+	}
+	if errors.Is(err, syscall.EISDIR) {
+		return nil, false, fmt.Errorf("%w: %w", errStoreUnbounded, err)
 	}
 	if err != nil {
 		return nil, false, err
@@ -556,11 +566,37 @@ func openStore(ctx context.Context, name string) (*os.File, bool, error) {
 		return nil, false, err
 	}
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSignInBytes {
-		_ = f.Close()
-		return nil, false, fmt.Errorf("sign-in file %s is not a bounded regular file", name)
+	switch {
+	case err != nil:
+	case !info.Mode().IsRegular():
+		err = fmt.Errorf("%w: sign-in file %s", errStoreUnbounded, name)
+	case info.Size() > maxSignInBytes:
+		err = reclaimStore(f, writable, name, info.Size())
+	default:
+		return f, writable, nil
 	}
-	return f, writable, nil
+	_ = f.Close()
+	return nil, false, err
+}
+
+// reclaimStore empties a store grown past maxSignInBytes, under its lock, as
+// a harness that writes the store directly can grow it: only storeMarker is
+// left, which no reader takes for a login or a sign-out, and the next
+// sign-in or refresh replaces it. The space never outlives the session that
+// used it. A store this supervisor may not write, or one it fails to empty,
+// stays as it was; either way sessions start without a sign-in rather than
+// failing.
+func reclaimStore(f storeFile, writable bool, name string, size int64) error {
+	err := fmt.Errorf("%w: sign-in file %s held %d bytes, over its bound of %d", errStoreUnbounded, name, size,
+		maxSignInBytes)
+	if !writable {
+		return err
+	}
+	_, written := f.WriteAt([]byte{storeMarker}, 0)
+	if failed := errors.Join(written, f.Truncate(1), f.Sync()); failed != nil {
+		return fmt.Errorf("%w, and emptying it failed: %w", err, failed)
+	}
+	return fmt.Errorf("%w; emptied it for the next sign-in", err)
 }
 
 // lockStore takes the store's lock, trying again until ctx ends rather than
@@ -613,8 +649,12 @@ func readStore(f *os.File) ([]byte, error) {
 		return nil, err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxSignInBytes+1))
-	if err != nil || len(data) > maxSignInBytes {
-		return nil, errors.Join(err, errors.New("stored sign-in exceeds its limit"))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSignInBytes {
+		// Grown since its size was checked; the next sync reclaims it.
+		return nil, fmt.Errorf("%w: stored sign-in exceeds its limit", errStoreUnbounded)
 	}
 	return nonEmpty(data), nil
 }

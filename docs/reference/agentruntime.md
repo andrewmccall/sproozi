@@ -216,6 +216,16 @@ anyway, leaves the store as it was and logs the missed save. A session that
 starts while another holder keeps the lock fails to start after five
 seconds; one whose volume itself stalls is not bounded.
 
+The login file is bounded at 1 MiB. A store that is larger, is not a regular
+file or links outside `/etc/sproozi/sign-in` does not fail a session's start:
+the session starts without a sign-in and logs `Started the harness without a
+sign-in: REASON` once. A store past the bound is emptied under its lock when
+the supervisor can write it, so signing in again in any session of that
+login restores it for all of them; a read-only store, such as a Secret, is
+left as it is. The harness can write the store directly, so the bound does
+not limit the storage it uses while its session runs (see
+[security hardening](security-hardening.md#harness-sign-in-exposes-the-credential-to-the-agent)).
+
 A store that stops updating shows in the supervisor's standard error, which
 is the agent container's output (`docker logs`, or `kubectl logs -c agent`):
 `Stopped syncing the harness's sign-in with its login store: REASON` appears
