@@ -210,7 +210,7 @@ verify-live: ## Run opt-in live acceptance on a provisioned cluster; creates a r
 	bash hack/verify/live.sh
 
 .PHONY: verify-release
-verify-release: ## Run the CI gates, Kind e2e, live acceptance and the release image build; no push.
+verify-release: ## Run the CI gates, Kind e2e, release install and local onboarding proofs, live acceptance and the release image build; no push.
 	bash hack/verify/release.sh
 
 .PHONY: verify-docs
