@@ -209,7 +209,7 @@ retry it; retry the request yourself once the ledger is back.
 | `packages.install`, `network.egress` | 429, text with the budget's message | 503 text |
 | `github.pull_request` | 502 `upstream request failed` or the operation's own failure; 403 `repository not permitted by policy` while resolving a GraphQL repository | 503 text |
 | `kubernetes.read` | 403 `kubernetes request denied`; on `/mcp`, the tool error `kubernetes request denied or failed` | 503 text, also for an `/mcp` tool call |
-| `mcp.<name>` | 403 `MCP allocation denied`; a cost cap: 503 `MCP budget accounting unavailable`; a tool call: the tool error `MCP authority or budget unavailable` | 503 text, also for a tool call |
+| `mcp.<name>` | 403 `MCP allocation denied`; a cost cap: 403, text with the budget's message; a tool call: the tool error `MCP authority or budget unavailable` | 503 text, also for a tool call |
 
 The JSON body is
 `{"type":"error","error":{"type":"api_error","message":"budget accounting for CAPABILITY is unavailable; retry later","code":"budget_unavailable"}}`,

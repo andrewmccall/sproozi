@@ -153,10 +153,11 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if limits.MaxCostMicros > 0 {
-		// A monetary cap on an endpoint without pricing refuses the request,
-		// as gateway.Spend does.
-		event.Outcome = audit.RefusedBudget
-		h.deny(r.Context(), w, event, http.StatusServiceUnavailable, "MCP budget accounting unavailable")
+		// A monetary cap on an endpoint without pricing refuses every tool
+		// call in gateway.Spend; refuse it before connecting upstream.
+		err := budget.ErrNoMonetaryPricing
+		gateway.RefuseText(r.Context(), w, h.config.AuditLogger, event, gateway.BudgetRefusal(capability, err,
+			gateway.Refusal{Status: http.StatusForbidden, Message: err.Error()}))
 		return
 	}
 	meter, err := identity.Meter(r.Context(), h.config.Budgets, capability)
