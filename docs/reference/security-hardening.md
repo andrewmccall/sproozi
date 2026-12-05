@@ -439,6 +439,24 @@ own provider credential, where a gateway-held key never enters the sandbox.
   account; budgets still apply to every call.
 - Locally, a harness's login volume outlives its sessions. `docker volume rm`
   removes the sign-in.
+- The login store is the one writable mount in a managed sandbox with no size
+  limit. The workspace, `/tmp` and the home directory are size-limited, and
+  the root filesystem is read-only, but the login volume is an ordinary
+  Docker volume, and the login claim's 16Mi request is not enforced by common
+  storage classes (Kind's `local-path`, NFS or EFS; block storage bounds it
+  only at its own minimum size). The harness runs as the same user as the
+  supervisor and can write the store directly, so while its session runs it
+  can fill the storage behind the store: Docker's disk (on Docker Desktop, its
+  virtual machine's disk, shared with images and containers) or the volume
+  behind the claim. The supervisor bounds the damage, not the disk use: a store
+  past 1 MiB is emptied under its lock the next time a session of that login
+  syncs it (each second while one runs, and at each start). A session that
+  starts against it starts without a sign-in and logs why, and signing in
+  again restores the login for every session. A store the supervisor cannot write,
+  such as a Secret, is left as it is, and sessions start without its sign-in.
+  Nothing limits what the harness writes before the next sync, or while it
+  holds the store's lock, which can last the rest of its session. Give agents
+  you do not trust a gateway-held credential instead of their own sign-in.
 - Whether a provider's terms allow a mechanism is the administrator's call.
 
 ## Model budgets are not hard spending ceilings

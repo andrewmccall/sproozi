@@ -198,7 +198,14 @@ about two seconds, and a sign-out within about four
 [ADR 0061](../adr/0061-a-stop-survives-an-interrupted-write.md)). The sync
 copies only a whole login, in either direction: one that is not a JSON object
 (after Copilot's comment header) stays where it is. Empty, missing and `{}`
-mean "not signed in". A sign-out is shared only once two consecutive syncs
+mean "not signed in". For Copilot, whose `config.json` also holds its own
+settings and folder trust, the sync copies only the members that hold its
+sign-in, `authTokens`, `copilotTokens`, `lastLoggedInUser` and
+`loggedInUsers`, each strings in objects and
+arrays at most three deep; every other member stays in its session, which
+trusts only its own workspace. A store an earlier release wrote with the
+whole `config.json` gives sessions only those members, and the next sign-in,
+refresh or sign-out rewrites it with them alone. A sign-out is shared only once two consecutive syncs
 on each side have seen it, and from the harness's file only while the harness
 runs: a login file
 emptied or removed once a stop has begun leaves the store as it was. Nothing
@@ -208,6 +215,16 @@ seconds in all; a stop whose save cannot finish in that time completes
 anyway, leaves the store as it was and logs the missed save. A session that
 starts while another holder keeps the lock fails to start after five
 seconds; one whose volume itself stalls is not bounded.
+
+The login file is bounded at 1 MiB. A store that is larger, is not a regular
+file or links outside `/etc/sproozi/sign-in` does not fail a session's start:
+the session starts without a sign-in and logs `Started the harness without a
+sign-in: REASON` once. A store past the bound is emptied under its lock when
+the supervisor can write it, so signing in again in any session of that
+login restores it for all of them; a read-only store, such as a Secret, is
+left as it is. The harness can write the store directly, so the bound does
+not limit the storage it uses while its session runs (see
+[security hardening](security-hardening.md#harness-sign-in-exposes-the-credential-to-the-agent)).
 
 A store that stops updating shows in the supervisor's standard error, which
 is the agent container's output (`docker logs`, or `kubectl logs -c agent`):
