@@ -324,6 +324,18 @@ host:
 }
 ```
 
+The gateway inspects at most 64 distinct host names. Its own host, the hosts of
+its enabled capabilities and every distinct profile host count toward that
+limit. Two ports on one host count once, and a destination at a registered
+remote MCP server's address does not count. With every capability enabled and
+an API key for one model provider, 57 profile hosts remain; a second provider,
+or workload or sign-in model credentials, inspect more provider hosts and leave
+fewer. Beyond the limit the gateway exits at startup with `the gateway inspects
+at most 64 hosts, but this configuration needs N, M of them destination hosts
+in key profiles.json of ConfigMap sproozi-system/sproozi-egress-gateway-profiles:
+list at most K destination hosts there`, and stays down until you remove
+profile hosts.
+
 ## Local vs. home-ops usage
 
 - the local demo creates Secrets from gitignored `.local/demo.env`; no credentials are checked into the example bundle

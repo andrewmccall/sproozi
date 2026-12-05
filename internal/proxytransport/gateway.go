@@ -59,8 +59,13 @@ const (
 	MaxSessionsPerExecutionLimit   = 128
 )
 
+// MaxInspectedHosts bounds Config.Certificates: the distinct host names one
+// transport inspects.
+const MaxInspectedHosts = 64
+
 type Config struct {
-	// Certificates maps exact DNS names (without port) to inspection certificates.
+	// Certificates maps exact DNS names (without port) to inspection
+	// certificates, at most MaxInspectedHosts of them.
 	Certificates map[string]tls.Certificate
 	// Serving, when set, replaces every inspected host's certificate with its
 	// current value. Certificates then lists only the inspected hosts.
@@ -115,7 +120,10 @@ type Gateway struct {
 }
 
 func New(c Config) (*Gateway, error) {
-	if len(c.Certificates) == 0 || len(c.Certificates) > 64 || c.Authenticate == nil || c.Revalidate == nil || c.Handler == nil || c.AllowedAuthority == nil {
+	if len(c.Certificates) > MaxInspectedHosts {
+		return nil, fmt.Errorf("inspection serves at most %d hosts, got %d", MaxInspectedHosts, len(c.Certificates))
+	}
+	if len(c.Certificates) == 0 || c.Authenticate == nil || c.Revalidate == nil || c.Handler == nil || c.AllowedAuthority == nil {
 		return nil, fmt.Errorf("inspection requires bounded hosts, identity, revalidation, semantic handler and authority routing")
 	}
 	certificates := make(map[string]tls.Certificate, len(c.Certificates))
