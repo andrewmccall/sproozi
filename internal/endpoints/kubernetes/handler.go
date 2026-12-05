@@ -14,6 +14,7 @@ import (
 
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 )
 
@@ -171,30 +172,9 @@ func (h *Handler) authorizeAndForward(ctx context.Context, identity *gateway.Exe
 	}
 	resp.Body = &responseBody{ReadCloser: resp.Body, cancel: cancel}
 	if h.Config.MaxResponseBytes > 0 && resp.Body != nil {
-		resp.Body = &boundedBody{ReadCloser: resp.Body, remaining: h.Config.MaxResponseBytes}
+		resp.Body = boundedio.NewReader(resp.Body, h.Config.MaxResponseBytes)
 	}
 	return resp, nil
-}
-
-type boundedBody struct {
-	io.ReadCloser
-	remaining int64
-}
-
-// Read forwards at most remaining bytes. It reads one byte past the limit, so
-// a body of exactly the limit ends cleanly and a longer one fails after the
-// bytes up to the limit.
-func (b *boundedBody) Read(p []byte) (int, error) {
-	if int64(len(p)) > b.remaining+1 {
-		p = p[:b.remaining+1]
-	}
-	n, err := b.ReadCloser.Read(p)
-	if int64(n) > b.remaining {
-		n, b.remaining = int(b.remaining), 0
-		return n, fmt.Errorf("kubernetes: response exceeds limit")
-	}
-	b.remaining -= int64(n)
-	return n, err
 }
 
 func allowed(id *gateway.ExecutionGrant, op Operation) bool {
