@@ -64,7 +64,10 @@ runs the service in the foreground, which `service start` does for you.
   connection, ends with `the outcome is unknown: check with "sproozi status
   ID", and to try again repeat the command with --operation OP`. A refused
   request, an unknown session or a service that is not running has no retry
-  hint: nothing was recorded, so run the command again as it is.
+  hint: nothing was recorded, so run the command again as it is. Of the
+  `stop`s that found a session on this machine already stopped, the service
+  keeps only the latest operation, so repeating an earlier one after a
+  `resume` stops the resumed session.
 - **The service.** The service only needs to run while you use sessions, and
   it may not be running: that is normal, not a problem. `status`, `attach`,
   `stop`, `resume`, `cancel`, `rm`, `move`, `pull` and `run` start it if it is
