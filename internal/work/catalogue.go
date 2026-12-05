@@ -258,6 +258,12 @@ func (o *Owner) checkAssociation(a project.Association, intended project.ID) err
 	return project.ValidateReference(a.RepositoryReference)
 }
 
+// ProblemBindingChanged follows the part of the binding that changed in the
+// problem of a session started under another binding. The CLI finds that
+// problem by it, since the session's phase alone would name a resume or an
+// attach the executor refuses.
+const ProblemBindingChanged = "changed since this session started, so it starts no more work"
+
 // The parts of the executor's fixed binding a session started under, as a
 // session's problem names them.
 const (
@@ -297,7 +303,7 @@ func (o *Owner) bindingProblem(r record, phase Phase, received bool) string {
 	if changed == "" {
 		return ""
 	}
-	problem := fmt.Sprintf("the executor's %s changed since this session started, so it starts no more work", changed)
+	problem := fmt.Sprintf("the executor's %s %s", changed, ProblemBindingChanged)
 	end := "cancel it"
 	if r.Intent.Mode == ModeInteractive {
 		end = "stop or cancel it"
