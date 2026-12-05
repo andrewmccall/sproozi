@@ -187,7 +187,7 @@ func (o *Owner) Resume(ctx context.Context, id, operation, maxDuration string) (
 	if err != nil {
 		return View{}, err
 	}
-	if rec == nil || rec.Phase != session.PhaseIdle || rec.PendingOperation != "" || rec.CancelOperation != "" {
+	if rec == nil || rec.Phase != session.PhaseIdle {
 		return View{}, &profile.Rejection{Code: profile.CodeConflict}
 	}
 	if len(r.Executions) >= maxExecutions {
