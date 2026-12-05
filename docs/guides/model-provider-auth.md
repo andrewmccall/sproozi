@@ -258,12 +258,33 @@ An AgentRun cannot select the authentication mode.
 
 ## Copilot account requests
 
-GitHub-backed Copilot can read `api.github.com/copilot/` and
-`api.github.com/copilot_internal/` through the gateway, including query
-parameters. GitHub applies the account's permissions and MCP policy; the
-response, including a refusal, reaches Copilot unchanged. These routes accept
-GET only and do not open unrelated GitHub API paths. Copilot in OpenAI-key
-mode does not enable them. See [ADR 0048](../adr/0048-github-copilot-cli-is-a-managed-harness.md#account-namespaces-and-policy-verification).
+GitHub-backed Copilot reads its account and its organisation's policy on
+`api.github.com`. These routes accept GET only and do not open unrelated
+GitHub API paths. Copilot in OpenAI-key mode does not enable them. What the
+gateway serves depends on whose GitHub token it is:
+
+- **Copilot's own sign-in** (`workload` mode): any GET under
+  `api.github.com/copilot/` and `api.github.com/copilot_internal/`, including
+  query parameters. The token is the harness's already. GitHub applies the
+  account's permissions and MCP policy; the response, including a refusal,
+  reaches Copilot unchanged
+  ([ADR 0048](../adr/0048-github-copilot-cli-is-a-managed-harness.md#account-namespaces-and-policy-verification)).
+- **The gateway's `copilot-sign-in-token`**, which is the administrator's:
+  only the four requests Copilot is recorded making
+  ([ADR 0086](../adr/0086-a-gateway-held-copilot-token-serves-only-the-recorded-account-requests.md)):
+
+  | Request | Answer |
+  | --- | --- |
+  | `GET /copilot_internal/user` | Built by the gateway from GitHub's response: `login`, `copilot_plan`, `access_type_sku` (strings), `chat_enabled`, `cli_enabled`, `is_mcp_enabled` (booleans) and `endpoints.api`, `endpoints.telemetry`, `endpoints.proxy` (https origins). A field missing or of another type is left out, and every other field stays at the gateway. A refusal keeps its status with an empty body. A response that isn't a JSON object or is over 64 KiB gets a 502. |
+  | `GET /copilot_internal/managed_settings`, with its query | GitHub's policy response, unchanged. |
+  | `GET /copilot_internal/team_customizations` | GitHub's response, unchanged. |
+  | `GET /copilot/mcp_registry` | GitHub's MCP registry policy, unchanged. |
+
+  Any other request under either path, such as GitHub's Copilot token
+  exchange `/copilot_internal/v2/token`, gets a 403 and is audited as
+  `refused_policy`. A workload can therefore still read the administrator's
+  login, plan and Copilot hosts, and their organisation's Copilot settings,
+  customisations and MCP registry policy.
 
 ## Current limits
 

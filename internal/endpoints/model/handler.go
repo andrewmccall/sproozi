@@ -43,6 +43,7 @@ import (
 const (
 	modelsPath     = "/v1/models"
 	errorEventType = "error"
+	jsonMediaType  = "application/json"
 )
 
 const maxModelBodyBytes = 1 << 20
@@ -693,7 +694,7 @@ func refusalOutcome(status int, code string) audit.Outcome {
 
 // writeError writes the protocol's error body.
 func (h *Handler) writeError(w http.ResponseWriter, status int, message, errType, code string) {
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", jsonMediaType)
 	w.WriteHeader(status)
 	if h.protocol == anthropicProtocol {
 		_ = json.NewEncoder(w).Encode(map[string]any{typeField: errorEventType, "error": map[string]string{typeField: errType, "message": message}})

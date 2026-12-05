@@ -265,11 +265,18 @@ the gateway's `copilot-sign-in-token` (for a managed session, set
 GitHub's device flow through a `/login/` path route on `github.com`, beside the
 GitHub capability's Git route. The gateway then serves Copilot's model
 API (`/responses`, `/v1/messages`, `/chat/completions`, `/models` and `/auto`)
-and its `/copilot_internal/` account requests on `api.github.com`, and refuses
-GitHub's built-in MCP server, agents, experiments and telemetry. The exact
-`GET /copilot_internal/managed_settings` route accepts the client identity
+and its account requests on `api.github.com`, and refuses GitHub's built-in
+MCP server, agents, experiments and telemetry. With Copilot's own sign-in the
+account requests are every `GET` under `/copilot_internal/` and `/copilot/`.
+With the gateway's `copilot-sign-in-token` they are exactly
+`/copilot_internal/user`, `/copilot_internal/managed_settings`,
+`/copilot_internal/team_customizations` and `/copilot/mcp_registry`: any
+other path, such as GitHub's Copilot token exchange, is refused, and
+`/copilot_internal/user` is answered with only the fields Copilot reads
+([model provider guide](../guides/model-provider-auth.md#copilot-account-requests)).
+The `GET /copilot_internal/managed_settings` route accepts the client identity
 and version query parameters and returns GitHub's policy response unchanged.
-Other account routes still refuse queries. A refused relay request records
+Other account routes refuse queries under a gateway-held token. A refused relay request records
 its HTTP method and whether query parameters were present, without their
 names or values. Copilot loads
 MCP servers, including Sproozi's, only if its account allows them
