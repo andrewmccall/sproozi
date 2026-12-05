@@ -449,17 +449,25 @@ This section is the reference for how budget limits behave. Field syntax is in
 The deployed gateway stores reservations atomically in Kubernetes, keyed by Run
 UID and capability. Before a model call, the gateway reserves capacity:
 
-- A self-contained request with an output bound (`max_tokens`,
-  `max_completion_tokens` or `max_output_tokens`) makes a
-  [bounded reservation](../../GLOSSARY.md#bounded-reservation): its bytes plus
-  the output bound in units and, under a cost limit, its bytes at the highest
-  input or cache-write rate plus the output bound at the output rate. Claude
-  Code's requests carry `max_tokens`, so they are usually bounded.
+- A self-contained request whose content is all text, with its operation's
+  output bound (Anthropic Messages' `max_tokens`, Responses'
+  `max_output_tokens`, or chat completions' `max_completion_tokens` or
+  `max_tokens`), makes a
+  [bounded reservation](../../GLOSSARY.md#bounded-reservation): its bytes, plus
+  1,000 tokens for the provider's hidden tool prompt when it carries tools,
+  plus the output bound in units and, under a cost limit, that input at the
+  highest input or cache-write rate plus the output bound at the output rate.
+  Claude Code's text requests carry `max_tokens`, so they are usually bounded.
+  [Reservations and parallel calls](../guides/model-provider-auth.md#reservations-and-parallel-calls)
+  lists the content kinds that count as text.
 - Any other request reserves all remaining units and cost: one without an
-  output bound, such as every Codex and ChatGPT-mode call, one that references
-  input its bytes don't contain, such as `previous_response_id` or a `file_id`,
-  and one that enables a tool the provider runs itself, such as web search,
-  including chat completions' `web_search_options`.
+  output bound, such as every Codex and ChatGPT-mode call; one with inline
+  images, documents, audio or file data, a replayed Responses reasoning item, an
+  Anthropic-defined tool, or a content kind the gateway doesn't know, because
+  the provider can bill those at many times their bytes; one that references
+  input its bytes don't contain, such as `previous_response_id` or a
+  `file_id`; and one that enables a tool the provider runs itself, such as web
+  search, including chat completions' `web_search_options`.
 
 Bounded calls from one run run in parallel while their reservations fit. A
 call that reserves all remaining capacity runs alone. Cancellation and the
@@ -509,7 +517,8 @@ see [calls that aren't charged](../guides/model-provider-auth.md#calls-that-aren
 
 The gateway charges the whole reservation when it can't estimate, or at a
 budget cut. It can't estimate an
-interrupted request that references input it can't size, a provider event over
+interrupted request that references input it can't size or enables a tool
+the provider runs itself, a provider event over
 the 8 MiB parse limit or, under a cost cap, an Anthropic response that
 reports tokens in a category whose rate the administrator didn't set, such as a
 cache write. An interrupted call is charged this way once its stream has

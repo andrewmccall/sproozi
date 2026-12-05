@@ -169,6 +169,14 @@ request. So does a request that uses a provider-run tool, such as web search
 execution, image generation or a remote MCP server, because the provider bills
 that work separately.
 
+Superseded in part 2026-12-05 by [ADR 0091](0091-only-text-requests-get-a-bounded-reservation.md):
+"a token is at least one byte" holds only for text. A provider bills an image,
+a PDF page, audio, a Responses reasoning item or an Anthropic-defined tool's hidden
+prompt at up to tens of times its bytes, so only a request whose content is all
+text gets a bounded reservation, which adds an allowance for the provider's
+hidden tool prompt; any other request runs alone. An interrupted request that
+enables a provider-run tool is charged its whole reservation.
+
 **Run bounded calls in parallel.** Calls with bounded reservations from one run
 proceed in parallel while their reservations fit. A call whose reservation
 doesn't fit waits for an earlier call to settle. It is refused only when
@@ -406,6 +414,12 @@ never refunded, but it is no longer held forever.
 - Bounded reservations hold more capacity than most calls use, because request
   bytes overstate input tokens. That limits how many bounded calls run at once,
   but never how much a run can spend.
+
+  Corrected 2026-12-05: request bytes overstate the input tokens of text only.
+  Bounded calls whose content was not text could each use more than they
+  reserved, so their parallel calls could together spend several times a
+  run's budget; [ADR 0091](0091-only-text-requests-get-a-bounded-reservation.md)
+  bounds only text requests.
 - A model call can hold gateway memory and a reservation for up to its maximum
   duration.
 - ADR 0002's buffering, withheld output and response bound, and its "disconnected

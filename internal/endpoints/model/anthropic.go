@@ -34,7 +34,7 @@ func validateAnthropicRequest(r *http.Request, body []byte, costCapped bool) err
 	if json.Unmarshal(request["model"], &model) != nil || strings.TrimSpace(model) == "" {
 		return fmt.Errorf("anthropic: model is required")
 	}
-	maxTokens, err := anthropicCount(request["max_tokens"], true)
+	maxTokens, err := anthropicCount(request[maxTokensField], true)
 	if err != nil || maxTokens <= 0 {
 		return fmt.Errorf("positive Anthropic max_tokens is required")
 	}
@@ -71,7 +71,7 @@ func validateAnthropicRequest(r *http.Request, body []byte, costCapped bool) err
 		for _, tool := range tools {
 			if rawType, present := tool["type"]; present {
 				var toolType string
-				if json.Unmarshal(rawType, &toolType) != nil || toolType != "custom" {
+				if json.Unmarshal(rawType, &toolType) != nil || toolType != customToolType {
 					return fmt.Errorf("anthropic: server tools have no administrator pricing")
 				}
 			}
@@ -189,7 +189,7 @@ type anthropicMessage struct {
 }
 
 func (m anthropicMessage) valid() bool {
-	return m.Type == "message" && m.Role == "assistant" && strings.TrimSpace(m.Model) != ""
+	return m.Type == messageType && m.Role == "assistant" && strings.TrimSpace(m.Model) != ""
 }
 
 func validAnthropicStopReason(reason string) bool {
