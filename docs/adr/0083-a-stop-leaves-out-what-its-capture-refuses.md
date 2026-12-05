@@ -1,9 +1,36 @@
-# 0062: One exit rule for both placements, and exits over the wire
+# 0083: A stop leaves out what its capture refuses; one exit rule for both placements, and exits over the wire
 
 Status: accepted
-Date: 2026-11-16
+Date: 2026-12-05
+
+This record replaces [ADR 0062](README.md#removed) (2026-11-16). Rules 1 to 6
+are ADR 0062's and still hold; rule 7, its alternatives, tradeoffs and
+revisit conditions are new. ADR 0062 chose that a workspace capture refuses
+for its own content fails the stop, and named ending such a stop as its
+revisit condition. Review found that ordinary agent actions trigger it, so
+rule 7 changes that choice.
 
 ## Problem and constraints
+
+### A stop that a workspace entry fails for ever
+
+Capture refuses a workspace that holds an untracked symbolic link, or a
+`git clone` of another repository left untracked inside it: the first is
+`unsupported selected path "link"`, the second `invalid file path
+"vendor-src/"`, since Git lists an untracked nested repository as its
+directory with a trailing slash. Both are ordinary agent actions. The helper
+exits 74, the stop fails, and the writer is fenced, so every retry fails the
+same way. The only command that ends it is `cancel`, which keeps nothing from
+the visit and leaves the session unresumable. [ADR 0060](0060-no-state-waits-on-a-deadline-to-end.md)
+says no state may have only an exit that destroys the session.
+
+Constraints: nothing capture refuses for safety is stored, and restore must
+accept every checkpoint capture produces; a whole-checkpoint failure (an
+unreadable root, an unwritable store, a byte or entry limit on the whole
+checkpoint, anything in Git's history or index) still fails the stop; `run`
+keeps refusing such a workspace before anything starts.
+
+### One exit rule and exits over the wire (ADR 0062)
 
 A managed harness can end by itself: the user typed `/exit`, it crashed, or
 its deadline passed. The visit must still be stopped and settled, and what it
@@ -34,7 +61,8 @@ three places where that was not so:
 Constraints: the Kubernetes stop's order (fence, seal, capture, record,
 release) and its fencing and sealing stay as they are; no new registration
 transition; no stored-format change; a newer home must work with an older
-executor, and an older home with a newer one.
+executor, and an older home with a newer one. Rule 7 adds one optional field
+to the workspace archive; see its compatibility paragraph.
 
 ## Decision
 
@@ -72,7 +100,7 @@ container is never captured.
 
 ### 2. Only a refused stopped state falls back
 
-The first version of this record fell back on any capture failure of an
+The first version of ADR 0062 fell back on any capture failure of an
 exited harness, as Docker did. Review found that this discards a
 conversation a retry could keep: a capture cut off by the stop's bound or an
 abort, or a helper or exec failure, kept what the visit started from, and on
@@ -116,7 +144,7 @@ How each placement reads a failed capture:
 | 1 without the helper's failure line: the docker CLI's own failure, such as a daemon it cannot reach | Stop fails | Stop fails |
 | The stop's context ended (its bound, an abort) | Stop fails | Stop fails |
 | A failed write of the kept checkpoint | Stop fails | Stop fails |
-| 1 with the helper's failure line, a helper older than the codes | Falls back, as Docker did before this record | Stop fails, as Kubernetes did before this record |
+| 1 with the helper's failure line, a helper older than the codes | Falls back, as Docker did before ADR 0062 | Stop fails, as Kubernetes did before ADR 0062 |
 
 "Falls back" applies only to an exited harness whose stop would otherwise
 capture (rule 1); a graceful stop fails on every capture failure.
@@ -124,7 +152,7 @@ capture (rule 1); a graceful stop fails on every capture failure.
 Code 1 cannot be told apart, and the helper's image can be older than the
 service or executor that runs it: a local installation keeps its sandbox
 image across CLI upgrades, and a cluster's runtime image is the operator's.
-So for code 1 each placement keeps what it did before this record, which is
+So for code 1 each placement keeps what it did before ADR 0062, which is
 no worse than before on either: Docker keeps what the visit started from for
 an exited visit, and Kubernetes fails the stop, which a newer image fixes.
 The docker CLI also exits 1 for its own failures, so Docker counts code 1 as
@@ -223,11 +251,87 @@ one check per session at a time, and bounds each question to ten seconds, so
 an unreachable executor delays no other session's check. A failing check is
 logged once each time its reason changes, and once when checks succeed again.
 
-Compatibility. A home of this release reads an older executor's `404
+Compatibility. A home of ADR 0062's release reads an older executor's `404
 invalid_request`, or `unsupported`, as no exit, as it saw before, without an
 error, and its connection stops asking; a new connection, made after a failure
 or before its token expires, asks again, so an updated executor is noticed.
 An older home never sends the action, and no other answer carries the field.
+
+### 7. A stop's capture leaves out the entries it refuses
+
+The checkpoint helper's `capture-stopped` captures the workspace with
+`workspace.CaptureStopped`. Where `workspace.Capture` fails on a working-tree
+entry it refuses for the entry's own content, `CaptureStopped` leaves the
+entry out, stores everything else, and records what it left out in the
+archive's manifest. The capture succeeds, the helper exits 0, and the stop
+keeps a new checkpoint as any graceful stop does. Only the entries left out
+are lost; the session stays resumable.
+
+An entry is left out, with its reason, when it is:
+
+| Entry | Reason recorded |
+| --- | --- |
+| A symbolic link, including a tracked file the agent replaced with one, whether its target is inside the workspace or not | `a symbolic link` |
+| Any path below a symbolic link | `below a symbolic link` |
+| An untracked nested repository, listed by Git as `DIR/` | `a nested Git repository` |
+| A tracked file below a directory the agent made a repository of its own | `inside a nested Git repository` |
+| A file or directory with setuid, setgid or sticky permissions | `setuid, setgid or sticky permissions` |
+| An entry on another filesystem, or a Windows reparse point | `on another filesystem or a reparse point` |
+| A tracked file the agent replaced with a pipe, socket or device; Git does not list untracked ones | `not a regular file` |
+| An untracked name restore refuses: a control character, a Windows device name or short-name alias, a trailing dot or space, `.gitmodules` | `a name a checkpoint cannot restore on every platform` |
+| An untracked name that differs only in case from a tracked one, or from another untracked name kept before it | `a name that differs only in case from another path` |
+| An `--include-ignored` file that is no longer an ignored regular file. One that is no longer ignored is kept as any untracked file, and not listed. | `a selected ignored file that is no longer an ignored regular file` |
+
+Safety does not change: each of these is refused by the same check as
+before, and only the consequence differs. Nothing refused is read; a link is
+never followed, so a link out of the workspace stores nothing of its target.
+Restore needs no change, because the archive holds only entries it already
+accepts. A left-out tracked file keeps its index entry and its history and is
+missing from the restored working tree, which Git shows as a deletion. A
+left-out nested repository is absent from the restored workspace: neither its
+working files nor its `.git` directory are stored.
+
+Everything else still fails the stop as before:
+
+- Whole-capture failures: the root is not a real directory or is not an
+  ordinary Git repository; Git fails; a file cannot be read (an I/O or
+  permission error); the store cannot be written.
+- Limits on the whole checkpoint: `--max-bytes` (exit 65, rule 2), more than
+  10,000 selected entries or Git metadata entries (exit 74).
+- Git's history and index: a commit or index entry that is a symbolic link,
+  a gitlink or another mode, a path restore refuses in a tree, a conflicted,
+  sparse or split index, a shallow or partial repository. Leaving these out
+  would mean rewriting the index or history, which capture does not do.
+
+`run`, and a remote run's upload, keep `workspace.Capture`, which still fails
+on every such entry, so a user's own repository is refused before anything
+starts and can be fixed. Its errors now name the entry and the reason, such as
+`workspace: "vendor-src" is unsupported: a nested Git repository`.
+
+**The list is bounded and untrusted.** The manifest records `omitted`: the
+`count` of entries left out, at most 10,000, and `listed`, the first 20 by
+path. A listed path is cut to 200 bytes, ending `...`, and a run of invalid
+UTF-8 becomes `?`. Restore checks those bounds before it uses the archive, and
+reads the list only as text. `checkpoint.Omitted` and `workspace.Omitted` read
+it.
+
+**The user sees it.** The local service's session status carries it as
+`omitted`, read from the session's committed checkpoint. `stop`, `status` and
+`resume` print it under `Left out`, with each path quoted
+(`strconv.Quote`) and each reason with nonprintable characters replaced, then
+`and N more` for entries past the list. It stays with the checkpoint, so a
+pulled session's local `status` shows it, until a later stop replaces the
+checkpoint. A remote executor's own sessions do not show it in the remote
+`stop` or `status` output yet (tradeoffs).
+
+**Compatibility.** The field is omitted when nothing was left out, so such a
+checkpoint is the same as before. A release before this one refuses an
+archive that carries it (strict decoding). Under an older service or
+executor, a helper image of this release returns a checkpoint the placement's
+own checks refuse (rule 2): a graceful stop fails as before, and an exited
+visit keeps what it started from. An older home cannot pull such a
+checkpoint, and a rollback cannot resume a session whose checkpoint carries
+it. A helper image older than this release fails the stop as before.
 
 ## Alternatives
 
@@ -241,7 +345,7 @@ An older home never sends the action, and no other answer carries the field.
   never finishes, which ADR 0060's principle forbids. It is what Kubernetes
   still does for a helper older than the result codes.
 - **Fall back on any capture failure of an exited harness, as Docker did and
-  this record first decided.** Every exited stop finishes, but a capture cut
+  ADR 0062 first decided.** Every exited stop finishes, but a capture cut
   off by the stop's bound or an abort, or a helper or exec failure, drops a
   conversation that a retry would keep, and nothing says so.
 - **Treat any failed helper command as a state refusal.** A helper crash, its
@@ -273,14 +377,61 @@ An older home never sends the action, and no other answer carries the field.
 - **Fold the exit into `inspect`.** An active observation would carry a new
   state or field that an older home's strict decoder refuses.
 
+For rule 7:
+
+- **Keep failing the stop (ADR 0062).** It never loses a byte, but an
+  ordinary agent action leaves a stop that only `cancel` ends, which loses
+  the whole visit.
+- **Classify a refused entry as a refused state (exit 65).** An exited Codex
+  visit would then keep what it started from, but a graceful stop still fails
+  for ever, and the visit's whole conversation is discarded for one entry.
+- **Add `sproozi stop ID --keep-start`** (ADR 0062's revisit). It ends any
+  stuck stop, but keeps nothing of the visit and needs the user to find it;
+  rule 7 keeps everything but the entries without asking. It is still the
+  answer for the failures rule 7 leaves (revisit conditions).
+- **Store a nested repository's working files without its `.git`.** Restore
+  would accept them, and they would appear as untracked files of the outer
+  repository: the nested repository's history, branches, index and uncommitted
+  state would be lost, and a Git command run inside the directory would then
+  act on the outer repository, where the agent's next `git add -A` would stage
+  them. Choosing which of its files to keep would also need its own ignore
+  rules, which capture would have to read without running Git in a repository
+  it does not trust, and its build outputs would count against the byte
+  limit. Leaving the whole directory out loses less that matters: the agent
+  can clone it again.
+- **Store a symbolic link, as a link or as its target's content.** The archive
+  holds only regular files and restore refuses anything else in the workspace
+  it publishes (ADR 0008); a link restored into a sandbox can point anywhere
+  the next visit's process can read. Storing the target's content follows the
+  link, out of the workspace for a hostile one.
+- **Warn on the helper's standard error.** Neither placement shows the
+  helper's text to the user on success, and it would be gone by the next
+  `status`; the manifest travels with the checkpoint.
+- **Add the list to `checkpoint.Metadata`.** It would reach every view that
+  carries `checkpointInfo`, but the metadata is compared as a value and
+  stored in journals, receipts and the remote registry, which strict decoders
+  read; a separate reader of the checkpoint changes none of them.
+
 ## Tradeoffs and consequences
+
+- A stop now keeps a checkpoint that lacks what it left out. The user is told
+  once by `stop` and again by each `status`, but nothing asks them to agree:
+  a link the agent made is lost without their choice, where before the stop
+  failed and they could remove or replace it before stopping again. An agent
+  that made a link, or cloned a repository it needed, finds it missing on
+  `resume` and must recreate it.
+- A left-out tracked file looks deleted after `resume`. Its content is still
+  in the index and history, unless the index entry was itself the agent's
+  change.
+- `run` refuses what a stop leaves out. A workspace the user brings is theirs
+  to fix before anything starts; a workspace the agent changed is not.
 
 - A fallback, once taken, is kept: an exited visit whose stopped state is
   refused keeps what it started from, and a retry does not capture again. The
   state is fenced, so a capture would be refused the same way. The user sees
   only the exit; the log names the discard.
-- Before this record, Docker kept what an exited visit started from on any
-  capture failure. With a helper of this release it now fails the stop, and
+- Before ADR 0062, Docker kept what an exited visit started from on any
+  capture failure. With a helper of ADR 0062's release it now fails the stop, and
   its retry captures, for: code 74; a failed verification of the helper
   container; a helper container that is not running; the docker CLI's own
   failure, code 1 without the helper's line; codes 126 and 127; a killed
@@ -297,16 +448,17 @@ An older home never sends the action, and no other answer carries the field.
   fails the safety checks; a state over the bound; and a failed continuity
   check. One read error can be either, so its kind decides: not found,
   permission, not a directory and a link loop are the state; an I/O error
-  from the volume is the environment. A workspace that Git refuses for its
-  own content (other than its size) is reported as could not be carried out,
-  so it fails the stop rather than risk discarding a conversation.
+  from the volume is the environment. A working-tree entry the workspace
+  capture refuses is left out (rule 7); anything else Git or the workspace
+  capture refuses, other than its size, is reported as could not be carried
+  out, so it fails the stop rather than risk discarding a conversation.
 - A lost-reply stop is told from an exit by the supervisor's ending. If the
   supervisor's output cannot be read, as when `pods/log` is denied, the ending
   counts as an exit, as before.
 - A first Claude Code visit that exited after its stop bound a conversation
   keeps none, and its next visit starts again from the workspace. A Claude
   Code stop whose reply was lost keeps only what the visit started from.
-- Rolling back after this release stopped a first visit that way meets a
+- Rolling back after ADR 0062's release stopped a first visit that way meets a
   registration whose receipt names a native UUID and no checkpoint, which an
   older release refuses to read. An older executor reports that visit's stop
   as failing. An older controller marks its run `Failed` with reason
@@ -322,10 +474,15 @@ An older home never sends the action, and no other answer carries the field.
 - Home moves only resumed visits to a cluster, so home's watcher never meets a
   first visit there; first visits on a cluster belong to the executor's own
   owner, whose sweep already used the placement's `Exited`.
-- Some capture failures are environmental but permanent: a workspace too
-  large for the helper container's memory, so the helper is killed (137) on
-  every attempt, or a workspace Git cannot bundle, which the helper reports
-  as 74. The stop of such an exited visit fails on every retry. The user sees
+- Some capture failures are still permanent, although rule 7 removes the
+  commonest: a workspace too large for the helper container's memory, so the
+  helper is killed (137) on every attempt; a workspace Git cannot bundle, or
+  one whose index or history holds what capture refuses, such as a link or a
+  nested repository the agent staged with `git add`, a conflicted merge, or a
+  file the agent made unreadable, which the helper reports as 74; and a
+  graceful stop whose checkpoint is over `--max-bytes` (65, which only an
+  exited visit falls back from). The stop of such a visit fails on every
+  retry. The user sees
   the session `unknown-stop` at home, or `stopping` on an executor, with the
   stop's failure each time they run `stop` or `recover`. The only command that
   ends it is `cancel`, which keeps no checkpoint from the visit and leaves the
@@ -346,7 +503,18 @@ An older home never sends the action, and no other answer carries the field.
   acts, finishes the stop with what the visit started from, logs it as a
   discard naming who asked, and shows it in `status`. It needs the owner to
   decide who may ask, whether a graceful stop may use it, and the wire and
-  stored field.
+  stored field. Rule 7 ends the stops that a working-tree entry failed; this
+  remains for the failures listed in the tradeoffs.
+- A remote executor's own sessions need the left-out list in the remote
+  `stop` and `status` output. The remote view (`work.View`) needs a field for
+  it, which an older CLI's strict decoder refuses, so it needs the same
+  compatibility handling as rule 6. Until then a pull shows it locally.
+- Agents often stage what rule 7 leaves out (`git add -A` after a clone makes
+  a gitlink): capture could then drop such index entries from its private
+  copy of the index and list them, as it does for working-tree entries.
+- A user needs to keep what rule 7 leaves out: a nested repository could
+  travel as its own bundle, or a link inside the workspace as a link that
+  restore checks.
 
 - Images older than the capture helper's result codes are no longer
   supported: the legacy mapping of code 1 goes, and code 1 then fails the
@@ -372,9 +540,17 @@ An older home never sends the action, and no other answer carries the field.
   [protocol client](../../internal/session/profile/client.go),
   [protocol server](../../internal/session/profile/server.go),
   [remote client](../../internal/session/remote/client.go),
-  [exit watcher](../../internal/session/home/exits.go)
+  [exit watcher](../../internal/session/home/exits.go),
+  [left-out entries](../../internal/workspace/omitted.go),
+  [workspace capture](../../internal/workspace/workspace.go),
+  [checkpoint capture](../../internal/checkpoint/artifact.go),
+  [session output](../../cmd/sproozi/output.go)
 - Tests: `internal/session/kept_test.go`, `internal/runtime/docker/kept_test.go`,
   `cmd/checkpoint/capture_result_test.go`,
+  `cmd/checkpoint/capture_omitted_test.go`,
+  `internal/workspace/omitted_unix_test.go`,
+  `internal/session/home/omitted_test.go`,
+  `cmd/sproozi/omitted_test.go`,
   `internal/runtime/docker/helper_result_test.go`,
   `internal/runtime/kubernetes/placement/helper_result_test.go`,
   `internal/runtime/kubernetes/placement/exited_test.go`,
@@ -388,7 +564,9 @@ An older home never sends the action, and no other answer carries the field.
 - References: [what a stopped visit keeps](../reference/native-control.md#what-a-stopped-visit-keeps),
   [noticing an exit](../reference/remote-executors.md#noticing-an-exit),
   [session commands](../reference/session-commands.md)
-- Related: [ADR 0011](0011-native-session-compatibility-and-completion.md),
+- Related: [ADR 0008](0008-selected-native-and-git-checkpoints.md),
+  [ADR 0011](0011-native-session-compatibility-and-completion.md),
+  [ADR 0013](0013-configured-projects-and-workspace-revisions.md),
   [ADR 0032](0032-stopping-a-visit-with-no-native-conversation.md),
   [ADR 0036](0036-remote-executors-through-kubeconfig-contexts.md),
   [ADR 0038](0038-exited-agents-and-one-recovery-path.md),

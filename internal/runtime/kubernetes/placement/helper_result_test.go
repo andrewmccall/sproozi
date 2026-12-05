@@ -109,7 +109,7 @@ func TestKubernetesStopReadsTheCaptureHelpersExitCode(t *testing.T) {
 	}
 }
 
-// The case ADR 0062 exists for: a Codex agent that exited by itself with its
+// The case ADR 0083 exists for: a Codex agent that exited by itself with its
 // turn unfinished. The helper refuses that state, and the stop finishes,
 // keeping the checkpoint the visit started from and logging the discard.
 func TestExitedKubernetesCodexVisitWithAnUnfinishedTurnFinishesItsStop(t *testing.T) {

@@ -880,7 +880,7 @@ func (p *Placement) capture(ctx context.Context, local retained, r registry.Reco
 }
 
 // captureFailure maps a failed capture-stopped command onto the shared rule
-// (session.FallsBack, ADR 0062). The helper's checkpoint.ExitStateRefused is
+// (session.FallsBack, ADR 0083). The helper's checkpoint.ExitStateRefused is
 // a refusal of the fenced state, session.ErrUncapturable. Its
 // ExitCaptureFailed, an exec or stream failure, a killed helper and any other
 // code fail the stop, and its retry captures again. Code 1 is what a helper
@@ -897,7 +897,7 @@ func captureFailure(err error) error {
 }
 
 // keep retains what the fenced visit keeps, by the rule every placement
-// shares (session.StopKeeps, ADR 0062). A turnless first visit, or a first
+// shares (session.StopKeeps, ADR 0083). A turnless first visit, or a first
 // visit whose harness exited without proving a completed turn, keeps no
 // checkpoint: the session keeps the workspace it started from. A resumed
 // visit that proved nothing keeps the checkpoint it started from. An exited

@@ -43,7 +43,7 @@ const (
 	actionAbortPreparation = "abort-preparation"
 	// actionExited asks whether an active visit's harness exited on its own
 	// or at its deadline. An executor older than this action answers 404
-	// invalid_request, and the client then reports no exit (ADR 0062).
+	// invalid_request, and the client then reports no exit (ADR 0083).
 	actionExited = "exited"
 )
 

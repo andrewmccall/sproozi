@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// The exit rule both placements share (ADR 0062): what a stopped visit
+// The exit rule both placements share (ADR 0083): what a stopped visit
 // keeps, and what it keeps when its capture fails.
 func TestStopKeeps(t *testing.T) {
 	t.Parallel()

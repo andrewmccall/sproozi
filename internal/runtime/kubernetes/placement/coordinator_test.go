@@ -104,7 +104,7 @@ func TestCoordinatorKeepsCheckpointOfExitedResumedClaudeVisit(t *testing.T) {
 // A fresh Claude first visit whose stop bound its conversation and answered
 // that a turn is pending, and whose agent then exits by itself, finishes the
 // pending stop with nothing claimed from the stopped container: the session
-// keeps the workspace it started from and the visit keeps the exit (ADR 0062).
+// keeps the workspace it started from and the visit keeps the exit (ADR 0083).
 func TestCoordinatorFinishesTurnPendingClaudeFirstVisitThatExited(t *testing.T) {
 	t.Parallel()
 	p, kube, e, l, data := setupKind(t, harness.NativeClaude)

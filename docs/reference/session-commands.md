@@ -192,6 +192,28 @@ conversation yet stops within a few seconds; `resume` then starts a new
 conversation from the workspace it started from. A resumed session stopped
 without a new prompt stops at once and keeps its conversation.
 
+A stop keeps the workspace except the entries its checkpoint cannot hold,
+which it leaves out rather than failing: a symbolic link the agent made, a
+repository it cloned inside the workspace, and the others listed under [what
+a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps). `stop`
+then lists them, and so do `status` and `resume` until a later stop replaces
+the checkpoint:
+
+```text
+Stopped session ID; its work is kept.
+Left out   2 workspace entries its checkpoint cannot hold, which resume does not restore
+           "link": a symbolic link
+           "vendor-src": a nested Git repository
+Continue it with: sproozi resume ID
+```
+
+Each path is quoted, with control characters escaped. At most 20 are listed,
+then `and N more`. A left-out tracked file shows as deleted after `resume`;
+recreate what the agent needs, such as cloning the repository again. With
+`--json` the list is `omitted`: `count`, and `listed` with each `path` and
+`reason`. A remote executor's own sessions do not list it in the cluster's
+`stop` or `status` output yet; `pull` the session and `status` shows it.
+
 If the agent exits by itself, for example on an argument it rejects or after
 Codex's `/quit`, the service notices within about five seconds and stops the
 session through the same path. A nonzero exit code leaves it `failed`;
@@ -372,6 +394,7 @@ retry hint:
 | `workspace: ordinary Git directory required; PATH is inside the repository at TOP; try: sproozi run TOP` | Run it on the repository's top level, as it says. Elsewhere it says `PATH must be the top-level directory of a Git repository, holding its .git directory (linked worktrees and submodules are unsupported)`. |
 | `workspace: ignored file NAME does not exist in the repository`, or `NAME is not ignored by Git, so it is copied already; leave it out of --include-ignored` | Correct or drop that `--include-ignored`. |
 | `workspace: the repository has no commits; make a first commit in PATH, then run again` | `git commit`, then `sproozi run`. |
+| `workspace: "NAME" is unsupported: REASON`, such as `a symbolic link` or `a nested Git repository` | Remove or move `NAME`, or list it in `.gitignore` so the session does not copy it, then `sproozi run`. A stop leaves such an entry out instead. |
 | `workspace: byte limit exceeded: expanded Git objects total N MiB, and M MiB remains after working files; local.maxCheckpointBytes is L MiB: raise it ...` | Raise `local.maxCheckpointBytes` in `config.json` (at most 64 MiB, with `local.retainedBytes` at least twice it), then `sproozi service stop` and `sproozi service start`. |
 
 ## Remote commands
@@ -584,6 +607,7 @@ With `--json`, `status` and the session commands print the session:
 | `harness`, `phase`, `deadline` | Agent, lifecycle phase and the current execution's deadline, absent when it has none. |
 | `placement` | Where it runs or last ran: `local` for this machine, or a cluster's placement name. |
 | `ownership` | Who owns it; see below. |
+| `omitted` | The workspace entries the stop that made its checkpoint left out: `count`, and up to 20 `listed`, each with `path` and `reason`. Absent when nothing was left out. |
 | `session` | The full execution journal, for detailed inspection. `initialStage` repeats `phase`. |
 
 `sessions --json` writes one document with `sessions`, `executors` and
