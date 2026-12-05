@@ -313,8 +313,9 @@ Every active run adds load that Sproozi doesn't cap for you:
   event repeats the whole output. A response that doesn't stream is kept, up
   to 8 MiB, to read its usage. Many concurrent model calls need more memory
   headroom than the connection count suggests.
-- **API server load.** The controller lists every AgentRun on each admission
-  check, and each run creates a ServiceAccount, NetworkPolicy, ConfigMap and
+- **API server load.** Each admission check of a queued run lists the queued
+  and active AgentRuns live, four requests filtered by phase; finished runs
+  that a cluster retains are not read. Each run creates a ServiceAccount, NetworkPolicy, ConfigMap and
   Pod. The gateway's watch cache and live rechecks also grow with the number of
   runs, and managed sessions add live reads for every connection and request
   ([figures](#protect-transport-and-identities)).

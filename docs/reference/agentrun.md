@@ -56,6 +56,10 @@ created and then fails with `InvalidRunInput`.
 Queued -> Admitted -> Running -> Succeeded | Failed | TimedOut | Cancelled
 ```
 
+`status.phase` is a selectable field, so the API server can filter on it, for
+example `kubectl get agentruns -A --field-selector status.phase=Running`.
+Admission reads runs this way, so it never reads finished runs.
+
 While a run is `Queued`, `Admitted` or `Running`, each reconcile re-checks it
 against its live template, policy, runtime and session binding. A missing
 reference or a policy denial moves it to `Failed`. The runtime's own rules

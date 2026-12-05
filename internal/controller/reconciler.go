@@ -269,18 +269,24 @@ func (r *AgentRunReconciler) handleQueued(ctx context.Context, run *sprooziv1alp
 	// A cached list can miss an admission this reconciler has just written,
 	// or a run it has not yet seen initialized, and so admit past a cap or
 	// let a later run overtake an earlier one. Reconciles are serialized, so a
-	// live list reflects every earlier admission decision.
-	var allRuns sprooziv1alpha1.AgentRunList
-	if err := r.APIReader.List(ctx, &allRuns); err != nil {
-		return ctrl.Result{}, err
+	// live list reflects every earlier admission decision. Finished runs
+	// neither count nor queue, so only the queue and the active runs are
+	// read; only this reconciler writes a phase, so the lists agree.
+	var runs []sprooziv1alpha1.AgentRun
+	for _, phase := range admissionPhases {
+		var list sprooziv1alpha1.AgentRunList
+		if err := r.APIReader.List(ctx, &list, client.MatchingFields{AgentRunPhaseField: string(phase)}); err != nil {
+			return ctrl.Result{}, err
+		}
+		runs = append(runs, list.Items...)
 	}
 
-	state, err := r.admissionState(ctx, allRuns.Items)
+	state, err := r.admissionState(ctx, runs)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	target := client.ObjectKeyFromObject(run)
-	queue, err := r.admissionQueue(ctx, allRuns.Items, target, pol)
+	queue, err := r.admissionQueue(ctx, runs, target, pol)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -309,6 +315,22 @@ func (r *AgentRunReconciler) handleQueued(ctx context.Context, run *sprooziv1alp
 	run.Status.PolicyName = pol.Name
 	return r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseAdmitted, "",
 		fmt.Sprintf("AgentRun was admitted under AgentPolicy %s", pol.Name))
+}
+
+// AgentRunPhaseField is the AgentRun selectable field that holds its phase,
+// so the API server can select runs by it. Only the controller writes status,
+// so a run's author cannot move a run out of a selection, as a label would
+// allow.
+const AgentRunPhaseField = "status.phase"
+
+// admissionPhases are the phases admission reads: the queue, including runs
+// not yet initialized, whose phase is empty, and the active runs. Finished
+// runs, which a cluster can retain by the thousand, are never read.
+var admissionPhases = []sprooziv1alpha1.AgentRunPhase{
+	"",
+	sprooziv1alpha1.AgentRunPhaseQueued,
+	sprooziv1alpha1.AgentRunPhaseAdmitted,
+	sprooziv1alpha1.AgentRunPhaseRunning,
 }
 
 // admissionState counts active runs cluster-wide and per policy. A run counts
