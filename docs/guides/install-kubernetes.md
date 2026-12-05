@@ -223,6 +223,9 @@ Delete the runs in every namespace first, while the controller is still
 running: it removes each run's sandbox and then its `sproozi.com/agentrun-cleanup`
 finalizer. A run left behind after the controller is gone keeps that
 finalizer, and its namespace cannot be deleted until you remove it by hand.
+Removing it leaves the run's sandbox objects in `sproozi-agents`: a controller
+that starts again releases them, and deleting the overlay deletes that
+namespace with them.
 
 ```bash
 kubectl delete agentruns --all --all-namespaces --wait=true --timeout=5m

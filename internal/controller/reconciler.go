@@ -877,6 +877,9 @@ func (r *AgentRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return obj.GetLabels()[k8sresources.ManagedByLabel] == k8sresources.ManagedByValue
 	})
 
+	if err := r.setupDeletedRunRelease(mgr, managedBySproozi); err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(ctrlcontroller.Options{
 			// One reconciler at a time keeps admission counts and FIFO order

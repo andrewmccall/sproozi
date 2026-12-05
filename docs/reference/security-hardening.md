@@ -653,6 +653,16 @@ the Pod gone or terminal. A Pod in `Unknown` phase counts as still running. If
 Sproozi can't confirm which Pod belongs to a run, cleanup waits. After an
 interrupted run, check the Pod and its containment yourself. Don't remove
 Sproozi finalizers by hand. A deleted Pod doesn't mean its usage was recorded.
+
+Anyone who can update an AgentRun can remove its `sproozi.com/agentrun-cleanup`
+finalizer and then delete it; the scaffolded AgentRun editor role and the
+remote executor's role both can. The controller then releases the run's sandbox
+objects by the run UID on them, once a live read shows the run gone, in the
+same order as the finalizer would. Until the Pod stops it is outside AgentRun
+concurrency accounting, so it counts against no cap; it still runs within its
+Pod limits and any ResourceQuota on `sproozi-agents`, and the gateway refuses
+it. A ResourceQuota on `sproozi-agents` is the bound that holds while it runs
+([ADR 0093](../adr/0093-the-controller-releases-sandbox-objects-of-deleted-runs.md)).
 [ADR 0014](../adr/0014-review-boundaries-and-native-contracts.md#implementation-notes)
 records how release recovers ownership.
 
