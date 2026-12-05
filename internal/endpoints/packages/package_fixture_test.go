@@ -134,3 +134,40 @@ func protocolIdentity() *gateway.ExecutionGrant {
 func protocolHandler(client *http.Client, logger audit.Writer) *Handler {
 	return &Handler{Config: HandlerConfig{HTTPClient: client, AuditLogger: logger}}
 }
+
+// A registry's non-2xx answer reaches the client as a whole response: the
+// gateway relays the status, not the registry's body, so it must not relay the
+// registry's Content-Length either, or the client sees a cut connection
+// instead of the status.
+func TestPackageRegistryErrorStatusReachesClientWhole(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		notFound := "404 Not Found: no such package"
+		header := http.Header{"Content-Length": {"30"}, "Content-Type": {"text/plain"}}
+		return &http.Response{StatusCode: http.StatusNotFound, Header: header, ContentLength: int64(len(notFound)),
+			Body: io.NopCloser(strings.NewReader(notFound)), Request: request}, nil
+	})}
+	identity := protocolIdentity()
+	identity.Capabilities = []sprooziv1alpha1.CapabilityKind{sprooziv1alpha1.CapabilityPackagesInstall}
+	identity.Policy.Spec.AllowedCapabilities = identity.Capabilities
+	identity.Policy.Spec.PackagesInstall = sprooziv1alpha1.PackagesInstallScope{
+		Ecosystems: []sprooziv1alpha1.PackageEcosystem{sprooziv1alpha1.PackageEcosystemPyPI}, MaxDownloadBytes: 1024,
+		Artifacts: []sprooziv1alpha1.PackageArtifact{{Name: fixturePackageName, Version: fixturePackageVersion,
+			Filename: fixtureWheelFilename, SHA256: strings.Repeat("a", 64)}},
+	}
+	h := protocolHandler(client, &protocolAuditWriter{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.URL.Scheme, r.URL.Host = "https", "pypi.org"
+		h.ServeHTTP(w, r.WithContext(gateway.WithIdentity(r.Context(), identity)))
+	}))
+	defer server.Close()
+	response, err := server.Client().Get(server.URL + "/simple/demo-tool/")
+	if err != nil {
+		t.Fatalf("client request failed: %v", err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNotFound || readErr != nil || response.ContentLength != int64(len(body)) {
+		t.Fatalf("registry 404 reached the client as status %d, declared %d bytes, read %q, error %v",
+			response.StatusCode, response.ContentLength, body, readErr)
+	}
+}

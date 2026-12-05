@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
@@ -128,12 +129,17 @@ func packageUpstreamURL(base, requestHost, path string) (string, error) {
 	return url.JoinPath(baseURL.String(), path)
 }
 
+// copyResponse relays the registry's status and headers with body, the bytes
+// the gateway verified, or none for a status it relays without its body. The
+// registry's Content-Length describes the registry's body, so the length sent
+// is body's own.
 func (h *Handler) copyResponse(w http.ResponseWriter, response *http.Response, body []byte) {
 	for k, vv := range response.Header {
 		for _, v := range vv {
 			w.Header().Add(k, v)
 		}
 	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(response.StatusCode)
 	_, _ = w.Write(body)
 }
