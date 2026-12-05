@@ -95,9 +95,10 @@ func (o *Owner) Claim(ctx context.Context, id, operation, digest string) (Export
 	return o.export(ctx, id, operation, digest, true)
 }
 
-// export hands a stopped session's evidence to the home principal. The
-// first call binds the pull operation; a claim with that operation and the
-// checkpoint's digest transfers ownership, once.
+// export hands a stopped session's evidence to the home principal. Each
+// begin binds its pull operation, replacing one not yet claimed; a claim
+// with the bound operation and the checkpoint's digest transfers ownership,
+// once.
 func (o *Owner) export(ctx context.Context, id, operation, digest string, claim bool) (Export, error) {
 	if !CanonicalID(id) || !CanonicalID(operation) {
 		return Export{}, &profile.Rejection{Code: profile.CodeInvalid}
@@ -125,7 +126,10 @@ func (o *Owner) export(ctx context.Context, id, operation, digest string, claim 
 	if err != nil {
 		return Export{}, err
 	}
-	if !derivePhase(r, rec).stopped() || r.Transfer != "" && r.Transfer != operation {
+	// A pull that begins with another operation replaces one not yet
+	// claimed, whose machine may be lost; a claimed session stays with the
+	// pull that claimed it.
+	if !derivePhase(r, rec).stopped() || r.Pulled && r.Transfer != operation {
 		return Export{}, &profile.Rejection{Code: profile.CodeConflict}
 	}
 	if claim && (r.Transfer != operation || digest != rec.Checkpoint.Metadata.SHA256) {
