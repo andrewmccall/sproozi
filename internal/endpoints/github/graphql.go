@@ -473,14 +473,6 @@ func (h *Handler) handleGraphQLPRCreate(w http.ResponseWriter, r *http.Request, 
 		h.deny(r.Context(), w, e, http.StatusForbidden, "GraphQL operation is not permitted")
 		return
 	}
-	repositoryID, _ := graphqlString(input[repositoryIDField])
-	repo, err := h.resolveGraphQLRepositoryID(r, token, repositoryID)
-	if err != nil || !slices.Contains(identity.Policy.Spec.GitHubPullRequest.Repositories, repo) {
-		h.denyFailure(r.Context(), w, e, err, http.StatusForbidden, "repository not permitted by policy")
-		return
-	}
-	e.Resource = repo
-
 	upstream, err := url.JoinPath(h.Config.APIBaseURL, "graphql")
 	if err != nil {
 		h.deny(r.Context(), w, e, http.StatusInternalServerError, "failed to build upstream URL")
@@ -491,6 +483,19 @@ func (h *Handler) handleGraphQLPRCreate(w http.ResponseWriter, r *http.Request, 
 		h.deny(r.Context(), w, e, http.StatusInternalServerError, "failed to build GraphQL operation")
 		return
 	}
+	// The create's one unit is charged before the gateway resolves the
+	// repository; the resolve and the read-back are the gateway's own.
+	if !h.charge(w, r, e) {
+		return
+	}
+	repositoryID, _ := graphqlString(input[repositoryIDField])
+	repo, err := h.resolveGraphQLRepositoryID(r, token, repositoryID)
+	if err != nil || !slices.Contains(identity.Policy.Spec.GitHubPullRequest.Repositories, repo) {
+		h.denyFailure(r.Context(), w, e, err, http.StatusForbidden, "repository not permitted by policy")
+		return
+	}
+	e.Resource = repo
+
 	forwarded := r.Clone(r.Context())
 	forwarded.Body = io.NopCloser(bytes.NewReader(payload))
 	response, err := h.doUpstream(forwarded, upstream, token)
