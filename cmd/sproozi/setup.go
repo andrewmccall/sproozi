@@ -404,7 +404,7 @@ func (q *options) credentialsCommand(ctx context.Context, l localsetup.Layout,
 		}
 		selected = &inst.Harnesses[i]
 	}
-	path, err := localsetup.StoreCredential(l, provider, q.credentialInput())
+	key, err := localsetup.ReadCredential(provider, q.credentialInput())
 	if err != nil {
 		return nil, err
 	}
@@ -412,12 +412,18 @@ func (q *options) credentialsCommand(ctx context.Context, l localsetup.Layout,
 	if selected != nil {
 		entry.Harnesses = []string{string(selected.Harness)}
 		if !q.skipCheck {
-			err = localsetup.CheckCredential(ctx, selected.Harness, selected.ProviderURL, selected.ProviderCAFile, path)
+			// Check before storing, so a rejected key never replaces the
+			// stored one.
+			err = localsetup.CheckCredential(ctx, selected.Harness, selected.ProviderURL, selected.ProviderCAFile, key,
+				fmt.Sprintf("nothing was saved; check the key and run \"sproozi credentials set %s\" again", q.operand))
 			if err != nil {
 				return nil, err
 			}
 			entry.Checked = true
 		}
+	}
+	if _, err = localsetup.StoreCredential(l, provider, key); err != nil {
+		return nil, err
 	}
 	entry.Service, err = restartForCredential(ctx, l)
 	return credentialReport{entry}, err
