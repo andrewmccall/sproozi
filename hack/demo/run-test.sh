@@ -19,7 +19,9 @@ printf '# comment only\n\n' >"$test_dir/empty-cni.yaml"
 kind() {
   echo "kind $*" >>"$RUN_TEST_LOG"
   case "$1 ${2:-}" in
-    'get clusters') [[ -z "${RUN_TEST_EXISTING:-}" ]] || echo "$RUN_TEST_EXISTING" ;;
+    'get clusters')
+      [[ -z "${RUN_TEST_LIST_FAILS:-}" ]] || { echo 'ERROR: failed to list clusters' >&2; return 1; }
+      [[ -z "${RUN_TEST_EXISTING:-}" ]] || echo "$RUN_TEST_EXISTING" ;;
     'create cluster')
       [[ -z "${RUN_TEST_CREATE_FAILS:-}" ]] || { echo 'ERROR: node(s) already exist for a cluster with the name' >&2; return 1; }
       touch "${@: -1}" ;;
@@ -77,6 +79,11 @@ grep -q 'IMG must be an image reference without spaces' "$test_dir/out.log"
 expect_failure_without_cluster RUN_TEST_PULL_FAILS=1
 expect_failure_without_cluster RUN_TEST_EXISTING=fix-run-test
 grep -q 'Refusing to reuse existing cluster' "$test_dir/out.log"
+# A Kind that cannot list clusters cannot show the name is free: refuse before
+# pulling or building anything.
+expect_failure_without_cluster RUN_TEST_LIST_FAILS=1
+grep -q 'Could not list Kind clusters' "$test_dir/out.log" || { cat "$test_dir/out.log" >&2; exit 1; }
+if grep -q '^docker\|^make' "$RUN_TEST_LOG"; then echo 'run.sh built after failing to list Kind clusters' >&2; exit 1; fi
 # A direct run checks credentials before pulling, building or creating anything.
 expect_failure_without_cluster SPROOZI_DEMO_CHECKED=0 OPENAI_API_KEY= GITHUB_APP_ID=
 grep -q 'GITHUB_APP_ID' "$test_dir/out.log"
