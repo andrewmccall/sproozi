@@ -115,6 +115,13 @@ Constraints:
 - Claim and Secret names now hold a dot, which is unusual in Kubernetes
   names but valid for both kinds; no field derived from them needs a DNS
   label.
+- Runtime authors are still administrators for Sproozi
+  ([security hardening](../reference/security-hardening.md#treat-runtime-and-policy-authors-as-administrators)).
+  This record keeps one namespace's workloads, and a runtime written for
+  another namespace, away from a sign-in; it does not make namespaces a
+  boundary for anything else. A runtime's Pod template can still name any
+  ConfigMap in `sproozi-agents`, a run's contract included, and any image
+  pull Secret there.
 
 ## Revisit when
 
