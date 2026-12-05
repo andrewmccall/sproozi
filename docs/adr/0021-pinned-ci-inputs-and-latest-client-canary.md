@@ -50,6 +50,12 @@ repository, and changes to those pins are reviewed by a code owner.
   maintainer as owner of workflows, `hack/`, `config/`, the Makefile,
   Dockerfiles, Go module files and package lockfiles.
 
+Corrected 2026-12-05: ownership also covers the release archive
+configuration (`.goreleaser.yaml`), the lint configuration and plugin
+selection (`.golangci.yml`, `.custom-gcl.yml`) and the development container
+(`.devcontainer/`). Until then a change to them merged without the
+maintainer's review.
+
 Corrected 2026-11-16: the clients are four, not three. GitHub Copilot CLI is
 pinned the same way in `hack/clients/copilot`, beside Codex, Claude Code and
 OpenCode.
