@@ -171,7 +171,12 @@ A second `--` is refused too, and so is `-c`, `--config`, `--model` or Codex
 `-m` given as a separate argument whose value begins with `-` or is missing:
 write the value after it, or joined (`--model=NAME`). Other words pass through, so a Codex positional
 becomes its first prompt. At most 64 arguments of 4096 bytes each are
-accepted. Agent arguments apply on this machine: moving such a session to a
+accepted, and together they must leave the session's journal room to record
+its stop: a session starts with at most about 240 KiB of arguments in all,
+and moves once with at most about 128 KiB. `<`, `>`, `&` and control
+characters count six bytes each, and `"` and `\` two. A larger total is
+refused before anything starts, with `start it with fewer or shorter
+harness arguments`. Agent arguments apply on this machine: moving such a session to a
 cluster fails with `ID was started with harness arguments, which apply only at
 home; it cannot move to NAME`.
 
@@ -350,6 +355,10 @@ hint. `ID` is the session and `OP` an operation.
 | --- | --- | --- |
 | `session: previous KIND requires recovery; run "sproozi recover ID" to finish it, or "sproozi cancel ID" to stop it now` | A `move` or `stop` while an earlier `start`, `resume` or `move` is unfinished, before its deadline. After the deadline, `stop` and `move` end it instead. | `sproozi recover ID`, or `sproozi cancel ID`. |
 | `session ID reached its deadline before it started, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID", which gives it a new deadline` | `recover`, `move`, or a retried `run` or `resume`, of a session whose start or move its deadline passed. The command ended it, and the session is `retained`. | `sproozi resume ID`. |
+| `session ID can never start at its destination: its allowance is spent, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID"` | A `move` whose stop used up the session's allowance of any capability. The move stopped the agent and kept its work, and the session is `retained`. | `sproozi resume ID`, which gives it a fresh allowance. |
+| `session: the execution's journal has no room for another visit; run "sproozi stop" and then "sproozi resume" for the session, which continues it in a new execution with its own journal` | A `move` of a session moved so many times that its execution's journal, at most 1 MiB, could not also keep the move and the stop or cancellation that may follow it: about 400 moves with one allowance, fewer with more allowances or with harness arguments. Nothing was recorded, and the session keeps running. | `sproozi stop ID`, then `sproozi resume ID`. |
+| `session: the execution's journal has no room for another visit; start it with fewer or shorter harness arguments` | A `run` or `resume` whose harness arguments are so large that the execution's journal could not keep its first visit and that visit's stop. Nothing was recorded. | The command again with fewer or shorter agent arguments. |
+| `session: journal exceeds bound` | A command on a session an earlier release moved to its journal's bound, whose stop, or the move that crossed the bound, could not be written. `stop` and `move` after such a move reply that the previous move requires recovery. | If `sproozi status ID` shows it `preparing`, `sproozi cancel ID` ends it, then `sproozi rm ID` removes it; it cannot be resumed. In another state no command of this release ends it. |
 | `session ID reached its deadline before it started, but the placement has not shown that nothing runs at the destination: WHAT; repeat the command once Docker or the cluster is reachable to end the start with the work kept, or run "sproozi cancel ID", which records the cancellation now and finishes it once the placement can show that nothing runs there` | `resume`, `recover`, `stop` or `move` of such a session while Docker or the cluster cannot show that no agent runs there. Nothing was recorded. | The same command once it is reachable, or `sproozi cancel ID`, then `sproozi recover ID` until it finishes. |
 | `session ID is still stopping; run "sproozi stop ID" to keep waiting, or "sproozi cancel ID" to force-stop it` | A `move` while a stop is unfinished. | `sproozi stop ID`, or `sproozi cancel ID`. |
 | `session: cancellation unfinished; run "sproozi recover ID" to finish the cancellation` | A `move` or `stop` while a cancellation hasn't yet proved the agent stopped and its usage settled. | `sproozi recover ID`. |
