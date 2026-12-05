@@ -109,6 +109,11 @@ Constraints:
    | Model (`refuseReservation`, after the stopping check) | `BudgetRefusal` | The dispatcher's JSON body |
    | Package installs, egress destinations | `BudgetRefusal` | Text |
    | GitHub, every upstream request | `UpstreamRefusal` | Text |
+
+   Superseded in part 2026-12-05 by
+   [ADR 0088](0088-a-github-unit-is-one-workload-request.md): GitHub charges
+   once per workload request, before its first upstream request, and answers
+   that charge with `BudgetRefusal`.
    | Kubernetes REST and `/mcp` tool calls | `UpstreamRefusal` | Text |
    | Named MCP, admission and tool calls | `BudgetRefusal` | Text |
 
@@ -193,6 +198,9 @@ Constraints:
 - On GitHub, an outage met after a pull request was created, while reading it
   back, is now 503, where it was 502; a client that retries the create meets
   GitHub's refusal of a second pull request for the same branch.
+  Superseded in part 2026-12-05 by
+  [ADR 0088](0088-a-github-unit-is-one-workload-request.md): the read-back is
+  no longer charged, so it can no longer meet the ledger.
 - Exhaustion answers still differ by route (403, 429, 502, text or JSON), as
   ADR 0070 recorded, and are not changed here. A monetary cap on a named MCP
   server, which no MCP server can price, is a budget refusal: the handler

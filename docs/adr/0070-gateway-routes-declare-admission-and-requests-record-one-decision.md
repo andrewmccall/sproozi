@@ -6,8 +6,10 @@ Date: 2026-11-20
 Superseded in part 2026-12-05: [ADR 0082](0082-a-budget-the-gateway-cannot-account-is-answered-503-on-every-route.md) replaces the rule that
 handlers keep their budget statuses and messages, for a budget the gateway
 cannot account: every route now answers it 503 `budget_unavailable`, and the
-enumeration test takes every route's ledger down. Other decisions in this
-record remain in effect.
+enumeration test takes every route's ledger down.
+[ADR 0088](0088-a-github-unit-is-one-workload-request.md) replaces the record
+that a GitHub pull request charges each upstream request: GitHub charges one
+unit per workload request. Other decisions in this record remain in effect.
 
 ## Problem and constraints
 
@@ -200,6 +202,9 @@ Constraints:
    does not prove every operation spends: a GitHub pull request charges each
    upstream request, and a Kubernetes watch is charged before it opens. The
    per-operation outcome records are the guard for the rest.
+   Superseded in part 2026-12-05 by [ADR 0088](0088-a-github-unit-is-one-workload-request.md): a GitHub
+   pull request is charged one unit, before its first upstream request, and
+   GitHub's outcome records list each case's upstream requests.
    Extended 2026-12-05 by [ADR 0082](0082-a-budget-the-gateway-cannot-account-is-answered-503-on-every-route.md): each route is also served with
    its ledger down, at its charge and at a managed allocation's admission,
    and must answer 503 `budget_unavailable` and record `unavailable`.
@@ -248,6 +253,9 @@ audit events, changed.
   construction, but a request refused by the handler's own policy check would
   be charged, and GitHub pull requests, which spend once per upstream request
   including read-back, would be charged differently.
+  Superseded in part 2026-12-05 by [ADR 0088](0088-a-github-unit-is-one-workload-request.md): GitHub
+  pull requests now spend once, but the handler still charges, after its own
+  checks, so this alternative remains rejected.
 - **A metering transport on the upstream clients.** Named MCP's discovery,
   which costs no units, uses the same client path, and a handler that builds a
   request without the context would escape it.
