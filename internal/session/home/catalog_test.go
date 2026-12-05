@@ -191,46 +191,129 @@ func TestPullRejectsUnknownSourceAndChangedClaim(t *testing.T) {
 	}
 }
 
-// A pull whose claim the source refuses, because it no longer holds the
-// session for this pull (another machine pulled it and the cluster's record
-// was removed, or another pull holds it), discards the unfinished copy it
-// wrote: no claim of this one can succeed, so nothing would end its
-// importing state. An answer that is not a refusal keeps it, so the same
-// pull can repeat a claim whose reply was lost.
-func TestPullRefusedByItsSourceDiscardsTheUnfinishedCopy(t *testing.T) {
+// unansweredClaim is a source that could not be reached; claimRefusals are
+// a source's answers that it holds no claim the pull could make or repeat:
+// the session is gone, as after another machine pulled it and the cluster's
+// record was removed, or another pull holds it.
+var (
+	unansweredClaim = fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeUnavailable})
+	claimRefusals   = map[string]error{
+		"removed": fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeInvalid, Status: 400}),
+		"taken":   fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeConflict, Status: 409}),
+	}
+)
+
+// pulledCheckpoints lists the checkpoints the service keeps for pulls.
+func pulledCheckpoints(t *testing.T, s *Service) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(s.config.Directory, "sessions", "*.checkpoint"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// unfinishedPull is a pull whose claim got no answer, so it stays importing.
+func unfinishedPull(t *testing.T) (*Service, *workSourceFixture) {
+	t.Helper()
+	s, _, source := importedFixture(t)
+	source.refuseClaim = unansweredClaim
+	if _, err := s.Pull(t.Context(), source.export.ID, source.export.OperationID, testRemote); err == nil {
+		t.Fatal("an unanswered claim finished the pull")
+	}
+	if len(pulledCheckpoints(t, s)) != 1 {
+		t.Fatal("the pull kept no checkpoint")
+	}
+	return s, source
+}
+
+// A pull whose claim the source refuses keeps what it downloaded, which may
+// be the only copy of the session's work, and names rm, which removes it.
+func TestPullRefusedByItsSourceKeepsTheCopyAndNamesRemove(t *testing.T) {
 	t.Parallel()
-	for name, refusal := range map[string]*profile.RemoteError{
-		"removed": {Code: profile.CodeInvalid, Status: 400}, "taken": {Code: profile.CodeConflict, Status: 409}} {
+	for name, refusal := range claimRefusals {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s, _, source := importedFixture(t)
-			id, operation := source.export.ID, source.export.OperationID
-			source.refuseClaim = fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeUnavailable})
-			if _, err := s.Pull(t.Context(), id, operation, testRemote); err == nil {
-				t.Fatal("an unanswered claim finished the pull")
-			}
-			if status, err := s.Status(id); err != nil || status.Phase != string(PhaseImporting) {
-				t.Fatalf("an unanswered claim discarded the pull: %+v %v", status, err)
-			}
-			source.refuseClaim = fmt.Errorf("work owner: %w", refusal)
-			reply := exchange(t, s, Request{Action: ActionPull, ID: id, OperationID: operation})
-			if !reply.Rejected || !strings.Contains(reply.Error, `"sproozi ls"`) {
+			s, source := unfinishedPull(t)
+			id := source.export.ID
+			source.refuseClaim = refusal
+			reply := exchange(t, s, Request{Action: ActionPull, ID: id, OperationID: source.export.OperationID})
+			if !reply.Rejected || !strings.Contains(reply.Error, `"sproozi rm `+id+`" removes it`) {
 				t.Fatalf("refused pull replied %+v", reply)
 			}
+			if status, err := s.Status(id); err != nil || status.Phase != string(PhaseImporting) ||
+				len(pulledCheckpoints(t, s)) != 1 {
+				t.Fatalf("a refused pull discarded its copy: %+v %v", status, err)
+			}
+		})
+	}
+}
+
+// rm of an unfinished pull asks the source again with the pull's claim: a
+// refusal removes the entry and its checkpoint, after which the session can
+// be pulled again.
+func TestRemoveOfAPullItsSourceRefusesRemovesTheCopy(t *testing.T) {
+	t.Parallel()
+	for name, refusal := range claimRefusals {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, source := unfinishedPull(t)
+			id := source.export.ID
+			source.refuseClaim = refusal
+			if reply := exchange(t, s, Request{Action: ActionRemove, ID: id}); reply.Error != "" {
+				t.Fatalf("rm replied %+v", reply)
+			}
 			if _, err := s.readCatalog(id); !os.IsNotExist(err) {
-				t.Fatalf("a refused pull left its unfinished copy: %v", err)
+				t.Fatalf("rm left the refused pull: %v", err)
 			}
-			if gone := exchange(t, s, Request{Action: ActionRemove, ID: id}); !gone.UnknownSession {
-				t.Fatalf("rm of the discarded pull replied %+v", gone)
-			}
-			if artifacts, _ := filepath.Glob(filepath.Join(s.config.Directory, "sessions", "*.checkpoint")); len(artifacts) != 0 {
-				t.Fatalf("the discarded pull kept its checkpoint: %v", artifacts)
+			if found := pulledCheckpoints(t, s); len(found) != 0 {
+				t.Fatalf("rm kept the refused pull's checkpoint: %v", found)
 			}
 			source.refuseClaim = nil
-			if _, err := s.Pull(t.Context(), id, operation, testRemote); err != nil {
+			if _, err := s.Pull(t.Context(), id, source.export.OperationID, testRemote); err != nil {
 				t.Fatalf("a later pull of the session: %v", err)
 			}
 		})
+	}
+}
+
+// rm of an unfinished pull whose claim the source then grants finishes the
+// pull and removes nothing: the session is this machine's, stopped, and a
+// second rm removes it.
+func TestRemoveOfAPullItsSourceGrantsFinishesIt(t *testing.T) {
+	t.Parallel()
+	s, source := unfinishedPull(t)
+	id := source.export.ID
+	source.refuseClaim = nil
+	reply := exchange(t, s, Request{Action: ActionRemove, ID: id})
+	if !reply.Rejected || !strings.Contains(reply.Error, `run "sproozi rm `+id+`" again`) {
+		t.Fatalf("rm of a granted pull replied %+v", reply)
+	}
+	status, err := s.Status(id)
+	if err != nil || status.Phase != string(PhaseRetained) || status.Ownership != ownershipHome {
+		t.Fatalf("the granted pull left %+v %v", status, err)
+	}
+	if reply = exchange(t, s, Request{Action: ActionRemove, ID: id}); reply.Error != "" {
+		t.Fatalf("the second rm replied %+v", reply)
+	}
+}
+
+// rm of an unfinished pull whose source does not answer changes nothing.
+func TestRemoveOfAPullItsSourceDoesNotAnswerChangesNothing(t *testing.T) {
+	t.Parallel()
+	s, source := unfinishedPull(t)
+	id := source.export.ID
+	before, err := os.ReadFile(filepath.Join(s.config.Directory, "sessions", id+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := exchange(t, s, Request{Action: ActionRemove, ID: id})
+	if !reply.Rejected || !strings.Contains(reply.Error, `finish with "sproozi pull `+id+`" first`) {
+		t.Fatalf("rm replied %+v", reply)
+	}
+	after, err := os.ReadFile(filepath.Join(s.config.Directory, "sessions", id+".json"))
+	if err != nil || string(after) != string(before) || len(pulledCheckpoints(t, s)) != 1 {
+		t.Fatalf("rm changed the unfinished pull: %v", err)
 	}
 }
 
