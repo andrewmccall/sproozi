@@ -90,7 +90,8 @@ still stops the agent and finalizes usage, even without approval. Configuration 
 is not a storage deletion or an accounting refund. A remote executor's
 `retained`, `failed` or `cancelled` session of a Project that no longer admits
 it still counts towards the executor's session and retention bounds, and
-`sproozi rm ID --remote` still deletes it. `sproozi sessions` no longer lists
+`sproozi rm ID --remote` still deletes it, and a `pulled` one when the machine
+that runs it holds the pull as finished. `sproozi sessions` no longer lists
 it and `status` is denied, so use the ID that `sproozi sessions` showed before
 the revocation.
 

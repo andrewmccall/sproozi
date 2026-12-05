@@ -5,8 +5,49 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/work"
 )
+
+// A pulled session of a project that no longer admits this installation
+// hides its phase (info answers denied), but the executor still removes it
+// when this machine holds its pull as finished: rm checks that here, as for
+// any pulled session, and sends pullFinished only then.
+func TestRemoteRemoveOfAPulledSessionOfARevokedProject(t *testing.T) {
+	f := serveFakeExecutor(t, interactiveView(work.PhasePulled))
+	conflict := answerStatus(http.StatusConflict, `{"error":"conflict"}`)
+	denied := answerStatus(http.StatusForbidden, `{"error":"denied"}`)
+
+	notHere, _ := fakeService(t, func(home.Request) home.Response {
+		return home.Response{Error: "no session", UnknownSession: true}
+	})
+	f.reply("remove", conflict)
+	f.reply("info", denied)
+	if code, _, errOut := runCLI("rm", remoteTestID, "--remote", "--socket", notHere); code != 1 ||
+		!strings.Contains(errOut, "conflict") {
+		t.Fatalf("revoked, not pulled here: %d %s", code, errOut)
+	}
+	for _, c := range f.recorded("remove") {
+		if strings.Contains(string(c.body), "pullFinished") {
+			t.Fatalf("claimed a finished pull it does not hold: %s", c.body)
+		}
+	}
+
+	here, _ := fakeService(t, func(home.Request) home.Response {
+		return home.Response{Status: &home.Status{ID: remoteTestID, Ownership: "home"}}
+	})
+	f.reply("remove", conflict)
+	f.reply("info", denied)
+	f.reply("remove", answerStatus(http.StatusOK, `{"id":"`+remoteTestID+`"}`))
+	if code, out, errOut := runCLI("rm", remoteTestID, "--remote", "--socket", here); code != 0 ||
+		!strings.Contains(out, "Deleted session "+remoteTestID) {
+		t.Fatalf("revoked, pulled here: %d %s %s", code, out, errOut)
+	}
+	removes := f.recorded("remove")
+	if last := removes[len(removes)-1]; string(last.body) != `{"id":"`+remoteTestID+`","pullFinished":true}` {
+		t.Fatalf("executor received %s", last.body)
+	}
+}
 
 // A remote session started under a harness, placement name, instructions or
 // template the executor no longer has refuses resume and attach with
@@ -47,7 +88,8 @@ func TestARemoteSessionWhoseBindingChangedSaysWhy(t *testing.T) {
 		t.Fatalf("attach to a session whose binding changed before it started: %v", err)
 	}
 	waiting := interactiveView(phaseStopping)
-	waiting.Problem = "the stop waits for the agent's current turn to finish; run stop again with the same operation, or cancel"
+	waiting.Problem = "the stop waits for the agent's current turn to finish; " +
+		"run stop again with the same operation, or cancel"
 	if err := q.phaseProblem(waiting); err == nil || !strings.Contains(err.Error(), "is still stopping") {
 		t.Fatalf("a stopping session's problem hid its phase's message: %v", err)
 	}

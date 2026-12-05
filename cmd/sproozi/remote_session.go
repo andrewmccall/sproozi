@@ -343,14 +343,23 @@ func (q *options) removeRemote(ctx context.Context, target remoteTarget) error {
 	var remote *profile.RemoteError
 	if errors.As(err, &remote) && remote.Code == profile.CodeConflict {
 		v, infoErr := target.Client.Info(ctx, q.id)
+		var denied *profile.RemoteError
 		switch {
+		case errors.As(infoErr, &denied) && denied.Code == profile.CodeDenied:
+			// A revoked project's session hides its phase. Only a pull this
+			// machine holds as finished may say so; the executor still
+			// removes nothing but a pulled session with it.
+			if q.pullFinishedHere(ctx, q.id) != nil {
+				return err
+			}
 		case infoErr != nil:
 			return err
 		case v.Phase != work.PhasePulled:
 			return q.removalConflict(ctx, target, v, err)
-		}
-		if err = q.pullFinishedHere(ctx, v.ID); err != nil {
-			return err
+		default:
+			if err = q.pullFinishedHere(ctx, v.ID); err != nil {
+				return err
+			}
 		}
 		removal, err = target.Client.Remove(ctx, q.id, true)
 	}
