@@ -397,7 +397,9 @@ on standard error. A remote `status` prints the session's phase, problem and its
 
 `attach`, `stop`, `resume`, `status`, `cancel` and `recover` need `--remote`,
 `--context` or `--namespace` for a session the cluster owns: without one they
-look only on this machine, even when the ID appears in `sproozi ls`. The
+look only on this machine, even when the ID appears in `sproozi ls`, and
+answer `no session ID starts with ID on this machine; "sproozi ls" lists
+sessions, and a session in a cluster needs --remote or --context`. The
 cluster's catalogue does not record which context reaches it, so the CLI
 never guesses one.
 

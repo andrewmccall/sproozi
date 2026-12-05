@@ -145,6 +145,25 @@ func TestPullCompletesAPrefixFromTheCluster(t *testing.T) {
 	}
 }
 
+// A session command looks only on this machine, so a cluster session's short
+// ID from "sproozi ls" given without --remote is refused with a pointer to
+// --remote, not only back to the listing that showed it.
+func TestShortIDOfAClusterSessionWithoutRemoteNamesRemote(t *testing.T) {
+	writeKubeconfig(t, "sproozi")
+	id := "4215d7d1-68ff-47ed-9dad-dbf1c8317d38"
+	fakeCluster(t, id)
+	socket, _ := fakeService(t, func(home.Request) home.Response { return home.Response{} })
+	if code, out, errOut := runCLI("ls", testSocketFlag, socket); code != 0 || !strings.Contains(out, shortID(id)) {
+		t.Fatalf("ls exited %d: %s%s", code, out, errOut)
+	}
+	for _, command := range []string{cmdStop, cmdStatus, cmdCancel, cmdRemove, cmdResume} {
+		code, _, errOut := runCLI(command, shortID(id), testSocketFlag, socket)
+		if code == 0 || !strings.Contains(errOut, "on this machine") || !strings.Contains(errOut, "--remote") {
+			t.Errorf("%s %s exited %d: %s", command, shortID(id), code, errOut)
+		}
+	}
+}
+
 // status --remote reads the default cluster.
 func TestStatusRemoteReadsTheCluster(t *testing.T) {
 	id := "4215d7d1-68ff-47ed-9dad-dbf1c8317d38"
