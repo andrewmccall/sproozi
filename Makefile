@@ -188,6 +188,8 @@ verify-workflow-fixtures: ## Run offline Python and shell regressions for fixtur
 	python3 hack/verify/quickstart_test.py
 	python3 hack/verify/docs_test.py
 	python3 hack/release/publish_test.py
+	python3 hack/release/checks_test.py
+	python3 hack/release/workflow_test.py
 	bash hack/release/install-goreleaser-test.sh
 	bash hack/verify/kind-test.sh
 	bash hack/demo/setup-test.sh
