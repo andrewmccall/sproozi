@@ -299,8 +299,9 @@ provider account can use, and add a pricing row for it if a policy caps cost.
 
 ## Managed native sessions
 
-Managed sessions require explicit `clientConfig.harness: codex` or `claude-code`.
-Selecting OpenCode or Hermes does not make those harnesses movable. The
+Managed sessions require an explicit `clientConfig.harness` that names a
+managed harness; [managed interactive sessions](harnesses.md#managed-interactive-sessions)
+lists them. Selecting any other harness does not make it movable. The
 repository's client images pin their releases in
 [`hack/clients`](../../hack/clients/README.md). Sproozi checks supported native state and
 completion records without requiring an exact client version. A move keeps the
