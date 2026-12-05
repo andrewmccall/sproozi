@@ -77,7 +77,10 @@ runs the service in the foreground, which `service start` does for you.
   sessions can't be listed; start it with "sproozi service start" (run,
   attach, stop and resume start it too)`. `service status` says whether it
   runs; `service stop` prints `Stopped the Sproozi service.`, or `The Sproozi
-  service was not running.`
+  service was not running.` It stops the process that answers on the
+  service's control socket, whether `service start`, a session command or
+  `sproozi service run` in a terminal started it. On Windows it cannot stop
+  the service; stop `sproozi service run` where it runs.
 - **Plain names.** This machine is `local` everywhere: in `move --local`, in
   the `placement`, `ownership` and `executor` values, and in text output.
 
