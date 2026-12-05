@@ -191,13 +191,13 @@ func TestPullRejectsUnknownSourceAndChangedClaim(t *testing.T) {
 	}
 }
 
-// unansweredClaim is a source that could not be reached; claimRefusals are
+// errUnansweredClaim is a source that could not be reached; claimRefusals are
 // a source's answers that it holds no claim the pull could make or repeat:
 // the session is gone, as after another machine pulled it and the cluster's
 // record was removed, or another pull holds it.
 var (
-	unansweredClaim = fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeUnavailable})
-	claimRefusals   = map[string]error{
+	errUnansweredClaim = fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeUnavailable})
+	claimRefusals      = map[string]error{
 		"removed": fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeInvalid, Status: 400}),
 		"taken":   fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeConflict, Status: 409}),
 	}
@@ -217,7 +217,7 @@ func pulledCheckpoints(t *testing.T, s *Service) []string {
 func unfinishedPull(t *testing.T) (*Service, *workSourceFixture) {
 	t.Helper()
 	s, _, source := importedFixture(t)
-	source.refuseClaim = unansweredClaim
+	source.refuseClaim = errUnansweredClaim
 	if _, err := s.Pull(t.Context(), source.export.ID, source.export.OperationID, testRemote); err == nil {
 		t.Fatal("an unanswered claim finished the pull")
 	}
