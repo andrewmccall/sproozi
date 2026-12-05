@@ -189,6 +189,32 @@ Kubernetes namespaces, resources and verbs are checked on each request by the
 Kubernetes endpoint. Workload service accounts have no native read bindings.
 See [Security hardening](security-hardening.md) for deployment controls.
 
+### Budget answers
+
+A request the budget refuses gets its route's refusal. A request whose
+[budget ledger](../../GLOSSARY.md#budget-ledger) the gateway cannot read or
+write gets 503 `budget_unavailable` on every route and is recorded with
+`outcome` `unavailable`; the charge that failed is not made
+([ADR 0082](../adr/0082-a-budget-the-gateway-cannot-account-is-answered-503-on-every-route.md)).
+Clients that retry server errors, such as the model SDKs the harnesses use,
+retry it; retry the request yourself once the ledger is back.
+
+| Route | Budget exhausted or allocation denied | Ledger unavailable |
+| --- | --- | --- |
+| Any capability, managed allocation missing or exhausted (checked before the handler) | 403, code `allocation_denied` | 503 JSON, code `budget_unavailable` |
+| `model.inference` | 429, type `budget_error` (OpenAI code `budget_exhausted`); too many pending calls: 429, type `rate_limit_error` (OpenAI code `too_many_pending_calls`) | 503 JSON, code `budget_unavailable` |
+| `packages.install`, `network.egress` | 429, text with the budget's message | 503 text |
+| `github.pull_request` | 502 `upstream request failed` or the operation's own failure; 403 `repository not permitted by policy` while resolving a GraphQL repository | 503 text |
+| `kubernetes.read` | 403 `kubernetes request denied`; on `/mcp`, the tool error `kubernetes request denied or failed` | 503 text, also for an `/mcp` tool call |
+| `mcp.<name>` | 403 `MCP allocation denied`; a cost cap: 503 `MCP budget accounting unavailable`; a tool call: the tool error `MCP authority or budget unavailable` | 503 text, also for a tool call |
+
+The JSON body is
+`{"type":"error","error":{"type":"api_error","message":"budget accounting for CAPABILITY is unavailable; retry later","code":"budget_unavailable"}}`,
+which OpenAI and Anthropic clients both parse. The text body is
+`budget_unavailable: budget accounting for CAPABILITY is unavailable; retry later`.
+A model call while the gateway stops gets 503 `gateway_stopping` instead; see
+[gateway restarts](../guides/model-provider-auth.md#gateway-restarts).
+
 ## Limits
 
 | Field | Limits |

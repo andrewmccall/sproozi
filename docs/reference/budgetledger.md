@@ -114,8 +114,9 @@ can't decode is skipped and logged as `Skipped corrupt BudgetLedger`. See
 
 Editing `spec.state` changes what the run has used. Deleting the ledger of a
 run that still exists resets that account: an AgentRun's next charge creates
-an empty ledger, and a managed session's next charge is refused because its
-initialized account is gone. Restrict write access to `budgetledgers` to the
+an empty ledger, while every later metered request of a managed session is
+answered 503 `budget_unavailable` because its initialized account is gone
+([budget answers](agentpolicy.md#budget-answers)). Restrict write access to `budgetledgers` to the
 gateway and the remote executor. The install includes the scaffolded
 `sproozi-budgetledger-editor-role` and `sproozi-budgetledger-admin-role`
 ClusterRoles, bound to no one; don't bind them to anyone who is not an
