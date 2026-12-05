@@ -15,6 +15,9 @@
 !hack/clients/*/package.json
 !hack/clients/*/package-lock.json
 
+# Include the pinned kubectl checksums for the Codex client image
+!hack/demo/kubectl.sha256
+
 # Include every harness launch file embedded in the manager binary; new launch
 # files go in this directory (see docs/contributing/add-a-harness.md)
 !internal/harness/launchfiles/
