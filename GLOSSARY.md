@@ -394,8 +394,9 @@ the whole request, before or after its response headers, such as by Esc, the
 model call deadline or a provider failure: input from Anthropic's reported
 usage or the request bytes ÷ 4, plus output as the larger of the visible
 output bytes, counted as one token each, and 250 tokens per second, capped at
-the output bound and the reservation. Anthropic's exact output replaces this
-once `message_delta` reports it. Calls refused before inference or while
+the output bound and the reservation, and never less than the output
+Anthropic's stream has reported so far. Anthropic's exact output replaces this
+once a `message_delta` with a `stop_reason` reports it. Calls refused before inference or while
 waiting for their budget, calls whose request never fully reached the
 provider and calls the provider answers with an error are free; see
 [calls that aren't charged](docs/guides/model-provider-auth.md#calls-that-arent-charged).

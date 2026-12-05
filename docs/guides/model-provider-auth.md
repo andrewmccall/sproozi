@@ -400,8 +400,9 @@ An interrupted call is charged an estimate, never more than its
   bound, when it has one. The seconds count from the response headers only if the transport
   doesn't report the write. Visible output is the streamed text, tool-call
   arguments and thinking; a call interrupted before its headers has none. On
-  Anthropic, once `message_delta` has reported the exact output, the output is
-  that number instead.
+  Anthropic, the output the stream has reported so far is a lower bound: the
+  output is never less than it. Once a `message_delta` with a `stop_reason`
+  has reported the whole output, the output is that number instead.
 
 The time term means cancelling while the model reasons, where its output is
 hidden, still pays for that reasoning.

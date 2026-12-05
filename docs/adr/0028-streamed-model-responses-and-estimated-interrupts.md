@@ -79,6 +79,17 @@ The charge is the estimate E, capped at the reservation:
   transport doesn't report the write is it measured from the response
   headers. R is a ceiling on output tokens per second, 250 by default.
 
+Corrected 2026-12-05: Anthropic's streaming documentation describes "one or
+more `message_delta` events", each with cumulative usage, so a
+`message_delta` reports the exact output only when it carries a
+`stop_reason`. The output an earlier `message_delta` or `message_start`
+reports is the output so far: an interrupt charges the larger of it and the
+estimate above, so output and time after it are not free
+(`internal/endpoints/model/call.go` `estimate`). Only Anthropic Messages
+reports usage before its terminal event; OpenAI Responses, ChatGPT sign-in and
+Copilot's Responses route report it only in the terminal event, and the
+gateway refuses streamed chat completions before inference.
+
 A response that doesn't stream is relayed as it is read. If its whole JSON
 body has arrived when the harness cancels, the call settles from that body's
 usage (`usageSource` `provider`, `endReason` `client_cancelled`). Dropping the

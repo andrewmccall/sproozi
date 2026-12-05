@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -751,6 +752,65 @@ func TestAnthropicCancelAfterMessageDeltaChargesExactOutput(t *testing.T) {
 	g.settled(t, "estimated", "client_cancelled", 160+58)
 }
 
+// A message_delta without a stop_reason reports the output so far, not the
+// call's output: Anthropic may send more than one. An interrupt after it
+// charges the larger of that count and the estimate from the output and time
+// that followed, so neither is free.
+func TestAnthropicCancelAfterNonFinalMessageDeltaChargesAtLeastTheEstimate(t *testing.T) {
+	text := strings.Repeat("x", 800)
+	later := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"" + text + "\"}}\n\n"
+	for _, tc := range []struct {
+		name    string
+		output  int
+		after   []string
+		elapsed time.Duration
+		want    int64
+	}{
+		// 160 input + max(1 reported, 800 bytes, 2s × 250), under the
+		// reservation of 104 request bytes + 1000.
+		{name: "output after the delta", output: 1, after: []string{later}, elapsed: 2 * time.Second, want: 160 + 800},
+		// The reported count is a lower bound: 900 beats 1s × 250.
+		{name: "reported output above the estimate", output: 900, elapsed: time.Second, want: 160 + 900},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, client := newPipeProvider()
+			clock := newManualClock()
+			g := anthropicGateway(t, api.EndpointBudget{MaxUnits: 10_000}, client, clock.Now)
+			recorder, cancel, done := g.start("/v1/messages", anthropicStreamRequest)
+			events := fixtureEvents(t, "anthropic-thinking-tool-use.sse")
+			midDelta := fmt.Sprintf("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":null,\"stop_sequence\":null},\"usage\":{\"output_tokens\":%d}}\n\n", tc.output)
+			provider.send(t, append([]string{events[0], events[6], midDelta}, tc.after...)...)
+			recorder.waitFor(t, "message_delta")
+			if len(tc.after) > 0 {
+				recorder.waitFor(t, text)
+			}
+			clock.Advance(tc.elapsed)
+			cancel()
+			finished(t, done)
+			g.settled(t, "estimated", "client_cancelled", tc.want)
+		})
+	}
+}
+
+// A stream that reached message_stop settles to the usage the provider
+// reported, even when the output and time the gateway saw would estimate more.
+func TestAnthropicCompletedStreamSettlesReportedUsageAfterNonFinalDelta(t *testing.T) {
+	provider, client := newPipeProvider()
+	clock := newManualClock()
+	g := anthropicGateway(t, api.EndpointBudget{MaxUnits: 10_000}, client, clock.Now)
+	recorder, _, done := g.start("/v1/messages", anthropicStreamRequest)
+	events := fixtureEvents(t, "anthropic-thinking-tool-use.sse")
+	midDelta := "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":null,\"stop_sequence\":null},\"usage\":{\"output_tokens\":1}}\n\n"
+	later := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"" + strings.Repeat("x", 4000) + "\"}}\n\n"
+	provider.send(t, events[0], events[6], midDelta, later)
+	recorder.waitFor(t, "xxxx")
+	clock.Advance(10 * time.Second)
+	provider.send(t, events[8], events[12], events[13])
+	_ = provider.body.Close()
+	finished(t, done)
+	g.settled(t, "provider", "completed", 160+58)
+}
+
 // Work the response does not carry or bound is refused before inference.
 func TestDetachedWorkIsRefused(t *testing.T) {
 	nMessage := func(key string) string {
@@ -864,7 +924,7 @@ func TestDrainSettlesCallsInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	finished(t, done)
-	g.settled(t, "estimated", "gateway_restart", 160)
+	g.settled(t, "estimated", "gateway_restart", 160+1) // message_start reported output_tokens 1
 	late, cancelLate, lateDone := g.start("/v1/messages", anthropicStreamRequest)
 	defer cancelLate()
 	finished(t, lateDone)
