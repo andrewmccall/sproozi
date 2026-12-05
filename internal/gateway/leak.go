@@ -39,15 +39,19 @@ const (
 )
 
 // ErrCredentialLeak ends a request body that carries the run's own provider
-// credential to a route other than the one it was sent to.
-var ErrCredentialLeak = errors.New("request carries the run's provider credential")
+// credential to a route other than its provider's. A handler that reads the
+// body refuses the request with its text.
+var ErrCredentialLeak = errors.New("the request body carries this run's own provider credential; " +
+	"the gateway sends a provider credential only to its provider")
 
-// LeakGuard wraps a Dispatcher. On a ProviderCredential route it remembers
-// every credential the workload sent, in memory only, until the run's maximum
-// duration has passed. On every other route it refuses a request whose URL,
-// headers or body contain one of those credentials (ADR 0047), and every
-// request of a run that presented a credential it could not remember. It sees
-// only inspected traffic, and cannot recognize an encoded or split credential.
+// LeakGuard wraps a Dispatcher. On a route that forwards a provider's
+// credential it remembers every credential the workload sent, in memory only,
+// as that provider's, until the run's maximum duration has passed. It refuses
+// a request whose URL, headers or body contain one of those credentials on
+// every route but its provider's (ADR 0047), and every request of a run that
+// presented a credential it could not remember on a route that forwards none.
+// It sees only inspected traffic, and cannot recognize an encoded or split
+// credential.
 type LeakGuard struct {
 	routes Dispatcher
 	now    func() time.Time
@@ -59,8 +63,8 @@ type watchedRun struct {
 	expires time.Time
 	// release forgets the run at expires without waiting for other traffic.
 	release *time.Timer
-	// authorities maps each credential to the route it was sent to.
-	authorities map[string]string
+	// providers maps each credential to the provider it was first sent to.
+	providers map[string]string
 	// unrecorded is set once the run presents a credential the guard cannot
 	// hold; it is never cleared while the run is remembered.
 	unrecorded bool
@@ -81,7 +85,7 @@ func (g *LeakGuard) Allows(authority string) bool { return g.routes.Allows(autho
 // forwards the harness's own provider credential.
 func (g *LeakGuard) ForwardsCredential(authority, requestPath string) bool {
 	route, _, ok := g.routes.Select(authority, requestPath)
-	return ok && route.ProviderCredential
+	return ok && route.ProviderCredential != ""
 }
 
 // Watched reports how many credentials the guard holds for an execution.
@@ -89,7 +93,7 @@ func (g *LeakGuard) Watched(uid string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if run := g.runs[uid]; run != nil && g.now().Before(run.expires) {
-		return len(run.authorities)
+		return len(run.providers)
 	}
 	return 0
 }
@@ -98,38 +102,53 @@ var unrecordedMessage = fmt.Sprintf("this run presented a provider credential th
 	"it remembers at most %d different credentials of at most %d bytes for one run, so it refuses the run's "+
 	"other requests; start a new run", MaxWatchedCredentials, MaxWatchedCredentialBytes)
 
+// observed is what observe found among a forwarding route's credentials.
+type observed int
+
+const (
+	recorded observed = iota
+	// unrecordable: a credential past the bounds, which was not stored.
+	unrecordable
+	// otherProvider: a credential already remembered for another provider.
+	otherProvider
+)
+
 func (g *LeakGuard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	identity, ok := IdentityFromContext(r.Context())
 	if !ok {
 		g.routes.ServeHTTP(w, r)
 		return
 	}
-	// A credential belongs to the route it was sent to, so the same host's
-	// other routes, such as a pull request on api.github.com, refuse it.
+	// A credential belongs to the provider it was first sent to, so another
+	// provider's routes refuse it, and so do the same host's other routes,
+	// such as a pull request on api.github.com beside Copilot's account
+	// routes.
 	route, key, _ := g.routes.Select(r.Host, r.URL.Path)
-	if route.ProviderCredential {
-		if !g.observe(identity, key, r.Header) {
-			refuse(w, r, route, key, "credential_limit_reached", unrecordedMessage, unrecordedMessage)
-			return
-		}
-		g.routes.ServeHTTP(w, r)
-		return
+	provider := route.ProviderCredential
+	refuseLeak := func() {
+		const why = " carries this run's own provider credential; the gateway sends a provider credential only to its provider"
+		refuse(w, r, route, key, "credential_leak_denied", "the request to "+key+why, "the request to "+r.Host+why)
 	}
-	unrecorded, secrets := g.secrets(identity.Execution.UID, key)
-	if unrecorded {
+	unrecorded, secrets := g.secrets(identity.Execution.UID, provider)
+	if unrecorded && provider == "" {
 		refuse(w, r, route, key, "credential_limit_reached", unrecordedMessage, unrecordedMessage)
 		return
 	}
-	if len(secrets) == 0 {
-		g.routes.ServeHTTP(w, r)
-		return
-	}
 	if containsAny(r.URL.String(), secrets) || headersContain(r.Header, secrets) {
-		const why = " carries this run's own provider credential; the gateway sends a provider credential only to its provider"
-		refuse(w, r, route, key, "credential_leak_denied", "the request to "+key+why, "the request to "+r.Host+why)
+		refuseLeak()
 		return
 	}
-	if r.Body != nil && r.Body != http.NoBody {
+	if provider != "" {
+		switch g.observe(identity, provider, r.Header) {
+		case unrecordable:
+			refuse(w, r, route, key, "credential_limit_reached", unrecordedMessage, unrecordedMessage)
+			return
+		case otherProvider:
+			refuseLeak()
+			return
+		}
+	}
+	if len(secrets) > 0 && r.Body != nil && r.Body != http.NoBody {
 		r.Body = newLeakReader(r.Body, secrets)
 	}
 	g.routes.ServeHTTP(w, r)
@@ -163,13 +182,15 @@ func forwardedCredentials(header http.Header) []string {
 	return slices.DeleteFunc(out, func(c string) bool { return len(c) < minWatchedCredential })
 }
 
-// observe remembers each credential in header for authority. It reports
-// false when one cannot be held, storing none past the bounds, and marks the
-// run unrecorded.
-func (g *LeakGuard) observe(identity *ExecutionGrant, authority string, header http.Header) bool {
+// observe remembers each credential in header for provider. When one is
+// already remembered for another provider it stores none and reports
+// otherProvider, so a value stays with the first provider it was sent to.
+// When one cannot be held it stores none past the bounds, marks the run
+// unrecorded and reports unrecordable.
+func (g *LeakGuard) observe(identity *ExecutionGrant, provider string, header http.Header) observed {
 	credentials := forwardedCredentials(header)
 	if len(credentials) == 0 {
-		return true
+		return recorded
 	}
 	lifetime := identity.Policy.Spec.MaxExecutionDuration.Duration
 	if lifetime <= 0 {
@@ -187,26 +208,31 @@ func (g *LeakGuard) observe(identity *ExecutionGrant, authority string, header h
 	uid := identity.Execution.UID
 	run := g.runs[uid]
 	if run == nil {
-		run = &watchedRun{authorities: map[string]string{}}
+		run = &watchedRun{providers: map[string]string{}}
 		run.release = time.AfterFunc(lifetime, func() { g.forget(uid, run) })
 		g.runs[uid] = run
 	} else {
 		run.release.Reset(lifetime)
 	}
 	run.expires = now.Add(lifetime)
-	recorded := true
 	for _, credential := range credentials {
-		if _, known := run.authorities[credential]; !known &&
-			(len(credential) > MaxWatchedCredentialBytes || len(run.authorities) >= MaxWatchedCredentials) {
-			recorded = false
+		if owner, known := run.providers[credential]; known && owner != provider {
+			return otherProvider
+		}
+	}
+	outcome := recorded
+	for _, credential := range credentials {
+		if _, known := run.providers[credential]; !known &&
+			(len(credential) > MaxWatchedCredentialBytes || len(run.providers) >= MaxWatchedCredentials) {
+			outcome = unrecordable
 			continue
 		}
-		run.authorities[credential] = authority
+		run.providers[credential] = provider
 	}
-	if !recorded {
+	if outcome == unrecordable {
 		run.unrecorded = true
 	}
-	return recorded
+	return outcome
 }
 
 // forget releases run once it has expired, whether or not the gateway sees
@@ -220,8 +246,9 @@ func (g *LeakGuard) forget(uid string, run *watchedRun) {
 }
 
 // secrets reports whether the execution presented a credential the guard
-// could not hold, and returns its credentials that belong to other routes.
-func (g *LeakGuard) secrets(uid, authority string) (bool, [][]byte) {
+// could not hold, and returns its credentials that belong to a provider other
+// than provider: every one on a route that forwards none.
+func (g *LeakGuard) secrets(uid, provider string) (bool, [][]byte) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	run := g.runs[uid]
@@ -229,8 +256,8 @@ func (g *LeakGuard) secrets(uid, authority string) (bool, [][]byte) {
 		return false, nil
 	}
 	var out [][]byte
-	for credential, owner := range run.authorities {
-		if owner != authority {
+	for credential, owner := range run.providers {
+		if owner != provider {
 			out = append(out, []byte(credential))
 		}
 	}

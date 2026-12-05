@@ -393,7 +393,7 @@ func leakGuardFixture(t *testing.T, events *recordedEvents, other http.Handler) 
 		forward := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.other.ServeHTTP(w, r) })
 		f.guard = gateway.NewLeakGuard(gateway.Dispatcher{
 			providerAuthority: {Capability: api.CapabilityModelInference, Tier: audit.TierSemantic,
-				Handler: ok, ProviderCredential: true, AuditLogger: logTo(f)},
+				Handler: ok, ProviderCredential: fixtureProvider, AuditLogger: logTo(f)},
 			otherAuthority: {Capability: api.CapabilityNetworkEgress, Tier: audit.TierDestination,
 				Handler: forward, AuditLogger: logTo(f)},
 		}, nil)
