@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/andrewmccall/sproozi/internal/session/home"
@@ -226,13 +227,12 @@ func attachTerminal(ctx context.Context, id, flags string, connect attachment) e
 	if err != nil {
 		return err
 	}
-	restored := false
-	restore := func() {
-		if !restored {
-			restored = true
-			_ = term.Restore(fd, state)
-		}
-	}
+	// Every way out of attach, a panic included, runs restore once. The
+	// session's output reaches the terminal only after it accepted the
+	// attachment, so only then are its modes reset.
+	accepted := false
+	var once sync.Once
+	restore := func() { once.Do(func() { restoreTerminal(fd, state, accepted) }) }
 	defer restore()
 	var last home.TerminalSize
 	update := func() {
@@ -254,23 +254,44 @@ func attachTerminal(ctx context.Context, id, flags string, connect attachment) e
 	stopResize := watchResize(run, update)
 	defer stopResize()
 	err = connect(run, os.Stdin, os.Stdout, sizes, func() {
+		accepted = true
 		_, _ = fmt.Fprint(os.Stderr, "Attached to the agent's terminal; Ctrl-] detaches\r\n")
 	})
 	restore()
 	if err == nil {
-		// The agent is still running, so its screen modes and status bar are
-		// still in this terminal. Reset them, then name the session and the
-		// next commands below the cursor.
-		_, _ = fmt.Fprint(os.Stdout, detachReset)
+		// The agent is still running: name the session and the next
+		// commands below the cursor.
 		_, _ = fmt.Fprintln(os.Stderr, detachedLine(id, flags))
 	}
 	return err
 }
 
-// detachReset returns a terminal the agent drew on to a plain shell: default
-// colours, visible cursor, no bracketed paste, mouse reporting or enhanced
-// keyboard, and nothing left below the cursor to show through the hint.
-const detachReset = "\x1b[0m\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[<u\r\n\x1b[J"
+// restoreTerminal returns the user's terminal to the state attach found it
+// in. When the session drew on it, terminalReset first turns off every mode
+// the agent may have set; the terminal is still raw then, so it echoes no
+// focus or mouse report that arrives before the reset takes effect.
+func restoreTerminal(fd int, state *term.State, drawn bool) {
+	if drawn {
+		_, _ = io.WriteString(os.Stdout, terminalReset)
+	}
+	_ = term.Restore(fd, state)
+}
+
+// terminalReset returns a terminal the agent drew on to a plain shell. It
+// ends synchronized output and the alternate screen; turns off focus
+// reporting, every mouse mode and encoding, bracketed paste, application
+// cursor keys and keypad, and enhanced keyboards (the whole kitty keyboard
+// stack and modifyOtherKeys); shows the cursor; resets colours; and clears
+// below a new line, so nothing the agent drew shows through what follows.
+const terminalReset = "\x1b[?2026l" +
+	"\x1b[?1049l\x1b[?1047l\x1b[?47l" +
+	"\x1b[?1004l" +
+	"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l" +
+	"\x1b[?2004l" +
+	"\x1b[?1l\x1b[?66l\x1b>" +
+	"\x1b[<99u\x1b[>4m" +
+	"\x1b[?25h\x1b[0m" +
+	"\r\n\x1b[J"
 
 // detachedLine names the session and the next commands after its terminal
 // closes; flags, when set, follow the session in each command.

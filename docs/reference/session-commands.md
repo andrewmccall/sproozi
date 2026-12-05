@@ -175,6 +175,19 @@ accepted. Agent arguments apply on this machine: moving such a session to a
 cluster fails with `ID was started with harness arguments, which apply only at
 home; it cannot move to NAME`.
 
+## Attaching
+
+`attach`, and `run` and `resume` unless `-d`, put the terminal in raw mode and
+pass the agent's terminal output to it. `Ctrl-]` detaches and leaves the
+session running. However the attachment ends (`Ctrl-]`, the session ending,
+a lost connection, an error or a signal), the CLI returns the terminal to the
+mode it found it in. If the session accepted the attachment, the CLI first
+turns off what the agent may have turned on: synchronized output, the
+alternate screen, focus reporting, mouse reporting and its encodings,
+bracketed paste, application cursor keys and keypad, the kitty keyboard
+protocol and `modifyOtherKeys`, a hidden cursor and text attributes. It then
+starts a new line and clears below it.
+
 ## Stopping, removing and recovering
 
 `stop` and `move` wait for the agent's current turn. After 30 seconds they
