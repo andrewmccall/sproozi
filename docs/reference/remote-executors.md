@@ -203,6 +203,29 @@ repeated stop while one runs gets that one's answer. An abort that names
 another incarnation answers `conflict` only once the visit's stop ends, which
 can be after home's two-minute wait for an abort.
 
+### Changing the executor's harness, placement name, instructions or template
+
+The executor still starts when its `harness`, `placementName`,
+`instructionDigest` or `templateName` differs from the one a kept session
+started under. Such a session starts no more work: its first visit does not
+start, and `resume` and `attach` answer `conflict`. `list`, `info`, `begin`,
+`claim`, `remove` and new work whose `workspaceFrom` names it work as
+before, and the new work runs under the executor's new binding. The
+session's `problem` names what changed and what to do:
+
+| Session | `problem` ends with | What works |
+| --- | --- | --- |
+| `retained` or `failed` | `pull or remove it` | `sproozi pull ID`, `sproozi rm ID --remote`. |
+| Never started (`preparing`, the coordinator never received it) | `cancel it` | `sproozi cancel ID --remote`. |
+| Started and not settled, after an instructions change | `cancel it`, or `stop or cancel it` for an interactive session | Its ends still check the visit against the instructions it started under. |
+| Started and not settled, after another change | `to end it, restore the previous <harness, placement name or template>, end the session, then change it again` | Nothing ends it under the new value: the placement refuses its visit (`conflict` for a template, `invalid_request` for a harness), and the executor has no placement under the old name. |
+
+`cancelled`, `exporting` and `pulled` sessions have nothing to end and no
+such problem. To avoid the last row, stop or cancel every running session
+before changing the binding. A different `principal` is still refused: the
+executor does not start while its catalogue holds another principal's
+sessions.
+
 ## Interactive sessions
 
 The executor owns the sessions it starts, tasks and interactive sessions alike

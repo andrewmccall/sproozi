@@ -78,9 +78,11 @@ does not rewrite an already admitted remote visit; its saved grant remains
 subject to current placement policy. Configuration is loaded on service startup.
 After membership removal, public
 reads/admission are denied. The trusted owner still cancels unresolved writers
-on restart, independently of caller membership. Keep its fixed template,
-instructions, placement and principal compatible with the retained catalogue;
-a different template cannot reinterpret existing work. Local resume, recovery and
+on restart, independently of caller membership. A different template,
+instructions or placement does not reinterpret existing work: those sessions
+start no more work and can still be pulled or removed (see
+[changing the executor's binding](remote-executors.md#changing-the-executors-harness-placement-name-instructions-or-template)).
+Keep the principal: the executor refuses a catalogue of another one. Local resume, recovery and
 placement movement recheck current Project approval before preparing or activating
 a writer. If an interrupted execution's immutable grant exceeds narrowed approval,
 cancel it before starting a fresh resume. Recovering a stop or cancellation

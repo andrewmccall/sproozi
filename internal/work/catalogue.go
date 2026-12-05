@@ -203,7 +203,10 @@ func (o *Owner) read(id string) (record, error) {
 }
 
 // decodeRecord checks a record's own invariants: its version, identity,
-// intent digest, first launch and executions.
+// intent digest, first launch and executions. A first launch under another
+// harness, placement name, instructions or template than the executor's
+// now is read all the same: the session refuses new work (bindingChanged),
+// never its end.
 func (o *Owner) decodeRecord(id string, b []byte) (record, error) {
 	var r record
 	if err := decode(b, &r); err != nil {
@@ -213,8 +216,7 @@ func (o *Owner) decodeRecord(id string, b []byte) (record, error) {
 	if r.Version != recordVersion || r.ID != id || o.sessionID(r.Intent.RequestID) != id ||
 		r.IntentDigest != intentDigest(r.Intent, r.DeadlineChoice) || f.ExecutionID != id ||
 		f.OperationID != r.Intent.RequestID || f.Epoch != 1 || f.ThreadID != "" || f.CheckpointDigest != "" ||
-		f.Harness != o.config.Harness || f.Placement != o.config.Placement ||
-		f.InstructionDigest != o.config.InstructionDigest || !CanonicalID(f.AllocationID) {
+		!CanonicalID(f.AllocationID) {
 		return r, errors.New("work: retained owner binding changed")
 	}
 	if len(r.Executions) == 0 || r.Executions[0] != id || !slices.Contains(r.Executions, r.Current) ||
@@ -250,11 +252,59 @@ func checkInteractive(r record) error {
 }
 
 func (o *Owner) checkAssociation(a project.Association, intended project.ID) error {
-	if a.Template != "" && a.Template != o.config.TemplateName ||
-		a.Project != intended || a.Project != "" && !project.ValidID(a.Project) {
+	if a.Project != intended || a.Project != "" && !project.ValidID(a.Project) {
 		return errors.New("work: retained project binding changed")
 	}
 	return project.ValidateReference(a.RepositoryReference)
+}
+
+// bindingChanged names what of the executor's fixed binding changed since
+// session r started, or is "": its harness, placement name, instructions or
+// template. Such a session starts no more work under the new binding,
+// neither its first visit nor a resume nor an attach, but is listed,
+// pulled, stopped, cancelled, recovered and removed as before (ADR 0087).
+func (o *Owner) bindingChanged(r record) string {
+	f := r.First
+	switch {
+	case f.Harness != o.config.Harness:
+		return "harness"
+	case f.Placement != o.config.Placement:
+		return "placement name"
+	case f.InstructionDigest != o.config.InstructionDigest:
+		return "instructions"
+	case r.Association.Template != "" && r.Association.Template != o.config.TemplateName:
+		return "template"
+	}
+	return ""
+}
+
+// bindingProblem says why session r, in phase, starts no more work after
+// its binding changed, and how it ends: an end through the placement of
+// another harness, placement name or template fails, so it needs the
+// previous one back. It is "" for a session whose binding holds, or that
+// has nothing left to end or start.
+func (o *Owner) bindingProblem(r record, phase Phase, received bool) string {
+	changed := o.bindingChanged(r)
+	if changed == "" {
+		return ""
+	}
+	problem := fmt.Sprintf("the executor's %s changed since this session started, so it starts no more work", changed)
+	end := "cancel it"
+	if r.Intent.Mode == ModeInteractive {
+		end = "stop or cancel it"
+	}
+	switch {
+	case phase == PhaseRetained || phase == PhaseFailed:
+		return problem + "; pull or remove it"
+	case phase == phaseCancelled || phase == PhaseExporting || phase == PhasePulled:
+		return ""
+	case !received:
+		return problem + "; cancel it"
+	case changed != "instructions":
+		return fmt.Sprintf("%s; to end it, restore the previous %s, end the session, then change it again",
+			problem, changed)
+	}
+	return problem + "; " + end
 }
 
 func (o *Owner) save(r record) error {
@@ -407,6 +457,11 @@ func (o *Owner) view(r record, rec *session.Record) View {
 		Placement: r.First.Placement, Harness: r.First.Harness, Phase: derivePhase(r, rec),
 		Deadline: r.First.Deadline, Login: r.First.Login, Result: r.Result, ResultTruncated: r.ResultTruncated,
 		Problem: r.Problem, CheckpointInfo: r.CheckpointInfo, WorkspaceFrom: r.Intent.WorkspaceFrom}
+	// A changed binding explains an unsettled session first: nothing else
+	// moves it on. A settled one keeps what its own stop recorded.
+	if problem := o.bindingProblem(r, v.Phase, rec != nil); problem != "" && (v.Problem == "" || !v.Phase.Settled()) {
+		v.Problem = problem
+	}
 	if rec == nil {
 		return v
 	}
