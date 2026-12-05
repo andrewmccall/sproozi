@@ -86,11 +86,12 @@ func (o *Owner) Remove(ctx context.Context, id string, pullFinished bool) (Remov
 		// Removed, or interrupted after its checks: finish it.
 		return Removal{ID: id}, o.finishRemoval(id, mark.Executions)
 	}
+	// Project membership is not checked: it is this installation's, not the
+	// caller's, whom only the home principal's authorization admits, and a
+	// removal starts nothing. A session of a revoked project is removed too,
+	// so it does not hold its place in the executor's bounds for ever.
 	e, err := o.entry(id)
 	if err != nil {
-		return Removal{}, err
-	}
-	if err = o.access(e.association()); err != nil {
 		return Removal{}, err
 	}
 	var executions []string

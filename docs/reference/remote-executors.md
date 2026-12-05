@@ -374,7 +374,10 @@ not help until something changes. Hermes reads the same text from
 executions' journals, and the workspaces, checkpoints and profiles no other
 session names. Profiles the placement keeps by digest stay. Only the home
 principal removes; the work token gets `403`. The body is `id`, the
-session's, and `pullFinished`, which a pulled session needs.
+session's, and `pullFinished`, which a pulled session needs. Removal does
+not check the session's Project: a session of a Project that no longer
+admits this executor is removed like any other, although `list` leaves it
+out and `info` answers `denied`, so its ID is the one `list` showed before.
 
 | Phase | `remove` |
 | --- | --- |

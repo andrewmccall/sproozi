@@ -85,7 +85,12 @@ placement movement recheck current Project approval before preparing or activati
 a writer. If an interrupted execution's immutable grant exceeds narrowed approval,
 cancel it before starting a fresh resume. Recovering a stop or cancellation
 still stops the agent and finalizes usage, even without approval. Configuration removal
-is not a storage deletion or an accounting refund.
+is not a storage deletion or an accounting refund. A remote executor's
+`retained`, `failed` or `cancelled` session of a Project that no longer admits
+it still counts towards the executor's session and retention bounds, and
+`sproozi rm ID --remote` still deletes it. `sproozi sessions` no longer lists
+it and `status` is denied, so use the ID that `sproozi sessions` showed before
+the revocation.
 
 ## Independent local resume approval
 
