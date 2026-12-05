@@ -99,12 +99,12 @@ func TestCredentialsSetKeepsTheStoredKeyWhenTheProviderRejectsTheNewOne(t *testi
 		t.Fatal(err)
 	}
 	ca := filepath.Join(root, "ca.pem")
-	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE",
+	if err := testutil.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE",
 		Bytes: provider.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	typo := filepath.Join(root, "typo")
-	if err := os.WriteFile(typo, []byte("sk-typo\n"), 0o600); err != nil {
+	if err := testutil.WriteFile(typo, []byte("sk-typo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	inst := localsetup.Installation{Harnesses: []localsetup.Harness{{Harness: harness.NativeCodex,
