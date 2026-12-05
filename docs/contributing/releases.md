@@ -38,6 +38,8 @@ commit, so a tag on a commit whose own `release.yml` drops the gate is not
 held by it. Only who may create `v*` tags limits that, which is why step 5
 is recommended. The gate also checks the workflow runs, not the native
 platform or release snapshot jobs; the release runs those itself.
+[ADR 0089](../adr/0089-releases-need-green-checks-on-main-and-an-approval.md)
+records why the gate works this way.
 
 ## Prepare
 

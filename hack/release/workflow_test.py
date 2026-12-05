@@ -4,7 +4,15 @@ Every job that holds a write permission, and every job with a step that
 pushes, writes image tags or creates the release, must need release-approval
 and run only when it succeeded on a publishing run. A publishing run is
 defined once, as the targets job's `publish` output, so the gate and the
-publishing jobs cannot drift apart. Set RELEASE_WORKFLOW to check a copy.
+publishing jobs cannot drift apart.
+
+Every other job that runs on a publishing run, the build and test chain
+included, must also wait for the approval: release-approval is among its
+ancestors, and a condition that overrides the default "every need succeeded"
+(failure(), cancelled() or always()) must name the approval itself. So a
+refused check or a rejected approval runs none of them. The exceptions are
+the gate jobs, targets, and native, which only runs the read-only platform
+tests. Set RELEASE_WORKFLOW to check a copy.
 """
 
 import copy
@@ -21,6 +29,9 @@ PUBLISHING = "needs.targets.outputs.publish == 'true'"
 DEFINITION = "startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''"
 # Commands that publish: image pushes and registry sign-in, the image index,
 # and the GitHub release.
+# Jobs that run on a publishing run before or without the approval.
+UNGATED = {"targets", "release-checks", "release-approval", "native"}
+NOT_PUBLISHING = "needs.targets.outputs.publish != 'true'"
 PUSHES = ("--push", "docker login", "images.py index", "imagetools", "publish.py", "gh release", "git push")
 
 
@@ -58,6 +69,7 @@ def violations(workflow):
             found.append(f"job {name} {why} but its if does not require {PUBLISHING} and {APPROVED}")
         if "||" in condition or "always()" in condition:
             found.append(f"job {name} {why} but its if can pass without the approval: {condition}")
+    found += ungated_jobs(workflow)
     gate = workflow["jobs"].get("release-approval", {})
     environment = gate.get("environment")
     if (environment.get("name") if isinstance(environment, dict) else environment) != "release":
@@ -70,6 +82,31 @@ def violations(workflow):
     for name in ("release-checks", "release-approval"):
         if PUBLISHING not in str(workflow["jobs"].get(name, {}).get("if", "")):
             found.append(f"job {name} must run on every publishing run ({PUBLISHING})")
+    return found
+
+
+def ungated_jobs(workflow):
+    jobs = workflow["jobs"]
+
+    def ancestors(name, seen=None):
+        seen = set() if seen is None else seen
+        for need in as_list(jobs[name].get("needs")):
+            if need not in seen:
+                seen.add(need)
+                ancestors(need, seen)
+        return seen
+
+    found = []
+    for name, job in jobs.items():
+        condition = str(job.get("if", ""))
+        if name in UNGATED or (condition == NOT_PUBLISHING):
+            continue
+        if "release-approval" not in ancestors(name):
+            found.append(f"job {name} runs on a publishing run without waiting for release-approval")
+        if "always()" in condition:
+            found.append(f"job {name} uses always(), so it runs when the release gate refuses")
+        elif any(status in condition for status in ("failure()", "cancelled()")) and APPROVED not in condition:
+            found.append(f"job {name} overrides its needs' success without requiring {APPROVED}")
     return found
 
 
@@ -99,6 +136,14 @@ class ReleaseWorkflowGate(unittest.TestCase):
         changed = copy.deepcopy(self.workflow)
         changed["jobs"]["images-check"]["steps"].append({"name": "push", "run": "images.py build --push"})
         self.assertIn("job images-check step 'push' publishes", "\n".join(violations(changed)))
+
+    def test_the_build_chain_waits_for_approval(self):
+        changed = copy.deepcopy(self.workflow)
+        changed["jobs"]["package"]["if"] = "${{ !failure() && !cancelled() }}"
+        self.assertIn("job package overrides its needs' success", "\n".join(violations(changed)))
+        changed = copy.deepcopy(self.workflow)
+        changed["jobs"]["homebrew"]["if"] = "always()"
+        self.assertIn("job homebrew uses always()", "\n".join(violations(changed)))
 
 
 if __name__ == "__main__":

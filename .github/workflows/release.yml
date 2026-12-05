@@ -183,9 +183,12 @@ jobs:
           name: release-images
           path: dist/images.json
           retention-days: 7
+  # Snapshot runs skip the gate and images; a publishing run builds only
+  # after the approval, so a refused check or a rejected approval runs no
+  # build, smoke or Homebrew job.
   package:
-    needs: [targets, images, image-index]
-    if: ${{ !failure() && !cancelled() }}
+    needs: [targets, release-approval, images, image-index]
+    if: ${{ !failure() && !cancelled() && (needs.targets.outputs.publish != 'true' || needs.release-approval.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:

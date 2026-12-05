@@ -211,6 +211,9 @@ need a separate client release policy.
   [`test-e2e.yml`](../../.github/workflows/test-e2e.yml) and
   [`latest-clients.yml`](../../.github/workflows/latest-clients.yml).
 - [Running acceptance checks](../../test/acceptance/running.md#harnesses-and-hermes-in-kind).
+- [ADR 0089](0089-releases-need-green-checks-on-main-and-an-approval.md): a
+  release publishes only after these pinned checks pass on `main` and the
+  owner approves it.
 - Checks for this change: the pinned clients image was built for linux/arm64
   and linux/amd64 and each `--version` passed with install scripts disabled;
   `make test-e2e` passed on linux/arm64 with the pinned clients, Hermes digest
