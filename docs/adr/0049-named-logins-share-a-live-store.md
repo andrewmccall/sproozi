@@ -53,6 +53,16 @@ whether a provider's terms allow a mechanism stays the person's choice.
   only a whole login, or a sign-out two syncs see while the harness runs,
   is copied either way; nothing from a killed harness
   ([ADR 0061](0061-a-stop-survives-an-interrupted-write.md)).
+  Corrected 2026-12-05: for Copilot the store held the whole `config.json`,
+  which also holds Copilot's settings and folder trust, so one session's
+  harness could carry them into every later session of its login, which the
+  "persist the whole harness home" alternative below rejects. Only the members
+  the registry names as the sign-in (`SignInFields`: `copilotTokens` and
+  `loggedInUsers`, from ADR 0048's evidence), each strings in objects and
+  arrays at most three deep, now pass either way; the rest of the file stays
+  in its session. A store an earlier release wrote gives up only those
+  members, and its next write drops the rest. Codex's and Claude Code's login
+  files hold only their sign-in and still pass whole.
 - **Logins have names.** `--login NAME` names one of a harness's logins;
   `default` is used when none is named. Names are per harness, at most 24
   lowercase letters, digits and hyphens, since they become volume and claim

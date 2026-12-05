@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,7 +51,10 @@ func signInPaths(c config) (stored, native string, ok bool) {
 // kills before sending it, and the exit watcher one from outside.
 type loginSync struct {
 	stored, native string
-	mu             sync.Mutex
+	// fields are the members of the harness's login file that hold its
+	// sign-in, the registry's SignInFields; nil when the whole file does.
+	fields []string
+	mu     sync.Mutex
 	// agreed is the content both sides last held, once known.
 	agreed []byte
 	known  bool
@@ -144,6 +149,89 @@ func wholeLogin(data []byte) bool {
 	return len(body) > 0 && body[0] == '{' && json.Valid(body)
 }
 
+// signInDepth bounds how deeply a sign-in member nests.
+const signInDepth = 3
+
+// signIn is the sign-in a login file holds, as the store keeps it: the
+// whole file, or, for a harness with SignInFields, only those members, as
+// one compact JSON object. A member that is not strings in objects and
+// arrays nested at most signInDepth deep is dropped, as is every other
+// member. nil is no sign-in; whole is false for a file that is not a whole
+// login.
+func (l *loginSync) signIn(data []byte) (login []byte, whole bool) {
+	if data = nonEmpty(data); data == nil {
+		return nil, true
+	}
+	if !wholeLogin(data) {
+		return nil, false
+	}
+	if l.fields == nil {
+		return data, true
+	}
+	var document map[string]json.RawMessage
+	if json.Unmarshal(withoutCommentLines(data), &document) != nil {
+		return nil, false
+	}
+	kept := map[string]any{}
+	for _, name := range l.fields {
+		var value any
+		if raw, ok := document[name]; ok && json.Unmarshal(raw, &value) == nil && signInValue(value, signInDepth) {
+			kept[name] = value
+		}
+	}
+	if len(kept) == 0 {
+		return nil, true
+	}
+	encoded, err := json.Marshal(kept)
+	return encoded, err == nil
+}
+
+// signInValue reports whether value is strings in objects and arrays, nested
+// at most depth deep.
+func signInValue(value any, depth int) bool {
+	var members []any
+	switch value := value.(type) {
+	case string:
+		return true
+	case []any:
+		members = value
+	case map[string]any:
+		members = slices.Collect(maps.Values(value))
+	default:
+		return false
+	}
+	return depth > 0 && !slices.ContainsFunc(members, func(m any) bool { return !signInValue(m, depth-1) })
+}
+
+// withSignIn is the harness's login file holding login, a sign-in as signIn
+// returns it, in place of its own: login itself when the whole file is the
+// sign-in, and otherwise the file's other members, which stay the session's,
+// with login's. nil is no file.
+func (l *loginSync) withSignIn(native, login []byte) ([]byte, error) {
+	if l.fields == nil {
+		return login, nil
+	}
+	document := map[string]json.RawMessage{}
+	if native != nil && wholeLogin(native) {
+		if err := json.Unmarshal(withoutCommentLines(native), &document); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range l.fields {
+		delete(document, name)
+	}
+	if login != nil {
+		if err := json.Unmarshal(login, &document); err != nil {
+			return nil, err
+		}
+	}
+	if len(document) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.MarshalIndent(document, "", "  ")
+	return append(encoded, '\n'), err
+}
+
 // withoutCommentLines drops the whole-line // comments Copilot writes at the
 // top of its config.json.
 func withoutCommentLines(data []byte) []byte {
@@ -165,7 +253,8 @@ func startLoginSync(c config) (*loginSync, error) {
 	if !ok {
 		return nil, nil
 	}
-	l := &loginSync{stored: stored, native: native,
+	h, _ := harness.Managed(c.Harness)
+	l := &loginSync{stored: stored, native: native, fields: h.SignInFields,
 		quit: make(chan struct{}), stopped: make(chan struct{})}
 	if err := l.begin(); err != nil {
 		return nil, err
@@ -190,8 +279,10 @@ func (l *loginSync) settled() {
 	}
 	l.mu.Lock()
 	if l.startedUnfinished {
-		if native, err := readLogin(l.native); err == nil && (native == nil || wholeLogin(native)) {
-			l.agreed = native
+		if native, err := readLogin(l.native); err == nil {
+			if login, whole := l.signIn(native); whole {
+				l.agreed = login
+			}
 		}
 	}
 	l.mu.Unlock()
@@ -325,7 +416,8 @@ func (l *loginSync) sync() error {
 // lock at most loginSaveWait and never after ctx ends. A change in the
 // native file wins, as the latest write on one machine would; otherwise a
 // change in the store is copied in. A change that may be a cut-short write
-// is not copied out (loginSync); the store keeps what it had.
+// is not copied out (loginSync); the store keeps what it had. Only the
+// sign-in is compared and copied, either way (signIn).
 func (l *loginSync) syncWithin(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, l.saveWait())
 	defer cancel()
@@ -339,20 +431,22 @@ func (l *loginSync) syncWithin(ctx context.Context) error {
 		// Left half written before this launch: the store's login replaces it.
 		native = nil
 	}
-	changed := l.known && !bytes.Equal(native, l.agreed)
-	if open, err := l.mayOpenStore(native, changed); !open {
+	login, whole := l.signIn(native)
+	changed := l.known && (!whole || !bytes.Equal(login, l.agreed))
+	if open, err := l.mayOpenStore(login, whole, changed); !open {
 		return err
 	}
-	return l.exchange(ctx, native, changed)
+	return l.exchange(ctx, native, login, changed)
 }
 
 // mayOpenStore decides from the harness's file alone whether this sync goes
 // on to the store: not once the harness may have been killed, not with a
 // file that is not a whole login, and not for a sign-out that may be a
-// rewrite cut short. The caller holds l.mu.
-func (l *loginSync) mayOpenStore(native []byte, changed bool) (bool, error) {
+// rewrite cut short. login and whole are the file's, from signIn. The caller
+// holds l.mu.
+func (l *loginSync) mayOpenStore(login []byte, whole, changed bool) (bool, error) {
 	trust := l.trust()
-	if changed && native == nil {
+	if changed && whole && login == nil {
 		l.nativeOut++
 	} else {
 		l.nativeOut = 0
@@ -362,13 +456,13 @@ func (l *loginSync) mayOpenStore(native []byte, changed bool) (bool, error) {
 		return false, errors.New("the harness was killed, which can cut short a rewrite of its login file")
 	case trust == loginForced:
 		return false, nil
-	case changed && native != nil && !wholeLogin(native):
+	case changed && !whole:
 		return false, fmt.Errorf("sign-in file %s is not a whole login", l.native)
-	case changed && native == nil && trust != loginRunning:
+	case changed && login == nil && trust != loginRunning:
 		// Not a sign-out made while the harness ran: the stop may cut a
 		// rewrite short. The store keeps the login.
 		return false, nil
-	case changed && native == nil && l.nativeOut < signOutSyncs:
+	case changed && login == nil && l.nativeOut < signOutSyncs:
 		// Perhaps a rewrite caught after its truncate; the next sync decides.
 		return false, nil
 	}
@@ -376,8 +470,9 @@ func (l *loginSync) mayOpenStore(native []byte, changed bool) (bool, error) {
 }
 
 // exchange copies the harness's change to the store, or the store's into
-// the harness, under the store's lock. The caller holds l.mu.
-func (l *loginSync) exchange(ctx context.Context, native []byte, changed bool) error {
+// the harness, under the store's lock. native is the harness's file and
+// login its sign-in. The caller holds l.mu.
+func (l *loginSync) exchange(ctx context.Context, native, login []byte, changed bool) error {
 	store, writable, err := openStore(ctx, l.stored)
 	if err != nil {
 		return err
@@ -385,12 +480,16 @@ func (l *loginSync) exchange(ctx context.Context, native []byte, changed bool) e
 	if store != nil {
 		defer func() { _ = store.Close() }()
 	}
-	stored, err := readStore(store)
+	data, err := readStore(store)
 	if err != nil {
 		return err
 	}
-	unfinished := stored != nil && !wholeLogin(stored)
-	if !changed && l.known && stored == nil && l.agreed != nil {
+	// A store an earlier release, or the harness itself, wrote with more
+	// than the sign-in gives up only the sign-in; the next write drops the
+	// rest.
+	stored, whole := l.signIn(data)
+	unfinished := !whole
+	if !changed && l.known && whole && stored == nil && l.agreed != nil {
 		l.storeOut++
 	} else {
 		l.storeOut = 0
@@ -400,22 +499,26 @@ func (l *loginSync) exchange(ctx context.Context, native []byte, changed bool) e
 		// Another session's sign-out, or its rewrite caught after a
 		// truncate; the next sync decides.
 		return nil
-	case !l.known && (stored == nil || unfinished) && native != nil, changed:
+	case !l.known && (stored == nil || unfinished) && login != nil, changed:
 		// The harness signed in, refreshed or signed out. Its whole login
 		// also replaces a store another writer left unfinished.
 		if writable {
-			if err = writeStore(ctx, store, native); err != nil {
+			if err = writeStore(ctx, store, login); err != nil {
 				return err
 			}
 		}
-		l.agreed = native
+		l.agreed = login
 	case unfinished:
 		// Another writer stopped part way, or the store holds something
 		// else: the harness keeps its own login.
 		return fmt.Errorf("%w: %s", errStoreNotWhole, l.stored)
 	case !l.known || !bytes.Equal(stored, l.agreed):
 		// The first sync, or another session changed the store.
-		if err = writeLogin(l.native, stored); err != nil {
+		file, err := l.withSignIn(native, stored)
+		if err != nil {
+			return err
+		}
+		if err = writeLogin(l.native, file); err != nil {
 			return err
 		}
 		l.agreed = stored
@@ -598,8 +701,10 @@ func writeLogin(name string, data []byte) error {
 
 // nonEmpty is nil for a login file that says "not signed in": empty, or an
 // object with nothing in it, after Copilot's comment header. Every other
-// whole login has at least one member; which members a client writes is
-// left to the client, so a renamed field never stops the store updating.
+// whole login has at least one member. Which members a client writes is
+// left to the client, so a renamed field never stops the store updating,
+// except where the registry names the members that hold the sign-in
+// (SignInFields), as for Copilot.
 func nonEmpty(data []byte) []byte {
 	body := bytes.TrimSpace(withoutCommentLines(data))
 	var object map[string]json.RawMessage

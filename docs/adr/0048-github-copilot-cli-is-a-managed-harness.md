@@ -63,6 +63,11 @@ pinned version is in `hack/clients/copilot/package.json`.
   `/login` stores its token in `config.json` without asking. Flags Sproozi
   owns, such as `--allow-all`, `--resume` and `--additional-mcp-config`, are
   refused as harness arguments.
+
+  Corrected 2026-12-05: the login store carries only `config.json`'s sign-in
+  members, `copilotTokens` and `loggedInUsers` (registry `SignInFields`), so
+  the trust merged here, and any setting Copilot writes to the file, stays in
+  its session ([ADR 0049](0049-named-logins-share-a-live-store.md)).
 - **One provider for each mechanism.** A gateway-held key runs Copilot
   offline in bring-your-own-key mode on the OpenAI route. A gateway-held
   GitHub token (`--token` locally, `nativeSession.signInToken` on Kubernetes)

@@ -198,7 +198,13 @@ about two seconds, and a sign-out within about four
 [ADR 0061](../adr/0061-a-stop-survives-an-interrupted-write.md)). The sync
 copies only a whole login, in either direction: one that is not a JSON object
 (after Copilot's comment header) stays where it is. Empty, missing and `{}`
-mean "not signed in". A sign-out is shared only once two consecutive syncs
+mean "not signed in". For Copilot, whose `config.json` also holds its own
+settings and folder trust, the sync copies only the members that hold its
+sign-in, `copilotTokens` and `loggedInUsers`, each strings in objects and
+arrays at most three deep; every other member stays in its session, which
+trusts only its own workspace. A store an earlier release wrote with the
+whole `config.json` gives sessions only those members, and the next sign-in,
+refresh or sign-out rewrites it with them alone. A sign-out is shared only once two consecutive syncs
 on each side have seen it, and from the harness's file only while the harness
 runs: a login file
 emptied or removed once a stop has begun leaves the store as it was. Nothing

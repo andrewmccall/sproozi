@@ -52,6 +52,12 @@ type Harness struct {
 	// harness's login store (ADR 0049), when the harness signs in itself;
 	// the provider's routes are shared by every harness that uses it.
 	SignInFile string
+	// SignInFields, when set, are the only top-level members of SignInFile
+	// that hold the sign-in: the file also holds the client's own settings,
+	// as Copilot's config.json does. Only these members reach the login
+	// store and come back from it; the rest of the file stays in its
+	// session. Empty means the whole file is the sign-in.
+	SignInFields []string
 	// SignInProvider is the model provider a gateway-held sign-in token or
 	// the harness's own sign-in reaches, when it isn't Protocol's: Copilot
 	// calls OpenAI with an API key but GitHub's Copilot service when signed
@@ -288,6 +294,8 @@ var registry = []Harness{
 			{Label: "A GitHub token with Copilot access, held by the gateway", Answer: AnswerToken},
 			{Label: "An OpenAI API key, held by the gateway (no Copilot plan needed)", Answer: AnswerKey},
 		},
+		// Where Copilot keeps its /login without a keychain (ADR 0048).
+		SignInFields: []string{"copilotTokens", "loggedInUsers"},
 		CaptureState: captureCopilot,
 		ModelFlag:    modelFlag,
 		RequestFiles: true, Loader: NativeMCP,
