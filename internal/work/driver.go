@@ -247,6 +247,11 @@ func (o *Owner) step(ctx context.Context, id string) next {
 		o.note(id, problemUndecided)
 		return nextWait
 	}
+	if (act == actStart || act == actRecoverStart) && o.bindingChanged(r) != "" {
+		// Started under another binding, it starts nothing under this one;
+		// its view's problem says how it ends (ADR 0087).
+		return nextDone
+	}
 	return o.carryOut(ctx, r, rec, act)
 }
 

@@ -114,6 +114,12 @@ ADR 0075 replaces ADR 0001's and ADR 0069's rule that the gateway's MCP
 upstream and refresh clients ignore ambient proxy configuration: both gateways'
 own connections now use the standard proxy variables.
 
+ADR 0087 extends ADRs 0057, 0065 and 0066 for the remote executor's
+catalogue: a session started under another harness, placement name,
+instructions or template refuses only new work; a new pull replaces one never
+claimed; `remove` takes a revoked project's session and the executions a
+session never recorded.
+
 ADR 0065 replaces ADR 0057's rule that an interactive session's unsettled stop
 or cancellation always waits for `recover`: once its project is revoked, the
 driver settles it as it settles a task's.
@@ -185,6 +191,7 @@ driver settles it as it settles a task's.
 | [0076](0076-the-model-endpoint-relays-headers-by-protocol.md) | Extends ADRs 0002 and 0047. The model endpoint forwards and relays headers by protocol: Anthropic Messages uses fixed lists in both directions; the OpenAI protocol forwards every request header that is not a credential, cookie or account selector, and relays every response header except `Set-Cookie`, `Set-Cookie2`, `Openai-Organization` and `Openai-Project`, in every credential mode. A new identifying provider header is relayed until it joins the list. |
 | [0077](0077-runtime-rules-gate-the-building-of-a-pod.md) | Partly supersedes ADR 0027. Runtime rules gate the building of a Pod: the controller checks an `AgentRuntime` when a run is admitted and just before it builds the run's Pod, and fails the run with `RuntimeInvalid` on any `ErrInvalidRuntime` from either; a run or session that has its Pod keeps running when its runtime is edited into an invalid state, and a completed stop is never checked; the remote executor's `Prepare` refuses a new launch on a broken runtime, while a repeated `Prepare`, `Activate` and `Attach` do not apply the runtime rules. |
 | [0078](0078-an-interrupted-model-call-that-cannot-be-priced-is-charged-its-reservation.md) | Extends ADR 0028. An Anthropic call under a cost cap that is interrupted after its stream reported a non-zero count in any token category the model's price has no rate for is charged its whole reservation, as a completed call is, instead of an estimate; the check asks `costAnthropic`, which prices a completed call. |
+| [0087](0087-a-remote-session-the-executor-keeps-always-has-an-exit.md) | Extends ADRs 0057, 0065 and 0066. The remote executor reads a session started under another harness, placement name, instructions or template; the driver does not start it and `resume` and `attach` answer `conflict`, while list, pull, stop, cancel, recover and remove work, and its problem says how it ends. A `begin` with a new operation replaces a pull never claimed. `remove` does not check project membership, and cancels and removes the executions a session never recorded. |
 
 ## Reserved numbers
 

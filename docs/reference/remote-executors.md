@@ -203,6 +203,29 @@ repeated stop while one runs gets that one's answer. An abort that names
 another incarnation answers `conflict` only once the visit's stop ends, which
 can be after home's two-minute wait for an abort.
 
+### Changing the executor's harness, placement name, instructions or template
+
+The executor still starts when its `harness`, `placementName`,
+`instructionDigest` or `templateName` differs from the one a kept session
+started under. Such a session starts no more work: its first visit does not
+start, and `resume` and `attach` answer `conflict`. `list`, `info`, `begin`,
+`claim`, `remove` and new work whose `workspaceFrom` names it work as
+before, and the new work runs under the executor's new binding. The
+session's `problem` names what changed and what to do:
+
+| Session | `problem` ends with | What works |
+| --- | --- | --- |
+| `retained` or `failed` | `pull or remove it` | `sproozi pull ID`, `sproozi rm ID --remote`. |
+| Never started (`preparing`, the coordinator never received it) | `cancel it` | `sproozi cancel ID --remote`. |
+| Started and not settled, after an instructions change | `cancel it`, or `stop or cancel it` for an interactive session | Its ends still check the visit against the instructions it started under. |
+| Started and not settled, after another change | `to end it, restore the previous <harness, placement name or template>, end the session, then change it again` | Nothing ends it under the new value: the placement refuses its visit (`conflict` for a template, `invalid_request` for a harness), and the executor has no placement under the old name. |
+
+`cancelled`, `exporting` and `pulled` sessions have nothing to end and no
+such problem. To avoid the last row, stop or cancel every running session
+before changing the binding. A different `principal` is still refused: the
+executor does not start while its catalogue holds another principal's
+sessions.
+
 ## Interactive sessions
 
 The executor owns the sessions it starts, tasks and interactive sessions alike
@@ -374,7 +397,10 @@ not help until something changes. Hermes reads the same text from
 executions' journals, and the workspaces, checkpoints and profiles no other
 session names. Profiles the placement keeps by digest stay. Only the home
 principal removes; the work token gets `403`. The body is `id`, the
-session's, and `pullFinished`, which a pulled session needs.
+session's, and `pullFinished`, which a pulled session needs. Removal does
+not check the session's Project: a session of a Project that no longer
+admits this executor is removed like any other, although `list` leaves it
+out and `info` answers `denied`, so its ID is the one `list` showed before.
 
 | Phase | `remove` |
 | --- | --- |
@@ -382,7 +408,7 @@ session's, and `pullFinished`, which a pulled session needs.
 | `pulled` | Removed when `pullFinished` is `true`, otherwise `conflict`. Once removed, the executor answers neither `info` nor `claim` for it, so a home whose claim reply was lost could never finish its pull. `sproozi rm ID --remote` sends it only after this machine's service reports the session as its own. |
 | `preparing`, `activating`, `active`, `stopping` | `conflict`: wait for it to start or finish, or cancel it; an interactive session can also be stopped. A task is `active` while its turn runs and `stopping` only while its answer is recorded. |
 | `unknown-stop`, `unknown-usage`, `cancelling` | `conflict`: `recover` it first. |
-| `exporting` | `conflict`: finish the pull first. |
+| `exporting` | `conflict`: finish the pull first. A pull not yet claimed is replaced by a `begin` with another operation, so a pull whose machine no longer holds it is started again with `sproozi pull ID`. Only the latest operation claims it, and once claimed the session is never pulled again. |
 | Any, while a session whose first visit has not started names it in `workspaceFrom` | `conflict`: that session's start reads this one's checkpoint. Wait for it to start, or cancel it. |
 | A version 1 record (`retained`, `cancelled`, `pulled`) | Removed with the checkpoint it kept, `pulled` with `pullFinished`; `exporting` answers `conflict`. |
 
@@ -402,6 +428,12 @@ then removed returns it `retained`. If the executor cannot check a session's
 mark, for example because its catalogue directory cannot be read, the
 command answers `unavailable` rather than treating the session as removed or
 kept.
+
+A `resume` interrupted after the executor created its execution and before
+it recorded it, then run again with a new operation, leaves an execution the
+session never recorded. Removal cancels each such execution, which ends any
+visit it has, and removes it with the session. If that cancellation fails,
+the session is kept; repeat the removal.
 
 Removal does not wait for other sessions: it takes only the removed
 session's executions, and waits at most five seconds for an operation on one
