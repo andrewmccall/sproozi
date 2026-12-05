@@ -205,7 +205,7 @@ the OpenAI body only; the Anthropic body has no code field:
 | Data after the body's one JSON value | 400 `trailing_data` | `request body must be exactly one JSON value; remove the data after it` |
 | A body that repeats a key, or has keys that differ only by case in the request, its messages or their content blocks | 400 `ambiguous_json` | `request body must be one JSON value without duplicate keys; the keys of the request, its messages and their content blocks are compared without case` |
 | `stream` other than omitted, `null`, `true` or `false`, such as `"true"` or `1` | 400 `invalid_field` | `request body field stream must be a boolean` |
-| An output bound so large that it plus the request's bytes exceeds 2^63 − 1, so no reservation can hold it | 400 `invalid_field` | `request body field max_tokens is too large`, naming the operation's largest output bound |
+| An output bound so large that it plus the request's bytes, and the [tool-prompt allowance](#reservations-and-parallel-calls) when the request carries tools, exceeds 2^63 − 1, so no reservation can hold it | 400 `invalid_field` | `request body field max_tokens is too large`, naming the operation's largest output bound |
 | `background` other than omitted, `null` or `false` | 400 `unsupported_request` | `background responses are not supported by the model gateway; background must be omitted or the boolean false` |
 | `n` other than omitted, `null` or a JSON number equal to 1, such as `1`, `1.0` or `1e0` (a quoted `"1"`, 0 and 128 are refused) | 400 `unsupported_request` | `n must be 1 (or omitted): the model gateway bounds one output per request; send one request per output` |
 | `best_of` other than omitted, `null` or a JSON number equal to 1, as for `n` | 400 `unsupported_request` | `best_of must be 1 (or omitted): the model gateway bounds one output per request; send one request per output` |
@@ -449,8 +449,8 @@ how it was charged:
 
 Any `endReason` can go with `usageSource` `reservation`, charged the whole
 reservation, when the call is [unverifiable](#unverifiable-calls): an
-interrupted request that references input the gateway can't size, or reported
-usage whose cost can't be priced.
+interrupted request that references input the gateway can't size or enables
+a tool the provider runs itself, or reported usage whose cost can't be priced.
 
 | `endReason` | Cause | `usageSource` and charge |
 | --- | --- | --- |
@@ -524,6 +524,10 @@ The gateway charges a call's whole reservation in two situations: at a
 reservation, and when the call is unverifiable. An unverifiable call is one
 whose usage the gateway can neither read from the provider nor estimate:
 
+- **The request enables a tool the provider runs itself**, such as web search
+  or code execution, and the call is interrupted: the tool's results become
+  input the request bytes don't hold. Unlike the next case, the call can
+  still meet a budget cut.
 - **The request references input the gateway can't size**, and the call is
   interrupted. The references are `previous_response_id`, `conversation`, a
   `prompt` object, a `file_id` or uploaded container file, remote documents
@@ -547,6 +551,7 @@ reservation in full` with `runID`, `runUID`, `endReason`, `detail`, `units`
 and `costMicros`: what this call's own reservation held, 0 in a part of the
 budget with no limit, so calls settling in parallel can't distort it. The
 `detail` values are `request references input the gateway cannot size`,
+`request enables a tool the provider runs itself`,
 `provider event exceeded the parse limit`, `administrator pricing is
 unavailable` (also at a budget cut whose usage can't be priced) and, at any
 other budget cut, `observed usage reached the reservation`.
@@ -578,22 +583,49 @@ of the 502 in either case (for OpenAI, code `gateway_stopping`).
 
 Before forwarding a call, the gateway reserves what it may use. A
 [bounded reservation](../../GLOSSARY.md#bounded-reservation) applies when the
-request is self-contained and carries its operation's output bound: Anthropic
-Messages' `max_tokens`, Responses' `max_output_tokens`, or chat completions'
-`max_completion_tokens` or `max_tokens`, the larger if it sends both. Another
-operation's field bounds nothing, because the provider doesn't apply it:
+request is self-contained, all its content is text, and it carries its
+operation's output bound: Anthropic Messages' `max_tokens`, Responses'
+`max_output_tokens`, or chat completions' `max_completion_tokens` or
+`max_tokens`, the larger if it sends both. Another operation's field bounds
+nothing, because the provider doesn't apply it.
 
-- **Units:** the request's bytes plus its output bound. A token is at least one
-  byte, so the bytes bound the input.
-- **Cost:** the request's bytes at the model's highest input or cache-write
-  rate, plus the output bound at the output rate. A cache-write rate the
-  pricing leaves out is not used. A request whose cost can't be computed,
-  because a rate it needs is missing or the cost is too large, reserves all
-  remaining capacity instead.
+Text means the content kinds below, the only ones whose billed tokens the
+request's bytes bound. A provider bills an image, a PDF page, audio or a
+Responses reasoning item by its own rules, at up to tens of times its bytes,
+so any other kind, including one the gateway doesn't know, makes the call
+unbounded:
 
-Any other request reserves all remaining units and cost. That includes a
-request without an output bound, one that references input the gateway can't
-size, and one that enables a tool the provider runs itself, such as web
+| Operation | Text content | Text tools |
+| --- | --- | --- |
+| Anthropic Messages | strings, `text`, `tool_use`, `thinking`, `redacted_thinking`, and `tool_result` whose content is text | tools without a `type`, and `custom` |
+| Responses | strings, messages, `input_text`, `output_text`, `refusal`, `function_call`, `custom_tool_call`, and `function_call_output` or `custom_tool_call_output` whose output is text | `function`, `custom` |
+| Chat completions | strings, `text`, `refusal`, and `function` tool calls; a message carrying `audio` is not text | `function`, `custom` |
+
+Replayed Anthropic thinking counts as text because the reasoning it is
+billed for travels in the block, encrypted in its `signature` or a redacted
+block's `data`, and the whole block counts toward the request's bytes. That
+assumes the encrypted content is at least one byte per billed token, which
+Anthropic doesn't state.
+
+A bounded reservation is:
+
+- **Units:** the request's bytes, plus 1,000 tokens when it carries tools,
+  plus its output bound. Each byte of text is at most one input token. The
+  1,000 tokens cover the hidden prompt a provider adds when tools are present,
+  which Anthropic publishes as 286 to 804 tokens; OpenAI publishes no figure.
+- **Cost:** the same input at the model's highest input or cache-write rate,
+  plus the output bound at the output rate. A cache-write rate the pricing
+  leaves out is not used. A request whose cost can't be computed, because a
+  rate it needs is missing or the cost is too large, reserves all remaining
+  capacity instead.
+
+Any other request reserves all remaining units and cost and runs alone. That
+includes a request without an output bound; one with inline images, PDFs or
+other documents, audio or file data; one that replays a Responses
+`reasoning` item; one with an Anthropic-defined tool such as bash, the text editor or
+computer use, whose hidden prompt costs up to about 4,500 tokens; one that
+references input the gateway can't size; and one that enables a tool the
+provider runs itself, such as web
 search (including chat completions' `web_search_options`), web fetch, file
 search, code execution, image generation or a remote MCP server, because the
 provider bills that work separately. If the gateway can't read a request's
@@ -603,8 +635,10 @@ size.
 
 Which harnesses get which:
 
-- **Claude Code** sends `max_tokens` on every request, so its self-contained
-  requests are bounded.
+- **Claude Code** sends `max_tokens` on every request, so its text requests
+  are bounded, including tool loops that replay extended thinking. A harness
+  resends a conversation's history with each call, so once a conversation
+  contains an image or a document, every later call in it runs alone.
 - **Codex** sends no output bound, so each call reserves everything that
   remains. **ChatGPT mode** can't carry `max_output_tokens`, so every
   ChatGPT-mode call does too.
@@ -615,8 +649,8 @@ call to settle. When nothing else is pending, it reserves everything that
 remains and runs alone, and it is refused only when nothing remains. A call
 that reserves everything that remains also runs alone: it waits for calls in
 flight to settle, and later calls wait for it. Bounded reservations overstate
-most calls, because request bytes overstate input tokens. That limits how many
-calls run at once, not how much a run can spend. Each account is separate, so
+most calls, because a token of text is usually several bytes. That limits how
+many calls run at once. Each account is separate, so
 calls from different runs never wait for each other. A local session whose
 model allowance has neither a unit nor a cost limit reserves nothing, so all
 of its calls run in parallel.
@@ -700,8 +734,12 @@ cancelled and charged an estimate capped at its reservation. Only a call that
 completes within the roughly one-second revocation window settles against the
 old budget, so only it can charge above the lowered one.
 
-Budgets are therefore not hard spending ceilings. Under a cost cap, one
-unbounded call, such as any Codex call, can be charged all remaining cost.
+Budgets are therefore not hard spending ceilings. What the provider bills can
+pass the budget by one unbounded call's whole context and output, because
+that call runs alone with everything that remained; or, for bounded calls,
+by the error of the 1,000-token tool-prompt allowance in each call running in
+parallel, should a provider's hidden prompt grow past it. Under a cost cap,
+one unbounded call, such as any Codex call, can be charged all remaining cost.
 Size each cost cap to what you would accept losing on one call, and set limits
 per run rather than giving one run a large budget for many tasks. See
 [model budgets](../reference/security-hardening.md#model-budgets-are-not-hard-spending-ceilings).
@@ -744,7 +782,8 @@ call's lease has:
 - **Recovery charge.** The request bytes ÷ 4 for input, plus the whole model
   call deadline at 250 tokens a second for output, capped at the output bound
   and at the reservation. A request that references input the gateway can't
-  size is charged its whole reservation.
+  size, or enables a tool the provider runs itself, is charged its whole
+  reservation.
 
 GitHub, package, Kubernetes, egress and MCP requests that reserve budget get a
 lease too. It expires at the request's deadline plus 5 minutes and charges the

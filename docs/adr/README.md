@@ -111,6 +111,12 @@ bounded reservations: under a cost cap, usage the model's price cannot price is
 charged the whole reservation wherever the gateway prices it, and an unbounded
 call with such usage is cut.
 
+ADR 0091 replaces ADR 0028's rule for which requests get a bounded
+reservation: only a request whose content is all text, by a closed schema per
+operation, plus an allowance for the provider's hidden tool prompt; and an
+interrupted request that enables a provider-run tool is charged its whole
+reservation.
+
 ADR 0075 replaces ADR 0001's and ADR 0069's rule that the gateway's MCP
 upstream and refresh clients ignore ambient proxy configuration: both gateways'
 own connections now use the standard proxy variables.
@@ -186,6 +192,7 @@ driver settles it as it settles a task's.
 | [0076](0076-the-model-endpoint-relays-headers-by-protocol.md) | Extends ADRs 0002 and 0047. The model endpoint forwards and relays headers by protocol: Anthropic Messages uses fixed lists in both directions; the OpenAI protocol forwards every request header that is not a credential, cookie or account selector, and relays every response header except `Set-Cookie`, `Set-Cookie2`, `Openai-Organization` and `Openai-Project`, in every credential mode. A new identifying provider header is relayed until it joins the list. |
 | [0077](0077-runtime-rules-gate-the-building-of-a-pod.md) | Partly supersedes ADR 0027. Runtime rules gate the building of a Pod: the controller checks an `AgentRuntime` when a run is admitted and just before it builds the run's Pod, and fails the run with `RuntimeInvalid` on any `ErrInvalidRuntime` from either; a run or session that has its Pod keeps running when its runtime is edited into an invalid state, and a completed stop is never checked; the remote executor's `Prepare` refuses a new launch on a broken runtime, while a repeated `Prepare`, `Activate` and `Attach` do not apply the runtime rules. |
 | [0081](0081-usage-a-models-price-cannot-price-is-never-free.md) | Replaces ADR 0078; extends ADR 0028. A model's rates are read only through `price.Price` (`Rate`, `Cost`), whose rates are unexported, so no caller can read an omitted rate as 0. Under a cost cap, usage with a non-zero count in a category the price has no rate for, reported or estimated, is charged the whole reservation at settlement, interrupt and recovery; an unbounded call with such usage is cut at once; and a request whose bounded reservation cannot be priced is unbounded. |
+| [0091](0091-only-text-requests-get-a-bounded-reservation.md) | Replaces part of ADR 0028. A request gets a bounded reservation only when every content block, input item and tool entry is a kind the operation's closed schema lists as text (`internal/endpoints/model/sizing.go`); any other kind, including an unknown one, makes it unbounded but sizable. A bounded request with tools reserves 1,000 more tokens for the provider's hidden tool prompt. An interrupted request that enables a provider-run tool is charged its whole reservation but can still meet a budget cut. |
 
 ## Reserved numbers
 

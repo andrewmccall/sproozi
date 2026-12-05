@@ -337,12 +337,13 @@ reasons complete one model response; the stock CLI continues its own loop.
 Token counts include ordinary input, cache reads, cache writes and output. Both
 provider routes share the same run's `model.inference` account.
 
-A self-contained Anthropic call makes a
+A self-contained Anthropic call whose content is all text makes a
 [bounded reservation](../../GLOSSARY.md#bounded-reservation) from its request
 bytes and `max_tokens`, so Claude Code's calls within a run can proceed in
-parallel while their reservations fit. A call that enables a provider-run tool
-or references input its bytes don't contain reserves all remaining capacity and
-runs alone, as does every Codex and ChatGPT-mode call, which carry no output
+parallel while their reservations fit, including calls that replay extended
+thinking. A call that carries an image or a document, enables a provider-run tool or references input
+its bytes don't contain reserves all remaining capacity and runs alone, and so
+does every later call of a conversation that holds one, as does every Codex and ChatGPT-mode call, which carry no output
 bound. A call interrupted after the provider received the whole request, such
 as by Esc, is charged an estimate, even before the response headers arrive;
 see [calls that aren't charged](../guides/model-provider-auth.md#calls-that-arent-charged)

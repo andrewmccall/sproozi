@@ -2,7 +2,10 @@ package model
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +45,146 @@ func TestPlanReservationBoundsSelfContainedRequests(t *testing.T) {
 		}
 		if plan, err := h.planReservation([]byte(unbounded), path, api.EndpointBudget{MaxUnits: 100}); err != nil || plan.bounded || plan.units != 0 {
 			t.Errorf("%s: plan = %+v, want all remaining capacity", name, plan)
+		}
+	}
+}
+
+// A request is bounded only when all its content is text whose billed tokens
+// its bytes bound, which includes replayed Anthropic thinking. Inline media,
+// Responses reasoning items, Anthropic-defined client
+// tools and any kind the schema doesn't know make it unbounded: it reserves
+// all remaining capacity and runs alone, but its bytes still size an
+// interrupt's estimate.
+func TestPlanReservationBoundsOnlyTextSizedContent(t *testing.T) {
+	h := NewAnthropicHandler(HandlerConfig{})
+	const png = `"data:image/png;base64,iVBORw0KGgo="`
+	for _, tc := range []struct {
+		name, path, body string
+		bounded          bool
+	}{
+		{"messages text", anthropicMessagesPath, `{"max_tokens":10,"system":[{"type":"text","text":"s"}],"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"text","text":"a"},{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":"out"}]}]}]}`, true},
+		{"messages inline image", anthropicMessagesPath, `{"max_tokens":10,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}`, false},
+		{"messages inline document", anthropicMessagesPath, `{"max_tokens":10,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AAAA"}}]}]}`, false},
+		{"messages image in a tool result", anthropicMessagesPath, `{"max_tokens":10,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}]}`, false},
+		{"messages thinking", anthropicMessagesPath, `{"max_tokens":10,"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"EqQB"}]}]}`, true},
+		{"messages redacted thinking", anthropicMessagesPath, `{"max_tokens":10,"messages":[{"role":"assistant","content":[{"type":"redacted_thinking","data":"EqQB"}]}]}`, true},
+		{"messages bash tool", anthropicMessagesPath, `{"max_tokens":10,"tools":[{"type":"bash_20250124","name":"bash"}],"messages":[]}`, false},
+		{"messages text editor tool", anthropicMessagesPath, `{"max_tokens":10,"tools":[{"type":"text_editor_20250728","name":"str_replace_based_edit_tool"}],"messages":[]}`, false},
+		{"messages computer tool", anthropicMessagesPath, `{"max_tokens":10,"tools":[{"type":"computer_toolset_20260801"}],"messages":[]}`, false},
+		{"messages made-up block", anthropicMessagesPath, `{"max_tokens":10,"messages":[{"role":"user","content":[{"type":"made_up","text":"hi"}]}]}`, false},
+		{"messages made-up system block", anthropicMessagesPath, `{"max_tokens":10,"system":[{"type":"made_up"}],"messages":[]}`, false},
+		{"responses text", responsesPath, `{"max_output_tokens":10,"instructions":"i","input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"a"}]},{"type":"function_call","call_id":"c","name":"bash","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"out"}],"tools":[{"type":"function","name":"bash"}]}`, true},
+		{"responses data-URL image", responsesPath, `{"max_output_tokens":10,"input":[{"role":"user","content":[{"type":"input_image","image_url":` + png + `}]}]}`, false},
+		{"responses inline file", responsesPath, `{"max_output_tokens":10,"input":[{"role":"user","content":[{"type":"input_file","file_data":"data:application/pdf;base64,AAAA"}]}]}`, false},
+		{"responses image in a tool output", responsesPath, `{"max_output_tokens":10,"input":[{"type":"function_call_output","call_id":"c","output":[{"type":"input_image","image_url":` + png + `}]}]}`, false},
+		{"responses encrypted reasoning", responsesPath, `{"max_output_tokens":10,"input":[{"type":"reasoning","id":"rs_1","encrypted_content":"opaque","summary":[]}]}`, false},
+		{"responses made-up item", responsesPath, `{"max_output_tokens":10,"input":[{"type":"made_up"}]}`, false},
+		{"responses made-up part", responsesPath, `{"max_output_tokens":10,"input":[{"role":"user","content":[{"type":"made_up","text":"hi"}]}]}`, false},
+		{"responses made-up tool", responsesPath, `{"max_output_tokens":10,"input":"hi","tools":[{"type":"made_up"}]}`, false},
+		{"chat text", chatCompletionsPath, `{"max_tokens":10,"messages":[{"role":"system","content":"s"},{"role":"user","content":[{"type":"text","text":"hi"}]},{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"bash","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c","content":"out"}],"tools":[{"type":"function","function":{"name":"bash"}}]}`, true},
+		{"chat data-URL image", chatCompletionsPath, `{"max_tokens":10,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":` + png + `}}]}]}`, false},
+		{"chat input audio", chatCompletionsPath, `{"max_tokens":10,"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAAA","format":"wav"}}]}]}`, false},
+		{"chat inline file", chatCompletionsPath, `{"max_tokens":10,"messages":[{"role":"user","content":[{"type":"file","file":{"file_data":"data:application/pdf;base64,AAAA"}}]}]}`, false},
+		{"chat audio reference", chatCompletionsPath, `{"max_tokens":10,"messages":[{"role":"assistant","audio":{"id":"audio_1"}}]}`, false},
+		{"chat made-up part", chatCompletionsPath, `{"max_tokens":10,"messages":[{"role":"user","content":[{"type":"made_up","text":"hi"}]}]}`, false},
+	} {
+		plan, err := h.planReservation([]byte(tc.body), tc.path, api.EndpointBudget{MaxUnits: 100_000})
+		if err != nil || plan.bounded != tc.bounded || !plan.sizable {
+			t.Errorf("%s: plan = %+v, %v; want bounded=%v and sizable", tc.name, plan, err, tc.bounded)
+		}
+	}
+}
+
+// Replayed Anthropic thinking carries the reasoning the provider bills for
+// inline, encrypted in a thinking block's signature or a redacted block's
+// data, so it is bounded and the whole serialized block counts: a longer
+// signature or data reserves that many more units (ADR 0091).
+func TestReplayedThinkingReservesItsWholeBlock(t *testing.T) {
+	h := NewAnthropicHandler(HandlerConfig{})
+	for _, block := range []string{
+		`{"type":"thinking","thinking":"%s","signature":"%s"}`,
+		`{"type":"redacted_thinking","data":"%s%s"}`,
+	} {
+		for _, opaque := range []int{4, 4_000} {
+			body := `{"max_tokens":10,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[` +
+				fmt.Sprintf(block, "step", strings.Repeat("E", opaque)) +
+				`,{"type":"tool_use","id":"t","name":"Bash","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"out"}]}]}`
+			plan, err := h.planReservation([]byte(body), anthropicMessagesPath, api.EndpointBudget{MaxUnits: 100_000})
+			if err != nil || !plan.bounded || plan.units != int64(len(body))+10 {
+				t.Errorf("%s with %d opaque bytes: plan = %+v, %v; want bounded with units %d", block, opaque, plan, err, len(body)+10)
+			}
+		}
+	}
+}
+
+// Every content kind and tool type the schema lists is bounded, a made-up one
+// on each operation is not, and a bounded request that carries tools
+// reserves the provider's tool prompt on top of its bytes.
+func TestOperationSchemasBoundTheirListedKindsOnly(t *testing.T) {
+	h := NewAnthropicHandler(HandlerConfig{})
+	plan := func(path string, op operation, content, tools string) reservationPlan {
+		body := `{"` + op.outputBounds[0] + `":10,"` + op.content[len(op.content)-1] +
+			`":[{"role":"user","content":[` + content + `]}]` + tools + `}`
+		p, err := h.planReservation([]byte(body), path, api.EndpointBudget{MaxUnits: 100_000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.bounded {
+			want := int64(len(body)) + 10
+			if tools != "" {
+				want += op.toolPrompt
+			}
+			if p.units != want {
+				t.Errorf("%s %s%s: units = %d, want %d", path, content, tools, p.units, want)
+			}
+		}
+		return p
+	}
+	for path, op := range operations {
+		for kind := range op.kinds {
+			if p := plan(path, op, `{"type":"`+kind+`"}`, ""); !p.bounded {
+				t.Errorf("%s: listed kind %q is not bounded: %+v", path, kind, p)
+			}
+		}
+		for _, tool := range op.tools {
+			entry := `{"name":"t"}`
+			if tool != "" {
+				entry = `{"type":"` + tool + `","name":"t"}`
+			}
+			if p := plan(path, op, `"text"`, `,"tools":[`+entry+`]`); !p.bounded {
+				t.Errorf("%s: listed tool type %q is not bounded: %+v", path, tool, p)
+			}
+		}
+		if p := plan(path, op, `{"type":"made_up"}`, ""); p.bounded || !p.sizable {
+			t.Errorf("%s: a made-up content kind is bounded or unsizable: %+v", path, p)
+		}
+		if p := plan(path, op, `"text"`, `,"tools":[{"type":"made_up","name":"t"}]`); p.bounded || !p.sizable {
+			t.Errorf("%s: a made-up tool type is bounded or unsizable: %+v", path, p)
+		}
+	}
+}
+
+// Every harness request shape recorded in the repository's verifiers keeps
+// its reservation class: the text and tool shapes Claude Code and Copilot send
+// stay bounded, so their parallel calls are not made to run one at a time.
+func TestRecordedHarnessRequestShapesKeepTheirReservations(t *testing.T) {
+	data, err := os.ReadFile("testdata/harness-request-shapes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shapes []struct {
+		Name, Path string
+		Bounded    bool
+		Body       json.RawMessage
+	}
+	if err := json.Unmarshal(data, &shapes); err != nil {
+		t.Fatal(err)
+	}
+	h := NewAnthropicHandler(HandlerConfig{})
+	for _, shape := range shapes {
+		plan, err := h.planReservation(shape.Body, shape.Path, api.EndpointBudget{MaxUnits: 1_000_000})
+		if err != nil || plan.bounded != shape.Bounded || !plan.sizable {
+			t.Errorf("%s: plan = %+v, %v; want bounded=%v and sizable", shape.Name, plan, err, shape.Bounded)
 		}
 	}
 }

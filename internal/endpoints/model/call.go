@@ -68,6 +68,7 @@ const (
 // Reasons logged with "Charged model reservation in full".
 const (
 	reasonUnsizable   = "request references input the gateway cannot size"
+	reasonProviderRun = "request enables a tool the provider runs itself"
 	reasonParseLimit  = "provider event exceeded the parse limit"
 	reasonBudgetCut   = "observed usage reached the reservation"
 	reasonUnpriced    = "administrator pricing is unavailable"
@@ -78,6 +79,14 @@ const (
 	contentField      = "content"
 	sseFormat         = "sse"
 	typeField         = "type"
+	messagesField     = "messages"
+	outputField       = "output"
+	maxTokensField    = "max_tokens"
+	messageType       = "message"
+	customToolType    = "custom"
+	functionType      = "function"
+	systemField       = "system"
+	refusalType       = "refusal"
 )
 
 // reservationPlan is what one request reserves. A bounded plan holds the
@@ -90,29 +99,47 @@ type reservationPlan struct {
 	// sizable is false when the request references input that its bytes do
 	// not contain, so no estimate can bound an interrupted call.
 	sizable bool
+	// providerRun is true when the request enables a tool the provider runs
+	// itself: its results become input the request bytes do not hold, so an
+	// interrupted call is charged its whole reservation, as an unsizable one
+	// is. Unlike an unsizable call it can still meet a budget cut, because
+	// what the gateway observes is a lower bound on its usage.
+	providerRun bool
 }
 
-// planReservation bounds a self-contained request with an output bound. A
-// token is at least one byte, so request bytes bound its input. It refuses an
-// output bound that cannot be added to the request bytes, which no reservation
+// planReservation bounds a self-contained request whose content is all text
+// (see operation) and that carries its operation's output bound. Each byte
+// of text is at most one input token, so the reservation is the request bytes,
+// the provider's tool prompt when it carries tools, and the output bound. It
+// refuses an output bound that cannot be added to them, which no reservation
 // or estimate of the call could hold.
 func (h *Handler) planReservation(body []byte, path string, limits sprooziv1alpha1.EndpointBudget) (reservationPlan, error) {
-	outputBound, field := requestTokenEstimate(body, outputBoundFields[path])
-	if outputBound > math.MaxInt64-int64(len(body)) {
+	op := operations[path]
+	var request map[string]json.RawMessage
+	textSized, tools := json.Unmarshal(body, &request) == nil, false
+	if textSized {
+		textSized, tools = op.textSized(request)
+	}
+	input := int64(len(body))
+	if tools {
+		input += op.toolPrompt
+	}
+	outputBound, field := requestTokenEstimate(body, op.outputBounds)
+	if outputBound > math.MaxInt64-input {
 		return reservationPlan{}, fmt.Errorf("request body field %s is too large", field)
 	}
-	plan := reservationPlan{outputBound: outputBound, sizable: !unsizableReference(body)}
-	plan.bounded = plan.sizable && plan.outputBound > 0 && !providerTools(body)
-	if !plan.bounded {
-		return reservationPlan{outputBound: plan.outputBound, sizable: plan.sizable}, nil
+	unbounded := reservationPlan{outputBound: outputBound, sizable: !unsizableReference(body),
+		providerRun: providerTools(body)}
+	if !unbounded.sizable || unbounded.providerRun || !textSized || outputBound <= 0 {
+		return unbounded, nil
 	}
-	plan.units = int64(len(body)) + plan.outputBound
+	plan := reservationPlan{units: input + outputBound, outputBound: outputBound, bounded: true, sizable: true}
 	if limits.MaxCostMicros > 0 {
 		modelPrice := h.price(requestModel(body))
-		cost, err := modelPrice.Cost(price.Tokens{Category: highestInputRate(modelPrice), Count: int64(len(body))},
-			price.Tokens{Category: price.Output, Count: plan.outputBound})
+		cost, err := modelPrice.Cost(price.Tokens{Category: highestInputRate(modelPrice), Count: input},
+			price.Tokens{Category: price.Output, Count: outputBound})
 		if err != nil || cost <= 0 {
-			return reservationPlan{outputBound: plan.outputBound, sizable: plan.sizable}, nil
+			return unbounded, nil
 		}
 		plan.costMicros = cost
 	}
@@ -161,7 +188,7 @@ func unsizableReference(body []byte) bool {
 			}
 		}
 	}
-	for _, key := range []string{"messages", "input", "system"} {
+	for _, key := range []string{messagesField, "input", systemField} {
 		var content any
 		if json.Unmarshal(request[key], &content) == nil && referencesContent(content) {
 			return true
@@ -180,7 +207,7 @@ func referencesContent(value any) bool {
 		if contentReference(v) {
 			return true
 		}
-		for _, key := range []string{contentField, "output"} {
+		for _, key := range []string{contentField, outputField} {
 			if referencesContent(v[key]) {
 				return true
 			}
@@ -813,6 +840,10 @@ func (c *modelCall) settleInterrupted(reason string) {
 	}
 	if !c.plan.sizable {
 		c.chargeReservation(reason, reasonUnsizable)
+		return
+	}
+	if c.plan.providerRun {
+		c.chargeReservation(reason, reasonProviderRun)
 		return
 	}
 	units, cost, inputSource, priced := c.estimate()

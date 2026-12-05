@@ -525,6 +525,27 @@ func TestUnsizableReferenceChargesTheReservationOnInterrupt(t *testing.T) {
 	}
 }
 
+// A request that enables a tool the provider runs itself has input the
+// request bytes do not hold, such as fetched pages, so an interrupt charges
+// the whole reservation rather than a bytes estimate.
+func TestProviderToolChargesTheReservationOnInterrupt(t *testing.T) {
+	provider, client := newPipeProvider()
+	g := responsesGateway(t, api.EndpointBudget{MaxUnits: 10_000}, client, fixedClock())
+	recorder, cancel, done := g.start(testResponsesPath,
+		`{"model":"test","stream":true,"max_output_tokens":50,"tools":[{"type":"web_search"}],"input":"search"}`)
+	<-provider.requests
+	recorder.waitForHeaders(t)
+	cancel()
+	finished(t, done)
+	g.settled(t, "reservation", "client_cancelled", 10_000)
+	for _, want := range []string{`msg="Charged model reservation in full"`,
+		`detail="request enables a tool the provider runs itself"`, "endReason=client_cancelled", "units=10000"} {
+		if !strings.Contains(g.logs.String(), want) {
+			t.Fatalf("log %q lacks %q", g.logs.String(), want)
+		}
+	}
+}
+
 // An event larger than the parser's bound is relayed unparsed, and the call
 // is charged its reservation.
 func TestOversizedEventChargesTheReservation(t *testing.T) {

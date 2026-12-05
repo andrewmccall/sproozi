@@ -128,15 +128,6 @@ type requestStreamCheck struct {
 	Stream bool `json:"stream"`
 }
 
-// outputBoundFields are the request body fields that bound each operation's
-// output, keyed by its inspected path. A field another operation uses bounds
-// nothing, because the provider does not apply it to this one.
-var outputBoundFields = map[string][]string{
-	anthropicMessagesPath: {"max_tokens"},
-	responsesPath:         {"max_output_tokens"},
-	chatCompletionsPath:   {"max_completion_tokens", "max_tokens"},
-}
-
 // responseUsage is deliberately strict: a successful inference response must
 // include total_tokens so the gateway can settle its admission accurately.
 type responseUsage struct {
@@ -598,7 +589,7 @@ const (
 // inspectedChildren maps an inspected object's field to the kind of object, or
 // array elements, that the checks decode from it.
 var inspectedChildren = map[inspectedObject]map[string]inspectedObject{
-	inspectedRequest: {"messages": inspectedMessage, "system": inspectedBlock, "tools": inspectedBlock,
+	inspectedRequest: {messagesField: inspectedMessage, systemField: inspectedBlock, "tools": inspectedBlock,
 		"cache_control": inspectedCacheControl},
 	inspectedMessage: {contentField: inspectedBlock},
 	inspectedBlock:   {"cache_control": inspectedCacheControl, "content": inspectedBlock},
