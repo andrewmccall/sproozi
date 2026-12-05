@@ -95,6 +95,12 @@ func TestManagedDispatchDeniesMissingOrExhaustedAllocations(t *testing.T) {
 			if calls != 0 {
 				t.Fatalf("allocation denial forwarded %d requests", calls)
 			}
+			if name == "missing account" {
+				// The grant holds the allocation but the ledger has no
+				// account for it: the gateway cannot account (ADR 0082).
+				assertDenial(t, w, http.StatusServiceUnavailable, "api_error", "budget_unavailable", string(cap))
+				return
+			}
 			assertDenial(t, w, http.StatusForbidden, "permission_error", "allocation_denied", string(cap))
 		})
 	}

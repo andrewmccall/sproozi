@@ -310,7 +310,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // refuseReservation answers a call whose reservation failed: it ended while
-// it waited, too many calls are pending, or the budget is exhausted.
+// it waited, the gateway is stopping, too many calls are pending, the budget
+// is exhausted, or the ledger is unavailable.
 func (h *Handler) refuseReservation(w http.ResponseWriter, e audit.Event, call *modelCall, err error) {
 	// Another draining call can settle first and exhaust the budget before
 	// this call's asynchronous shutdown cancellation reaches the meter.
@@ -337,13 +338,21 @@ func (h *Handler) refuseReservation(w http.ResponseWriter, e audit.Event, call *
 		h.deny(call.r.Context(), w, e, http.StatusTooManyRequests, err.Error(), "rate_limit_error", "too_many_pending_calls")
 		return
 	}
-	// A ledger that cannot reserve is answered as exhaustion; the record
-	// says which.
-	e.Outcome = audit.RefusedBudget
-	if !budget.IsExhausted(err) {
-		e.Outcome = audit.Unavailable
+	// Only a budget that refused the call is exhaustion. A ledger that could
+	// not reserve is unavailable, which clients retry (ADR 0082).
+	refusal := gateway.BudgetRefusal(sprooziv1alpha1.CapabilityModelInference, err, gateway.Refusal{
+		Status: http.StatusTooManyRequests, Type: "budget_error", Code: budgetExhaustedCode, Message: err.Error()})
+	e.Outcome = refusal.Outcome
+	if refusal.Code == gateway.BudgetUnavailableCode {
+		// The dispatcher's body, which both protocols parse and which
+		// carries the code on Anthropic too, as the dispatcher answers the
+		// same outage at admission.
+		e.Allowed, e.DenyReason = false, refusal.Message
+		gateway.Record(call.r.Context(), h.Config.AuditLogger, e)
+		refusal.WriteJSON(w)
+		return
 	}
-	h.deny(call.r.Context(), w, e, http.StatusTooManyRequests, err.Error(), "budget_error", "budget_exhausted")
+	h.deny(call.r.Context(), w, e, refusal.Status, refusal.Message, refusal.Type, refusal.Code)
 }
 
 // forward sends the request upstream. Without a model call, as for model
@@ -825,6 +834,9 @@ const (
 	gatewayStoppingMessage = "the model gateway is shutting down; retry the call"
 	gatewayStoppingCode    = "gateway_stopping"
 )
+
+// budgetExhaustedCode refuses a call the budget has no room for.
+const budgetExhaustedCode = "budget_exhausted"
 
 // Request bodies the JSON check refuses, each with its own reply.
 var (

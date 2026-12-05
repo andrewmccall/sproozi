@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 
@@ -36,21 +35,30 @@ func Admit(ctx context.Context, capability api.CapabilityKind) (context.Context,
 			Code: "capability_denied", Message: reason}
 	}
 	meter, err := identity.Meter(ctx, route.Budgets, capability)
-	if errors.Is(err, ErrBudgetUnavailable) {
-		return ctx, &Refusal{Outcome: audit.Unavailable, Status: http.StatusServiceUnavailable, Type: "api_error",
-			Code: "budget_unavailable", Message: "budget accounting for " + string(capability) + " is unavailable; retry later"}
-	}
 	if err != nil {
-		// A missing or exhausted allocation refuses the request; a managed
-		// account that cannot be read is answered the same way.
-		outcome := audit.Unavailable
-		if _, _, limitErr := identity.BudgetLimits(capability); limitErr != nil {
-			outcome = audit.RefusedBudget
-		}
-		return ctx, &Refusal{Outcome: outcome, Status: http.StatusForbidden, Type: "permission_error",
-			Code: "allocation_denied", Message: "the " + string(capability) + " allocation for this run is missing or exhausted"}
+		// A missing or exhausted allocation refuses the request. A ledger the
+		// gateway cannot read, or a managed account missing from it, is
+		// unavailable (ADR 0082).
+		refusal := BudgetRefusal(capability, err, Refusal{Status: http.StatusForbidden, Type: "permission_error",
+			Code: "allocation_denied", Message: "the " + string(capability) + " allocation for this run is missing or exhausted"})
+		return ctx, &refusal
 	}
 	return budget.WithMeter(ctx, meter), nil
+}
+
+// Text is the refusal as a plain-text body: its code, when it has one, and
+// its message.
+func (r Refusal) Text() string {
+	if r.Code == "" {
+		return r.Message
+	}
+	return r.Code + ": " + r.Message
+}
+
+// WriteJSON writes the refusal's status and the JSON body both model SDK
+// families parse, without recording it.
+func (r Refusal) WriteJSON(w http.ResponseWriter) {
+	writeDenial(w, r.Status, r.Type, r.Code, r.Message)
 }
 
 // Refuse records r through the route in ctx and writes the JSON body.

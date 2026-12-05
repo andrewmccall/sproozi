@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 
@@ -15,6 +14,10 @@ import (
 var ErrTokenInvalid = errors.New("gateway: token invalid or expired")
 var ErrGrantRevoked = errors.New("gateway: execution grant revoked")
 var ErrBudgetUnavailable = errors.New("gateway: budget accounting unavailable")
+
+// errAllocationDenied is a managed allocation the grant does not hold, or
+// holds exhausted.
+var errAllocationDenied = spendError{kind: ErrRefusedBudget, err: errors.New("gateway: allocation denied")}
 
 const (
 	BackendKubernetes = "kubernetes"
@@ -116,7 +119,8 @@ func (g *ExecutionGrant) authority() *ExecutionGrant {
 
 // BudgetLimits intersects current policy with the placement's issued ceiling.
 // Exhaustion and missing managed allocations are explicit denials, rather than
-// the zero values used for ordinary unbounded budgets.
+// the zero values used for ordinary unbounded budgets; the error matches
+// ErrRefusedBudget.
 func (g *ExecutionGrant) BudgetLimits(cap api.CapabilityKind) (api.EndpointBudget, bool, error) {
 	limits, configured := g.Policy.Spec.Budgets[cap]
 	if !g.Managed {
@@ -124,7 +128,7 @@ func (g *ExecutionGrant) BudgetLimits(cap api.CapabilityKind) (api.EndpointBudge
 	}
 	a, ok := g.Allocations[cap]
 	if !ok || a.AccountKey == "" || !CeilingValid(cap, a.Ceiling) || a.Exhausted {
-		return api.EndpointBudget{}, false, fmt.Errorf("gateway: allocation denied")
+		return api.EndpointBudget{}, false, errAllocationDenied
 	}
 	limits.MaxUnits = tighter(limits.MaxUnits, a.Ceiling.MaxUnits)
 	limits.MaxCostMicros = tighter(limits.MaxCostMicros, a.Ceiling.MaxCostMicros)
@@ -148,7 +152,10 @@ func tighter(policy, allocation int64) int64 {
 	return allocation
 }
 
-// Meter selects the account and limits together for every capability entrypoint.
+// Meter selects the account and limits together for every capability
+// entrypoint. Its error matches ErrRefusedBudget for an allocation the grant
+// denies, and ErrBudgetUnavailable when there is no tracker or a managed
+// account cannot be read, including one the ledger does not hold.
 func (g *ExecutionGrant) Meter(ctx context.Context, tracker *budget.Tracker, cap api.CapabilityKind) (*budget.Meter, error) {
 	limits, configured, err := g.BudgetLimits(cap)
 	if err != nil || !configured {
@@ -160,7 +167,7 @@ func (g *ExecutionGrant) Meter(ctx context.Context, tracker *budget.Tracker, cap
 	if g.Managed {
 		meter := tracker.InitializedMeter(g.Allocations[cap].AccountKey, limits)
 		if _, err := meter.State(ctx); err != nil {
-			return nil, err
+			return nil, spendError{kind: ErrBudgetUnavailable, err: err}
 		}
 		return meter, nil
 	}

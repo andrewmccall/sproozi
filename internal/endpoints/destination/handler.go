@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 )
@@ -118,8 +119,8 @@ func (h *Handler) handleHTTP(w http.ResponseWriter, r *http.Request, e audit.Eve
 		return http.ErrUseLastResponse
 	}
 	if err := gateway.Spend(r.Context()); err != nil {
-		e.Outcome = gateway.SpendOutcome(err)
-		h.deny(r.Context(), w, e, http.StatusTooManyRequests, err.Error())
+		gateway.RefuseText(r.Context(), w, h.Config.AuditLogger, e, gateway.BudgetRefusal(api.CapabilityNetworkEgress, err,
+			gateway.Refusal{Status: http.StatusTooManyRequests, Message: err.Error()}))
 		return
 	}
 	resp, err := client.Do(upstream)
