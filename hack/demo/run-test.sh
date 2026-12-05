@@ -152,7 +152,9 @@ test -d "$lock" && test -e "$repo_root/.local/demo/fix-run-test.kubeconfig" || {
   echo "the second demo run removed the first run's lock or kubeconfig" >&2; touch "$RUN_TEST_RELEASE"; exit 1
 }
 touch "$RUN_TEST_RELEASE"
-wait "$first" || true
+first_status=0
+wait "$first" || first_status=$?
+[[ "$first_status" == 0 ]] || { echo "the first demo run exited $first_status after the second was refused" >&2; cat "$test_dir/out.log" >&2; exit 1; }
 if grep -q '^kind delete' "$first_log"; then echo 'the first demo run deleted its own submitted cluster' >&2; exit 1; fi
 test ! -e "$lock" || { echo 'the first demo run left its lock behind' >&2; exit 1; }
 rm -f "$repo_root/.local/demo/fix-run-test.kubeconfig" "$RUN_TEST_HELD" "$RUN_TEST_RELEASE"
