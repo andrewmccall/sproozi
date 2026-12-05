@@ -258,6 +258,15 @@ func (o *Owner) checkAssociation(a project.Association, intended project.ID) err
 	return project.ValidateReference(a.RepositoryReference)
 }
 
+// The parts of the executor's fixed binding a session started under, as a
+// session's problem names them.
+const (
+	bindingHarness      = "harness"
+	bindingPlacement    = "placement name"
+	bindingInstructions = "instructions"
+	bindingTemplate     = "template"
+)
+
 // bindingChanged names what of the executor's fixed binding changed since
 // session r started, or is "": its harness, placement name, instructions or
 // template. Such a session starts no more work under the new binding,
@@ -267,13 +276,13 @@ func (o *Owner) bindingChanged(r record) string {
 	f := r.First
 	switch {
 	case f.Harness != o.config.Harness:
-		return "harness"
+		return bindingHarness
 	case f.Placement != o.config.Placement:
-		return "placement name"
+		return bindingPlacement
 	case f.InstructionDigest != o.config.InstructionDigest:
-		return "instructions"
+		return bindingInstructions
 	case r.Association.Template != "" && r.Association.Template != o.config.TemplateName:
-		return "template"
+		return bindingTemplate
 	}
 	return ""
 }
@@ -300,7 +309,7 @@ func (o *Owner) bindingProblem(r record, phase Phase, received bool) string {
 		return ""
 	case !received:
 		return problem + "; cancel it"
-	case changed != "instructions":
+	case changed != bindingInstructions:
 		return fmt.Sprintf("%s; to end it, restore the previous %s, end the session, then change it again",
 			problem, changed)
 	}

@@ -21,21 +21,21 @@ var bindingChanges = []struct {
 	name   string
 	change func(*testing.T, *Config, *fixturePlacement)
 }{
-	{"instructions", func(_ *testing.T, c *Config, _ *fixturePlacement) {
+	{bindingInstructions, func(_ *testing.T, c *Config, _ *fixturePlacement) {
 		c.InstructionDigest = hash([]byte("new approved instructions"))
 	}},
-	{"template", func(_ *testing.T, c *Config, _ *fixturePlacement) {
+	{bindingTemplate, func(_ *testing.T, c *Config, _ *fixturePlacement) {
 		c.TemplateName = "portable-codex-next"
 		for id, d := range c.Projects {
 			d.Template = c.TemplateName
 			c.Projects[id] = d
 		}
 	}},
-	{"placement name", func(t *testing.T, c *Config, p *fixturePlacement) {
+	{bindingPlacement, func(t *testing.T, c *Config, p *fixturePlacement) {
 		c.Placement = "kubernetes-next"
 		reopenUnderPlacement(t, c, p)
 	}},
-	{"harness", func(_ *testing.T, c *Config, _ *fixturePlacement) { c.Harness = harness.NativeClaude }},
+	{bindingHarness, func(_ *testing.T, c *Config, _ *fixturePlacement) { c.Harness = harness.NativeClaude }},
 }
 
 // reopenUnderPlacement opens c's coordinator again with p as its only
@@ -116,7 +116,7 @@ func TestRetainedSessionsOutliveAChangedExecutorBinding(t *testing.T) {
 				r.First.InstructionDigest != c.InstructionDigest || r.Association.Template != c.TemplateName {
 				t.Fatalf("new work from an old session is not bound to the executor's binding: %+v %+v %v", r.First, r.Association, err)
 			}
-			if tc.name != "harness" {
+			if tc.name != bindingHarness {
 				// The fixture's checkpoint is a Codex one.
 				if done := waitPhase(t, o, fresh.ID, phaseRetained); done.Problem != "" {
 					t.Fatalf("new work under the new binding has a problem: %s", done.Problem)
@@ -130,7 +130,7 @@ func TestRetainedSessionsOutliveAChangedExecutorBinding(t *testing.T) {
 			if _, err = o.Claim(t.Context(), pulled.ID, op, source.CheckpointDigest); err != nil {
 				t.Fatalf("claim a pull after the change: %v", err)
 			}
-			if tc.name == "harness" {
+			if tc.name == bindingHarness {
 				// Its dependant never starts; cancel it, so the source is
 				// removable.
 				if _, err = o.Cancel(t.Context(), fresh.ID, uuid.NewString()); err != nil {
@@ -233,7 +233,7 @@ func TestUnsettledSessionsAfterAChangedExecutorBinding(t *testing.T) {
 			}
 
 			end := "stop or cancel it"
-			if tc.name != "instructions" {
+			if tc.name != bindingInstructions {
 				end = "to end it, restore the previous " + tc.name + ", end the session, then change it again"
 			}
 			if v, err = o.Info(t.Context(), active.ID); err != nil || v.Phase != phaseActive || v.Problem != problem+end {
@@ -245,36 +245,44 @@ func TestUnsettledSessionsAfterAChangedExecutorBinding(t *testing.T) {
 			if _, err = o.Resume(t.Context(), active.ID, uuid.NewString(), ""); code(err) != profile.CodeConflict {
 				t.Fatalf("resume after the change: %v", err)
 			}
-			if tc.name == "template" || tc.name == "harness" {
-				return
-			}
-			stop, stopErr := o.Stop(t.Context(), active.ID, uuid.NewString())
-			cancel, cancelErr := o.Cancel(t.Context(), cancelled.ID, uuid.NewString())
-			if tc.name == "instructions" {
-				if stopErr != nil || stop.Phase != phaseRetained || cancelErr != nil || cancel.Phase != phaseCancelled {
-					t.Fatalf("ends after the change: stop %s %v, cancel %s %v", stop.Phase, stopErr, cancel.Phase, cancelErr)
-				}
-				return
-			}
-			if stopErr == nil || cancelErr == nil || !strings.Contains(stopErr.Error(), "placement unavailable") ||
-				!strings.Contains(cancelErr.Error(), "placement unavailable") {
-				t.Fatalf("ends without the session's placement: stop %v, cancel %v", stopErr, cancelErr)
-			}
-			// The exit the problem names: restore the previous name, end the
-			// session, and the change can be made again.
-			if err = o.Close(); err != nil {
-				t.Fatal(err)
-			}
-			restored := original
-			restored.Coordinator = c.Coordinator
-			reopenUnderPlacement(t, &restored, p)
-			o = openOwner(t, restored)
-			if stop, err = o.Stop(t.Context(), active.ID, uuid.NewString()); err != nil || stop.Phase != phaseRetained {
-				t.Fatalf("stop after restoring the placement name: %+v %v", stop, err)
-			}
-			if cancel, err = o.Recover(t.Context(), cancelled.ID); err != nil || cancel.Phase != phaseCancelled {
-				t.Fatalf("recover of the cancellation after restoring the placement name: %+v %v", cancel, err)
+			if tc.name == bindingPlacement || tc.name == bindingInstructions {
+				checkEndsAfterTheChange(t, o, tc.name, active.ID, cancelled.ID, original, c, p)
 			}
 		})
+	}
+}
+
+// checkEndsAfterTheChange stops active and cancels cancelled under changed
+// binding c: an instructions change ends both. Without the placement they
+// started under, neither ends until original's placement name is restored.
+func checkEndsAfterTheChange(t *testing.T, o *Owner, name, active, cancelled string, original, c Config, p *fixturePlacement) {
+	t.Helper()
+	stop, stopErr := o.Stop(t.Context(), active, uuid.NewString())
+	cancel, cancelErr := o.Cancel(t.Context(), cancelled, uuid.NewString())
+	if name == bindingInstructions {
+		if stopErr != nil || stop.Phase != phaseRetained || cancelErr != nil || cancel.Phase != phaseCancelled {
+			t.Fatalf("ends after the change: stop %s %v, cancel %s %v", stop.Phase, stopErr, cancel.Phase, cancelErr)
+		}
+		return
+	}
+	if stopErr == nil || cancelErr == nil || !strings.Contains(stopErr.Error(), "placement unavailable") ||
+		!strings.Contains(cancelErr.Error(), "placement unavailable") {
+		t.Fatalf("ends without the session's placement: stop %v, cancel %v", stopErr, cancelErr)
+	}
+	// The exit the problem names: restore the previous name, end the
+	// session, and the change can be made again.
+	if err := o.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restored := original
+	restored.Coordinator = c.Coordinator
+	reopenUnderPlacement(t, &restored, p)
+	o = openOwner(t, restored)
+	stop, err := o.Stop(t.Context(), active, uuid.NewString())
+	if err != nil || stop.Phase != phaseRetained {
+		t.Fatalf("stop after restoring the placement name: %+v %v", stop, err)
+	}
+	if cancel, err = o.Recover(t.Context(), cancelled); err != nil || cancel.Phase != phaseCancelled {
+		t.Fatalf("recover of the cancellation after restoring the placement name: %+v %v", cancel, err)
 	}
 }
