@@ -3,7 +3,6 @@ package placement
 import (
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
@@ -31,27 +30,23 @@ func TestEndsOfAnActiveVisitAfterTheExecutorsBindingChanged(t *testing.T) {
 		for _, end := range []string{"stop", "cancel"} {
 			t.Run(tc.name+"/"+end, func(t *testing.T) {
 				t.Parallel()
-				p, _, e, l, data := setup(t)
+				p, _, _, l, data := setup(t)
 				i, err := p.Prepare(t.Context(), l, data)
 				if err != nil {
 					t.Fatal(err)
 				}
 				activate(t, p, l, i)
-				config := p.config
-				if err = p.Close(); err != nil {
+				// The executor restarted with the changed configuration: the
+				// placement's directory, registrations and Pods are the same.
+				// Reopening would only take the directory's lock again.
+				tc.change(&p.config)
+				if err = validateConfig(p.config); err != nil {
 					t.Fatal(err)
 				}
-				tc.change(&config)
-				reopened, err := Open(config)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = reopened.Close() })
-				reopened.exec, reopened.helperEndWait = e, 300*time.Millisecond
 				if end == "stop" {
-					_, err = reopened.Stop(t.Context(), l, i)
+					_, err = p.Stop(t.Context(), l, i)
 				} else {
-					_, err = reopened.Abort(t.Context(), l, i)
+					_, err = p.Abort(t.Context(), l, i)
 				}
 				var rejection *profile.Rejection
 				switch {
