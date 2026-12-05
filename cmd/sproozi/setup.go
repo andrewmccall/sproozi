@@ -23,7 +23,7 @@ import (
 // initLocal sets up this machine. Progress goes to standard error; the result
 // goes to standard output.
 func (q *options) initLocal(ctx context.Context) error {
-	if err := q.askSetup(); err != nil {
+	if err := q.askSetup(ctx); err != nil {
 		return err
 	}
 	kind := harness.NativeKind(q.harness)
@@ -40,7 +40,7 @@ func (q *options) initLocal(ctx context.Context) error {
 		Image:       localsetup.ImageRequest{Reference: q.image, BuildSource: q.build},
 		ProviderURL: q.providerURL, ProviderCAFile: q.providerCA, CheckCredential: !q.skipCheck,
 		Port: q.port, StartService: !q.noService, Executable: executable, Timeout: q.timeout, Progress: os.Stderr,
-		Credential: q.credentialInput(),
+		Credential: q.credentialInput(ctx),
 		SignIn:     q.signIn, Login: q.login, Token: q.token, ChatGPT: q.chatgpt, OpenBrowser: openBrowser}
 	if q.instructionsFile != "" {
 		data, err := os.ReadFile(q.instructionsFile)
@@ -80,8 +80,9 @@ func (q *options) initLocal(ctx context.Context) error {
 }
 
 // askSetup runs the setup wizard for a person at the terminal when a flag
-// leaves the agent or how it signs in open.
-func (q *options) askSetup() error {
+// leaves the agent or how it signs in open. Ctrl-C at a question ends setup
+// before it changes anything.
+func (q *options) askSetup(ctx context.Context) error {
 	if !q.interactive() || (q.harness != "" && q.credentialChosen()) {
 		return nil
 	}
@@ -89,7 +90,14 @@ func (q *options) askSetup() error {
 	if root, err := localsetup.ResolveRoot(q.root); err == nil {
 		inst, _ = localsetup.LoadInstallation(localsetup.Layout{Root: root})
 	}
-	return q.wizard(bufio.NewReader(os.Stdin), os.Stderr, inst)
+	in, w := bufio.NewReader(os.Stdin), os.Stderr
+	_, err := interruptible(ctx, func() (struct{}, error) { return struct{}{}, q.wizard(in, w, inst) })
+	if ctx.Err() != nil {
+		// End the question's line, which the terminal left after ^C.
+		_, _ = fmt.Fprintln(os.Stderr)
+		return errors.New("setup interrupted at a question; nothing was changed")
+	}
+	return err
 }
 
 // harnessFlag is the --harness a run needs to select kind, if any.
@@ -114,26 +122,58 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-func (q *options) credentialInput() localsetup.CredentialInput {
+func (q *options) credentialInput(ctx context.Context) localsetup.CredentialInput {
 	switch {
 	case q.credentialFile != "":
 		return localsetup.CredentialInput{File: q.credentialFile}
 	case q.credentialStdin:
 		return localsetup.CredentialInput{Stdin: os.Stdin}
 	}
-	return localsetup.CredentialInput{Prompt: secret}
+	return localsetup.CredentialInput{Prompt: func(label string) (string, error) { return secret(ctx, label) }}
 }
 
-// secret reads a value from the terminal without echoing it.
-func secret(label string) (string, error) {
+// secret reads a value from the terminal without echoing it. Ctrl-C ends
+// the prompt and turns echo back on.
+func secret(ctx context.Context, label string) (string, error) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		return "", errors.New("no terminal to ask for the key; use --credential-file or --credential-stdin")
 	}
+	state, err := term.GetState(fd)
+	if err != nil {
+		return "", err
+	}
 	_, _ = fmt.Fprintf(os.Stderr, "%s (input hidden): ", label)
-	value, err := term.ReadPassword(fd)
+	value, err := interruptible(ctx, func() ([]byte, error) { return term.ReadPassword(fd) })
 	_, _ = fmt.Fprintln(os.Stderr)
+	if ctx.Err() != nil {
+		// ReadPassword turns echo back on only when it returns.
+		_ = term.Restore(fd, state)
+		return "", errors.New("interrupted at the key prompt; no key was saved")
+	}
 	return string(value), err
+}
+
+// interruptible returns read's result, or as soon as ctx ends, as Ctrl-C
+// ends it, ctx's error. A read still blocked on the terminal is left behind
+// for the exiting command.
+func interruptible[T any](ctx context.Context, read func() (T, error)) (T, error) {
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		value, err := read()
+		done <- result{value, err}
+	}()
+	select {
+	case r := <-done:
+		return r.value, r.err
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	}
 }
 
 // installation loads the layout, journal and configuration for maintenance.
@@ -404,7 +444,7 @@ func (q *options) credentialsCommand(ctx context.Context, l localsetup.Layout,
 		}
 		selected = &inst.Harnesses[i]
 	}
-	key, err := localsetup.ReadCredential(provider, q.credentialInput())
+	key, err := localsetup.ReadCredential(provider, q.credentialInput(ctx))
 	if err != nil {
 		return nil, err
 	}
