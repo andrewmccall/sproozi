@@ -9,7 +9,7 @@ import (
 
 // The checkpoint helper's capture-stopped command ends with one of these codes
 // when it fails, so the placement that runs it can tell a stopped state it
-// refused from a capture it could not carry out (ADR 0062). They are a
+// refused from a capture it could not carry out (ADR 0083). They are a
 // contract between the helper and the placements, which both import them.
 // They differ from 1, which every failure of a helper older than the codes
 // returns and every other command still returns, from a shell's 126 and 127,

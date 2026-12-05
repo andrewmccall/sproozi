@@ -24,6 +24,7 @@ import (
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/work"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -545,23 +546,28 @@ func (s *Service) resumeInput(r localSession, local runtimedocker.PlacementConfi
 }
 
 // checkpointInfo describes a stop's checkpoint: the bytes it carries, or the
-// catalogue's retained artifact. It is nil for a stop with no conversation.
-func (s *Service) checkpointInfo(stopped session.Stopped) (*checkpoint.Metadata, error) {
+// catalogue's retained artifact, and the working-tree entries its capture
+// left out, nil when none. Both are nil for a stop with no conversation.
+func (s *Service) checkpointInfo(stopped session.Stopped) (*checkpoint.Metadata, *workspace.Omissions, error) {
 	if stopped.CheckpointDigest == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	data := stopped.Checkpoint
 	if data == nil {
 		var err error
 		if data, err = s.catalogArtifact(stopped.CheckpointDigest); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	meta, err := checkpoint.Inspect(data, s.config.Local.MaxCheckpointBytes)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &meta, nil
+	omitted, err := checkpoint.Omitted(data, s.config.Local.MaxCheckpointBytes)
+	if err != nil || omitted.Count == 0 {
+		return &meta, nil, err
+	}
+	return &meta, &omitted, nil
 }
 
 // catalogStatus reports a session in its derived phase. A session whose
@@ -578,20 +584,20 @@ func (s *Service) catalogStatus(r localSession) (Status, error) {
 			return Status{}, err
 		}
 	}
-	info, err := s.checkpointInfo(committed)
+	info, omitted, err := s.checkpointInfo(committed)
 	if err != nil {
 		return Status{}, err
 	}
 	if current != nil && !st.stopped() {
 		status := executionStatus(*current)
-		status.Association, status.CheckpointInfo = r.Original.Association, info
+		status.Association, status.CheckpointInfo, status.Omitted = r.Original.Association, info, omitted
 		return status, nil
 	}
 	ownership := ownershipHome
 	if st.phase == PhaseImporting {
 		ownership = ownershipSource
 	}
-	return Status{Association: r.Original.Association, CheckpointInfo: info,
+	return Status{Association: r.Original.Association, CheckpointInfo: info, Omitted: omitted,
 		ID: r.ID, Ownership: ownership, ExecutionID: committed.Launch.ExecutionID,
 		AllocationID: committed.Launch.AllocationID, Incarnation: &committed.Incarnation,
 		Placement: committed.Launch.Placement, Phase: string(st.phase), Harness: committed.Launch.Harness,

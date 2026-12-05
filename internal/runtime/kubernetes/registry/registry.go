@@ -592,7 +592,7 @@ func validateStored(r stored) error {
 // it started from. Only a first visit, from a Git workspace, may stop without
 // one, and then its workspace input is the execution's state: a turnless one
 // with no native identity bound (ADR 0032), or one whose harness exited
-// without proving the conversation it bound (ADR 0062).
+// without proving the conversation it bound (ADR 0083).
 func validateStopReceipt(r *StopReceipt, registration Registration) error {
 	if r == nil {
 		return fmt.Errorf("incomplete mobility stop receipt")
