@@ -135,6 +135,11 @@ func (c *Coordinator) Move(ctx context.Context, id, operationID, destination str
 		// Nothing runs and nothing may start: refuse before recording intent.
 		return r, ErrDeadlinePassed
 	}
+	if r.Active == nil && spendable(r.Remaining) != nil {
+		// Nothing runs and its allowance can start nothing: refuse before
+		// recording intent, as a start that ended does (ADR 0067).
+		return r, &StartRefused{Reason: reasonSpent, Ended: true}
+	}
 	// The move's visit carries the execution's arguments; refuse them before
 	// recording intent, so the session can still be stopped and removed.
 	if err = harness.ValidateNativeArgs(r.Harness, r.HarnessArgs); err != nil {
@@ -469,6 +474,12 @@ func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index in
 			if !r.hasCheckpoint() && r.Workspace == "" {
 				return r, errors.New("session: execution has no checkpoint to move")
 			}
+			// The stop that began this move may have spent the allowance:
+			// no destination can start, and drive ends the move before any
+			// placement is asked to prepare it.
+			if spendable(r.Remaining) != nil {
+				return r, &StartRefused{Reason: reasonSpent}
+			}
 			// Without a kept conversation the visit starts again from the
 			// retained workspace, with no thread or checkpoint.
 			launch := Launch{Harness: r.Harness, ExecutionID: r.ID, OperationID: op.ID, AllocationID: uuid.NewString(), Epoch: r.Epoch + 1, Placement: op.Destination, ThreadID: r.ThreadID, InstructionDigest: r.InstructionDigest, IncludeIgnored: append([]string(nil), r.IncludeIgnored...), HarnessArgs: append([]string(nil), r.HarnessArgs...), Login: r.Login, Deadline: r.Deadline, Allowances: cloneAllowances(r.Remaining), CheckpointDigest: r.Checkpoint.Metadata.SHA256}
@@ -487,8 +498,8 @@ func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index in
 		if err := validateLaunchArgs(*op.Launch); err != nil {
 			return r, err
 		}
-		if err := spendable(op.Launch.Allowances); err != nil {
-			return r, err
+		if spendable(op.Launch.Allowances) != nil {
+			return r, &StartRefused{Reason: reasonSpent}
 		}
 		p, ok := c.placement(op.Destination)
 		if !ok {

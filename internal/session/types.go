@@ -259,12 +259,18 @@ var ErrDeadlinePassed error = startEnded("session: the execution's deadline pass
 // 0067). StartRefused carries the placement's reason.
 var ErrStartRefused = errors.New("session: the placement can never start it")
 
+// reasonSpent is the coordinator's own refusal of a start whose allowance
+// is spent. Repeating it meets the same refusal until a new execution brings
+// a fresh allowance, so the start ends as a placement's refusal ends it.
+const reasonSpent = "its allowance is spent"
+
 // reasonMax bounds a refusal's reason, which a placement takes from a
 // controller's status and which crosses the placement protocol.
 const reasonMax = 512
 
 // StartRefused is a placement's refusal of a launch it can never prepare,
-// with its reason in plain text. Ended marks the coordinator's report that
+// or the coordinator's of one whose allowance is spent, with its reason in
+// plain text. Ended marks the coordinator's report that
 // it then ended the start, which ErrStartEnded also matches.
 type StartRefused struct {
 	Reason string

@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 )
@@ -194,4 +195,45 @@ func TestOtherPrepareFailuresDoNotEndTheStart(t *testing.T) {
 	if err == nil || errors.Is(err, ErrStartEnded) || r.Phase != PhasePreparing || fencing.abortPreparations != 0 {
 		t.Fatalf("failed prepare: %s %v, fenced %d", r.Phase, err, fencing.abortPreparations)
 	}
+}
+
+// A move of an execution whose allowance is spent can never start its
+// destination, so it ends as a refused start does (ADR 0067), deadline or
+// none: a move of a running execution stops and accounts it, then ends idle
+// with the stopped visit's checkpoint, never preparing the destination; a
+// move of an idle one is refused before it records anything. Recover, stop
+// and another move then answer as for any idle execution, and a new
+// execution continues it with a fresh allowance.
+func TestMoveOfASpentAllowanceEndsIdle(t *testing.T) {
+	t.Parallel()
+	c, _, _, remote, start := setup(t)
+	r, err := c.Move(t.Context(), start.Source.ExecutionID, uuid.NewString(), testRemote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote.charge = budget.TrustedUsage{Units: afterSeedUnits, CostMicros: afterSeedCost}
+	move := uuid.NewString()
+	r, err = c.Move(t.Context(), r.ID, move, testLocal)
+	requireEnded(t, err, reasonSpent)
+	checkAbandoned(t, c, r, nil, nil)
+	if !r.Abandoned(move) || len(r.Visits) != 2 || r.Remaining[testCapability].Units != (Limit{Bounded: true, Value: 0}) {
+		t.Fatalf("spent move: abandoned %t, visits %d, remaining %+v", r.Abandoned(move), len(r.Visits), r.Remaining)
+	}
+	if _, err = c.Move(t.Context(), r.ID, move, testLocal); !errors.Is(err, ErrStartEnded) {
+		t.Fatalf("replay of the spent move: %v", err)
+	}
+	if r, err = c.Recover(t.Context(), r.ID); err != nil || r.Phase != PhaseIdle {
+		t.Fatalf("recover after the spent move: %s %v", r.Phase, err)
+	}
+	if r, err = c.Finalize(t.Context(), r.ID, uuid.NewString()); err != nil || r.Phase != PhaseIdle {
+		t.Fatalf("stop after the spent move: %s %v", r.Phase, err)
+	}
+	operations := len(r.Operations)
+	r, err = c.Move(t.Context(), r.ID, uuid.NewString(), testRemote)
+	requireEnded(t, err, reasonSpent)
+	checkAbandoned(t, c, r, nil, nil)
+	if stored, _ := c.Inspect(r.ID); len(stored.Operations) != operations {
+		t.Fatalf("a move of an idle spent execution recorded %d operations", len(stored.Operations)-operations)
+	}
+	resumeFrom(t, c, r.ID, start.Source)
 }
