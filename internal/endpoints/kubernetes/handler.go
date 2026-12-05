@@ -181,14 +181,18 @@ type boundedBody struct {
 	remaining int64
 }
 
+// Read forwards at most remaining bytes. It reads one byte past the limit, so
+// a body of exactly the limit ends cleanly and a longer one fails after the
+// bytes up to the limit.
 func (b *boundedBody) Read(p []byte) (int, error) {
-	if b.remaining <= 0 {
-		return 0, fmt.Errorf("kubernetes: response exceeds limit")
-	}
-	if int64(len(p)) > b.remaining {
-		p = p[:b.remaining]
+	if int64(len(p)) > b.remaining+1 {
+		p = p[:b.remaining+1]
 	}
 	n, err := b.ReadCloser.Read(p)
+	if int64(n) > b.remaining {
+		n, b.remaining = int(b.remaining), 0
+		return n, fmt.Errorf("kubernetes: response exceeds limit")
+	}
 	b.remaining -= int64(n)
 	return n, err
 }

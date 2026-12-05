@@ -72,17 +72,32 @@ var ErrUnbornRepository = errors.New("workspace: the repository has no commits")
 // of an ordinary Git repository.
 var ErrNotRepository = errors.New("workspace: ordinary Git directory required")
 
+// boundedBuffer keeps at most limit bytes. It does not embed bytes.Buffer:
+// io.Copy, which exec.Cmd uses for a non-file Stdout, would then use
+// Buffer.ReadFrom and bypass Write. Writing past the limit fails with
+// ErrByteLimit and sets exceeded, unless truncate keeps the first limit bytes
+// for an error message and discards the rest.
 type boundedBuffer struct {
-	bytes.Buffer
-	limit int64
+	buffer             bytes.Buffer
+	limit              int64
+	truncate, exceeded bool
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if int64(len(p)) > b.limit-int64(b.Len()) {
+	room := b.limit - int64(b.buffer.Len())
+	if int64(len(p)) <= room {
+		return b.buffer.Write(p)
+	}
+	b.exceeded = true
+	if !b.truncate {
 		return 0, ErrByteLimit
 	}
-	return b.Buffer.Write(p)
+	_, _ = b.buffer.Write(p[:max(room, 0)])
+	return len(p), nil
 }
+
+func (b *boundedBuffer) Bytes() []byte  { return b.buffer.Bytes() }
+func (b *boundedBuffer) String() string { return b.buffer.String() }
 func (g gitRunner) run(ctx context.Context, root string, args ...string) ([]byte, error) {
 	base := make([]string, 0, 20+len(args))
 	base = append(base, "-c", "core.hooksPath="+os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.attributesFile="+os.DevNull, "-c", "core.autocrlf=false", "-c", "core.fileMode=true", "-c", "core.longpaths=true", "-c", "core.ignoreCase=false", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true")
@@ -93,10 +108,16 @@ func (g gitRunner) run(ctx context.Context, root string, args ...string) ([]byte
 	cmd.Dir = root
 	cmd.Env = append(gitPlatformEnvironment(), "PATH="+os.Getenv("PATH"), "HOME="+g.home, "XDG_CONFIG_HOME="+g.home, "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_AUTHOR_NAME=Sproozi", "GIT_AUTHOR_EMAIL=checkpoint@invalid", "GIT_COMMITTER_NAME=Sproozi", "GIT_COMMITTER_EMAIL=checkpoint@invalid")
 	out := &boundedBuffer{limit: g.limit}
-	stderr := &boundedBuffer{limit: 4096}
+	stderr := &boundedBuffer{limit: 4096, truncate: true}
 	cmd.Stdout = out
 	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if out.exceeded {
+		// The output stopped at the limit, so Git may also have failed on the
+		// closed pipe: the limit is the cause.
+		return nil, fmt.Errorf("workspace: git %s output: %w", args[0], ErrByteLimit)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("workspace: git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
 	return out.Bytes(), nil

@@ -120,11 +120,15 @@ func table(ctx context.Context, binary string, args ...string) ([]byte, error) {
 	return output.Bytes(), nil
 }
 
-type boundedOutput struct{ bytes.Buffer }
+// boundedOutput keeps at most 64 KiB of a rule listing. It does not embed
+// bytes.Buffer: io.Copy would then use Buffer.ReadFrom and bypass Write.
+type boundedOutput struct{ buffer bytes.Buffer }
 
 func (b *boundedOutput) Write(data []byte) (int, error) {
-	if len(data) > (64<<10)-b.Len() {
+	if len(data) > (64<<10)-b.buffer.Len() {
 		return 0, errors.New("network anchor rule listing exceeds limit")
 	}
-	return b.Buffer.Write(data)
+	return b.buffer.Write(data)
 }
+
+func (b *boundedOutput) Bytes() []byte { return b.buffer.Bytes() }

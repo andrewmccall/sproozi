@@ -80,10 +80,14 @@ func configPath(ctx context.Context, scope ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = os.TempDir()
 	out := &boundedBuffer{limit: 8192}
-	stderr := &boundedBuffer{limit: 4096}
+	stderr := &boundedBuffer{limit: 4096, truncate: true}
 	cmd.Stdout = out
 	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if out.exceeded {
+		return "", errors.New("workspace: core.excludesFile is longer than 8 KiB")
+	}
+	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
 			return "", nil // the key is not set
