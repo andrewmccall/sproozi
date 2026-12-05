@@ -72,6 +72,17 @@ const (
 	SandboxStatusUnknown SandboxStatus = "Unknown"
 )
 
+// AllSandboxStatuses lists every SandboxStatus. Add a new constant here too:
+// tests run each status through every decision point that acts on one.
+var AllSandboxStatuses = []SandboxStatus{
+	SandboxStatusPending,
+	SandboxStatusRunning,
+	SandboxStatusSucceeded,
+	SandboxStatusFailed,
+	SandboxStatusAbsent,
+	SandboxStatusUnknown,
+}
+
 // ErrInvalidRuntime marks an AgentRuntime that cannot launch a sandbox until an
 // operator fixes it. Other ValidateRuntime errors are transient.
 var ErrInvalidRuntime = errors.New("cannot launch a sandbox")
