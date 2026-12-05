@@ -411,6 +411,22 @@ machine's copy cannot run; "sproozi rm ID" removes it`. The copy stays
 failure, such as a lost connection, also keeps it, and repeating `pull`
 finishes it.
 
+If the service no longer knows the executor a pull began with, for example
+after `executors.json` was moved aside, `pull` of the `importing` session
+replies `no remote executor named "NAME" is known to this service; reach it
+with --context`, and `rm` refuses it as still being pulled. `pull ID
+--context CONTEXT` records the executor
+again only if it reports the name `NAME` and still holds this pull, and then
+continues the pull. Otherwise it changes nothing and replies `this context
+reaches the remote executor "OTHER", but the pull of session ID began with
+"NAME"; ...` or `the remote executor "NAME" this context reaches does not
+hold the pull of session ID: it may be a different cluster's executor of the
+same name, or the cluster no longer holds the session; nothing was changed`.
+In the last case, if the cluster the pull began with no longer holds the
+session, no command removes the `importing` copy: it stays until you
+[discard every local session](local-installation.md#refused-placement-records)
+by deleting `state/`.
+
 `sessions` without `--remote` lists this machine and, when the `sproozi`
 context exists, its cluster; an unreachable cluster is reported by its context
 on standard error. A remote `status` prints the session's phase, problem and its untrusted final text;

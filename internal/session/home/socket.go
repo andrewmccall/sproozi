@@ -368,9 +368,14 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 	case ActionRecover:
 		status, err = s.Recover(ctx, q.ID)
 	case ActionPull:
+		// A pull already begun continues with its own executor; the selection
+		// only records that executor again once this service forgot it.
 		source := q.Source
-		if q.Remote != nil && !s.pullRetained(q.ID) {
+		switch {
+		case q.Remote != nil && !s.pullRetained(q.ID):
 			source, err = s.reachExecutor(ctx, *q.Remote)
+		case q.Remote != nil:
+			err = s.reachPullSource(ctx, q.ID, *q.Remote)
 		}
 		if err == nil {
 			status, err = s.Pull(ctx, q.ID, q.OperationID, source)
