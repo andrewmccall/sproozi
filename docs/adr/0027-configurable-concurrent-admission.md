@@ -7,6 +7,11 @@ Corrected 2026-11-24: the runtime check at admission and the live reads under
 it moved here from ADR 0017, which was removed. Its replay-record decisions
 went with the event webhook (ADR 0043).
 
+Corrected 2026-12-05: "reads that decide admission and a run's end are live"
+held only for the run list and an absent sandbox. Other cached NotFound reads
+could fail a run, drop a run from a policy cap or end release early; they are
+now confirmed live too (see that bullet).
+
 Partly superseded 2026-11-25 by [ADR 0077](0077-runtime-rules-gate-the-building-of-a-pod.md):
 runtime rules gate the building of a Pod. The runtime is checked when a run is
 admitted and when its Pod is about to be built, not on every reconcile, so "a
@@ -153,7 +158,17 @@ so every concurrent run's traffic shares its CPU, memory and connection pool.
   `PodSandboxClient.GetStatus` reads a Pod from the cache but confirms a cached
   NotFound with one uncached Get before it reports the sandbox absent, because
   an absent sandbox ends the run and the cache can lag a Pod the reconciler has
-  just created. Found Pods are still read from the cache.
+  just created. Found Pods are still read from the cache. The same holds for
+  every other cached NotFound the controller acts on
+  (`GetConfirmingAbsence`): a missing template, policy or runtime, which fails
+  the run; a legacy active run's template, without which it drops out of its
+  policy's cap; an earlier queued run's template or policy, without which a
+  later run overtakes it; and the sandbox, contract, NetworkPolicy and
+  ServiceAccount that release recovers or deletes. The runtime's trust bundle,
+  whose absence fails the run with `RuntimeInvalid`, is read live. The
+  `cachednotfound` analyzer in `make lint` reports a new cached NotFound in
+  `internal/controller` or `internal/runtime/kubernetes` that is not confirmed
+  this way.
 - **Reconciles stay serialized** (`MaxConcurrentReconciles: 1`), and the
   active-run List stays uncached. Counting is correct because every earlier
   admission is visible to the next reconcile. A counter object or distributed
@@ -318,5 +333,7 @@ so every concurrent run's traffic shares its CPU, memory and connection pool.
   (`resolveAdmission`, `handleQueued`), `internal/controller/execution.go`
   (`ensureSandbox`), `internal/runtime/kubernetes/sandbox.go`
   (`ValidateRuntime`, `GetStatus`).
+- Implementation, live confirmation: `internal/runtime/kubernetes/read.go`
+  (`GetConfirmingAbsence`) and its analyzer, `hack/lint/cachednotfound`.
 - References: [AgentRuntime](../reference/agentruntime.md),
   [AgentRun lifecycle](../reference/agentrun.md#lifecycle).
