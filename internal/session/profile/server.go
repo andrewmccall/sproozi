@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,6 +44,12 @@ type Config struct {
 	// end, so the executor can drain them at shutdown. Without it the handler
 	// keeps its own.
 	Stops *Stops
+	// Owned, when set, reports whether the executor's own session catalogue
+	// owns an execution: its coordinator journals it. Every action that
+	// names such an execution answers conflict before the backend sees it,
+	// because the placement protocol is for the executions its caller owns
+	// and only an execution's owner takes a step on it (ADR 0057).
+	Owned func(executionID string) (bool, error)
 }
 
 // ProfileStore retains a verified profile archive under its digest.
@@ -182,6 +189,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(encoded)
 }
+
+// actions are the placement actions the handler serves. Every one but
+// describe names a launch, and is refused for an execution Config.Owned
+// reports.
+var actions = []string{actionPrepare, actionActivate, actionStop, actionInspect, actionAbort,
+	actionAbortPreparation, actionExited, actionAttach, actionDescribe}
+
 func (h *handler) requestAction(r *http.Request) (string, int, Code) {
 	if r.TLS == nil || r.TLS.Version < tls.VersionTLS13 {
 		return "", http.StatusUpgradeRequired, CodeDenied
@@ -200,9 +214,7 @@ func (h *handler) requestAction(r *http.Request) (string, int, Code) {
 	if r.URL.Path != "/v1/"+action || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Method != http.MethodPost {
 		return "", http.StatusNotFound, CodeInvalid
 	}
-	switch action {
-	case actionPrepare, actionActivate, actionStop, actionInspect, actionAbort, actionAbortPreparation, actionExited, actionAttach, actionDescribe:
-	default:
+	if !slices.Contains(actions, action) {
 		return "", http.StatusNotFound, CodeInvalid
 	}
 	return action, 0, ""
@@ -269,6 +281,15 @@ func (h *handler) validatePayload(action string, input request) error {
 	return nil
 }
 func (h *handler) validateAdmission(action string, l session.Launch) error {
+	if h.config.Owned != nil {
+		owned, err := h.config.Owned(l.ExecutionID)
+		if err != nil {
+			return err
+		}
+		if owned {
+			return &Rejection{Code: CodeConflict}
+		}
+	}
 	if l.Harness != h.config.Harness {
 		return &Rejection{Code: CodeDenied}
 	}

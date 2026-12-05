@@ -96,6 +96,21 @@ it starts. It drives each execution only through the coordinator's `Create`,
 interactive session's `attach` and exit check call the placement's `Attach`
 and `Exited` on the visit the coordinator records as active (section 8).
 
+Corrected 2026-12-05: the executor did not enforce this on the placement
+protocol, which the same listener serves for the executions this machine's
+service owns. A `/v1/stop` or `/v1/abort` of a resumed interactive visit the
+executor owned succeeded, and the catalogue then reported the session
+`active` with no visit to attach to. The placement protocol now answers
+`conflict` to every action that names an execution the coordinator journals,
+before the placement sees it (`work.NewExecutorHandler`,
+`profile.Config.Owned`); `describe` names none. This keeps one owner per
+execution and is not a trust boundary: every caller is still the one home
+principal ([ADR 0036](0036-remote-executors-through-kubeconfig-contexts.md)).
+A journal exists from `Create`, so a placement request for an execution the
+executor will create but has not yet, such as a `prepare` with the ID a
+`/work/resume` operation will derive, is still served; the executor's own
+`prepare` of that execution then answers `conflict`.
+
 `internal/work` becomes the executor's **session catalogue**, the counterpart
 of home's catalogue. Each record (format version 2) keeps only what the
 coordinator does not:
