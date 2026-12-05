@@ -684,7 +684,7 @@ func (c *modelCall) completion() ending {
 	return ending{kind: endingUsage, reason: reason, usage: usage}
 }
 
-// reported is the exact usage the stream has reported so far; a response
+// reported is the usage the stream has reported so far; a response
 // that does not stream reports none before it ends.
 func (c *modelCall) reported() (anthropicUsage, bool, bool) {
 	if c.events != nil {
@@ -743,18 +743,20 @@ func (c *modelCall) overReservation() string {
 // estimate is E for a call interrupted now, before the reservation cap.
 // Input is Anthropic's exact usage once message_start has arrived, and
 // otherwise the request bytes divided by inputBytesPerToken. Output is the
-// visible output bytes or the elapsed time at R tokens per second, whichever
-// is more, or Anthropic's exact output once message_delta has reported it,
-// never more than the request's output bound.
+// most of the visible output bytes, the elapsed time at R tokens per second
+// and the output the provider has reported so far, which is a lower bound.
+// Only output reported as the call's whole output, by a message_delta with a
+// stop_reason, replaces the estimate. Output is never more than the request's
+// output bound.
 func (c *modelCall) estimate() (units, costMicros int64, inputSource string, priced bool) {
 	rate := c.h.Config.OutputTokensPerSecond
 	if rate <= 0 {
 		rate = DefaultOutputTokensPerSecond
 	}
 	elapsed := max(c.now().Sub(c.startedAt), 0)
-	output := max(c.visible, ceilDiv(elapsed.Nanoseconds(), int64(time.Second), rate))
-	if reported, _, exactOutput := c.reported(); exactOutput {
-		// message_delta reported the exact output so far.
+	reported, _, finalOutput := c.reported()
+	output := max(c.visible, ceilDiv(elapsed.Nanoseconds(), int64(time.Second), rate), reported.Output)
+	if finalOutput {
 		output = reported.Output
 	}
 	if c.plan.outputBound > 0 {

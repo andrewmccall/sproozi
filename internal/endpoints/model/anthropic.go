@@ -278,8 +278,6 @@ type anthropicStream struct {
 	fields  map[string]json.RawMessage
 	phase   anthropicPhase
 	visible int64
-	// delta is set once message_delta has reported exact output usage.
-	delta bool
 }
 
 // next validates one frame, normalized to LF line endings.
@@ -320,7 +318,7 @@ func (s *anthropicStream) next(frame []byte) error {
 		if err != nil {
 			return err
 		}
-		s.usage, s.delta = updated, true
+		s.usage = updated
 		if event.Delta.StopReason != "" {
 			if !validAnthropicStopReason(event.Delta.StopReason) {
 				return fmt.Errorf("invalid Anthropic stop reason")
@@ -347,6 +345,11 @@ func (s *anthropicStream) next(frame []byte) error {
 func (s *anthropicStream) started() bool { return s.phase != anthropicBeforeMessage }
 
 func (s *anthropicStream) stopped() bool { return s.phase == anthropicStoppedMessage }
+
+// stoppedOutput reports whether a message_delta with a stop_reason has
+// reported the call's whole output. An earlier message_delta reports only the
+// output so far.
+func (s *anthropicStream) stoppedOutput() bool { return s.phase >= anthropicCompletedMessage }
 
 func (s *anthropicStream) finish() (anthropicUsage, error) {
 	if s.phase != anthropicStoppedMessage {

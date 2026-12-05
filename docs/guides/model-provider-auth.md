@@ -388,6 +388,13 @@ otherwise it is estimated. Pressing Esc is free only in the cases listed in
 harness gets no reply and is audited as allowed with `endReason`
 `client_cancelled`, not as a provider failure.
 
+The gateway never sends a written request to the provider a second time, even
+when the harness's request carries `Idempotency-Key` or `X-Idempotency-Key`.
+It forwards those headers on every model route except Anthropic's own API,
+whose short header allowlist leaves them out. A connection that fails after the write ends the call with
+a 502 `upstream request failed`, charged the estimate below with `endReason`
+`upstream_error`; the harness can retry the call.
+
 An interrupted call is charged an estimate, never more than its
 [reservation](../../GLOSSARY.md#reservation):
 
@@ -400,8 +407,9 @@ An interrupted call is charged an estimate, never more than its
   bound, when it has one. The seconds count from the response headers only if the transport
   doesn't report the write. Visible output is the streamed text, tool-call
   arguments and thinking; a call interrupted before its headers has none. On
-  Anthropic, once `message_delta` has reported the exact output, the output is
-  that number instead.
+  Anthropic, the output the stream has reported so far is a lower bound: the
+  output is never less than it. Once a `message_delta` with a `stop_reason`
+  has reported the whole output, the output is that number instead.
 
 The time term means cancelling while the model reasons, where its output is
 hidden, still pays for that reasoning.

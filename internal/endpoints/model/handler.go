@@ -397,6 +397,18 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 	// does not stream sends headers only when generation finishes, so an
 	// interrupt before the headers is charged once the request was written.
 	if call != nil {
+		// GetBody lets the transport send the request again on a new
+		// connection. It may before the request was written, as after a stale
+		// keep-alive connection or an HTTP/2 GOAWAY, but not after: the
+		// account counts one copy, and Go's HTTP/1 transport re-sends a
+		// written POST that carries the workload's Idempotency-Key, as HTTP/2
+		// does one the provider reset with PROTOCOL_ERROR.
+		upstreamReq.GetBody = func() (io.ReadCloser, error) {
+			if call.written.Load() != nil {
+				return nil, errWrittenRequest
+			}
+			return io.NopCloser(bytes.NewReader(bodyBytes)), nil
+		}
 		upstreamReq = upstreamReq.WithContext(httptrace.WithClientTrace(upstreamReq.Context(), &httptrace.ClientTrace{
 			WroteRequest: func(info httptrace.WroteRequestInfo) {
 				if info.Err == nil {
@@ -866,6 +878,10 @@ func jsonRefusal(err error) (message, code string) {
 // errPricingUnavailable refuses a cost-capped call whose model has no
 // administrator price.
 var errPricingUnavailable = errors.New(reasonUnpriced)
+
+// errWrittenRequest stops the transport sending a written provider request
+// again; the call ends as written, without a response.
+var errWrittenRequest = errors.New("model request was already written to the provider")
 
 // refusalCode names why a request was refused before inference: missing
 // pricing, or an operation or option the gateway does not support.
