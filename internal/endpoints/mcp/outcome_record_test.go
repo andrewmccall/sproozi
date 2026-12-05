@@ -304,6 +304,7 @@ func TestNamedMCPOutcomesAreRecorded(t *testing.T) {
 		{name: "tools/call served", method: http.MethodPost, target: docsURL, body: search("operations")},
 		{name: "tools/call arguments denied", method: http.MethodPost, target: docsURL, body: search("private")},
 		{name: "tools/call budget exhausted", method: http.MethodPost, target: docsURL, body: search("operations"), spent: 5},
+		{name: "tools/call ledger unavailable", method: http.MethodPost, target: docsURL, body: search("operations"), failing: true},
 		{name: "tools/call upstream tool failed", method: http.MethodPost, target: docsURL, body: call(3, "tools/call", `{"name":"fail","arguments":{}}`)},
 		{name: "tools/call without an Accept header", method: http.MethodPost, target: docsURL, body: search("operations"),
 			header: map[string]string{"Accept": ""}},

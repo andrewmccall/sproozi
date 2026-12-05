@@ -114,6 +114,11 @@ ADR 0075 replaces ADR 0001's and ADR 0069's rule that the gateway's MCP
 upstream and refresh clients ignore ambient proxy configuration: both gateways'
 own connections now use the standard proxy variables.
 
+ADR 0082 replaces ADR 0070's rule that handlers keep their budget statuses
+for a budget the gateway cannot account: every route answers it 503
+`budget_unavailable`, and ADR 0070's enumeration test takes every route's
+ledger down.
+
 ADR 0065 replaces ADR 0057's rule that an interactive session's unsettled stop
 or cancellation always waits for `recover`: once its project is revoked, the
 driver settles it as it settles a task's.
@@ -185,6 +190,7 @@ driver settles it as it settles a task's.
 | [0076](0076-the-model-endpoint-relays-headers-by-protocol.md) | Extends ADRs 0002 and 0047. The model endpoint forwards and relays headers by protocol: Anthropic Messages uses fixed lists in both directions; the OpenAI protocol forwards every request header that is not a credential, cookie or account selector, and relays every response header except `Set-Cookie`, `Set-Cookie2`, `Openai-Organization` and `Openai-Project`, in every credential mode. A new identifying provider header is relayed until it joins the list. |
 | [0077](0077-runtime-rules-gate-the-building-of-a-pod.md) | Partly supersedes ADR 0027. Runtime rules gate the building of a Pod: the controller checks an `AgentRuntime` when a run is admitted and just before it builds the run's Pod, and fails the run with `RuntimeInvalid` on any `ErrInvalidRuntime` from either; a run or session that has its Pod keeps running when its runtime is edited into an invalid state, and a completed stop is never checked; the remote executor's `Prepare` refuses a new launch on a broken runtime, while a repeated `Prepare`, `Activate` and `Attach` do not apply the runtime rules. |
 | [0078](0078-an-interrupted-model-call-that-cannot-be-priced-is-charged-its-reservation.md) | Extends ADR 0028. An Anthropic call under a cost cap that is interrupted after its stream reported a non-zero count in any token category the model's price has no rate for is charged its whole reservation, as a completed call is, instead of an estimate; the check asks `costAnthropic`, which prices a completed call. |
+| [0082](0082-a-budget-the-gateway-cannot-account-is-answered-503-on-every-route.md) | Replaces part of ADR 0070. A budget the gateway cannot account is answered 503 `budget_unavailable` on every route, never as exhaustion or a denial: `gateway.ClassifyBudget` treats every budget error but an exhausted allowance, an unpriced cost cap or a managed account the ledger confirms is absent as unavailable, and `gateway.BudgetRefusal` and `gateway.UpstreamRefusal` keep each route's own answer for a refusal or an upstream failure; JSON routes answer with the dispatcher's body and text routes with `budget_unavailable: ` and the message; an MCP tool call's outage replaces the protocol reply; a stopping model gateway still answers `gateway_stopping` first; the route contract serves every route with its ledger down, and with its managed account absent, which is refused. |
 
 ## Reserved numbers
 

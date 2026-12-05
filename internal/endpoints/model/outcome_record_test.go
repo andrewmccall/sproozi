@@ -792,7 +792,7 @@ func TestModelOutcomesAreRecorded(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
-		{name: "row 4/openai ledger unavailable reported as exhaustion", path: chatPath, body: chatBody,
+		{name: "row 4/openai ledger unavailable", path: chatPath, body: chatBody,
 			ledger: func() budget.Ledger { return failingLedger{} }},
 
 		// Forward before the response (rows 5-12).
