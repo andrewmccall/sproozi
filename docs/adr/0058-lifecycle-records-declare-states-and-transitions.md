@@ -676,7 +676,10 @@ launch about 256 KiB. `Move` is also refused when one operation would be
 left, so a stop of the active writer always has its own. `Finalize`,
 `Cancel` and `Recover` are never checked: the room they need was kept when
 their visit started. With one allowance the refusal now comes at about move
-410; a first visit with the most and longest harness arguments is refused.
+410. With one allowance, a first visit starts with at most about 240 KiB of
+harness arguments in all and moves once with at most about 128 KiB (253777
+and 141008 bytes measured), so the 64 arguments of 4096 bytes each that
+argument validation still accepts are refused at `Create`.
 A refused move leaves the execution running, and the reply names `stop` and
 then `resume`, which continues the session in a new execution with its own
 journal.
@@ -684,14 +687,19 @@ journal.
 `finalize` from `idle` is no longer declared: a stop of an idle execution
 records nothing and returns it unchanged.
 
-A journal an earlier release moved past the reserve but not the bound still
-stops: a test goes on moving past the refusal the old way, and a stop
-commits from every record before the move that crossed the bound. That
-move, with one allowance and with large harness arguments, left `preparing`
-with no launch: `recover` fails the same write, and `stop` and `move` reply
-that the move requires recovery, but `cancel` ends it. The first move of an
-execution with the most and longest harness arguments ends the same way.
-With 32 allowances with long names, a run left `activating`, whose
-cancellation must retire a visit that does not fit; no command ends such an
-execution, and this correction adds nothing for it.
+A journal an earlier release moved past the reserve ends as its last
+write left it, which varies with the record's exact size. If that write was
+the move's launch, the execution is `preparing` with no launch: `recover`
+fails the same write, `stop` and `move` reply that the move requires
+recovery, and `cancel` ends it. So it was in the test runs with one
+allowance and with large arguments, and for the first move of an execution with
+the most and longest harness arguments. Any other phase, such as
+`activating` in the tested 32-allowance journal, or `stopping` when a stop
+near the bound did not fit, needs a write that does not fit; no command
+ends it, and this correction adds nothing for it.
 
+Revisit when executions need more moves or longer arguments than the
+reserve leaves: each move stores its launch three times, and storing it once
+would cut that growth. The operation's copy can go as journals are read
+today, but the receipt's copy is checked on every load and needs a new
+journal version.
