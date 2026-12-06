@@ -202,6 +202,8 @@ not what it can reach.
 - Automatic setup does not run on Windows hosts.
 - Setup and `credentials add` restart the home daemon only when no session is
   active; otherwise they report that the restart is still needed.
+  Corrected 2026-12-05: the command is `credentials set`; there is no
+  `credentials add`.
 - Not yet implemented: an `uninstall` or purge command (the guide gives manual
   removal), removing a stored credential (a harness's gateway requires its
   key), verifying a `--build` source against a release manifest, and probing

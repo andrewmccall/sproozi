@@ -62,11 +62,13 @@ runs the service in the foreground, which `service start` does for you.
   claude-code or copilot` and touches nothing.
 - **Retries.** Only a request whose outcome is unknown, such as a dropped
   connection, ends with `the outcome is unknown: check with "sproozi status
-  ID", and to try again repeat the command with --operation OP`. A refused
-  request, an unknown session or a service that is not running has no retry
-  hint: nothing was recorded, so run the command again as it is. Of the
-  `stop`s that found a session on this machine already stopped, the service
-  keeps only the latest operation, so repeating an earlier one after a
+  ID", and to try again repeat the command with --operation OP`; for a
+  session in a cluster, the `status` command carries the same `--remote`,
+  `--context` and `--namespace`. A refused request, such as a cluster's
+  `conflict` or `denied`, an unknown session or a service that is not running
+  has no retry hint: nothing was recorded, so run the command again as it is.
+  Of the `stop`s that found a session on this machine already stopped, the
+  service keeps only the latest operation, so repeating an earlier one after a
   `resume` stops the resumed session.
 - **The service.** The service only needs to run while you use sessions, and
   it may not be running: that is normal, not a problem. `status`, `attach`,
@@ -434,7 +436,9 @@ on standard error. A remote `status` prints the session's phase, problem and its
 
 `attach`, `stop`, `resume`, `status`, `cancel` and `recover` need `--remote`,
 `--context` or `--namespace` for a session the cluster owns: without one they
-look only on this machine, even when the ID appears in `sproozi ls`. The
+look only on this machine, even when the ID appears in `sproozi ls`, and
+answer `no session ID starts with ID on this machine; "sproozi ls" lists
+sessions, and a session in a cluster needs --remote or --context`. The
 cluster's catalogue does not record which context reaches it, so the CLI
 never guesses one.
 

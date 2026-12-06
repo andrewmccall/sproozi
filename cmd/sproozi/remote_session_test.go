@@ -459,6 +459,30 @@ func TestRemoteResumeUsesANewOperation(t *testing.T) {
 	}
 }
 
+// A cancel the cluster refused has a known outcome, so it gets no retry hint;
+// an unknown outcome's hint checks the same cluster, not this machine.
+func TestRemoteCancelRetriesOnlyAnUnknownOutcomeOnTheSameCluster(t *testing.T) {
+	for _, refusal := range []struct {
+		status int
+		body   string
+	}{{http.StatusConflict, `{"error":"conflict"}`}, {http.StatusForbidden, `{"error":"denied"}`}} {
+		f := serveFakeExecutor(t, interactiveView(work.PhaseRetained))
+		f.reply("cancel", answerStatus(refusal.status, refusal.body))
+		code, _, errOut := runCLI("cancel", remoteTestID, "--remote")
+		if code != 1 || strings.Contains(errOut, "outcome is unknown") || strings.Contains(errOut, "--operation") {
+			t.Errorf("refused cancel (HTTP %d) exited %d: %s", refusal.status, code, errOut)
+		}
+	}
+	f := serveFakeExecutor(t, interactiveView(work.PhaseRetained))
+	f.reply("cancel", answerStatus(http.StatusServiceUnavailable, `{"error":"unavailable"}`))
+	op := uuid.NewString()
+	code, _, errOut := runCLI("cancel", remoteTestID, "--remote", "--operation", op)
+	if code != 1 || !strings.Contains(errOut, `check with "sproozi status `+remoteTestID+` --remote"`) ||
+		!strings.Contains(errOut, "repeat the command with --operation "+op) {
+		t.Errorf("lost cancel exited %d: %s", code, errOut)
+	}
+}
+
 // gitRepository makes a committed repository at a new directory, with Git
 // reading no configuration of the developer's.
 func gitRepository(t *testing.T, commit bool) string {

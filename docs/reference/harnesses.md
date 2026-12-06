@@ -265,11 +265,18 @@ the gateway's `copilot-sign-in-token` (for a managed session, set
 GitHub's device flow through a `/login/` path route on `github.com`, beside the
 GitHub capability's Git route. The gateway then serves Copilot's model
 API (`/responses`, `/v1/messages`, `/chat/completions`, `/models` and `/auto`)
-and its `/copilot_internal/` account requests on `api.github.com`, and refuses
-GitHub's built-in MCP server, agents, experiments and telemetry. The exact
-`GET /copilot_internal/managed_settings` route accepts the client identity
+and its account requests on `api.github.com`, and refuses GitHub's built-in
+MCP server, agents, experiments and telemetry. With Copilot's own sign-in the
+account requests are every `GET` under `/copilot_internal/` and `/copilot/`.
+With the gateway's `copilot-sign-in-token` they are exactly
+`/copilot_internal/user`, `/copilot_internal/managed_settings`,
+`/copilot_internal/team_customizations` and `/copilot/mcp_registry`: any
+other path, such as GitHub's Copilot token exchange, is refused, and
+`/copilot_internal/user` is answered with only the fields Copilot reads
+([model provider guide](../guides/model-provider-auth.md#copilot-account-requests)).
+The `GET /copilot_internal/managed_settings` route accepts the client identity
 and version query parameters and returns GitHub's policy response unchanged.
-Other account routes still refuse queries. A refused relay request records
+Other account routes refuse queries under a gateway-held token. A refused relay request records
 its HTTP method and whether query parameters were present, without their
 names or values. Copilot loads
 MCP servers, including Sproozi's, only if its account allows them
@@ -337,12 +344,13 @@ reasons complete one model response; the stock CLI continues its own loop.
 Token counts include ordinary input, cache reads, cache writes and output. Both
 provider routes share the same run's `model.inference` account.
 
-A self-contained Anthropic call makes a
+A self-contained Anthropic call whose content is all text makes a
 [bounded reservation](../../GLOSSARY.md#bounded-reservation) from its request
 bytes and `max_tokens`, so Claude Code's calls within a run can proceed in
-parallel while their reservations fit. A call that enables a provider-run tool
-or references input its bytes don't contain reserves all remaining capacity and
-runs alone, as does every Codex and ChatGPT-mode call, which carry no output
+parallel while their reservations fit, including calls that replay extended
+thinking. A call that carries an image or a document, enables a provider-run tool or references input
+its bytes don't contain reserves all remaining capacity and runs alone, and so
+does every later call of a conversation that holds one, as does every Codex and ChatGPT-mode call, which carry no output
 bound. A call interrupted after the provider received the whole request, such
 as by Esc, is charged an estimate, even before the response headers arrive;
 see [calls that aren't charged](../guides/model-provider-auth.md#calls-that-arent-charged)
@@ -372,7 +380,8 @@ pricing denies Anthropic and OpenAI requests before inference, with a 403 and
 nothing charged; a consumed category without a rate charges the whole
 reservation, after the output has reached the client. An interrupted call is
 charged the same way when its stream has already reported tokens in a category
-without a rate, instead of an estimate. A pricing file should therefore carry
+without a rate, instead of an estimate, and an unbounded call is cut when its
+stream reports them. A pricing file should therefore carry
 both cache-write rates for any model used with prompt caching. Explicit one-hour cache
 requests, hosted billable tools, nonstandard service tiers, `context-1m`
 long-context betas in `anthropic-beta` and other unpriced extras are denied

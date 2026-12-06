@@ -62,8 +62,8 @@ func EnsureServiceAccount(ctx context.Context, c client.Client, run *sprooziv1al
 }
 
 // RevokeServiceAccount deletes the named ServiceAccount from sproozi-agents.
-// Not-found is treated as success (idempotent cleanup).
-func RevokeServiceAccount(ctx context.Context, c client.Client, saName string, expectedUID ...string) error {
+// Not-found is treated as success (idempotent cleanup) once live confirms it.
+func RevokeServiceAccount(ctx context.Context, c client.Client, live client.Reader, saName string, expectedUID ...string) error {
 	sa := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      saName,
@@ -71,7 +71,7 @@ func RevokeServiceAccount(ctx context.Context, c client.Client, saName string, e
 		},
 	}
 	var existing corev1.ServiceAccount
-	if err := c.Get(ctx, client.ObjectKeyFromObject(sa), &existing); err != nil {
+	if err := GetConfirmingAbsence(ctx, c, live, client.ObjectKeyFromObject(sa), &existing); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
