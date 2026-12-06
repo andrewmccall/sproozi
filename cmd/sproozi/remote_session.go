@@ -245,7 +245,7 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 		select {
 		case <-ctx.Done():
 			return &retryError{err: errors.New("interrupted while the stop waited for the agent's current turn"),
-				id: q.id, operation: q.operation}
+				id: q.id, operation: q.operation, remote: q.remoteFlags()}
 		case <-time.After(remoteStopRetry):
 		}
 	}
@@ -477,7 +477,7 @@ func (q *options) remoteActionError(ctx context.Context, target remoteTarget, id
 		}
 		return err
 	case remote.Code == profile.CodeUnavailable && q.operation != "" && action != cmdAttach:
-		return &retryError{err: err, id: id, operation: q.operation}
+		return &retryError{err: err, id: id, operation: q.operation, remote: q.remoteFlags()}
 	}
 	return err
 }

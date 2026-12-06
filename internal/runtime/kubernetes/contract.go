@@ -141,10 +141,12 @@ func generatedKubeconfig() (string, error) {
 }
 
 // RevokeAgentContract removes the run-owned contract after its Pod has stopped.
-func RevokeAgentContract(ctx context.Context, c client.Client, run *sprooziv1alpha1.AgentRun, expectedUID ...string) error {
+// live confirms a cached NotFound, which would otherwise end release with the
+// contract left in place.
+func RevokeAgentContract(ctx context.Context, c client.Client, live client.Reader, run *sprooziv1alpha1.AgentRun, expectedUID ...string) error {
 	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: RunName(run.UID), Namespace: AgentsNamespace}}
 	var existing corev1.ConfigMap
-	if err := c.Get(ctx, client.ObjectKeyFromObject(configMap), &existing); err != nil {
+	if err := GetConfirmingAbsence(ctx, c, live, client.ObjectKeyFromObject(configMap), &existing); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}

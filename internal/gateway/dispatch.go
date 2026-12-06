@@ -41,9 +41,11 @@ type Route struct {
 	Handler     http.Handler
 	Budgets     *budget.Tracker
 	AuditLogger audit.Writer
-	// ProviderCredential marks a model route that forwards the workload's own
-	// provider credential. LeakGuard refuses that credential everywhere else.
-	ProviderCredential bool
+	// ProviderCredential names the model provider, as the provider table
+	// names it, whose own credential this route forwards from the workload,
+	// such as "copilot"; it is empty on a route that forwards none. LeakGuard
+	// refuses that credential on every route but that provider's.
+	ProviderCredential string
 	// Paths serve path prefixes of the authority with their own capability
 	// and handler, such as Copilot's account requests on api.github.com,
 	// which the GitHub capability otherwise serves.

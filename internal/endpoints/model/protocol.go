@@ -52,10 +52,11 @@ type eventStream interface {
 	// completion is the terminal event's usage and the call's end reason,
 	// or why the usage is missing or invalid.
 	completion(limits api.EndpointBudget) (providerUsage, string, error)
-	// reported is the exact usage the provider has reported before its
-	// terminal event, and whether it has reported input and output. Only
+	// reported is the cumulative usage the provider has reported before its
+	// terminal event, whether its input is exact, and whether its output is
+	// the call's whole output rather than the output so far. Only
 	// Anthropic's Messages reports it, in the categories the estimate prices.
-	reported() (usage anthropicUsage, input, output bool)
+	reported() (usage anthropicUsage, input, finalOutput bool)
 	// cutEvent is the error event that ends a stream cut at its reservation.
 	cutEvent() string
 }
@@ -73,7 +74,7 @@ func (s *anthropicStream) completion(api.EndpointBudget) (providerUsage, string,
 }
 
 func (s *anthropicStream) reported() (anthropicUsage, bool, bool) {
-	return s.usage, s.started(), s.delta
+	return s.usage, s.started(), s.stoppedOutput()
 }
 
 func (s *anthropicStream) cutEvent() string {

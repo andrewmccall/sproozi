@@ -1,5 +1,6 @@
-# The controller writes sandbox objects only in sproozi-agents. Its
-# cluster-wide role keeps only the reads its cache and run lookups need.
+# The controller reads, watches and writes sandbox objects only in
+# sproozi-agents; cmd/main.go scopes the Pod, ServiceAccount and NetworkPolicy
+# informers here. Its cluster-wide role holds no access to them.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -19,6 +20,9 @@ rules:
   - pods
   - serviceaccounts
   verbs:
+  - get
+  - list
+  - watch
   - create
   - delete
 # Each named login's claim is created on first use and outlives every run;
@@ -34,6 +38,9 @@ rules:
   resources:
   - networkpolicies
   verbs:
+  - get
+  - list
+  - watch
   - create
   - update
   - delete

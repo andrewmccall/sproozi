@@ -61,12 +61,15 @@ type Service struct {
 	legacySwept atomic.Bool
 	// remoteMu guards remotes, workSources and the remote entries of
 	// placements, which a first move or pull through a context adds.
-	remoteMu    sync.RWMutex
-	remotes     map[string]*remote.Client
-	discover    func(context.Context, remote.Selection) (remote.Executor, error)
-	closeOnce   sync.Once
-	closeError  error
-	workSources map[string]WorkSource
+	remoteMu sync.RWMutex
+	remotes  map[string]*remote.Client
+	discover func(context.Context, remote.Selection) (remote.Executor, error)
+	// workSourceOf, when set, replaces the work catalogue an executor's
+	// client reaches; tests set it.
+	workSourceOf func(*remote.Client) WorkSource
+	closeOnce    sync.Once
+	closeError   error
+	workSources  map[string]WorkSource
 	// log receives the daemon's operator messages; nil discards them.
 	log io.Writer
 	// proxy describes the gateway's outgoing proxy, from the environment

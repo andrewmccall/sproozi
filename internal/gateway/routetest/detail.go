@@ -1,6 +1,7 @@
 package routetest
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/http"
@@ -137,7 +138,7 @@ func ModelRouteLines(routes gateway.Dispatcher, sources Sources) []string {
 			capability = "-"
 		}
 		lines = append(lines, strings.Join([]string{name, capability, string(r.Tier), handler,
-			fmt.Sprintf("providerCredential=%t", r.ProviderCredential),
+			"providerCredential=" + cmp.Or(r.ProviderCredential, "false"),
 			fmt.Sprintf("budgets=%t", r.Budgets != nil), fmt.Sprintf("audit=%t", r.AuditLogger != nil),
 			HandlerDetail(r.Handler, sources)}, " | "))
 	}

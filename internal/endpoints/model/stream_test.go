@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	model "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -185,8 +187,15 @@ type streamGateway struct {
 // anthropicGateway routes the Messages handler with shared accounting.
 func anthropicGateway(t *testing.T, limits api.EndpointBudget, client *http.Client, now func() time.Time) *streamGateway {
 	t.Helper()
+	return anthropicGatewayPriced(t, limits, client, now, anthropicFixturePricing())
+}
+
+// anthropicGatewayPriced is anthropicGateway with the administrator's pricing.
+func anthropicGatewayPriced(t *testing.T, limits api.EndpointBudget, client *http.Client, now func() time.Time,
+	pricing *model.PricingTable) *streamGateway {
+	t.Helper()
 	g := &streamGateway{tracker: budget.NewTracker(), audit: &captureWriter{}, logs: &bytes.Buffer{}, account: anthropicAccount}
-	h := model.NewAnthropicHandler(model.HandlerConfig{Pricing: anthropicFixturePricing(),
+	h := model.NewAnthropicHandler(model.HandlerConfig{Pricing: pricing,
 		ProviderAuth: modelauth.AnthropicAPIKey{Key: testAnthropicSecret}, UpstreamURL: testModelUpstream,
 		HTTPClient: client, AuditLogger: g.audit, Logger: slog.New(slog.NewTextHandler(g.logs, nil)), Now: now})
 	identity := testExecutionGrant()
@@ -451,6 +460,53 @@ func TestStreamIsCutAtItsReservation(t *testing.T) {
 	g.settled(t, "reservation", "budget_cut", 100)
 }
 
+// Tokens in a category the model's price has no rate for are never free: an
+// unbounded Anthropic call under a cost cap whose message_start reports cache
+// writes, on a model priced without a cache-write rate, is cut at once, as
+// settlement and an interrupt charge such usage the whole reservation. Under
+// a cost cap Anthropic admission refuses provider-run tools, so the request is
+// unbounded because its output bound, 2^62 tokens at two micro-dollars each,
+// is too large to price, though its units are not too large to reserve.
+func TestUnpricedUsageCutsAnUnboundedCall(t *testing.T) {
+	provider, client := newPipeProvider()
+	rates := anthropicFixtureRates()
+	rates.OutputMicrosPerMillionTokens = 2_000_000
+	g := anthropicGatewayPriced(t, api.EndpointBudget{MaxUnits: 1_000_000, MaxCostMicros: 1_000_000}, client, fixedClock(),
+		fixturePricing(rates))
+	recorder, cancel, done := g.start("/v1/messages",
+		`{"model":"claude-fixture","max_tokens":4611686018427387904,"stream":true,"messages":[{"role":"user","content":"list"}]}`)
+	defer cancel()
+	upstream := <-provider.requests
+	events := fixtureEvents(t, "anthropic-thinking-tool-use.sse")
+	// Priced at 0, the 500,000 cache-write tokens leave the call far below
+	// its 1,000,000 micro-dollar reservation and the whole stream is relayed.
+	stream := withCacheWrites(events[0], 500_000, 0) + strings.Join(events[1:], "")
+	go func() {
+		if _, err := io.WriteString(provider.body, stream); err == nil {
+			_ = provider.body.Close()
+		}
+	}()
+	finished(t, done)
+	if !strings.HasSuffix(recorder.String(), `"type":"budget_error","message":"`+
+		`model budget exhausted: the call reached its reservation"}}`+"\n\n") ||
+		strings.Contains(recorder.String(), "content_block_delta") {
+		t.Fatalf("the unpriced call was not cut at message_start: %q", recorder.String())
+	}
+	if !errors.Is(upstream.Context().Err(), context.Canceled) {
+		t.Fatal("the provider call was not cancelled")
+	}
+	g.settled(t, "reservation", "budget_cut", 1_000_000)
+	if cost := g.state(t).CostMicros; cost != 1_000_000 {
+		t.Fatalf("cost charged = %d, want the whole reservation", cost)
+	}
+	for _, want := range []string{`msg="Charged model reservation in full"`,
+		`detail="administrator pricing is unavailable"`, "endReason=budget_cut"} {
+		if !strings.Contains(g.logs.String(), want) {
+			t.Fatalf("log %q lacks %q", g.logs.String(), want)
+		}
+	}
+}
+
 // A request that references input the gateway cannot size has no estimate,
 // so an interrupt charges the whole reservation.
 func TestUnsizableReferenceChargesTheReservationOnInterrupt(t *testing.T) {
@@ -464,6 +520,27 @@ func TestUnsizableReferenceChargesTheReservationOnInterrupt(t *testing.T) {
 	g.settled(t, "reservation", "client_cancelled", 10_000)
 	for _, want := range []string{`msg="Charged model reservation in full"`,
 		`detail="request references input the gateway cannot size"`, "endReason=client_cancelled", "units=10000"} {
+		if !strings.Contains(g.logs.String(), want) {
+			t.Fatalf("log %q lacks %q", g.logs.String(), want)
+		}
+	}
+}
+
+// A request that enables a tool the provider runs itself has input the
+// request bytes do not hold, such as fetched pages, so an interrupt charges
+// the whole reservation rather than a bytes estimate.
+func TestProviderToolChargesTheReservationOnInterrupt(t *testing.T) {
+	provider, client := newPipeProvider()
+	g := responsesGateway(t, api.EndpointBudget{MaxUnits: 10_000}, client, fixedClock())
+	recorder, cancel, done := g.start(testResponsesPath,
+		`{"model":"test","stream":true,"max_output_tokens":50,"tools":[{"type":"web_search"}],"input":"search"}`)
+	<-provider.requests
+	recorder.waitForHeaders(t)
+	cancel()
+	finished(t, done)
+	g.settled(t, "reservation", "client_cancelled", 10_000)
+	for _, want := range []string{`msg="Charged model reservation in full"`,
+		`detail="request enables a tool the provider runs itself"`, "endReason=client_cancelled", "units=10000"} {
 		if !strings.Contains(g.logs.String(), want) {
 			t.Fatalf("log %q lacks %q", g.logs.String(), want)
 		}
@@ -646,6 +723,67 @@ func TestUnreachedProviderReleasesTheReservation(t *testing.T) {
 	}
 }
 
+// A workload's Idempotency-Key makes Go's HTTP/1 transport treat a POST as
+// replayable, and it re-sends a request on a reused connection that failed
+// after the whole request was written. The account would count only the
+// second copy. The gateway still forwards the header, but never re-sends a
+// written request: the provider receives it once and the call is charged as
+// written.
+func TestWrittenRequestIsNotResentWithAnIdempotencyKey(t *testing.T) {
+	for _, header := range []string{"", "Idempotency-Key", "X-Idempotency-Key"} {
+		t.Run("header="+header, func(t *testing.T) {
+			var mu sync.Mutex
+			var keys []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				mu.Lock()
+				keys = append(keys, r.Header.Get(header))
+				n := len(keys)
+				mu.Unlock()
+				if n == 2 {
+					// The provider has the whole request, then the reused
+					// connection drops before any response byte.
+					conn, _, _ := w.(http.Hijacker).Hijack()
+					_ = conn.Close()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"id":"x","usage":{"total_tokens":7,"prompt_tokens":5,"completion_tokens":2}}`)
+			}))
+			defer server.Close()
+			g := responsesGateway(t, api.EndpointBudget{MaxUnits: 100_000}, server.Client(), newManualClock().Now)
+			g.serve.(*identityHandler).Config.UpstreamURL = server.URL
+			const body = `{"model":"test","max_tokens":4000,"messages":[{"role":"user","content":"hi"}]}`
+			serve := func() *streamRecorder {
+				recorder := newStreamRecorder()
+				request := httptest.NewRequest(http.MethodPost, "https://api.openai.com"+testChatCompletionsPath, strings.NewReader(body))
+				if header != "" {
+					request.Header.Set(header, "key-1")
+				}
+				g.serve.ServeHTTP(recorder, request)
+				return recorder
+			}
+			serve() // opens a keep-alive connection; charged 7
+			recorder := serve()
+			mu.Lock()
+			defer mu.Unlock()
+			last, state := g.audit.events[len(g.audit.events)-1], g.state(t)
+			if len(keys) != 2 {
+				t.Fatalf("provider received %d requests for 2 calls; second call status=%d usageSource=%q used=%d",
+					len(keys), recorder.status, last.UsageSource, state.UnitsUsed)
+			}
+			if want := int64(7) + inputEstimate(body); recorder.status != http.StatusBadGateway || last.UsageSource != "estimated" ||
+				last.EndReason != "upstream_error" || state.UnitsUsed != want || state.ReservedUnits != 0 {
+				t.Fatalf("status=%d audit=%+v state=%+v, want 502, estimated upstream_error, %d units",
+					recorder.status, last, state, want)
+			}
+			if header != "" && (keys[0] != "key-1" || keys[1] != "key-1") {
+				t.Fatalf("provider received %s %q, want it forwarded", header, keys)
+			}
+		})
+	}
+}
+
 // settledDenied checks a call that ended in an error reply but was charged.
 func (g *streamGateway) settledDenied(t *testing.T, source, reason string, units int64) audit.Event {
 	t.Helper()
@@ -673,6 +811,65 @@ func TestAnthropicCancelAfterMessageDeltaChargesExactOutput(t *testing.T) {
 	cancel()
 	finished(t, done)
 	g.settled(t, "estimated", "client_cancelled", 160+58)
+}
+
+// A message_delta without a stop_reason reports the output so far, not the
+// call's output: Anthropic may send more than one. An interrupt after it
+// charges the larger of that count and the estimate from the output and time
+// that followed, so neither is free.
+func TestAnthropicCancelAfterNonFinalMessageDeltaChargesAtLeastTheEstimate(t *testing.T) {
+	text := strings.Repeat("x", 800)
+	later := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"" + text + "\"}}\n\n"
+	for _, tc := range []struct {
+		name    string
+		output  int
+		after   []string
+		elapsed time.Duration
+		want    int64
+	}{
+		// 160 input + max(1 reported, 800 bytes, 2s × 250), under the
+		// reservation of 104 request bytes + 1000.
+		{name: "output after the delta", output: 1, after: []string{later}, elapsed: 2 * time.Second, want: 160 + 800},
+		// The reported count is a lower bound: 900 beats 1s × 250.
+		{name: "reported output above the estimate", output: 900, elapsed: time.Second, want: 160 + 900},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, client := newPipeProvider()
+			clock := newManualClock()
+			g := anthropicGateway(t, api.EndpointBudget{MaxUnits: 10_000}, client, clock.Now)
+			recorder, cancel, done := g.start("/v1/messages", anthropicStreamRequest)
+			events := fixtureEvents(t, "anthropic-thinking-tool-use.sse")
+			midDelta := fmt.Sprintf("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":null,\"stop_sequence\":null},\"usage\":{\"output_tokens\":%d}}\n\n", tc.output)
+			provider.send(t, append([]string{events[0], events[6], midDelta}, tc.after...)...)
+			recorder.waitFor(t, "message_delta")
+			if len(tc.after) > 0 {
+				recorder.waitFor(t, text)
+			}
+			clock.Advance(tc.elapsed)
+			cancel()
+			finished(t, done)
+			g.settled(t, "estimated", "client_cancelled", tc.want)
+		})
+	}
+}
+
+// A stream that reached message_stop settles to the usage the provider
+// reported, even when the output and time the gateway saw would estimate more.
+func TestAnthropicCompletedStreamSettlesReportedUsageAfterNonFinalDelta(t *testing.T) {
+	provider, client := newPipeProvider()
+	clock := newManualClock()
+	g := anthropicGateway(t, api.EndpointBudget{MaxUnits: 10_000}, client, clock.Now)
+	recorder, _, done := g.start("/v1/messages", anthropicStreamRequest)
+	events := fixtureEvents(t, "anthropic-thinking-tool-use.sse")
+	midDelta := "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":null,\"stop_sequence\":null},\"usage\":{\"output_tokens\":1}}\n\n"
+	later := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"" + strings.Repeat("x", 4000) + "\"}}\n\n"
+	provider.send(t, events[0], events[6], midDelta, later)
+	recorder.waitFor(t, "xxxx")
+	clock.Advance(10 * time.Second)
+	provider.send(t, events[8], events[12], events[13])
+	_ = provider.body.Close()
+	finished(t, done)
+	g.settled(t, "provider", "completed", 160+58)
 }
 
 // Work the response does not carry or bound is refused before inference.
@@ -788,7 +985,7 @@ func TestDrainSettlesCallsInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	finished(t, done)
-	g.settled(t, "estimated", "gateway_restart", 160)
+	g.settled(t, "estimated", "gateway_restart", 160+1) // message_start reported output_tokens 1
 	late, cancelLate, lateDone := g.start("/v1/messages", anthropicStreamRequest)
 	defer cancelLate()
 	finished(t, lateDone)
@@ -845,8 +1042,8 @@ func TestRefusalCodesNameTheirCause(t *testing.T) {
 		`{"model":"test","service_tier":"priority","input":[]}`: "unsupported_operation",
 	} {
 		g := responsesGateway(t, api.EndpointBudget{MaxUnits: 10_000, MaxCostMicros: 1000}, http.DefaultClient, fixedClock())
-		g.serve.(*identityHandler).Config.Pricing = &model.PricingTable{Models: map[string]model.ModelPrice{"test": {
-			InputMicrosPerMillionTokens: 1, CachedInputMicrosPerMillionTokens: 1, OutputMicrosPerMillionTokens: 1}}}
+		g.serve.(*identityHandler).Config.Pricing = &model.PricingTable{Models: map[string]price.Price{"test": price.New(price.Rates{
+			InputMicrosPerMillionTokens: 1, CachedInputMicrosPerMillionTokens: 1, OutputMicrosPerMillionTokens: 1})}}
 		recorder, cancel, done := g.start(testResponsesPath, body)
 		finished(t, done)
 		cancel()

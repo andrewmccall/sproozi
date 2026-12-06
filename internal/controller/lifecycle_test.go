@@ -8,7 +8,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/controller"
@@ -21,7 +20,7 @@ func TestReleaseRetainsNetworkPolicyUntilSandboxTerminates(t *testing.T) {
 	run.Status.Phase = sprooziv1alpha1.AgentRunPhaseSucceeded
 	run.Status.Identity = sprooziv1alpha1.AgentRunIdentity{ServiceAccountName: k8sresources.RunName(run.UID), SandboxName: k8sresources.RunName(run.UID)}
 	np := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: k8sresources.RunName(run.UID), Namespace: k8sresources.AgentsNamespace, Labels: map[string]string{k8sresources.ManagedByLabel: k8sresources.ManagedByValue, k8sresources.RunUIDLabel: string(run.UID)}}}
-	c := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(run, np).Build()
+	c := newClientBuilder().WithObjects(run, np).Build()
 	sandbox := &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusRunning}
 	r := &controller.AgentRunReconciler{Client: c, APIReader: c, SandboxClient: sandbox}
 	complete, err := r.ReconcileRelease(context.Background(), run)

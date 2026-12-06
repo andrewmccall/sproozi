@@ -15,7 +15,9 @@ import (
 // Remove deletes a stopped or cancelled session: its catalogue entry, its
 // executions' journals and the retained workspaces, checkpoints and profiles
 // nothing else uses. It refuses a session that still has a writer, an
-// operation in progress, unsettled usage or an unfinished pull (nextSteps).
+// operation in progress or unsettled usage (nextSteps), and removes an
+// unfinished pull only once its source refuses the claim
+// (removeUnfinishedPull).
 // Accounting and grant records, and the placement's evidence of each
 // finished visit, are kept. Executions of the session that its entry never
 // recorded are released first (releaseOrphans), so none outlives the session.
@@ -35,6 +37,11 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 	var c *localSession
 	r, err := s.readCatalog(id)
 	switch {
+	case err == nil && !r.Claimed:
+		if err = s.removeUnfinishedPull(ctx, &r); err != nil {
+			return Status{}, err
+		}
+		return status, s.collectCatalogArtifacts()
 	case err == nil:
 		st, _, stateErr := s.sessionState(r)
 		if stateErr != nil {
@@ -105,6 +112,33 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 		return Status{}, err
 	}
 	return status, s.collectCatalogArtifacts()
+}
+
+// removeUnfinishedPull removes the entry of a pull its source refused for
+// good. Nothing here tells such a pull from one whose claim reply was lost,
+// so rm asks the source again with the pull's own claim, which a source
+// that recorded it replays. A refusal removes the entry; the caller then
+// removes the checkpoint only it named. A granted claim finishes the pull,
+// and rm refuses, so removing the session this machine now holds takes a
+// second rm. Any other answer leaves the pull unfinished. The caller holds
+// the session's lock; an unfinished pull has no executions.
+func (s *Service) removeUnfinishedPull(ctx context.Context, r *localSession) error {
+	source := s.workSource(r.Source)
+	if source == nil {
+		return problem(r.ID, state{phase: PhaseImporting})
+	}
+	err := s.claimPull(ctx, r, source)
+	var refused *pullRefusedError
+	switch {
+	case errors.As(err, &refused):
+		return s.removeCatalog(r.ID)
+	case err == nil:
+		return rejectedError(fmt.Sprintf("home: session %s was not removed: its cluster handed it to this machine, "+
+			"which finished pulling it, so it is now retained here; run \"sproozi rm %s\" again to remove it, or "+
+			"\"sproozi resume %s\" to continue it", r.ID, r.ID, r.ID))
+	}
+	return rejectedError(fmt.Sprintf("home: session %s is still being pulled, and its cluster did not say whether it "+
+		"hands the session over (%v); finish with \"sproozi pull %s\" first", r.ID, err, r.ID))
 }
 
 // lockUnrecorded holds the lock of execution's session, so the session's own
