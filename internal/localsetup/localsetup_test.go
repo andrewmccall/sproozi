@@ -169,7 +169,11 @@ func TestWriteConfigBacksUpTheExistingFile(t *testing.T) {
 
 func TestCredentialInputsStorePrivatelyAndRejectBadValues(t *testing.T) {
 	l, _ := testInstallation(t)
-	path, err := StoreCredential(l, "openai", CredentialInput{Stdin: strings.NewReader("sk-test-123\n")})
+	key, err := ReadCredential("openai", CredentialInput{Stdin: strings.NewReader("sk-test-123\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := StoreCredential(l, "openai", key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +184,7 @@ func TestCredentialInputsStorePrivatelyAndRejectBadValues(t *testing.T) {
 	if string(data) != "sk-test-123\n" {
 		t.Fatalf("stored %q", data)
 	}
-	if _, err = StoreCredential(l, "openai", CredentialInput{Prompt: func(string) (string, error) { return "has space", nil }}); err == nil {
+	if _, err = ReadCredential("openai", CredentialInput{Prompt: func(string) (string, error) { return "has space", nil }}); err == nil {
 		t.Fatal("credential with whitespace accepted")
 	}
 	public := filepath.Join(testutil.PrivateDir(t), "public-key")
@@ -188,12 +192,12 @@ func TestCredentialInputsStorePrivatelyAndRejectBadValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != goosWindows {
-		if _, err = StoreCredential(l, "openai", CredentialInput{File: public}); err == nil {
+		if _, err = ReadCredential("openai", CredentialInput{File: public}); err == nil {
 			t.Fatal("world-readable credential file accepted")
 		}
 	}
 	var failure *Failure
-	if _, err = StoreCredential(l, "anthropic", CredentialInput{}); !errors.As(err, &failure) || !strings.Contains(failure.Next, "credentials add anthropic") {
+	if _, err = ReadCredential("anthropic", CredentialInput{}); !errors.As(err, &failure) || !strings.Contains(failure.Next, "credentials set anthropic") {
 		t.Fatalf("missing input: %v", err)
 	}
 }
@@ -494,12 +498,7 @@ func TestSetProviderCAReplacesTheStoredValue(t *testing.T) {
 func TestUntrustedProviderCertificateNamesTheCAFlag(t *testing.T) {
 	server := httptest.NewTLSServer(http.NotFoundHandler())
 	defer server.Close()
-	l, _ := testInstallation(t)
-	key, err := StoreCredential(l, "openai", CredentialInput{Stdin: strings.NewReader("sk-test")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = CheckCredential(t.Context(), harness.NativeCodex, server.URL, "", key)
+	err := CheckCredential(t.Context(), harness.NativeCodex, server.URL, "", "sk-test", "")
 	if err == nil || !strings.Contains(err.Error(), "certificate is not trusted") ||
 		!strings.Contains(err.Error(), "--provider-ca-file") {
 		t.Fatalf("untrusted certificate: %v", err)

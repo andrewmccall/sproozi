@@ -45,7 +45,10 @@ func (l Layout) State() string        { return filepath.Join(l.Root, "state") }
 func (l Layout) DockerCLI() string    { return filepath.Join(l.Root, "docker-cli") }
 func (l Layout) Logs() string         { return filepath.Join(l.Root, "logs") }
 func (l Layout) ServiceLog() string   { return filepath.Join(l.Logs(), "service.log") }
-func (l Layout) ServicePID() string   { return filepath.Join(l.Root, "service.pid") }
+
+// ServicePID is where an earlier release's "service start" recorded the
+// service's process; this release reads it only for such a service.
+func (l Layout) ServicePID() string { return filepath.Join(l.Root, "service.pid") }
 
 // RootEnvironment names the environment variable that selects the root when
 // no --root is given.

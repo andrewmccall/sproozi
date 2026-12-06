@@ -44,7 +44,9 @@ forbids for contradicted records.
 1. **Fail closed, whatever the client's parser does.** The validator reads
    each override's key as a TOML dotted key: bare, basic (escapes decoded)
    and literal parts, with whitespace around each part and inside its quotes
-   trimmed before the comparison (`internal/harness/toml_key.go`). It refuses
+   trimmed before the comparison (`internal/nativeconfig/toml_key.go`; Corrected
+   2026-12-05: it moved there from `internal/harness`, and administrator Codex
+   options are now read with it too, against their own reserved keys). It refuses
    an override it cannot read, one with no `=`, an empty key, a controlled
    key, any key below one and any table that holds one. `-c=KEY=VALUE` is read
    as `-c KEY=VALUE`. Case is kept, since TOML keys are case-sensitive.
@@ -87,6 +89,14 @@ forbids for contradicted records.
    same arguments. Only when the upgrade also changed the placement's
    settings, such as its native image, does the placement refuse the old
    record, and then it refuses every operation on it, not only the start.
+
+Corrected 2026-12-05: a user's `-c=KEY=VALUE`, `-cKEY=VALUE` and `-mNAME`
+are refused before their key or model is read: every single-dash argument
+with more than one character after the dash is refused, for every managed harness, so
+that a cluster of short options cannot hide a refused one
+([ADR 0033](0033-harness-arguments-from-the-command-line.md), correction of
+the same date). An override is written `-c KEY=VALUE` or `--config=KEY=VALUE`,
+and is then read as decision 1 describes.
 
 ## Alternatives
 
@@ -140,7 +150,7 @@ forbids for contradicted records.
 
 - [Session commands: agent arguments](../reference/session-commands.md#agent-arguments)
 - `internal/harness/native_args.go` (`ValidateNativeArgs`,
-  `NativeArgsBounded`, `codexConfigOverride`), `internal/harness/toml_key.go`,
+  `NativeArgsBounded`, `codexConfigOverride`), `internal/nativeconfig/toml_key.go`,
   `internal/session/rules.go`, `internal/session/coordinator.go`
 - Records: `internal/harness/testdata/registry-outcomes.json`,
   `cmd/native-session/testdata/launch-arguments.json`

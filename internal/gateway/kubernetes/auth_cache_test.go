@@ -61,7 +61,7 @@ func cacheFixtureObjects() []client.Object {
 				testRunNamespaceLabel: run.Namespace, testRunUIDLabel: string(run.UID)},
 		}},
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: cacheTestSandboxName, Namespace: testAgentsNamespace,
-			UID: types.UID(cacheTestSandboxUID)}},
+			UID: types.UID(cacheTestSandboxUID)}, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
 	}
 }
 
@@ -77,14 +77,25 @@ func countingClient(t *testing.T, gets *atomic.Int32, objects ...client.Object) 
 }
 
 func tokenReviewer() *k8sfake.Clientset {
+	return tokenReviewerForPods(map[string]string{"token": cacheTestSandboxUID})
+}
+
+// tokenReviewerForPods authenticates each token in podUIDs as the run's
+// ServiceAccount, bound to the sandbox Pod name and the UID given for it.
+func tokenReviewerForPods(podUIDs map[string]string) *k8sfake.Clientset {
 	clientset := k8sfake.NewClientset()
-	clientset.PrependReactor("create", "tokenreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+	clientset.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		token := action.(k8stesting.CreateAction).GetObject().(*authv1.TokenReview).Spec.Token
+		podUID, ok := podUIDs[token]
+		if !ok {
+			return true, &authv1.TokenReview{}, nil
+		}
 		return true, &authv1.TokenReview{Status: authv1.TokenReviewStatus{Authenticated: true, User: authv1.UserInfo{
 			Username: "system:serviceaccount:" + testAgentsNamespace + ":" + testFirstServiceAccount,
 			UID:      cacheTestServiceAccountUID,
 			Extra: map[string]authv1.ExtraValue{
 				podNameExtra: {cacheTestSandboxName},
-				podUIDExtra:  {cacheTestSandboxUID},
+				podUIDExtra:  {podUID},
 			}}}}, nil
 	})
 	return clientset

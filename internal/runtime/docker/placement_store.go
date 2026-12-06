@@ -67,7 +67,7 @@ type Placement struct {
 	// now is the clock deadlines are checked against.
 	now func() time.Time
 	// log, when set, receives a line for each stop that discards what its
-	// visit's harness did (ADR 0062). It is not part of the configuration
+	// visit's harness did (ADR 0083). It is not part of the configuration
 	// the records are prepared under.
 	log io.Writer
 }

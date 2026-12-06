@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/andrewmccall/sproozi/internal/nativeconfig"
 )
 
 // Harness arguments are the user's own command-line arguments for one
@@ -149,7 +151,7 @@ func NativeConfigOverrideKeys(kind NativeKind, args []string) []string {
 		}
 		quoted := make([]string, len(parts))
 		for n, part := range parts {
-			quoted[n] = tomlQuote(part)
+			quoted[n] = nativeconfig.QuoteKeyPart(part)
 		}
 		keys = append(keys, strings.Join(quoted, "."))
 		i += consumed
@@ -197,6 +199,14 @@ func ValidateNativeArgs(kind NativeKind, args []string) error {
 			// arguments; a bare "--" would turn it into positional input.
 			return fmt.Errorf("harness argument %q is refused: Sproozi adds the conversation to resume after "+
 				"the harness arguments; remove it", arg)
+		}
+		if len(arg) > 2 && arg[0] == '-' && arg[1] != '-' {
+			// Each client reads "-ab" as "-a -b" and "-mNAME" as "-m NAME",
+			// so a cluster could hold a refused flag. Read on its own, each
+			// option is judged by the rules below.
+			return fmt.Errorf("harness argument %q is refused: Sproozi judges each short option on its own; "+
+				"write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; "+
+				"\"-m NAME\", not \"-mNAME\")", arg)
 		}
 		// An option whose value is the next argument needs one that is not
 		// itself an option.
@@ -256,10 +266,12 @@ func NativeArgsSelectModel(kind NativeKind, args []string) bool {
 }
 
 // matches reports whether arg is this option, in any of its spellings, and
-// the spelling it used.
+// the spelling it used. A long name followed by "=" is the option whether or
+// not it takes a value, since a client may read "--flag=value" of one that
+// takes none as "--flag".
 func (f controlledFlag) matches(arg string) (string, bool) {
 	for _, name := range f.long {
-		if arg == "--"+name || f.value && strings.HasPrefix(arg, "--"+name+"=") {
+		if arg == "--"+name || strings.HasPrefix(arg, "--"+name+"=") {
 			return "--" + name, true
 		}
 	}
@@ -317,7 +329,7 @@ func (o ConfigOverride) keyParts(args []string, i int) ([]string, int, bool) {
 	if !ok {
 		return nil, 0, false
 	}
-	parts, rest, parsed := tomlDottedKey(value)
+	parts, rest, parsed := nativeconfig.DottedKey(value)
 	if !parsed || !strings.HasPrefix(rest, "=") {
 		// Not a TOML dotted key followed by "=": unparseable, refused.
 		return nil, consumed, true

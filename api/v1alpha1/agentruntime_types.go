@@ -243,10 +243,14 @@ type RuntimeClientConfig struct {
 // /etc/sproozi/sign-in/KEY and, with Env, also set as that environment
 // variable. Claims gives each named login its own PersistentVolumeClaim,
 // mounted read-write, whose login file the supervisor keeps in step with the
-// harness's while it runs, so every session of one login shares it (ADR 0049).
+// harness's while it runs, so every session of one login in the runtime's
+// namespace shares it (ADRs 0049 and 0084).
 type RuntimeSignIn struct {
+	// SecretName names a Secret in sproozi-agents. It must start with the
+	// runtime's namespace and a dot, such as team-a.claude-sign-in, so that
+	// no other namespace's runtime can mount it (ADR 0084).
 	// +optional
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +kubebuilder:validation:MaxLength=253
 	SecretName string `json:"secretName,omitempty"`
 	// +optional
@@ -254,8 +258,9 @@ type RuntimeSignIn struct {
 	// +kubebuilder:validation:MaxLength=253
 	Key string `json:"key,omitempty"`
 	// Claims keeps each named login of the harness in its own
-	// PersistentVolumeClaim, sproozi-login-<harness>-<login>, which the
-	// controller creates in sproozi-agents on first use and never deletes.
+	// PersistentVolumeClaim, <namespace>.sproozi-login-<harness>-<login>,
+	// which the controller creates in sproozi-agents on first use and never
+	// deletes. Runtimes in other namespaces use other claims (ADR 0084).
 	// +optional
 	Claims *RuntimeLoginClaims `json:"claims,omitempty"`
 	// Env names an environment variable for the sign-in, such as

@@ -149,11 +149,12 @@ func TestManagedPodMountsTheProfileArchiveOnlyWhenRegistered(t *testing.T) {
 	}
 }
 
-// A managed session signs in with its own named login's claim (ADR 0049).
+// A managed session signs in with its own named login's claim (ADRs 0049
+// and 0084).
 func TestManagedPodMountsItsSessionsNamedLogin(t *testing.T) {
 	run, runtime, binding := managedFixture()
 	runtime.Spec.ClientConfig.SignIn = &api.RuntimeSignIn{Claims: &api.RuntimeLoginClaims{}}
-	for login, want := range map[string]string{"": "sproozi-login-codex-default", "work": "sproozi-login-codex-work"} {
+	for login, want := range map[string]string{"": "default.sproozi-login-codex-default", "work": "default.sproozi-login-codex-work"} {
 		binding.Login = login
 		pod, err := kubernetes.BuildManagedPodSpec(run, runtime, binding)
 		if err != nil {

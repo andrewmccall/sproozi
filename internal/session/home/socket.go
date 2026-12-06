@@ -78,6 +78,10 @@ type Response struct {
 	// environment of the command that started it, which the asking command's
 	// own environment need not match.
 	OutgoingProxy string `json:"proxy,omitempty"`
+	// PID is the service's own process ID, on a session listing. Only the
+	// process that owns the state directory's stores serves this socket, so
+	// "sproozi service stop" signals the process that answered.
+	PID int `json:"pid,omitempty"`
 	// UnknownSession says Error reports that home retains no such session.
 	UnknownSession bool `json:"unknownSession,omitempty"`
 	// Rejected says Error reports a request home refused before recording
@@ -364,9 +368,14 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 	case ActionRecover:
 		status, err = s.Recover(ctx, q.ID)
 	case ActionPull:
+		// A pull already begun continues with its own executor; the selection
+		// only records that executor again once this service forgot it.
 		source := q.Source
-		if q.Remote != nil && !s.pullRetained(q.ID) {
+		switch {
+		case q.Remote != nil && !s.pullRetained(q.ID):
 			source, err = s.reachExecutor(ctx, *q.Remote)
+		case q.Remote != nil:
+			err = s.reachPullSource(ctx, q.ID, *q.Remote)
 		}
 		if err == nil {
 			status, err = s.Pull(ctx, q.ID, q.OperationID, source)
@@ -382,7 +391,7 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 	}
 	response := Response{Sessions: sessions}
 	if q.Action == ActionSessions {
-		response.OutgoingProxy = s.proxy
+		response.OutgoingProxy, response.PID = s.proxy, os.Getpid()
 	}
 	if status.ID != "" {
 		response.Status = &status
@@ -423,6 +432,10 @@ func needsRecovery(err error, id, continueWith string) error {
 		return refusedProblem(id, err)
 	case errors.Is(err, session.ErrDeadlinePassed):
 		return deadlineProblem(id)
+	case errors.Is(err, session.ErrJournalFull):
+		// Nothing was recorded and a retry meets the same refusal; the
+		// reply names the way on.
+		return rejectedError(err.Error())
 	}
 	return err
 }

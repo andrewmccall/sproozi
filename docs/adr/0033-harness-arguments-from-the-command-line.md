@@ -75,6 +75,22 @@ the harness's registry entry (`RefusedFlags`, `ModelFlag`, `ConfigOverride`),
 which the validator reads without naming a harness
 ([ADR 0072](0072-the-managed-harness-contract.md)).
 
+Corrected 2026-12-05: refused flags passed in two spellings the pinned
+clients read. A cluster of short options (`-cp`, `-cr ID`; Copilot `-sp
+TEXT`) reached Claude Code and Copilot CLI as the refused `-c -p` or `-s -p`,
+and a refused flag that takes no value passed as `--flag=VALUE`, which Claude
+Code 2.1.318 reads as `--flag`. The validator now refuses, for every managed
+harness, a single-dash argument with more than one character after the dash,
+whatever it holds, and a refused long flag with or without `=VALUE`. A value
+joined to an allowed short option (`-mNAME`) and a value or prompt such as
+`-10` are refused with them; the message tells the user to write each short
+option as a separate argument with its value next. A table of which letters
+each client clusters, or which take values, was not built: it would repeat
+three parsers that change between releases. Abbreviated long flags need no
+rule: Claude Code 2.1.318, Codex 0.166.0 and Copilot CLI 1.0.105 each reject
+`--versio` and `--hel` as unknown instead of expanding them. Revisit if a
+pinned client starts to expand abbreviations.
+
 The model is the user's: when the arguments choose one (`--model`, Codex `-m`
 or `-c model=...`), the configured model is left out of the launch.
 

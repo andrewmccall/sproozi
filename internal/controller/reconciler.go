@@ -73,21 +73,23 @@ const (
 	agentTemplateRuntimeIndex = "sproozi.com/agenttemplate-runtime"
 )
 
-// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns,verbs=get;list;watch;update;patch;delete
-// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns/finalizers,verbs=update
+// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns,verbs=get;list;watch;update;delete
+// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns/status,verbs=update
 // +kubebuilder:rbac:groups=sproozi.com,resources=agenttemplates,verbs=get;list;watch
 // +kubebuilder:rbac:groups=sproozi.com,resources=agentpolicies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=sproozi.com,resources=agentruntimes,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch
-// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get
+// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=pods;serviceaccounts,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,namespace=sproozi-agents,resources=networkpolicies,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=configmaps,verbs=get;create;delete
+// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=persistentvolumeclaims,verbs=create
 
-// Sandbox writes (Pods, ServiceAccounts, NetworkPolicies and contract
-// ConfigMaps) happen only in sproozi-agents. The Role in config/agent-rbac
-// grants them there; markers cannot express it because the default
-// kustomization moves every generated object into sproozi-system.
+// Every sandbox object (Pods, ServiceAccounts, NetworkPolicies, contract
+// ConfigMaps and login claims) is in sproozi-agents, and cmd/main.go scopes
+// the sandbox informers there. The generated config/rbac/role.yaml is not
+// installed: config/rbac/controller_manager_role.yaml and the Role in
+// config/agent-rbac grant these rules, and leader election's Lease and events
+// are in config/rbac/leader_election_role.yaml.
 
 // AgentRunReconciler reconciles AgentRun objects.
 type AgentRunReconciler struct {
@@ -99,6 +101,13 @@ type AgentRunReconciler struct {
 	// MaxActiveRuns caps Admitted and Running runs across the cluster. Zero
 	// means no cluster-wide limit.
 	MaxActiveRuns int
+}
+
+// getConfirmed reads through the cache and confirms a NotFound with
+// APIReader. The cache can lag an object just created, and a NotFound here
+// fails a run, drops a run from a cap or skips a release step.
+func (r *AgentRunReconciler) getConfirmed(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+	return k8sresources.GetConfirmingAbsence(ctx, r.Client, r.APIReader, key, obj)
 }
 
 // admission holds the live objects a non-terminal run was last admitted against.
@@ -262,18 +271,24 @@ func (r *AgentRunReconciler) handleQueued(ctx context.Context, run *sprooziv1alp
 	// A cached list can miss an admission this reconciler has just written,
 	// or a run it has not yet seen initialized, and so admit past a cap or
 	// let a later run overtake an earlier one. Reconciles are serialized, so a
-	// live list reflects every earlier admission decision.
-	var allRuns sprooziv1alpha1.AgentRunList
-	if err := r.APIReader.List(ctx, &allRuns); err != nil {
-		return ctrl.Result{}, err
+	// live list reflects every earlier admission decision. Finished runs
+	// neither count nor queue, so only the queue and the active runs are
+	// read; only this reconciler writes a phase, so the lists agree.
+	var runs []sprooziv1alpha1.AgentRun
+	for _, phase := range admissionPhases {
+		var list sprooziv1alpha1.AgentRunList
+		if err := r.APIReader.List(ctx, &list, client.MatchingFields{AgentRunPhaseField: string(phase)}); err != nil {
+			return ctrl.Result{}, err
+		}
+		runs = append(runs, list.Items...)
 	}
 
-	state, err := r.admissionState(ctx, allRuns.Items)
+	state, err := r.admissionState(ctx, runs)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	target := client.ObjectKeyFromObject(run)
-	queue, err := r.admissionQueue(ctx, allRuns.Items, target, pol)
+	queue, err := r.admissionQueue(ctx, runs, target, pol)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -304,6 +319,22 @@ func (r *AgentRunReconciler) handleQueued(ctx context.Context, run *sprooziv1alp
 		fmt.Sprintf("AgentRun was admitted under AgentPolicy %s", pol.Name))
 }
 
+// AgentRunPhaseField is the AgentRun selectable field that holds its phase,
+// so the API server can select runs by it. Only the controller writes status,
+// so a run's author cannot move a run out of a selection, as a label would
+// allow.
+const AgentRunPhaseField = "status.phase"
+
+// admissionPhases are the phases admission reads: the queue, including runs
+// not yet initialized, whose phase is empty, and the active runs. Finished
+// runs, which a cluster can retain by the thousand, are never read.
+var admissionPhases = []sprooziv1alpha1.AgentRunPhase{
+	"",
+	sprooziv1alpha1.AgentRunPhaseQueued,
+	sprooziv1alpha1.AgentRunPhaseAdmitted,
+	sprooziv1alpha1.AgentRunPhaseRunning,
+}
+
 // admissionState counts active runs cluster-wide and per policy. A run counts
 // against the policy recorded at its admission; a run admitted before that
 // field existed is resolved through its template's current policyRef.
@@ -314,7 +345,7 @@ func (r *AgentRunReconciler) admissionState(ctx context.Context, runs []sprooziv
 		policyName := active.Status.PolicyName
 		if policyName == "" {
 			var tmpl sprooziv1alpha1.AgentTemplate
-			err := r.Get(ctx, types.NamespacedName{Name: active.Spec.TemplateRef.Name, Namespace: active.Namespace}, &tmpl)
+			err := r.getConfirmed(ctx, types.NamespacedName{Name: active.Spec.TemplateRef.Name, Namespace: active.Namespace}, &tmpl)
 			if apierrors.IsNotFound(err) {
 				continue
 			}
@@ -379,7 +410,7 @@ func (r *AgentRunReconciler) queuedPolicy(
 	policies map[types.NamespacedName]*sprooziv1alpha1.AgentPolicy,
 ) (*sprooziv1alpha1.AgentPolicy, error) {
 	var tmpl sprooziv1alpha1.AgentTemplate
-	if err := r.Get(ctx, types.NamespacedName{Name: run.Spec.TemplateRef.Name, Namespace: run.Namespace}, &tmpl); err != nil {
+	if err := r.getConfirmed(ctx, types.NamespacedName{Name: run.Spec.TemplateRef.Name, Namespace: run.Namespace}, &tmpl); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
 	key := types.NamespacedName{Namespace: run.Namespace, Name: tmpl.Spec.PolicyRef.Name}
@@ -387,7 +418,7 @@ func (r *AgentRunReconciler) queuedPolicy(
 		return pol, nil
 	}
 	var pol sprooziv1alpha1.AgentPolicy
-	if err := r.Get(ctx, key, &pol); err != nil {
+	if err := r.getConfirmed(ctx, key, &pol); err != nil {
 		if apierrors.IsNotFound(err) {
 			policies[key] = nil
 			return nil, nil
@@ -575,7 +606,7 @@ func (r *AgentRunReconciler) ReconcileRelease(ctx context.Context, run *sprooziv
 	}
 	if run.Status.Identity.SandboxName == "" {
 		var pod corev1.Pod
-		err := r.Get(ctx, client.ObjectKey{Namespace: k8sresources.AgentsNamespace, Name: k8sresources.RunName(run.UID)}, &pod)
+		err := r.getConfirmed(ctx, client.ObjectKey{Namespace: k8sresources.AgentsNamespace, Name: k8sresources.RunName(run.UID)}, &pod)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return false, err
 		}
@@ -600,17 +631,17 @@ func (r *AgentRunReconciler) ReconcileRelease(ctx context.Context, run *sprooziv
 	}
 	// Terminal phase is the gateway revocation point: gateway lookups reject it
 	// before any disposable identity is removed.
-	if err := k8sresources.RevokeAgentContract(ctx, r.Client, run, string(run.UID)); err != nil {
+	if err := k8sresources.RevokeAgentContract(ctx, r.Client, r.APIReader, run, string(run.UID)); err != nil {
 		return false, err
 	}
 	saName := run.Status.Identity.ServiceAccountName
 	if saName == "" {
 		saName = k8sresources.RunName(run.UID)
 	}
-	if err := k8sresources.RevokeNetworkPolicy(ctx, r.Client, saName, string(run.UID)); err != nil {
+	if err := k8sresources.RevokeNetworkPolicy(ctx, r.Client, r.APIReader, saName, string(run.UID)); err != nil {
 		return false, err
 	}
-	if err := k8sresources.RevokeServiceAccount(ctx, r.Client, saName, string(run.UID)); err != nil {
+	if err := k8sresources.RevokeServiceAccount(ctx, r.Client, r.APIReader, saName, string(run.UID)); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -652,7 +683,7 @@ func (r *AgentRunReconciler) resolveRefs(
 	run *sprooziv1alpha1.AgentRun,
 ) (*sprooziv1alpha1.AgentTemplate, *sprooziv1alpha1.AgentPolicy, *sprooziv1alpha1.AgentRuntime, error) {
 	var tmpl sprooziv1alpha1.AgentTemplate
-	if err := r.Get(ctx, types.NamespacedName{Name: run.Spec.TemplateRef.Name, Namespace: run.Namespace}, &tmpl); err != nil {
+	if err := r.getConfirmed(ctx, types.NamespacedName{Name: run.Spec.TemplateRef.Name, Namespace: run.Namespace}, &tmpl); err != nil {
 		if apierrors.IsNotFound(err) {
 			_, ferr := r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseFailed, "TemplateNotFound",
 				fmt.Sprintf("AgentTemplate %s not found in namespace %s", run.Spec.TemplateRef.Name, run.Namespace))
@@ -671,7 +702,7 @@ func (r *AgentRunReconciler) resolveRefs(
 	}
 
 	var pol sprooziv1alpha1.AgentPolicy
-	if err := r.Get(ctx, types.NamespacedName{Name: tmpl.Spec.PolicyRef.Name, Namespace: run.Namespace}, &pol); err != nil {
+	if err := r.getConfirmed(ctx, types.NamespacedName{Name: tmpl.Spec.PolicyRef.Name, Namespace: run.Namespace}, &pol); err != nil {
 		if apierrors.IsNotFound(err) {
 			_, ferr := r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseFailed, "PolicyNotFound",
 				fmt.Sprintf("AgentPolicy %s referenced by AgentTemplate %s not found in namespace %s",
@@ -682,7 +713,7 @@ func (r *AgentRunReconciler) resolveRefs(
 	}
 
 	var rt sprooziv1alpha1.AgentRuntime
-	if err := r.Get(ctx, types.NamespacedName{Name: tmpl.Spec.RuntimeRef.Name, Namespace: run.Namespace}, &rt); err != nil {
+	if err := r.getConfirmed(ctx, types.NamespacedName{Name: tmpl.Spec.RuntimeRef.Name, Namespace: run.Namespace}, &rt); err != nil {
 		if apierrors.IsNotFound(err) {
 			_, ferr := r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseFailed, "RuntimeNotFound",
 				fmt.Sprintf("AgentRuntime %s referenced by AgentTemplate %s not found in namespace %s",
@@ -846,6 +877,9 @@ func (r *AgentRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return obj.GetLabels()[k8sresources.ManagedByLabel] == k8sresources.ManagedByValue
 	})
 
+	if err := r.setupDeletedRunRelease(mgr, managedBySproozi); err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(ctrlcontroller.Options{
 			// One reconciler at a time keeps admission counts and FIFO order

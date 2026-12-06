@@ -166,10 +166,10 @@ type next struct {
 // it names, come from here, so the advice and the refusals cannot disagree.
 var nextSteps = map[step]next{
 	stepImporting: {
-		// rm refuses an unfinished pull (ADR 0037): if the source recorded a
-		// claim whose reply was lost, only this entry can repeat it.
-		refuses: []string{ActionResume, ActionAttach, ActionStop, ActionMove, ActionRecover, ActionCancel,
-			ActionRemove},
+		// rm repeats the pull's claim and removes the entry only when the
+		// source refuses it (removeUnfinishedPull): if the source recorded a
+		// claim whose reply was lost, only this entry can repeat it (ADR 0037).
+		refuses: []string{ActionResume, ActionAttach, ActionStop, ActionMove, ActionRecover, ActionCancel},
 		problem: func(id string, _ state) string {
 			return fmt.Sprintf("is still being pulled; finish with \"sproozi pull %s\" first", id)
 		},
