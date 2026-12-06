@@ -386,15 +386,15 @@ The time term means cancelling while the model reasons, where its output is
 hidden, still pays for that reasoning.
 
 Under a cost cap, one case is not estimated. When the stream has already
-reported a non-zero count of tokens in any category, whether input, cache read,
-five-minute or one-hour cache write, or output, and the model's pricing has no
-rate for that category, the call is charged its
+reported, or the estimate counts, a non-zero number of tokens in any category,
+whether input, cache read, five-minute or one-hour cache write, or output, and
+the model's pricing has no rate for that category, the call is charged its
 [whole reservation](#unverifiable-calls), as it would be if it had completed
-([ADR 0078](../adr/0078-an-interrupted-model-call-that-cannot-be-priced-is-charged-its-reservation.md)).
-A call that has reported no usage yet is estimated. The input, cache-read and
-output rates are required in the pricing file, so in practice the missing rate
-is a cache write: add both cache-write rates to the pricing file for every
-model that is used with prompt caching.
+([ADR 0081](../adr/0081-usage-a-models-price-cannot-price-is-never-free.md)).
+A call that has reported no usage yet is estimated if its estimate can be
+priced. The input, cache-read and output rates are required in the pricing
+file, so in practice the missing rate is a cache write: add both cache-write
+rates to the pricing file for every model that is used with prompt caching.
 
 For example, Claude Code sends a 200,000-byte request with `max_tokens`
 32,000, under a 300,000-token budget. `message_start` reports 1,500 input,
@@ -461,7 +461,7 @@ usage whose cost can't be priced.
 | `deadline` | The call reached its model call deadline. | None while the call waited for its budget (the 408 above); `provider` if a response that doesn't stream had arrived whole; otherwise `estimated`: the estimate. |
 | `gateway_restart` | The gateway stopped while the call ran or waited; see [gateway restarts](#gateway-restarts). A call that hadn't received its response headers gets a 503 (for OpenAI, code `gateway_stopping`). | None while the call waited for its budget or before the request was fully written; `provider` if a response that doesn't stream had arrived whole; otherwise `estimated`: the estimate. |
 | `upstream_error` | After the request was written: the headers didn't arrive in time, the connection failed, the provider sent nothing for 5 minutes, the stream ended without its terminal event and usage or with an error event, or a response had missing usage or the wrong content type; or a `response.failed` event, with or without usage. | `provider` for a `response.failed` event that carries usage; otherwise `estimated`: the estimate. |
-| `budget_cut` | An unbounded call's observed usage reached its reservation. | `reservation`: the whole reservation. |
+| `budget_cut` | An unbounded call's observed usage reached its reservation or, under a cost cap, can't be priced. | `reservation`: the whole reservation. |
 | `parse_limit` | A provider event, or a response that doesn't stream, exceeded 8 MiB. | `reservation`: the whole reservation. |
 
 `upstream_error` also appears as an error code, with a different meaning. A
@@ -561,7 +561,8 @@ and `costMicros`: what this call's own reservation held, 0 in a part of the
 budget with no limit, so calls settling in parallel can't distort it. The
 `detail` values are `request references input the gateway cannot size`,
 `provider event exceeded the parse limit`, `administrator pricing is
-unavailable` and, at a budget cut, `observed usage reached the reservation`.
+unavailable` (also at a budget cut whose usage can't be priced) and, at any
+other budget cut, `observed usage reached the reservation`.
 The audit record carries `usageSource` `reservation` and the charged units in
 `tokensUsed`. If the ledger refuses the charge, the gateway logs neither the
 charge nor these units; see [interrupted calls](#interrupted-calls) for the
@@ -595,7 +596,10 @@ request is self-contained and carries an output bound:
 - **Units:** the request's bytes plus its output bound. A token is at least one
   byte, so the bytes bound the input.
 - **Cost:** the request's bytes at the model's highest input or cache-write
-  rate, plus the output bound at the output rate.
+  rate, plus the output bound at the output rate. A cache-write rate the
+  pricing leaves out is not used. A request whose cost can't be computed,
+  because a rate it needs is missing or the cost is too large, reserves all
+  remaining capacity instead.
 
 Any other request reserves all remaining units and cost. That includes a
 request without an output bound, one that references input the gateway can't
@@ -652,7 +656,13 @@ nothing. It settles from the provider's usage when it completes, or is charged
 its whole reservation if interrupted. When an
 unbounded call's observed usage reaches its reservation, the gateway sends the
 protocol's error event, cancels the provider call and charges the whole
-reservation (audit `endReason` `budget_cut`). For OpenAI the event is:
+reservation (audit `endReason` `budget_cut`). Under a cost cap, observed usage
+the model's pricing can't price, such as cache-write tokens on a model with no
+cache-write rate, counts as reaching the reservation, so the call is cut as
+soon as the stream reports it, as settlement would charge it the whole
+reservation anyway ([ADR 0081](../adr/0081-usage-a-models-price-cannot-price-is-never-free.md)). An Anthropic call
+under a cost cap is unbounded only when its bounded reservation can't be
+priced, so this is rare. For OpenAI the event is:
 
 ```text
 event: error

@@ -89,7 +89,9 @@ func (d *Drain) Shutdown(ctx context.Context) error {
 // recovery is the charge for this call if its gateway stops without settling
 // it: the request bytes ÷ 4 for input and its whole maximum duration at R for
 // output, capped at its output bound. The ledger caps it at the reservation.
-// A request whose input cannot be sized is charged the whole reservation.
+// A request whose input cannot be sized is charged the whole reservation,
+// and one whose estimate the model's price cannot price is charged the whole
+// reservation in cost.
 func (c *modelCall) recovery() *budget.Recovery {
 	now := time.Now()
 	deadline, ok := c.ctx.Deadline()
@@ -108,7 +110,12 @@ func (c *modelCall) recovery() *budget.Recovery {
 	if c.plan.outputBound > 0 {
 		output = min(output, c.plan.outputBound)
 	}
-	units, cost, _ := c.usage(output)
+	units, cost, _, priced := c.usage(output)
+	if !priced {
+		// Usage the price cannot price is charged the whole reservation in
+		// cost, as settlement charges it.
+		cost = c.recoveryCap(c.limits.MaxCostMicros)
+	}
 	return &budget.Recovery{ExpiresAt: deadline.Add(recoveryMargin), Units: units, CostMicros: cost}
 }
 

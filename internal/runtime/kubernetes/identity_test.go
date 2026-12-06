@@ -119,7 +119,7 @@ func TestRevokeServiceAccountDeletes(t *testing.T) {
 		t.Fatalf("EnsureServiceAccount error: %v", err)
 	}
 
-	if err := kubernetes.RevokeServiceAccount(context.Background(), c, saName); err != nil {
+	if err := kubernetes.RevokeServiceAccount(context.Background(), c, c, saName); err != nil {
 		t.Fatalf("RevokeServiceAccount error: %v", err)
 	}
 
@@ -132,7 +132,7 @@ func TestRevokeServiceAccountDeletes(t *testing.T) {
 
 func TestRevokeServiceAccountNotFoundIsOK(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testScheme(t)).Build()
-	if err := kubernetes.RevokeServiceAccount(context.Background(), c, "sproozi-does-not-exist"); err != nil {
+	if err := kubernetes.RevokeServiceAccount(context.Background(), c, c, "sproozi-does-not-exist"); err != nil {
 		t.Errorf("RevokeServiceAccount on missing SA should not error: %v", err)
 	}
 }
