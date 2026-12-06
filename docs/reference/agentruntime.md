@@ -135,7 +135,12 @@ are checked when a run is admitted, not when the `AgentRuntime` is
 created, and again just before the run's Pod is built. A runtime that breaks
 any of them fails a queued run with reason `RuntimeInvalid` before it is admitted,
 so it never counts against a concurrency cap, and fails an admitted run that
-has no Pod yet when its Pod would be built. A run or session that already has
+has no Pod yet when its Pod would be built. The API server can still refuse a
+Pod that passes them, for example for a `hostPort` or an `Unconfined` seccomp
+profile under the `restricted` Pod Security level of `sproozi-agents`, or for a
+negative `ephemeralWorkspace.sizeLimit`. That refusal also fails the run with
+`RuntimeInvalid`, with the API server's message, when the Pod is created;
+until then the run is `Running` and counts against its caps. A run or session that already has
 its Pod is not failed with `RuntimeInvalid` when its runtime is edited to break
 a rule, or when the edit is reverted
 ([ADR 0077](../adr/0077-runtime-rules-gate-the-building-of-a-pod.md)). An edit

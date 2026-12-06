@@ -126,8 +126,8 @@ func gatewayRule(namespace, component string, port intstr.IntOrString) networkin
 }
 
 // RevokeNetworkPolicy deletes the named NetworkPolicy from AgentsNamespace.
-// Not-found is treated as success.
-func RevokeNetworkPolicy(ctx context.Context, c client.Client, npName string, expectedUID ...string) error {
+// Not-found is treated as success once live confirms it.
+func RevokeNetworkPolicy(ctx context.Context, c client.Client, live client.Reader, npName string, expectedUID ...string) error {
 	np := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      npName,
@@ -135,7 +135,7 @@ func RevokeNetworkPolicy(ctx context.Context, c client.Client, npName string, ex
 		},
 	}
 	var existing networkingv1.NetworkPolicy
-	if err := c.Get(ctx, client.ObjectKeyFromObject(np), &existing); err != nil {
+	if err := GetConfirmingAbsence(ctx, c, live, client.ObjectKeyFromObject(np), &existing); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}

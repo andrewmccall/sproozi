@@ -228,7 +228,10 @@ response bodies, headers, credentials or query strings.
 
 `outcome` follows the cause, not the HTTP status: an unsupported operation,
 method or query answered 403 is `refused_request`, and a budget refusal a
-handler answers 502 is `refused_budget`. `allowed` is unchanged by `outcome`
+handler answers 502 is `refused_budget`. A budget ledger the gateway cannot
+read or write is `unavailable` and, on every route, answered 503
+`budget_unavailable`
+([budget answers](agentpolicy.md#budget-answers)). `allowed` is unchanged by `outcome`
 and not always its opposite: a model call that ends while it waits for its
 budget because the gateway is stopping is `allowed` `true` with `outcome`
 `unavailable`, and a provider's own error is `allowed` `true` on OpenAI

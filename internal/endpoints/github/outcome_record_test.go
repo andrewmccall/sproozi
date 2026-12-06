@@ -188,9 +188,18 @@ func status(code int, body string) func(*http.Request) (*http.Response, error) {
 	return reply(code, "application/json", body)
 }
 
+// upstreamCalls names the upstream requests a case made, in order.
+func upstreamCalls(calls []string) string {
+	if len(calls) == 0 {
+		return "none"
+	}
+	return strings.Join(calls, " ")
+}
+
 // recordedGitHubUpstream answers each upstream request by its kind; replies
-// replaces the default answer of a kind.
-func recordedGitHubUpstream(replies map[string]func(*http.Request) (*http.Response, error)) *http.Client {
+// replaces the default answer of a kind. Each request's kind is appended to
+// calls, in order, when calls is not nil.
+func recordedGitHubUpstream(replies map[string]func(*http.Request) (*http.Response, error), calls *[]string) *http.Client {
 	const created = `{"number":42,"html_url":"https://github.com/andrewmccall/home-ops/pull/42",` +
 		`"head":{"ref":"sproozi/run-abc-uid/a","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},` +
 		`"base":{"ref":"main","repo":{"full_name":"andrewmccall/home-ops"}}}`
@@ -225,6 +234,9 @@ func recordedGitHubUpstream(replies map[string]func(*http.Request) (*http.Respon
 		case bytes.Contains(body, []byte("RepositoryInfo")):
 			kind = upstreamGraphQLRead
 		}
+		if calls != nil {
+			*calls = append(*calls, kind)
+		}
 		if reply, ok := replies[kind]; ok {
 			return reply(r)
 		}
@@ -235,26 +247,29 @@ func recordedGitHubUpstream(replies map[string]func(*http.Request) (*http.Respon
 	})}
 }
 
-// TestGitHubOutcomesAreRecorded records what a github.pullRequest route
-// replies, charges and audits for git, REST and GraphQL requests.
-func TestGitHubOutcomesAreRecorded(t *testing.T) {
+// recordedGrant is the run of the recorded cases, with a github.pull_request
+// budget of units when units is positive.
+func recordedGrant(units int64) *gateway.ExecutionGrant {
 	const capability = api.CapabilityGitHubPullRequest
-	const runUID = "run-abc-uid"
-	grant := func(units int64) *gateway.ExecutionGrant {
-		g := &gateway.ExecutionGrant{Execution: gateway.Reference{Backend: gateway.BackendKubernetes, Namespace: "agents", Name: "run-abc", UID: runUID},
-			Authority: gateway.Reference{Backend: gateway.BackendKubernetes, Namespace: "agents", Name: "run-abc-sa", UID: "sa-uid"},
-			Policy: gateway.PolicySnapshot{Name: "test-policy", Generation: 6, Spec: api.AgentPolicySpec{
-				AllowedCapabilities: []api.CapabilityKind{capability},
-				GitHubPullRequest: api.GitHubPullRequestScope{Repositories: []string{"andrewmccall/home-ops"},
-					AllowedBaseBranches: []string{"main"}},
-			}},
-			Template:     gateway.TemplateSnapshot{Name: "test-template"},
-			Capabilities: []api.CapabilityKind{capability}}
-		if units > 0 {
-			g.Policy.Spec.Budgets = map[api.CapabilityKind]api.EndpointBudget{capability: {MaxUnits: units}}
-		}
-		return g
+	g := &gateway.ExecutionGrant{Execution: gateway.Reference{Backend: gateway.BackendKubernetes, Namespace: "agents", Name: "run-abc", UID: "run-abc-uid"},
+		Authority: gateway.Reference{Backend: gateway.BackendKubernetes, Namespace: "agents", Name: "run-abc-sa", UID: "sa-uid"},
+		Policy: gateway.PolicySnapshot{Name: "test-policy", Generation: 6, Spec: api.AgentPolicySpec{
+			AllowedCapabilities: []api.CapabilityKind{capability},
+			GitHubPullRequest: api.GitHubPullRequestScope{Repositories: []string{"andrewmccall/home-ops"},
+				AllowedBaseBranches: []string{"main"}},
+		}},
+		Template:     gateway.TemplateSnapshot{Name: "test-template"},
+		Capabilities: []api.CapabilityKind{capability}}
+	if units > 0 {
+		g.Policy.Spec.Budgets = map[api.CapabilityKind]api.EndpointBudget{capability: {MaxUnits: units}}
 	}
+	return g
+}
+
+// TestGitHubOutcomesAreRecorded records what a github.pullRequest route
+// replies, charges, sends upstream and audits for git, REST and GraphQL
+// requests.
+func TestGitHubOutcomesAreRecorded(t *testing.T) {
 	failed := func(*http.Request) (*http.Response, error) { return nil, errors.New("dial failed") }
 	pkt := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 	zero := strings.Repeat("0", 40)
@@ -278,7 +293,6 @@ func TestGitHubOutcomesAreRecorded(t *testing.T) {
 	const git = "https://github.com/andrewmccall/home-ops.git"
 	const pulls = "https://api.github.com/repos/andrewmccall/home-ops/pulls"
 	const graphqlURL = "https://api.github.com/graphql"
-	key := runUID + "/" + string(capability)
 	cases := []struct {
 		name, method, target, body string
 		replies                    map[string]func(*http.Request) (*http.Response, error)
@@ -289,7 +303,7 @@ func TestGitHubOutcomesAreRecorded(t *testing.T) {
 		{name: "git/discovery served", method: http.MethodGet, target: git + "/info/refs?service=git-upload-pack", units: 5},
 		{name: "git/upload-pack served", method: http.MethodPost, target: git + "/git-upload-pack", body: "0000", units: 5},
 		{name: "git/receive-pack served", method: http.MethodPost, target: git + "/git-receive-pack",
-			body: push(zero, "refs/heads/sproozi/"+runUID+"/a"), units: 5},
+			body: push(zero, "refs/heads/sproozi/run-abc-uid/a"), units: 5},
 		{name: "git/receive-pack update refused", method: http.MethodPost, target: git + "/git-receive-pack",
 			body: push(strings.Repeat("c", 40), "refs/heads/main"), units: 5},
 		{name: "git/invalid git URL", method: http.MethodGet, target: "https://github.com/a/b/c.git/info/refs?service=git-upload-pack", units: 5},
@@ -310,8 +324,9 @@ func TestGitHubOutcomesAreRecorded(t *testing.T) {
 		{name: "rest/pull request query refused", method: http.MethodPost, target: pulls + "?head=x", body: restCreate, units: 5},
 		{name: "rest/pull request repository not permitted", method: http.MethodPost,
 			target: "https://api.github.com/repos/other/repo/pulls", body: restCreate, units: 5},
-		{name: "rest/budget exhausted at create", method: http.MethodPost, target: pulls, body: restCreate, units: 1, spent: 1},
-		{name: "rest/budget exhausted at read-back", method: http.MethodPost, target: pulls, body: restCreate, units: 1},
+		{name: "rest/budget exhausted", method: http.MethodPost, target: pulls, body: restCreate, units: 1, spent: 1},
+		{name: "rest/pull request served with the last unit", method: http.MethodPost, target: pulls, body: restCreate, units: 1},
+		{name: "rest/token unavailable", method: http.MethodPost, target: pulls, body: restCreate, tokenErr: true, units: 5},
 		{name: "rest/ledger unavailable", method: http.MethodPost, target: pulls, body: restCreate, units: 1, failingLedger: true},
 		{name: "rest/upstream transport error", method: http.MethodPost, target: pulls, body: restCreate,
 			replies: map[string]func(*http.Request) (*http.Response, error){upstreamRESTCreate: failed}, units: 5},
@@ -331,47 +346,87 @@ func TestGitHubOutcomesAreRecorded(t *testing.T) {
 		{name: "graphql/read budget exhausted", method: http.MethodPost, target: graphqlURL,
 			body: graphql(readDocument, readVariables("andrewmccall", "home-ops")), units: 1, spent: 1},
 		{name: "graphql/create served", method: http.MethodPost, target: graphqlURL, body: graphql(createDocument, createInput), units: 5},
-		{name: "graphql/create budget exhausted at resolve", method: http.MethodPost, target: graphqlURL,
+		{name: "graphql/create budget exhausted", method: http.MethodPost, target: graphqlURL,
 			body: graphql(createDocument, createInput), units: 1, spent: 1},
-		{name: "graphql/create budget exhausted at create", method: http.MethodPost, target: graphqlURL,
+		{name: "graphql/create served with the last unit", method: http.MethodPost, target: graphqlURL,
 			body: graphql(createDocument, createInput), units: 1},
-		{name: "graphql/create budget exhausted at read-back", method: http.MethodPost, target: graphqlURL,
-			body: graphql(createDocument, createInput), units: 2},
+		{name: "graphql/create ledger unavailable", method: http.MethodPost, target: graphqlURL,
+			body: graphql(createDocument, createInput), units: 1, failingLedger: true},
+		{name: "graphql/create token unavailable", method: http.MethodPost, target: graphqlURL,
+			body: graphql(createDocument, createInput), tokenErr: true, units: 5},
+		{name: "graphql/create repository resolves outside policy", method: http.MethodPost, target: graphqlURL,
+			body: graphql(createDocument, createInput), units: 5, replies: map[string]func(*http.Request) (*http.Response, error){
+				"graphql.resolve": status(200, `{"data":{"node":{"nameWithOwner":"other/repo"}}}`)}},
+		{name: "graphql/create read-back failed", method: http.MethodPost, target: graphqlURL,
+			body: graphql(createDocument, createInput), units: 5, replies: map[string]func(*http.Request) (*http.Response, error){
+				"graphql.readback": status(404, `{"message":"Not Found"}`)}},
 		{name: "graphql/create upstream non-2xx at create", method: http.MethodPost, target: graphqlURL,
 			body:    graphql(createDocument, createInput),
 			replies: map[string]func(*http.Request) (*http.Response, error){upstreamGraphQLCreate: status(502, `{"message":"Bad Gateway"}`)}, units: 5},
 	}
 	lines := make([]string, 0, len(cases))
 	for _, tc := range cases {
-		events := &recordedEvents{}
-		tracker := budget.NewTracker()
-		if tc.failingLedger {
-			tracker = budget.NewTrackerWithLedger(failingLedger{})
-		}
-		if tc.spent > 0 {
-			if err := tracker.Meter(key, api.EndpointBudget{MaxUnits: tc.spent}).Spend(context.Background(), tc.spent, 0); err != nil {
-				t.Fatal(err)
-			}
-		}
-		tokens := &githubgateway.FakeTokenProvider{GitHubToken: "ghs_recorded"}
-		if tc.tokenErr {
-			tokens.Err = errors.New("token unavailable")
-		}
-		handler := &githubgateway.Handler{Config: githubgateway.HandlerConfig{TokenProvider: tokens, AuditLogger: events,
-			GitBaseURL: "https://git.test", APIBaseURL: "https://api.test", HTTPClient: recordedGitHubUpstream(tc.replies)}}
-		route := gateway.Route{Capability: capability, Tier: audit.TierSemantic, Handler: handler,
-			Budgets: tracker, AuditLogger: events}
-		routes := gateway.Dispatcher{githubgateway.GitAuthority: route, githubgateway.APIAuthority: route}
-		before := ledgerReading(tracker, key)
-		var body io.Reader
-		if tc.body != "" {
-			body = strings.NewReader(tc.body)
-		}
-		req := httptest.NewRequest(tc.method, tc.target, body)
-		req.Header.Set("Authorization", "Bearer projected-run-token")
-		response := httptest.NewRecorder()
-		routes.ServeHTTP(response, req.WithContext(gateway.WithIdentity(req.Context(), grant(tc.units))))
-		lines = append(lines, outcomeLine(t, tc.name, response, before+" -> "+ledgerReading(tracker, key), events.taken()))
+		served := serveRecorded(t, recordedCase{method: tc.method, target: tc.target, body: tc.body, replies: tc.replies,
+			tokenErr: tc.tokenErr, units: tc.units, spent: tc.spent, failingLedger: tc.failingLedger})
+		ledger := served.before + " -> " + served.after + " | upstream: " + upstreamCalls(served.calls)
+		lines = append(lines, outcomeLine(t, tc.name, served.response, ledger, served.events))
 	}
 	compareRecorded(t, filepath.Join("testdata", "outcomes.txt"), lines)
+}
+
+// recordedCase is one workload request to the github.pull_request routes:
+// its run has a budget of units of which spent are used, and replies replaces
+// the default upstream answers.
+type recordedCase struct {
+	method, target, body string
+	replies              map[string]func(*http.Request) (*http.Response, error)
+	tokenErr             bool
+	units, spent         int64
+	failingLedger        bool
+}
+
+// recordedServe is what serving a recordedCase did: the reply, the ledger
+// before and after, the upstream requests in order and the audit events.
+type recordedServe struct {
+	response      *httptest.ResponseRecorder
+	before, after string
+	calls         []string
+	events        []audit.Event
+}
+
+// serveRecorded serves tc through the dispatcher, as the gateway does.
+func serveRecorded(t *testing.T, tc recordedCase) recordedServe {
+	t.Helper()
+	const capability = api.CapabilityGitHubPullRequest
+	key := "run-abc-uid/" + string(capability)
+	events := &recordedEvents{}
+	var calls []string
+	tracker := budget.NewTracker()
+	if tc.failingLedger {
+		tracker = budget.NewTrackerWithLedger(failingLedger{})
+	}
+	if tc.spent > 0 {
+		if err := tracker.Meter(key, api.EndpointBudget{MaxUnits: tc.spent}).Spend(context.Background(), tc.spent, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokens := &githubgateway.FakeTokenProvider{GitHubToken: "ghs_recorded"}
+	if tc.tokenErr {
+		tokens.Err = errors.New("token unavailable")
+	}
+	handler := &githubgateway.Handler{Config: githubgateway.HandlerConfig{TokenProvider: tokens, AuditLogger: events,
+		GitBaseURL: "https://git.test", APIBaseURL: "https://api.test", HTTPClient: recordedGitHubUpstream(tc.replies, &calls)}}
+	route := gateway.Route{Capability: capability, Tier: audit.TierSemantic, Handler: handler,
+		Budgets: tracker, AuditLogger: events}
+	routes := gateway.Dispatcher{githubgateway.GitAuthority: route, githubgateway.APIAuthority: route}
+	before := ledgerReading(tracker, key)
+	var body io.Reader
+	if tc.body != "" {
+		body = strings.NewReader(tc.body)
+	}
+	req := httptest.NewRequest(tc.method, tc.target, body)
+	req.Header.Set("Authorization", "Bearer projected-run-token")
+	response := httptest.NewRecorder()
+	routes.ServeHTTP(response, req.WithContext(gateway.WithIdentity(req.Context(), recordedGrant(tc.units))))
+	return recordedServe{response: response, before: before, after: ledgerReading(tracker, key), calls: calls, events: events.taken()}
 }
