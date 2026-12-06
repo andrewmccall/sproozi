@@ -33,6 +33,7 @@ import (
 	"strings"
 	"time"
 
+	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 )
@@ -397,8 +398,7 @@ type upstreamPullRequest struct {
 func (h *Handler) forwardPRCreate(w http.ResponseWriter, r *http.Request, e audit.Event, upstreamURL, token string, identity *gateway.ExecutionGrant, repo string) {
 	response, err := h.doUpstream(r, upstreamURL, token)
 	if err != nil {
-		e.Outcome = gateway.FailureOutcome(err)
-		h.deny(r.Context(), w, e, http.StatusBadGateway, "upstream request failed")
+		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "upstream request failed")
 		return
 	}
 	defer func() { _ = response.Body.Close() }()
@@ -428,10 +428,7 @@ func (h *Handler) forwardPRCreate(w http.ResponseWriter, r *http.Request, e audi
 		if readback != nil {
 			_ = readback.Body.Close()
 		}
-		if err != nil {
-			e.Outcome = gateway.FailureOutcome(err)
-		}
-		h.deny(r.Context(), w, e, http.StatusBadGateway, "pull request read-back failed")
+		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "pull request read-back failed")
 		return
 	}
 	readbackBody, err := io.ReadAll(io.LimitReader(readback.Body, 1<<20))
@@ -544,8 +541,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 
 	resp, err := h.doHTTP(upstream)
 	if err != nil {
-		e.Outcome = gateway.FailureOutcome(err)
-		h.deny(r.Context(), w, e, http.StatusBadGateway, "upstream request failed")
+		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "upstream request failed")
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -561,6 +557,20 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 	e.Allowed, e.Outcome = true, audit.Served
 	e.UpstreamStatus = resp.StatusCode
 	gateway.Record(r.Context(), h.Config.AuditLogger, e)
+}
+
+// denyFailure refuses a request whose upstream call failed with err, which
+// may be Spend's error: a budget the gateway could not account is answered
+// 503 budget_unavailable (ADR 0082), and anything else, a refused budget
+// included, with status and reason. A nil err is a reply that failed its
+// checks, refused with status and reason.
+func (h *Handler) denyFailure(ctx context.Context, w http.ResponseWriter, e audit.Event, err error, status int, reason string) {
+	if err == nil {
+		h.deny(ctx, w, e, status, reason)
+		return
+	}
+	gateway.RefuseText(ctx, w, h.Config.AuditLogger, e, gateway.UpstreamRefusal(api.CapabilityGitHubPullRequest, err,
+		gateway.Refusal{Status: status, Message: reason}))
 }
 
 // deny writes a plain-text HTTP error and logs a denied audit event.
