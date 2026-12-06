@@ -123,7 +123,7 @@ func TestTurnlessInitialVisitStopsWithoutCheckpoint(t *testing.T) {
 
 // Only a first visit stops without a checkpoint. One that bound a
 // conversation may, when its harness exited without proving that
-// conversation (ADR 0062); its receipt then never gains one. A resumed visit
+// conversation (ADR 0083); its receipt then never gains one. A resumed visit
 // always keeps one, and an unbound first visit never does.
 func TestStopWithoutCheckpointNeedsInitialVisit(t *testing.T) {
 	seals := map[api.CapabilityKind]budget.TrustedUsage{api.CapabilityModelInference: {Units: 1}}

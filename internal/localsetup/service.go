@@ -1,6 +1,7 @@
 package localsetup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,9 +34,13 @@ type ServiceStatus struct {
 }
 
 // ServiceState asks the control socket for its session list; an answer means
-// the gateway listeners and control socket are serving.
+// the gateway listeners and control socket are serving. The answer names the
+// service's own process: only the process that owns the state directory's
+// stores serves the owner-only socket. A service from an earlier release
+// names none; the service.pid file that release's "service start" wrote
+// names it instead.
 func ServiceState(ctx context.Context, l Layout, c home.Config) ServiceStatus {
-	status := ServiceStatus{Socket: home.SocketPath(c.Directory), Log: l.ServiceLog(), PID: readPID(l)}
+	status := ServiceStatus{Socket: home.SocketPath(c.Directory), Log: l.ServiceLog()}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	response, err := home.Call(ctx, status.Socket, home.Request{Action: home.ActionSessions})
@@ -47,6 +52,7 @@ func ServiceState(ctx context.Context, l Layout, c home.Config) ServiceStatus {
 		return status
 	}
 	status.Running = true
+	status.PID = cmp.Or(response.PID, readPID(l))
 	status.Proxy = response.OutgoingProxy
 	status.RestartPending = PendingRestart(l)
 	for _, s := range response.Sessions {
@@ -99,12 +105,10 @@ func StartService(ctx context.Context, l Layout, c home.Config, executable strin
 	if err = cmd.Start(); err != nil {
 		return ServiceStatus{}, fail("service", err, "")
 	}
-	pid := cmd.Process.Pid
+	// The copy that serves names itself to ServiceState; one that finds
+	// another service already owning the directory exits.
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	if err = privatefs.Replace(l.Root, filepath.Base(l.ServicePID()), []byte(strconv.Itoa(pid)+"\n")); err != nil {
-		return ServiceStatus{}, err
-	}
 	deadline := time.Now().Add(timeout)
 	for {
 		if status := ServiceState(ctx, l, c); status.Running {
@@ -135,8 +139,11 @@ func StopService(ctx context.Context, l Layout, c home.Config, leaveRunning bool
 		return status, fail("service", fmt.Errorf("%d session(s) are active: %s", len(status.Active), strings.Join(status.Active, ", ")),
 			"stop or cancel them first, or pass --leave-running to keep them running without the service")
 	}
+	// status.PID is from the answer just received, so the process signalled
+	// is the one serving now.
 	if status.PID <= 0 {
-		return status, fail("service", errors.New("the running service was not started by sproozi service start"), "stop it where it was started")
+		return status, fail("service", errors.New("the running service, from an earlier release, does not name its "+
+			"process and was not started by sproozi service start"), "stop it where it was started")
 	}
 	if err := terminate(status.PID); err != nil {
 		return status, fail("service", err, "")

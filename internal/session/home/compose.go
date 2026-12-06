@@ -284,7 +284,7 @@ func Open(c Config, log io.Writer) (_ *Service, err error) {
 		return nil, err
 	}
 	s := &Service{config: c, duration: duration, ledger: ledger, placements: map[string]session.Placement{}, log: log,
-		images: engine, sweepStop: make(chan struct{}), proxy: proxy}
+		sweepStop: make(chan struct{}), proxy: proxy}
 	s.logf("Outgoing proxy: %s\n", proxy)
 	defer func() {
 		if err != nil {
@@ -356,9 +356,6 @@ func (c configuredEngine) NetworkExists(ctx context.Context, name string) (bool,
 	}
 	return engine.NetworkExists(ctx, name)
 }
-
-// CheckDocker runs CheckDocker with the service's settings and engine.
-func (s *Service) CheckDocker(ctx context.Context) error { return checkDocker(ctx, s.config, s.images) }
 
 func checkDocker(ctx context.Context, c Config, images imageResolver) error {
 	if info, err := os.Stat(c.DockerBinary); err != nil || !info.Mode().IsRegular() {

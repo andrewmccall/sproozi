@@ -113,6 +113,11 @@ type fixture struct {
 // managed Kubernetes sessions use, which adds the projected token itself.
 var viaForwarder bool
 
+// fromLoginStore has copilot-github sign in from config.json as a login
+// store restores it, holding only the registry's SignInFields, instead of
+// from COPILOT_GITHUB_TOKEN (ADR 0049).
+var fromLoginStore bool
+
 func main() {
 	selected := flag.String("harness", "all", "all, claude-code, opencode, copilot or copilot-github")
 	output := flag.String("output", ".local/verification/harness-process.json", "evidence output path")
@@ -120,6 +125,9 @@ func main() {
 	flag.BoolVar(&viaForwarder, "forwarder", false,
 		"reach the gateway through the managed session's loopback forwarder (internal/nativeproxy) "+
 			"instead of a token in the proxy URL")
+	flag.BoolVar(&fromLoginStore, "login-store", false,
+		"copilot-github signs in from a config.json holding only its login store's members, "+
+			"with no token in its environment")
 	flag.Parse()
 	names := []string{claudeHarness, opencodeHarness, copilotHarness, copilotGitHub}
 	if *selected != "all" {
@@ -171,11 +179,21 @@ func main() {
 	}
 }
 
-func run(selected, scenario string, withTool, supervised bool) (result, error) {
-	out := result{Harness: selected, Scenario: scenario, ExitCode: -1, Mode: "stock", Proxy: "gateway"}
-	if supervised {
-		out.Mode = "supervised"
+// runMode names how the harness runs: under the supervisor, stock, or
+// stock signed in from a restored login store.
+func runMode(selected string, supervised bool) string {
+	switch {
+	case supervised:
+		return "supervised"
+	case fromLoginStore && selected == copilotGitHub:
+		return "login-store"
 	}
+	return "stock"
+}
+
+func run(selected, scenario string, withTool, supervised bool) (result, error) {
+	out := result{Harness: selected, Scenario: scenario, ExitCode: -1, Mode: runMode(selected, supervised),
+		Proxy: "gateway"}
 	binary := selected
 	switch selected {
 	case claudeHarness:
@@ -284,10 +302,14 @@ func run(selected, scenario string, withTool, supervised bool) (result, error) {
 	// As in the gateway binaries, the MCP authority route is AdmitSelected:
 	// the broker checks each named server's capability, and the control
 	// connection needs none.
+	forwards := ""
+	if selected == copilotGitHub {
+		forwards = model.ProviderCopilot
+	}
 	routes := gateway.Dispatcher{authority: {Capability: api.CapabilityModelInference,
 		Tier:               audit.TierSemantic,
 		Handler:            modelHandler,
-		ProviderCredential: selected == copilotGitHub,
+		ProviderCredential: forwards,
 		Budgets:            tracker},
 		"gateway.fixture:443": {Admission: gateway.AdmitSelected, Tier: audit.TierProtocol, AuditLogger: journal,
 			Handler: diagnose.NewControl(journal, http.HandlerFunc(func(w http.ResponseWriter,
@@ -487,7 +509,7 @@ func copilotAccountRoute(upstream *httptest.Server, tracker *budget.Tracker,
 	for _, prefix := range copilot.AccountPrefixes {
 		paths = append(paths, gateway.PathRoute{Prefix: prefix,
 			Route: gateway.Route{Capability: api.CapabilityModelInference, Tier: audit.TierSemantic, Handler: relay,
-				Budgets: tracker, AuditLogger: logger, ProviderCredential: true}})
+				Budgets: tracker, AuditLogger: logger, ProviderCredential: copilot.Name}})
 	}
 	return copilot.AccountAuthority, gateway.Route{Paths: paths}
 }
@@ -680,8 +702,14 @@ func clientCommand(directory, selected string, withTool bool, env []string) ([]s
 	case copilotGitHub:
 		// No bring-your-own-key provider: Copilot signs in to GitHub with its
 		// own token and calls Copilot's model API, which the gateway forwards.
-		env = append(env, "COPILOT_HOME="+filepath.Join(directory, "home", ".copilot"),
-			"COPILOT_GITHUB_TOKEN="+copilotFixtureToken, "COPILOT_AUTO_UPDATE=false")
+		env = append(env, "COPILOT_HOME="+filepath.Join(directory, "home", ".copilot"), "COPILOT_AUTO_UPDATE=false")
+		if fromLoginStore {
+			if env, err = restoredCopilotLogin(directory, env); err != nil {
+				return nil, nil, err
+			}
+		} else {
+			env = append(env, "COPILOT_GITHUB_TOKEN="+copilotFixtureToken)
+		}
 		args = []string{"--prompt", prompt, modelFlag, fixtureModel, outputFormatFlag, jsonFormat,
 			"--additional-mcp-config", "@" + filepath.Join(directory, "copilot-mcp.json"),
 			"--disable-builtin-mcps", "--allow-all", "--no-ask-user",
@@ -938,4 +966,42 @@ func startForwarder(gatewayURL string, ca []byte, directory string) (*nativeprox
 		return nil, err
 	}
 	return nativeproxy.Start(nativeproxy.Config{Gateway: endpoint, TokenPath: tokenPath, Trust: trust})
+}
+
+// restoredCopilotLogin writes Copilot's home as a managed session's starts
+// from its login store: config.json holding the fixture sign-in in the
+// registry's SignInFields alone, and settings.json letting Copilot keep its
+// token there. A gh that knows no token stands in for any on the machine,
+// which Copilot would otherwise prefer.
+func restoredCopilotLogin(directory string, env []string) ([]string, error) {
+	h, err := harness.Managed(harness.NativeCopilot)
+	if err != nil {
+		return nil, err
+	}
+	const login, host = "fixture", "https://github.com"
+	account := host + ":" + login
+	user := map[string]string{"host": host, "login": login}
+	members := map[string]any{"authTokens": map[string]any{account: map[string]string{"token": copilotFixtureToken}},
+		"copilotTokens": map[string]string{account: copilotFixtureToken}, "lastLoggedInUser": user,
+		"loggedInUsers": []any{user}}
+	restored := map[string]any{}
+	for _, name := range h.SignInFields {
+		value, ok := members[name]
+		if !ok {
+			return nil, fmt.Errorf("no fixture value for Copilot's sign-in member %s", name)
+		}
+		restored[name] = value
+	}
+	home := filepath.Join(directory, "home", ".copilot")
+	stub := filepath.Join(directory, "no-gh")
+	config, err := json.Marshal(restored)
+	if err == nil {
+		err = errors.Join(os.MkdirAll(home, 0o700), os.MkdirAll(stub, 0o700))
+	}
+	if err == nil {
+		err = errors.Join(os.WriteFile(filepath.Join(home, h.SignInFile), config, 0o600),
+			os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"storeTokenPlaintext":true}`), 0o600),
+			os.WriteFile(filepath.Join(stub, "gh"), []byte("#!/bin/sh\nexit 1\n"), 0o700))
+	}
+	return append(env, "PATH="+stub+string(os.PathListSeparator)+os.Getenv("PATH")), err
 }

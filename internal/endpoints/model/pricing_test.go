@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 )
 
 const (
@@ -17,12 +18,12 @@ const (
 )
 
 func TestPricingTableAccountsInputCachedInputAndOutput(t *testing.T) {
-	p := modelgateway.PricingTable{Models: map[string]modelgateway.ModelPrice{
-		"admin-model": {
+	p := modelgateway.PricingTable{Models: map[string]price.Price{
+		"admin-model": price.New(price.Rates{
 			InputMicrosPerMillionTokens:       2_000_000,
 			CachedInputMicrosPerMillionTokens: 1_000_000,
 			OutputMicrosPerMillionTokens:      5_000_000,
-		},
+		}),
 	}}
 	got, err := p.Cost("admin-model", 100, 40, 20)
 	if err != nil {
@@ -84,9 +85,11 @@ func TestLoadPricingTableAcceptsOptionalCacheWriteRates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	price := pricing.Models["claude-test"]
-	if price.CacheWrite5mMicrosPerMillionTokens != 2 || price.CacheWrite1hMicrosPerMillionTokens != 3 {
-		t.Fatalf("cache write rates = %+v", price)
+	rates := pricing.Models["claude-test"]
+	fiveMinutes, _ := rates.Rate(price.CacheWrite5m)
+	oneHour, _ := rates.Rate(price.CacheWrite1h)
+	if fiveMinutes != 2 || oneHour != 3 {
+		t.Fatalf("cache write rates = %d and %d", fiveMinutes, oneHour)
 	}
 }
 
@@ -132,8 +135,10 @@ func TestInstalledPricingCoversStockHarnessExampleModels(t *testing.T) {
 		}
 	}
 	sonnet := table.Models["claude-sonnet-4-5-20250929"]
-	if sonnet.InputMicrosPerMillionTokens != 3_000_000 || sonnet.OutputMicrosPerMillionTokens != 15_000_000 ||
-		sonnet.CachedInputMicrosPerMillionTokens != 300_000 || sonnet.CacheWrite5mMicrosPerMillionTokens != 3_750_000 {
-		t.Fatalf("Claude Sonnet 4.5 list price row = %+v", sonnet)
+	for category, want := range map[price.Category]int64{price.Input: 3_000_000, price.Output: 15_000_000,
+		price.CachedInput: 300_000, price.CacheWrite5m: 3_750_000} {
+		if got, _ := sonnet.Rate(category); got != want {
+			t.Errorf("Claude Sonnet 4.5 list price %s rate = %d, want %d", category, got, want)
+		}
 	}
 }

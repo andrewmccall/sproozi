@@ -25,7 +25,8 @@ purpose. Two reviews on 2026-10-21 found these gaps:
   granted `update` on every ConfigMap. The egress profiles, MCP registry, model
   pricing and auth mode are ConfigMaps in the same namespace. A compromised
   gateway could change them, and the change would become trusted configuration
-  on the next restart. [ADR 0023](0023-controller-writes-only-in-sproozi-agents.md)
+  on the next restart. ADR 0023, since replaced by
+  [ADR 0092](0092-the-controller-reaches-sandbox-objects-only-in-sproozi-agents.md),
   fixed the same shape for the controller.
 - **The executor had the same reach.** The remote executor example ran in
   `sproozi-system` with `get`, `create` and `update` on every ConfigMap there,
@@ -216,7 +217,7 @@ managed session ends cleanly.
 - [BudgetLedger reference](../reference/budgetledger.md),
   [Security hardening](../reference/security-hardening.md),
   [required Secrets and configuration](../reference/required-secrets-and-config.md)
-- [ADR 0023](0023-controller-writes-only-in-sproozi-agents.md),
+- [ADR 0092](0092-the-controller-reaches-sandbox-objects-only-in-sproozi-agents.md),
   [ADR 0026](0026-single-gateway-refresh-owner-with-recreate.md),
   [ADR 0057](0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md)
   (which also holds a cancelled registration's end)

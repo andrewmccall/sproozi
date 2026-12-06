@@ -115,6 +115,20 @@ before the control socket. Stopping the service refuses while sessions are
 active unless the user explicitly leaves them running. Session commands start
 an absent service for a provisioned installation.
 
+Corrected 2026-12-05: the PID file no longer names the service. Each
+`service start` wrote the PID of the copy it spawned, so two session
+commands that both found the service stopped could leave it naming the copy
+that exited because the other owned the state directory; `service stop` then
+refused to stop the running service, or signalled whatever process reused
+that PID. The service now names its own process in its answer to a session
+listing on the owner-only control socket, which only the process that owns
+the state directory's stores serves, and `service stop` signals that process
+as soon as it answers. `service start` writes no PID file. The file is read
+only for a running service of an earlier release, whose answer names no
+process. A service started by hand with `sproozi service run` is now
+stoppable too. Windows is unchanged: `service stop` cannot stop the service
+there.
+
 ### Shared agent files are a launch-time snapshot
 
 > Superseded by [ADR 0031](0031-user-profile-for-managed-sessions.md): the
@@ -188,6 +202,8 @@ not what it can reach.
 - Automatic setup does not run on Windows hosts.
 - Setup and `credentials add` restart the home daemon only when no session is
   active; otherwise they report that the restart is still needed.
+  Corrected 2026-12-05: the command is `credentials set`; there is no
+  `credentials add`.
 - Not yet implemented: an `uninstall` or purge command (the guide gives manual
   removal), removing a stored credential (a harness's gateway requires its
   key), verifying a `--build` source against a release manifest, and probing

@@ -22,7 +22,7 @@ func FallsBack(ctx context.Context, err error, onCaptureFailure Kept) bool {
 	return onCaptureFailure != 0 && ctx.Err() == nil && errors.Is(err, ErrUncapturable)
 }
 
-// Kept is what a stopped visit leaves its session (ADR 0062).
+// Kept is what a stopped visit leaves its session (ADR 0083).
 type Kept int
 
 const (

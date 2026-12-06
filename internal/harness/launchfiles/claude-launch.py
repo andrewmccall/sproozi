@@ -182,6 +182,10 @@ def read_all(descriptor):
     return data
 
 
+class UnboundedStore(ValueError):
+    """A login store that is not a bounded regular file inside its directory."""
+
+
 class LoginSync:
     """Keep Claude Code's login file and its login store the same (ADR 0049).
 
@@ -216,7 +220,7 @@ class LoginSync:
         if self.stored.is_symlink():
             directory = self.stored.parent.resolve()
             if directory not in self.stored.resolve().parents:
-                raise ValueError("Sign-in file links outside its directory")
+                raise UnboundedStore("Sign-in file links outside its directory")
         writable = True
         try:
             descriptor = os.open(self.stored, os.O_RDWR | os.O_CREAT, 0o600)
@@ -238,8 +242,21 @@ class LoginSync:
                 except BlockingIOError:
                     time.sleep(0.02)
             info = os.fstat(descriptor)
-            if not (info.st_mode & 0o170000 == 0o100000) or info.st_size > MAX_SIGN_IN_BYTES:
-                raise ValueError("Sign-in file is not a bounded regular file")
+            if not (info.st_mode & 0o170000 == 0o100000):
+                raise UnboundedStore("Sign-in file is not a regular file")
+            if info.st_size > MAX_SIGN_IN_BYTES:
+                # Reclaimed under the lock, as the supervisor does: only the
+                # marker is left, which the next sign-in replaces.
+                reason = "Sign-in file held %d bytes, over its bound" % info.st_size
+                if writable:
+                    try:
+                        os.pwrite(descriptor, STORE_MARKER, 0)
+                        os.ftruncate(descriptor, 1)
+                        os.fsync(descriptor)
+                        reason += "; emptied it for the next sign-in"
+                    except OSError as error:
+                        reason += ", and emptying it failed: " + str(error)
+                raise UnboundedStore(reason)
         except BaseException:
             os.close(descriptor)
             raise
@@ -284,7 +301,13 @@ class LoginSync:
                 raise ValueError("Native sign-in file is not a whole login")
             if changed and native is None and (stopping or self.native_out < SIGN_OUT_SYNCS):
                 return
-            descriptor, writable = self.open_store(deadline)
+            try:
+                descriptor, writable = self.open_store(deadline)
+            except UnboundedStore:
+                # Claude Code starts without a sign-in, as for an unfinished
+                # store; its own sign-in then replaces the store.
+                self.known = True
+                raise
             try:
                 stored = None
                 if descriptor is not None:

@@ -110,11 +110,12 @@ func (p *PodSandboxClient) EnsureManaged(ctx context.Context, run *api.AgentRun,
 	return p.ensurePod(ctx, pod, rt)
 }
 
-// useSessionLogin mounts the session's own named login's claim.
-func useSessionLogin(pod *corev1.Pod, binding *registry.Record) {
+// useSessionLogin mounts the session's own named login's claim. rt has
+// passed ValidateManagedHarness, so its harness is the session's.
+func useSessionLogin(pod *corev1.Pod, rt *api.AgentRuntime, binding *registry.Record) {
 	for i := range pod.Spec.Volumes {
 		if v := &pod.Spec.Volumes[i]; v.Name == signInVolume && v.PersistentVolumeClaim != nil {
-			v.PersistentVolumeClaim.ClaimName = LoginClaim(string(binding.Harness), binding.Login)
+			v.PersistentVolumeClaim.ClaimName = LoginClaim(rt, binding.Login)
 		}
 	}
 }
@@ -194,7 +195,7 @@ func BuildManagedPodSpec(run *api.AgentRun, rt *api.AgentRuntime, binding *regis
 		return nil, fmt.Errorf("%w: %w", ErrInvalidRuntime, err)
 	}
 	pod := BuildPodSpec(run, rt, run.Status.Identity.ServiceAccountName)
-	useSessionLogin(pod, binding)
+	useSessionLogin(pod, rt, binding)
 	pod.Finalizers = append(pod.Finalizers, ManagedWriterFenceFinalizer)
 	pod.Annotations = map[string]string{
 		"sessions.sproozi.com/registry-uid": binding.Reference.UID,

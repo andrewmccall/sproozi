@@ -63,6 +63,16 @@ pinned version is in `hack/clients/copilot/package.json`.
   `/login` stores its token in `config.json` without asking. Flags Sproozi
   owns, such as `--allow-all`, `--resume` and `--additional-mcp-config`, are
   refused as harness arguments.
+
+  Corrected 2026-12-05: the login store carries only `config.json`'s sign-in
+  and identity members (registry `SignInFields`), so the trust merged here,
+  and any setting Copilot writes to the file, stays in its session
+  ([ADR 0049](0049-named-logins-share-a-live-store.md)). `copilotTokens` and
+  `loggedInUsers` come from this record's evidence with 1.0.102 (below);
+  `authTokens` and `lastLoggedInUser` are names present in the pinned
+  1.0.105 runtime, and a signed-in `config.json` holds them beside the
+  first two. Which of the four Copilot reads at sign-in is not established
+  by this repository.
 - **One provider for each mechanism.** A gateway-held key runs Copilot
   offline in bring-your-own-key mode on the OpenAI route. A gateway-held
   GitHub token (`--token` locally, `nativeSession.signInToken` on Kubernetes)
@@ -154,6 +164,13 @@ gain GitHub account routes.
 GitHub continues to decide account permissions and MCP policy. Forward its
 successes and refusals unchanged. The gateway does not invent a permissive
 policy or log queries, credentials or policy bodies.
+
+Superseded in part 2026-12-05 by
+[ADR 0086](0086-a-gateway-held-copilot-token-serves-only-the-recorded-account-requests.md):
+the prefixes hold only with Copilot's own sign-in. Under a gateway-held GitHub
+token, which is the administrator's, the gateway serves exactly the four
+recorded requests, answers `/copilot_internal/user` from an allowlist of its
+fields, and refuses everything else, GitHub's Copilot token exchange first.
 
 Docker and Kubernetes mount the same two prefixes from the provider table.
 Tests use literal request paths independently of that table and verify that

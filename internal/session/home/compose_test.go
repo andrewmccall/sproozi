@@ -294,7 +294,7 @@ func TestCheckDockerNamesTheUnusableSetting(t *testing.T) {
 		if tc.change != nil {
 			tc.change(&fixed)
 		}
-		err := (&Service{config: fixed, images: tc.images}).CheckDocker(t.Context())
+		err := checkDocker(t.Context(), fixed, tc.images)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.want)) {
 			t.Errorf("got %v, want %q", err, tc.want)
 		}
@@ -302,7 +302,7 @@ func TestCheckDockerNamesTheUnusableSetting(t *testing.T) {
 	if runtime.GOOS != goosWindows {
 		missing := c
 		missing.DockerSocket = filepath.Join(filepath.Dir(c.DockerSocket), "absent.sock")
-		err := (&Service{config: missing, images: imageFixture{id: image}}).CheckDocker(t.Context())
+		err := checkDocker(t.Context(), missing, imageFixture{id: image})
 		if err == nil || err.Error() != "home: dockerSocket "+missing.DockerSocket+" does not exist; start Docker, "+
 			"or set dockerSocket to the engine's Unix socket" {
 			t.Errorf("missing socket: %v", err)
