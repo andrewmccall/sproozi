@@ -166,6 +166,9 @@ type retryError struct {
 	// newSession says the command created the session ID, so a repeat must
 	// name it too or it would start another session.
 	newSession bool
+	// remote is the cluster's flags, such as --remote, for a session in a
+	// cluster, so the check reaches the same cluster; empty for this machine.
+	remote string
 }
 
 func (e *retryError) Error() string {
@@ -173,8 +176,12 @@ func (e *retryError) Error() string {
 	if e.newSession {
 		flags = "--id " + e.id + " " + flags
 	}
-	return fmt.Sprintf("%v; the outcome is unknown: check with \"sproozi status %s\", and to try again repeat "+
-		"the command with %s", e.err, e.id, flags)
+	status := "sproozi status " + e.id
+	if e.remote != "" {
+		status += " " + e.remote
+	}
+	return fmt.Sprintf("%v; the outcome is unknown: check with \"%s\", and to try again repeat "+
+		"the command with %s", e.err, status, flags)
 }
 
 func (e *retryError) Unwrap() error { return e.err }
@@ -187,7 +194,7 @@ func explain(err error) string {
 	switch {
 	case errors.As(err, &retry):
 		return (&retryError{err: errors.New(explain(retry.err)), id: retry.id, operation: retry.operation,
-			newSession: retry.newSession}).Error()
+			newSession: retry.newSession, remote: retry.remote}).Error()
 	case errors.As(err, &down):
 		return down.Error()
 	case errors.Is(err, home.ErrControlUnavailable):

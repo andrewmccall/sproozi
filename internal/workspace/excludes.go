@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 )
 
 // CaptureLocal is Capture for a workspace on the user's own machine. It also
@@ -24,7 +26,7 @@ func CaptureLocal(ctx context.Context, root string, selectedIgnored []string, ma
 	if err != nil {
 		return nil, err
 	}
-	return capture(ctx, root, selectedIgnored, excludes, maxBytes)
+	return capture(ctx, root, selectedIgnored, excludes, maxBytes, nil)
 }
 
 // userExcludesFile resolves core.excludesFile as Git does for root: the
@@ -79,11 +81,15 @@ func configPath(ctx context.Context, scope ...string) (string, error) {
 	args = append(args, "--no-includes", "--type=path", "--get", "core.excludesFile")
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = os.TempDir()
-	out := &boundedBuffer{limit: 8192}
-	stderr := &boundedBuffer{limit: 4096}
+	out := &boundedio.Buffer{Max: 8192}
+	stderr := &boundedio.Buffer{Max: 4096, Truncate: true}
 	cmd.Stdout = out
 	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if out.Exceeded() {
+		return "", errors.New("workspace: core.excludesFile is longer than 8 KiB")
+	}
+	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
 			return "", nil // the key is not set

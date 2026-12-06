@@ -367,6 +367,9 @@ func loadStartupConfig() (*startupConfig, error) {
 			openAIKey: openAIKey, anthropicKey: anthropicKey, openAIToken: openAIToken, anthropicToken: anthropicToken,
 			copilotToken: copilotToken}))
 	}
+	if err := checkInspectedHostLimit(hosts, profiles); err != nil {
+		return nil, err
+	}
 	for name := range hosts {
 		if err := leaf.VerifyHostname(name); err != nil {
 			return nil, fmt.Errorf("gateway certificate in %s does not cover configured host %q: "+
@@ -399,6 +402,25 @@ func loadStartupConfig() (*startupConfig, error) {
 		modelDiagnostics:    os.Getenv(modelDiagnosticsEnv) == "true",
 		proxy:               proxy,
 	}, nil
+}
+
+// checkInspectedHostLimit refuses more inspected hosts than the transport
+// serves. Only the egress profiles can grow the set without bound, so the
+// error names them and how many hosts they contribute.
+func checkInspectedHostLimit(hosts map[string]bool, profiles *destination.ProfileStore) error {
+	if len(hosts) <= proxytransport.MaxInspectedHosts {
+		return nil
+	}
+	fromProfiles := map[string]bool{}
+	for _, dest := range profiles.Destinations() {
+		if hosts[dest.Host] {
+			fromProfiles[dest.Host] = true
+		}
+	}
+	return fmt.Errorf("the gateway inspects at most %d hosts, but this configuration needs %d, "+
+		"%d of them destination hosts in key profiles.json of %s: list at most %d destination hosts there",
+		proxytransport.MaxInspectedHosts, len(hosts), len(fromProfiles), egressProfilesSource,
+		proxytransport.MaxInspectedHosts-(len(hosts)-len(fromProfiles)))
 }
 
 // pruneModelHosts keeps the hosts each provider's credential needs and drops

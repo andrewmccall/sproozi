@@ -70,8 +70,9 @@ func (f *stallingStore) Sync() error {
 // session would take for a sign-out, and never a whole login that is
 // neither, as a longer login written part way over a shorter one could be.
 func TestStoreWriteNeverStopsInAStateAReaderActsOn(t *testing.T) {
-	copilotOld := "// Copilot settings\n{\"logged_in_users\":[\"a\"]}\n"
-	copilotNew := "// Copilot settings\n{\"logged_in_users\":[\"octocat\"],\"trustedFolders\":[\"/w\"]}\n"
+	// An earlier release's store, then the sign-in alone.
+	copilotOld := copilotHeader + `{"loggedInUsers":[{"login":"a"}],"trustedFolders":["/w"]}` + "\n"
+	copilotNew := `{"loggedInUsers":[{"login":"octocat"}]}`
 	for name, pair := range map[string][2]string{
 		"longer":        {`{"t":"aaaa"}`, `{"t":"bbbbbbbb"}`},
 		"shorter":       {`{"t":"bbbbbbbb"}`, `{"t":"aaaa"}`},

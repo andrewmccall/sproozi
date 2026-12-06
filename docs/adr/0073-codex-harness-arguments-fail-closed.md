@@ -44,7 +44,9 @@ forbids for contradicted records.
 1. **Fail closed, whatever the client's parser does.** The validator reads
    each override's key as a TOML dotted key: bare, basic (escapes decoded)
    and literal parts, with whitespace around each part and inside its quotes
-   trimmed before the comparison (`internal/harness/toml_key.go`). It refuses
+   trimmed before the comparison (`internal/nativeconfig/toml_key.go`; Corrected
+   2026-12-05: it moved there from `internal/harness`, and administrator Codex
+   options are now read with it too, against their own reserved keys). It refuses
    an override it cannot read, one with no `=`, an empty key, a controlled
    key, any key below one and any table that holds one. `-c=KEY=VALUE` is read
    as `-c KEY=VALUE`. Case is kept, since TOML keys are case-sensitive.
@@ -148,7 +150,7 @@ and is then read as decision 1 describes.
 
 - [Session commands: agent arguments](../reference/session-commands.md#agent-arguments)
 - `internal/harness/native_args.go` (`ValidateNativeArgs`,
-  `NativeArgsBounded`, `codexConfigOverride`), `internal/harness/toml_key.go`,
+  `NativeArgsBounded`, `codexConfigOverride`), `internal/nativeconfig/toml_key.go`,
   `internal/session/rules.go`, `internal/session/coordinator.go`
 - Records: `internal/harness/testdata/registry-outcomes.json`,
   `cmd/native-session/testdata/launch-arguments.json`

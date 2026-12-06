@@ -107,7 +107,10 @@ func (o *Owner) stop(ctx context.Context, id, operation string) (View, error) {
 
 // bindStop binds a stop operation to the session's current execution and
 // saves the record; the caller holds the session's lock. A replay names the
-// execution the operation was bound to.
+// execution the operation was bound to. A session already stopped has
+// nothing to stop: its execution is named without binding, so repeated
+// stops never spend the session's operations, and finalizing it records
+// nothing.
 func (o *Owner) bindStop(r *record, operation string) (string, error) {
 	if r.Transfer != "" || operation == r.Intent.RequestID {
 		return "", &profile.Rejection{Code: profile.CodeConflict}
@@ -124,6 +127,9 @@ func (o *Owner) bindStop(r *record, operation string) (string, error) {
 		return "", &profile.Rejection{Code: profile.CodeConflict}
 	} else if err != nil {
 		return "", err
+	}
+	if rec.Phase == session.PhaseIdle {
+		return r.Current, nil
 	}
 	if len(r.Operations) >= maxOperations {
 		return "", &profile.Rejection{Code: profile.CodeOperationsFull}
@@ -177,11 +183,15 @@ func (o *Owner) Resume(ctx context.Context, id, operation, maxDuration string) (
 		o.wake(id)
 		return o.entryView(entry{current: &r})
 	}
+	if o.bindingChanged(r) != "" {
+		// Its view's problem says why, and that a pull continues it.
+		return View{}, &profile.Rejection{Code: profile.CodeConflict}
+	}
 	rec, err := o.execution(r)
 	if err != nil {
 		return View{}, err
 	}
-	if rec == nil || rec.Phase != session.PhaseIdle || rec.PendingOperation != "" || rec.CancelOperation != "" {
+	if rec == nil || rec.Phase != session.PhaseIdle {
 		return View{}, &profile.Rejection{Code: profile.CodeConflict}
 	}
 	if len(r.Executions) >= maxExecutions {
@@ -331,6 +341,10 @@ func (o *Owner) Attach(ctx context.Context, id string) (*Attachment, error) {
 	if stopped, err := o.settleExit(ctx, id); err != nil {
 		return nil, err
 	} else if stopped {
+		return nil, &profile.Rejection{Code: profile.CodeConflict}
+	}
+	if o.bindingChanged(r) != "" {
+		// A visit started under another binding takes no more input.
 		return nil, &profile.Rejection{Code: profile.CodeConflict}
 	}
 	rec, err := o.execution(r)

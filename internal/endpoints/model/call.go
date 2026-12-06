@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/budget"
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
 )
 
@@ -66,6 +68,7 @@ const (
 // Reasons logged with "Charged model reservation in full".
 const (
 	reasonUnsizable   = "request references input the gateway cannot size"
+	reasonProviderRun = "request enables a tool the provider runs itself"
 	reasonParseLimit  = "provider event exceeded the parse limit"
 	reasonBudgetCut   = "observed usage reached the reservation"
 	reasonUnpriced    = "administrator pricing is unavailable"
@@ -76,6 +79,14 @@ const (
 	contentField      = "content"
 	sseFormat         = "sse"
 	typeField         = "type"
+	messagesField     = "messages"
+	outputField       = "output"
+	maxTokensField    = "max_tokens"
+	messageType       = "message"
+	customToolType    = "custom"
+	functionType      = "function"
+	systemField       = "system"
+	refusalType       = "refusal"
 )
 
 // reservationPlan is what one request reserves. A bounded plan holds the
@@ -88,42 +99,76 @@ type reservationPlan struct {
 	// sizable is false when the request references input that its bytes do
 	// not contain, so no estimate can bound an interrupted call.
 	sizable bool
+	// providerRun is true when the request enables a tool the provider runs
+	// itself: its results become input the request bytes do not hold, so an
+	// interrupted call is charged its whole reservation, as an unsizable one
+	// is. Unlike an unsizable call it can still meet a budget cut, because
+	// what the gateway observes is a lower bound on its usage.
+	providerRun bool
 }
 
-// planReservation bounds a self-contained request with an output bound. A
-// token is at least one byte, so request bytes bound its input.
-func (h *Handler) planReservation(body []byte, limits sprooziv1alpha1.EndpointBudget) reservationPlan {
-	plan := reservationPlan{outputBound: requestTokenEstimate(body), sizable: !unsizableReference(body)}
-	plan.bounded = plan.sizable && plan.outputBound > 0 && !providerTools(body)
-	if !plan.bounded {
-		return reservationPlan{outputBound: plan.outputBound, sizable: plan.sizable}
+// planReservation bounds a self-contained request whose content is all text
+// (see operation) and that carries its operation's output bound. Each byte
+// of text is at most one input token, so the reservation is the request bytes,
+// the provider's tool prompt when it carries tools, and the output bound. It
+// refuses an output bound that cannot be added to them, which no reservation
+// or estimate of the call could hold.
+func (h *Handler) planReservation(body []byte, path string, limits sprooziv1alpha1.EndpointBudget) (reservationPlan, error) {
+	op := operations[path]
+	var request map[string]json.RawMessage
+	textSized, tools := json.Unmarshal(body, &request) == nil, false
+	if textSized {
+		textSized, tools = op.textSized(request)
 	}
-	plan.units = int64(len(body)) + plan.outputBound
+	input := int64(len(body))
+	if tools {
+		input += op.toolPrompt
+	}
+	outputBound, field := requestTokenEstimate(body, op.outputBounds)
+	if outputBound > math.MaxInt64-input {
+		return reservationPlan{}, fmt.Errorf("request body field %s is too large", field)
+	}
+	unbounded := reservationPlan{outputBound: outputBound, sizable: !unsizableReference(body),
+		providerRun: providerTools(body)}
+	if !unbounded.sizable || unbounded.providerRun || !textSized || outputBound <= 0 {
+		return unbounded, nil
+	}
+	plan := reservationPlan{units: input + outputBound, outputBound: outputBound, bounded: true, sizable: true}
 	if limits.MaxCostMicros > 0 {
-		price := h.price(requestModel(body))
-		input := max(price.InputMicrosPerMillionTokens, price.CacheWrite5mMicrosPerMillionTokens,
-			price.CacheWrite1hMicrosPerMillionTokens)
-		cost, err := priceTokens(int64(len(body)), input, plan.outputBound, price.OutputMicrosPerMillionTokens)
+		modelPrice := h.price(requestModel(body))
+		cost, err := modelPrice.Cost(price.Tokens{Category: highestInputRate(modelPrice), Count: input},
+			price.Tokens{Category: price.Output, Count: outputBound})
 		if err != nil || cost <= 0 {
-			return reservationPlan{outputBound: plan.outputBound, sizable: plan.sizable}
+			return unbounded, nil
 		}
 		plan.costMicros = cost
 	}
-	return plan
+	return plan, nil
 }
 
-func (h *Handler) price(model string) ModelPrice {
+// highestInputRate is the input-side category the price rates highest of
+// input and the cache-write rates it states: a bounded reservation prices
+// the request's bytes at it. A cache-write rate the price does not state
+// cannot be the highest; a cache write in that category is unpriced, which
+// settlement charges the whole reservation.
+func highestInputRate(p price.Price) price.Category {
+	highest := price.Input
+	for _, c := range []price.Category{price.CacheWrite5m, price.CacheWrite1h} {
+		rate, ok := p.Rate(c)
+		if current, _ := p.Rate(highest); ok && rate > current {
+			highest = c
+		}
+	}
+	return highest
+}
+
+// price is the model's price, which states no rate when the table has no
+// row for the model.
+func (h *Handler) price(model string) price.Price {
 	if h.Config.Pricing == nil {
-		return ModelPrice{}
+		return price.Price{}
 	}
 	return h.Config.Pricing.Models[model]
-}
-
-// priceTokens prices input and output tokens, rounding up to a micro-dollar.
-func priceTokens(input, inputRate, output, outputRate int64) (int64, error) {
-	numerator := new(big.Int).Mul(big.NewInt(input), big.NewInt(inputRate))
-	numerator.Add(numerator, new(big.Int).Mul(big.NewInt(output), big.NewInt(outputRate)))
-	return roundedCost(numerator)
 }
 
 // unsizableReference reports whether a request names input that its bytes do
@@ -143,7 +188,7 @@ func unsizableReference(body []byte) bool {
 			}
 		}
 	}
-	for _, key := range []string{"messages", "input", "system"} {
+	for _, key := range []string{messagesField, "input", systemField} {
 		var content any
 		if json.Unmarshal(request[key], &content) == nil && referencesContent(content) {
 			return true
@@ -162,7 +207,7 @@ func referencesContent(value any) bool {
 		if contentReference(v) {
 			return true
 		}
-		for _, key := range []string{contentField, "output"} {
+		for _, key := range []string{contentField, outputField} {
 			if referencesContent(v[key]) {
 				return true
 			}
@@ -425,8 +470,8 @@ func (c *modelCall) copy(body io.Reader) {
 				return
 			}
 		case <-tick.C:
-			if c.stream && c.overReservation() {
-				c.cut()
+			if why := c.overReservation(); c.stream && why != "" {
+				c.cut(why)
 				return
 			}
 		case <-idle.C:
@@ -608,8 +653,8 @@ func (c *modelCall) relayEvent(raw []byte) bool {
 		}
 		return ok
 	}
-	if c.overReservation() {
-		c.cut()
+	if why := c.overReservation(); why != "" {
+		c.cut(why)
 		return false
 	}
 	if !c.write(raw) {
@@ -639,7 +684,7 @@ func (c *modelCall) completion() ending {
 	return ending{kind: endingUsage, reason: reason, usage: usage}
 }
 
-// reported is the exact usage the stream has reported so far; a response
+// reported is the usage the stream has reported so far; a response
 // that does not stream reports none before it ends.
 func (c *modelCall) reported() (anthropicUsage, bool, bool) {
 	if c.events != nil {
@@ -653,14 +698,15 @@ func anthropicResponseUsage(usage anthropicUsage) responseUsage {
 	return responseUsage{Usage: &tokenUsage{TotalTokens: &usage.Total, PromptTokens: &input, CompletionTokens: &usage.Output}}
 }
 
-// cut ends a stream whose running estimate reached its reservation: the
-// workload receives the protocol's error event, the provider call is
-// cancelled and the reservation is charged.
-func (c *modelCall) cut() {
+// cut ends a stream whose running estimate reached its reservation, or
+// whose usage cannot be priced, for why: the workload receives the
+// protocol's error event, the provider call is cancelled and the reservation
+// is charged.
+func (c *modelCall) cut(why string) {
 	c.cancelUpstream()
 	c.write([]byte(c.events.cutEvent()))
-	c.observeFailure(reasonBudgetCut)
-	c.end(ending{kind: endingCut})
+	c.observeFailure(why)
+	c.end(ending{kind: endingCut, detail: why})
 }
 
 func (c *modelCall) observeFailure(reason string) {
@@ -669,36 +715,48 @@ func (c *modelCall) observeFailure(reason string) {
 	}
 }
 
-// overReservation reports whether an unbounded call's observed usage reached
-// what it reserved, in either limited dimension. Observed usage is the
-// estimate's input plus the visible output bytes ÷ 4. The time floor prices
-// only an interrupt. A bounded call is never cut: its reservation covers its
-// input and the output bound the provider enforces, and usage above it
-// settles as exceeded.
-func (c *modelCall) overReservation() bool {
+// overReservation reports why an unbounded call must be cut, or "" when it
+// runs on. It is cut when its observed usage reached what it reserved, in
+// either limited dimension, or when, under a cost cap, that usage cannot be
+// priced. Observed usage is the estimate's input plus the visible output
+// bytes ÷ 4. The time floor prices only an interrupt. Usage the model's price
+// has no rate for counts as reaching the reservation, because settlement and
+// an interrupt charge it the whole reservation; read as free it would let the
+// provider bill on past the cap. A bounded call is never cut: its reservation
+// covers its input and the output bound the provider enforces, and usage
+// above it settles as exceeded.
+func (c *modelCall) overReservation() string {
 	if c.reservation == nil || c.plan.bounded || c.phase != callRelaying || c.passthrough || !c.plan.sizable {
-		return false
+		return ""
 	}
 	heldUnits, heldCost := c.reservation.Held()
-	units, cost, _ := c.usage(ceilDiv(c.visible, inputBytesPerToken, 1))
-	return (heldUnits > 0 && units >= heldUnits) || (heldCost > 0 && cost >= heldCost)
+	units, cost, _, priced := c.usage(ceilDiv(c.visible, inputBytesPerToken, 1))
+	switch {
+	case !priced || c.reportedUsageUnpriced():
+		return reasonUnpriced
+	case (heldUnits > 0 && units >= heldUnits) || (heldCost > 0 && cost >= heldCost):
+		return reasonBudgetCut
+	}
+	return ""
 }
 
 // estimate is E for a call interrupted now, before the reservation cap.
 // Input is Anthropic's exact usage once message_start has arrived, and
 // otherwise the request bytes divided by inputBytesPerToken. Output is the
-// visible output bytes or the elapsed time at R tokens per second, whichever
-// is more, or Anthropic's exact output once message_delta has reported it,
-// never more than the request's output bound.
-func (c *modelCall) estimate() (units, costMicros int64, inputSource string) {
+// most of the visible output bytes, the elapsed time at R tokens per second
+// and the output the provider has reported so far, which is a lower bound.
+// Only output reported as the call's whole output, by a message_delta with a
+// stop_reason, replaces the estimate. Output is never more than the request's
+// output bound.
+func (c *modelCall) estimate() (units, costMicros int64, inputSource string, priced bool) {
 	rate := c.h.Config.OutputTokensPerSecond
 	if rate <= 0 {
 		rate = DefaultOutputTokensPerSecond
 	}
 	elapsed := max(c.now().Sub(c.startedAt), 0)
-	output := max(c.visible, ceilDiv(elapsed.Nanoseconds(), int64(time.Second), rate))
-	if reported, _, exactOutput := c.reported(); exactOutput {
-		// message_delta reported the exact output so far.
+	reported, _, finalOutput := c.reported()
+	output := max(c.visible, ceilDiv(elapsed.Nanoseconds(), int64(time.Second), rate), reported.Output)
+	if finalOutput {
 		output = reported.Output
 	}
 	if c.plan.outputBound > 0 {
@@ -709,8 +767,11 @@ func (c *modelCall) estimate() (units, costMicros int64, inputSource string) {
 
 // usage prices the call's input and the given output tokens. Input is
 // Anthropic's exact usage once message_start has arrived, and otherwise the
-// request bytes divided by inputBytesPerToken.
-func (c *modelCall) usage(output int64) (units, costMicros int64, inputSource string) {
+// request bytes divided by inputBytesPerToken. Under a cost cap, priced is
+// false when the cost cannot be computed: a non-zero count in a category the
+// model's price has no rate for, or a cost too large to hold. The cost is
+// then 0 and means nothing; callers charge such a call its whole reservation.
+func (c *modelCall) usage(output int64) (units, costMicros int64, inputSource string, priced bool) {
 	inputSource = inputFromRequest
 	input := ceilDiv(int64(len(c.body)), inputBytesPerToken, 1)
 	exact, exactInput, _ := c.reported()
@@ -718,24 +779,15 @@ func (c *modelCall) usage(output int64) (units, costMicros int64, inputSource st
 		input, inputSource = exact.Input+exact.CacheRead+exact.CacheWrite5m+exact.CacheWrite1h, inputFromProvider
 	}
 	units = input + output
-	if c.limits.MaxCostMicros > 0 {
-		price := c.h.price(requestModel(c.body))
-		categories := [][2]int64{{input, price.InputMicrosPerMillionTokens}}
-		if inputSource == inputFromProvider {
-			categories = [][2]int64{
-				{exact.Input, price.InputMicrosPerMillionTokens},
-				{exact.CacheRead, price.CachedInputMicrosPerMillionTokens},
-				{exact.CacheWrite5m, price.CacheWrite5mMicrosPerMillionTokens},
-				{exact.CacheWrite1h, price.CacheWrite1hMicrosPerMillionTokens},
-			}
-		}
-		numerator := new(big.Int).Mul(big.NewInt(output), big.NewInt(price.OutputMicrosPerMillionTokens))
-		for _, category := range categories {
-			numerator.Add(numerator, new(big.Int).Mul(big.NewInt(category[0]), big.NewInt(category[1])))
-		}
-		costMicros, _ = roundedCost(numerator)
+	if c.limits.MaxCostMicros <= 0 {
+		return units, 0, inputSource, true
 	}
-	return units, costMicros, inputSource
+	tokens := []price.Tokens{{Category: price.Input, Count: input}, {Category: price.Output, Count: output}}
+	if inputSource == inputFromProvider {
+		tokens = anthropicTokens(exact, output)
+	}
+	costMicros, err := c.h.price(requestModel(c.body)).Cost(tokens...)
+	return units, costMicros, inputSource, err == nil
 }
 
 // ceilDiv returns ceil(value × multiplier / divisor) for small non-negative values.
@@ -780,9 +832,9 @@ func (c *modelCall) settleProvider(usage responseUsage, anthropic anthropicUsage
 
 // settleInterrupted charges an interrupted call the estimate E, capped at its
 // reservation, or the whole reservation when the request's input cannot be
-// sized, an event outgrew the parser, or the stream reported tokens that the
-// model's price has no rate for, which is what a completed call is charged
-// for them.
+// sized, an event outgrew the parser, or the usage reported or estimated has
+// tokens that the model's price has no rate for, which is what a completed
+// call is charged for them.
 func (c *modelCall) settleInterrupted(reason string) {
 	if c.passthrough {
 		c.chargeReservation(endParseLimit, reasonParseLimit)
@@ -792,11 +844,15 @@ func (c *modelCall) settleInterrupted(reason string) {
 		c.chargeReservation(reason, reasonUnsizable)
 		return
 	}
-	if c.reportedUsageUnpriced() {
+	if c.plan.providerRun {
+		c.chargeReservation(reason, reasonProviderRun)
+		return
+	}
+	units, cost, inputSource, priced := c.estimate()
+	if !priced || c.reportedUsageUnpriced() {
 		c.chargeReservation(reason, reasonUnpriced)
 		return
 	}
-	units, cost, inputSource := c.estimate()
 	heldUnits, heldCost := c.reservation.Held()
 	if heldUnits > 0 {
 		units = min(units, heldUnits)

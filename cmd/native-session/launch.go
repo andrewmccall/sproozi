@@ -1,12 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -14,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
 )
@@ -152,9 +151,13 @@ func codexMigrationNotice(env []string) string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, codexExecutable, "debug", "models", "--bundled")
 	cmd.Env, cmd.Dir = env, workspace
-	var out bytes.Buffer
-	cmd.Stdout = &limitedWriter{w: &out, n: 8 << 20}
-	if err := cmd.Run(); err != nil {
+	out := &boundedio.Buffer{Max: 8 << 20}
+	cmd.Stdout = out
+	err := cmd.Run()
+	if out.Exceeded() {
+		err = fmt.Errorf("catalog %w of 8 MiB", boundedio.ErrExceeded)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "native-session: Codex model catalog unavailable; model upgrade prompts stay enabled:", err)
 		return ""
 	}
@@ -193,20 +196,6 @@ func migrationNotice(catalog []byte) (string, error) {
 }
 
 var modelSlug = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
-
-// limitedWriter keeps at most n bytes and reports an error beyond them.
-type limitedWriter struct {
-	w io.Writer
-	n int
-}
-
-func (l *limitedWriter) Write(p []byte) (int, error) {
-	if len(p) > l.n {
-		return 0, errors.New("output exceeds limit")
-	}
-	l.n -= len(p)
-	return l.w.Write(p)
-}
 
 func codexArguments(c config, id string) []string {
 	encoded, _ := json.Marshal(c.Instructions)

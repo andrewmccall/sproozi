@@ -1,4 +1,4 @@
-package harness
+package nativeconfig
 
 import (
 	"fmt"
@@ -7,13 +7,13 @@ import (
 	"unicode/utf8"
 )
 
-// tomlDottedKey reads the TOML dotted key at the start of s: bare, basic
+// DottedKey reads the TOML dotted key at the start of s: bare, basic
 // ("...", with escapes) or literal ('...') parts joined by ".", with spaces
 // or tabs around each. It returns each part with its escapes decoded and its
 // surrounding whitespace trimmed, so that a spelling that differs only there
 // compares equal to the plain key, and the rest of s after the key. ok is
 // false when s does not start with a well-formed dotted key.
-func tomlDottedKey(s string) (parts []string, rest string, ok bool) {
+func DottedKey(s string) (parts []string, rest string, ok bool) {
 	i := 0
 	blank := func() {
 		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
@@ -69,9 +69,9 @@ func tomlDottedKey(s string) (parts []string, rest string, ok bool) {
 	}
 }
 
-// tomlQuote spells s as a TOML basic string, which tomlBasicString reads back
+// QuoteKeyPart spells s as a TOML basic string, which DottedKey reads back
 // as s.
-func tomlQuote(s string) string {
+func QuoteKeyPart(s string) string {
 	var out strings.Builder
 	out.WriteByte('"')
 	for _, r := range s {

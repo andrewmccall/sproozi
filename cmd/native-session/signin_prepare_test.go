@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ func startedAgainst(t *testing.T, stored string) *loginSync {
 	t.Helper()
 	store := testutil.PrivateDir(t)
 	write(t, filepath.Join(store, "config.json"), stored)
-	l := &loginSync{stored: filepath.Join(store, "config.json"),
+	l := &loginSync{stored: filepath.Join(store, "config.json"), fields: copilotEntry.SignInFields,
 		native:   filepath.Join(testutil.PrivateDir(t), "config.json"),
 		interval: syncsEvery, quit: make(chan struct{}), stopped: make(chan struct{}),
 		diagnostics: &lockedBuffer{}, wait: testSaveWait}
@@ -76,8 +77,9 @@ func TestPreparedSessionKeepsItsLoginInStep(t *testing.T) {
 	if _, _, err := prepareLaunch(plain, config{}, "", nil, l); err != nil {
 		t.Fatal(err)
 	}
-	write(t, l.native, refreshedR3)
-	for until := time.Now().Add(5 * time.Second); content(t, l.stored) != refreshedR3; time.Sleep(syncsEvery) {
+	write(t, l.native, copilotSignedIn)
+	shared := func() bool { return strings.Contains(content(t, l.stored), "gho_one") }
+	for until := time.Now().Add(5 * time.Second); !shared(); time.Sleep(syncsEvery) {
 		if time.Now().After(until) {
 			t.Fatalf("no periodic sync shared the sign-in: the store holds %q", content(t, l.stored))
 		}

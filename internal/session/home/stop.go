@@ -3,6 +3,7 @@ package home
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -54,8 +55,17 @@ func (s *Service) Stop(ctx context.Context, id, operation string) (Status, error
 			if previous.Action != ActionStop {
 				return Status{}, errors.New("home: stop operation intent conflicts")
 			}
-		} else if err = s.bindCatalogOperation(&r, operation, catalogOperation{Action: ActionStop}); err != nil {
-			return Status{}, err
+		} else {
+			// A stop that changes nothing replaces the session's earlier such
+			// stop, so repeated stops never fill its operations, and a replay
+			// of the latest is still refused after a resume. An earlier one is
+			// forgotten: after a resume it stops the resumed execution. An
+			// operation that changed something is never replaced.
+			unchanged := catalogOperation{Action: ActionStop}
+			maps.DeleteFunc(r.Operations, func(_ string, o catalogOperation) bool { return o == unchanged })
+			if err = s.bindCatalogOperation(&r, operation, unchanged); err != nil {
+				return Status{}, err
+			}
 		}
 		return s.catalogStatus(r)
 	}
