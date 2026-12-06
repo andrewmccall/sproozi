@@ -139,4 +139,4 @@ second enforcer to stop it.
   [ADR 0058](0058-lifecycle-records-declare-states-and-transitions.md),
   [ADR 0060](0060-no-state-waits-on-a-deadline-to-end.md),
   [ADR 0061](0061-a-stop-survives-an-interrupted-write.md),
-  [ADR 0062](0062-one-exit-rule-and-exits-over-the-wire.md)
+  [ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md)

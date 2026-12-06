@@ -340,7 +340,10 @@ amounts reserved and the [leases](#lease) that cover them. On Kubernetes each
 ledger is a [BudgetLedger](#budgetledger) resource in `sproozi-system`; the
 gateway deletes it once the run is gone, it is settled and it has not been
 written for `BUDGET_LEDGER_RETENTION` (seven days by default). The local
-service keeps ledgers in files. Also seen as: ledger, budget ConfigMap (the
+service keeps ledgers in files. A request whose ledger the gateway cannot read
+or write is answered 503 `budget_unavailable` on every route, never as an
+exhausted or denied budget; one whose managed account the ledger reports
+absent is refused. Also seen as: ledger, budget ConfigMap (the
 earlier storage).
 
 ### Allowance
@@ -365,17 +368,21 @@ Also seen as: forfeit, charged in full (charging the whole reservation).
 
 ### Bounded reservation
 
-A reservation sized from the request itself: its bytes plus its output bound
-in units and, under a cost limit, its bytes at the highest input rate plus the
-output bound at the output rate. Only a self-contained request with an output
-bound and no provider-run tools gets one, such as a Claude Code request with
-`max_tokens`. Bounded calls from one run can run in parallel. See
+A reservation sized from the request itself: its bytes, plus a fixed allowance
+for the provider's hidden tool prompt when it carries tools, plus its output
+bound in units and, under a cost limit, that input at the highest input rate
+plus the output bound at the output rate. Only a self-contained request whose
+content is all text, with an output bound and no provider-run tools, gets one,
+such as a Claude Code text request with `max_tokens`. An image, document,
+audio, a Responses reasoning item, an Anthropic-defined tool or an unknown content
+kind makes the call an [unbounded call](#unbounded-call). Bounded calls from one run can run in parallel. See
 [reservations and parallel calls](docs/guides/model-provider-auth.md#reservations-and-parallel-calls).
 
 ### Unbounded call
 
 A model call without a bounded reservation, because its request has no output
-bound, references input the gateway can't size or enables a provider-run tool.
+bound, has content that isn't text, references input the gateway can't size
+or enables a provider-run tool.
 It reserves all remaining units and cost, runs alone and can meet a budget
 cut, unless its request references input the gateway can't size: such a call
 is never cut. Under an allowance with neither limit it reserves nothing and
@@ -390,8 +397,9 @@ the whole request, before or after its response headers, such as by Esc, the
 model call deadline or a provider failure: input from Anthropic's reported
 usage or the request bytes ÷ 4, plus output as the larger of the visible
 output bytes, counted as one token each, and 250 tokens per second, capped at
-the output bound and the reservation. Anthropic's exact output replaces this
-once `message_delta` reports it. Calls refused before inference or while
+the output bound and the reservation, and never less than the output
+Anthropic's stream has reported so far. Anthropic's exact output replaces this
+once a `message_delta` with a `stop_reason` reports it. Calls refused before inference or while
 waiting for their budget, calls whose request never fully reached the
 provider and calls the provider answers with an error are free; see
 [calls that aren't charged](docs/guides/model-provider-auth.md#calls-that-arent-charged).
@@ -421,7 +429,7 @@ What the ledger charges an abandoned [lease](#lease) once it expires: the
 request bytes ÷ 4 at the plain input rate, plus the whole model call deadline
 at 250 output tokens a second, capped at the output bound and the
 reservation, or the whole reservation when the request references input the
-gateway can't size. It is an estimate, fixed when the call reserves. Unlike an
+gateway can't size or enables a provider-run tool. It is an estimate, fixed when the call reserves. Unlike an
 [estimated charge](#estimated-charge), it knows nothing of how the call went:
 no reported input or output, no visible output and no elapsed time, so it
 charges the whole deadline even for a call that ended sooner. The recovery is
@@ -433,7 +441,7 @@ reservation`, with no audit record.
 
 A model call whose usage the gateway can neither read from the provider nor
 estimate: an interrupted request that references input the gateway can't
-size, a response with an event over the 8 MiB parse limit, or, under a cost
+size or enables a provider-run tool, a response with an event over the 8 MiB parse limit, or, under a cost
 cap, one that reports a cost category the administrator didn't price. The
 gateway charges the whole reservation. See
 [unverifiable calls](docs/guides/model-provider-auth.md#unverifiable-calls).
@@ -441,7 +449,8 @@ gateway charges the whole reservation. See
 ### Budget cut
 
 The gateway ending an unbounded streaming model call whose observed usage, its
-input plus its visible output bytes ÷ 4, reached its reservation. Unlike an
+input plus its visible output bytes ÷ 4, reached its reservation, or, under a
+cost cap, has tokens in a category the model's pricing has no rate for. Unlike an
 estimated charge, which counts each visible byte as one token, the cut divides
 visible bytes by 4. Bounded calls are never cut, and neither are unbounded
 calls whose request references input the gateway can't size. The harness receives the
@@ -704,6 +713,14 @@ The saved conversation state and Git workspace of a stopped harness. It carries
 work, never permissions or credentials. See
 [ADR 0008](docs/adr/0008-selected-native-and-git-checkpoints.md).
 Also seen as: Sproozi checkpoint.
+
+### Left-out entry
+
+A working-tree entry, such as a symbolic link or a nested repository, that a
+stop's checkpoint does not hold because capture refuses it. The stop succeeds
+without it, and `stop`, `status` and `resume` list it. See
+[what a stopped visit keeps](docs/reference/native-control.md#what-a-stopped-visit-keeps).
+Also seen as: omitted entry (`omitted` in JSON and code).
 
 ### Finalized usage
 

@@ -722,3 +722,34 @@ func TestRegistryErrorsNameTheKeyAndTheName(t *testing.T) {
 		}
 	}
 }
+
+// A monetary cap on an MCP server, which has no trusted pricing, is a budget
+// refusal as on every endpoint: refused with the budget's reason before the
+// gateway connects upstream, not answered as an outage the workload retries.
+func TestMCPMonetaryCapIsRefusedAsABudgetLimit(t *testing.T) {
+	f := newFixture(t, func(g *gateway.ExecutionGrant) {
+		g.Policy.Spec.Budgets = map[api.CapabilityKind]api.EndpointBudget{docsCapability: {MaxUnits: 5, MaxCostMicros: 10}}
+	})
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+fixtureHost+":8443"+docsPath,
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	response, err := f.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusForbidden || !strings.Contains(string(body), budget.ErrNoMonetaryPricing.Error()) {
+		t.Fatalf("monetary cap answered %d %q, want 403 naming %q", response.StatusCode, body, budget.ErrNoMonetaryPricing)
+	}
+	if f.requests.Load() != 0 {
+		t.Fatalf("monetary cap opened %d upstream requests", f.requests.Load())
+	}
+	if recorded := f.audit.data(); !strings.Contains(recorded, `"outcome":"refused_budget"`) {
+		t.Fatalf("monetary cap recorded %s", recorded)
+	}
+}

@@ -54,7 +54,10 @@ func TestCopilotModelRoutesFollowItsMechanism(t *testing.T) {
 				}
 			}
 		}
-		forwards := tc.name == "sign-in"
+		forwards := ""
+		if tc.name == "sign-in" {
+			forwards = modelgateway.ProviderCopilot
+		}
 		for _, plan := range plans {
 			if route, ok := dispatch[plan]; ok && route.ProviderCredential != forwards {
 				t.Fatalf("%s: %s forwards the harness's credential: %v", tc.name, plan, route.ProviderCredential)

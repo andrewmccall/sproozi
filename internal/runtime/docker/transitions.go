@@ -147,7 +147,7 @@ func (r placementRecord) writerKnown() bool {
 }
 
 // kept is what the stop keeps, by the rule every placement shares
-// (session.StopKeeps, ADR 0062). On Docker, keeping the input and keeping the
+// (session.StopKeeps, ADR 0083). On Docker, keeping the input and keeping the
 // workspace both leave the record with no checkpoint: the session keeps the
 // one it had, or the workspace it started from.
 func (r placementRecord) kept(provesCompletion bool) (keep, onCaptureFailure session.Kept) {

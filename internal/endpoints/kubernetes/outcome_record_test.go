@@ -252,6 +252,8 @@ func TestKubernetesOutcomesAreRecorded(t *testing.T) {
 			units: 5, tracker: budget.NewTracker()},
 		{name: "mcp/tools/call budget exhausted", method: http.MethodPost, target: mcpURL, body: listPods("demo"), client: served(200, podList),
 			units: 1, tracker: budget.NewTracker(), spent: true},
+		{name: "mcp/tools/call ledger unavailable", method: http.MethodPost, target: mcpURL, body: listPods("demo"), client: served(200, podList),
+			units: 1, tracker: budget.NewTrackerWithLedger(failingLedger{})},
 		{name: "mcp/tools/call upstream non-2xx", method: http.MethodPost, target: mcpURL, body: listPods("demo"), client: served(500, `{"kind":"Status"}`),
 			units: 5, tracker: budget.NewTracker()},
 	}
