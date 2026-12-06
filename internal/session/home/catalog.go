@@ -23,7 +23,9 @@ import (
 	"github.com/andrewmccall/sproozi/internal/project"
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -315,25 +317,60 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 			return Status{}, err
 		}
 	}
-	e, err := source.Claim(ctx, id, operation, r.Original.Stopped.CheckpointDigest)
-	if err != nil {
-		return Status{}, err
-	}
-	if err = s.validateExport(e, id, operation); err != nil {
-		return Status{}, err
-	}
-	if !e.Claimed || e.ID != id || e.OperationID != operation || e.Harness != r.Original.Harness ||
-		!sameExportSource(e, r.Original) {
-		return Status{}, errors.New("home: source ownership acknowledgement conflicts")
-	}
-	r.Claimed = true
-	r.Original.Claimed = true
-	r.Original.Association, r.Original.CheckpointInfo = e.Association, e.CheckpointInfo
-	if err = s.saveCatalog(r); err != nil {
+	if err = s.claimPull(ctx, &r, source); err != nil {
 		return Status{}, err
 	}
 	return s.catalogStatus(r)
 }
+
+// claimPull asks r's source for the claim of its pull, with the pull's own
+// operation, and records it. A claim the source recorded with a lost reply
+// is replayed, so asking again is safe. The caller holds the session's lock.
+func (s *Service) claimPull(ctx context.Context, r *localSession, source WorkSource) error {
+	e, err := source.Claim(ctx, r.ID, r.Operation, r.Original.Stopped.CheckpointDigest)
+	if claimRefused(err) {
+		return &pullRefusedError{id: r.ID, err: err}
+	}
+	if err != nil {
+		return err
+	}
+	if err = s.validateExport(e, r.ID, r.Operation); err != nil {
+		return err
+	}
+	if !e.Claimed || e.ID != r.ID || e.OperationID != r.Operation || e.Harness != r.Original.Harness ||
+		!sameExportSource(e, r.Original) {
+		return errors.New("home: source ownership acknowledgement conflicts")
+	}
+	r.Claimed = true
+	r.Original.Claimed = true
+	r.Original.Association, r.Original.CheckpointInfo = e.Association, e.CheckpointInfo
+	return s.saveCatalog(*r)
+}
+
+// claimRefused reports the source's answer that it holds no claim this pull
+// could make or repeat: the session is gone, as after another machine pulled
+// it and its record was removed, or another pull holds it. A claim recorded
+// with a lost reply replays instead, so this pull can never finish.
+func claimRefused(err error) bool {
+	var answer *profile.RemoteError
+	return errors.As(err, &answer) && answer.Status != 0 &&
+		(answer.Code == profile.CodeInvalid || answer.Code == profile.CodeConflict)
+}
+
+// pullRefusedError is a pull whose claim the source refused for good. Its
+// copy here stays, since it may be the only one of the session's work, until
+// "sproozi rm" removes it.
+type pullRefusedError struct {
+	id  string
+	err error
+}
+
+func (e *pullRefusedError) Error() string {
+	return fmt.Sprintf("home: the cluster did not hand session %s over to this machine (%v), as when another "+
+		"machine pulled it first, so this machine's copy cannot run; \"sproozi rm %s\" removes it", e.id, e.err, e.id)
+}
+
+func (e *pullRefusedError) Is(target error) bool { return target == ErrRejected }
 
 func sameExportSource(a, b work.Export) bool {
 	// Metadata is derived from the exact validated artifact and may be added by
@@ -545,23 +582,28 @@ func (s *Service) resumeInput(r localSession, local runtimedocker.PlacementConfi
 }
 
 // checkpointInfo describes a stop's checkpoint: the bytes it carries, or the
-// catalogue's retained artifact. It is nil for a stop with no conversation.
-func (s *Service) checkpointInfo(stopped session.Stopped) (*checkpoint.Metadata, error) {
+// catalogue's retained artifact, and the working-tree entries its capture
+// left out, nil when none. Both are nil for a stop with no conversation.
+func (s *Service) checkpointInfo(stopped session.Stopped) (*checkpoint.Metadata, *workspace.Omissions, error) {
 	if stopped.CheckpointDigest == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	data := stopped.Checkpoint
 	if data == nil {
 		var err error
 		if data, err = s.catalogArtifact(stopped.CheckpointDigest); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	meta, err := checkpoint.Inspect(data, s.config.Local.MaxCheckpointBytes)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &meta, nil
+	omitted, err := checkpoint.Omitted(data, s.config.Local.MaxCheckpointBytes)
+	if err != nil || omitted.Count == 0 {
+		return &meta, nil, err
+	}
+	return &meta, &omitted, nil
 }
 
 // catalogStatus reports a session in its derived phase. A session whose
@@ -578,20 +620,20 @@ func (s *Service) catalogStatus(r localSession) (Status, error) {
 			return Status{}, err
 		}
 	}
-	info, err := s.checkpointInfo(committed)
+	info, omitted, err := s.checkpointInfo(committed)
 	if err != nil {
 		return Status{}, err
 	}
 	if current != nil && !st.stopped() {
 		status := executionStatus(*current)
-		status.Association, status.CheckpointInfo = r.Original.Association, info
+		status.Association, status.CheckpointInfo, status.Omitted = r.Original.Association, info, omitted
 		return status, nil
 	}
 	ownership := ownershipHome
 	if st.phase == PhaseImporting {
 		ownership = ownershipSource
 	}
-	return Status{Association: r.Original.Association, CheckpointInfo: info,
+	return Status{Association: r.Original.Association, CheckpointInfo: info, Omitted: omitted,
 		ID: r.ID, Ownership: ownership, ExecutionID: committed.Launch.ExecutionID,
 		AllocationID: committed.Launch.AllocationID, Incarnation: &committed.Incarnation,
 		Placement: committed.Launch.Placement, Phase: string(st.phase), Harness: committed.Launch.Harness,

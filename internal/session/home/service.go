@@ -61,12 +61,15 @@ type Service struct {
 	legacySwept atomic.Bool
 	// remoteMu guards remotes, workSources and the remote entries of
 	// placements, which a first move or pull through a context adds.
-	remoteMu    sync.RWMutex
-	remotes     map[string]*remote.Client
-	discover    func(context.Context, remote.Selection) (remote.Executor, error)
-	closeOnce   sync.Once
-	closeError  error
-	workSources map[string]WorkSource
+	remoteMu sync.RWMutex
+	remotes  map[string]*remote.Client
+	discover func(context.Context, remote.Selection) (remote.Executor, error)
+	// workSourceOf, when set, replaces the work catalogue an executor's
+	// client reaches; tests set it.
+	workSourceOf func(*remote.Client) WorkSource
+	closeOnce    sync.Once
+	closeError   error
+	workSources  map[string]WorkSource
 	// log receives the daemon's operator messages; nil discards them.
 	log io.Writer
 	// proxy describes the gateway's outgoing proxy, from the environment
@@ -90,14 +93,17 @@ type imageResolver interface {
 type Status struct {
 	project.Association
 	CheckpointInfo *checkpoint.Metadata `json:"checkpointInfo,omitempty"`
-	ID             string               `json:"id"`
-	ExecutionID    string               `json:"executionId,omitempty"`
-	AllocationID   string               `json:"allocationId,omitempty"`
-	Incarnation    *session.Incarnation `json:"incarnation,omitempty"`
-	Harness        harness.NativeKind   `json:"harness"`
-	Ownership      string               `json:"ownership"`
-	Phase          string               `json:"phase"`
-	Placement      string               `json:"placement,omitempty"`
+	// Omitted lists the working-tree entries the stop that captured
+	// CheckpointInfo left out of it, which a resume does not restore.
+	Omitted      *workspace.Omissions `json:"omitted,omitempty"`
+	ID           string               `json:"id"`
+	ExecutionID  string               `json:"executionId,omitempty"`
+	AllocationID string               `json:"allocationId,omitempty"`
+	Incarnation  *session.Incarnation `json:"incarnation,omitempty"`
+	Harness      harness.NativeKind   `json:"harness"`
+	Ownership    string               `json:"ownership"`
+	Phase        string               `json:"phase"`
+	Placement    string               `json:"placement,omitempty"`
 	// InitialStage repeats Phase for existing clients.
 	InitialStage string    `json:"initialStage"`
 	ThreadID     string    `json:"threadId,omitempty"`

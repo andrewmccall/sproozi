@@ -18,6 +18,7 @@ import (
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/harness"
 
 	"github.com/andrewmccall/sproozi/internal/workspace"
@@ -364,9 +365,13 @@ func (e *Engine) commandInput(ctx context.Context, input []byte, maxOutput int, 
 func (e *Engine) runCommand(ctx context.Context, input []byte, maxOutput int, args ...string) ([]byte, error) {
 	cmd := e.dockerCommand(ctx, args...)
 	cmd.Stdin = bytes.NewReader(input)
-	out, errout := &boundedOutput{limit: maxOutput}, &boundedOutput{limit: 4096, truncate: true}
+	out, errout := &boundedio.Buffer{Max: int64(maxOutput)}, &boundedio.Buffer{Max: 4096, Truncate: true}
 	cmd.Stdout, cmd.Stderr = out, errout
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if out.Exceeded() {
+		return nil, fmt.Errorf("docker fixed operation failed: output %w of %d bytes", boundedio.ErrExceeded, maxOutput)
+	}
+	if err != nil {
 		if detail := strings.TrimSpace(errout.String()); detail != "" {
 			return nil, fmt.Errorf("docker fixed operation failed: %w: %s", err, detail)
 		}
@@ -461,7 +466,7 @@ func (e *Engine) AttachNative(ctx context.Context, i Instance, input io.Reader, 
 		return err
 	}
 	cmd := e.dockerCommand(ctx, execCommand, "--interactive", i.ID, nativeCommandPath, string(harness.NativeAttach))
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, &boundedOutput{limit: 4096, truncate: true}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, &boundedio.Buffer{Max: 4096, Truncate: true}
 	if err = cmd.Run(); err != nil {
 		return errors.New("docker native attachment failed")
 	}

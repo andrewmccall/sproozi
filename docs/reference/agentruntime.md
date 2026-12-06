@@ -135,7 +135,12 @@ are checked when a run is admitted, not when the `AgentRuntime` is
 created, and again just before the run's Pod is built. A runtime that breaks
 any of them fails a queued run with reason `RuntimeInvalid` before it is admitted,
 so it never counts against a concurrency cap, and fails an admitted run that
-has no Pod yet when its Pod would be built. A run or session that already has
+has no Pod yet when its Pod would be built. The API server can still refuse a
+Pod that passes them, for example for a `hostPort` or an `Unconfined` seccomp
+profile under the `restricted` Pod Security level of `sproozi-agents`, or for a
+negative `ephemeralWorkspace.sizeLimit`. That refusal also fails the run with
+`RuntimeInvalid`, with the API server's message, when the Pod is created;
+until then the run is `Running` and counts against its caps. A run or session that already has
 its Pod is not failed with `RuntimeInvalid` when its runtime is edited to break
 a rule, or when the edit is reverted
 ([ADR 0077](../adr/0077-runtime-rules-gate-the-building-of-a-pod.md)). An edit
@@ -327,8 +332,17 @@ same harness.
 `clientConfig.nativeSession.model` selects the administrator's native model and
 is bounded to 128 bytes without NUL or line breaks. Empty uses the stock default.
 Codex also accepts `nativeSession.options`: at most 32 single-line
-`key=TOMLvalue` entries, each at most 4096 bytes. Keys use validated dotted bare
-or quoted segments; approved instructions and the update gate remain reserved.
+`key=TOMLvalue` entries, each at most 4096 bytes. Each key is read as a TOML
+dotted key, as a user's `-c` arguments are: bare, double-quoted (TOML escapes)
+or single-quoted parts, with spaces around them allowed; a key with an empty
+part or a control character, or an entry with no value, is refused. However it
+is spelled, a key cannot replace the approved instructions, the update gate
+(`check_for_update_on_startup`), the whole `mcp_servers` table or its
+`sproozi` control connection. Go string escapes that TOML lacks, such as
+`\x41`, are refused; how the pinned Codex reads such a key was not
+established. A `projects.*` option replaces the folder-trust entry Sproozi
+writes for the workspace and can leave an unattended session waiting at
+Codex's trust prompt.
 Claude Code and Copilot reject Codex options. `nativeSession.signInToken: true`
 says the gateway holds a sign-in token for the harness's provider rather than
 an API key; only Copilot's launch changes, calling its plan's service with the

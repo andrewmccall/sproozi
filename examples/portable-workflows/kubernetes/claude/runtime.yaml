@@ -112,7 +112,9 @@ spec:
   retentionTTL: 1h
 ---
 # The executor's instructionDigest (profile.json) is the SHA-256 of these
-# exact instructions; change both together.
+# exact instructions; change both together. Sessions started before then
+# start no more work, but can still be stopped, cancelled, pulled and
+# removed (docs/reference/remote-executors.md).
 apiVersion: sproozi.com/v1alpha1
 kind: AgentTemplate
 metadata:

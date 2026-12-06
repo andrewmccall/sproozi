@@ -78,14 +78,22 @@ does not rewrite an already admitted remote visit; its saved grant remains
 subject to current placement policy. Configuration is loaded on service startup.
 After membership removal, public
 reads/admission are denied. The trusted owner still cancels unresolved writers
-on restart, independently of caller membership. Keep its fixed template,
-instructions, placement and principal compatible with the retained catalogue;
-a different template cannot reinterpret existing work. Local resume, recovery and
+on restart, independently of caller membership. A different template,
+instructions or placement does not reinterpret existing work: those sessions
+start no more work and can still be pulled or removed (see
+[changing the executor's binding](remote-executors.md#changing-the-executors-harness-placement-name-instructions-or-template)).
+Keep the principal: the executor refuses a catalogue of another one. Local resume, recovery and
 placement movement recheck current Project approval before preparing or activating
 a writer. If an interrupted execution's immutable grant exceeds narrowed approval,
 cancel it before starting a fresh resume. Recovering a stop or cancellation
 still stops the agent and finalizes usage, even without approval. Configuration removal
-is not a storage deletion or an accounting refund.
+is not a storage deletion or an accounting refund. A remote executor's
+`retained`, `failed` or `cancelled` session of a Project that no longer admits
+it still counts towards the executor's session and retention bounds, and
+`sproozi rm ID --remote` still deletes it, and a `pulled` one when the machine
+that runs it holds the pull as finished. `sproozi sessions` no longer lists
+it and `status` is denied, so use the ID that `sproozi sessions` showed before
+the revocation.
 
 ## Independent local resume approval
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"flag"
 	"fmt"
 	"io"
@@ -71,7 +72,7 @@ func routeLines(prefix string, routes gateway.Dispatcher) []string {
 			capability = "-"
 		}
 		return strings.Join([]string{prefix, name, capability, string(r.Tier), handler,
-			fmt.Sprintf("providerCredential=%t", r.ProviderCredential),
+			"providerCredential=" + cmp.Or(r.ProviderCredential, "false"),
 			fmt.Sprintf("budgets=%t", r.Budgets != nil), fmt.Sprintf("audit=%t", r.AuditLogger != nil)}, " | ")
 	}
 	var lines []string

@@ -184,9 +184,49 @@ func TestAllowedOperationForwardsWithoutWorkloadCredentials(t *testing.T) {
 	}
 }
 
+// A read is a GET, so a body the workload sends with it, chunked or with a
+// length, never reaches the API server.
+func TestAllowedOperationSendsNoBody(t *testing.T) {
+	called := make(chan *http.Request, 1)
+	u, _ := url.Parse("https://kubernetes.test")
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { called <- r; return response(), nil })}
+	h := &Handler{Config: HandlerConfig{Upstream: u, Client: client}}
+	req := httptest.NewRequest(http.MethodGet, demoPodsPath, io.NopCloser(strings.NewReader("smuggled body")))
+	req.ContentLength = -1
+	if _, err := h.authorizeAndForward(context.Background(), identity(), req); err != nil {
+		t.Fatal(err)
+	}
+	r := <-called
+	if r.Body != nil && r.Body != http.NoBody || r.ContentLength != 0 {
+		body, _ := io.ReadAll(r.Body)
+		t.Fatalf("forwarded a body: length=%d %q", r.ContentLength, body)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func response() *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok"))}
+}
+
+func TestResponseLimitForwardsABodyAtTheLimitAndRefusesOneByteMore(t *testing.T) {
+	u, _ := url.Parse("https://kubernetes.test")
+	for _, tc := range []struct {
+		size    int
+		refused bool
+	}{{size: 64}, {size: 65, refused: true}} {
+		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(strings.Repeat("x", tc.size)))}, nil
+		})}
+		h := &Handler{Config: HandlerConfig{Upstream: u, Client: client, MaxResponseBytes: 64}}
+		resp, err := h.authorizeAndForward(context.Background(), identity(), httptest.NewRequest(http.MethodGet, demoPodsPath, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		if (err != nil) != tc.refused || len(data) > 64 {
+			t.Errorf("%d-byte body with a 64-byte limit: read %d bytes, err=%v", tc.size, len(data), err)
+		}
+	}
 }

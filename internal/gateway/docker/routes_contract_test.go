@@ -54,7 +54,7 @@ func TestEveryComposedRouteKeepsTheRouteContract(t *testing.T) {
 				if h, _ := harness.Managed(kind); h.Protocol == harness.ProtocolAnthropic {
 					config.Model.UpstreamURL = "https://api.anthropic.com"
 				}
-				tracker := budget.NewTracker()
+				tracker := routetest.Tracker()
 				routes, err := composeRoutes(owner, config, tracker, diagnose.NewJournal(events, diagnose.Limits{}))
 				if err != nil {
 					t.Fatal(err)

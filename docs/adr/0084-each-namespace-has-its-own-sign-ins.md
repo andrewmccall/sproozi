@@ -31,7 +31,7 @@ Constraints:
 
 - The controller's role must not grow. It may only create claims in
   `sproozi-agents` and cannot read Secrets anywhere
-  ([ADR 0023](0023-controller-writes-only-in-sproozi-agents.md)).
+  ([ADR 0092](0092-the-controller-reaches-sandbox-objects-only-in-sproozi-agents.md)).
 - The part of a name that identifies the namespace must come from the
   API server, not from a field a run's, template's or registration's author
   fills in. A login name is chosen by whoever starts a session (`--login`).
@@ -136,7 +136,7 @@ Constraints:
 - [AgentRuntime reference](../reference/agentruntime.md#harness-sign-in)
 - [Security hardening](../reference/security-hardening.md)
 - [ADR 0049](0049-named-logins-share-a-live-store.md),
-  [ADR 0023](0023-controller-writes-only-in-sproozi-agents.md),
+  [ADR 0092](0092-the-controller-reaches-sandbox-objects-only-in-sproozi-agents.md),
   [ADR 0077](0077-runtime-rules-gate-the-building-of-a-pod.md)
 - Implementation: `internal/runtime/kubernetes/sandbox.go` (`LoginClaim`,
   `ensureLoginClaim`, `validateTemplate`), `internal/runtime/kubernetes/managed.go`
