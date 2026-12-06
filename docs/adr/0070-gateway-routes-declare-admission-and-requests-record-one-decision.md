@@ -3,6 +3,14 @@
 Status: accepted
 Date: 2026-11-20
 
+Superseded in part 2026-12-05: [ADR 0082](0082-a-budget-the-gateway-cannot-account-is-answered-503-on-every-route.md) replaces the rule that
+handlers keep their budget statuses and messages, for a budget the gateway
+cannot account: every route now answers it 503 `budget_unavailable`, and the
+enumeration test takes every route's ledger down.
+[ADR 0088](0088-a-github-unit-is-one-workload-request.md) replaces the record
+that a GitHub pull request charges each upstream request: GitHub charges one
+unit per workload request. Other decisions in this record remain in effect.
+
 ## Problem and constraints
 
 [ADR 0016](0016-dispatcher-capability-enforcement-and-fresh-revalidation.md)
@@ -87,6 +95,9 @@ Constraints:
    method and body and the meter after them, answers in text, and refuses a
    cost cap and a ledger error with 503 where the dispatcher answers 403.
    Adopting `Admit` would change those replies, which is a separate decision.
+   Superseded in part 2026-12-05 by [ADR 0082](0082-a-budget-the-gateway-cannot-account-is-answered-503-on-every-route.md): both now answer a
+   ledger error 503 `budget_unavailable`, the dispatcher in JSON and named
+   MCP in text. Named MCP keeps its own copy and its cost-cap reply.
 
 3. **Each dispatched request records one decision.** The dispatcher puts a
    decision in the request context. A handler records its audit event with
@@ -155,6 +166,10 @@ Constraints:
    with the budget's own error text. Handlers keep their statuses and
    messages; the error lets each record the right outcome, so a budget
    refusal is no longer recorded as an upstream failure.
+   Superseded in part 2026-12-05 by [ADR 0082](0082-a-budget-the-gateway-cannot-account-is-answered-503-on-every-route.md): a handler answers a
+   budget error through `gateway.BudgetRefusal` or `gateway.UpstreamRefusal`,
+   which keep its own answer to a refused budget and answer anything else
+   503 `budget_unavailable`.
 
 6. **One test enumerates the composed routes.** It builds the routes with
    the compositions' own construction (`composeGateway` in `cmd/gateway`,
@@ -187,6 +202,12 @@ Constraints:
    does not prove every operation spends: a GitHub pull request charges each
    upstream request, and a Kubernetes watch is charged before it opens. The
    per-operation outcome records are the guard for the rest.
+   Superseded in part 2026-12-05 by [ADR 0088](0088-a-github-unit-is-one-workload-request.md): a GitHub
+   pull request is charged one unit, before its first upstream request, and
+   GitHub's outcome records list each case's upstream requests.
+   Extended 2026-12-05 by [ADR 0082](0082-a-budget-the-gateway-cannot-account-is-answered-503-on-every-route.md): each route is also served with
+   its ledger down, at its charge and at a managed allocation's admission,
+   and must answer 503 `budget_unavailable` and record `unavailable`.
 
 Building the handlers in one function moves the GitHub App token
 provider's construction ahead of the ChatGPT session check, so when both are
@@ -232,6 +253,9 @@ audit events, changed.
   construction, but a request refused by the handler's own policy check would
   be charged, and GitHub pull requests, which spend once per upstream request
   including read-back, would be charged differently.
+  Superseded in part 2026-12-05 by [ADR 0088](0088-a-github-unit-is-one-workload-request.md): GitHub
+  pull requests now spend once, but the handler still charges, after its own
+  checks, so this alternative remains rejected.
 - **A metering transport on the upstream clients.** Named MCP's discovery,
   which costs no units, uses the same client path, and a handler that builds a
   request without the context would escape it.
@@ -265,6 +289,8 @@ audit events, changed.
 - Handlers still choose their statuses and bodies, so the budget answers
   stay as they are until each is changed deliberately. The outcome makes the
   remaining differences visible.
+  Superseded in part 2026-12-05 by [ADR 0082](0082-a-budget-the-gateway-cannot-account-is-answered-503-on-every-route.md): an outage is answered
+  503 `budget_unavailable` on every route; refusals keep their answers.
 - The model authority default in `cmd/gateway` remains until that
   composition is built from the provider table; until then the enumeration
   test is the guard, and it records the default as a known exception.

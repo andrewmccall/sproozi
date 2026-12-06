@@ -63,7 +63,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if errors.As(err, &bound) {
 			message += ": " + bound.reason
 		}
-		http.Error(w, message, http.StatusForbidden)
+		// authorizeAndForward recorded the request; a budget the gateway
+		// could not account is answered 503 budget_unavailable (ADR 0082).
+		refusal := gateway.UpstreamRefusal(sprooziv1alpha1.CapabilityKubernetesRead, err,
+			gateway.Refusal{Status: http.StatusForbidden, Message: message})
+		http.Error(w, refusal.Text(), refusal.Status)
 		return
 	}
 	defer func() { _ = response.Body.Close() }()
@@ -115,7 +119,8 @@ func (h *Handler) authorizeAndForward(ctx context.Context, identity *gateway.Exe
 	base := *h.Config.Upstream
 	base.Path = strings.TrimRight(base.Path, "/") + req.URL.Path
 	base.RawQuery = req.URL.RawQuery
-	forward, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), req.Body)
+	// A read sends no body, whatever the workload sent with it.
+	forward, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), http.NoBody)
 	if err != nil {
 		event.Outcome = audit.Unavailable
 		return nil, fmt.Errorf("kubernetes: build request: %w", err)

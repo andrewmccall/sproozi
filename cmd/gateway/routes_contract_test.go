@@ -35,7 +35,7 @@ func composeServing(t *testing.T, cfg *startupConfig,
 	t.Helper()
 	client := routetest.Client(t)
 	kubeURL, _ := url.Parse("https://kubernetes.default.svc")
-	budgets := budget.NewTracker()
+	budgets := routetest.Tracker()
 	routes, err := composeGateway(cfg, gatewayDeps{journal: diagnose.NewJournal(events, diagnose.Limits{}),
 		budgets: budgets, upstream: client, model: client, kubeURL: kubeURL, kube: client,
 		githubTokens: routetest.TokenProvider{}, chatGPT: routetest.ChatGPTStore{}, mcp: client})
