@@ -127,7 +127,7 @@ corrections below.
 - **Import the person's existing logins.** Rejected: Sproozi never copies a
   sign-in from the person's machine, and each placement signs in fresh.
 - **The remote executor creates claims.** The controller already writes the
-  sandbox objects in `sproozi-agents` (ADR 0023) and creates the Pod that
+  sandbox objects in `sproozi-agents` (ADR 0092) and creates the Pod that
   needs the claim; the executor would need new rights there.
 - **Persist the whole harness home.** Simpler mounts, but it carries hooks,
   settings and instructions from one session into the next. (Moved
