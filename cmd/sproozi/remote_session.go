@@ -138,7 +138,7 @@ func (q *options) attachRemote(ctx context.Context, target remoteTarget, id stri
 	if err := q.waitActive(ctx, target, id); err != nil {
 		return err
 	}
-	return attachTerminal(ctx, id, q.remoteFlags(), q.remoteAttachment(target, id))
+	return attachTerminal(ctx, id, q.remoteFlags(), q.allowClipboard, q.remoteAttachment(target, id))
 }
 
 // waitActive waits while the session starts, and explains a session that is
@@ -249,7 +249,7 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 		select {
 		case <-ctx.Done():
 			return &retryError{err: errors.New("interrupted while the stop waited for the agent's current turn"),
-				id: q.id, operation: q.operation}
+				id: q.id, operation: q.operation, remote: q.remoteFlags()}
 		case <-time.After(remoteStopRetry):
 		}
 	}
@@ -490,7 +490,7 @@ func (q *options) remoteActionError(ctx context.Context, target remoteTarget, id
 		}
 		return err
 	case remote.Code == profile.CodeUnavailable && q.operation != "" && action != cmdAttach:
-		return &retryError{err: err, id: id, operation: q.operation}
+		return &retryError{err: err, id: id, operation: q.operation, remote: q.remoteFlags()}
 	}
 	return err
 }

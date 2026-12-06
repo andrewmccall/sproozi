@@ -79,6 +79,17 @@ The charge is the estimate E, capped at the reservation:
   transport doesn't report the write is it measured from the response
   headers. R is a ceiling on output tokens per second, 250 by default.
 
+Corrected 2026-12-05: Anthropic's streaming documentation describes "one or
+more `message_delta` events", each with cumulative usage, so a
+`message_delta` reports the exact output only when it carries a
+`stop_reason`. The output an earlier `message_delta` or `message_start`
+reports is the output so far: an interrupt charges the larger of it and the
+estimate above, so output and time after it are not free
+(`internal/endpoints/model/call.go` `estimate`). Only Anthropic Messages
+reports usage before its terminal event; OpenAI Responses, ChatGPT sign-in and
+Copilot's Responses route report it only in the terminal event, and the
+gateway refuses streamed chat completions before inference.
+
 A response that doesn't stream is relayed as it is read. If its whole JSON
 body has arrived when the harness cancels, the call settles from that body's
 usage (`usageSource` `provider`, `endReason` `client_cancelled`). Dropping the
@@ -108,6 +119,16 @@ not a failure and gets no reply. It is audited as allowed with `endReason`
 answers 408 `model request cancelled while waiting for its budget`), before
 the write completed (the reservation is released) or after it (the estimate is
 charged).
+
+Corrected 2026-12-05: Go's transport could send a written request to the
+provider again on a new connection: over HTTP/1 when the workload's request
+carries `Idempotency-Key` or `X-Idempotency-Key` and a reused connection fails
+before the response, and over HTTP/2 when the provider resets the stream with
+`PROTOCOL_ERROR`. The provider then had the request twice and the account
+counted one copy. The gateway still forwards those headers, but lets the
+transport send a model request again only before it was written
+(`internal/endpoints/model/handler.go` `forward`). A connection that fails
+after the write ends the call as above, with a 502 and the estimate.
 
 The time floor means cancelling while the model reasons, where its output is
 hidden, doesn't avoid paying for that reasoning. Both the input divisor and R
@@ -168,6 +189,14 @@ request. So does a request that uses a provider-run tool, such as web search
 (including chat completions' `web_search_options`), file search, code
 execution, image generation or a remote MCP server, because the provider bills
 that work separately.
+
+Superseded in part 2026-12-05 by [ADR 0091](0091-only-text-requests-get-a-bounded-reservation.md):
+"a token is at least one byte" holds only for text. A provider bills an image,
+a PDF page, audio, a Responses reasoning item or an Anthropic-defined tool's hidden
+prompt at up to tens of times its bytes, so only a request whose content is all
+text gets a bounded reservation, which adds an allowance for the provider's
+hidden tool prompt; any other request runs alone. An interrupted request that
+enables a provider-run tool is charged its whole reservation.
 
 **Run bounded calls in parallel.** Calls with bounded reservations from one run
 proceed in parallel while their reservations fit. A call whose reservation
@@ -406,6 +435,12 @@ never refunded, but it is no longer held forever.
 - Bounded reservations hold more capacity than most calls use, because request
   bytes overstate input tokens. That limits how many bounded calls run at once,
   but never how much a run can spend.
+
+  Corrected 2026-12-05: request bytes overstate the input tokens of text only.
+  Bounded calls whose content was not text could each use more than they
+  reserved, so their parallel calls could together spend several times a
+  run's budget; [ADR 0091](0091-only-text-requests-get-a-bounded-reservation.md)
+  bounds only text requests.
 - A model call can hold gateway memory and a reservation for up to its maximum
   duration.
 - ADR 0002's buffering, withheld output and response bound, and its "disconnected

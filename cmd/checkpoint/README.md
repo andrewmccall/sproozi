@@ -77,17 +77,22 @@ writes the artifact to stdout. Whole native homes, Git configuration/hooks, cred
 and launch preferences are excluded; only the selected rollout/transcript and
 workspace state travel. `--include-ignored` repeats for explicitly selected
 individual ignored files. The placement retains that immutable selection through
-all visits and seals. Missing selected files or unsafe paths fail capture.
+all visits and seals. A working-tree entry the capture refuses for its own
+content, such as a symbolic link, a nested repository or a selected file that
+is no longer an ignored regular file, is left out rather than failing the
+capture; the artifact's workspace manifest counts and lists what was left out
+(`omitted`), and `checkpoint.Omitted` reads it. Anything else unsafe, in the
+working tree as a whole or in Git's history and index, fails capture.
 
 ### Capture results
 
 `capture-stopped` says why it failed with its exit code, defined in
 `internal/checkpoint` (`exit_codes.go`), which the placements import
-([ADR 0062](../../docs/adr/0062-one-exit-rule-and-exits-over-the-wire.md)):
+([ADR 0083](../../docs/adr/0083-a-stop-leaves-out-what-its-capture-refuses.md)):
 
 | Code | Meaning |
 | --- | --- |
-| 0 | The artifact is on stdout. |
+| 0 | The artifact is on stdout, including when it left working-tree entries out. |
 | 65 | The stopped state was refused: it is a property of the fenced bytes, so capturing again fails the same way. The conversation file has no completed turn, names another conversation, is not a plain file, is absent, or cannot be read because of its own permissions; a native directory fails the safety checks; the state exceeds `--max-bytes`; or the continuity check against `--instruction-digest` fails. |
 | 74 | The capture could not be carried out: an I/O error from the volume, a Git failure, anything else. Repeating it may succeed. |
 

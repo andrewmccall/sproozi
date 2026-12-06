@@ -84,7 +84,7 @@ func (q *options) session(ctx context.Context) error {
 			"run \"sproozi attach %s\" from a terminal\n", shortID(q.id))
 	}
 	if attachNow {
-		return q.homeError(attach(ctx, q.socket, q.id))
+		return q.homeError(attach(ctx, q.socket, q.id, q.allowClipboard))
 	}
 	return nil
 }
@@ -113,7 +113,7 @@ func (q *options) request(ctx context.Context) (home.Request, bool, error) {
 	case cmdRun:
 		request.Workspace = q.path
 	case cmdAttach:
-		return request, true, q.homeError(attach(ctx, q.socket, q.id))
+		return request, true, q.homeError(attach(ctx, q.socket, q.id, q.allowClipboard))
 	case cmdMove:
 		if q.local {
 			request.Destination = home.LocalAlias
@@ -183,8 +183,7 @@ func (q *options) homeError(err error) error {
 		}
 		return &serviceDown{err: err, command: command}
 	case errors.Is(err, home.ErrUnknownSession):
-		return fmt.Errorf("no session %s on this machine; \"sproozi ls\" lists sessions, and a session in a "+
-			"cluster needs --remote or --context", q.id)
+		return fmt.Errorf("no session %s on this machine; %s", q.id, clusterSessionHint)
 	case q.maxDuration != "" && strings.Contains(err.Error(), `unknown field "maxDuration"`):
 		// An older service refuses the field, so nothing was started.
 		return fmt.Errorf("the running Sproozi service is older than this command and does not accept "+
@@ -193,6 +192,10 @@ func (q *options) homeError(err error) error {
 	}
 	return err
 }
+
+// clusterSessionHint follows a session command's "not on this machine": the
+// command looks no further, even for a session "sproozi ls" lists.
+const clusterSessionHint = "\"sproozi ls\" lists sessions, and a session in a cluster needs --remote or --context"
 
 // resolveLocalID completes a session ID prefix from this machine's sessions.
 func (q *options) resolveLocalID(ctx context.Context) error {
@@ -205,7 +208,12 @@ func (q *options) resolveLocalID(ctx context.Context) error {
 	}
 	ids := make([]string, 0, len(response.Sessions))
 	for _, s := range response.Sessions {
-		ids = append(ids, s.ID)
+		if strings.HasPrefix(s.ID, q.id) {
+			ids = append(ids, s.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return fmt.Errorf("no session ID starts with %s on this machine; %s", q.id, clusterSessionHint)
 	}
 	q.id, err = matchID(q.id, ids)
 	return err
@@ -367,7 +375,13 @@ func (q *options) remoteSession(ctx context.Context) error {
 			q.operation = uuid.NewString()
 		}
 		if view, err = client.Cancel(ctx, q.id, q.operation); err != nil {
-			return &retryError{err: err, id: q.id, operation: q.operation}
+			// A cancel the cluster refused has a known outcome; only an
+			// unavailable executor or a lost connection leaves it unknown.
+			var remote *profile.RemoteError
+			if errors.As(err, &remote) && remote.Code != profile.CodeUnavailable {
+				return err
+			}
+			return &retryError{err: err, id: q.id, operation: q.operation, remote: q.remoteFlags()}
 		}
 	case cmdAttach:
 		return q.attachRemote(ctx, target, q.id)

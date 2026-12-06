@@ -244,6 +244,8 @@ step for anything that fails. It reports every setting that would stop
 | Stop or start the service | `sproozi service stop`, `sproozi service start` |
 | See certificate expiry and renewal | `sproozi certificates status` |
 
+`credentials set` checks a new key with the provider before storing it, unless
+`--skip-credential-check` is given; a key the provider refuses is not saved.
 The gateway reads keys only when it starts. `credentials set` restarts the
 service when no session is running; otherwise it says it keeps the previous key
 until the sessions stop. `service stop` refuses while sessions run; stop or
@@ -266,7 +268,7 @@ has the details.
 | `network: no host address is reachable from the worker network` | A firewall may block the gateway port; choose another with `--port`. |
 | `registry: pull failed` | Check registry access, or build the image with `--build SOURCE_DIRECTORY` from a release source bundle or checkout. |
 | `image: … does not provide helper contract` | The image belongs to another Sproozi release. Use the release image or rebuild. |
-| `provider: the provider rejected the credential` | Replace the key with `sproozi credentials set`. |
+| `provider: the provider rejected the credential` | From `init` or `credentials set`, the new key was not saved and the stored one is unchanged: check the key and run the command again. From `doctor --check-provider`, replace the stored key with `sproozi credentials set`. |
 | `Not logged in · Please run /login` in Claude Code | Type `/login` in the session; see [The agent's own sign-in](#the-agents-own-sign-in). |
 | `the harness sent no provider credential; sign the harness in to its model provider` | The agent has no sign-in yet. Sign in inside the session. |
 | `workspace: the repository has no commits` | Make a first commit, then `sproozi run` again. |
