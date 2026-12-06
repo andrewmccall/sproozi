@@ -7,6 +7,27 @@ Corrected 2026-11-24: the runtime check at admission and the live reads under
 it moved here from ADR 0017, which was removed. Its replay-record decisions
 went with the event webhook (ADR 0043).
 
+Corrected 2026-12-05: "reads that decide admission and a run's end are live"
+held only for the run list and an absent sandbox. Other cached NotFound reads
+could fail a run, drop a run from a policy cap or end release early; they are
+now confirmed live too (see that bullet).
+
+Corrected 2026-12-05: the cap decision listed every AgentRun in the
+cluster live, finished ones included, once per queued run per reconcile. With
+1,000 retained runs and 50 queued, one wake of the queue (a poll, a policy edit
+or a run ending) read 52,550 AgentRuns, about 816 MiB of JSON, on the single
+reconcile worker. The list stays live and uncached, but it now reads only the
+phases admission uses: the AgentRun CRD declares `status.phase` a selectable
+field, and the controller makes one live list each for an empty phase (a run
+not yet initialized), `Queued`, `Admitted` and `Running`. The same wake reads
+2,550. Only the controller writes a run's status and reconciles are
+serialized, so the four lists agree; a label would not do, because a run's
+author can write labels (see "Counting key"). Four exact-match lists, rather
+than one list that excludes the terminal phases, keep to the selectors the
+controller-runtime fake client also supports, so the unit tests exercise the
+same reads. This needs Kubernetes 1.32 or later. The remaining cost still
+grows with the queue: each queued run reads the queue and the active runs.
+
 Partly superseded 2026-11-25 by [ADR 0077](0077-runtime-rules-gate-the-building-of-a-pod.md):
 runtime rules gate the building of a Pod. The runtime is checked when a run is
 admitted and when its Pod is about to be built, not on every reconcile, so "a
@@ -153,7 +174,17 @@ so every concurrent run's traffic shares its CPU, memory and connection pool.
   `PodSandboxClient.GetStatus` reads a Pod from the cache but confirms a cached
   NotFound with one uncached Get before it reports the sandbox absent, because
   an absent sandbox ends the run and the cache can lag a Pod the reconciler has
-  just created. Found Pods are still read from the cache.
+  just created. Found Pods are still read from the cache. The same holds for
+  every other cached NotFound the controller acts on
+  (`GetConfirmingAbsence`): a missing template, policy or runtime, which fails
+  the run; a legacy active run's template, without which it drops out of its
+  policy's cap; an earlier queued run's template or policy, without which a
+  later run overtakes it; and the sandbox, contract, NetworkPolicy and
+  ServiceAccount that release recovers or deletes. The runtime's trust bundle,
+  whose absence fails the run with `RuntimeInvalid`, is read live. The
+  `cachednotfound` analyzer in `make lint` reports a new cached NotFound in
+  `internal/controller` or `internal/runtime/kubernetes` that is not confirmed
+  this way.
 - **Reconciles stay serialized** (`MaxConcurrentReconciles: 1`), and the
   active-run List stays uncached. Counting is correct because every earlier
   admission is visible to the next reconcile. A counter object or distributed
@@ -269,9 +300,10 @@ so every concurrent run's traffic shares its CPU, memory and connection pool.
   guaranteed capacity raise the requests themselves.
 - **A bad runtime surfaces late.** It is reported only when a run uses it, not
   when the `AgentRuntime` is created.
-- **Admission cost.** Every queued run lists the cluster's AgentRuns at each
-  reconcile and resolves the policy of each earlier queued run. That cost
-  grows with the queue length.
+- **Admission cost.** Every queued run lists the cluster's queued and active
+  AgentRuns at each reconcile and resolves the policy of each earlier queued
+  run. That cost grows with the queue length, not with the finished runs
+  retained.
 - **Cache delay.** The watch cache adds watch delay to how quickly a
   revocation reaches open inspected connections. If the watch stalls, the
   bound becomes under 16 seconds instead of about 6. This partly replaces
@@ -318,5 +350,7 @@ so every concurrent run's traffic shares its CPU, memory and connection pool.
   (`resolveAdmission`, `handleQueued`), `internal/controller/execution.go`
   (`ensureSandbox`), `internal/runtime/kubernetes/sandbox.go`
   (`ValidateRuntime`, `GetStatus`).
+- Implementation, live confirmation: `internal/runtime/kubernetes/read.go`
+  (`GetConfirmingAbsence`) and its analyzer, `hack/lint/cachednotfound`.
 - References: [AgentRuntime](../reference/agentruntime.md),
   [AgentRun lifecycle](../reference/agentrun.md#lifecycle).
