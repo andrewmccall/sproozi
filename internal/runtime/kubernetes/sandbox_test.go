@@ -40,8 +40,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	fieldpath "k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
@@ -785,6 +787,63 @@ func TestIsQuotaExceeded(t *testing.T) {
 			t.Parallel()
 			if got := kubernetes.IsQuotaExceeded(tt.err); got != tt.want {
 				t.Fatalf("IsQuotaExceeded(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+// The API server can refuse a sandbox Pod that ValidateRuntime accepted: the
+// namespace's Pod Security level or API validation. Such a refusal is
+// permanent until the runtime changes, so Ensure reports it as
+// ErrInvalidRuntime and the run fails with RuntimeInvalid instead of holding
+// its place under a cap. A quota rejection or a server error is retried.
+func TestEnsureSandboxReportsAPIServerRefusalAsInvalidRuntime(t *testing.T) {
+	t.Parallel()
+
+	pods := corev1.Resource("pods")
+	tests := []struct {
+		name        string
+		createErr   error
+		wantInvalid bool
+	}{
+		{
+			name: "pod security",
+			createErr: apierrors.NewForbidden(pods, "sandbox",
+				errors.New(`violates PodSecurity "restricted:latest": hostPort (container "agent" uses hostPort 8080)`)),
+			wantInvalid: true,
+		},
+		{
+			name: "api validation",
+			createErr: apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "sandbox", fieldpath.ErrorList{
+				fieldpath.Forbidden(fieldpath.NewPath("spec", "volumes").Index(0).Child("emptyDir", "sizeLimit"), "SizeLimit field must be a valid resource quantity"),
+			}),
+			wantInvalid: true,
+		},
+		{name: "quota", createErr: apierrors.NewForbidden(pods, "sandbox", errors.New("exceeded quota: agents"))},
+		{name: "authorization", createErr: apierrors.NewForbidden(pods, "sandbox", errors.New(`User "system:serviceaccount:sproozi-system:sproozi-controller" cannot create resource "pods"`))},
+		{name: "server error", createErr: apierrors.NewInternalError(errors.New("etcdserver: request timed out"))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(testTrustConfigMap(t)).Build(), interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, ok := obj.(*corev1.Pod); ok {
+						return tt.createErr
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			})
+			run := testRunForSandbox("cccccccc-0000-0000-0000-000000000130")
+			_, err := newSandboxClient(c).Ensure(context.Background(), run, testRuntime())
+			if err == nil {
+				t.Fatal("Ensure succeeded although the API server refused the Pod")
+			}
+			if got := errors.Is(err, kubernetes.ErrInvalidRuntime); got != tt.wantInvalid {
+				t.Fatalf("errors.Is(%v, ErrInvalidRuntime) = %v, want %v", err, got, tt.wantInvalid)
+			}
+			if !strings.Contains(err.Error(), tt.createErr.Error()) {
+				t.Fatalf("error %q does not carry the API server's message %q", err, tt.createErr)
 			}
 		})
 	}

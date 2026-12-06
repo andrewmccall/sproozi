@@ -261,7 +261,7 @@ func TestRevokeNetworkPolicyDeletes(t *testing.T) {
 	run := testRun("bbbbbbbb-0000-0000-0000-000000000006")
 	_ = kubernetes.EnsureNetworkPolicy(context.Background(), c, run)
 	npName := kubernetes.RunName(run.UID)
-	if err := kubernetes.RevokeNetworkPolicy(context.Background(), c, npName); err != nil {
+	if err := kubernetes.RevokeNetworkPolicy(context.Background(), c, c, npName); err != nil {
 		t.Fatalf("RevokeNetworkPolicy error: %v", err)
 	}
 	var np networkingv1.NetworkPolicy
@@ -272,7 +272,7 @@ func TestRevokeNetworkPolicyDeletes(t *testing.T) {
 
 func TestRevokeNetworkPolicyNotFoundIsOK(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testScheme(t)).Build()
-	if err := kubernetes.RevokeNetworkPolicy(context.Background(), c, "sproozi-nonexistent"); err != nil {
+	if err := kubernetes.RevokeNetworkPolicy(context.Background(), c, c, "sproozi-nonexistent"); err != nil {
 		t.Errorf("RevokeNetworkPolicy on missing NP should not error: %v", err)
 	}
 }

@@ -102,7 +102,8 @@ provider uses one credential, in this order
    `auth.openai.com` for OpenAI, `platform.claude.com` for Anthropic, and
    Copilot's `api.individual.githubcopilot.com`,
    `api.business.githubcopilot.com` and `api.enterprise.githubcopilot.com`
-   with its `/copilot_internal/` account requests on `api.github.com`. The
+   with its `/copilot_internal/` and `/copilot/` account requests on
+   `api.github.com`. The
    gateway certificate must cover them. Copilot has no API key: its hosts open
    in workload mode or with `copilot-sign-in-token`, a GitHub token the
    gateway attaches. A request with no credential is
@@ -392,8 +393,9 @@ do not require a price row. Unknown consumed categories can still fail settlemen
 after provider work. Under a cost cap, Anthropic usage in a category with no
 rate, such as `cacheWrite5mMicrosPerMillionTokens` or
 `cacheWrite1hMicrosPerMillionTokens` for cache writes, is charged the call's
-whole reservation, whether the call completes or is interrupted after the
-stream reported it ([ADR 0078](../adr/0078-an-interrupted-model-call-that-cannot-be-priced-is-charged-its-reservation.md)). Carry both cache-write rates for any model used with
+whole reservation, whether the call completes, is interrupted after the
+stream reported it, or is an unbounded call that the gateway then cuts
+([ADR 0081](../adr/0081-usage-a-models-price-cannot-price-is-never-free.md)). Carry both cache-write rates for any model used with
 prompt caching. This table does not price all non-token provider charges or
 establish a hard spending ceiling.
 

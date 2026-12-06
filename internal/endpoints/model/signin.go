@@ -22,6 +22,8 @@ const (
 	OpenAISignInAuthority = "auth.openai.com:443"
 	maxRelayRequestBytes  = 64 << 10
 	maxRelayResponseBytes = 8 << 20
+	// maxProjectedBytes bounds a response the gateway projects.
+	maxProjectedBytes = 64 << 10
 )
 
 // RelayRoute is one request a Relay passes on: an exact method, an exact
@@ -30,12 +32,16 @@ type RelayRoute struct {
 	Method, Path string
 	Query        bool
 	Prefix       bool
+	// Project, when set, replaces a successful response's body with what it
+	// returns, and a refusal's with nothing, so no provider text reaches the
+	// workload unread. A body it cannot read is refused.
+	Project func(body []byte) ([]byte, error)
 }
 
 // Relay passes a harness's own sign-in, token refresh and account metadata
-// requests to its provider unchanged (ADR 0047). It holds no credential,
-// charges no budget and never records a body, because both directions carry
-// the harness's tokens. Every other request is refused.
+// requests to its provider unchanged (ADR 0047), except a response a route
+// projects (ADR 0086). It charges no budget and never records a body, because
+// both directions carry tokens. Every other request is refused.
 type Relay struct {
 	UpstreamURL string
 	Routes      []RelayRoute
@@ -59,14 +65,14 @@ func NewAnthropicSignInHandler(upstreamURL string, client *http.Client, logger a
 func (h *Relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e := gateway.AuditEvent(r.Context(), r.URL.Path)
 	e.Service = h.Service
-	allowed := slices.ContainsFunc(h.Routes, func(route RelayRoute) bool {
+	matched := slices.IndexFunc(h.Routes, func(route RelayRoute) bool {
 		matches := route.Path == r.URL.Path
 		if route.Prefix {
 			matches = r.URL.Path == path.Clean(r.URL.Path) && strings.HasPrefix(r.URL.Path, route.Path)
 		}
 		return route.Method == r.Method && matches && (route.Query || r.URL.RawQuery == "")
 	})
-	if !allowed {
+	if matched < 0 {
 		// Record the request shape, never query names or values, which can
 		// contain credentials. An unrecognized method can carry one too.
 		method := "unrecognized"
@@ -131,9 +137,25 @@ func (h *Relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(r.Context(), w, e, http.StatusBadGateway, "relayed response exceeds gateway limit")
 		return
 	}
+	contentType := resp.Header.Get("Content-Type")
+	if project := h.Routes[matched].Project; project != nil {
+		var projected []byte
+		if resp.StatusCode/100 == 2 {
+			if len(reply) > maxProjectedBytes {
+				err = errors.New("over the projection limit")
+			} else {
+				projected, err = project(reply)
+			}
+		}
+		if err != nil {
+			h.refuse(r.Context(), w, e, http.StatusBadGateway, "the gateway could not read the provider's account response")
+			return
+		}
+		contentType, reply = jsonMediaType, projected
+	}
 	e.Allowed, e.Outcome, e.UpstreamStatus = true, audit.Served, resp.StatusCode
 	h.log(r.Context(), e)
-	if contentType := resp.Header.Get("Content-Type"); contentType != "" {
+	if contentType != "" {
 		w.Header().Set("Content-Type", contentType)
 	}
 	w.Header().Set("Cache-Control", "no-store")
