@@ -26,7 +26,7 @@ func CaptureLocal(ctx context.Context, root string, selectedIgnored []string, ma
 	if err != nil {
 		return nil, err
 	}
-	return capture(ctx, root, selectedIgnored, excludes, maxBytes)
+	return capture(ctx, root, selectedIgnored, excludes, maxBytes, nil)
 }
 
 // userExcludesFile resolves core.excludesFile as Git does for root: the

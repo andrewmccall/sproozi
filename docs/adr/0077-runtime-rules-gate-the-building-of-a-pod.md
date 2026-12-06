@@ -3,6 +3,19 @@
 Status: accepted
 Date: 2026-11-25
 
+Corrected 2026-12-05: the runtime rules do not cover everything the API
+server refuses in a Pod. A runtime with, for example, a `hostPort` or an
+`Unconfined` seccomp profile (refused by the `restricted` Pod Security level
+of `sproozi-agents`) or a negative `ephemeralWorkspace.sizeLimit` (refused by
+API validation) passed `ValidateRuntime`, and its run stayed `Running` without
+end, counted against its caps, while every Pod create failed and was retried.
+`Ensure` and `EnsureManaged` now report an `Invalid` response, or a
+`Forbidden` one from Pod Security, as `ErrInvalidRuntime`, so the run fails
+with `RuntimeInvalid` and the API server's message when its Pod is created. A
+quota rejection, an authorization failure and a server error are still
+retried. Such a run holds its place under its caps from admission until that
+create, normally a few reconciles.
+
 Partly supersedes [ADR 0027](0027-configurable-concurrent-admission.md): its
 rule that "a later edit that breaks the runtime of an active run fails that
 run". The rest of ADR 0027 stands, including that a policy tightening fails

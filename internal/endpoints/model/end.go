@@ -17,6 +17,7 @@ package model
 // and mark panic on any other goroutine.
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 
@@ -145,7 +146,8 @@ const (
 	endingInterrupted
 	// endingUsage: the response reported its usage.
 	endingUsage
-	// endingCut: the running estimate reached the reservation.
+	// endingCut: the running estimate reached the reservation, or cannot
+	// be priced.
 	endingCut
 	// endingRelayed: a settled response was relayed to its end.
 	endingRelayed
@@ -161,6 +163,10 @@ type ending struct {
 	// reason is the end reason of an interrupted call or of reported usage.
 	// end derives the rest.
 	reason string
+	// detail is why a cut call is charged its whole reservation, for
+	// endingCut: its usage reached the reservation, or cannot be priced.
+	// Empty means the former.
+	detail string
 	// usage is the provider's reported usage, for endingUsage.
 	usage providerUsage
 	// reply is the error the workload receives, for endingUnsent.
@@ -334,7 +340,7 @@ func (c *modelCall) charge(rule chargeRule, x ending) {
 	case chargeProvider:
 		c.settleProvider(x.usage.usage, x.usage.anthropic, x.reason)
 	case chargeReservation:
-		c.chargeReservation(endBudgetCut, reasonBudgetCut)
+		c.chargeReservation(endBudgetCut, cmp.Or(x.detail, reasonBudgetCut))
 	}
 }
 

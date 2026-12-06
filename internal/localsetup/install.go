@@ -331,25 +331,54 @@ func (i *installer) prepareHarness(ctx context.Context) error {
 	case keyGiven:
 		i.selected.Kind = ""
 	}
-	if !HasCredential(i.l, provider.Name) || o.Credential.File != "" || o.Credential.Stdin != nil {
+	if err = i.prepareKey(ctx, provider, mechanism, keyGiven); err != nil {
+		return err
+	}
+	return i.save("harness:" + string(i.selected.Harness))
+}
+
+// prepareKey reads a key that was given, or is missing, and checks it, or the
+// stored one, with the provider unless asked not to. A new key is stored only
+// after the check, so a key the provider rejects never replaces the stored one.
+func (i *installer) prepareKey(ctx context.Context, provider Provider, mechanism harness.NativeCredential,
+	keyGiven bool) error {
+	o := i.o
+	newKey := keyGiven || !HasCredential(i.l, provider.Name)
+	var key string
+	var err error
+	replace := fmt.Sprintf("replace it with \"sproozi credentials set %s\"", o.Harness)
+	if newKey {
 		o.Credential.Label = fmt.Sprintf("%s API key for %s", provider.Name, o.Harness)
 		if mechanism == harness.CredentialToken {
 			o.Credential.Label = fmt.Sprintf("%s sign-in token for %s", provider.Name, o.Harness)
 		}
-		if _, err := StoreCredential(i.l, provider.Name, o.Credential); err != nil {
+		if key, err = ReadCredential(provider.Name, o.Credential); err != nil {
+			return err
+		}
+		replace = "nothing was saved; check the key and run \"sproozi init\" again"
+	}
+	if o.CheckCredential && i.selected.Kind == "" {
+		h := i.selected
+		if !newKey {
+			var stored []byte
+			if stored, err = privatefs.ReadFile(h.Credential, 16<<10); err != nil {
+				return err
+			}
+			key = string(stored)
+		}
+		if err = CheckCredential(ctx, h.Harness, h.ProviderURL, h.ProviderCAFile, key, replace); err != nil {
+			return err
+		}
+		i.step("The %s credential is accepted", provider.Name)
+	}
+	if newKey {
+		if _, err = StoreCredential(i.l, provider.Name, key); err != nil {
 			return err
 		}
 		i.credential = true
 		i.step("Stored the %s credential in %s", provider.Name, i.l.Credentials())
 	}
-	if o.CheckCredential && i.selected.Kind == "" {
-		h := i.selected
-		if err := CheckCredential(ctx, h.Harness, h.ProviderURL, h.ProviderCAFile, h.Credential); err != nil {
-			return err
-		}
-		i.step("The %s credential is accepted", provider.Name)
-	}
-	return i.save("harness:" + string(i.selected.Harness))
+	return nil
 }
 
 // chooseMechanism is how the harness will reach its provider after this run:

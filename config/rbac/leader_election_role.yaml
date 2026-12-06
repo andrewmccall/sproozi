@@ -1,4 +1,6 @@
-# permissions to do leader election.
+# permissions to do leader election: the Lease lock gets, creates and renews
+# one Lease, and the recorder reports its transitions as events. No
+# ConfigMaps: the gateway's configuration lives in this namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -8,29 +10,13 @@ metadata:
   name: leader-election-role
 rules:
 - apiGroups:
-  - ""
-  resources:
-  - configmaps
-  verbs:
-  - get
-  - list
-  - watch
-  - create
-  - update
-  - patch
-  - delete
-- apiGroups:
   - coordination.k8s.io
   resources:
   - leases
   verbs:
   - get
-  - list
-  - watch
   - create
   - update
-  - patch
-  - delete
 - apiGroups:
   - ""
   resources:

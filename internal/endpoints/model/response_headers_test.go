@@ -94,10 +94,14 @@ func serveWithProviderHeaders(t *testing.T, auth modelauth.Authenticator, author
 			return response, nil
 		})}}
 	var route model.ModelRoute
+	var forwards string
 	for _, provider := range model.Providers() {
 		for _, candidate := range provider.Models {
 			if candidate.Authority == authority {
 				route = candidate
+				if auth.Mode() == modelauth.WorkloadMode {
+					forwards = provider.Name
+				}
 			}
 		}
 	}
@@ -106,7 +110,7 @@ func serveWithProviderHeaders(t *testing.T, auth modelauth.Authenticator, author
 	}
 	routes := gateway.Dispatcher{authority: {Capability: api.CapabilityModelInference, Tier: audit.TierSemantic,
 		Handler: route.New(config), Budgets: budget.NewTracker(), AuditLogger: events,
-		ProviderCredential: auth.Mode() == modelauth.WorkloadMode}}
+		ProviderCredential: forwards}}
 	req := httptest.NewRequest(method, "https://"+strings.TrimSuffix(authority, ":443")+path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer client-token")
 	req.Header.Set(contentTypeHeader, jsonMediaType)

@@ -350,8 +350,12 @@ func stepOf(t *testing.T, s *Service, id string) step {
 // Each row's reply, as the service gives it, with ID for the session.
 const (
 	replyImporting = `home: session ID is still being pulled; finish with "sproozi pull ID" first`
-	replyRetained  = `home: session ID is retained (stopped, with its work kept); "sproozi resume ID" continues it`
-	replyFailed    = `home: session ID stopped because its agent exited with code 2; see "sproozi status ID", ` +
+	// The importing fixture's source answers a claim with an error that is
+	// not a refusal, so rm, which asks it again, leaves the pull unfinished.
+	replyPullUnanswered = `home: session ID is still being pulled, and its cluster did not say whether it hands ` +
+		`the session over (claim denied); finish with "sproozi pull ID" first`
+	replyRetained = `home: session ID is retained (stopped, with its work kept); "sproozi resume ID" continues it`
+	replyFailed   = `home: session ID stopped because its agent exited with code 2; see "sproozi status ID", ` +
 		`then "sproozi resume ID" to continue it or "sproozi rm ID" to remove it`
 	replyStarting = `home: session ID is still starting or moving; run "sproozi recover ID" to finish that ` +
 		`first, or "sproozi cancel ID" to stop it now`
@@ -407,7 +411,7 @@ var outcomes = map[step]map[string]outcome{
 		ActionPull: failedWith("claim denied", stepImporting), ActionResume: refused(replyImporting, stepImporting),
 		ActionAttach: refused(replyImporting, stepImporting), ActionStop: refused(replyImporting, stepImporting),
 		ActionMove: refused(replyImporting, stepImporting), ActionRecover: refused(replyImporting, stepImporting),
-		ActionCancel: refused(replyImporting, stepImporting), ActionRemove: refused(replyImporting, stepImporting),
+		ActionCancel: refused(replyImporting, stepImporting), ActionRemove: refused(replyPullUnanswered, stepImporting),
 	},
 	stepRetained: {
 		ActionPull: done(stepRetained), ActionResume: done(stepRunning),
