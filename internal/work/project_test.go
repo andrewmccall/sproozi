@@ -2,6 +2,7 @@ package work
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -219,9 +220,12 @@ func TestConfiguredTemplateCannotRebindRetainedAssociation(t *testing.T) {
 		definition.Template = c.TemplateName
 		c.Projects[id] = definition
 	}
-	if rebound, openErr := Open(c); openErr == nil {
-		_ = rebound.Close()
-		t.Fatal("Retained catalogue rebound to a different template")
+	// The executor opens, and the session keeps the template it started
+	// under: it starts no more work under the new one (ADR 0087).
+	rebound := openOwner(t, c)
+	got, err := rebound.Info(t.Context(), v.ID)
+	if err != nil || got.Template != "portable-codex" || !strings.Contains(got.Problem, "template changed") {
+		t.Fatalf("Retained catalogue rebound to a different template: %+v %v", got, err)
 	}
 }
 

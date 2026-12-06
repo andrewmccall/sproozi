@@ -133,7 +133,7 @@ Only `finish` gains a proof. The other fixed commands of `Stop`, `Abort` and
 | --- | --- | --- | --- |
 | supervisor `gate` | `Stop`, active visit | Input may or may not be gated. Nothing is recorded; a retry gates again. | None: the gate lives in the supervisor's memory. Stays unproven. |
 | supervisor `status` | `Stop`, while a first visit's conversation is awaited, and the replay of a stopping registration | A read that returned nothing. A retry reads again. | Not needed: it changes nothing. Stays unproven. |
-| supervisor `quiesce` | `Stop`, active visit | The turn may or may not have completed. | Already proven for a harness whose state proves completion, by the native container's end with code 0 and no exit report (ADR 0062); none for Claude Code, whose stopped container proves no turn. Unchanged. |
+| supervisor `quiesce` | `Stop`, active visit | The turn may or may not have completed. | Already proven for a harness whose state proves completion, by the native container's end with code 0 and no exit report (ADR 0083); none for Claude Code, whose stopped container proves no turn. Unchanged. |
 | helper `capture-stopped` | `Stop` | The checkpoint bytes are lost with the reply. | None: the bytes are the result. A retry captures again while the helper still runs. Unchanged. |
 | helper `finish` | `Stop`; `finishStopped` in `Stop` and `Abort` of a stopped registration | The helper may or may not have ended. | The helper's proven exit 0, or a gone Pod, beside a stopped registration and a fenced writer. **This decision.** |
 
@@ -229,5 +229,5 @@ command: they fence by deleting the Pod and observing its containers end.
   [remote executors](../reference/remote-executors.md)
 - Related: [ADR 0010](0010-managed-session-authority-and-admission.md),
   [ADR 0057](0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md),
-  [ADR 0062](0062-one-exit-rule-and-exits-over-the-wire.md),
+  [ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md),
   [ADR 0066](0066-a-contradicted-retained-record-refuses-work-and-never-blocks-an-end.md)

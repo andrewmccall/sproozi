@@ -103,7 +103,7 @@ func (l *ledger) Reserve(ctx context.Context, runID AccountKey, req UsageReserva
 		phase := s.phase(exists)
 		switch {
 		case phase == accountAbsent && req.RequireExisting:
-			return fmt.Errorf("budget: initialized account is unavailable")
+			return fmt.Errorf("budget: initialized account is absent: %w", ErrAccountNotFound)
 		case phase == accountSealed:
 			return fmt.Errorf("budget: account is sealed")
 		}

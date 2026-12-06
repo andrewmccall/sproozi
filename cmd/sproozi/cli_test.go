@@ -34,7 +34,7 @@ func runCLI(args ...string) (int, string, string) {
 
 // writeTestConfig writes the smallest configuration commands accept, as an
 // installation when installed is set, with the named clusters.
-func writeTestConfig(t *testing.T, root string, installed bool) string {
+func writeTestConfig(t *testing.T, root string, installed bool) {
 	t.Helper()
 	if err := privatefs.EnsureDir(root); err != nil {
 		t.Fatal(err)
@@ -51,7 +51,6 @@ func writeTestConfig(t *testing.T, root string, installed bool) string {
 			t.Fatal(err)
 		}
 	}
-	return path
 }
 
 // shortTempDir is a private directory whose control socket path fits the
@@ -341,7 +340,7 @@ func TestSessionsNeverStartsTheService(t *testing.T) {
 		"start it too)\n" {
 		t.Fatalf("exited %d: %q %q", code, out, stderr)
 	}
-	if _, err := os.Stat(filepath.Join(root, "service.pid")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, "logs", "service.log")); !os.IsNotExist(err) {
 		t.Fatal("sessions started the service")
 	}
 }

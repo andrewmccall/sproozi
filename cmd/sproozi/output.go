@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/work"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 // localName is the one name for this machine in commands and output.
@@ -81,18 +84,19 @@ func (q *options) printStatus(s home.Status) error {
 // command to run.
 func statusText(action string, s home.Status, detached bool) string {
 	id, short := s.ID, shortID(s.ID)
+	left := omittedText(s.Omitted)
 	switch action {
 	case cmdStop:
 		if s.Exit != nil && s.Exit.Deadline {
-			return fmt.Sprintf("Session %s had already stopped at its deadline.\n"+
-				"Continue it with: sproozi resume %s", id, short)
+			return fmt.Sprintf("Session %s had already stopped at its deadline.%s\n"+
+				"Continue it with: sproozi resume %s", id, left, short)
 		}
 		if s.Exit.Failed() {
-			return fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s\n"+
+			return fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s%s\n"+
 				"Continue it with: sproozi resume %s    Delete it with: sproozi rm %s",
-				id, s.Exit.Code, exitOutput(s.Exit), short, short)
+				id, s.Exit.Code, exitOutput(s.Exit), left, short, short)
 		}
-		return fmt.Sprintf("Stopped session %s; its work is kept.\nContinue it with: sproozi resume %s", id, short)
+		return fmt.Sprintf("Stopped session %s; its work is kept.%s\nContinue it with: sproozi resume %s", id, left, short)
 	case cmdCancel:
 		return fmt.Sprintf("Cancelled session %s.\nDelete it with: sproozi rm %s", id, short)
 	case cmdRemove:
@@ -106,13 +110,13 @@ func statusText(action string, s home.Status, detached bool) string {
 		if action == cmdResume {
 			verb = "Resumed"
 		}
-		line := fmt.Sprintf("%s session %s (%s).", verb, id, s.Harness)
+		line := fmt.Sprintf("%s session %s (%s).", verb, id, s.Harness) + left
 		if detached {
 			line += fmt.Sprintf("\nConnect with: sproozi attach %s    Stop with: sproozi stop %s", short, short)
 		}
 		return line
 	}
-	text := describe(id, string(s.Harness), s.Phase, s.Placement, s.Deadline)
+	text := describe(id, string(s.Harness), s.Phase, s.Placement, s.Deadline) + left
 	switch {
 	case session.Phase(s.Phase).Starting() && deadline.At(s.Deadline).Passed(time.Now()):
 		// resume ends the start or move and continues the session (ADR 0060).
@@ -144,6 +148,39 @@ func exitOutput(e *session.Exit) string {
 		return ""
 	}
 	return "\n           " + strings.ReplaceAll(e.Output, "\n", "\n           ")
+}
+
+// omittedText lists the workspace entries the stop that made a session's
+// checkpoint left out. They are untrusted text: paths are quoted.
+func omittedText(o *workspace.Omissions) string {
+	if o == nil || o.Count == 0 {
+		return ""
+	}
+	entries := "entries"
+	if o.Count == 1 {
+		entries = "entry"
+	}
+	var text strings.Builder
+	fmt.Fprintf(&text, "\nLeft out   %d workspace %s its checkpoint cannot hold, which resume does not restore",
+		o.Count, entries)
+	for _, e := range o.Listed {
+		fmt.Fprintf(&text, "\n           %s: %s", strconv.Quote(e.Path), printable(e.Reason))
+	}
+	if more := o.Count - len(o.Listed); more > 0 {
+		fmt.Fprintf(&text, "\n           and %d more", more)
+	}
+	return text.String()
+}
+
+// printable replaces each character of untrusted text that a terminal could
+// act on with "?".
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return '?'
+	}, s)
 }
 
 // describe is the status summary of a session.

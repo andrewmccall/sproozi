@@ -284,10 +284,14 @@ func run(selected, scenario string, withTool, supervised bool) (result, error) {
 	// As in the gateway binaries, the MCP authority route is AdmitSelected:
 	// the broker checks each named server's capability, and the control
 	// connection needs none.
+	forwards := ""
+	if selected == copilotGitHub {
+		forwards = model.ProviderCopilot
+	}
 	routes := gateway.Dispatcher{authority: {Capability: api.CapabilityModelInference,
 		Tier:               audit.TierSemantic,
 		Handler:            modelHandler,
-		ProviderCredential: selected == copilotGitHub,
+		ProviderCredential: forwards,
 		Budgets:            tracker},
 		"gateway.fixture:443": {Admission: gateway.AdmitSelected, Tier: audit.TierProtocol, AuditLogger: journal,
 			Handler: diagnose.NewControl(journal, http.HandlerFunc(func(w http.ResponseWriter,
@@ -487,7 +491,7 @@ func copilotAccountRoute(upstream *httptest.Server, tracker *budget.Tracker,
 	for _, prefix := range copilot.AccountPrefixes {
 		paths = append(paths, gateway.PathRoute{Prefix: prefix,
 			Route: gateway.Route{Capability: api.CapabilityModelInference, Tier: audit.TierSemantic, Handler: relay,
-				Budgets: tracker, AuditLogger: logger, ProviderCredential: true}})
+				Budgets: tracker, AuditLogger: logger, ProviderCredential: copilot.Name}})
 	}
 	return copilot.AccountAuthority, gateway.Route{Paths: paths}
 }

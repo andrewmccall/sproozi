@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/andrewmccall/sproozi/internal/nativeconfig"
 )
 
 // Harness arguments are the user's own command-line arguments for one
@@ -149,7 +151,7 @@ func NativeConfigOverrideKeys(kind NativeKind, args []string) []string {
 		}
 		quoted := make([]string, len(parts))
 		for n, part := range parts {
-			quoted[n] = tomlQuote(part)
+			quoted[n] = nativeconfig.QuoteKeyPart(part)
 		}
 		keys = append(keys, strings.Join(quoted, "."))
 		i += consumed
@@ -317,7 +319,7 @@ func (o ConfigOverride) keyParts(args []string, i int) ([]string, int, bool) {
 	if !ok {
 		return nil, 0, false
 	}
-	parts, rest, parsed := tomlDottedKey(value)
+	parts, rest, parsed := nativeconfig.DottedKey(value)
 	if !parsed || !strings.HasPrefix(rest, "=") {
 		// Not a TOML dotted key followed by "=": unparseable, refused.
 		return nil, consumed, true

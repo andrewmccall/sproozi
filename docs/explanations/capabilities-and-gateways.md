@@ -141,7 +141,8 @@ addresses are reserved against destination routing; the gateway validates their
 upstream TLS separately. Semantic service addresses stay reserved even if their
 handler is disabled. Generic egress cannot bypass a disabled service handler.
 
-Raw CONNECT tunnels, plaintext HTTP and protocol upgrades are unsupported. The
+Raw CONNECT tunnels, plaintext HTTP, protocol upgrades and request trailers are
+unsupported; a chunked request body is accepted. The
 shared dispatcher preserves streaming responses. Model handlers stream
 responses too, reading usage from the stream as it passes.
 
@@ -176,15 +177,25 @@ the route, so a handler built without an audit writer is visible rather than
 silent. A sandbox cannot cause an `unrecorded` record: one means a handler
 omitted a record. Per-request handlers charge with `gateway.Spend`, whose error says
 whether the budget refused the request (`gateway.ErrRefusedBudget`) or could
-not be read (`gateway.ErrBudgetUnavailable`).
+not be read (`gateway.ErrBudgetUnavailable`). Only a definite answer from the
+budget is a refusal: an exhausted allowance, a monetary cap without pricing,
+or a managed account the ledger confirms is absent. Any other budget error,
+one the gateway does not recognise included, is an outage, and every route
+answers it 503 `budget_unavailable`
+([ADR 0082](../adr/0082-a-budget-the-gateway-cannot-account-is-answered-503-on-every-route.md)).
+A handler answers a budget error with `gateway.BudgetRefusal`, or an error
+that may come from `Spend` or its upstream call with
+`gateway.UpstreamRefusal`, passing its own answer for a refusal; both give
+the outage answer for anything else.
 
 To add a route:
 
 1. Give it a capability, or declare `AdmitSelected` if its handler selects
    and checks its own.
 2. Charge each authorized upstream request with `gateway.Spend` before
-   sending it, or list the handler in `routetest.Free` with the record that
-   decided it is free.
+   sending it, and answer its error with `gateway.BudgetRefusal` or
+   `gateway.UpstreamRefusal`; or list the handler in `routetest.Free` with
+   the record that decided it is free.
 3. Record every reply with `gateway.Record` and the outcome of its cause, or
    mark a deliberate omission with `gateway.Unrecorded`.
 4. Serve a `model.inference` authority only from the provider table
@@ -193,7 +204,10 @@ To add a route:
    not name stays reserved and closed.
 5. Add the handler's served request to `internal/gateway/routetest/routetest.go`,
    which both enumeration tests use; a handler it does not know fails them.
-   The contract proves one served request spends; add outcome record rows for
+   The contract proves one served request spends, and that the route answers
+   503 `budget_unavailable` and records `unavailable` when its ledger is
+   down, at its charge and at a managed allocation's admission; compose the
+   budgets with `routetest.Tracker`, or the route fails. Add outcome record rows for
    each operation that charges differently, then rerun the records with
    `-update-records` and review the rows that change.
 
@@ -207,7 +221,10 @@ charge an interrupted call an estimate capped at its reservation
 ([ADR 0028](../adr/0028-streamed-model-responses-and-estimated-interrupts.md)).
 [Security hardening](../reference/security-hardening.md#model-budgets-are-not-hard-spending-ceilings)
 explains why that is not a hard ceiling. Other native handlers charge one unit
-per authorized upstream request, including each GitHub read-back request.
+per authorized upstream request. GitHub charges one unit per workload request,
+before its first upstream request; the repository resolve and read-back it makes
+for its own checks are not charged
+([ADR 0088](../adr/0088-a-github-unit-is-one-workload-request.md)).
 Configured MCP charges one unit before each tool call, including calls that
 fail. Its initialization and discovery have separate limits and cost no units.
 

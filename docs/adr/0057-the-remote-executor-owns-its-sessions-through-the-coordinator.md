@@ -3,6 +3,12 @@
 Status: accepted
 Date: 2026-11-14
 
+Extended 2026-12-05 by [ADR 0087](0087-a-remote-session-the-executor-keeps-always-has-an-exit.md):
+a session started under another harness, placement name, instructions or
+template is read, and refuses only new work; a `begin` with a new operation
+replaces a pull never claimed; and `remove` releases the executions a
+session never recorded.
+
 This record calls `session.Coordinator` **the coordinator**, as
 [ADR 0018](0018-coordinator-owns-every-visit.md) does. The glossary's
 [Coordinator](../../GLOSSARY.md#coordinator) is the same component. Hermes, the
@@ -321,7 +327,10 @@ Added after this record was accepted; it follows its direction.
   is running, cancelled or transferred. Its execution ID is derived from the
   session and operation, so a resume interrupted between `Create` and the
   catalogue's save adopts the execution it created instead of starting
-  another.
+  another. Corrected 2026-12-05: only a resume repeated with the same
+  operation adopts it. The CLI picks a new operation for each `resume`, so a
+  rerun leaves the first execution unrecorded; the session's `remove` now
+  cancels and removes it ([ADR 0087](0087-a-remote-session-the-executor-keeps-always-has-an-exit.md)).
 - **Attach names the session.** `/work/attach` reads a JSON envelope with
   only the session ID, then the placement protocol's terminal frames
   (`profile.NewFrameReader`, `EnvelopeLine`), and calls the in-process
