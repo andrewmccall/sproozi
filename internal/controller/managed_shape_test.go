@@ -17,7 +17,6 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -89,8 +88,7 @@ func managedShapeCluster(t *testing.T, shape func(*sprooziv1alpha1.AgentRuntime)
 	ordinary.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
 	ordinary.CreationTimestamp = metav1.NewTime(time.Now())
 
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(append(objs, rt, tmpl, managedRun, ordinary)...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		WithInterceptorFuncs(interceptor.Funcs{
