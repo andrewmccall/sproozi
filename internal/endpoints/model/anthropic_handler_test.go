@@ -13,6 +13,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	model "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 )
@@ -22,7 +23,19 @@ const anthropicSuccess = `{"type":"message","role":"assistant","id":"msg-fixture
 const testAnthropicSecret = "trusted-secret"
 
 func anthropicFixturePricing() *model.PricingTable {
-	return &model.PricingTable{Models: map[string]model.ModelPrice{"claude-fixture": {InputMicrosPerMillionTokens: 1000000, CachedInputMicrosPerMillionTokens: 1000000, OutputMicrosPerMillionTokens: 1000000}}}
+	return fixturePricing(anthropicFixtureRates())
+}
+
+// anthropicFixtureRates is the fixture model's rates: input, cached input and
+// output at one micro-dollar a token, and no cache-write rate.
+func anthropicFixtureRates() price.Rates {
+	return price.Rates{InputMicrosPerMillionTokens: 1000000, CachedInputMicrosPerMillionTokens: 1000000,
+		OutputMicrosPerMillionTokens: 1000000}
+}
+
+// fixturePricing prices the fixture model at rates.
+func fixturePricing(rates price.Rates) *model.PricingTable {
+	return &model.PricingTable{Models: map[string]price.Price{"claude-fixture": price.New(rates)}}
 }
 
 func TestAnthropicCappedNullableUsageSettlesActualConsumption(t *testing.T) {
@@ -145,7 +158,7 @@ func TestAnthropicResponseWithoutUsageChargesEstimateToSharedBudget(t *testing.T
 	}))
 	defer upstream.Close()
 	tracker := budget.NewTracker()
-	config := model.HandlerConfig{Pricing: &model.PricingTable{Models: map[string]model.ModelPrice{"claude-fixture": {InputMicrosPerMillionTokens: 1, CachedInputMicrosPerMillionTokens: 1, OutputMicrosPerMillionTokens: 1}}}, ProviderAuth: modelauth.AnthropicAPIKey{Key: testAnthropicSecret}, UpstreamURL: upstream.URL, HTTPClient: upstream.Client(), AuditLogger: audit.NewLogger(io.Discard), Now: fixedClock()}
+	config := model.HandlerConfig{Pricing: &model.PricingTable{Models: map[string]price.Price{"claude-fixture": price.New(price.Rates{InputMicrosPerMillionTokens: 1, CachedInputMicrosPerMillionTokens: 1, OutputMicrosPerMillionTokens: 1})}}, ProviderAuth: modelauth.AnthropicAPIKey{Key: testAnthropicSecret}, UpstreamURL: upstream.URL, HTTPClient: upstream.Client(), AuditLogger: audit.NewLogger(io.Discard), Now: fixedClock()}
 	h := model.NewAnthropicHandler(config)
 	openAI := &model.Handler{Config: config}
 	routes := gateway.Dispatcher{

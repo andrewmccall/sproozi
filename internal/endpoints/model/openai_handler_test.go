@@ -10,6 +10,7 @@ import (
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 )
 
 const testChatCompletionsPath = "/v1/chat/completions"
@@ -54,8 +55,9 @@ func TestOpenAIOperationsUseFixedMethodsWithoutQuery(t *testing.T) {
 }
 
 func TestOpenAICostAdmissionChecksPriceBeforeProvider(t *testing.T) {
-	price := modelgateway.ModelPrice{InputMicrosPerMillionTokens: 1_000_000, CachedInputMicrosPerMillionTokens: 1_000_000, OutputMicrosPerMillionTokens: 1_000_000}
-	priced := &modelgateway.PricingTable{Models: map[string]modelgateway.ModelPrice{"fixture-model": price}}
+	fixturePrice := price.New(price.Rates{InputMicrosPerMillionTokens: 1_000_000,
+		CachedInputMicrosPerMillionTokens: 1_000_000, OutputMicrosPerMillionTokens: 1_000_000})
+	priced := &modelgateway.PricingTable{Models: map[string]price.Price{"fixture-model": fixturePrice}}
 	for _, tc := range []struct {
 		name, body string
 		pricing    *modelgateway.PricingTable
@@ -64,7 +66,7 @@ func TestOpenAICostAdmissionChecksPriceBeforeProvider(t *testing.T) {
 		{"missing table", `{"model":"fixture-model"}`, nil, 403},
 		{"missing model price", `{"model":"unlisted"}`, priced, 403},
 		{"missing model", `{"input":[]}`, priced, 403},
-		{"invalid price", `{"model":"fixture-model"}`, &modelgateway.PricingTable{Models: map[string]modelgateway.ModelPrice{"fixture-model": {}}}, 403},
+		{"invalid price", `{"model":"fixture-model"}`, &modelgateway.PricingTable{Models: map[string]price.Price{"fixture-model": {}}}, 403},
 		{"priority", `{"model":"fixture-model","service_tier":"priority"}`, priced, 403},
 		{"project default", `{"model":"fixture-model","service_tier":"auto"}`, priced, 403},
 		{"standard", `{"model":"fixture-model","input":[],"service_tier":"default"}`, priced, 200},

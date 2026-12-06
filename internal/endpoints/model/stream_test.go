@@ -19,6 +19,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	model "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -451,6 +452,49 @@ func TestStreamIsCutAtItsReservation(t *testing.T) {
 	g.settled(t, "reservation", "budget_cut", 100)
 }
 
+// Tokens in a category the model's price has no rate for are never free: an
+// unbounded Anthropic call under a cost cap whose message_start reports cache
+// writes, on a model priced without a cache-write rate, is cut at once, as
+// settlement and an interrupt charge such usage the whole reservation. Under
+// a cost cap Anthropic admission refuses provider-run tools, so the request is
+// unbounded because its output bound is too large to price.
+func TestUnpricedUsageCutsAnUnboundedCall(t *testing.T) {
+	provider, client := newPipeProvider()
+	g := anthropicGateway(t, api.EndpointBudget{MaxUnits: 1_000_000, MaxCostMicros: 1_000_000}, client, fixedClock())
+	recorder, cancel, done := g.start("/v1/messages",
+		`{"model":"claude-fixture","max_tokens":9223372036854775807,"stream":true,"messages":[{"role":"user","content":"list"}]}`)
+	defer cancel()
+	upstream := <-provider.requests
+	events := fixtureEvents(t, "anthropic-thinking-tool-use.sse")
+	// Priced at 0, the 500,000 cache-write tokens leave the call far below
+	// its 1,000,000 micro-dollar reservation and the whole stream is relayed.
+	stream := withCacheWrites(events[0], 500_000, 0) + strings.Join(events[1:], "")
+	go func() {
+		if _, err := io.WriteString(provider.body, stream); err == nil {
+			_ = provider.body.Close()
+		}
+	}()
+	finished(t, done)
+	if !strings.HasSuffix(recorder.String(), `"type":"budget_error","message":"`+
+		`model budget exhausted: the call reached its reservation"}}`+"\n\n") ||
+		strings.Contains(recorder.String(), "content_block_delta") {
+		t.Fatalf("the unpriced call was not cut at message_start: %q", recorder.String())
+	}
+	if !errors.Is(upstream.Context().Err(), context.Canceled) {
+		t.Fatal("the provider call was not cancelled")
+	}
+	g.settled(t, "reservation", "budget_cut", 1_000_000)
+	if cost := g.state(t).CostMicros; cost != 1_000_000 {
+		t.Fatalf("cost charged = %d, want the whole reservation", cost)
+	}
+	for _, want := range []string{`msg="Charged model reservation in full"`,
+		`detail="administrator pricing is unavailable"`, "endReason=budget_cut"} {
+		if !strings.Contains(g.logs.String(), want) {
+			t.Fatalf("log %q lacks %q", g.logs.String(), want)
+		}
+	}
+}
+
 // A request that references input the gateway cannot size has no estimate,
 // so an interrupt charges the whole reservation.
 func TestUnsizableReferenceChargesTheReservationOnInterrupt(t *testing.T) {
@@ -845,8 +889,8 @@ func TestRefusalCodesNameTheirCause(t *testing.T) {
 		`{"model":"test","service_tier":"priority","input":[]}`: "unsupported_operation",
 	} {
 		g := responsesGateway(t, api.EndpointBudget{MaxUnits: 10_000, MaxCostMicros: 1000}, http.DefaultClient, fixedClock())
-		g.serve.(*identityHandler).Config.Pricing = &model.PricingTable{Models: map[string]model.ModelPrice{"test": {
-			InputMicrosPerMillionTokens: 1, CachedInputMicrosPerMillionTokens: 1, OutputMicrosPerMillionTokens: 1}}}
+		g.serve.(*identityHandler).Config.Pricing = &model.PricingTable{Models: map[string]price.Price{"test": price.New(price.Rates{
+			InputMicrosPerMillionTokens: 1, CachedInputMicrosPerMillionTokens: 1, OutputMicrosPerMillionTokens: 1})}}
 		recorder, cancel, done := g.start(testResponsesPath, body)
 		finished(t, done)
 		cancel()
