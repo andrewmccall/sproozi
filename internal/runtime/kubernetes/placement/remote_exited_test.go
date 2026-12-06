@@ -11,7 +11,7 @@ import (
 // A visit home moved to a cluster whose harness exits by itself is noticed
 // over the placement protocol, as home's exit watcher asks, and the stop the
 // watcher then makes through home's coordinator ends with what the shared
-// exit rule keeps (ADR 0062). Home moves only resumed visits to a cluster:
+// exit rule keeps (ADR 0083). Home moves only resumed visits to a cluster:
 // the protocol carries no first visit, which only the executor's own owner
 // starts there.
 func TestHomeNoticesAndStopsARemoteVisitWhoseHarnessExited(t *testing.T) {

@@ -71,7 +71,7 @@ type Config struct {
 	MaxDuration        time.Duration
 	MaxCheckpointBytes int64
 	// Log, when set, receives a line for each stop that discards what its
-	// visit's harness did (ADR 0062).
+	// visit's harness did (ADR 0083).
 	Log io.Writer
 }
 

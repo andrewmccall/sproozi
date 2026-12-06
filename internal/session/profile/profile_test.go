@@ -482,6 +482,8 @@ func TestHTTPBoundaryRejectsMalformedAndBrowserRequests(t *testing.T) {
 		{name: "cookie", body: valid, headers: map[string]string{"Cookie": "x=y"}, status: 403},
 		{name: "unknown", body: bytes.Replace(valid, []byte(`"version":1`), []byte(`"version":1,"extra":true`), 1), status: 400},
 		{name: "duplicate", body: bytes.Replace(valid, []byte(`"version":1`), []byte(`"version":1,"Version":1`), 1), status: 400},
+		// U+017F LATIN SMALL LETTER LONG S folds to s, as encoding/json matches fields.
+		{name: "folded duplicate", body: bytes.Replace(valid, []byte(`"version":1`), []byte(`"version":1,"verſion":1`), 1), status: 400},
 		{name: "trailing", body: append(bytes.Clone(valid), []byte(` {}`)...), status: 400},
 		{name: "digest", body: bytes.Replace(valid, []byte(l.CheckpointDigest), []byte(strings.Repeat("b", 64)), 1), status: 400},
 		{name: "query", body: valid, path: "/v1/prepare?mode=other", status: 404},

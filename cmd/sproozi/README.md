@@ -350,7 +350,10 @@ sproozi attach ID
 `attach` prints `Attached to the agent's terminal; Ctrl-] detaches` to standard
 error, then shows the agent's terminal. Resizes are forwarded, and Ctrl-]
 detaches locally. Ctrl-C reaches the agent. Reattach with the same command; the
-supervisor keeps a bounded output tail. Detaching does not cancel a turn or
+supervisor keeps a bounded output tail. The agent's clipboard writes and
+reads are dropped unless `--allow-clipboard`, which passes writes only, and
+the terminal is restored however attach ends; see
+[Attaching](../../docs/reference/session-commands.md#attaching). Detaching does not cancel a turn or
 release allowance. Avoid the agent's own `/quit` if you mean to move the
 session: the move owns completed-turn shutdown and the container stop and
 capture. Codex uses native quit; Claude uses controlled process shutdown after

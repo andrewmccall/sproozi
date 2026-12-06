@@ -3,7 +3,6 @@
 package docker
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -240,39 +239,6 @@ func (e *Engine) RemoveVolume(ctx context.Context, v Volume) error {
 	}
 	_, err = e.command(ctx, volumeCommand, "rm", v.Name)
 	return err
-}
-
-// boundedOutput keeps at most limit bytes of a command's output. It does not
-// embed bytes.Buffer: io.Copy would then use Buffer.ReadFrom and bypass Write.
-// Output past the limit fails, unless truncate keeps the first limit bytes
-// for an error message and discards the rest.
-type boundedOutput struct {
-	buffer              bytes.Buffer
-	limit               int
-	truncate, truncated bool
-}
-
-func (b *boundedOutput) Write(data []byte) (int, error) {
-	room := b.limit - b.buffer.Len()
-	if len(data) <= room {
-		return b.buffer.Write(data)
-	}
-	if !b.truncate {
-		return 0, errors.New("docker control response exceeds limit")
-	}
-	b.truncated = true
-	_, _ = b.buffer.Write(data[:max(room, 0)])
-	return len(data), nil
-}
-
-func (b *boundedOutput) Bytes() []byte { return b.buffer.Bytes() }
-
-// String returns the kept output, marked when the rest was discarded.
-func (b *boundedOutput) String() string {
-	if b.truncated {
-		return b.buffer.String() + " [output truncated]"
-	}
-	return b.buffer.String()
 }
 
 func (e *Engine) command(ctx context.Context, args ...string) ([]byte, error) {

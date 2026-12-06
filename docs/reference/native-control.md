@@ -130,13 +130,13 @@ seen to end within about ten seconds, or a later stop finds it ended with
 the supervisor's exit code 0 and no exit report in its output. No exit
 is recorded, and the stop captures as any graceful stop does. A Claude Code
 stop whose reply was lost is an exit
-([ADR 0062](../adr/0062-one-exit-rule-and-exits-over-the-wire.md)).
+([ADR 0083](../adr/0083-a-stop-leaves-out-what-its-capture-refuses.md)).
 
 ### What a stopped visit keeps
 
 Once the writer is fenced and usage sealed, both placements decide what the
 stop keeps by one rule
-([ADR 0062](../adr/0062-one-exit-rule-and-exits-over-the-wire.md)). "Started
+([ADR 0083](../adr/0083-a-stop-leaves-out-what-its-capture-refuses.md)). "Started
 from" is the checkpoint a resumed visit started from, or, for a first visit,
 no checkpoint: the session keeps the workspace the visit started from.
 
@@ -169,6 +169,28 @@ execution EXECUTION and kept the checkpoint it started from: ...` (or `the
 workspace`) to the service's or the executor's log. A stop that fails on
 every repeat, as a Kubernetes stop of a refused state with an older helper
 image does, ends with `cancel`, or with a newer image.
+
+A working-tree entry the capture refuses for its own content does not fail
+the stop: the capture leaves it out, keeps everything else, and the
+checkpoint lists it with its reason. That covers a symbolic link, anything
+below one, an untracked nested repository (such as a `git clone` inside the
+workspace) or a tracked file inside one, a file with setuid, setgid or sticky
+permissions, an entry on another filesystem, a tracked file replaced by a
+pipe or socket, an untracked name a checkpoint cannot restore on every
+platform or that differs only in case from another path, and an
+`--include-ignored` file that is no longer an ignored regular file. Nothing
+left out is read, so a link out of the workspace stores nothing of its
+target. A left-out tracked file is missing from the restored working tree,
+which Git shows as deleted; a nested repository is left out whole, its
+`.git` directory too. The checkpoint counts every entry left out and lists
+the first 20 by path, each path cut to 200 bytes; `stop`, `status` and
+`resume` print them
+([session commands](session-commands.md#stopping-removing-and-recovering)).
+The rest still fails the stop as above: a file the capture cannot read, a
+checkpoint over its byte or entry limits, and Git's history and index, such
+as a link or nested repository the agent staged with `git add`, or a
+conflicted merge
+([ADR 0083](../adr/0083-a-stop-leaves-out-what-its-capture-refuses.md)).
 
 ## Terminal attachment
 
