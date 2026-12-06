@@ -7,14 +7,15 @@ import (
 	"time"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 )
 
 // A self-contained request with an output bound reserves its bytes plus the
 // bound, priced at the highest input-side rate and the output rate.
 func TestPlanReservationBoundsSelfContainedRequests(t *testing.T) {
-	h := NewAnthropicHandler(HandlerConfig{Pricing: &PricingTable{Models: map[string]ModelPrice{"m": {
+	h := NewAnthropicHandler(HandlerConfig{Pricing: &PricingTable{Models: map[string]price.Price{"m": price.New(price.Rates{
 		InputMicrosPerMillionTokens: 3_000_000, CachedInputMicrosPerMillionTokens: 300_000,
-		CacheWrite5mMicrosPerMillionTokens: 3_750_000, OutputMicrosPerMillionTokens: 15_000_000}}}})
+		CacheWrite5mMicrosPerMillionTokens: 3_750_000, OutputMicrosPerMillionTokens: 15_000_000})}}})
 	body := []byte(`{"model":"m","max_tokens":1000,"messages":[{"role":"user","content":"hi"}]}`)
 	plan := h.planReservation(body, api.EndpointBudget{MaxUnits: 100_000, MaxCostMicros: 1_000_000})
 	// ceil((75 × 3.75 + 1000 × 15) micro-dollars) = 15282.
@@ -90,6 +91,12 @@ func TestRecoveryChargesTheWholeCallDuration(t *testing.T) {
 	call.plan.outputBound = 1000
 	if recovery := call.recovery(); recovery.Units != 1100 {
 		t.Fatalf("bounded recovery = %+v", recovery)
+	}
+	// Under a cost cap with no rates to price the estimate, the cost charged
+	// is the whole reservation, never 0.
+	call.limits.MaxCostMicros = 1_000_000
+	if recovery := call.recovery(); recovery.Units != 1100 || recovery.CostMicros != math.MaxInt64 {
+		t.Fatalf("unpriced recovery = %+v", recovery)
 	}
 	call.plan.sizable = false
 	if recovery := call.recovery(); recovery.Units != math.MaxInt64 {

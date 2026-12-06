@@ -63,7 +63,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if errors.As(err, &bound) {
 			message += ": " + bound.reason
 		}
-		http.Error(w, message, http.StatusForbidden)
+		// authorizeAndForward recorded the request; a budget the gateway
+		// could not account is answered 503 budget_unavailable (ADR 0082).
+		refusal := gateway.UpstreamRefusal(sprooziv1alpha1.CapabilityKubernetesRead, err,
+			gateway.Refusal{Status: http.StatusForbidden, Message: message})
+		http.Error(w, refusal.Text(), refusal.Status)
 		return
 	}
 	defer func() { _ = response.Body.Close() }()

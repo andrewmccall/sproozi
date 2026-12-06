@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 )
 
 func validOpenAIOperation(r *http.Request) bool {
@@ -40,9 +41,14 @@ func (h *Handler) prepareOpenAI(r *http.Request, body []byte, limits api.Endpoin
 	if h.Config.Pricing == nil {
 		return nil, errPricingUnavailable
 	}
-	price, priced := h.Config.Pricing.Models[model]
-	if !priced || price.InputMicrosPerMillionTokens <= 0 || price.CachedInputMicrosPerMillionTokens <= 0 || price.OutputMicrosPerMillionTokens <= 0 {
+	modelPrice, priced := h.Config.Pricing.Models[model]
+	if !priced {
 		return nil, errPricingUnavailable
+	}
+	for _, category := range []price.Category{price.Input, price.CachedInput, price.Output} {
+		if _, ok := modelPrice.Rate(category); !ok {
+			return nil, errPricingUnavailable
+		}
 	}
 	if raw, present := request["service_tier"]; present {
 		var tier string

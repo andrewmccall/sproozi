@@ -340,7 +340,10 @@ amounts reserved and the [leases](#lease) that cover them. On Kubernetes each
 ledger is a [BudgetLedger](#budgetledger) resource in `sproozi-system`; the
 gateway deletes it once the run is gone, it is settled and it has not been
 written for `BUDGET_LEDGER_RETENTION` (seven days by default). The local
-service keeps ledgers in files. Also seen as: ledger, budget ConfigMap (the
+service keeps ledgers in files. A request whose ledger the gateway cannot read
+or write is answered 503 `budget_unavailable` on every route, never as an
+exhausted or denied budget; one whose managed account the ledger reports
+absent is refused. Also seen as: ledger, budget ConfigMap (the
 earlier storage).
 
 ### Allowance
@@ -441,7 +444,8 @@ gateway charges the whole reservation. See
 ### Budget cut
 
 The gateway ending an unbounded streaming model call whose observed usage, its
-input plus its visible output bytes ÷ 4, reached its reservation. Unlike an
+input plus its visible output bytes ÷ 4, reached its reservation, or, under a
+cost cap, has tokens in a category the model's pricing has no rate for. Unlike an
 estimated charge, which counts each visible byte as one token, the cut divides
 visible bytes by 4. Bounded calls are never cut, and neither are unbounded
 calls whose request references input the gateway can't size. The harness receives the
