@@ -12,7 +12,7 @@ import (
 )
 
 // The Docker stop decides what it keeps by the shared rule
-// (session.StopKeeps, ADR 0062) with the outcome of the rule it had before:
+// (session.StopKeeps, ADR 0083) with the outcome of the rule it had before:
 // it captures exactly when the earlier needsCapture did, and only an exited
 // harness's capture may keep what the visit started from instead of failing
 // the stop. Which failures do is session.FallsBack's, below.

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/privatefs"
@@ -60,7 +62,8 @@ func removable(p Phase) bool {
 // It refuses a session that is starting, running, stopping, has unfinished
 // work or is being pulled; a pulled one unless pullFinished; and one that an
 // unstarted session starts from. Profiles the placement keeps by digest
-// stay.
+// stay. Executions of the session its record never listed are cancelled and
+// removed with it (releaseUnrecorded).
 //
 // The mark is written first and durably, then the journals go, then the
 // record, and the mark shrinks last; Open finishes a removal a crash
@@ -86,11 +89,12 @@ func (o *Owner) Remove(ctx context.Context, id string, pullFinished bool) (Remov
 		// Removed, or interrupted after its checks: finish it.
 		return Removal{ID: id}, o.finishRemoval(id, mark.Executions)
 	}
+	// Project membership is not checked: it is this installation's, not the
+	// caller's, whom only the home principal's authorization admits, and a
+	// removal starts nothing. A session of a revoked project is removed too,
+	// so it does not hold its place in the executor's bounds for ever.
 	e, err := o.entry(id)
 	if err != nil {
-		return Removal{}, err
-	}
-	if err = o.access(e.association()); err != nil {
 		return Removal{}, err
 	}
 	var executions []string
@@ -113,6 +117,13 @@ func (o *Owner) Remove(ctx context.Context, id string, pullFinished bool) (Remov
 	}
 	if err = o.checkNoDependants(id); err != nil {
 		return Removal{}, err
+	}
+	if e.current != nil {
+		unrecorded, err := o.releaseUnrecorded(ctx, *e.current)
+		if err != nil {
+			return Removal{}, err
+		}
+		executions = append(slices.Clone(executions), unrecorded...)
 	}
 	if err = o.markRemoved(removedMark{ID: id, Executions: executions}); err != nil {
 		return Removal{}, err
@@ -156,6 +167,50 @@ func (o *Owner) checkNoDependants(id string) error {
 		}
 	}
 	return nil
+}
+
+// releaseUnrecorded settles every execution of session r that r's record
+// does not list, and returns them for the removal to take. A resume
+// interrupted between the coordinator's Create and the record's save, then
+// run again with another operation, leaves one: nothing else drives, cancels
+// or removes it, and its journal keeps the session's checkpoint (ADR 0087).
+// Each is cancelled through the coordinator, which ends any visit it has,
+// with one operation per execution, so a removal that fails here continues
+// the same cancellation when it is repeated. A journal that cannot be read
+// cannot be shown to be r's, so it is logged and left (ADR 0063).
+func (o *Owner) releaseUnrecorded(ctx context.Context, r record) ([]string, error) {
+	coordinator := o.config.Coordinator
+	ids, err := coordinator.List()
+	if err != nil {
+		return nil, err
+	}
+	var released []string
+	for _, id := range ids {
+		if slices.Contains(r.Executions, id) {
+			continue
+		}
+		rec, err := coordinator.Inspect(id)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			o.logf("Could not read execution %s while removing work session %s, so kept it: %v", id, r.ID, err)
+			continue
+		}
+		if rec.Session != r.ID {
+			continue
+		}
+		if !session.Removable(rec) {
+			if rec, err = coordinator.Cancel(ctx, id, derivedOperation(id, actionRemove), nil); err != nil {
+				return nil, fmt.Errorf("work: cancel execution %s, which session %s never recorded: %w", id, r.ID, err)
+			}
+			if !session.Removable(rec) {
+				return nil, fmt.Errorf("work: execution %s, which session %s never recorded, is still %s", id, r.ID, rec.Phase)
+			}
+		}
+		released = append(released, id)
+	}
+	return released, nil
 }
 
 // finishRemoval deletes, in order, the executions' journals and the content

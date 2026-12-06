@@ -66,6 +66,7 @@ type options struct {
 	leaveRunning       bool
 	checkProvider      bool
 	detach, remote     bool
+	allowClipboard     bool
 	local              bool
 	context, namespace string
 	task, repository   string
@@ -144,6 +145,7 @@ func parse(args []string) (options, error) {
 	q.signIn, q.token, q.chatgpt = boolean("sign-in"), boolean("token"), boolean("chatgpt")
 	q.noService, q.json, q.leaveRunning = boolean("no-service"), boolean("json"), boolean("leave-running")
 	q.checkProvider, q.detach = boolean("check-provider"), boolean("detach")
+	q.allowClipboard = boolean("allow-clipboard")
 	q.remote = boolean("remote") || q.context != "" || q.namespace != ""
 	if err = q.takePositionals(positionals); err != nil {
 		return options{}, err
@@ -309,6 +311,9 @@ func (q *options) validate(str func(string) string) error {
 // validateSessionChoices checks the login and maximum duration a session
 // starts with.
 func (q *options) validateSessionChoices() error {
+	if q.allowClipboard && q.detach {
+		return usagef("--allow-clipboard applies to the terminal this command attaches; leave out --detach")
+	}
 	if q.loginGiven {
 		if err := harness.ValidateLogin(q.login); err != nil {
 			return usagef("--login: %v", err)
@@ -371,6 +376,8 @@ func (q *options) validateRun(str func(string) string) error {
 	case !interactive && q.path != "":
 		return usagef("a --remote task works in the cluster's approved repository; leave out PATH, or leave out " +
 			"--task to start an interactive session from PATH")
+	case !interactive && q.allowClipboard:
+		return usagef("--allow-clipboard applies to an interactive session's terminal; a task runs without one")
 	case !interactive && q.detach:
 		return usagef("--detach applies to an interactive --remote run; a task runs without a terminal")
 	case len(q.includeIgnored) > 0 && q.path == "":

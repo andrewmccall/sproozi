@@ -87,7 +87,9 @@ the mounted token directory before it expires; an AgentPolicy's optional
 to revoke access. It checks run identity and policy on every new connection and
 request, and rechecks open connections every second by default. On Kubernetes,
 the checks after the first read a watch cache, confirm any change live and run
-a live recheck at least every 10 seconds per execution. Each policy lookup has a
+a live recheck at least every 10 seconds per execution and sandbox Pod. That
+recheck also closes a connection whose sandbox Pod was deleted, replaced or has
+ended, while the run is still Running. Each policy lookup has a
 five-second deadline, so a revocation closes open connections within 1 second
 plus watch delay plus 5 seconds, or under 16 seconds if the watch stalls. Closing a connection doesn't prove that the upstream work
 stopped. A model call cut off this way after the provider received its whole

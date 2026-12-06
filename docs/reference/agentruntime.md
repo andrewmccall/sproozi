@@ -135,7 +135,12 @@ are checked when a run is admitted, not when the `AgentRuntime` is
 created, and again just before the run's Pod is built. A runtime that breaks
 any of them fails a queued run with reason `RuntimeInvalid` before it is admitted,
 so it never counts against a concurrency cap, and fails an admitted run that
-has no Pod yet when its Pod would be built. A run or session that already has
+has no Pod yet when its Pod would be built. The API server can still refuse a
+Pod that passes them, for example for a `hostPort` or an `Unconfined` seccomp
+profile under the `restricted` Pod Security level of `sproozi-agents`, or for a
+negative `ephemeralWorkspace.sizeLimit`. That refusal also fails the run with
+`RuntimeInvalid`, with the API server's message, when the Pod is created;
+until then the run is `Running` and counts against its caps. A run or session that already has
 its Pod is not failed with `RuntimeInvalid` when its runtime is edited to break
 a rule, or when the edit is reverted
 ([ADR 0077](../adr/0077-runtime-rules-gate-the-building-of-a-pod.md)). An edit
@@ -181,10 +186,10 @@ Set exactly one source:
 
 | Field | Meaning |
 | --- | --- |
-| `secretName` | A Secret in `sproozi-agents` holding the sign-in. You create it from a credential the provider issued you, such as the output of `claude setup-token`. |
+| `secretName` | A Secret in `sproozi-agents` holding the sign-in. You create it from a credential the provider issued you, such as the output of `claude setup-token`. Its name must start with the runtime's namespace and a dot, such as `team-a.claude-sign-in`, so that no other namespace's runtime can mount it; otherwise the run fails with `RuntimeInvalid`. |
 | `key` | Required with `secretName`. The controller mounts that key read-only at `/etc/sproozi/sign-in/<key>` in each workload container. For a managed session, name it after the harness's login file (`.credentials.json`, `auth.json` or `config.json`). |
 | `env` | Optional, with `secretName` only. Also sets the sign-in as this environment variable, such as `CLAUDE_CODE_OAUTH_TOKEN`. Variables the controller sets itself, such as `SSL_CERT_FILE` or `HTTPS_PROXY`, are refused. |
-| `claims` | Keep each named login in its own PersistentVolumeClaim, `sproozi-login-<harness>-<login>` in `sproozi-agents`. The controller creates a missing claim before the Pod and never deletes it, and mounts it read-write at `/etc/sproozi/sign-in`. Needs `clientConfig.harness`. |
+| `claims` | Keep each named login in its own PersistentVolumeClaim, `<namespace>.sproozi-login-<harness>-<login>` in `sproozi-agents`, where `<namespace>` is the runtime's. The controller creates a missing claim before the Pod, labelled `sproozi.com/login=true` and `sproozi.com/login-namespace=<namespace>`, never deletes it, and mounts it read-write at `/etc/sproozi/sign-in`. Needs `clientConfig.harness`. |
 | `claims.storageClassName` | Optional. The claims' StorageClass; empty uses the cluster default. |
 | `claims.accessMode` | Optional, default `ReadWriteOnce`. Sessions of one login on different nodes need `ReadWriteMany` and a StorageClass that supports it. |
 
@@ -241,7 +246,23 @@ signs in once with this cluster's store of its login.
 
 A session uses the login it was started with, `default` unless
 `sproozi run --login NAME` named another; an AgentRun has no session and uses
-`default`.
+`default`. Sessions of one login share its claim only within one namespace:
+runtimes in different namespaces use different claims and sign in separately
+([ADR 0084](../adr/0084-each-namespace-has-its-own-sign-ins.md)).
+
+Claims made before each namespace had its own, named
+`sproozi-login-<harness>-<login>`, are no longer mounted: the first session in
+each namespace signs in again. List the old claims, and delete them once no
+Pod uses them, with:
+
+```sh
+kubectl -n sproozi-agents get pvc -l 'sproozi.com/login=true,!sproozi.com/login-namespace'
+kubectl -n sproozi-agents delete pvc -l 'sproozi.com/login=true,!sproozi.com/login-namespace'
+```
+
+A Secret named without its runtime's namespace fails that runtime's new runs
+with `RuntimeInvalid`. Recreate it in `sproozi-agents` as `<namespace>.<name>`
+and set `secretName` to the new name.
 
 An AgentRun has no supervisor. For Claude Code, `claude-launch.py` (the stock
 example's launch) does the same: it copies `.credentials.json` from the store
@@ -274,11 +295,13 @@ inspects and counts every model call, and refuses the forwarded credential on
 any other inspected route. The agent can read its own sign-in.
 
 ```yaml
+metadata:
+  namespace: team-a
 spec:
   clientConfig:
     harness: claude-code
     signIn:
-      secretName: claude-sign-in
+      secretName: team-a.claude-sign-in
       key: token
       env: CLAUDE_CODE_OAUTH_TOKEN
 ```
@@ -326,8 +349,17 @@ same harness.
 `clientConfig.nativeSession.model` selects the administrator's native model and
 is bounded to 128 bytes without NUL or line breaks. Empty uses the stock default.
 Codex also accepts `nativeSession.options`: at most 32 single-line
-`key=TOMLvalue` entries, each at most 4096 bytes. Keys use validated dotted bare
-or quoted segments; approved instructions and the update gate remain reserved.
+`key=TOMLvalue` entries, each at most 4096 bytes. Each key is read as a TOML
+dotted key, as a user's `-c` arguments are: bare, double-quoted (TOML escapes)
+or single-quoted parts, with spaces around them allowed; a key with an empty
+part or a control character, or an entry with no value, is refused. However it
+is spelled, a key cannot replace the approved instructions, the update gate
+(`check_for_update_on_startup`), the whole `mcp_servers` table or its
+`sproozi` control connection. Go string escapes that TOML lacks, such as
+`\x41`, are refused; how the pinned Codex reads such a key was not
+established. A `projects.*` option replaces the folder-trust entry Sproozi
+writes for the workspace and can leave an unattended session waiting at
+Codex's trust prompt.
 Claude Code and Copilot reject Codex options. `nativeSession.signInToken: true`
 says the gateway holds a sign-in token for the harness's provider rather than
 an API key; only Copilot's launch changes, calling its plan's service with the

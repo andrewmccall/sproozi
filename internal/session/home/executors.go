@@ -64,6 +64,20 @@ func (s *Service) addExecutor(e remote.Executor) error {
 	if err != nil {
 		return err
 	}
+	return s.registerExecutor(e.Name, client, s.sourceOf(client))
+}
+
+// sourceOf is the remote work catalogue an executor's client reaches.
+func (s *Service) sourceOf(client *remote.Client) WorkSource {
+	if s.workSourceOf != nil {
+		return s.workSourceOf(client)
+	}
+	return work.ClientFor(client)
+}
+
+// registerExecutor makes an executor's client a placement and its work
+// catalogue a work source.
+func (s *Service) registerExecutor(name string, client *remote.Client, source WorkSource) error {
 	if s.remotes == nil {
 		s.remotes = map[string]*remote.Client{}
 	}
@@ -71,17 +85,79 @@ func (s *Service) addExecutor(e remote.Executor) error {
 		s.workSources = map[string]WorkSource{}
 	}
 	if s.coordinator != nil {
-		if err = s.coordinator.AddPlacement(e.Name, client); err != nil {
+		if err := s.coordinator.AddPlacement(name, client); err != nil {
 			return err
 		}
 		if s.config.Local.ProfileDirectory != "" {
 			client.SetProfileSource(s.coordinator.ProfileArchive)
 		}
 	}
-	s.remotes[e.Name] = client
-	s.placements[e.Name] = client
-	s.workSources[e.Name] = work.ClientFor(client)
+	s.remotes[name] = client
+	s.placements[name] = client
+	s.workSources[name] = source
 	return nil
+}
+
+// reachPullSource records again the executor an unfinished pull began with,
+// once this service no longer records it, from a selection the pull names.
+// The executor must report the name the pull recorded and still hold this
+// pull: its export for the pull's operation must match the one saved here.
+// Repeating BeginExport with that operation changes nothing on the executor,
+// whether the pull there is begun or claimed. Nothing is recorded otherwise,
+// and nothing is claimed from an executor that has not passed. A pull whose
+// executor is still recorded, or that is finished, needs nothing.
+func (s *Service) reachPullSource(ctx context.Context, id string, sel remote.Selection) error {
+	unlock, err := s.lockSession(id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	r, err := s.readCatalog(id)
+	if err != nil || r.Claimed || s.workSource(r.Source) != nil {
+		return err
+	}
+	e, err := s.discover(ctx, sel)
+	if err != nil {
+		return rejectedError(err.Error())
+	}
+	if e.Name != r.Source {
+		return rejectedError(fmt.Sprintf("home: this context reaches the remote executor %q, but the pull of "+
+			"session %s began with %q; pass a context that reaches %q, and nothing was changed", e.Name, id,
+			r.Source, r.Source))
+	}
+	if err = e.CheckpointProblem(s.config.Local.MaxCheckpointBytes); err != nil {
+		return rejectedError(err.Error())
+	}
+	if problem := s.executorNameProblem(e.Name); problem != "" {
+		return rejectedError(problem)
+	}
+	client, err := remote.NewClient(e)
+	if err != nil {
+		return err
+	}
+	source := s.sourceOf(client)
+	exported, err := source.BeginExport(ctx, id, r.Operation)
+	if claimRefused(err) || err == nil && !sameExportSource(exported, r.Original) {
+		client.Close()
+		return rejectedError(fmt.Sprintf("home: the remote executor %q this context reaches does not hold the pull "+
+			"of session %s: it may be a different cluster's executor of the same name, or the cluster no longer "+
+			"holds the session; nothing was changed", e.Name, id))
+	}
+	if err != nil {
+		client.Close()
+		return err
+	}
+	s.remoteMu.Lock()
+	defer s.remoteMu.Unlock()
+	if s.remotes[e.Name] != nil {
+		// Another command recorded it meanwhile.
+		client.Close()
+		return nil
+	}
+	if err = s.registerExecutor(e.Name, client, source); err != nil {
+		return err
+	}
+	return s.saveExecutors()
 }
 
 // executorNameProblem refuses an executor name that would shadow this machine.

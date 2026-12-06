@@ -165,6 +165,13 @@ GitHub continues to decide account permissions and MCP policy. Forward its
 successes and refusals unchanged. The gateway does not invent a permissive
 policy or log queries, credentials or policy bodies.
 
+Superseded in part 2026-12-05 by
+[ADR 0086](0086-a-gateway-held-copilot-token-serves-only-the-recorded-account-requests.md):
+the prefixes hold only with Copilot's own sign-in. Under a gateway-held GitHub
+token, which is the administrator's, the gateway serves exactly the four
+recorded requests, answers `/copilot_internal/user` from an allowlist of its
+fields, and refuses everything else, GitHub's Copilot token exchange first.
+
 Docker and Kubernetes mount the same two prefixes from the provider table.
 Tests use literal request paths independently of that table and verify that
 the selected relay forwards the request and preserves the provider response.

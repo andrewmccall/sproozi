@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/privatefs"
+	"github.com/andrewmccall/sproozi/internal/strictjson"
 )
 
 // Restore validates the complete archive and reconstructs Git state in a private
@@ -172,7 +172,6 @@ func decode(data []byte, max int64) (manifest, []byte, [][]byte, error) {
 	if max < 1 || int64(len(data)) > max {
 		return m, nil, nil, errors.New("workspace: archive exceeds byte limit")
 	}
-	// Reject duplicate JSON keys separately: encoding/json otherwise accepts them.
 	reader := bytes.NewReader(data)
 	tr := tar.NewReader(reader)
 	ar := archiveReader{tar: tr, max: max}
@@ -242,48 +241,6 @@ func verifyEntry(e entry, b []byte, max int64) error {
 	}
 	return nil
 }
-func uniqueJSON(d *json.Decoder, depth int) error {
-	if depth > 8 {
-		return errors.New("workspace: excessive JSON nesting")
-	}
-	tok, err := d.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		keys := map[string]bool{}
-		for d.More() {
-			tok, err = d.Token()
-			if err != nil {
-				return err
-			}
-			key, ok := tok.(string)
-			if !ok || keys[key] {
-				return errors.New("workspace: duplicate JSON key")
-			}
-			keys[key] = true
-			if err = uniqueJSON(d, depth+1); err != nil {
-				return err
-			}
-		}
-	case '[':
-		for d.More() {
-			if err = uniqueJSON(d, depth+1); err != nil {
-				return err
-			}
-		}
-	default:
-		return errors.New("workspace: invalid JSON")
-	}
-	_, err = d.Token()
-	return err
-}
-
 func restoreGit(ctx context.Context, g gitRunner, repo string, m manifest, bundle []byte, maxBytes int64) error {
 	var err error
 	source := filepath.Join(filepath.Dir(repo), "repository.bundle")
@@ -374,20 +331,10 @@ func (a archiveReader) read(name string) ([]byte, error) {
 
 func decodeManifest(meta []byte, max int64) (manifest, error) {
 	var m manifest
-	var err error
-	jd := json.NewDecoder(bytes.NewReader(meta))
-	if err = uniqueJSON(jd, 0); err != nil {
-		return m, err
+	if err := strictjson.Decode(meta, 8, &m); err != nil {
+		return m, fmt.Errorf("workspace: manifest: %w", err)
 	}
-	if _, err = jd.Token(); err != io.EOF {
-		return m, errors.New("workspace: trailing JSON")
-	}
-	jd = json.NewDecoder(bytes.NewReader(meta))
-	jd.DisallowUnknownFields()
-	if err = jd.Decode(&m); err != nil {
-		return m, err
-	}
-	if m.Version != version || (m.Format != sha1Format && m.Format != sha256Format) || !oid(m.Head, m.Format) || !oid(m.Index, m.Format) || len(m.Files) > maxEntries || int64(len(m.Exclude)) > max {
+	if m.Version != version || (m.Format != sha1Format && m.Format != sha256Format) || !oid(m.Head, m.Format) || !oid(m.Index, m.Format) || len(m.Files) > maxEntries || int64(len(m.Exclude)) > max || !validOmissions(m.Omitted) {
 		return m, errors.New("workspace: invalid manifest")
 	}
 	if m.Bundle.Path != "repository.bundle" || m.Bundle.Mode != 0600 {
