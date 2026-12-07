@@ -177,6 +177,10 @@ func (o *Owner) Resume(ctx context.Context, id, operation, maxDuration string) (
 		o.wake(id)
 		return o.entryView(entry{current: &r})
 	}
+	if o.bindingChanged(r) != "" {
+		// Its view's problem says why, and that a pull continues it.
+		return View{}, &profile.Rejection{Code: profile.CodeConflict}
+	}
 	rec, err := o.execution(r)
 	if err != nil {
 		return View{}, err
@@ -331,6 +335,10 @@ func (o *Owner) Attach(ctx context.Context, id string) (*Attachment, error) {
 	if stopped, err := o.settleExit(ctx, id); err != nil {
 		return nil, err
 	} else if stopped {
+		return nil, &profile.Rejection{Code: profile.CodeConflict}
+	}
+	if o.bindingChanged(r) != "" {
+		// A visit started under another binding takes no more input.
 		return nil, &profile.Rejection{Code: profile.CodeConflict}
 	}
 	rec, err := o.execution(r)

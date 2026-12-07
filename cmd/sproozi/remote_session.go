@@ -158,6 +158,10 @@ func (q *options) waitActive(ctx context.Context, target remoteTarget, id string
 		case phaseRunning:
 			return nil
 		case phaseStarting, phaseActivating:
+			if strings.Contains(v.Problem, work.ProblemBindingChanged) {
+				// It never starts under this executor's binding.
+				return q.phaseProblem(v)
+			}
 		default:
 			return q.phaseProblem(v)
 		}
@@ -339,14 +343,23 @@ func (q *options) removeRemote(ctx context.Context, target remoteTarget) error {
 	var remote *profile.RemoteError
 	if errors.As(err, &remote) && remote.Code == profile.CodeConflict {
 		v, infoErr := target.Client.Info(ctx, q.id)
+		var denied *profile.RemoteError
 		switch {
+		case errors.As(infoErr, &denied) && denied.Code == profile.CodeDenied:
+			// A revoked project's session hides its phase. Only a pull this
+			// machine holds as finished may say so; the executor still
+			// removes nothing but a pulled session with it.
+			if q.pullFinishedHere(ctx, q.id) != nil {
+				return err
+			}
 		case infoErr != nil:
 			return err
 		case v.Phase != work.PhasePulled:
 			return q.removalConflict(ctx, target, v, err)
-		}
-		if err = q.pullFinishedHere(ctx, v.ID); err != nil {
-			return err
+		default:
+			if err = q.pullFinishedHere(ctx, v.ID); err != nil {
+				return err
+			}
 		}
 		removal, err = target.Client.Remove(ctx, q.id, true)
 	}
@@ -486,6 +499,15 @@ func (q *options) remoteActionError(ctx context.Context, target remoteTarget, id
 // stopped or resumed, naming the command that moves it on.
 func (q *options) phaseProblem(v work.View) error {
 	id := v.ID
+	if strings.Contains(v.Problem, work.ProblemBindingChanged) {
+		// The executor refuses what the phase would suggest; the problem
+		// says how the session ends.
+		if v.Phase == work.PhaseRetained || v.Phase == work.PhaseFailed {
+			return fmt.Errorf("session %s cannot continue on this executor: %s (\"%s\", or \"%s\")", id, v.Problem,
+				q.pullCommand(id), q.remoteCommand(cmdRemove, id))
+		}
+		return fmt.Errorf("session %s cannot continue on this executor: %s", id, v.Problem)
+	}
 	switch string(v.Phase) {
 	case phaseStarting, phaseActivating:
 		return fmt.Errorf("session %s is still starting; attach to it with \"%s\", or cancel it with \"%s\"", id,
