@@ -1,8 +1,9 @@
 # Supply the approved native image before applying.
 #
 # Claude Code signs in itself: each named login lives in its own claim,
-# sproozi-login-claude-code-<login> in sproozi-agents, which the managed
-# session's supervisor keeps in step with Claude Code's .credentials.json. The
+# sproozi-claude-sessions.sproozi-login-claude-code-<login> in sproozi-agents
+# (each namespace has its own), which the managed session's supervisor keeps
+# in step with Claude Code's .credentials.json. The
 # gateway forwards that sign-in only in workload mode with no Anthropic key or
 # token (MODEL_AUTH_MODE=workload; AgentRuntime reference, "signIn"). Sign in
 # once from an interactive session with /login. To use the gateway's Anthropic

@@ -6,6 +6,12 @@ Date: 2026-10-24
 Extends [ADR 0047](0047-harnesses-sign-in-to-their-own-model-providers.md),
 replacing how a harness's own sign-in is stored and reaches each session.
 
+Superseded in part 2026-12-05: [ADR 0084](0084-each-namespace-has-its-own-sign-ins.md)
+replaces the Kubernetes claim name and makes each namespace's logins its own:
+a claim is `<namespace>.sproozi-login-<harness>-<login>`, and a sign-in
+Secret's name starts with its runtime's namespace and a dot. Other decisions
+in this record remain in effect.
+
 Updated 2026-11-24: this record is the one place that decides how a login is
 named, stored, shared, refreshed and saved. ADR 0047's section on where a
 sign-in lives was removed, and the parts of it that still held moved here, each
@@ -70,6 +76,10 @@ whether a provider's terms allow a mechanism stays the person's choice.
   runtime's storage class and access mode, and never deletes it. A managed
   session mounts its registration's login; an AgentRun has no session and
   uses `default`.
+  Superseded in part 2026-12-05 by [ADR 0084](0084-each-namespace-has-its-own-sign-ins.md):
+  the claim is `<namespace>.sproozi-login-<harness>-<login>`, named for the
+  runtime's namespace, so only sessions in one namespace share it; a claim
+  under the old name is no longer mounted.
 - **Gateway-held keys and tokens stay one per harness.** Naming them would
   need a credential and a gateway listener per name.
 
@@ -92,6 +102,8 @@ corrections below.
   the provider's own flow, such as `claude setup-token`; the controller mounts it
   read-only at `/etc/sproozi/sign-in/<key>` and, with `env`, sets it as that
   variable.
+  Superseded in part 2026-12-05 by [ADR 0084](0084-each-namespace-has-its-own-sign-ins.md):
+  the Secret's name must start with the runtime's namespace and a dot.
 
 ## Evidence
 

@@ -142,8 +142,9 @@ Only test inputs are substituted ([`render.py`](render.py)):
   image's Python. The gateway's `ANTHROPIC_UPSTREAM_URL` points at it. Each turn
   is chosen by the marker in its prompt, and a turn that needs earlier history
   is refused without it. Its request log holds no bodies.
-- **Sign-in.** The example's login claim, `sproozi-login-claude-code-default`
-  in `sproozi-agents`, is created before the first session and seeded with a
+- **Sign-in.** The example's login claim,
+  `sproozi-claude-sessions.sproozi-login-claude-code-default` in
+  `sproozi-agents`, is created before the first session and seeded with a
   placeholder `.credentials.json`, as `/login` would leave it. `/login` itself
   is not exercised.
 - **Repository.** The executor approves an offline Git snapshot that an init

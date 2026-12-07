@@ -1035,7 +1035,7 @@ func TestBuildPodSpecDeliversTheHarnessSignIn(t *testing.T) {
 
 // A claim keeps a harness's login across sessions, so it is mounted
 // read-write and never set as an environment variable. An AgentRun has no
-// session and signs in with the default login's claim (ADR 0049).
+// session and signs in with the default login's claim (ADRs 0049 and 0084).
 func TestBuildPodSpecMountsASignInClaimReadWrite(t *testing.T) {
 	rt := testRuntime()
 	rt.Spec.ClientConfig.Harness = testClaudeHarness
@@ -1048,7 +1048,7 @@ func TestBuildPodSpecMountsASignInClaimReadWrite(t *testing.T) {
 	})
 	claim := slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
 		return v.Name == signInVolume && v.PersistentVolumeClaim != nil &&
-			v.PersistentVolumeClaim.ClaimName == "sproozi-login-claude-code-default"
+			v.PersistentVolumeClaim.ClaimName == "default.sproozi-login-claude-code-default"
 	})
 	if !writable || !claim || slices.ContainsFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == "OPENAI_API_KEY" }) {
 		t.Fatalf("writable=%v claim=%v env=%v", writable, claim, c.Env)
@@ -1076,7 +1076,7 @@ func TestEnsureSandboxCreatesTheLoginClaimOnce(t *testing.T) {
 		}
 	}
 	var claim corev1.PersistentVolumeClaim
-	key := client.ObjectKey{Namespace: kubernetes.AgentsNamespace, Name: "sproozi-login-claude-code-default"}
+	key := client.ObjectKey{Namespace: kubernetes.AgentsNamespace, Name: "default.sproozi-login-claude-code-default"}
 	if err := c.Get(context.Background(), key, &claim); err != nil {
 		t.Fatal(err)
 	}
@@ -1085,8 +1085,9 @@ func TestEnsureSandboxCreatesTheLoginClaimOnce(t *testing.T) {
 		claim.OwnerReferences != nil {
 		t.Fatalf("login claim %+v", claim)
 	}
-	if kubernetes.LoginClaim("copilot", "work") != "sproozi-login-copilot-work" ||
-		kubernetes.LoginClaim("copilot", "") != "sproozi-login-copilot-default" {
+	rt.Spec.ClientConfig.Harness = "copilot"
+	if kubernetes.LoginClaim(rt, "work") != "default.sproozi-login-copilot-work" ||
+		kubernetes.LoginClaim(rt, "") != "default.sproozi-login-copilot-default" {
 		t.Fatal("login claim names")
 	}
 }

@@ -9,8 +9,8 @@ import (
 const DefaultLogin = "default"
 
 // LoginMaxLength keeps a login name short enough to fit a Docker volume name
-// and a Kubernetes claim name with its harness, such as
-// sproozi-login-claude-code-<name>.
+// and a Kubernetes claim name with its namespace and harness, such as
+// team-a.sproozi-login-claude-code-<name>.
 const LoginMaxLength = 24
 
 var loginName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
