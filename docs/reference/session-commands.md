@@ -93,12 +93,12 @@ anything is read or sent. `-d` is short for `--detach`.
 
 | Command | Flags |
 | --- | --- |
-| `run` | `--harness`, `--login`, `--detach`, `--include-ignored`, `--max-duration`, `--remote`, `--context`, `--namespace`, `--task`, `--task-file`, `--repository`, `--project`, `--json`, `--root` |
+| `run` | `--harness`, `--login`, `--detach`, `--allow-clipboard`, `--include-ignored`, `--max-duration`, `--remote`, `--context`, `--namespace`, `--task`, `--task-file`, `--repository`, `--project`, `--json`, `--root` |
 | `sessions` | `--remote`, `--context`, `--namespace`, `--project`, `--json`, `--root` |
 | `status` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
-| `attach` | `--remote`, `--context`, `--namespace`, `--root` |
+| `attach` | `--allow-clipboard`, `--remote`, `--context`, `--namespace`, `--root` |
 | `stop` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
-| `resume` | `--detach`, `--max-duration`, `--remote`, `--context`, `--namespace`, `--json`, `--root` |
+| `resume` | `--detach`, `--allow-clipboard`, `--max-duration`, `--remote`, `--context`, `--namespace`, `--json`, `--root` |
 | `cancel` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
 | `rm` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
 | `move` | `--local`, `--remote`, `--context`, `--namespace`, `--json`, `--root` |
@@ -117,6 +117,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `--root PATH` | Installation directory. Without it: `$SPROOZI_ROOT`, else the root `init --root` recorded, else `~/.sproozi`. |
 | `--harness NAME` | `codex`, `claude-code` or `copilot`. For `run`, defaults to the first agent set up; for `init`, the agent to add, default `codex`. |
 | `-d`, `--detach` | Start or resume without connecting the terminal. Without a terminal on standard input, `run` and `resume` start the session and say they did not attach. A remote task always runs detached and refuses it. |
+| `--allow-clipboard` | Let the agent set this machine's clipboard through the terminal while attached. Off by default, because the agent is untrusted and text it puts on the clipboard runs when you paste it into a shell. Clipboard reads are dropped even with it: a read would send your clipboard to the agent. Refused with `--detach` and for a task, which attach no terminal. See [Attaching](#attaching). |
 | `--include-ignored PATH` | Also copy this Git-ignored file into the session, on every visit. Repeatable. With `--remote`, only for a `run` that uploads its `PATH`, and only into that upload. |
 | `--max-duration DURATION\|none` | How long this run or resume may last, such as `8h`, or `none` for no deadline. Without it, a session uses its own earlier choice, else `maxDuration` in `config.json`, else no deadline. A session keeps the choice for later resumes. For `run --remote`, the cluster's `maxDuration` caps it and refuses `none`; without it the cluster's `maxDuration` applies, or no deadline when the cluster sets none. A service or remote executor older than this flag refuses it and starts nothing. |
 | `--remote` | Work in a cluster: `run --remote` starts an [interactive session](#interactive-sessions-in-a-cluster) there, or with `--task` or `--task-file` submits a task (a task takes no `PATH` or `--detach`); either needs `--repository` or `--project` and takes no `--login` or agent arguments. `move --remote` sends the session there; `sessions`, `status`, `attach`, `stop`, `resume`, `cancel` and `recover` with `--remote` read or act on the cluster's sessions only. Implied by `--context` or `--namespace`. |
@@ -182,6 +183,43 @@ becomes its first prompt. At most 64 arguments of 4096 bytes each are
 accepted. Agent arguments apply on this machine: moving such a session to a
 cluster fails with `ID was started with harness arguments, which apply only at
 home; it cannot move to NAME`.
+
+## Attaching
+
+`attach`, and `run` and `resume` unless `-d`, put the terminal in raw mode and
+pass the agent's terminal output to it. `Ctrl-]` detaches and leaves the
+session running.
+
+The agent is untrusted, so the CLI drops the sequences in that output that
+write or read this machine's clipboard
+([ADR 0085](../adr/0085-attach-drops-clipboard-sequences-and-restores-the-terminal.md)).
+Everything else passes unchanged.
+
+| Sequence | Without `--allow-clipboard` | With it |
+| --- | --- | --- |
+| OSC 52 write (`ESC ] 52 ; Pc ; data`) | Dropped | Passed |
+| OSC 52 read (`ESC ] 52 ; Pc ; ?`) | Dropped | Dropped |
+| kitty clipboard, OSC 5522, `type=write`, `wdata` or `walias` | Dropped | Passed |
+| kitty clipboard, OSC 5522, `type=read` | Dropped | Dropped |
+| iTerm2 OSC 1337 `CopyToClipboard`, `EndCopy` and `Copy` | Dropped; text between `CopyToClipboard` and `EndCopy` shows on screen | Passed |
+| Every other OSC 1337 command, and every other sequence | Passed | Passed |
+
+A read is never passed: it would send your clipboard to the agent. A dropped
+sequence ends where the terminal would end it, or at the first byte that
+cannot belong to it, which is shown. While it decides, the CLI holds back at
+most 256 bytes of a sequence, and drops a clipboard sequence it cannot decide
+within them.
+
+However the attachment ends (`Ctrl-]`, the session ending, a lost
+connection, an error or a signal), the CLI returns the terminal to the mode
+it found it in. If the session accepted the attachment, the CLI first turns
+off what the agent may have turned on: synchronized output, focus reporting,
+mouse reporting and its encodings, bracketed paste, application cursor keys
+and keypad, the kitty keyboard protocol and `modifyOtherKeys`, a hidden
+cursor and text attributes. It leaves the alternate screen only when the
+agent's output left the terminal on it. It then starts a new line, clears
+below it, and discards terminal input not yet read, such as the terminal's
+reply to the agent's last query, so none of it reaches your shell.
 
 ## Stopping, removing and recovering
 

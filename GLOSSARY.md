@@ -694,6 +694,13 @@ The user's own arguments for the stock harness, given after `--` on `run` or
 ones that would replace a flag it controls. See
 [pass arguments to the harness](docs/reference/session-commands.md#agent-arguments).
 
+### Clipboard sequence
+
+A terminal escape sequence in the agent's output that writes or reads the
+user's clipboard: OSC 52, kitty's OSC 5522 and iTerm2's pasteboard commands.
+Attach drops them; `--allow-clipboard` passes the writes, never the reads. See
+[attaching](docs/reference/session-commands.md#attaching).
+
 ### Writer
 
 The running sandbox process that can change a session's conversation or

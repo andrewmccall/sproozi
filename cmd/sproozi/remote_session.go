@@ -138,7 +138,7 @@ func (q *options) attachRemote(ctx context.Context, target remoteTarget, id stri
 	if err := q.waitActive(ctx, target, id); err != nil {
 		return err
 	}
-	return attachTerminal(ctx, id, q.remoteFlags(), q.remoteAttachment(target, id))
+	return attachTerminal(ctx, id, q.remoteFlags(), q.allowClipboard, q.remoteAttachment(target, id))
 }
 
 // waitActive waits while the session starts, and explains a session that is
