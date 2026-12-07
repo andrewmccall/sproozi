@@ -13,6 +13,11 @@ ancestors, and a condition that overrides the default "every need succeeded"
 refused check or a rejected approval runs none of them. The exceptions are
 the gate jobs, targets, and native, which only runs the read-only platform
 tests. Set RELEASE_WORKFLOW to check a copy.
+
+release-please owns the tags (ADR 0095), so no tag push starts the release
+workflow; the Release PR workflow dispatches it on the tag, from a job that
+holds only actions: write. The pull request title check runs on
+pull_request, never pull_request_target, with no write permission.
 """
 
 import copy
@@ -22,8 +27,8 @@ import unittest
 
 import yaml
 
-WORKFLOW = Path(os.environ.get("RELEASE_WORKFLOW",
-                               Path(__file__).resolve().parents[2] / ".github/workflows/release.yml"))
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
+WORKFLOW = Path(os.environ.get("RELEASE_WORKFLOW", WORKFLOWS / "release.yml"))
 APPROVED = "needs.release-approval.result == 'success'"
 PUBLISHING = "needs.targets.outputs.publish == 'true'"
 DEFINITION = "startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''"
@@ -144,6 +149,88 @@ class ReleaseWorkflowGate(unittest.TestCase):
         changed = copy.deepcopy(self.workflow)
         changed["jobs"]["homebrew"]["if"] = "always()"
         self.assertIn("job homebrew uses always()", "\n".join(violations(changed)))
+
+
+def triggers(workflow):
+    # YAML 1.1 reads the key `on` as True.
+    return workflow.get("on", workflow.get(True)) or {}
+
+
+def release_please_violations(workflow):
+    found = []
+    if workflow.get("permissions") != {}:
+        found.append("the Release PR workflow's default permissions must be {}")
+    if set(triggers(workflow)) != {"push"} or triggers(workflow)["push"] != {"branches": ["main"]}:
+        found.append("the Release PR workflow must run only on pushes to main")
+    jobs = workflow["jobs"]
+    for name, job in jobs.items():
+        commands = "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
+        actions = [str(step.get("uses", "")) for step in job.get("steps", [])]
+        permissions = job.get("permissions")
+        if any(action.startswith("googleapis/release-please-action@") for action in actions):
+            if permissions != {"contents": "write", "issues": "write", "pull-requests": "write"}:
+                found.append(f"job {name} runs release-please with permissions {permissions}")
+        elif "gh workflow run release.yml" in commands:
+            if permissions != {"actions": "write"}:
+                found.append(f"job {name} dispatches Releases but holds {permissions}, not only actions: write")
+            if '--ref "$RELEASE_TAG"' not in commands or '-f tag="$RELEASE_TAG"' not in commands:
+                found.append(f"job {name} must dispatch Releases on the tag (--ref) naming the tag (-f tag)")
+            if "release_created == 'true'" not in str(job.get("if", "")):
+                found.append(f"job {name} must dispatch only when release-please created a release")
+        elif writes(permissions) and set(k for k, v in permissions.items() if v == "write") != {"statuses"}:
+            found.append(f"job {name} holds a write permission it does not need: {permissions}")
+    return found
+
+
+def title_check_violations(workflow):
+    found = []
+    if set(triggers(workflow)) != {"pull_request"}:
+        found.append("the title check must run only on pull_request (never pull_request_target)")
+    if writes(workflow.get("permissions")):
+        found.append("the title check's default permissions must not grant write")
+    for name, job in workflow["jobs"].items():
+        if writes(job.get("permissions")):
+            found.append(f"job {name} of the title check holds a write permission")
+        for step in job.get("steps", []):
+            if str(step.get("uses", "")).startswith("actions/checkout@") and \
+                    (step.get("with") or {}).get("persist-credentials") is not False:
+                found.append(f"job {name} must check out with persist-credentials: false")
+            if "${{" in str(step.get("run", "")):
+                found.append(f"job {name} expands an expression into a script; pass it through env")
+    return found
+
+
+class ReleasePleaseOwnsTheTags(unittest.TestCase):
+    def setUp(self):
+        self.release = yaml.safe_load(WORKFLOW.read_text())
+        self.release_please = yaml.safe_load((WORKFLOWS / "release-please.yml").read_text())
+        self.title = yaml.safe_load((WORKFLOWS / "pull-request.yml").read_text())
+
+    def test_no_tag_push_starts_a_release(self):
+        self.assertNotIn("push", triggers(self.release))
+        self.assertIn("tag", triggers(self.release)["workflow_dispatch"]["inputs"])
+
+    def test_release_please_workflow(self):
+        self.assertEqual(release_please_violations(self.release_please), [])
+
+    def test_a_wider_dispatch_job_is_caught(self):
+        changed = copy.deepcopy(self.release_please)
+        changed["jobs"]["release"]["permissions"]["contents"] = "write"
+        self.assertIn("job release dispatches Releases but holds", "\n".join(release_please_violations(changed)))
+
+    def test_a_dispatch_from_main_is_caught(self):
+        changed = copy.deepcopy(self.release_please)
+        changed["jobs"]["release"]["steps"][0]["run"] = "gh workflow run release.yml -f tag=\"$RELEASE_TAG\""
+        self.assertIn("must dispatch Releases on the tag", "\n".join(release_please_violations(changed)))
+
+    def test_title_check(self):
+        self.assertEqual(title_check_violations(self.title), [])
+
+    def test_pull_request_target_is_caught(self):
+        changed = copy.deepcopy(self.title)
+        changed[True] = {"pull_request_target": None}
+        changed.pop("on", None)
+        self.assertIn("never pull_request_target", "\n".join(title_check_violations(changed)))
 
 
 if __name__ == "__main__":

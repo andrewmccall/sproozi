@@ -73,6 +73,51 @@ class ReleaseChecks(unittest.TestCase):
         self.runs["test.yml"] = [run(1, conclusion="failure"), run(2)]
         self.assertEqual(checks.problems("owner/repo", SHA, "v0.2.0"), [])
 
+    def waiting(self, minutes, timeline):
+        """Run wait_for_runs, applying timeline[i] to the runs before poll i, on a fake clock."""
+        now, polls = [0.0], []
+
+        def sleep(seconds):
+            now[0] += seconds
+            if len(polls) < len(timeline):
+                timeline[len(polls)](self.runs)
+            polls.append(now[0])
+        found = checks.wait_for_runs("owner/repo", SHA, "v0.2.0", minutes, sleep=sleep, clock=lambda: now[0])
+        return found, polls
+
+    def test_wait_until_unfinished_runs_pass(self):
+        # release-please tags the merge while its own runs are still going.
+        self.runs["test-e2e.yml"] = []
+        self.runs["test.yml"] = [run(1, status="in_progress", conclusion=None)]
+
+        def started(runs):
+            runs["test-e2e.yml"] = [run(2, status="queued", conclusion=None)]
+
+        def finished(runs):
+            runs["test.yml"], runs["test-e2e.yml"] = [run(1)], [run(2)]
+        found, polls = self.waiting(90, [started, finished])
+        self.assertEqual(found, [])
+        self.assertEqual(len(polls), 2)
+
+    def test_a_failure_while_waiting_refuses_at_once(self):
+        self.runs["test.yml"] = [run(1, status="in_progress", conclusion=None)]
+        self.runs["lint.yml"] = [run(1, conclusion="failure")]
+        found, polls = self.waiting(90, [])
+        self.assertEqual(polls, [])
+        self.assertTrue(any("concluded failure" in message for message in found))
+
+    def test_wait_ends_at_the_deadline(self):
+        self.runs["test-e2e.yml"] = [run(1, status="in_progress", conclusion=None)]
+        found, polls = self.waiting(5, [])
+        self.assertEqual(len(polls), 5)
+        self.assertIn("is in_progress", found[0])
+
+    def test_no_wait_refuses_unfinished_at_once(self):
+        self.runs["test-e2e.yml"] = []
+        found, polls = self.waiting(0, [])
+        self.assertEqual(polls, [])
+        self.assertIn("has no run", found[0])
+
     def test_api_error_refuses(self):
         def broken(*args):
             raise checks.subprocess.CalledProcessError(1, ["gh"])

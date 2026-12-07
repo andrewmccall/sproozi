@@ -1,0 +1,77 @@
+name: Release PR
+
+# release-please owns the version, the v* tag, CHANGELOG.md and the release
+# notes (ADR 0095). Each push to main opens or updates one release PR from
+# the conventional merge-commit subjects. Merging that PR creates the tag and
+# a draft release, then starts Releases for the tag, which gates, builds,
+# uploads the artifacts and publishes the draft.
+
+on:
+  push:
+    branches: [main]
+
+# One run at a time, so two pushes never race on the release PR or the tag.
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      # ADR 0021: pinned by full SHA. v5.0.0 bundles release-please 17.6.0,
+      # which supports draft and force-tag-creation. Raise deliberately.
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+  # The release PR gets no pull_request runs (GITHUB_TOKEN opened it), so
+  # report the breaking-change guard on it here, as a commit status, before
+  # anyone merges it. publish.py runs the same guard again at publish.
+  release-pr-guard:
+    needs: release-please
+    if: needs.release-please.outputs.release_created != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Report the breaking-change record on the release PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 hack/release/release_pr.py --run-url "$RUN_URL"
+  # A tag or release created with GITHUB_TOKEN starts no workflow, but a
+  # workflow_dispatch does. Run Releases from the tag itself, as a tag push
+  # did, so the release environment's v* deployment rule admits it and the
+  # tagged commit's own release.yml runs every gate.
+  release:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Start Releases for the new tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_TAG" -f tag="$RELEASE_TAG"
