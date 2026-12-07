@@ -80,6 +80,13 @@ def main():
             raise RuntimeError(f"sproozi {' '.join(argv)} failed: {result.stderr[-3000:]}")
         return result
 
+    def service_pid():
+        # The service names its own process in its answer; service start writes no PID file.
+        status = json.loads(sproozi("service", "status", "--root", str(root), "--json").stdout)
+        if not status.get("running") or not status.get("pid"):
+            raise RuntimeError(f"service status names no running process: {status}")
+        return status["pid"]
+
     try:
         for target, name in [("./cmd/sproozi", "sproozi"), ("./hack/verify/native-pty", "native-pty")]:
             subprocess.run(["go", "build", "-o", str(bin_dir / name), target], cwd=ROOT, check=True)
@@ -209,7 +216,7 @@ def main():
                 r["gatewayKey"] and r["model"] == copilot.MODEL for r in copilot_records)
 
         log = root / "logs/service.log"
-        pid = (root / "service.pid").read_text().strip()
+        pid = service_pid()
         before = log.read_text().count("Reloaded gateway serving certificate")
         sproozi("certificates", "renew", "--root", str(root))
         deadline = time.monotonic() + 150
@@ -217,7 +224,7 @@ def main():
             time.sleep(5)
         doctor = json.loads(sproozi("doctor", "--root", str(root), "--json").stdout)
         report["steps"]["renewal"] = {"reloaded": log.read_text().count("Reloaded gateway serving certificate") > before,
-                                      "samePID": pid == (root / "service.pid").read_text().strip(), "doctorOK": doctor["ok"]}
+                                      "samePID": pid == service_pid(), "doctorOK": doctor["ok"]}
         stopped = json.loads(sproozi("service", "stop", "--root", str(root), "--json").stdout)
         report["steps"]["serviceStop"] = {"running": stopped["running"]}
         report["steps"]["clusterIsolation"] = {"kubectlCalls": kube_calls.read_text() if kube_calls.exists() else ""}
