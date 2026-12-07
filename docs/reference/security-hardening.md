@@ -518,7 +518,8 @@ limit. While an unbounded call streams, the gateway also performs a
 [budget cut](../../GLOSSARY.md#budget-cut): when the call's observed input plus
 its visible output bytes ÷ 4 reaches its reservation, it sends the protocol's error event,
 cancels the provider call and charges the whole reservation. Elapsed time
-doesn't count towards the cut, and an unbounded call whose input the gateway
+doesn't count towards the cut, usage the model's pricing has no rate for
+counts as reaching the reservation, and an unbounded call whose input the gateway
 can't size is never cut: it settles from provider usage, or is charged its
 whole reservation if interrupted. A cost-capped call for a model with no pricing
 row is refused before inference and not charged. Each charge is logged
