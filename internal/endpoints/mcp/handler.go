@@ -21,6 +21,7 @@ import (
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
@@ -417,25 +418,8 @@ func (t credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	if err != nil {
 		return nil, fmt.Errorf("MCP upstream transport failed")
 	}
-	response.Body = &boundedBody{ReadCloser: response.Body, remaining: maxResponseBytes}
+	response.Body = boundedio.NewReader(response.Body, maxResponseBytes)
 	return response, nil
-}
-
-type boundedBody struct {
-	io.ReadCloser
-	remaining int
-}
-
-func (b *boundedBody) Read(p []byte) (int, error) {
-	if len(p) > b.remaining+1 {
-		p = p[:b.remaining+1]
-	}
-	n, err := b.ReadCloser.Read(p)
-	if n > b.remaining {
-		return 0, fmt.Errorf("MCP response exceeded bounds")
-	}
-	b.remaining -= n
-	return n, err
 }
 
 func (h *Handler) deny(ctx context.Context, w http.ResponseWriter, event audit.Event, status int, reason string) {
