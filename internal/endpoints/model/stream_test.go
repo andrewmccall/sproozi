@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -722,6 +723,67 @@ func TestUnreachedProviderReleasesTheReservation(t *testing.T) {
 	}
 }
 
+// A workload's Idempotency-Key makes Go's HTTP/1 transport treat a POST as
+// replayable, and it re-sends a request on a reused connection that failed
+// after the whole request was written. The account would count only the
+// second copy. The gateway still forwards the header, but never re-sends a
+// written request: the provider receives it once and the call is charged as
+// written.
+func TestWrittenRequestIsNotResentWithAnIdempotencyKey(t *testing.T) {
+	for _, header := range []string{"", "Idempotency-Key", "X-Idempotency-Key"} {
+		t.Run("header="+header, func(t *testing.T) {
+			var mu sync.Mutex
+			var keys []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				mu.Lock()
+				keys = append(keys, r.Header.Get(header))
+				n := len(keys)
+				mu.Unlock()
+				if n == 2 {
+					// The provider has the whole request, then the reused
+					// connection drops before any response byte.
+					conn, _, _ := w.(http.Hijacker).Hijack()
+					_ = conn.Close()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"id":"x","usage":{"total_tokens":7,"prompt_tokens":5,"completion_tokens":2}}`)
+			}))
+			defer server.Close()
+			g := responsesGateway(t, api.EndpointBudget{MaxUnits: 100_000}, server.Client(), newManualClock().Now)
+			g.serve.(*identityHandler).Config.UpstreamURL = server.URL
+			const body = `{"model":"test","max_tokens":4000,"messages":[{"role":"user","content":"hi"}]}`
+			serve := func() *streamRecorder {
+				recorder := newStreamRecorder()
+				request := httptest.NewRequest(http.MethodPost, "https://api.openai.com"+testChatCompletionsPath, strings.NewReader(body))
+				if header != "" {
+					request.Header.Set(header, "key-1")
+				}
+				g.serve.ServeHTTP(recorder, request)
+				return recorder
+			}
+			serve() // opens a keep-alive connection; charged 7
+			recorder := serve()
+			mu.Lock()
+			defer mu.Unlock()
+			last, state := g.audit.events[len(g.audit.events)-1], g.state(t)
+			if len(keys) != 2 {
+				t.Fatalf("provider received %d requests for 2 calls; second call status=%d usageSource=%q used=%d",
+					len(keys), recorder.status, last.UsageSource, state.UnitsUsed)
+			}
+			if want := int64(7) + inputEstimate(body); recorder.status != http.StatusBadGateway || last.UsageSource != "estimated" ||
+				last.EndReason != "upstream_error" || state.UnitsUsed != want || state.ReservedUnits != 0 {
+				t.Fatalf("status=%d audit=%+v state=%+v, want 502, estimated upstream_error, %d units",
+					recorder.status, last, state, want)
+			}
+			if header != "" && (keys[0] != "key-1" || keys[1] != "key-1") {
+				t.Fatalf("provider received %s %q, want it forwarded", header, keys)
+			}
+		})
+	}
+}
+
 // settledDenied checks a call that ended in an error reply but was charged.
 func (g *streamGateway) settledDenied(t *testing.T, source, reason string, units int64) audit.Event {
 	t.Helper()
@@ -749,6 +811,65 @@ func TestAnthropicCancelAfterMessageDeltaChargesExactOutput(t *testing.T) {
 	cancel()
 	finished(t, done)
 	g.settled(t, "estimated", "client_cancelled", 160+58)
+}
+
+// A message_delta without a stop_reason reports the output so far, not the
+// call's output: Anthropic may send more than one. An interrupt after it
+// charges the larger of that count and the estimate from the output and time
+// that followed, so neither is free.
+func TestAnthropicCancelAfterNonFinalMessageDeltaChargesAtLeastTheEstimate(t *testing.T) {
+	text := strings.Repeat("x", 800)
+	later := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"" + text + "\"}}\n\n"
+	for _, tc := range []struct {
+		name    string
+		output  int
+		after   []string
+		elapsed time.Duration
+		want    int64
+	}{
+		// 160 input + max(1 reported, 800 bytes, 2s × 250), under the
+		// reservation of 104 request bytes + 1000.
+		{name: "output after the delta", output: 1, after: []string{later}, elapsed: 2 * time.Second, want: 160 + 800},
+		// The reported count is a lower bound: 900 beats 1s × 250.
+		{name: "reported output above the estimate", output: 900, elapsed: time.Second, want: 160 + 900},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, client := newPipeProvider()
+			clock := newManualClock()
+			g := anthropicGateway(t, api.EndpointBudget{MaxUnits: 10_000}, client, clock.Now)
+			recorder, cancel, done := g.start("/v1/messages", anthropicStreamRequest)
+			events := fixtureEvents(t, "anthropic-thinking-tool-use.sse")
+			midDelta := fmt.Sprintf("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":null,\"stop_sequence\":null},\"usage\":{\"output_tokens\":%d}}\n\n", tc.output)
+			provider.send(t, append([]string{events[0], events[6], midDelta}, tc.after...)...)
+			recorder.waitFor(t, "message_delta")
+			if len(tc.after) > 0 {
+				recorder.waitFor(t, text)
+			}
+			clock.Advance(tc.elapsed)
+			cancel()
+			finished(t, done)
+			g.settled(t, "estimated", "client_cancelled", tc.want)
+		})
+	}
+}
+
+// A stream that reached message_stop settles to the usage the provider
+// reported, even when the output and time the gateway saw would estimate more.
+func TestAnthropicCompletedStreamSettlesReportedUsageAfterNonFinalDelta(t *testing.T) {
+	provider, client := newPipeProvider()
+	clock := newManualClock()
+	g := anthropicGateway(t, api.EndpointBudget{MaxUnits: 10_000}, client, clock.Now)
+	recorder, _, done := g.start("/v1/messages", anthropicStreamRequest)
+	events := fixtureEvents(t, "anthropic-thinking-tool-use.sse")
+	midDelta := "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":null,\"stop_sequence\":null},\"usage\":{\"output_tokens\":1}}\n\n"
+	later := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"" + strings.Repeat("x", 4000) + "\"}}\n\n"
+	provider.send(t, events[0], events[6], midDelta, later)
+	recorder.waitFor(t, "xxxx")
+	clock.Advance(10 * time.Second)
+	provider.send(t, events[8], events[12], events[13])
+	_ = provider.body.Close()
+	finished(t, done)
+	g.settled(t, "provider", "completed", 160+58)
 }
 
 // Work the response does not carry or bound is refused before inference.
@@ -864,7 +985,7 @@ func TestDrainSettlesCallsInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	finished(t, done)
-	g.settled(t, "estimated", "gateway_restart", 160)
+	g.settled(t, "estimated", "gateway_restart", 160+1) // message_start reported output_tokens 1
 	late, cancelLate, lateDone := g.start("/v1/messages", anthropicStreamRequest)
 	defer cancelLate()
 	finished(t, lateDone)

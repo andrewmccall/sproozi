@@ -506,8 +506,9 @@ Anthropic's exact `message_start` usage, or the request bytes ÷ 4. Output is
 the larger of the visible output bytes, counted as one token each, and 250
 tokens per second since the request was fully written to the provider (since
 the headers only if the transport doesn't report the write), but no more than
-the output bound; Anthropic's exact output from
-`message_delta` replaces it once reported. The estimate can under-charge, for
+the output bound, and never less than the output Anthropic's stream has
+reported so far. Anthropic's exact output from a `message_delta` with a
+`stop_reason` replaces it. The estimate can under-charge, for
 example when hidden reasoning runs faster than 250 tokens a second, and can
 over-charge. A response that doesn't stream and has arrived whole settles from
 its usage even if the harness then leaves. A call is free only when it is
