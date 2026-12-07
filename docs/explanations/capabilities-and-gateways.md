@@ -141,7 +141,8 @@ addresses are reserved against destination routing; the gateway validates their
 upstream TLS separately. Semantic service addresses stay reserved even if their
 handler is disabled. Generic egress cannot bypass a disabled service handler.
 
-Raw CONNECT tunnels, plaintext HTTP and protocol upgrades are unsupported. The
+Raw CONNECT tunnels, plaintext HTTP, protocol upgrades and request trailers are
+unsupported; a chunked request body is accepted. The
 shared dispatcher preserves streaming responses. Model handlers stream
 responses too, reading usage from the stream as it passes.
 

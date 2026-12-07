@@ -200,6 +200,8 @@ func (h *Handler) handleGit(w http.ResponseWriter, r *http.Request, e audit.Even
 			h.deny(r.Context(), w, e, http.StatusForbidden, "git discovery request is not permitted")
 			return
 		}
+		// Discovery is a read: it sends no body, whatever the workload sent.
+		r.Body, r.ContentLength = http.NoBody, 0
 	case uploadPackEndpoint, receivePackEndpoint:
 		if r.Method != http.MethodPost || r.URL.RawQuery != "" {
 			e.Outcome = audit.RefusedRequest

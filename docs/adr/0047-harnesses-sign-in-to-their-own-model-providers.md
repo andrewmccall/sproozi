@@ -65,6 +65,23 @@ would have to be repeated for each new harness.
   Corrected 2026-11-20: a URL or header refusal is now audited, naming the
   route and never the credential
   ([ADR 0070](0070-gateway-routes-declare-admission-and-requests-record-one-decision.md)).
+
+  Extended 2026-12-05: the guard stored every value a workload sent, so one
+  run could grow shared gateway memory without limit. It now holds at most 64
+  values of at most 8 KiB for one run (`MaxWatchedCredentials`,
+  `MaxWatchedCredentialBytes`), and releases a run's values when its lifetime
+  ends, without waiting for other traffic. It remembers every credential a
+  forwarding route sends upstream, each `X-Api-Key` value and each
+  `Authorization` value whatever its scheme, where it used to remember one.
+  A value past either bound is never stored, and nothing is evicted to make
+  room, since an evicted or unstored value could then leave unrecognized.
+  Instead the run is refused from then on: the request that carried the value,
+  every new value on a forwarding route, and every request on any other route,
+  whether or not it carries the value, each with an audited refusal that says
+  to start a new run. Values already remembered keep working on their
+  forwarding routes. So a run that presents more than 64 sign-in values, for
+  example through many refreshes, or one longer than 8 KiB, loses its other
+  requests; nothing the guard refused before is now allowed.
 - **Budgets keep counting tokens.** Reservations, settlement and the optional
   pricing table are unchanged for every mechanism.
 - **MCP, GitHub and destination credentials stay on the gateway.**

@@ -119,7 +119,8 @@ func (h *Handler) authorizeAndForward(ctx context.Context, identity *gateway.Exe
 	base := *h.Config.Upstream
 	base.Path = strings.TrimRight(base.Path, "/") + req.URL.Path
 	base.RawQuery = req.URL.RawQuery
-	forward, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), req.Body)
+	// A read sends no body, whatever the workload sent with it.
+	forward, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), http.NoBody)
 	if err != nil {
 		event.Outcome = audit.Unavailable
 		return nil, fmt.Errorf("kubernetes: build request: %w", err)

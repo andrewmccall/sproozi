@@ -98,6 +98,10 @@ func (h *Relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(r.Context(), w, e, http.StatusRequestEntityTooLarge, "relayed request exceeds gateway limit")
 		return
 	}
+	if r.Method == http.MethodGet {
+		// An account read sends no body, whatever the workload sent.
+		body = nil
+	}
 	upstream, err := http.NewRequestWithContext(r.Context(), r.Method, h.UpstreamURL+r.URL.RequestURI(), bytes.NewReader(body))
 	if err != nil {
 		h.refuse(r.Context(), w, e, http.StatusInternalServerError, "failed to build relayed request")
