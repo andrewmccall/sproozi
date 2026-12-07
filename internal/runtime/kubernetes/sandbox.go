@@ -759,7 +759,7 @@ func LoginClaim(kind, login string) string {
 // ensureLoginClaim creates the claim of the Pod's login when it is missing.
 // The claim outlives every run, so a later session of the login signs in with
 // what an earlier one stored; an existing claim is used as it is. Only the
-// controller writes in the sandbox namespace (ADR 0023).
+// controller writes in the sandbox namespace (ADR 0092).
 func (p *PodSandboxClient) ensureLoginClaim(ctx context.Context, pod *corev1.Pod, signIn *sprooziv1alpha1.RuntimeSignIn) error {
 	i := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
 		return v.Name == signInVolume && v.PersistentVolumeClaim != nil
