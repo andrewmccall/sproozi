@@ -81,12 +81,13 @@ if command -v kubebuilder &> /dev/null; then
   fi
 fi
 
-# Install kubectl
+# Install kubectl: the demo's pinned version, checked against the checksum in
+# hack/demo/kubectl.sha256.
 if ! command -v kubectl &> /dev/null; then
   echo "Installing kubectl..."
-  KUBECTL_VERSION=$(curl -Ls https://dl.k8s.io/release/stable.txt)
-  curl -Lo /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl"
-  chmod +x /usr/local/bin/kubectl
+  REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  KUBECTL_VERSION="$(awk '$1 == "DEMO_KUBECTL_VERSION" && $2 == "?=" { print $3 }' "${REPO_ROOT}/Makefile")"
+  bash "${REPO_ROOT}/hack/demo/install-kubectl.sh" "${KUBECTL_VERSION}" /usr/local/bin/kubectl
   echo "kubectl installed successfully"
 fi
 
