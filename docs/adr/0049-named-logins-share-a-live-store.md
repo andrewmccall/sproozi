@@ -59,6 +59,34 @@ whether a provider's terms allow a mechanism stays the person's choice.
   only a whole login, or a sign-out two syncs see while the harness runs,
   is copied either way; nothing from a killed harness
   ([ADR 0061](0061-a-stop-survives-an-interrupted-write.md)).
+  Corrected 2026-12-05: for Copilot the store held the whole `config.json`,
+  which also holds Copilot's settings and folder trust, so one session's
+  harness could carry them into every later session of its login, which the
+  "persist the whole harness home" alternative below rejects. Only the members
+  the registry names as the sign-in (`SignInFields`: `authTokens`,
+  `copilotTokens`, `lastLoggedInUser` and `loggedInUsers`; ADR 0048 gives
+  their evidence), each strings in objects and
+  arrays at most three deep, now pass either way; the rest of the file stays
+  in its session. A store an earlier release wrote gives up only those
+  members, and its next write drops the rest. Codex's and Claude Code's login
+  files hold only their sign-in and still pass whole.
+  Corrected 2026-12-05: the 1 MiB bound applied only to reading. The harness
+  runs as the supervisor's user and can write the store directly, which is
+  the one writable mount in a managed sandbox with no size limit (the
+  claim's 16Mi request is not enforced by common storage classes), and a
+  store past the bound failed every later session's start. Now a store that
+  is not a bounded regular file starts the session without a sign-in, logged
+  once, and one past the bound is emptied under its lock, as Claude Code's
+  AgentRun launch helper also does; the next sign-in replaces it. This bounds
+  the damage to one sign-in, not the storage a harness can use while its
+  session runs ([security hardening](../reference/security-hardening.md#harness-sign-in-exposes-the-credential-to-the-agent)).
+  Two other options were set aside. Mounting the store only in the helper
+  container, so the helper is its only writer, would bound disk use, but it
+  changes both runtimes' Pod and container shape, turns the supervisor's sync
+  into requests across containers and needs its own record; it is deferred
+  to the owner. A size-limited volume is not viable on Docker Desktop: a tmpfs
+  volume loses the sign-in whenever Docker restarts, and the local driver has
+  no size option on the virtual machine's ext4 disk.
 - **Logins have names.** `--login NAME` names one of a harness's logins;
   `default` is used when none is named. Names are per harness, at most 24
   lowercase letters, digits and hyphens, since they become volume and claim
