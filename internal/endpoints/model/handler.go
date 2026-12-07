@@ -750,7 +750,8 @@ func (h *Handler) prepareAnthropic(r *http.Request, body []byte, limits sprooziv
 }
 
 // readBody reads and decodes the request body, refusing an unsupported or
-// corrupt encoding and a body past the gateway limit.
+// corrupt encoding, a body past the gateway limit and one the leak guard
+// stopped.
 func (h *Handler) readBody(w http.ResponseWriter, r *http.Request, e audit.Event) ([]byte, bool) {
 	body, err := decodedBody(r, maxModelBodyBytes)
 	switch {
@@ -759,6 +760,8 @@ func (h *Handler) readBody(w http.ResponseWriter, r *http.Request, e audit.Event
 			"request body uses an unsupported content encoding", "invalid_request_error", "unsupported_encoding")
 	case errors.Is(err, errUndecodableBody):
 		h.deny(r.Context(), w, e, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_encoding")
+	case errors.Is(err, gateway.ErrCredentialLeak):
+		h.deny(r.Context(), w, e, http.StatusForbidden, err.Error(), "permission_error", "credential_leak_denied")
 	case err != nil:
 		h.deny(r.Context(), w, e, http.StatusRequestEntityTooLarge,
 			"request body exceeds gateway limit", "invalid_request_error", "request_too_large")

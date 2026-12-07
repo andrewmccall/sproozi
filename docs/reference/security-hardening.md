@@ -431,16 +431,21 @@ A harness that signs in itself ([ADR 0047](../adr/0047-harnesses-sign-in-to-thei
 own provider credential, where a gateway-held key never enters the sandbox.
 
 - The gateway refuses that credential on any route other than its provider's,
-  in the URL, headers or body, but only for traffic it inspects. Opaque
-  egress destinations and an encoded or split copy get past it, so keep
-  egress profiles narrow for runs that use a harness sign-in.
+  in the URL, headers or body, including another provider's model routes,
+  but only for traffic it inspects. The refusal is `credential_leak_denied`
+  and never repeats the credential. Opaque egress destinations, an encoded or
+  split copy, and a copy inside a compressed request body get past it, so
+  keep egress profiles narrow for runs that use a harness sign-in.
+- A credential belongs to the first provider the run sends it to. If a misled
+  agent sends it to another provider first, the run's own model calls with
+  it are refused from then on; start a new run.
 - The gateway remembers at most 64 different sign-in values of at most 8 KiB
   for one run, so a run can't grow gateway memory without limit. A run that
   sends one more, for example after many token refreshes, or a longer one, is
   refused with `this run presented a provider credential the gateway cannot
   remember: ...; start a new run`. From then on every request of that run
-  fails except model calls with values the gateway already holds, until you
-  start a new run.
+  fails except model calls that carry values the gateway already holds for
+  that model's provider, until you start a new run.
 - A stolen sign-in works anywhere until you revoke it with the provider. Prefer
   short-lived or narrowly scoped tokens, and revoke one you suspect.
 - On a forwarding route the workload's own headers choose the provider

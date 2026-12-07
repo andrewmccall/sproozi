@@ -641,17 +641,20 @@ func TestWorkloadModeForwardsEachHarnessSignIn(t *testing.T) {
 	if routes[openAIHost+":443"].Handler == nil || routes[anthropicHost+":443"].Handler == nil {
 		t.Fatal("both provider routes are enabled in workload mode")
 	}
-	for _, authority := range []string{"api.openai.com:443", "api.anthropic.com:443", "chatgpt.com:443"} {
-		if !routes.Allows(authority) || !routes[authority].ProviderCredential {
-			t.Fatalf("%s does not forward the harness's own credential", authority)
+	// One provider's routes forward one sign-in, so they name one provider.
+	for authority, provider := range map[string]string{"api.openai.com:443": modelgateway.ProviderOpenAI,
+		"chatgpt.com:443": modelgateway.ProviderOpenAI, "api.anthropic.com:443": modelgateway.ProviderAnthropic} {
+		if !routes.Allows(authority) || routes[authority].ProviderCredential != provider {
+			t.Fatalf("%s does not forward %s's own credential: %q", authority, provider,
+				routes[authority].ProviderCredential)
 		}
 	}
 	for _, authority := range []string{"auth.openai.com:443", "platform.claude.com:443"} {
-		if !routes.Allows(authority) || routes[authority].ProviderCredential {
+		if !routes.Allows(authority) || routes[authority].ProviderCredential != "" {
 			t.Fatalf("%s is not a sign-in relay", authority)
 		}
 	}
-	if routes["api.github.com:443"].ProviderCredential {
+	if routes["api.github.com:443"].ProviderCredential != "" {
 		t.Fatal("a non-model route was marked as carrying a provider credential")
 	}
 	// A provider with a gateway key keeps it; the other forwards each
@@ -663,7 +666,8 @@ func TestWorkloadModeForwardsEachHarnessSignIn(t *testing.T) {
 	}
 	routes = composeDispatcher(cfg, nil, nil, testModelRoutes(cfg))
 	openAI := routes[openAIHost+":443"].Handler
-	if routes["api.openai.com:443"].ProviderCredential || !routes["api.anthropic.com:443"].ProviderCredential ||
+	if routes["api.openai.com:443"].ProviderCredential != "" ||
+		routes["api.anthropic.com:443"].ProviderCredential != modelgateway.ProviderAnthropic ||
 		routes.Allows("chatgpt.com:443") || !routes.Allows("platform.claude.com:443") {
 		t.Fatal("a mixed gateway forwarded the wrong provider's credential")
 	}
@@ -1024,15 +1028,21 @@ func TestCopilotHostsServeAForwardedSignInOrAGatewayToken(t *testing.T) {
 		if routes["github.com:443"].Handler != nil && repository.Capability == api.CapabilityModelInference {
 			t.Fatalf("%s mode: Copilot's sign-in took github.com's Git route", tc.mode)
 		}
+		// Copilot's plan hosts and account routes forward one GitHub sign-in,
+		// so they name one provider.
+		forwards := ""
+		if tc.forwards {
+			forwards = modelgateway.ProviderCopilot
+		}
 		for _, authority := range []string{"api.individual.githubcopilot.com:443", "api.business.githubcopilot.com:443"} {
-			if !routes.Allows(authority) || routes[authority].ProviderCredential != tc.forwards {
-				t.Fatalf("%s mode: %s allowed=%v forwards=%v", tc.mode, authority, routes.Allows(authority),
+			if !routes.Allows(authority) || routes[authority].ProviderCredential != forwards {
+				t.Fatalf("%s mode: %s allowed=%v forwards=%q", tc.mode, authority, routes.Allows(authority),
 					routes[authority].ProviderCredential)
 			}
 		}
 		for _, path := range []string{"/copilot_internal/user", "/copilot/mcp_registry", "/copilot/future/account"} {
 			account, _, _ := routes.Select("api.github.com:443", path)
-			if account.Handler == nil || account.ProviderCredential != tc.forwards ||
+			if account.Handler == nil || account.ProviderCredential != forwards ||
 				account.Capability != api.CapabilityModelInference {
 				t.Fatalf("%s mode: Copilot's account route %s: %+v", tc.mode, path, account)
 			}

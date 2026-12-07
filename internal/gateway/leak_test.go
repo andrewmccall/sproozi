@@ -20,6 +20,9 @@ const (
 	providerAuthority = "provider.test:443"
 	otherAuthority    = "other.test:443"
 	leakedCredential  = "sk-ant-oat01-workload-own-credential"
+	// fixtureProvider names the provider whose credential providerAuthority
+	// forwards.
+	fixtureProvider = "fixture-provider"
 )
 
 func leakGrant(uid string) *gateway.ExecutionGrant {
@@ -33,7 +36,7 @@ func leakGrant(uid string) *gateway.ExecutionGrant {
 func leakRoutes(received *bytes.Buffer, readErr *error) gateway.Dispatcher {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	return gateway.Dispatcher{
-		providerAuthority: {Admission: gateway.AdmitSelected, Handler: ok, ProviderCredential: true},
+		providerAuthority: {Admission: gateway.AdmitSelected, Handler: ok, ProviderCredential: fixtureProvider},
 		otherAuthority: {Admission: gateway.AdmitSelected, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, *readErr = io.Copy(received, r.Body)
 			w.WriteHeader(http.StatusNoContent)
@@ -154,7 +157,7 @@ func TestLeakGuardScopesACredentialToItsPathRoute(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	routes := gateway.Dispatcher{"api.github.test:443": {Admission: gateway.AdmitSelected, Handler: ok, Paths: []gateway.PathRoute{
-		{Prefix: "/copilot_internal/", Route: gateway.Route{Admission: gateway.AdmitSelected, Handler: ok, ProviderCredential: true}}}}}
+		{Prefix: "/copilot_internal/", Route: gateway.Route{Admission: gateway.AdmitSelected, Handler: ok, ProviderCredential: fixtureProvider}}}}}
 	guard := gateway.NewLeakGuard(routes, nil)
 	r := leakRequest(fixtureExecutionUID, "https://api.github.test/copilot_internal/user", nil)
 	r.Header.Set("Authorization", "Bearer "+leakedCredential)
@@ -211,7 +214,7 @@ func capRoutes(events *recordedEvents) gateway.Dispatcher {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return gateway.Dispatcher{
-		providerAuthority: {Admission: gateway.AdmitSelected, Handler: ok, ProviderCredential: true, AuditLogger: events},
+		providerAuthority: {Admission: gateway.AdmitSelected, Handler: ok, ProviderCredential: fixtureProvider, AuditLogger: events},
 		otherAuthority:    {Admission: gateway.AdmitSelected, Handler: ok, AuditLogger: events},
 	}
 }
@@ -322,5 +325,181 @@ func TestLeakGuardReleasesARunWithoutOtherTraffic(t *testing.T) {
 			t.Fatalf("%d runs still held after their lifetime", gateway.HeldRuns(guard))
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+const (
+	secondProviderAuthority = "second-provider.test:443"
+	// planAuthority is another model authority of fixtureProvider, and
+	// sharedAuthority a host another capability owns where fixtureProvider
+	// has account routes, as Copilot has on api.github.com.
+	planAuthority   = "plan.provider.test:443"
+	sharedAuthority = "shared.test:443"
+)
+
+// twoProviderRoutes serves fixtureProvider's forwarding routes on three
+// authorities, one a path route of sharedAuthority, and another provider's
+// forwarding route, which records what reached it and the error its body
+// read ended with.
+func twoProviderRoutes(events *recordedEvents, received *bytes.Buffer, readErr *error) gateway.Dispatcher {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	forwarding := gateway.Route{Admission: gateway.AdmitSelected, Handler: ok, ProviderCredential: fixtureProvider,
+		AuditLogger: events}
+	return gateway.Dispatcher{
+		providerAuthority: forwarding,
+		planAuthority:     forwarding,
+		sharedAuthority: {Admission: gateway.AdmitSelected, Handler: ok, AuditLogger: events,
+			Paths: []gateway.PathRoute{{Prefix: "/account/", Route: forwarding}}},
+		secondProviderAuthority: {Admission: gateway.AdmitSelected, ProviderCredential: "second-provider", AuditLogger: events,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, values := range r.Header {
+					received.WriteString(strings.Join(values, " "))
+				}
+				_, *readErr = io.Copy(received, r.Body)
+				w.WriteHeader(http.StatusNoContent)
+			})},
+	}
+}
+
+// sendWith sends credential to url, as the route's own credential.
+func sendWith(guard *gateway.LeakGuard, url, credential string) *httptest.ResponseRecorder {
+	r := leakRequest(fixtureExecutionUID, url, strings.NewReader("{}"))
+	r.Header.Set("Authorization", "Bearer "+credential)
+	response := httptest.NewRecorder()
+	guard.ServeHTTP(response, r)
+	return response
+}
+
+// A provider's credential passes on each of its forwarding routes, whichever
+// it was first sent to, and is refused on the host it shares with another
+// capability.
+func TestLeakGuardPassesAProvidersCredentialOnEachOfItsRoutes(t *testing.T) {
+	var received bytes.Buffer
+	var readErr error
+	guard := gateway.NewLeakGuard(twoProviderRoutes(&recordedEvents{}, &received, &readErr), nil)
+	for _, url := range []string{"https://plan.provider.test/v1/messages", "https://shared.test/account/user",
+		"https://provider.test/v1/messages", "https://plan.provider.test/v1/messages"} {
+		if code := sendWith(guard, url, leakedCredential).Code; code != http.StatusNoContent {
+			t.Fatalf("the provider's own credential at %s: status %d", url, code)
+		}
+	}
+	if watched := guard.Watched(fixtureExecutionUID); watched != 1 {
+		t.Fatalf("%d credentials remembered, want 1", watched)
+	}
+	assertDenial(t, sendWith(guard, "https://shared.test/repos/o/r/pulls", leakedCredential), http.StatusForbidden,
+		"permission_error", "credential_leak_denied")
+}
+
+// A value first sent to a provider's forwarding route is remembered as that
+// provider's, so every other provider's route refuses it.
+func TestLeakGuardRemembersAFirstValueForItsRoutesProvider(t *testing.T) {
+	var received bytes.Buffer
+	var readErr error
+	guard := gateway.NewLeakGuard(twoProviderRoutes(&recordedEvents{}, &received, &readErr), nil)
+	if code := sendWith(guard, "https://second-provider.test/v1/messages", leakedCredential).Code; code != http.StatusNoContent {
+		t.Fatalf("a first value on the second provider's route: status %d", code)
+	}
+	if watched := guard.Watched(fixtureExecutionUID); watched != 1 {
+		t.Fatalf("%d credentials remembered, want 1", watched)
+	}
+	for _, url := range []string{"https://provider.test/v1/messages", "https://shared.test/account/user"} {
+		assertDenial(t, sendWith(guard, url, leakedCredential), http.StatusForbidden, "permission_error",
+			"credential_leak_denied")
+	}
+	if code := sendWith(guard, "https://second-provider.test/v1/messages", leakedCredential).Code; code != http.StatusNoContent {
+		t.Fatalf("the second provider's own value after the refusals: status %d", code)
+	}
+}
+
+// Past the cap, a provider's remembered values keep working on its routes,
+// another provider's are refused there as a leak, and a new value is refused.
+func TestLeakGuardPastTheCapKeepsEachProvidersValuesToIt(t *testing.T) {
+	var received bytes.Buffer
+	var readErr error
+	guard := gateway.NewLeakGuard(twoProviderRoutes(&recordedEvents{}, &received, &readErr), nil)
+	if code := sendWith(guard, "https://second-provider.test/v1/messages", "second-provider-own-credential").Code; code != http.StatusNoContent {
+		t.Fatalf("the second provider's value: status %d", code)
+	}
+	for i := 1; i <= gateway.MaxWatchedCredentials; i++ {
+		presentCredential(guard, fmt.Sprintf("first-provider-value-%08d", i))
+	}
+	if watched := guard.Watched(fixtureExecutionUID); watched != gateway.MaxWatchedCredentials {
+		t.Fatalf("%d credentials remembered, want the cap", watched)
+	}
+	if code := sendWith(guard, "https://second-provider.test/v1/messages", "second-provider-own-credential").Code; code != http.StatusNoContent {
+		t.Fatalf("a remembered value on its provider's route past the cap: status %d", code)
+	}
+	if code := sendWith(guard, "https://plan.provider.test/v1/messages", "first-provider-value-00000001").Code; code != http.StatusNoContent {
+		t.Fatalf("a remembered value on another route of its provider past the cap: status %d", code)
+	}
+	assertDenial(t, sendWith(guard, "https://second-provider.test/v1/messages", "first-provider-value-00000001"),
+		http.StatusForbidden, "permission_error", "credential_leak_denied")
+	assertDenial(t, sendWith(guard, "https://second-provider.test/v1/messages", "second-provider-new-credential"),
+		http.StatusForbidden, "permission_error", "credential_limit_reached", "start a new run")
+}
+
+// A credential the run presented to one provider is refused on another
+// provider's forwarding route, as that provider's credential or in the body.
+func TestLeakGuardRefusesACredentialOnAnotherProvidersForwardingRoute(t *testing.T) {
+	t.Run("credential header", func(t *testing.T) {
+		events := &recordedEvents{}
+		var received bytes.Buffer
+		var readErr error
+		guard := gateway.NewLeakGuard(twoProviderRoutes(events, &received, &readErr), nil)
+		observe(t, guard, fixtureExecutionUID)
+		r := leakRequest(fixtureExecutionUID, "https://second-provider.test/v1/messages", strings.NewReader("{}"))
+		r.Header.Set("Authorization", "Bearer "+leakedCredential)
+		response := httptest.NewRecorder()
+		guard.ServeHTTP(response, r)
+		assertDenial(t, response, http.StatusForbidden, "permission_error", "credential_leak_denied", "provider credential")
+		if strings.Contains(received.String(), leakedCredential) {
+			t.Fatal("the first provider's credential reached the second provider's route")
+		}
+		if strings.Contains(response.Body.String(), leakedCredential) {
+			t.Fatalf("the refusal echoes the credential: %s", response.Body)
+		}
+		assertLeakRefusalRecorded(t, events)
+		if guard.Watched(fixtureExecutionUID) != 1 {
+			t.Fatal("the refused value was remembered again")
+		}
+	})
+	t.Run("body", func(t *testing.T) {
+		events := &recordedEvents{}
+		var received bytes.Buffer
+		var readErr error
+		guard := gateway.NewLeakGuard(twoProviderRoutes(events, &received, &readErr), nil)
+		observe(t, guard, fixtureExecutionUID)
+		r := leakRequest(fixtureExecutionUID, "https://second-provider.test/v1/messages",
+			strings.NewReader(`{"input":"`+leakedCredential+`"}`))
+		r.Header.Set("Authorization", "Bearer second-provider-own-credential")
+		guard.ServeHTTP(httptest.NewRecorder(), r)
+		if !errors.Is(readErr, gateway.ErrCredentialLeak) {
+			t.Fatalf("body read error = %v, want ErrCredentialLeak", readErr)
+		}
+		if strings.Contains(received.String(), leakedCredential) {
+			t.Fatal("the first provider's credential reached the second provider's route")
+		}
+	})
+}
+
+// assertLeakRefusalRecorded checks one refusal was recorded, without the
+// credential.
+func assertLeakRefusalRecorded(t *testing.T, events *recordedEvents) {
+	t.Helper()
+	var refusals int
+	for _, e := range events.taken() {
+		line, _ := json.Marshal(e)
+		if strings.Contains(string(line), leakedCredential) {
+			t.Fatalf("record carries the credential: %s", line)
+		}
+		if !e.Allowed && e.Outcome == audit.RefusedPolicy && strings.Contains(e.DenyReason, "provider credential") {
+			refusals++
+		}
+	}
+	if refusals != 1 {
+		t.Fatalf("%d refusals recorded, want 1", refusals)
 	}
 }
