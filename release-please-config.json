@@ -8,9 +8,10 @@
       "include-component-in-tag": false,
       "bump-minor-pre-major": true,
       "draft": true,
-      "force-tag-creation": true
+      "force-tag-creation": true,
+      "release-as": "0.3.0"
     }
   },
-  "bootstrap-sha": "944dfae70f49bf8c1965fcc9e235cf6dd201357f",
-  "commit-search-depth": 2000
+  "commit-search-depth": 2000,
+  "last-release-sha": "4dd1a2e85273240a2c22a2e0e55c33f7a527e895"
 }

@@ -211,8 +211,8 @@ need a separate client release policy.
   [`test-e2e.yml`](../../.github/workflows/test-e2e.yml) and
   [`latest-clients.yml`](../../.github/workflows/latest-clients.yml).
 - [Running acceptance checks](../../test/acceptance/running.md#harnesses-and-hermes-in-kind).
-- [ADR 0089](0089-releases-need-green-checks-on-main-and-an-approval.md): a
-  release publishes only after these pinned checks pass on `main` and the
+- [ADR 0095](0095-releases-come-from-release-please-and-conventional-pull-request-titles.md):
+  a release publishes only after these pinned checks pass on `main` and the
   owner approves it.
 - Checks for this change: the pinned clients image was built for linux/arm64
   and linux/amd64 and each `--version` passed with install scripts disabled;

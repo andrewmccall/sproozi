@@ -134,14 +134,20 @@ class Guard(unittest.TestCase):
         self.repo.tag("v0.2.0")
         self.assertIn("changes merged before the pull request record changed config/x.yaml", self.refusal())
 
-    def test_one_record_anywhere_covers_merges_before_the_convention(self):
+    def test_merges_before_the_convention_need_a_notes_record_naming_their_footers(self):
+        # release-please cannot read a footer under a plain-English subject,
+        # so the owner carries it into the notes; the refusal lists it.
         self.repo.merge("config/x.yaml", "Merge pull request #90 from a/b\n\nTighten the role")
         self.repo.merge("api/y.go", "Merge pull request #91 from a/c\n\nRename",
-                        branch_message="Rename a field\n\nBREAKING CHANGE: rename spec.foo.")
+                        branch_message="Rename a field\n\nBREAKING CHANGE: rename spec.foo\nto spec.bar.")
         self.repo.adopt()
         self.repo.merge("config/z.yaml", "fix(config): z (#102)\n\nBreaking-Change: none")
         self.repo.tag("v0.2.0")
-        breaking.require_records("v0.2.0", "")
+        message = self.refusal()
+        self.assertIn("Rename a field: rename spec.foo to spec.bar.", message)
+        self.assertIn("api/y.go, config/x.yaml", message)
+        self.assertNotIn("#102", message)
+        breaking.require_records("v0.2.0", "### ⚠ BREAKING CHANGES\n\nBREAKING CHANGE: rename spec.foo to spec.bar.\n")
 
     def test_docs_only_release_needs_no_record(self):
         self.repo.adopt()

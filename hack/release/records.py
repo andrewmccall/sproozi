@@ -59,6 +59,12 @@ def records_none(message):
     return bool(NONE.search(normalise(message)))
 
 
+def footer_text(message):
+    """The first paragraph of a "BREAKING CHANGE:" footer, or ""."""
+    match = re.search(r"(?m)^BREAKING[ -]CHANGE:[ \t]*(.*(?:\n(?!\n).*)*)", normalise(message))
+    return " ".join(match.group(1).split()) if match else ""
+
+
 def has_record(message):
     return has_footer(message) or records_none(message)
 

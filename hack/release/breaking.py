@@ -54,8 +54,10 @@ def unrecorded_merges(previous, tag):
     Each commit on main's first-parent line that changed api/, config/ or
     examples/ needs a record in its own message: for a merged pull request,
     its description. Commits from before the convention (no
-    release-please-config.json in their tree) keep the rule they were made
-    under: one record anywhere in the release covers them.
+    release-please-config.json in their tree) cannot have one there, and
+    release-please cannot read their footers because their subjects are not
+    conventional, so they are reported together, with the footers their
+    history does hold, for the owner to carry into the draft notes.
     """
     missing, legacy = [], []
     for commit in git("rev-list", "--first-parent", "--reverse", previous + ".." + tag).split():
@@ -68,9 +70,23 @@ def unrecorded_merges(previous, tag):
         message = git("log", "-1", "--format=%B", commit)
         if not records.has_record(message):
             missing.append((commit[:12] + " " + message.splitlines()[0], touched))
-    if legacy and not records.has_record(git("log", "--format=%B", previous + ".." + tag)):
-        missing.append(("changes merged before the pull request record", sorted(set(legacy))))
+    if legacy:
+        footers = legacy_footers(previous, tag)
+        found = (" (their history has these footers to carry into the notes: " + " | ".join(footers) + ")"
+                 if footers else "")
+        missing.append(("changes merged before the pull request record" + found, sorted(set(legacy))))
     return missing
+
+
+def legacy_footers(previous, tag):
+    """'subject: footer' for every commit in previous..tag whose message has a BREAKING CHANGE footer."""
+    found = []
+    for entry in git("log", "--format=%h %s%x00%B%x1e", previous + ".." + tag).split("\x1e"):
+        subject, _, message = entry.strip().partition("\x00")
+        footer = records.footer_text(message)
+        if subject and footer:
+            found.append(subject + ": " + footer)
+    return found
 
 
 def require_records(tag, notes):

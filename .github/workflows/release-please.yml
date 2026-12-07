@@ -18,9 +18,24 @@ concurrency:
 permissions: {}
 
 jobs:
-  release-please:
+  # release-as in release-please-config.json is for one release only. Once
+  # its version is tagged, stop here, before release-please proposes it again.
+  release-as:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Refuse a release-as that names a tagged version
+        run: python3 hack/release/release_as.py
+  release-please:
+    needs: release-as
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       issues: write
