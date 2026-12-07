@@ -27,10 +27,7 @@ func TestProviderCheckUsesTheGatewaysProxy(t *testing.T) {
 	defer origin.Close()
 	proxy := upstreamtest.NewConnectProxy(t, origin.Listener.Addr().String())
 	dir := testutil.PrivateDir(t)
-	key, ca := filepath.Join(dir, "key"), filepath.Join(dir, "ca.pem")
-	if err := testutil.WriteFile(key, []byte("sk-check"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	key, ca := "sk-check", filepath.Join(dir, "ca.pem")
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: origin.Certificate().Raw}),
 		0o600); err != nil {
 		t.Fatal(err)
@@ -39,14 +36,14 @@ func TestProviderCheckUsesTheGatewaysProxy(t *testing.T) {
 		t.Setenv(name, "")
 	}
 	t.Setenv(upstream.HTTPSProxyEnv, proxy.URL)
-	if err := CheckCredential(t.Context(), harness.NativeCodex, "https://example.com", ca, key); err != nil {
+	if err := CheckCredential(t.Context(), harness.NativeCodex, "https://example.com", ca, key, ""); err != nil {
 		t.Fatalf("the check through the proxy: %v", err)
 	}
 	if connects := proxy.Connects(); len(connects) != 1 || connects[0].Authority != "example.com:443" {
 		t.Fatalf("the proxy saw %+v", connects)
 	}
 	t.Setenv(upstream.HTTPSProxyEnv, "socks5://proxy.example:1080")
-	if err := CheckCredential(t.Context(), harness.NativeCodex, "https://example.com", ca, key); err == nil ||
+	if err := CheckCredential(t.Context(), harness.NativeCodex, "https://example.com", ca, key, ""); err == nil ||
 		!strings.Contains(err.Error(), `HTTPS_PROXY names a "socks5" proxy`) {
 		t.Fatalf("the check with a SOCKS proxy: %v", err)
 	}
