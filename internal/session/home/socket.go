@@ -432,6 +432,10 @@ func needsRecovery(err error, id, continueWith string) error {
 		return refusedProblem(id, err)
 	case errors.Is(err, session.ErrDeadlinePassed):
 		return deadlineProblem(id)
+	case errors.Is(err, session.ErrJournalFull):
+		// Nothing was recorded and a retry meets the same refusal; the
+		// reply names the way on.
+		return rejectedError(err.Error())
 	}
 	return err
 }

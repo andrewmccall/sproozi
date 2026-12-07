@@ -48,3 +48,27 @@ func TestFinalizeMissingAccountingRetainsAllocation(t *testing.T) {
 		t.Fatalf("unknown accounting refunded capacity: %+v %v", r, err)
 	}
 }
+
+// A stop of an idle execution has nothing to stop and records nothing, so
+// any number of them succeed and leave the operations for moves.
+func TestStopOfAnIdleExecutionRecordsNothing(t *testing.T) {
+	t.Parallel()
+	c, _, _, _, start := setup(t)
+	id := start.Source.ExecutionID
+	before, err := c.Inspect(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stops := 1; stops <= maxOperations; stops++ {
+		r, err := c.Finalize(t.Context(), id, uuid.NewString())
+		if err != nil || r.Phase != PhaseIdle {
+			t.Fatalf("stop %d of an idle execution: %s %v", stops, r.Phase, err)
+		}
+	}
+	if after, err := c.Inspect(id); err != nil || len(after.Operations) != len(before.Operations) {
+		t.Fatalf("stops of an idle execution recorded %d operations: %v", len(after.Operations)-len(before.Operations), err)
+	}
+	if _, err = c.Move(t.Context(), id, uuid.NewString(), testRemote); err != nil {
+		t.Fatalf("move after stops of an idle execution: %v", err)
+	}
+}

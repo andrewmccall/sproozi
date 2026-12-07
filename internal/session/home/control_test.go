@@ -334,6 +334,12 @@ func TestRecoveryRequiredNamesRecoverAndCancel(t *testing.T) {
 	if err = needsRecovery(errors.New("other"), id, "recover"); errors.Is(err, ErrRejected) {
 		t.Fatal("unrelated error became a rejection")
 	}
+	// A start or move refused for room in the journal recorded nothing, and
+	// repeating it cannot help.
+	full := fmt.Errorf("%w; run \"sproozi stop\" and then \"sproozi resume\" for the session", session.ErrJournalFull)
+	if err = needsRecovery(full, id, "recover"); !errors.Is(err, ErrRejected) || err.Error() != full.Error() {
+		t.Fatalf("journal full: %v", err)
+	}
 }
 
 // The serve preflight names a gateway address in use without touching the
