@@ -428,7 +428,9 @@ Check that it started: `$SPROOZI_ADMIN/service.log` holds the `Started the
 Sproozi service: control socket PATH, gateway HOST:PORT` line, and `sproozi ls`
 answers. If the log holds configuration errors instead, the service has exited;
 correct them and start it again. To stop the service, send it `SIGTERM` (`kill
-PID`). It first drains its model calls for up
+PID`): `sproozi service stop` stops a hand-started service only in an
+installation `sproozi init` set up, and this guide's administrator directory
+is not one. The service first drains its model calls for up
 to 10 seconds, charging each one in flight as
 [interrupted](model-provider-auth.md#gateway-restarts), and the log then ends
 with `Stopped the Sproozi service`.
