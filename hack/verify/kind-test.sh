@@ -13,7 +13,16 @@ export KIND_TEST_SUITE_RAN="$test_dir/suite-ran"
 touch "$test_dir/cni.yaml"
 
 # Kind writes the kubeconfig named by its final --kubeconfig argument.
-kind() { [[ "$1 $2" != 'create cluster' ]] || touch "${@: -1}"; }
+export KIND_TEST_LOG="$test_dir/kind.log"
+kind() {
+  echo "kind $*" >>"$KIND_TEST_LOG"
+  case "$1 $2" in
+    'get clusters') [[ -z "${KIND_TEST_LIST_FAILS:-}" ]] || { echo 'ERROR: failed to list clusters' >&2; return 1; } ;;
+    'create cluster')
+      [[ -z "${KIND_TEST_CREATE_FAILS:-}" ]] || { echo 'ERROR: node(s) already exist for a cluster with the name' >&2; return 1; }
+      touch "${@: -1}" ;;
+  esac
+}
 docker() { :; }
 go() { :; }
 python3() { :; }
@@ -75,3 +84,30 @@ KIND_NODE_IMAGE=test/node bash hack/kind-up.sh no-cni-fixture "$test_dir/no-cni.
 test "$(LC_ALL=C ls -l "$test_dir/no-cni.kubeconfig" | cut -c1-10)" = '-rw-------'
 test ! -e "$KIND_TEST_CREATED"
 echo 'Kind bootstrap without CNI passed'
+
+# A Kind that cannot list clusters cannot prove the name is free: refuse
+# before creating anything.
+: >"$KIND_TEST_LOG"
+if KIND_TEST_LIST_FAILS=1 KIND_NODE_IMAGE=test/node bash hack/kind-up.sh list-failure "$test_dir/list.kubeconfig" --no-cni \
+    >"$test_dir/list.log" 2>&1; then
+  echo 'kind-up.sh created a cluster although kind get clusters failed' >&2
+  exit 1
+fi
+if grep -q '^kind create' "$KIND_TEST_LOG"; then echo 'kind-up.sh created a cluster after a failed listing' >&2; exit 1; fi
+grep -q 'Could not list Kind clusters' "$test_dir/list.log"
+echo 'Kind cluster listing failure regression passed'
+
+# A create that fails, for example because another run with the same
+# SPROOZI_VERIFY_ID took the name first, must not delete that cluster.
+: >"$KIND_TEST_LOG"
+if KIND_TEST_CREATE_FAILS=1 SPROOZI_VERIFY_ID=create-failure SPROOZI_CNI_MANIFEST="$test_dir/cni.yaml" \
+  SPROOZI_CNI_SELECTOR=test-provider SPROOZI_KUBECONFIG="$test_dir/kubeconfig" \
+  KIND_NODE_IMAGE=test/node bash hack/verify/kind.sh >"$test_dir/create.log" 2>&1; then
+  echo 'kind.sh passed despite a failed cluster create' >&2
+  exit 1
+fi
+grep -q '^kind create cluster --name sproozi-verify-create-failure' "$KIND_TEST_LOG"
+if grep -q '^kind delete' "$KIND_TEST_LOG"; then
+  echo 'kind.sh deleted a cluster it did not create' >&2; cat "$test_dir/create.log" >&2; exit 1
+fi
+echo 'Kind failed create cleanup regression passed'

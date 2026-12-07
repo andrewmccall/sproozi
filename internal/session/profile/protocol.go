@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 	"unicode"
@@ -18,6 +17,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/strictjson"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
 )
@@ -43,7 +43,7 @@ const (
 	actionAbortPreparation = "abort-preparation"
 	// actionExited asks whether an active visit's harness exited on its own
 	// or at its deadline. An executor older than this action answers 404
-	// invalid_request, and the client then reports no exit (ADR 0062).
+	// invalid_request, and the client then reports no exit (ADR 0083).
 	actionExited = "exited"
 )
 
@@ -278,58 +278,10 @@ func bodyLimit(max int64) (int64, error) {
 	return ((max+2)/3)*4 + agentprofile.EncodedArchiveBytes + metadataLimit, nil
 }
 func strictDecode(data []byte, target any) error {
-	d := json.NewDecoder(bytes.NewReader(data))
-	if err := uniqueJSON(d, 0); err != nil {
-		return err
+	if err := strictjson.Decode(data, 12, target); err != nil {
+		return fmt.Errorf("profile: %w", err)
 	}
-	if _, err := d.Token(); err != io.EOF {
-		return errors.New("profile: trailing JSON")
-	}
-	d = json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	return d.Decode(target)
-}
-func uniqueJSON(d *json.Decoder, depth int) error {
-	if depth > 12 {
-		return errors.New("profile: excessive JSON nesting")
-	}
-	tok, err := d.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		keys := map[string]bool{}
-		for d.More() {
-			tok, err = d.Token()
-			if err != nil {
-				return err
-			}
-			key, ok := tok.(string)
-			key = strings.ToLower(key)
-			if !ok || keys[key] {
-				return errors.New("profile: duplicate JSON key")
-			}
-			keys[key] = true
-			if err = uniqueJSON(d, depth+1); err != nil {
-				return err
-			}
-		}
-	case '[':
-		for d.More() {
-			if err = uniqueJSON(d, depth+1); err != nil {
-				return err
-			}
-		}
-	default:
-		return errors.New("profile: invalid JSON")
-	}
-	_, err = d.Token()
-	return err
+	return nil
 }
 func validID(id string) bool {
 	u, err := uuid.Parse(id)

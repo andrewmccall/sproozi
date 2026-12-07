@@ -66,13 +66,14 @@ func checkCredentials(ctx context.Context, r *Report, l Layout, inst Installatio
 			r.add("credential", nil, fmt.Sprintf("%s signs in to %s itself; run /login in its session", h.Harness, provider.Name))
 			continue
 		}
-		_, err = privatefs.ReadFile(h.Credential, 16<<10)
+		key, err := privatefs.ReadFile(h.Credential, 16<<10)
 		if err != nil {
 			err = fail("credential", err, "sproozi credentials set "+string(h.Harness))
 		}
 		r.add("credential", err, fmt.Sprintf("%s credential for %s is stored privately", provider.Name, h.Harness))
 		if err == nil && checkProvider && h.Kind == "" {
-			r.add("provider", CheckCredential(ctx, h.Harness, h.ProviderURL, h.ProviderCAFile, h.Credential), provider.Name+" accepted the credential")
+			r.add("provider", CheckCredential(ctx, h.Harness, h.ProviderURL, h.ProviderCAFile, string(key),
+				fmt.Sprintf("replace it with \"sproozi credentials set %s\"", h.Harness)), provider.Name+" accepted the credential")
 		}
 	}
 }

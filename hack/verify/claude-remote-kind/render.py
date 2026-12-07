@@ -45,7 +45,9 @@ FIXTURE = "sproozi-fixture"
 EXAMPLE = ROOT / "examples/portable-workflows/kubernetes/claude"
 PROVIDER_SERVICE = "claude-fixture." + FIXTURE + ".svc"
 UPSTREAM = "https://" + PROVIDER_SERVICE + ":8443"
-LOGIN_CLAIM = "sproozi-login-claude-code-default"
+# The default login's claim of the example runtime, in SESSIONS. LoginClaim in
+# internal/runtime/kubernetes/sandbox.go owns this name (ADR 0084).
+LOGIN_CLAIM = SESSIONS + ".sproozi-login-claude-code-default"
 PRINCIPAL = "claude-remote-proof"
 SNAPSHOT = "/state/source"
 IMAGE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}\Z")
@@ -166,7 +168,8 @@ def login_seed(native_image):
     /login had run once in a session. The controller uses an existing claim."""
     claim = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
              "metadata": {"name": LOGIN_CLAIM, "namespace": AGENTS,
-                          "labels": {"app.kubernetes.io/managed-by": "sproozi", "sproozi.com/login": "true"}},
+                          "labels": {"app.kubernetes.io/managed-by": "sproozi", "sproozi.com/login": "true",
+                                     "sproozi.com/login-namespace": SESSIONS}},
              "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "16Mi"}}}}
     pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "claude-login-seed", "namespace": AGENTS},
            "spec": {"restartPolicy": "Never", "automountServiceAccountToken": False, "securityContext": POD_SECURITY,

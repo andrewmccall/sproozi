@@ -94,7 +94,7 @@ func outcomeStates(reg Registration) []stored {
 				if phase == Stopped {
 					receipts = []*StopReceipt{nil, outcomeStopReceipt(reg, 1)}
 					// A first visit that bound its conversation and kept
-					// none, after its harness exited (ADR 0062).
+					// none, after its harness exited (ADR 0083).
 					if outcomeStopReceipt(reg, 1).CheckpointDigest != "" {
 						receipts = append(receipts, &StopReceipt{Seals: outcomeSeals(1)})
 					}

@@ -5,6 +5,10 @@
 /config/           @andrewmccall
 /examples/         @andrewmccall
 /Makefile          @andrewmccall
+/.goreleaser.yaml  @andrewmccall
+/.golangci.yml     @andrewmccall
+/.custom-gcl.yml   @andrewmccall
+/.devcontainer/    @andrewmccall
 Dockerfile         @andrewmccall
 *.Dockerfile       @andrewmccall
 .dockerignore      @andrewmccall

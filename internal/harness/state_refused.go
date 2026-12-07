@@ -14,7 +14,7 @@ import (
 // that fails the safety checks (stateFileError). The writer is fenced, so
 // capturing the same state again fails the same way. Every other capture
 // failure, such as an I/O error from the volume, is environmental and may
-// succeed when repeated (ADR 0062).
+// succeed when repeated (ADR 0083).
 var ErrStateRefused = errors.New("stopped native state refused")
 
 // stateFileError classifies a failure to reach or read a file or directory

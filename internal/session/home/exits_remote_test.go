@@ -65,7 +65,7 @@ func wireService(t *testing.T) (*Service, *placementFixture, *placementFixture, 
 // Home's exit watcher notices, over the placement protocol, that the agent
 // of a session it moved to a remote executor exited, and stops it through the
 // coordinator and the protocol's stop: the session shows the exit and keeps
-// the checkpoint it had (ADR 0062).
+// the checkpoint it had (ADR 0083).
 func TestExitWatcherStopsAnExitedRemoteVisitOverTheProtocol(t *testing.T) {
 	t.Parallel()
 	s, _, remote, repo := wireService(t)
