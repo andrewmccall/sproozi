@@ -89,7 +89,9 @@ type SandboxClient interface {
 
 	// Ensure creates the Sandbox Pod if it does not already exist. Idempotent.
 	// rt must already have passed ValidateRuntime.
-	// Returns the sandbox name (always RunName(run.UID)).
+	// Returns the sandbox name (always RunName(run.UID)). An error wrapping
+	// ErrInvalidRuntime means the API server refused the Pod itself, which
+	// ValidateRuntime cannot always foresee: Pod Security or API validation.
 	Ensure(ctx context.Context, run *sprooziv1alpha1.AgentRun, rt *sprooziv1alpha1.AgentRuntime) (string, error)
 
 	// GetStatus returns the current lifecycle status of the named Sandbox.
@@ -117,6 +119,16 @@ type SandboxCompletion struct {
 // workloads finish, so callers retry rather than fail.
 func IsQuotaExceeded(err error) bool {
 	return err != nil && apierrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota")
+}
+
+// isPodRefused reports whether the API server refused a Pod create because of
+// what the Pod asks for: it fails API validation, or the namespace's Pod
+// Security level forbids it. Neither clears until the runtime or the
+// namespace changes, so retrying would hold the run's place under its caps
+// for nothing. A quota rejection, an authorization failure or a server error
+// is not a refusal of the Pod and is retried.
+func isPodRefused(err error) bool {
+	return apierrors.IsInvalid(err) || apierrors.IsForbidden(err) && strings.Contains(err.Error(), "violates PodSecurity")
 }
 
 // PodSandboxClient implements SandboxClient using a Kubernetes Pod.
@@ -217,6 +229,9 @@ func (p *PodSandboxClient) ensurePod(ctx context.Context, pod *corev1.Pod, rt *s
 		return "", err
 	}
 	if err := p.c.Create(ctx, pod); err != nil {
+		if isPodRefused(err) {
+			return "", fmt.Errorf("%w: the API server refused the sandbox Pod: %w", ErrInvalidRuntime, err)
+		}
 		if !apierrors.IsAlreadyExists(err) {
 			return "", err
 		}

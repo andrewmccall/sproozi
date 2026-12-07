@@ -15,7 +15,6 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -41,8 +40,7 @@ func laggingCache(live client.WithWatch, hidden ...client.Object) client.Client 
 // newLaggingReconciler returns a reconciler whose cache has not yet observed
 // hidden, and the live client that holds every object.
 func newLaggingReconciler(objs []client.Object, hidden ...client.Object) (*controller.AgentRunReconciler, client.WithWatch) {
-	live := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	live := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}, &corev1.Pod{}).
 		Build()

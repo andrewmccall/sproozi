@@ -259,6 +259,8 @@ spec:
         - message: AgentRun names must be at most 63 characters, because they are
             copied into label values
           rule: self.metadata.name.size() <= 63
+    selectableFields:
+    - jsonPath: .status.phase
     served: true
     storage: true
     subresources:
