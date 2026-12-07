@@ -368,17 +368,21 @@ Also seen as: forfeit, charged in full (charging the whole reservation).
 
 ### Bounded reservation
 
-A reservation sized from the request itself: its bytes plus its output bound
-in units and, under a cost limit, its bytes at the highest input rate plus the
-output bound at the output rate. Only a self-contained request with an output
-bound and no provider-run tools gets one, such as a Claude Code request with
-`max_tokens`. Bounded calls from one run can run in parallel. See
+A reservation sized from the request itself: its bytes, plus a fixed allowance
+for the provider's hidden tool prompt when it carries tools, plus its output
+bound in units and, under a cost limit, that input at the highest input rate
+plus the output bound at the output rate. Only a self-contained request whose
+content is all text, with an output bound and no provider-run tools, gets one,
+such as a Claude Code text request with `max_tokens`. An image, document,
+audio, a Responses reasoning item, an Anthropic-defined tool or an unknown content
+kind makes the call an [unbounded call](#unbounded-call). Bounded calls from one run can run in parallel. See
 [reservations and parallel calls](docs/guides/model-provider-auth.md#reservations-and-parallel-calls).
 
 ### Unbounded call
 
 A model call without a bounded reservation, because its request has no output
-bound, references input the gateway can't size or enables a provider-run tool.
+bound, has content that isn't text, references input the gateway can't size
+or enables a provider-run tool.
 It reserves all remaining units and cost, runs alone and can meet a budget
 cut, unless its request references input the gateway can't size: such a call
 is never cut. Under an allowance with neither limit it reserves nothing and
@@ -424,7 +428,7 @@ What the ledger charges an abandoned [lease](#lease) once it expires: the
 request bytes ÷ 4 at the plain input rate, plus the whole model call deadline
 at 250 output tokens a second, capped at the output bound and the
 reservation, or the whole reservation when the request references input the
-gateway can't size. It is an estimate, fixed when the call reserves. Unlike an
+gateway can't size or enables a provider-run tool. It is an estimate, fixed when the call reserves. Unlike an
 [estimated charge](#estimated-charge), it knows nothing of how the call went:
 no reported input or output, no visible output and no elapsed time, so it
 charges the whole deadline even for a call that ended sooner. The recovery is
@@ -436,7 +440,7 @@ reservation`, with no audit record.
 
 A model call whose usage the gateway can neither read from the provider nor
 estimate: an interrupted request that references input the gateway can't
-size, a response with an event over the 8 MiB parse limit, or, under a cost
+size or enables a provider-run tool, a response with an event over the 8 MiB parse limit, or, under a cost
 cap, one that reports a cost category the administrator didn't price. The
 gateway charges the whole reservation. See
 [unverifiable calls](docs/guides/model-provider-auth.md#unverifiable-calls).

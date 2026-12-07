@@ -17,7 +17,7 @@ func validOpenAIOperation(r *http.Request) bool {
 	switch r.URL.Path {
 	case modelsPath:
 		return r.Method == http.MethodGet
-	case responsesPath, "/v1/chat/completions":
+	case responsesPath, chatCompletionsPath:
 		return r.Method == http.MethodPost
 	default:
 		return false

@@ -102,7 +102,8 @@ provider uses one credential, in this order
    `auth.openai.com` for OpenAI, `platform.claude.com` for Anthropic, and
    Copilot's `api.individual.githubcopilot.com`,
    `api.business.githubcopilot.com` and `api.enterprise.githubcopilot.com`
-   with its `/copilot_internal/` account requests on `api.github.com`. The
+   with its `/copilot_internal/` and `/copilot/` account requests on
+   `api.github.com`. The
    gateway certificate must cover them. Copilot has no API key: its hosts open
    in workload mode or with `copilot-sign-in-token`, a GitHub token the
    gateway attaches. A request with no credential is
