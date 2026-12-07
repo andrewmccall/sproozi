@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -98,35 +97,6 @@ func (e *Engine) NetworkExists(ctx context.Context, name string) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-// CreateIsolated creates an inert, network-disabled execution. This primitive
-// does not supply workspace storage, gateway routing or portable-session launch.
-// The managed placement must establish those before any native activation.
-func (e *Engine) CreateIsolated(ctx context.Context, execution, imageID string, command []string, memoryBytes, cpuMilli, pids int64) (Instance, error) {
-	if !resourceName.MatchString(execution) || !strings.HasPrefix(imageID, "sha256:") ||
-		!objectID.MatchString(strings.TrimPrefix(imageID, "sha256:")) || len(command) == 0 ||
-		memoryBytes < 16<<20 || memoryBytes > 16<<30 || cpuMilli < 1 || cpuMilli > 16000 || pids < 1 || pids > 1024 {
-		return Instance{}, errors.New("invalid isolated Docker execution configuration")
-	}
-	args := make([]string, 0, 30+len(command))
-	args = append(args, createCommand, labelFlag, ownerLabel+"="+execution,
-		"--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--user", nativeUser, "--pids-limit", strconv.FormatInt(pids, 10),
-		"--memory", strconv.FormatInt(memoryBytes, 10), "--memory-swap", strconv.FormatInt(memoryBytes, 10),
-		"--cpus", strconv.FormatFloat(float64(cpuMilli)/1000, 'f', 3, 64),
-		"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16777216,uid=1000,gid=1000,mode=700",
-		imageID)
-	args = append(args, command...)
-	data, err := e.command(ctx, args...)
-	if err != nil {
-		return Instance{}, err
-	}
-	id := strings.TrimSpace(string(data))
-	if !objectID.MatchString(id) {
-		return Instance{}, errors.New("docker returned an invalid container incarnation")
-	}
-	return Instance{ID: id, Execution: execution}, nil
 }
 
 func (e *Engine) Observe(ctx context.Context, instance Instance) (Observation, error) {

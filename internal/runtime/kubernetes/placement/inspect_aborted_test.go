@@ -55,7 +55,7 @@ func TestInspectOfAnAbortedPreparationIsPreparingUnlessItMayHaveHadAuthority(t *
 			if err != nil {
 				t.Fatal(err)
 			}
-			ceilings, err := p.liveProfile(t.Context(), l)
+			ceilings, err := p.liveProfileInput(t.Context(), l, false)
 			if err != nil {
 				t.Fatal(err)
 			}

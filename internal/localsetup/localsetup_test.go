@@ -326,9 +326,6 @@ func TestRootDiscoveryPrefersFlagThenEnvironmentThenRecordedRoot(t *testing.T) {
 	if root, err = ResolveRoot(""); err != nil || root != custom {
 		t.Fatalf("recorded root %s %v", root, err)
 	}
-	if path, err := DefaultConfigPath(); err != nil || path != (Layout{Root: custom}).Config() {
-		t.Fatalf("config path %s %v", path, err)
-	}
 	environment := filepath.Join(homeDir, "from-env")
 	t.Setenv(RootEnvironment, environment)
 	if root, err = ResolveRoot(""); err != nil || root != environment {

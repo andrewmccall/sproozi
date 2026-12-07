@@ -78,8 +78,6 @@ type Service struct {
 	// exitChecks holds the sessions whose exit check runs, and exitProblems
 	// the reason each failing one last logged (sweepExits).
 	exitChecks, exitProblems sync.Map
-	// images resolves Docker image IDs; CheckDocker uses it to reach the engine.
-	images imageResolver
 }
 
 // imageResolver is the part of the Docker engine CheckDocker needs.

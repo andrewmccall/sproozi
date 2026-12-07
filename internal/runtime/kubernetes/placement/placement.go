@@ -230,9 +230,6 @@ func inc(r registry.Record) session.Incarnation {
 func account(r registry.Record, name api.CapabilityKind) budget.AccountKey {
 	return budget.AccountKey(budget.Account(r.RunUID, string(name)))
 }
-func (p *Placement) liveProfile(ctx context.Context, l session.Launch) (map[api.CapabilityKind]api.EndpointBudget, error) {
-	return p.liveProfileInput(ctx, l, false)
-}
 
 // liveProfileInput checks l against the live template and policy: the caller,
 // its instructions, capabilities, allowances and deadline. It does not apply
