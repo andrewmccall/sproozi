@@ -470,8 +470,9 @@ The ignored-file selection cannot change after start. It remains recorded for
 every visit and usage receipt. It accepts at most 32 clean relative file paths
 of at most 512 bytes each. It rejects traversal, absolute paths, `.git` control
 paths, symlinks, external mounts and special files. Each selected path must
-remain an ignored regular file at capture; a missing or unsupported selection
-fails the checkpoint. Do not include credential files in the checkpoint.
+be an ignored regular file when `run` captures the workspace, or `run` fails. A
+stop leaves out a selection that has since gone missing or become unsupported,
+and lists it. Do not include credential files in the checkpoint.
 
 An initial status can have an empty harness conversation ID (`threadId`). The
 harness creates it, and the first successful stopped checkpoint binds that
@@ -611,9 +612,13 @@ native history travels with sanitized Git state;
 whole home directories, authentication files, hooks and Git config do not.
 
 Workspace capture currently rejects unborn, conflicted, shallow/partial,
-sparse/split-index and linked-worktree repositories, submodules, selected symlinks
-and special files. Large archives, unsupported state and bounded storage failures
-stop explicitly. Journals and retained artifacts also have limits; `sproozi rm`
+sparse/split-index and linked-worktree repositories, submodules, symlinks,
+nested repositories and special files. `run` refuses such a workspace. A stop
+instead leaves out a working-tree symlink, nested repository or other entry it
+refuses, keeps the rest and lists what it left out
+([what a stopped visit keeps](../reference/native-control.md#what-a-stopped-visit-keeps));
+one staged in the index or committed still fails the stop. Large archives,
+unsupported state and bounded storage failures stop explicitly. Journals and retained artifacts also have limits; `sproozi rm`
 deletes a stopped or cancelled session, and there is no allowance-reset command.
 
 GUI and IDE attachment, adoption of existing sessions, large or compacted

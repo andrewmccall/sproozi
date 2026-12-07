@@ -93,14 +93,17 @@ type imageResolver interface {
 type Status struct {
 	project.Association
 	CheckpointInfo *checkpoint.Metadata `json:"checkpointInfo,omitempty"`
-	ID             string               `json:"id"`
-	ExecutionID    string               `json:"executionId,omitempty"`
-	AllocationID   string               `json:"allocationId,omitempty"`
-	Incarnation    *session.Incarnation `json:"incarnation,omitempty"`
-	Harness        harness.NativeKind   `json:"harness"`
-	Ownership      string               `json:"ownership"`
-	Phase          string               `json:"phase"`
-	Placement      string               `json:"placement,omitempty"`
+	// Omitted lists the working-tree entries the stop that captured
+	// CheckpointInfo left out of it, which a resume does not restore.
+	Omitted      *workspace.Omissions `json:"omitted,omitempty"`
+	ID           string               `json:"id"`
+	ExecutionID  string               `json:"executionId,omitempty"`
+	AllocationID string               `json:"allocationId,omitempty"`
+	Incarnation  *session.Incarnation `json:"incarnation,omitempty"`
+	Harness      harness.NativeKind   `json:"harness"`
+	Ownership    string               `json:"ownership"`
+	Phase        string               `json:"phase"`
+	Placement    string               `json:"placement,omitempty"`
 	// InitialStage repeats Phase for existing clients.
 	InitialStage string    `json:"initialStage"`
 	ThreadID     string    `json:"threadId,omitempty"`

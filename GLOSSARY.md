@@ -707,6 +707,14 @@ work, never permissions or credentials. See
 [ADR 0008](docs/adr/0008-selected-native-and-git-checkpoints.md).
 Also seen as: Sproozi checkpoint.
 
+### Left-out entry
+
+A working-tree entry, such as a symbolic link or a nested repository, that a
+stop's checkpoint does not hold because capture refuses it. The stop succeeds
+without it, and `stop`, `status` and `resume` list it. See
+[what a stopped visit keeps](docs/reference/native-control.md#what-a-stopped-visit-keeps).
+Also seen as: omitted entry (`omitted` in JSON and code).
+
 ### Finalized usage
 
 The usage of a stopped writer, recorded so that it can no longer change.

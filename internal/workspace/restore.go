@@ -387,7 +387,7 @@ func decodeManifest(meta []byte, max int64) (manifest, error) {
 	if err = jd.Decode(&m); err != nil {
 		return m, err
 	}
-	if m.Version != version || (m.Format != sha1Format && m.Format != sha256Format) || !oid(m.Head, m.Format) || !oid(m.Index, m.Format) || len(m.Files) > maxEntries || int64(len(m.Exclude)) > max {
+	if m.Version != version || (m.Format != sha1Format && m.Format != sha256Format) || !oid(m.Head, m.Format) || !oid(m.Index, m.Format) || len(m.Files) > maxEntries || int64(len(m.Exclude)) > max || !validOmissions(m.Omitted) {
 		return m, errors.New("workspace: invalid manifest")
 	}
 	if m.Bundle.Path != "repository.bundle" || m.Bundle.Mode != 0600 {
