@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 
@@ -124,6 +125,45 @@ func NewHandler(o *Owner, taskToken string, home profile.Authorizer) (http.Handl
 		stops = &profile.Stops{}
 	}
 	return &ownerHandler{owner: o, taskHash: sha256.Sum256([]byte(taskToken)), home: home, stream: stream, stops: stops}, nil
+}
+
+// NewExecutorHandler serves the remote executor's two surfaces over one
+// placement: the owner requests under /work/, for the sessions o owns, and
+// the placement protocol on every other path, for the executions this
+// machine's service owns. Each execution has one owner, and only its owner
+// takes a step on it, so the placement protocol answers conflict for every
+// execution o's coordinator journals. The owner requests name sessions, and
+// reach only the executions o recorded.
+func NewExecutorHandler(o *Owner, taskToken string, placement profile.Config) (http.Handler, error) {
+	if o == nil {
+		return nil, errors.New("work: owner required")
+	}
+	placement.Owned = o.Owns
+	placementHandler, err := profile.NewHandler(placement)
+	if err != nil {
+		return nil, err
+	}
+	workHandler, err := NewHandler(o, taskToken, placement.Authorizer)
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/work/") {
+			workHandler.ServeHTTP(w, r)
+			return
+		}
+		placementHandler.ServeHTTP(w, r)
+	}), nil
+}
+
+// Owns reports whether o's coordinator journals execution: every execution
+// o created, whether or not a session records it yet.
+func (o *Owner) Owns(execution string) (bool, error) {
+	_, err := o.config.Coordinator.Inspect(execution)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 type ownerHandler struct {

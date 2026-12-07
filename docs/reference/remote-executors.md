@@ -88,7 +88,7 @@ that is the session's own owner, so it is shown.
 | --- | --- | --- |
 | `invalid_request` | 400, 404, 413, 415 | The request is malformed or names the wrong placement. |
 | `denied` | 401, 403, 426 | The token or the Kubernetes user was refused, or the launch is not allowed: the template is not managed or its instructions differ from the executor's, the policy does not allow its capabilities or allowances, or its deadline is past a cap. An `activate` or `attach` is not denied for `RuntimeInvalid` because its AgentRuntime was edited since its Pod was built ([ADR 0077](../adr/0077-runtime-rules-gate-the-building-of-a-pod.md)), and an attached terminal is not cut for it. An edit that also breaks the policy's resource bounds (a limit removed or raised, a container added) still fails the run with `ResourceLimitExceeded`, and denies `activate` and `attach`. |
-| `conflict` | 409 | The request conflicts with what the executor holds for that execution. |
+| `conflict` | 409 | The request conflicts with what the executor holds for that execution, or names an execution the executor [owns](#executions-the-executor-owns). |
 | `expired` | 410 | The execution's deadline has passed. |
 | `unsupported` | 422 | The executor cannot take this launch, such as a profile it does not keep. |
 | `unavailable` | 503 | The executor could not answer. A stop is then unproven: the session becomes `unknown-stop` until `recover` or another `stop` proves it. |
@@ -148,6 +148,27 @@ or not yet active. It answers `409 conflict` for another incarnation, and
 | This release | This release | `exited`; a session whose agent exited is stopped within about five seconds and shows `failed` or `retained` with its exit. |
 | This release | Older | The executor answers `404 invalid_request`. The service reads it, and `unsupported`, as no exit, logs nothing, and stops asking until it next connects to the executor: after a failed request, or before its executor token expires. The session stays `active` until `stop`, as before. |
 | Older | This release | The service never sends `exited`, and no other answer carries the field; nothing changes. |
+
+### Executions the executor owns
+
+The executor serves two surfaces over one placement, and each execution has
+one [owner](../../GLOSSARY.md#owner). The placement actions (`/v1/ACTION`)
+are for the executions this machine's service owns, such as one that
+`move --remote` runs on the cluster. The
+[owner requests](#interactive-sessions) (`/work/ACTION`) are for the
+sessions the executor owns, which it drives through its own execution
+journal.
+
+Every placement action except `describe` names an execution in its launch.
+When the executor's journal holds that execution, the action answers
+`409 conflict` and the executor takes no step, whatever the launch's
+deadline, allowances or instructions. Stop, attach, cancel, recover or pull
+such a session with its owner requests: `sproozi stop ID --remote` and the
+other `--remote` commands, and `sproozi pull ID`. An executor that cannot
+read its journal answers `503 unavailable`. Owner requests name sessions,
+never launches, and reach only the executions the executor's own sessions
+started; for an execution this machine owns they answer
+`400 invalid_request`.
 
 ## Request timeouts and dropped connections
 
