@@ -156,7 +156,9 @@ run's open inspected connections, including a model call in progress.
 
 `spec.budgets` is an optional map keyed by capability. Omit an entry to leave that
 capability's consumption uncapped. `maxUnits` measures tokens for model inference
-and upstream requests for the other endpoints. An entry must set both
+and requests for the other endpoints: one unit is one tool call on an MCP
+endpoint, one workload request on GitHub and one upstream request elsewhere.
+An entry must set both
 `maxUnits` and `maxCostMicros`; the API server rejects an entry that omits one,
 for example `spec.budgets.kubernetes.read.maxCostMicros: Required value`. At
 least one of the two must be positive. Set the other to `0` to leave that
@@ -164,8 +166,13 @@ dimension uncapped. Each limit can be at most 10^15 (1000000000000000).
 
 The deployed Kubernetes ledger shares accounting across gateway replicas, with
 separate accounts for each Run UID and capability. Policy changes do not reset
-consumption. Non-model endpoints spend one request unit before each authorized
-upstream call.
+consumption. Non-model endpoints spend one unit for each request the policy
+allows, before its first upstream call; a request the gateway refuses first
+costs nothing. A GitHub request is one unit even when the gateway makes more
+than one upstream call for it: a pull request create also reads the created
+pull request back, and a GraphQL create first resolves its repository, so a
+unit stands for up to three GitHub API calls
+([ADR 0088](../adr/0088-a-github-unit-is-one-workload-request.md)).
 
 `maxCostMicros` requires trusted endpoint pricing:
 
@@ -207,9 +214,9 @@ retry it; retry the request yourself once the ledger is back.
 | Any capability, managed allocation missing or exhausted, or its account absent (checked before the handler) | 403, code `allocation_denied` | 503 JSON, code `budget_unavailable` |
 | `model.inference` | 429, type `budget_error` (OpenAI code `budget_exhausted`); too many pending calls: 429, type `rate_limit_error` (OpenAI code `too_many_pending_calls`) | 503 JSON, code `budget_unavailable` |
 | `packages.install`, `network.egress` | 429, text with the budget's message | 503 text |
-| `github.pull_request` | 502 `upstream request failed` or the operation's own failure; 403 `repository not permitted by policy` while resolving a GraphQL repository | 503 text |
+| `github.pull_request` | 403, text with the budget's message | 503 text |
 | `kubernetes.read` | 403 `kubernetes request denied`; on `/mcp`, the tool error `kubernetes request denied or failed` | 503 text, also for an `/mcp` tool call |
-| `mcp.<name>` | 403 `MCP allocation denied`; a cost cap: 503 `MCP budget accounting unavailable`; a tool call: the tool error `MCP authority or budget unavailable` | 503 text, also for a tool call |
+| `mcp.<name>` | 403 `MCP allocation denied`; a cost cap: 403, text with the budget's message; a tool call: the tool error `MCP authority or budget unavailable` | 503 text, also for a tool call |
 
 The JSON body is
 `{"type":"error","error":{"type":"api_error","message":"budget accounting for CAPABILITY is unavailable; retry later","code":"budget_unavailable"}}`,

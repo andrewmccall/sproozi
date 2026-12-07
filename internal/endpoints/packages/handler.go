@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
@@ -15,8 +16,9 @@ import (
 
 const (
 	pythonFilesHost = "files.pythonhosted.org"
+	pythonIndexHost = "pypi.org"
 	// The handler serves the PyPI index and the file host it links to.
-	IndexAuthority = "pypi.org:443"
+	IndexAuthority = pythonIndexHost + ":443"
 	FilesAuthority = pythonFilesHost + ":443"
 )
 
@@ -120,7 +122,7 @@ func packageUpstreamURL(base, requestHost, path string) (string, error) {
 	if err != nil || baseURL.Scheme != "https" || baseURL.User != nil || baseURL.RawQuery != "" || baseURL.Fragment != "" {
 		return "", fmt.Errorf("package base URL is not canonical")
 	}
-	if requestHost != "pypi.org" && requestHost != pythonFilesHost {
+	if requestHost != pythonIndexHost && requestHost != pythonFilesHost {
 		return "", fmt.Errorf("package host is not approved")
 	}
 	baseURL.Host = requestHost
@@ -128,12 +130,17 @@ func packageUpstreamURL(base, requestHost, path string) (string, error) {
 	return url.JoinPath(baseURL.String(), path)
 }
 
+// copyResponse relays the registry's status and headers with body, the bytes
+// the gateway verified, or none for a status it relays without its body. The
+// registry's Content-Length describes the registry's body, so the length sent
+// is body's own.
 func (h *Handler) copyResponse(w http.ResponseWriter, response *http.Response, body []byte) {
 	for k, vv := range response.Header {
 		for _, v := range vv {
 			w.Header().Add(k, v)
 		}
 	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(response.StatusCode)
 	_, _ = w.Write(body)
 }

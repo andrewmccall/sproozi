@@ -396,6 +396,9 @@ type upstreamPullRequest struct {
 }
 
 func (h *Handler) forwardPRCreate(w http.ResponseWriter, r *http.Request, e audit.Event, upstreamURL, token string, identity *gateway.ExecutionGrant, repo string) {
+	if !h.charge(w, r, e) {
+		return
+	}
 	response, err := h.doUpstream(r, upstreamURL, token)
 	if err != nil {
 		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "upstream request failed")
@@ -481,10 +484,23 @@ func (h *Handler) doHTTP(request *http.Request) (*http.Response, error) {
 	}
 	client := *h.Config.HTTPClient
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
-	if err := gateway.Spend(request.Context()); err != nil {
-		return nil, err
-	}
 	return client.Do(request)
+}
+
+// charge spends the one unit a workload request costs, after every check that
+// can refuse it and before its first upstream request. The requests the
+// gateway makes for its own checks, a GraphQL create's repository resolve and
+// a pull request's read-back, are not charged, so nothing can fail for budget
+// after a write (ADR 0088). It reports whether the request may go upstream,
+// and refuses it otherwise.
+func (h *Handler) charge(w http.ResponseWriter, r *http.Request, e audit.Event) bool {
+	err := gateway.Spend(r.Context())
+	if err == nil {
+		return true
+	}
+	gateway.RefuseText(r.Context(), w, h.Config.AuditLogger, e, gateway.BudgetRefusal(api.CapabilityGitHubPullRequest, err,
+		gateway.Refusal{Status: http.StatusForbidden, Message: err.Error()}))
+	return false
 }
 
 func copySafeHeaders(dst, src http.Header) {
@@ -539,6 +555,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 		upstream.Header.Set("Authorization", "Bearer "+token)
 	}
 
+	if !h.charge(w, r, e) {
+		return
+	}
 	resp, err := h.doHTTP(upstream)
 	if err != nil {
 		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "upstream request failed")
@@ -559,10 +578,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 	gateway.Record(r.Context(), h.Config.AuditLogger, e)
 }
 
-// denyFailure refuses a request whose upstream call failed with err, which
-// may be Spend's error: a budget the gateway could not account is answered
-// 503 budget_unavailable (ADR 0082), and anything else, a refused budget
-// included, with status and reason. A nil err is a reply that failed its
+// denyFailure refuses a request whose upstream call failed with err, with
+// status and reason and the outcome gateway.FailureOutcome gives err, such as
+// cancelled for a workload that left. A nil err is a reply that failed its
 // checks, refused with status and reason.
 func (h *Handler) denyFailure(ctx context.Context, w http.ResponseWriter, e audit.Event, err error, status int, reason string) {
 	if err == nil {

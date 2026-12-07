@@ -109,6 +109,11 @@ Constraints:
    | Model (`refuseReservation`, after the stopping check) | `BudgetRefusal` | The dispatcher's JSON body |
    | Package installs, egress destinations | `BudgetRefusal` | Text |
    | GitHub, every upstream request | `UpstreamRefusal` | Text |
+
+   Superseded in part 2026-12-05 by
+   [ADR 0088](0088-a-github-unit-is-one-workload-request.md): GitHub charges
+   once per workload request, before its first upstream request, and answers
+   that charge with `BudgetRefusal`.
    | Kubernetes REST and `/mcp` tool calls | `UpstreamRefusal` | Text |
    | Named MCP, admission and tool calls | `BudgetRefusal` | Text |
 
@@ -193,10 +198,15 @@ Constraints:
 - On GitHub, an outage met after a pull request was created, while reading it
   back, is now 503, where it was 502; a client that retries the create meets
   GitHub's refusal of a second pull request for the same branch.
+  Superseded in part 2026-12-05 by
+  [ADR 0088](0088-a-github-unit-is-one-workload-request.md): the read-back is
+  no longer charged, so it can no longer meet the ledger.
 - Exhaustion answers still differ by route (403, 429, 502, text or JSON), as
-  ADR 0070 recorded. The named MCP handler still answers a monetary cap,
-  which is a budget refusal, with 503 `MCP budget accounting unavailable`.
-  Neither is changed here.
+  ADR 0070 recorded, and are not changed here. A monetary cap on a named MCP
+  server, which no MCP server can price, is a budget refusal: the handler
+  refuses it before connecting upstream with `BudgetRefusal`, 403 and the
+  budget's message, where it answered 503 `MCP budget accounting
+  unavailable`.
 - The recorded outcomes of each handler (`testdata/outcomes.txt`) change only
   in the rows that meet an outage, in their status and body (every such row
   was already `unavailable`), and in the dispatcher's managed account
@@ -205,8 +215,7 @@ Constraints:
 ## Revisit conditions
 
 - A client that must not retry, or needs `Retry-After`, uses a route.
-- The exhaustion answers are made uniform, or the named MCP monetary-cap
-  refusal is changed.
+- The exhaustion answers are made uniform.
 - The MCP library starts writing a tool call's reply before the tool returns;
   the ledger outage rows then fail on the MCP routes.
 - A budget error appears that is neither a refusal nor an outage.

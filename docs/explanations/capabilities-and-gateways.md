@@ -220,7 +220,10 @@ charge an interrupted call an estimate capped at its reservation
 ([ADR 0028](../adr/0028-streamed-model-responses-and-estimated-interrupts.md)).
 [Security hardening](../reference/security-hardening.md#model-budgets-are-not-hard-spending-ceilings)
 explains why that is not a hard ceiling. Other native handlers charge one unit
-per authorized upstream request, including each GitHub read-back request.
+per authorized upstream request. GitHub charges one unit per workload request,
+before its first upstream request; the repository resolve and read-back it makes
+for its own checks are not charged
+([ADR 0088](../adr/0088-a-github-unit-is-one-workload-request.md)).
 Configured MCP charges one unit before each tool call, including calls that
 fail. Its initialization and discovery have separate limits and cost no units.
 
