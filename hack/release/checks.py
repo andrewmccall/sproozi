@@ -8,6 +8,12 @@ merge with its base instead, so it does not count. The latest run of each
 workflow must have concluded successfully: a missing, pending, cancelled or
 failed run refuses, and so does any error reading them.
 
+With --wait-minutes, a missing or unfinished run is waited for, up to that
+long, before it refuses: release-please tags the release pull request's merge
+as soon as it lands on main, while that commit's own runs are still going. A
+failed or cancelled run, a commit off main or an unprotected environment
+refuses at once.
+
 GitHub creates an environment a job names if it does not exist, with no
 protection rules, so the release environment is also checked: it must have
 required reviewers, or the approval job would pass without an approval.
@@ -18,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 ENVIRONMENT = "release"
 # Workflow file and its name in the Actions tab.
@@ -63,26 +70,45 @@ def latest_run(repository, workflow, sha):
     return max(runs, key=lambda run: run["id"]) if runs else None
 
 
-def problems(repository, sha, tag):
-    found = []
+def run_problems(repository, sha, tag):
+    """(unfinished, final): runs that may still pass, and runs that have failed."""
+    unfinished, final = [], []
     for workflow, name in REQUIRED.items():
         run = latest_run(repository, workflow, sha)
         if run is None:
-            found.append(f"{name} ({workflow}) has no run for {sha} from a push to main. Release a new "
-                         f"tag on a commit that was merged to main, once its {name} run has passed.")
+            unfinished.append(f"{name} ({workflow}) has no run for {sha} from a push to main. Release a new "
+                              f"tag on a commit that was merged to main, once its {name} run has passed.")
         elif run.get("status") != "completed":
-            found.append(f"{name} run {run.get('html_url')} for {sha} is {run.get('status')}. Wait for it to "
-                         f"pass, then run Releases with tag {tag}.")
+            unfinished.append(f"{name} run {run.get('html_url')} for {sha} is {run.get('status')}. Wait for it "
+                              f"to pass, then run Releases with tag {tag}.")
         elif run.get("conclusion") != "success":
-            found.append(f"{name} run {run.get('html_url')} for {sha} concluded {run.get('conclusion')}. "
+            final.append(f"{name} run {run.get('html_url')} for {sha} concluded {run.get('conclusion')}. "
                          f"Re-run it from that page until it passes, then run Releases with tag {tag}.")
-    return found
+    return unfinished, final
+
+
+def problems(repository, sha, tag):
+    unfinished, final = run_problems(repository, sha, tag)
+    return unfinished + final
+
+
+def wait_for_runs(repository, sha, tag, minutes, sleep=time.sleep, clock=time.monotonic, interval=60):
+    """Poll until every run passed, one failed, or minutes run out; return what still refuses."""
+    deadline = clock() + minutes * 60
+    while True:
+        unfinished, final = run_problems(repository, sha, tag)
+        if final or not unfinished or clock() >= deadline:
+            return unfinished + final
+        print(f"waiting for {len(unfinished)} run(s) for {sha}", file=sys.stderr)
+        sleep(interval)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    parser.add_argument("--wait-minutes", type=int, default=0,
+                        help="wait this long for missing or unfinished runs before refusing")
     args = parser.parse_args()
     if not args.repository:
         parser.error("--repository or GITHUB_REPOSITORY is required")
@@ -91,10 +117,13 @@ def main():
     if not on_main(sha):
         found.append(f"{args.tag} names {sha}, which is not on main (origin/main). Release a new tag on a "
                      "commit that was merged to main.")
-    found += problems(args.repository, sha, args.tag)
     approval = approval_problem(args.repository)
     if approval:
         found.append(approval)
+    if found:
+        found += problems(args.repository, sha, args.tag)
+    else:
+        found += wait_for_runs(args.repository, sha, args.tag, args.wait_minutes)
     for message in found:
         print("release refused: " + message, file=sys.stderr)
     if found:

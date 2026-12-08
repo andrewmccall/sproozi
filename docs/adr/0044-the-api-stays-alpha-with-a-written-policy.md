@@ -21,6 +21,14 @@ Corrected 2026-11-16: that claim is false. Releases v0.1.0 to v0.2.6 are tagged
 `v1alpha1` and its policy are unchanged; only the premise that a version change
 needs no conversion no longer holds.
 
+Corrected 2026-12-07: the release guard changed with the move to
+release-please ([ADR 0095](0095-releases-come-from-release-please-and-conventional-pull-request-titles.md)).
+The `BREAKING CHANGE:` footer now goes in the description of the pull request
+that makes the change, which becomes its merge commit's body, and every merge
+that changes `api/`, `config/` or `examples/` records a footer or
+`Breaking-Change: none`. The guard is in `hack/release/breaking.py`
+(`require_records`). This record's decisions are unchanged.
+
 ## Decision
 
 - **Stay on `sproozi.com/v1alpha1`.** One served and stored version, no
@@ -67,5 +75,5 @@ needs no conversion no longer holds.
 ## Links
 
 - [Versioning and compatibility](../contributing/releases.md#versioning-and-compatibility)
-- `hack/release/publish.py` (`require_breaking_record`)
+- `hack/release/breaking.py` (`require_records`)
 - `api/v1alpha1/`

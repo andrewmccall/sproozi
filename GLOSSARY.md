@@ -914,3 +914,24 @@ that keeps a checkpoint for later resume, the persistent assistant uses
 [remote work](#remote-work) instead. See
 [orchestration](docs/reference/orchestration.md). Also seen as: task API,
 bounded task API, disposable-job service, orchestration service.
+
+## Releases
+
+### Release pull request
+
+The one pull request release-please keeps open on `main`, titled
+`chore(main): release X.Y.Z`. It adds the next section to `CHANGELOG.md` and
+the version to `.release-please-manifest.json`. Merging it tags `vX.Y.Z` and
+starts **Releases** ([ADR 0095](docs/adr/0095-releases-come-from-release-please-and-conventional-pull-request-titles.md)).
+See [publish a release](docs/contributing/releases.md). Also seen as: release
+PR.
+
+### Breaking-change record
+
+The line in a pull request's description that says whether its change to
+`api/`, `config/` or `examples/` breaks compatibility:
+`BREAKING CHANGE: <what operators must do>` or `Breaking-Change: none`. The
+description becomes the merge commit's body, where release-please and the
+publish step read it; a release's draft notes can carry it instead. See
+[record whether it breaks](docs/contributing/releases.md#record-whether-it-breaks).
+Also seen as: breaking-change footer, `Breaking-Change: none` record.
