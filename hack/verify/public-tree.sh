@@ -5,9 +5,11 @@ cd "$(git rev-parse --show-toplevel)"
 forbidden=( 'bin/' '.idea/' '.vscode/' 'go.work' '.engineering/' '.codex/' '.aws/' '.kube/' '.agents/skills/' '.claude/skills/' 'skills-lock.json' 'CONTEXT.md' 'docs/PRD.md' 'docs/implementation-plan.md' 'docs/superpowers/' 'docs/impl/' '.DS_Store' 'cover.out' )
 is_forbidden() {
   local path=$1 prefix
-  # This repository-owned verification skill is distributed with the guides.
-  # Other agent configuration and unexpected files in this skill stay private.
+  # These repository-owned verification skills are distributed with the
+  # guides and the stop-protocol model. Other agent configuration and
+  # unexpected files in these skills stay private.
   case "$path" in
+    .agents/skills/verify-stop-protocol|.agents/skills/verify-stop-protocol/SKILL.md) return 1 ;;
     .agents/skills/verify-sproozi|.agents/skills/verify-sproozi/features|\
     .agents/skills/verify-sproozi/SKILL.md|.agents/skills/verify-sproozi/features/README.md|\
     .agents/skills/verify-sproozi/features/dependencies.md|\

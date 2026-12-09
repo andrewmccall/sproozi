@@ -13,6 +13,7 @@ make verify-fast
 make verify-protocol
 make verify-mcp
 make verify-workflow-fixtures
+make verify-formal
 make test-e2e
 make verify-kubernetes-release
 make verify-local-onboarding
