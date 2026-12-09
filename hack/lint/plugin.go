@@ -9,6 +9,7 @@ import (
 	"github.com/andrewmccall/sproozi/hack/lint/cachednotfound"
 	"github.com/andrewmccall/sproozi/hack/lint/privatetemp"
 	"github.com/andrewmccall/sproozi/hack/lint/semanticequal"
+	"github.com/andrewmccall/sproozi/hack/lint/testsleep"
 )
 
 func init() {
@@ -18,7 +19,7 @@ func init() {
 type plugin struct{}
 
 func (plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
-	return []*analysis.Analyzer{cachednotfound.Analyzer, privatetemp.Analyzer, semanticequal.Analyzer}, nil
+	return []*analysis.Analyzer{cachednotfound.Analyzer, privatetemp.Analyzer, semanticequal.Analyzer, testsleep.Analyzer}, nil
 }
 
 func (plugin) GetLoadMode() string { return register.LoadModeTypesInfo }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -319,12 +320,8 @@ func TestLeakGuardReleasesARunWithoutOtherTraffic(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "https://provider.test/v1/messages", strings.NewReader("{}"))
 	r.Header.Set("X-Api-Key", leakedCredential)
 	guard.ServeHTTP(httptest.NewRecorder(), r.WithContext(gateway.WithIdentity(r.Context(), grant)))
-	deadline := time.Now().Add(5 * time.Second)
-	for gateway.HeldRuns(guard) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d runs still held after their lifetime", gateway.HeldRuns(guard))
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testutil.Eventually(30*time.Second, func() bool { return gateway.HeldRuns(guard) == 0 }) {
+		t.Fatalf("%d runs still held after their lifetime", gateway.HeldRuns(guard))
 	}
 }
 

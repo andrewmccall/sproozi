@@ -7,6 +7,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -77,7 +78,12 @@ func TestIgnoredQuitIsForcedAtTheQuitBound(t *testing.T) {
 			var r response
 			reports := ended(t, s, func() {
 				go func() {
-					time.Sleep(100 * time.Millisecond)
+					// The second stop comes once the first is finishing the turn.
+					testutil.Eventually(10*time.Second, func() bool {
+						s.mu.Lock()
+						defer s.mu.Unlock()
+						return s.life.phase != phaseActive && s.life.phase != phaseGated
+					})
 					second <- s.quiesce()
 				}()
 				r = quiesceWithin(t, s, 10*time.Second)

@@ -83,6 +83,8 @@ type fixturePlacement struct {
 	// their stop reports.
 	exited map[string]bool
 	exit   *session.Exit
+	// exitChecks counts the exit sweep's calls of Exited.
+	exitChecks int
 	// attached receives each attachment's input frames.
 	attached [][]byte
 	// checkpointFor, when set, is the checkpoint and thread a stop returns
@@ -93,6 +95,7 @@ type fixturePlacement struct {
 func (p *fixturePlacement) Exited(_ context.Context, l session.Launch, i session.Incarnation) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.exitChecks++
 	v, ok := p.visits[l.AllocationID]
 	return ok && v.state == session.PlacementActive && v.incarnation == i && p.exited[l.AllocationID], nil
 }

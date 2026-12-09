@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -50,38 +51,48 @@ func TestImageBearingCallsRunOneAtATime(t *testing.T) {
 	const calls = 5
 	limit := int64(calls * (len(body) + 10)) // what five bounded reservations would have held
 
+	// The provider is served in memory inside a synctest bubble, so each call
+	// it holds keeps the bubble's clock still until every other call is
+	// running or waiting: calls admitted in parallel always overlap.
 	var inFlight, most, consumed atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		now := inFlight.Add(1)
-		for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
-		}
-		time.Sleep(50 * time.Millisecond) // long enough for a parallel call to overlap
-		consumed.Add(inputTokens + 10)
-		inFlight.Add(-1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"type":"message","role":"assistant","model":"claude-fixture","content":[],`+
-			`"stop_reason":"end_turn","usage":{"input_tokens":%d,"output_tokens":10}}`, inputTokens)
-	}))
-	defer upstream.Close()
-	identity := testExecutionGrant()
-	identity.Policy.Spec.Budgets[api.CapabilityModelInference] = api.EndpointBudget{MaxUnits: limit}
-	tracker := budget.NewTracker()
-	h := model.NewAnthropicHandler(model.HandlerConfig{ProviderAuth: modelauth.AnthropicAPIKey{Key: testAnthropicSecret},
-		UpstreamURL: upstream.URL, HTTPClient: upstream.Client(), AuditLogger: audit.NewLogger(io.Discard)})
-	routes := gateway.Dispatcher{model.AnthropicAuthority: {Capability: api.CapabilityModelInference, Handler: h, Budgets: tracker}}
-	codes := make(chan int, calls)
-	for range calls {
-		go func() {
-			req := httptest.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", strings.NewReader(body))
-			req = req.WithContext(gateway.WithIdentity(req.Context(), identity))
+	var tracker *budget.Tracker
+	synctest.Test(t, func(t *testing.T) {
+		upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			now := inFlight.Add(1)
+			for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
+			}
+			time.Sleep(50 * time.Millisecond) // on the bubble's clock
+			consumed.Add(inputTokens + 10)
+			inFlight.Add(-1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"type":"message","role":"assistant","model":"claude-fixture","content":[],`+
+				`"stop_reason":"end_turn","usage":{"input_tokens":%d,"output_tokens":10}}`, inputTokens)
+		})
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			w := httptest.NewRecorder()
-			routes.ServeHTTP(w, req)
-			codes <- w.Code
-		}()
-	}
-	for range calls {
-		<-codes
-	}
+			upstream.ServeHTTP(w, r)
+			return w.Result(), nil
+		})}
+		identity := testExecutionGrant()
+		identity.Policy.Spec.Budgets[api.CapabilityModelInference] = api.EndpointBudget{MaxUnits: limit}
+		tracker = budget.NewTracker()
+		h := model.NewAnthropicHandler(model.HandlerConfig{ProviderAuth: modelauth.AnthropicAPIKey{Key: testAnthropicSecret},
+			UpstreamURL: "https://upstream.test", HTTPClient: client, AuditLogger: audit.NewLogger(io.Discard)})
+		routes := gateway.Dispatcher{model.AnthropicAuthority: {Capability: api.CapabilityModelInference, Handler: h, Budgets: tracker}}
+		codes := make(chan int, calls)
+		for range calls {
+			go func() {
+				req := httptest.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", strings.NewReader(body))
+				req = req.WithContext(gateway.WithIdentity(req.Context(), identity))
+				w := httptest.NewRecorder()
+				routes.ServeHTTP(w, req)
+				codes <- w.Code
+			}()
+		}
+		for range calls {
+			<-codes
+		}
+	})
 	state := observedState(t, tracker, testRunUID+"/model.inference")
 	t.Logf("cap=%d units, provider consumed=%d, most in flight=%d, ledger usedUnits=%d",
 		limit, consumed.Load(), most.Load(), state.UnitsUsed)

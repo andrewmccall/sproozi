@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // The supervisor serve runs stops its harness at the execution's deadline
@@ -37,14 +38,11 @@ func TestServeStopsTheHarnessAtItsDeadline(t *testing.T) {
 			close(finished)
 		}()
 		var conn net.Conn
-		for start := time.Now(); conn == nil; {
-			if conn, err = net.Dial("unix", socketPath); err != nil {
-				if time.Since(start) > 5*time.Second {
-					t.Fatal(err)
-				}
-				conn = nil
-				time.Sleep(10 * time.Millisecond)
-			}
+		if !testutil.Eventually(10*time.Second, func() bool {
+			conn, err = net.Dial("unix", socketPath)
+			return err == nil
+		}) {
+			t.Fatal(err)
 		}
 		defer func() { _ = conn.Close() }()
 		if err := json.NewEncoder(conn).Encode(request{Op: harness.NativeActivate}); err != nil {

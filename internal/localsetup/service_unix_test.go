@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,6 +23,9 @@ import (
 // fakeServiceSocket names, in a copy of this test binary started as
 // "sproozi service run", the control socket it serves; fakeEarlierService
 // makes it a service from an earlier release.
+// heldLock is the lock a serving fake service holds for its lifetime.
+var heldLock *os.File
+
 const (
 	fakeServiceSocket  = "SPROOZI_TEST_FAKE_SERVICE_SOCKET"
 	fakeEarlierService = "SPROOZI_TEST_FAKE_EARLIER_SERVICE"
@@ -30,9 +34,12 @@ const (
 // The test binary doubles as "sproozi service run". The first copy to take
 // the lock serves the control socket and names its own process in a session
 // listing, as the real service does once it owns the state directory's
-// stores. A later copy finds the lock taken and exits, as the real one does on
-// "another Sproozi service is using directory". A copy exits by itself after
-// 30 seconds, so a failed test leaves nothing running. A service from an
+// stores. A later copy finds the lock taken and exits once the copy holding
+// it has. The real one exits on "another Sproozi service is using directory"
+// as soon as the service answers, which can come before the start that
+// spawned it polls the socket; StartService then reports that its copy
+// exited, which these tests do not cover. A copy exits by itself after 30
+// seconds, so a failed test leaves nothing running. A service from an
 // earlier release names no process; its "service start" wrote service.pid
 // instead.
 func init() {
@@ -47,15 +54,20 @@ func init() {
 			os.Exit(1)
 		}
 	}
-	if err := os.Mkdir(socket+".lock", 0o700); err != nil {
-		time.Sleep(300 * time.Millisecond)
+	time.AfterFunc(30*time.Second, func() { os.Exit(0) })
+	lock, err := os.OpenFile(socket+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
 		os.Exit(1)
 	}
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) // until the holder exits
+		os.Exit(1)
+	}
+	heldLock = lock // kept open: the lock is released when this copy exits
 	l, err := net.Listen("unix", socket)
 	if err != nil || os.Chmod(socket, 0o600) != nil {
 		os.Exit(1)
 	}
-	time.AfterFunc(30*time.Second, func() { os.Exit(0) })
 	for {
 		c, err := l.Accept()
 		if err != nil {
@@ -105,7 +117,6 @@ func TestServiceStopStopsTheServiceAfterConcurrentStarts(t *testing.T) {
 			if errs[0] != nil || errs[1] != nil {
 				t.Fatalf("starts returned %v", errs)
 			}
-			time.Sleep(500 * time.Millisecond) // the losing copy exits
 			if _, err := StopService(t.Context(), l, c, false, 5*time.Second); err != nil {
 				t.Fatalf("service stop: %v", err)
 			}

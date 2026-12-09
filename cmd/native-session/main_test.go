@@ -178,17 +178,15 @@ func TestFixedAttachmentReconnectAndGate(t *testing.T) {
 		got += string(r.Data)
 	}
 	_ = client.Close()
-	until := time.Now().Add(time.Second)
-	for {
+	released := testutil.Eventually(10*time.Second, func() bool {
 		a, err := native.Attach(0)
 		if err == nil {
 			_ = a.Close()
-			break
 		}
-		if time.Now().After(until) {
-			t.Fatal("disconnect retained input lease")
-		}
-		time.Sleep(10 * time.Millisecond)
+		return err == nil
+	})
+	if !released {
+		t.Fatal("disconnect retained input lease")
 	}
 	client, d = connect()
 	defer func() { _ = client.Close() }()

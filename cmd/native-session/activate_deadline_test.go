@@ -51,7 +51,7 @@ type acrossDeadline struct {
 
 func (a *acrossDeadline) prepare() {
 	a.ran.Store(true)
-	time.Sleep(time.Until(time.Unix(0, a.until.Load())) + 10*time.Millisecond)
+	testutil.PassedDeadline(time.Unix(0, a.until.Load()))
 }
 
 func (a *acrossDeadline) activate(t *testing.T) (*server, *lockedBuffer, response) {

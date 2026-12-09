@@ -27,9 +27,7 @@ func PassDeadline(t testing.TB, ahead time.Duration, setUp func(ahead time.Durat
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The wall clock, which deadlines are judged by, can trail the
-			// monotonic clock Sleep uses; 50ms covers it.
-			time.Sleep(time.Until(until) + 50*time.Millisecond)
+			PassedDeadline(until)
 			return
 		}
 		if attempt == overtakenAttempts {
