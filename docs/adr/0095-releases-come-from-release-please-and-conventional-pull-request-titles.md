@@ -200,7 +200,8 @@ the notes automatically, as the rule before this change did.
   is for one release only. [`release_as.py`](../../hack/release/release_as.py)
   runs before release-please on every push, and fails once `v0.3.0` is
   tagged, telling the owner to remove the setting. A follow-up pull request
-  removes it.
+  removes it. (2026-12-09: v0.3.0 was tagged and `release-as` removed; the
+  check stays for any later forced version.)
 
 ## Alternatives and tradeoffs
 
