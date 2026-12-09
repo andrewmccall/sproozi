@@ -187,10 +187,10 @@ so the first release is set up by hand in `release-please-config.json`:
   Summarise earlier changes in the draft notes. After the first release,
   release-please stops at that release instead, so the setting has no further
   effect.
-- `release-as: 0.3.0` makes the first release a minor one, because changes
-  since v0.2.6 break compatibility. Once `v0.3.0` is tagged, the **Release PR**
-  workflow fails and says to remove it. Remove `release-as` from
-  `release-please-config.json` in a pull request after `v0.3.0` is published.
+- `release-as: 0.3.0` made the first release a minor one, because changes
+  since v0.2.6 break compatibility. It was removed once `v0.3.0` was tagged.
+  If you set `release-as` again to force a version, remove it after that
+  version is tagged: until then the **Release PR** workflow fails and says so.
 - Changes merged before the move carry no record in their own messages.
   They keep the earlier rule: a `BREAKING CHANGE:` footer anywhere in their
   history covers them, and the publish step adds each such footer, in full,
