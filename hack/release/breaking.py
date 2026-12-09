@@ -54,10 +54,11 @@ def unrecorded_merges(previous, tag):
     Each commit on main's first-parent line that changed api/, config/ or
     examples/ needs a record in its own message: for a merged pull request,
     its description. Commits from before the convention (no
-    release-please-config.json in their tree) cannot have one there, and
-    release-please cannot read their footers because their subjects are not
-    conventional, so they are reported together, with the footers their
-    history does hold, for the owner to carry into the draft notes.
+    release-please-config.json in their tree) were made under the rule
+    before it: a "BREAKING CHANGE:" footer anywhere in their history covers
+    them, and publish.py carries those footers into the notes, because
+    release-please cannot read a footer under a subject that is not
+    conventional. With no such footer they are refused together.
     """
     missing, legacy = [], []
     for commit in git("rev-list", "--first-parent", "--reverse", previous + ".." + tag).split():
@@ -70,23 +71,55 @@ def unrecorded_merges(previous, tag):
         message = git("log", "-1", "--format=%B", commit)
         if not records.has_record(message):
             missing.append((commit[:12] + " " + message.splitlines()[0], touched))
-    if legacy:
-        footers = legacy_footers(previous, tag)
-        found = (" (their history has these footers to carry into the notes: " + " | ".join(footers) + ")"
-                 if footers else "")
-        missing.append(("changes merged before the pull request record" + found, sorted(set(legacy))))
+    if legacy and not legacy_footers(previous, tag):
+        missing.append(("changes merged before the pull request record, with no BREAKING CHANGE footer in"
+                        " their history,", sorted(set(legacy))))
     return missing
 
 
+def last_before_convention(previous, tag):
+    """The last commit on main's first-parent line in previous..tag from before the convention, or None."""
+    last = None
+    for commit in git("rev-list", "--first-parent", "--reverse", previous + ".." + tag).split():
+        if under_convention(commit):
+            break
+        last = commit
+    return last
+
+
 def legacy_footers(previous, tag):
-    """'subject: footer' for every commit in previous..tag whose message has a BREAKING CHANGE footer."""
+    """(subject, footer) for each commit before the convention in previous..tag with a BREAKING CHANGE footer.
+
+    Every commit in that history counts, branch commits included, as under
+    the rule those merges were made with. Oldest first.
+    """
+    last = last_before_convention(previous, tag)
+    if last is None:
+        return []
     found = []
-    for entry in git("log", "--format=%h %s%x00%B%x1e", previous + ".." + tag).split("\x1e"):
+    for entry in git("log", "--reverse", "--format=%s%x00%B%x1e", previous + ".." + last).split("\x1e"):
         subject, _, message = entry.strip().partition("\x00")
-        footer = records.footer_text(message)
+        footer = records.breaking_footer(message)
         if subject and footer:
-            found.append(subject + ": " + footer)
+            found.append((subject, footer))
     return found
+
+
+LEGACY_HEADING = "## Breaking changes merged before this changelog"
+
+
+def legacy_section(tag):
+    """The notes section that carries the footers from before the convention, or "" when there are none."""
+    previous = latest_release(tag + "^")
+    footers = [] if previous is None else legacy_footers(previous, tag)
+    if not footers:
+        return ""
+
+    def item(subject, footer):
+        return "- " + subject + "\n\n" + "\n".join("  " + line if line else "" for line in footer.splitlines())
+    return (LEGACY_HEADING + "\n\nThese changes were merged before pull requests recorded their breaking "
+            "changes, so the changelog above does not list them. Each says what operators must do.\n\n" +
+            "\n\n".join(item(subject, footer) for subject, footer in footers))
 
 
 def require_records(tag, notes):
@@ -95,7 +128,9 @@ def require_records(tag, notes):
     The record is a "BREAKING CHANGE:" footer, which release-please puts in
     the notes, or a "Breaking-Change: none" line. A merge without one is
     accepted only when the draft notes carry either line, which the owner
-    adds after checking. The first release has nothing to compare against.
+    adds after checking. Merges from before the convention are covered by a
+    footer in their history (see unrecorded_merges). The first release has
+    nothing to compare against.
     """
     previous = latest_release(tag + "^")
     if previous is None or records.has_record(notes):

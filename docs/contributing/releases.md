@@ -123,8 +123,9 @@ its pull requests get conventional titles. Dependabot is not configured.
    `sproozi_VERSION_kubernetes.tar.gz` with the release digests. It verifies
    checksums, tests each archive on its native runner, and builds and tests the
    Homebrew source formula on macOS and Linux. Finally it checks the
-   breaking-change record, appends the install section to the draft's notes,
-   uploads the assets into the draft, downloads them again, compares their
+   breaking-change record, appends to the draft's notes any breaking changes
+   merged before release-please (see [the first release](#the-first-release))
+   and the install section, uploads the assets into the draft, downloads them again, compares their
    hashes and publishes. A public release is never replaced.
 
 Before merging the release pull request, check that Tests, Lint, E2E, Native
@@ -186,11 +187,14 @@ so the first release is set up by hand in `release-please-config.json`:
   since v0.2.6 break compatibility. Once `v0.3.0` is tagged, the **Release PR**
   workflow fails and says to remove it. Remove `release-as` from
   `release-please-config.json` in a pull request after `v0.3.0` is published.
-- Changes merged before the move carry no record in their own messages, so
-  the publish step asks for a record in the draft notes and lists the
-  `BREAKING CHANGE:` footers their commits hold. Since v0.2.6 there are two:
-  the per-namespace login claims and the remote executor's version-2 work
-  records. Copy them into the notes, saying what operators must do.
+- Changes merged before the move carry no record in their own messages.
+  They keep the earlier rule: a `BREAKING CHANGE:` footer anywhere in their
+  history covers them, and the publish step adds each such footer, in full,
+  to the notes under "Breaking changes merged before this changelog". Since
+  v0.2.6 there are two: the per-namespace login claims and the remote
+  executor's version-2 work records. The release pull request's
+  `Breaking-change record` status names them. If none of those changes had a
+  footer, publishing would refuse until the draft notes carry a record.
 
 ### What the gate does not cover
 
