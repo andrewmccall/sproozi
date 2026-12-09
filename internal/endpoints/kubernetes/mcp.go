@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 )
 
@@ -67,7 +69,7 @@ func (h *Handler) serveMCP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported MCP request", http.StatusForbidden)
 		return
 	}
-	h.mcp.ServeHTTP(w, r)
+	gateway.ServeRefusable(w, r, h.mcp)
 }
 
 func (h *Handler) listPods(ctx context.Context, _ *mcp.CallToolRequest, args listPodsArguments) (*mcp.CallToolResult, any, error) {
@@ -82,7 +84,13 @@ func (h *Handler) listPods(ctx context.Context, _ *mcp.CallToolRequest, args lis
 	}
 	resp, err := h.authorizeAndForward(ctx, identity, req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("kubernetes request denied or failed")
+		refusal := gateway.UpstreamRefusal(sprooziv1alpha1.CapabilityKubernetesRead, err,
+			gateway.Refusal{Message: "kubernetes request denied or failed"})
+		if refusal.Code == gateway.BudgetUnavailableCode {
+			// The tool's reply becomes the route's 503 (ADR 0082).
+			gateway.RefuseReply(ctx, refusal)
+		}
+		return nil, nil, errors.New(refusal.Text())
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {

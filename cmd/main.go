@@ -23,6 +23,7 @@ import (
 	"os"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -32,6 +33,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -61,6 +63,19 @@ func controllerClientOptions() client.Options {
 	// Get would lazily start a cluster-wide ConfigMap informer and stall both
 	// provisioning and cleanup. Read these objects directly instead.
 	return client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.ConfigMap{}}}}
+}
+
+// controllerCacheOptions scopes the sandbox informers to sproozi-agents, the
+// only namespace where the controller creates, reads or watches sandbox
+// objects and the only one where its RBAC lets it list them. AgentRuns,
+// policies, templates and runtimes stay cached in every namespace.
+func controllerCacheOptions() cache.Options {
+	agents := cache.ByObject{Namespaces: map[string]cache.Config{k8sresources.AgentsNamespace: {}}}
+	return cache.Options{ByObject: map[client.Object]cache.ByObject{
+		&corev1.Pod{}:                 agents,
+		&corev1.ServiceAccount{}:      agents,
+		&networkingv1.NetworkPolicy{}: agents,
+	}}
 }
 
 // nolint:gocyclo
@@ -159,6 +174,7 @@ func main() {
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
 		Client:                 controllerClientOptions(),
+		Cache:                  controllerCacheOptions(),
 		Metrics:                metricsServerOptions,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,

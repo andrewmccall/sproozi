@@ -25,9 +25,10 @@ kubeconfig="${SPROOZI_KUBECONFIG:-$(mktemp -p "${TMPDIR:-/tmp}" sproozi-kind.XXX
 manager_image="${SPROOZI_E2E_MANAGER_IMAGE:-example.com/sproozi:v0.0.1}"
 logs="$(mktemp -d -p "${TMPDIR:-/tmp}" sproozi-kind-jobs.XXXXXX)"
 
-# Independent setup runs as background jobs: the cluster, the image builds,
-# the nodes' Hermes pull, and the e2e test compile. Each job writes its own log, and
-# the first job to fail stops the run and prints that log.
+# Independent setup runs as background jobs while the cluster is created: the
+# image builds, the nodes' Hermes pull, and the e2e test compile. Each job
+# writes its own log, and the first job to fail stops the run and prints that
+# log.
 job_pids=()
 job_names=()
 
@@ -106,18 +107,10 @@ if (( orchestration )); then
 fi
 start_job e2e-compile go test -tags=e2e -c -o /dev/null ./test/e2e/
 
-# kind_up refuses an existing cluster in its own process; check here as well
-# so that cleanup never deletes a cluster this script did not create.
-if kind get clusters | grep -Fxq "$cluster"; then
-  echo "Refusing to reuse existing cluster $cluster" >&2
-  exit 1
-fi
-kind_cluster_created=1
-start_job cluster kind_up "$cluster" "$kubeconfig"
-
-wait_jobs cluster
-cat "$logs/cluster.log"
-export KUBECONFIG="$kubeconfig"
+# The cluster is created in the foreground while the jobs above run, so
+# kind_up sets kind_cluster_created in this shell only after its create
+# succeeds, and cleanup never deletes a cluster this script did not create.
+kind_up "$cluster" "$kubeconfig"
 if (( orchestration )); then
   # The nodes pull the digest-pinned Hermes image themselves while the
   # remaining images build and load.

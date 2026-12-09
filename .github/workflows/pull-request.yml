@@ -1,0 +1,32 @@
+name: Pull request title
+
+# The title becomes the merge commit's subject and the description its body;
+# release-please reads both (ADR 0095). Runs on pull_request, with a
+# read-only token, so the code it checks out never holds a write token.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  title:
+    name: Check the title and breaking-change record
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # The changed paths come from git: base...head needs both histories.
+          fetch-depth: 0
+          persist-credentials: false
+      # The title and description are read from the event file, never
+      # expanded into the script.
+      - name: Check the title and breaking-change record
+        run: python3 hack/release/pull_request.py

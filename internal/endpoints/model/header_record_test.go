@@ -161,9 +161,13 @@ func recordHeaders(t *testing.T, provider string, route model.ModelRoute, call h
 			}
 			return response, nil
 		})}}
+	forwards := provider
+	if call.apiKey {
+		forwards = ""
+	}
 	routes := gateway.Dispatcher{route.Authority: {Capability: api.CapabilityModelInference, Tier: audit.TierSemantic,
 		Handler: route.New(config), Budgets: budget.NewTracker(), AuditLogger: events,
-		ProviderCredential: !call.apiKey}}
+		ProviderCredential: forwards}}
 	req := httptest.NewRequest(call.method, "https://"+strings.TrimSuffix(route.Authority, ":443")+call.path,
 		strings.NewReader(call.body))
 	for name, value := range clientHeaders {

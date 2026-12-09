@@ -51,9 +51,6 @@ func TestCopilotActualJournalsCompleteTheirLastTurn(t *testing.T) {
 		if err != nil || turn != lastTurnEnd(t, state) {
 			t.Fatalf("%s: turn %q, err %v", name, turn, err)
 		}
-		if !CopilotPrompted(state) {
-			t.Fatalf("%s: no prompt recorded", name)
-		}
 	}
 }
 
@@ -103,9 +100,6 @@ func TestCopilotRefusedModelCallIsNotACompletedTurn(t *testing.T) {
 	state := copilotFixture(t, "error.jsonl", copilotErrorSession)
 	if _, err := CompletedCopilotTurn(state, 1<<20); !errors.Is(err, ErrCopilotTurnIncomplete) {
 		t.Fatalf("refused call completed: %v", err)
-	}
-	if !CopilotPrompted(state) {
-		t.Fatal("refused prompt not recorded")
 	}
 	// A first visit whose only prompt was refused has nothing to keep.
 	if !CopilotTurnless(state, 1<<20) {

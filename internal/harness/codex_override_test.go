@@ -3,6 +3,8 @@ package harness
 import (
 	"strings"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/nativeconfig"
 )
 
 // Arguments the argument tests share.
@@ -16,16 +18,6 @@ const (
 	reasoningEffortHigh = "model_reasoning_effort=high"
 	valueWithoutKey     = "foo"
 )
-
-// A key part tomlQuote spells reads back as itself.
-func TestTOMLQuotedKeyPartsReadBack(t *testing.T) {
-	for _, part := range []string{"plain", "brand new", `with "quotes"`, `back\slash`, "a.b", "tab\there", "é", "x\x7fy"} {
-		parts, rest, ok := tomlDottedKey(tomlQuote(part) + "=x")
-		if !ok || rest != "=x" || len(parts) != 1 || parts[0] != part {
-			t.Errorf("%q spelled %s read back as %q, %q, %v", part, tomlQuote(part), parts, rest, ok)
-		}
-	}
-}
 
 // refused fails t unless ValidateNativeArgs refuses args for kind.
 func refused(t *testing.T, kind NativeKind, args ...string) {
@@ -87,6 +79,48 @@ func TestEveryTOMLSpellingOfAControlledKeyIsRefused(t *testing.T) {
 		"shell_environment_policy.inherit=all", "a-b_c.d=1", `"a=b"=x`} {
 		if err := ValidateNativeArgs(NativeCodex, []string{"-c", value}); err != nil {
 			t.Errorf("codex -c %q refused: %v", value, err)
+		}
+	}
+}
+
+// Every controlled key is refused bare, double-quoted, single-quoted and
+// spaced, around its parts and inside their quotes.
+func TestEveryControlledKeyIsRefusedInEveryQuoting(t *testing.T) {
+	for _, key := range codexConfigOverride.ControlledKeys {
+		parts := strings.Split(key, ".")
+		for _, quote := range [][2]string{{"", ""}, {`"`, `"`}, {"'", "'"}, {" ", " "}, {`" `, ` "`}, {"' ", " '"}} {
+			spelled := make([]string, len(parts))
+			for i, part := range parts {
+				spelled[i] = quote[0] + part + quote[1]
+			}
+			refused(t, NativeCodex, "-c", strings.Join(spelled, ".")+"=x")
+		}
+	}
+}
+
+// The administrator's options and a user's overrides are read with one TOML
+// key reader, so they agree on which keys are well formed. They keep two
+// reserved sets: an administrator is trusted with keys a user may not set.
+func TestCodexKeyReadersShareOneGrammar(t *testing.T) {
+	for _, tc := range []struct {
+		option      string
+		admin, user bool
+	}{
+		{option: `projects."/workspace/session/workspace".trust_level="untrusted"`, admin: true},
+		{option: `model_provider="x"`, admin: true},
+		{option: `mcp_servers.github.url="https://example.invalid"`, admin: true},
+		{option: `'model' = "x"`, admin: true, user: true},
+		{option: ` model="x"`, admin: true, user: true},
+		{option: `model ="x"`, admin: true, user: true},
+		{option: `"fixture\x41"=1`},
+		{option: `"fixture\101"=1`},
+		{option: `mcp_servers.sproozi.url="https://elsewhere.example/mcp"`},
+		{option: `"developer_instructions"="x"`},
+	} {
+		admin := nativeconfig.Validate("", []string{tc.option})
+		user := ValidateNativeArgs(NativeCodex, []string{"-c", tc.option})
+		if (admin == nil) != tc.admin || (user == nil) != tc.user {
+			t.Errorf("%s: administrator option err=%v, user argument err=%v", tc.option, admin, user)
 		}
 	}
 }

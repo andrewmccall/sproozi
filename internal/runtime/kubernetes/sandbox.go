@@ -100,7 +100,9 @@ type SandboxClient interface {
 
 	// Ensure creates the Sandbox Pod if it does not already exist. Idempotent.
 	// rt must already have passed ValidateRuntime.
-	// Returns the sandbox name (always RunName(run.UID)).
+	// Returns the sandbox name (always RunName(run.UID)). An error wrapping
+	// ErrInvalidRuntime means the API server refused the Pod itself, which
+	// ValidateRuntime cannot always foresee: Pod Security or API validation.
 	Ensure(ctx context.Context, run *sprooziv1alpha1.AgentRun, rt *sprooziv1alpha1.AgentRuntime) (string, error)
 
 	// GetStatus returns the current lifecycle status of the named Sandbox.
@@ -130,11 +132,22 @@ func IsQuotaExceeded(err error) bool {
 	return err != nil && apierrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota")
 }
 
+// isPodRefused reports whether the API server refused a Pod create because of
+// what the Pod asks for: it fails API validation, or the namespace's Pod
+// Security level forbids it. Neither clears until the runtime or the
+// namespace changes, so retrying would hold the run's place under its caps
+// for nothing. A quota rejection, an authorization failure or a server error
+// is not a refusal of the Pod and is retried.
+func isPodRefused(err error) bool {
+	return apierrors.IsInvalid(err) || apierrors.IsForbidden(err) && strings.Contains(err.Error(), "violates PodSecurity")
+}
+
 // PodSandboxClient implements SandboxClient using a Kubernetes Pod.
 type PodSandboxClient struct {
 	c client.Client
-	// live reads the API server directly. Absent ends a run, so GetStatus
-	// confirms a cached NotFound with it: the cache can lag a Pod just created.
+	// live reads the API server directly. The cache can lag a Pod just
+	// created, so every NotFound from c that the adapter acts on (a run ended
+	// as absent, a Pod re-created or a delete skipped) is confirmed with it.
 	live client.Reader
 	// resolveGateway maps the runtime's gateway host to the address written
 	// into each sandbox's hosts file.
@@ -160,7 +173,7 @@ func (p *PodSandboxClient) ValidateRuntime(ctx context.Context, rt *sprooziv1alp
 	if err := validateRuntimeTemplate(rt, binding); err != nil {
 		return err
 	}
-	return validateRuntimeTrustBundle(ctx, p.c, rt)
+	return validateRuntimeTrustBundle(ctx, p.live, rt)
 }
 
 // validateRuntimeTemplate is the template part of ValidateRuntime, shared by
@@ -169,8 +182,20 @@ func validateRuntimeTemplate(rt *sprooziv1alpha1.AgentRuntime, binding *registry
 	if BuildsManagedPod(binding) {
 		return ValidateManagedTemplate(rt, binding.Harness)
 	}
+	return validateTemplate(rt)
+}
+
+// validateTemplate applies the runtime's template rules and the namespace
+// rule of its sign-in Secret. Errors wrap ErrInvalidRuntime.
+func validateTemplate(rt *sprooziv1alpha1.AgentRuntime) error {
 	if err := rt.Spec.ValidateRuntimeTemplate(); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidRuntime, err)
+	}
+	if signIn := rt.Spec.ClientConfig.SignIn; signIn != nil && signIn.SecretName != "" &&
+		!strings.HasPrefix(signIn.SecretName, signInPrefix(rt)) {
+		return fmt.Errorf("%w: clientConfig.signIn.secretName %q must start with %q, the runtime's namespace, "+
+			"so that no other namespace's runtime can mount it: recreate the Secret in %s as %s<name> and set secretName to that name",
+			ErrInvalidRuntime, signIn.SecretName, signInPrefix(rt), AgentsNamespace, signInPrefix(rt))
 	}
 	return nil
 }
@@ -180,8 +205,8 @@ func validateRuntimeTemplate(rt *sprooziv1alpha1.AgentRuntime, binding *registry
 // ValidateManagedRuntime. Errors wrap ErrInvalidRuntime. The remote
 // executor's placement applies it before it creates a run.
 func ValidateManagedTemplate(rt *sprooziv1alpha1.AgentRuntime, registered harness.NativeKind) error {
-	if err := rt.Spec.ValidateRuntimeTemplate(); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidRuntime, err)
+	if err := validateTemplate(rt); err != nil {
+		return err
 	}
 	if err := ValidateManagedRuntime(&rt.Spec, registered); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidRuntime, err)
@@ -213,7 +238,7 @@ func (p *PodSandboxClient) ensurePod(ctx context.Context, pod *corev1.Pod, rt *s
 	// with, so re-checking it must not depend on the resolver: an outage would
 	// otherwise stop the controller from observing a running or finished Pod.
 	var existing corev1.Pod
-	err := p.c.Get(ctx, client.ObjectKeyFromObject(pod), &existing)
+	err := GetConfirmingAbsence(ctx, p.c, p.live, client.ObjectKeyFromObject(pod), &existing)
 	if err == nil {
 		return pod.Name, p.adoptExisting(ctx, pod, &existing, gatewayEndpoint)
 	}
@@ -223,15 +248,18 @@ func (p *PodSandboxClient) ensurePod(ctx context.Context, pod *corev1.Pod, rt *s
 	if err := PinGateway(ctx, pod, gatewayEndpoint, p.resolveGateway); err != nil {
 		return "", err
 	}
-	if err := p.ensureLoginClaim(ctx, pod, rt.Spec.ClientConfig.SignIn); err != nil {
+	if err := p.ensureLoginClaim(ctx, pod, rt); err != nil {
 		return "", err
 	}
 	if err := p.c.Create(ctx, pod); err != nil {
+		if isPodRefused(err) {
+			return "", fmt.Errorf("%w: the API server refused the sandbox Pod: %w", ErrInvalidRuntime, err)
+		}
 		if !apierrors.IsAlreadyExists(err) {
 			return "", err
 		}
 		// A cached read can miss a Pod created moments ago.
-		if getErr := p.c.Get(ctx, client.ObjectKeyFromObject(pod), &existing); getErr != nil {
+		if getErr := p.live.Get(ctx, client.ObjectKeyFromObject(pod), &existing); getErr != nil {
 			return "", getErr
 		}
 		return pod.Name, validateExistingSandbox(&existing, pod)
@@ -448,12 +476,7 @@ func defaultVolume(source *corev1.VolumeSource) {
 // GetStatus returns the current lifecycle status of the named Sandbox.
 func (p *PodSandboxClient) GetStatus(ctx context.Context, name string) (SandboxStatus, error) {
 	var pod corev1.Pod
-	key := client.ObjectKey{Namespace: AgentsNamespace, Name: name}
-	err := p.c.Get(ctx, key, &pod)
-	if apierrors.IsNotFound(err) {
-		err = p.live.Get(ctx, key, &pod)
-	}
-	if err != nil {
+	if err := GetConfirmingAbsence(ctx, p.c, p.live, client.ObjectKey{Namespace: AgentsNamespace, Name: name}, &pod); err != nil {
 		if apierrors.IsNotFound(err) {
 			return SandboxStatusAbsent, nil
 		}
@@ -517,7 +540,7 @@ var ErrSandboxTampered = errors.New("sandbox identity changed")
 // fail safely rather than deleting a replacement Pod.
 func (p *PodSandboxClient) DeleteForRun(ctx context.Context, name, runUID string) error {
 	var pod corev1.Pod
-	if err := p.c.Get(ctx, client.ObjectKey{Namespace: AgentsNamespace, Name: name}, &pod); err != nil {
+	if err := GetConfirmingAbsence(ctx, p.c, p.live, client.ObjectKey{Namespace: AgentsNamespace, Name: name}, &pod); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
@@ -596,7 +619,7 @@ func BuildPodSpec(run *sprooziv1alpha1.AgentRun, rt *sprooziv1alpha1.AgentRuntim
 	if signIn != nil {
 		// An AgentRun has no session, so it signs in with the default login.
 		source := corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-			ClaimName: LoginClaim(rt.Spec.ClientConfig.Harness, harness.DefaultLogin)}}
+			ClaimName: LoginClaim(rt, harness.DefaultLogin)}}
 		if signIn.SecretName != "" {
 			source = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: signIn.SecretName, DefaultMode: &defaultMode,
 				Items: []corev1.KeyToPath{{Key: signIn.Key, Path: signIn.Key}}}}
@@ -691,13 +714,15 @@ func BuildPodSpec(run *sprooziv1alpha1.AgentRun, rt *sprooziv1alpha1.AgentRuntim
 	return pod
 }
 
-func validateRuntimeTrustBundle(ctx context.Context, c client.Client, rt *sprooziv1alpha1.AgentRuntime) error {
+// validateRuntimeTrustBundle reads the bundle through live: a NotFound makes
+// the runtime invalid and fails the run, so a lagging cache must not decide it.
+func validateRuntimeTrustBundle(ctx context.Context, live client.Reader, rt *sprooziv1alpha1.AgentRuntime) error {
 	reference := rt.Spec.ClientConfig.TrustBundleConfigMap
 	if reference.Name == "" || reference.Key == "" {
 		return fmt.Errorf("%w: runtime client trust bundle reference is required", ErrInvalidRuntime)
 	}
 	var configMap corev1.ConfigMap
-	if err := c.Get(ctx, client.ObjectKey{Namespace: AgentsNamespace, Name: reference.Name}, &configMap); err != nil {
+	if err := live.Get(ctx, client.ObjectKey{Namespace: AgentsNamespace, Name: reference.Name}, &configMap); err != nil {
 		if apierrors.IsNotFound(err) {
 			return fmt.Errorf("%w: runtime trust bundle ConfigMap %s/%s not found", ErrInvalidRuntime, AgentsNamespace, reference.Name)
 		}
@@ -749,19 +774,35 @@ func requestsCapability(run *sprooziv1alpha1.AgentRun, capability sprooziv1alpha
 // signInVolume is the sandbox volume of a runtime's sign-in.
 const signInVolume = "sign-in"
 
-// LoginClaim names the claim of one harness's named login (ADR 0049).
-func LoginClaim(kind, login string) string {
-	return "sproozi-login-" + kind + "-" + harness.LoginOrDefault(login)
+// LoginNamespaceLabel records the namespace whose runtimes use a login claim.
+// Claims made before logins were separated by namespace lack it (ADR 0084).
+const LoginNamespaceLabel = "sproozi.com/login-namespace"
+
+// LoginClaim names the claim in sproozi-agents of one of a runtime's named
+// logins, <namespace>.sproozi-login-<harness>-<login> (ADRs 0049 and 0084).
+// rt must be the AgentRuntime as read from the API server: its namespace,
+// which no run, template or registration field can choose, is what keeps one
+// namespace's logins from another's. Namespace names hold no dot, so no
+// harness or login name can make another namespace's prefix.
+func LoginClaim(rt *sprooziv1alpha1.AgentRuntime, login string) string {
+	return signInPrefix(rt) + "sproozi-login-" + rt.Spec.ClientConfig.Harness + "-" + harness.LoginOrDefault(login)
+}
+
+// signInPrefix starts the name of every sign-in Secret and claim that rt may
+// use in sproozi-agents (ADR 0084).
+func signInPrefix(rt *sprooziv1alpha1.AgentRuntime) string {
+	return rt.Namespace + "."
 }
 
 // ensureLoginClaim creates the claim of the Pod's login when it is missing.
 // The claim outlives every run, so a later session of the login signs in with
 // what an earlier one stored; an existing claim is used as it is. Only the
-// controller writes in the sandbox namespace (ADR 0023).
-func (p *PodSandboxClient) ensureLoginClaim(ctx context.Context, pod *corev1.Pod, signIn *sprooziv1alpha1.RuntimeSignIn) error {
+// controller writes in the sandbox namespace (ADR 0092).
+func (p *PodSandboxClient) ensureLoginClaim(ctx context.Context, pod *corev1.Pod, rt *sprooziv1alpha1.AgentRuntime) error {
 	i := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
 		return v.Name == signInVolume && v.PersistentVolumeClaim != nil
 	})
+	signIn := rt.Spec.ClientConfig.SignIn
 	if i < 0 || signIn == nil || signIn.Claims == nil {
 		return nil
 	}
@@ -772,7 +813,7 @@ func (p *PodSandboxClient) ensureLoginClaim(ctx context.Context, pod *corev1.Pod
 	}
 	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: pod.Namespace,
 		Name:   pod.Spec.Volumes[i].PersistentVolumeClaim.ClaimName,
-		Labels: map[string]string{"app.kubernetes.io/managed-by": "sproozi", "sproozi.com/login": "true"}},
+		Labels: map[string]string{"app.kubernetes.io/managed-by": "sproozi", "sproozi.com/login": "true", LoginNamespaceLabel: rt.Namespace}},
 		Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{mode},
 			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{
 				corev1.ResourceStorage: resource.MustParse("16Mi")}}}}

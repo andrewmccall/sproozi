@@ -31,13 +31,17 @@ configuration and diagnostics where useful. Report vulnerabilities through the
    package's tests, run `go test` on its path, for example
    `go test ./internal/controller/`. Envtest packages need
    `make setup-envtest` once.
-4. **Write the commit message as a sentence** saying what changed, for example
-   "Bound the audit fields a sandbox controls". For a breaking change, add a
-   `BREAKING CHANGE:` footer to the body that says what operators must do; the
-   release notes publish that text, and a release that changes the API or the
-   install without one is refused (see
-   [releases](docs/contributing/releases.md#versioning-and-compatibility)).
-5. **Open the pull request** with the template: what changed, which gates ran,
+4. **Write commit messages as sentences** saying what changed, for example
+   "Bound the audit fields a sandbox controls".
+5. **Give the pull request a conventional title**, `type(scope): summary`, for
+   example `fix(gateway): refuse an unsigned request`, with a `!` before the
+   colon for a breaking change. The title becomes the merge commit's subject,
+   from which release-please picks the version and writes the release notes.
+   When the change touches `api/`, `config/` or `examples/`, put either
+   `BREAKING CHANGE: <what operators must do>` or `Breaking-Change: none` on a
+   line of its own in the description. CI checks both (see
+   [releases](docs/contributing/releases.md#title-every-pull-request)).
+6. **Open the pull request** with the template: what changed, which gates ran,
    which docs and ADRs changed. CI runs the tests, lint, `verify-deps` and the
    Kind e2e.
 

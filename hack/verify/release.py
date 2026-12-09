@@ -37,7 +37,8 @@ def check_workflows() -> None:
     This is a line matcher, not a YAML parser. A local action (`uses: ./...`)
     is exempt; a `repository:` checkout must have a 40-hex `ref:` within its
     step. If a new workflow shape trips it, extend the matcher rather than
-    weakening a pattern. goreleaser is pinned by tag, not by checksum.
+    weakening a pattern. GoReleaser is pinned by checksum in
+    hack/release/install-goreleaser.sh.
     """
     for workflow in sorted((ROOT / ".github/workflows").glob("*.yml")):
         name = workflow.relative_to(ROOT)

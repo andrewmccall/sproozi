@@ -33,7 +33,8 @@ Its login file lives in a login store, not in the session:
 
 - On your machine, each login is a Docker volume of your installation.
 - On Kubernetes, each login is a PersistentVolumeClaim, which the controller
-  creates the first time a session uses it.
+  creates the first time a session uses it. Each namespace has its own, so
+  sessions in different namespaces never share a sign-in.
 
 Every session of one login shares its store. Sproozi's supervisor, the
 program that runs the agent inside its sandbox, keeps the store

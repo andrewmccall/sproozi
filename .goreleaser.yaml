@@ -21,9 +21,11 @@ archives:
     files: [LICENSE]
 checksum:
   name_template: checksums.txt
+# GoReleaser builds the archives only; it never touches the GitHub release.
+# release-please owns the version, the tag and the notes, and
+# hack/release/publish.py uploads the verified assets to release-please's
+# draft (ADR 0095). The workflow also runs it with --skip=publish.
 release:
-  draft: true
-  prerelease: auto
-  include_meta: true
+  disable: true
 changelog:
-  sort: asc
+  disable: true
