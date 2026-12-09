@@ -3,14 +3,29 @@ package pki
 import (
 	"path/filepath"
 	"reflect"
-	"slices"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil/lifecycletest"
 )
 
-// Every phase is reachable from an empty store, and from every phase every
-// other phase is reachable, so no phase is a dead end and none waits on
-// anything but an event. A refused record is left only by replace, to
-// single. Guards transitions in transitions.go.
+// The rotation record's table passes the checks every lifecycle table
+// shares (ADR 0058). It has no deadline and no terminal phase: single is
+// where it rests. Apply and admit need a record's structure, not only its
+// phase, so TestTheStoreMovesOnlyByTheTable drives every move through the
+// store instead. Guards transitions in transitions.go.
+func TestTransitionTable(t *testing.T) {
+	lifecycletest.Check(t, lifecycletest.Table[Phase, event]{
+		Name:    "certificate rotation",
+		States:  Phases,
+		Initial: []Phase{phaseNone, phaseRefused},
+		Moves:   transitions,
+		Settled: []Phase{PhaseSingle},
+	})
+}
+
+// Beyond those checks: only initialize starts from no record, a refused
+// record is left only by replace, to single, and from every phase every
+// other phase is reachable, so none waits on anything but an event.
 func TestEveryPhaseIsReachableAndHasAnExit(t *testing.T) {
 	for ev, rows := range transitions {
 		for from, to := range rows {
@@ -19,9 +34,6 @@ func TestEveryPhaseIsReachableAndHasAnExit(t *testing.T) {
 			}
 			if from == phaseRefused && (ev != evReplace || to != PhaseSingle) {
 				t.Errorf("%s leaves a refused record", ev)
-			}
-			if from != phaseNone && from != phaseRefused && !slices.Contains(Phases, from) || !slices.Contains(Phases, to) {
-				t.Errorf("%s: %q -> %q is outside the vocabulary", ev, from, to)
 			}
 		}
 	}
