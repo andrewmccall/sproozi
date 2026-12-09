@@ -1,0 +1,50 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    "docker:pinDigests"
+  ],
+  "semanticCommits": "enabled",
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "api/**",
+    "config/**",
+    "examples/**"
+  ],
+  "packageRules": [
+    {
+      "description": "The Go toolchain pin (go.mod, setup-go, golang images) moves by hand, everywhere at once",
+      "matchDepNames": ["go", "golang"],
+      "enabled": false
+    },
+    {
+      "description": "Agent clients run in CI and ship in the native image: wait until a release is three days old",
+      "matchDatasources": ["npm"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "The native image's base ships in a release; its own branch keeps the type from mixing with test images",
+      "matchFileNames": ["hack/demo/codex.Dockerfile"],
+      "semanticCommitType": "fix",
+      "additionalBranchPrefix": "native-image-"
+    },
+    {
+      "description": "The lint plugin is a development tool; no release ships it",
+      "matchFileNames": ["hack/lint/go.mod"],
+      "semanticCommitType": "chore"
+    },
+    {
+      "description": "Workflow actions change CI only",
+      "matchManagers": ["github-actions"],
+      "semanticCommitType": "ci"
+    }
+  ]
+}
