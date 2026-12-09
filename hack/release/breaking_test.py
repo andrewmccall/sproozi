@@ -128,26 +128,65 @@ class Guard(unittest.TestCase):
         self.repo.tag("v0.2.0")
         self.assertIn("#102", self.refusal(notes="### ⚠ BREAKING CHANGES\n\n* **api:** do a.\n"))
 
-    def test_merges_before_the_convention_keep_the_old_rule(self):
-        self.repo.merge("config/x.yaml", "Merge pull request #90 from a/b\n\nTighten the role")
-        self.repo.adopt()
-        self.repo.tag("v0.2.0")
-        self.assertIn("changes merged before the pull request record changed config/x.yaml", self.refusal())
+    FOOTER = ("Rename a field\n\nWhy it changed.\n\nBREAKING CHANGE: rename spec.foo to spec.bar\n"
+              "in every AgentRuntime, then run\n`kubectl apply -f x.yaml`.\n\nSecond paragraph of steps.\n\n"
+              "Co-Authored-By: Someone <a@b>\n")
 
-    def test_merges_before_the_convention_need_a_notes_record_naming_their_footers(self):
-        # release-please cannot read a footer under a plain-English subject,
-        # so the owner carries it into the notes; the refusal lists it.
+    def test_before_the_convention_without_a_footer_is_refused(self):
         self.repo.merge("config/x.yaml", "Merge pull request #90 from a/b\n\nTighten the role")
-        self.repo.merge("api/y.go", "Merge pull request #91 from a/c\n\nRename",
-                        branch_message="Rename a field\n\nBREAKING CHANGE: rename spec.foo\nto spec.bar.")
         self.repo.adopt()
-        self.repo.merge("config/z.yaml", "fix(config): z (#102)\n\nBreaking-Change: none")
         self.repo.tag("v0.2.0")
         message = self.refusal()
-        self.assertIn("Rename a field: rename spec.foo to spec.bar.", message)
-        self.assertIn("api/y.go, config/x.yaml", message)
-        self.assertNotIn("#102", message)
-        breaking.require_records("v0.2.0", "### ⚠ BREAKING CHANGES\n\nBREAKING CHANGE: rename spec.foo to spec.bar.\n")
+        self.assertIn("changes merged before the pull request record, with no BREAKING CHANGE footer", message)
+        self.assertIn("config/x.yaml", message)
+        self.assertEqual(breaking.legacy_section("v0.2.0"), "")
+
+    def test_before_the_convention_a_footer_in_history_covers_them_and_reaches_the_notes(self):
+        # The rule those merges were made under: a footer anywhere in their
+        # history, here on a branch commit under a plain-English subject that
+        # release-please cannot read, covers every change before the record.
+        self.repo.merge("config/x.yaml", "Merge pull request #90 from a/b\n\nTighten the role")
+        self.repo.merge("api/y.go", "Merge pull request #91 from a/c\n\nRename", branch_message=self.FOOTER)
+        self.repo.adopt()
+        self.repo.tag("v0.2.0")
+        breaking.require_records("v0.2.0", "")
+        self.assertEqual(breaking.legacy_footers("v0.1.0", "v0.2.0"), [(
+            "Rename a field", "rename spec.foo to spec.bar\nin every AgentRuntime, then run\n"
+            "`kubectl apply -f x.yaml`.\n\nSecond paragraph of steps.")])
+        section = breaking.legacy_section("v0.2.0")
+        self.assertTrue(section.startswith("## Breaking changes merged before this changelog"))
+        self.assertIn("- Rename a field\n\n  rename spec.foo to spec.bar\n  in every AgentRuntime", section)
+        self.assertIn("  Second paragraph of steps.", section)
+        self.assertNotIn("Co-Authored-By", section)
+
+    def test_mixed_release_keeps_the_per_merge_rule_after_the_convention(self):
+        self.repo.merge("api/y.go", "Merge pull request #91 from a/c\n\nRename", branch_message=self.FOOTER)
+        self.repo.adopt()
+        self.repo.merge("config/z.yaml", "fix(config): z (#102)\n\nTightens it.")
+        self.repo.merge("config/w.yaml", "fix(config): w (#103)\n\nBreaking-Change: none")
+        self.repo.tag("v0.2.0")
+        message = self.refusal()
+        self.assertIn("fix(config): z (#102) changed config/z.yaml", message)
+        self.assertNotIn("before the pull request record", message)
+        self.assertNotIn("#103", message)
+        # The footer from before the convention still reaches the notes, once.
+        self.assertEqual([subject for subject, _ in breaking.legacy_footers("v0.1.0", "v0.2.0")], ["Rename a field"])
+
+    def test_a_footer_after_the_convention_does_not_cover_older_merges(self):
+        self.repo.merge("config/x.yaml", "Merge pull request #90 from a/b\n\nTighten the role")
+        self.repo.adopt()
+        self.repo.merge("api/y.go", "feat(api)!: y (#102)\n\nBREAKING CHANGE: do y.")
+        self.repo.tag("v0.2.0")
+        self.assertIn("with no BREAKING CHANGE footer", self.refusal())
+        self.assertEqual(breaking.legacy_footers("v0.1.0", "v0.2.0"), [])
+
+    def test_a_release_after_the_convention_has_no_older_section(self):
+        self.repo.adopt()
+        self.repo.tag("v0.2.0")
+        self.repo.merge("api/y.go", "feat(api)!: y (#102)\n\nBREAKING CHANGE: do y.")
+        self.repo.tag("v0.3.0")
+        breaking.require_records("v0.3.0", "")
+        self.assertEqual(breaking.legacy_section("v0.3.0"), "")
 
     def test_docs_only_release_needs_no_record(self):
         self.repo.adopt()

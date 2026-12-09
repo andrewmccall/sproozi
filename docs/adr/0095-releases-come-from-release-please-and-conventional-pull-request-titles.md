@@ -84,7 +84,8 @@ action must be pinned by full SHA (ADR 0021).
   release-please made can publish.
 - GoReleaser builds the archives only. Its `release` and `changelog` are
   disabled, and the workflow runs it with `--skip=publish`. `publish.py`
-  keeps release-please's notes and appends a fixed install section once. It
+  keeps release-please's notes and appends, once each, the breaking changes
+  merged before this change (see below) and a fixed install section. It
   then uploads the verified assets into release-please's draft, compares the
   hashes of what it uploaded and publishes the draft. So each part has one
   owner: release-please owns the version, the tag, `CHANGELOG.md` and the
@@ -163,12 +164,21 @@ record no longer lives in a tag.
 **Merges from before this change.** Commits whose tree has no
 `release-please-config.json` predate the convention. They have no record in
 their own message, and release-please cannot read their footers, because
-their subjects are not conventional. If such commits changed the API or the
-install, the guard requires a record in the draft notes. Its refusal lists the
-`BREAKING CHANGE:` footers it found in that history, so the owner can carry
-them into the notes. This applies to the first release only. Between v0.2.6
-and this change there are two such footers: the per-namespace login claims
-and the remote executor's version-2 work records.
+their subjects are not conventional. They keep the rule they were merged
+under: a `BREAKING CHANGE:` footer anywhere in their history in the release
+covers every change they made to the API or the install, and with none the
+guard refuses as before. `publish.py` carries the full text of each such
+footer into the notes, under "Breaking changes merged before this changelog",
+and the release pull request's status names them. Only footers from that
+older history count: a footer on a later merge says nothing about the older
+changes. This applies to the first release only. Between v0.2.6 and this
+change there are two such footers: the per-namespace login claims and the
+remote executor's version-2 work records.
+
+Corrected 2026-12-09: as first merged, this rule refused the older merges
+until the owner pasted their footers into the draft notes by hand, which kept
+the release pull request's status red. The footers now cover them and reach
+the notes automatically, as the rule before this change did.
 
 ### The first release
 
@@ -182,9 +192,9 @@ and the remote executor's version-2 work records.
   `commit-search-depth` is raised to 2,000, so a busy release cycle is not cut
   short silently.
 - So the first changelog lists only merges after this change. Older
-  conventional subjects were branch fragments, and older footers are covered
-  by the bootstrap rule above. The owner summarises earlier changes in the
-  draft notes.
+  conventional subjects were branch fragments, and older footers reach the
+  notes through the rule above. The owner may summarise earlier changes in
+  the draft notes.
 - `release-as: 0.3.0` makes the first release a minor one, because it carries
   breaking changes. Otherwise a first `fix` would propose 0.2.7. The setting
   is for one release only. [`release_as.py`](../../hack/release/release_as.py)
