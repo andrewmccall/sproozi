@@ -197,6 +197,11 @@ verify-workflow-fixtures: ## Run offline Python and shell regressions for fixtur
 	bash hack/demo/run-test.sh
 	bash hack/demo/install-kubectl-test.sh
 
+.PHONY: verify-formal
+verify-formal: $(LOCALBIN) ## Model-check the managed-session stop protocol with the checksum-pinned TLC: current main passes, every replayed bug fails. CI.
+	bash hack/verify/install-tla2tools.sh "$(LOCALBIN)/tla2tools.jar"
+	bash hack/verify/formal/run.sh "$(LOCALBIN)/tla2tools.jar"
+
 .PHONY: verify-protocol
 verify-protocol: protocol-tools ## Run the pinned gh/git protocol fixtures; zero matched or skipped tests fail. CI.
 	export PATH="$(abspath $(LOCALBIN)/protocol):$$PATH"; SPROOZI_PROTOCOL_FIXTURE=1 hack/verify/go-test-required.sh ./internal/endpoints/github '^(TestPinnedGitReceivePackProtocolFixture|TestPinnedGHPRCreateStartsWithGraphQL|TestPinnedGHAPICreatesPRUsingBoundedREST|TestInspectReceivePack.*|TestParsePushCommands.*|TestGraphQL.*|TestPackage.*)$$'

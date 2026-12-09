@@ -17,6 +17,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
+	"github.com/andrewmccall/sproozi/internal/testutil/lifecycletest"
 )
 
 // endEvents keeps the audit events end writes.
@@ -271,28 +272,23 @@ func TestEndRefusesUndeclaredAndRepeatedEndings(t *testing.T) {
 	})
 }
 
-// A call moves only by callTransitions; an undeclared event is refused and
-// leaves the phase.
+// The model call's table passes the checks every lifecycle table shares (ADR
+// 0058): nothing leaves callEnded, so a call is settled and recorded at most
+// once, and every phase reaches it. A call moves only by callTransitions; an
+// undeclared event is refused and leaves the phase.
 func TestCallTransitionsAreDeclared(t *testing.T) {
-	want := map[callEvent]map[callPhase]callPhase{
-		eventWrote:    {callAdmitted: callWritten},
-		eventAnswered: {callAdmitted: callRelaying, callWritten: callRelaying},
-		eventSettled:  {callAdmitted: callSettled, callWritten: callSettled, callRelaying: callSettled},
-		eventEnded:    {callSettled: callEnded},
-	}
-	for _, event := range []callEvent{eventWrote, eventAnswered, eventSettled, eventEnded} {
-		for _, from := range []callPhase{callAdmitted, callWritten, callRelaying, callSettled, callEnded} {
+	lifecycletest.Check(t, lifecycletest.Table[callPhase, callEvent]{
+		Name:     "model call",
+		States:   []callPhase{callAdmitted, callWritten, callRelaying, callSettled, callEnded},
+		Initial:  []callPhase{callAdmitted},
+		Moves:    callTransitions,
+		Terminal: []callPhase{callEnded},
+		Apply: func(from callPhase, event callEvent) (callPhase, error) {
 			c := &modelCall{phase: from}
 			err := c.move(event)
-			to, declared := want[event][from]
-			switch {
-			case declared && (err != nil || c.phase != to):
-				t.Errorf("%s from %s: phase=%s err=%v, want %s", event, from, c.phase, err, to)
-			case !declared && (err == nil || c.phase != from):
-				t.Errorf("%s from %s: phase=%s err=%v, want refused", event, from, c.phase, err)
-			}
-		}
-	}
+			return c.phase, err
+		},
+	})
 }
 
 // refusedFallback is what a refused ending falls back to, by phase, before

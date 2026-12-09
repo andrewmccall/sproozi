@@ -124,5 +124,7 @@ jobs:
           python3 hack/mcp_tools_test.py
       - name: Run offline fixture and script regressions
         run: make verify-workflow-fixtures
+      - name: Model-check the stop protocol with the pinned TLC
+        run: make verify-formal
       - name: Verify documentation
         run: make verify-docs

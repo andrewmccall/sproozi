@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/testutil/lifecycletest"
 )
 
 const (
@@ -167,44 +169,44 @@ func TestChatGPTRecoversAfterTheHold(t *testing.T) {
 	}
 }
 
-// TestRefreshTransitions: every declared move, and an undeclared one leaves
-// the record unchanged. Guards: refreshTransitions, apply and check.
+// TestRefreshTransitions: the refresh record's table passes the checks every
+// lifecycle table shares (ADR 0058), and its apply makes every declared move,
+// with the failure each event carries, and refuses every other, leaving the
+// record unchanged. Ready is where it rests; refused leaves only by a new
+// sign-in. Its hold is not a deadline: admit only waits it out. A failure
+// whose kind contradicts the event, and a record whose structure contradicts
+// its state, fail check. Guards: refreshTransitions, apply and check.
 func TestRefreshTransitions(t *testing.T) {
 	transient, refusal := &RefreshError{cause: "c"}, &RefreshError{Refused: true, cause: "c"}
 	held := refreshRecord{state: refreshHeld, of: fixtureSession(), until: time.Now().Add(time.Second), err: transient}
 	refused := refreshRecord{state: refreshRefused, of: fixtureSession(), err: refusal}
+	in := map[refreshState]refreshRecord{refreshReady: {}, refreshHeld: held, refreshRefused: refused}
+	carries := map[refreshEvent]*RefreshError{eventFailed: transient, eventRefused: refusal}
+	lifecycletest.Check(t, lifecycletest.Table[refreshState, refreshEvent]{
+		Name:    "chatgpt refresh",
+		States:  []refreshState{refreshReady, refreshHeld, refreshRefused},
+		Initial: []refreshState{refreshReady},
+		Moves:   refreshTransitions,
+		Settled: []refreshState{refreshReady},
+		Apply: func(from refreshState, event refreshEvent) (refreshState, error) {
+			record := in[from]
+			err := record.apply(event, fixtureSession(), carries[event], time.Now())
+			switch {
+			case err != nil && (record.until != in[from].until || record.err != in[from].err):
+				t.Errorf("%s from %s: refused but changed the record to %+v", event, from, record)
+			case err == nil && record.check() != nil:
+				t.Errorf("%s from %s: %+v fails check: %v", event, from, record, record.check())
+			}
+			return record.current(), err
+		},
+	})
 	for _, tc := range []struct {
-		from    refreshRecord
 		event   refreshEvent
 		failure *RefreshError
-		want    refreshState // "" when the move is refused
-	}{
-		{refreshRecord{}, eventRefreshed, nil, refreshReady},
-		{held, eventRefreshed, nil, refreshReady},
-		{refused, eventRefreshed, nil, ""},
-		{refreshRecord{}, eventFailed, transient, refreshHeld},
-		{held, eventFailed, transient, refreshHeld},
-		{refused, eventFailed, transient, ""},
-		{refreshRecord{}, eventRefused, refusal, refreshRefused},
-		{held, eventRefused, refusal, refreshRefused},
-		{refused, eventRefused, refusal, ""},
-		{refreshRecord{}, eventSignedIn, nil, ""},
-		{held, eventSignedIn, nil, refreshReady},
-		{refused, eventSignedIn, nil, refreshReady},
-		// A failure whose kind contradicts the event fails check.
-		{refreshRecord{}, eventFailed, refusal, ""},
-		{refreshRecord{}, eventRefused, transient, ""},
-	} {
-		record := tc.from
-		err := record.apply(tc.event, fixtureSession(), tc.failure, time.Now())
-		if tc.want == "" {
-			if err == nil || record.current() != tc.from.current() || record.until != tc.from.until || record.err != tc.from.err {
-				t.Errorf("%s from %s: applied (%v), now %+v", tc.event, tc.from.current(), err, record)
-			}
-			continue
-		}
-		if err != nil || record.current() != tc.want || record.check() != nil {
-			t.Errorf("%s from %s = %s, %v", tc.event, tc.from.current(), record.current(), err)
+	}{{eventFailed, refusal}, {eventRefused, transient}} {
+		record := refreshRecord{}
+		if err := record.apply(tc.event, fixtureSession(), tc.failure, time.Now()); err == nil || record.current() != refreshReady {
+			t.Errorf("%s with a contradicting failure: applied (%v), now %+v", tc.event, err, record)
 		}
 	}
 	for _, bad := range []refreshRecord{

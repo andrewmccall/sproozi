@@ -59,10 +59,14 @@ def records_none(message):
     return bool(NONE.search(normalise(message)))
 
 
-def footer_text(message):
-    """The first paragraph of a "BREAKING CHANGE:" footer, or ""."""
-    match = re.search(r"(?m)^BREAKING[ -]CHANGE:[ \t]*(.*(?:\n(?!\n).*)*)", normalise(message))
-    return " ".join(match.group(1).split()) if match else ""
+def breaking_footer(message):
+    """The whole text of a "BREAKING CHANGE:" footer, up to the next trailer or the end, or "".
+
+    The footer says what operators must do, so it is published whole; a
+    trailer such as "Co-Authored-By:" ends it.
+    """
+    match = re.search(r"(?ms)^BREAKING[ -]CHANGE:[ \t]*(.*?)(?=^[A-Za-z-]+: |\Z)", normalise(message))
+    return match.group(1).strip() if match else ""
 
 
 def has_record(message):
