@@ -82,10 +82,14 @@ The **Pull request title** check is not a required status check. Making it
 one would block release-please's own pull request, which gets no CI because
 `GITHUB_TOKEN` opens it, unless release-please runs with a GitHub App token.
 
-Renovate is not configured on `main`; its onboarding pull request adds
-`renovate.json`. When you merge it, retitle it, for example
-`chore(deps): configure Renovate`, and add `"semanticCommits": "enabled"`, so
-its pull requests get conventional titles. Dependabot is not configured.
+Renovate's pull requests get conventional titles from
+[`renovate.json`](../../renovate.json) (ADR 0096): `fix(deps)` for an update
+a release ships, `ci(deps)` for actions and `chore(deps)` otherwise. Retitle
+one whose type is wrong, for example a test-only Go module that got `fix`.
+Renovate never touches `api/`, `config/` or `examples/`, so its pull requests
+need no breaking-change record. If release notes in its description start a
+paragraph with a type, such as `fix:`, the check refuses it; reword that
+paragraph. Dependabot is not configured.
 
 ## How a release happens
 

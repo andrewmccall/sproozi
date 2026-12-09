@@ -233,6 +233,7 @@ unchanged.
 | [0093](0093-the-controller-releases-sandbox-objects-of-deleted-runs.md) | The controller releases the sandbox objects of a run that is gone, its cleanup finalizer removed or the run deleted while the controller was down: `ReleaseDeletedRun` reads the run from the identity labels it wrote, releases only on a live NotFound or a replaced UID, reuses the finalizer's release and leaves the writer fence; its triggers are the run's delete event, the ServiceAccount informer's first list and deleting-Pod events, with no timer. An admission policy that refuses removing the finalizer is rejected for now. |
 | [0094](0094-the-agent-containers-pid-1-reaps-and-the-supervisor-is-its-child.md) | Extends ADR 0072. On Linux the agent container's PID 1 starts the supervisor again as its only child, forwards the signals it stops on, continues it when stopped, reaps every orphan and exits with its status; `checkpoint hold` reaps in place. Container commands, images and `VerifyManaged` are unchanged. The harness can now kill or stop its supervisor: killed, the visit ends as a crash; stopped, it is continued at once. |
 | [0095](0095-releases-come-from-release-please-and-conventional-pull-request-titles.md) | Replaces ADR 0089, whose release gate it keeps. release-please owns the version, the `v*` tag, `CHANGELOG.md` and the notes, from conventional pull request titles that become merge commit subjects; merging its release pull request drafts the release and dispatches **Releases** on the tag, and no tag push starts it. `release-checks` waits up to 90 minutes for the tagged commit's own runs. GoReleaser only builds; `publish.py` uploads into the draft. Every merge that changes `api/`, `config/` or `examples/` records `BREAKING CHANGE:` or `Breaking-Change: none` in its description, checked on the pull request, on the release pull request and at publish; the draft notes take the record when a merge lacks one. |
+| [0096](0096-renovate-proposes-dependency-updates.md) | Partly replaces ADR 0021, whose pins and code-owner review stand. The Renovate app proposes dependency updates as pull requests, configured in `renovate.json`, and nothing merges itself. Titles are conventional: `fix(deps)` for what a release ships (root Go modules, the `hack/clients` pins and the native image's base), `ci(deps)` for actions and `chore(deps)` otherwise. Actions stay pinned by SHA and images by digest. The Go toolchain pin moves by hand. Renovate never touches `api/`, `config/` or `examples/`. npm releases wait three days. |
 
 ## Reserved numbers
 
@@ -241,7 +242,7 @@ These numbers belong to records that are not on `main` yet. Do not use them.
 | Number | Record |
 | --- | --- |
 | 0055 | Release Please, proposed on an unmerged branch; superseded by ADR 0095, which chose merge commits and pull request titles over its squash merges. |
-| 0059 | Renovate proposes pin updates, in a change based on main. |
+| 0059 | Renovate proposes pin updates, proposed on an unmerged branch; superseded by ADR 0096, which starts from Renovate's recommended preset with conventional titles. |
 
 ## Removed
 
