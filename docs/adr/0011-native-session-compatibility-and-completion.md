@@ -300,6 +300,23 @@ leaf, and replaying the hooks completes the task's turn only for the matching
 task. A Claude Code remote executor now accepts tasks (ADR 0057, "Claude
 tasks on the cluster"); a Kind run of one end to end is still to be recorded.
 
+Corrected 2026-12-09: Claude Code 2.1.337 writes an `api-request-route`
+metadata row before each request, naming the request's `provider` and
+`credential`. The adapter rejected it as a broken primary chain, so after a
+completed turn the supervisor reported `journal_primary_chain_invalid` and
+`sproozi stop` waited until it timed out. The `Stop` hook itself arrived and
+was accepted. The adapter now accepts the row when the provider is
+`anthropic` (the gateway's route, with Claude Code's own sign-in, `login`, or
+the placeholder `key`) or `customEndpoint` (the transcript capture's local
+provider). A cloud provider or any other credential stays unsupported. The
+row is metadata outside the primary chain and grants nothing. The pinned
+2.1.337 fixtures replace the 2.1.318 hook fixtures. The 2.1.318 transcripts
+stay as regression fixtures, because checkpoints that client captured must
+still restore after the pin moves. Evidence: `make verify-claude-remote-kind`
+with 2.1.337 timed out at the first stop before the change, as CI did on the
+Renovate bump. The sandbox's `native-session status` showed the accepted
+`Stop` and the rejected transcript.
+
 An unattended task also has to start. In a fresh home Claude Code 2.1.318 and
 2.1.325 show a confirmation of `bypassPermissions` mode before submitting the
 launch's prompt, and nobody answers it on a remote task. They ignore and drop

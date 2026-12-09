@@ -17,9 +17,10 @@ Each scenario writes the transcript `claude-<version>-<scenario>.jsonl` to
 
 ## Regenerate
 
-The fixtures come from the pinned client, Claude Code 2.1.318
-(`hack/clients/claude-code/package-lock.json`). Install that version, then run
-from the repository root:
+The fixtures come from the pinned client, Claude Code 2.1.337
+(`hack/clients/claude-code/package-lock.json`). The previous pin's
+transcripts (2.1.318) stay, because checkpoints that client captured must
+still restore. Install the pinned version, then run from the repository root:
 
 ```bash
 python3 hack/verify/claude-transcripts/capture.py --claude "$(command -v claude)" \
