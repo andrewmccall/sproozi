@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/google/uuid"
@@ -59,6 +61,9 @@ func (c *Coordinator) Create(first Launch, input []byte, session string) (Record
 		Operations:       []Operation{{ID: first.OperationID, Destination: first.Placement, Launch: &first, Stage: stagePrepare}}}
 	if err = c.admit(r, evCreate); err != nil {
 		return Record{}, err
+	}
+	if roomToStart(r) != nil {
+		return Record{}, errFirstVisitRoom
 	}
 	if first.CheckpointDigest == "" {
 		r.Workspace, err = c.retainWorkspace(first.ExecutionID, input)
@@ -135,6 +140,13 @@ func (c *Coordinator) Move(ctx context.Context, id, operationID, destination str
 		// Nothing runs and nothing may start: refuse before recording intent.
 		return r, ErrDeadlinePassed
 	}
+	if r.Active == nil && spendable(r.Remaining) != nil {
+		// Nothing runs and its allowance can start nothing: refuse before
+		// recording intent, as a start that ended does (ADR 0067).
+		ended := refusedSpent()
+		ended.Ended = true
+		return r, ended
+	}
 	// The move's visit carries the execution's arguments; refuse them before
 	// recording intent, so the session can still be stopped and removed.
 	if err = harness.ValidateNativeArgs(r.Harness, r.HarnessArgs); err != nil {
@@ -145,14 +157,22 @@ func (c *Coordinator) Move(ctx context.Context, id, operationID, destination str
 			return r, errors.New("session: operation ID reused")
 		}
 	}
-	if len(r.Operations) >= maxOperations {
-		return r, errors.New("session: operation retention limit reached")
-	}
 	stage := stagePrepare
 	if r.Active != nil {
 		stage = stageStop
 	}
-	r.Operations = append(r.Operations, Operation{ID: operationID, Destination: destination, Stage: stage})
+	// Refuse before recording intent unless the journal keeps room for the
+	// move and everything that can follow it, so stop, cancel and recover
+	// always commit (ADR 0058).
+	op := Operation{ID: operationID, Destination: destination, Stage: stage}
+	launch := nextLaunch(r, op)
+	launch.ProfileDigest = "sha256:" + strings.Repeat("0", 64)
+	planned := r
+	planned.Operations = append(slices.Clone(r.Operations), Operation{ID: operationID, Destination: destination, Launch: &launch})
+	if roomToStart(planned) != nil {
+		return r, errMoveRoom
+	}
+	r.Operations = append(r.Operations, op)
 	r.PendingOperation = operationID
 	if err = c.commit(&r, evMove); err != nil {
 		return r, err
@@ -310,7 +330,9 @@ func (c *Coordinator) abandon(ctx context.Context, r Record, index int, refused 
 		return r, err
 	}
 	if refused != nil {
-		return r, &StartRefused{Reason: refused.Reason, Ended: true}
+		ended := *refused
+		ended.Ended = true
+		return r, &ended
 	}
 	return r, ErrDeadlinePassed
 }
@@ -454,6 +476,12 @@ func (c *Coordinator) commitStopped(r Record, s Stopped) (string, Checkpoint, er
 	cp, err := c.commitCheckpoint(r.ID, s.Checkpoint, r.Harness, thread, s.CheckpointDigest)
 	return thread, cp, err
 }
+
+// nextLaunch is the launch of move op's destination visit, continuing r.
+func nextLaunch(r Record, op Operation) Launch {
+	return Launch{Harness: r.Harness, ExecutionID: r.ID, OperationID: op.ID, AllocationID: uuid.NewString(), Epoch: r.Epoch + 1, Placement: op.Destination, ThreadID: r.ThreadID, InstructionDigest: r.InstructionDigest, IncludeIgnored: append([]string(nil), r.IncludeIgnored...), HarnessArgs: append([]string(nil), r.HarnessArgs...), Login: r.Login, Deadline: r.Deadline, Allowances: cloneAllowances(r.Remaining), CheckpointDigest: r.Checkpoint.Metadata.SHA256}
+}
+
 func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index int) (Record, error) {
 	op := &r.Operations[index]
 	if op.Stage == stagePrepare {
@@ -469,9 +497,15 @@ func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index in
 			if !r.hasCheckpoint() && r.Workspace == "" {
 				return r, errors.New("session: execution has no checkpoint to move")
 			}
+			// The stop that began this move may have spent the allowance:
+			// no destination can start, and drive ends the move before any
+			// placement is asked to prepare it.
+			if spendable(r.Remaining) != nil {
+				return r, refusedSpent()
+			}
 			// Without a kept conversation the visit starts again from the
 			// retained workspace, with no thread or checkpoint.
-			launch := Launch{Harness: r.Harness, ExecutionID: r.ID, OperationID: op.ID, AllocationID: uuid.NewString(), Epoch: r.Epoch + 1, Placement: op.Destination, ThreadID: r.ThreadID, InstructionDigest: r.InstructionDigest, IncludeIgnored: append([]string(nil), r.IncludeIgnored...), HarnessArgs: append([]string(nil), r.HarnessArgs...), Login: r.Login, Deadline: r.Deadline, Allowances: cloneAllowances(r.Remaining), CheckpointDigest: r.Checkpoint.Metadata.SHA256}
+			launch := nextLaunch(r, *op)
 			digest, err := c.retainProfile(r.ID)
 			if err != nil {
 				return r, fmt.Errorf("session: profile: %w", err)
@@ -487,8 +521,8 @@ func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index in
 		if err := validateLaunchArgs(*op.Launch); err != nil {
 			return r, err
 		}
-		if err := spendable(op.Launch.Allowances); err != nil {
-			return r, err
+		if spendable(op.Launch.Allowances) != nil {
+			return r, refusedSpent()
 		}
 		p, ok := c.placement(op.Destination)
 		if !ok {

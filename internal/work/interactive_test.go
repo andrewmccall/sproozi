@@ -1,4 +1,3 @@
-//nolint:goconst // Test identity values remain literal inputs.
 package work
 
 import (
@@ -146,6 +145,40 @@ func TestInteractiveSessionRunsUntilItsOwnerStopsIt(t *testing.T) {
 	defer p.mu.Unlock()
 	if p.stops != 1 {
 		t.Fatalf("stop replay stopped again: %d", p.stops)
+	}
+}
+
+// A stop of a stopped session reports it stopped and binds nothing, so any
+// number of them succeed and leave the session's operations for resume. It
+// still clears the session's recorded problem, as every stop does.
+func TestStopsOfAStoppedSessionKeepSucceeding(t *testing.T) {
+	t.Parallel()
+	c, _ := fixture(t)
+	o := openOwner(t, c)
+	v := startInteractive(t, o, interactiveRequest())
+	if _, err := o.Stop(t.Context(), v.ID, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := o.read(v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stops := 1; stops <= maxOperations; stops++ {
+		stopped, err := o.Stop(t.Context(), v.ID, uuid.NewString())
+		if err != nil || stopped.Phase != PhaseRetained {
+			t.Fatalf("stop %d of a stopped session: %+v %v (code %s)", stops, stopped, err, code(err))
+		}
+	}
+	after, err := o.read(v.ID)
+	if err != nil || len(after.Operations) != len(before.Operations) {
+		t.Fatalf("stops of a stopped session bound %d operations: %v", len(after.Operations)-len(before.Operations), err)
+	}
+	o.setProblem(v.ID, problemExpired)
+	if stopped, err := o.Stop(t.Context(), v.ID, uuid.NewString()); err != nil || stopped.Problem != "" {
+		t.Fatalf("stop of a stopped session kept its problem: %q %v", stopped.Problem, err)
+	}
+	if _, err = o.Resume(t.Context(), v.ID, uuid.NewString(), ""); err != nil {
+		t.Fatalf("resume after stops of a stopped session: %v (code %s)", err, code(err))
 	}
 }
 

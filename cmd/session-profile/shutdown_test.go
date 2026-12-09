@@ -18,8 +18,10 @@ func TestShutdownWaitsForAStopInFlight(t *testing.T) {
 	ctx, done := stops.Detach(context.Background())
 	finished := make(chan struct{})
 	go func() {
-		defer close(finished)
+		// done runs last, after finished is closed: shutdown returns once
+		// done has run, and the check below must then find finished closed.
 		defer done()
+		defer close(finished)
 		select {
 		case <-time.After(200 * time.Millisecond):
 		case <-ctx.Done():

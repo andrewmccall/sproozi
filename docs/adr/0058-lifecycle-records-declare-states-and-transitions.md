@@ -597,7 +597,7 @@ file. Records the code wrote before still load.
 
 - Implementation: `internal/session/phase.go`, `internal/session/coordinator.go`,
   `internal/session/cancel.go`, `internal/session/finalize.go`,
-  `internal/session/store.go`, `internal/session/remove.go`,
+  `internal/session/store.go`, `internal/session/room.go`, `internal/session/remove.go`,
   `internal/session/home/exits.go`, `internal/session/home/remove.go`,
   `internal/session/home/phase.go`, `internal/session/home/reconcile.go`,
   `cmd/sproozi/output.go`, `internal/deadline`,
@@ -650,3 +650,56 @@ already active. A move of an idle execution after its deadline is refused
 before anything is recorded. One test now checks that every phase has an exit
 the deadline never refuses, and that every phase without cancellation intent
 can reach `idle` without cancelling.
+
+## Later correction (2026-12-05)
+
+The execution journal is written whole, and `save` refuses a record larger
+than the 1 MiB `load` reads. Its only other guard counted operations, at
+most 1000. Each move adds about three copies of its launch (the operation's,
+the visit's and its receipt's), so with one allowance the byte bound came at
+about move 434, with 32 allowances with long names at about move 39, and with the most and
+longest harness arguments at the first move. A move past it had already
+recorded its intent and often stopped the source, then failed a later write:
+the execution stayed `preparing`, `activating`, `stopping` or `cancelling`,
+and every `recover`, `stop` and `cancel` failed the same write.
+
+The execution journal now keeps the reserve the certificate store keeps
+(the 2026-11-17 correction above), sized for each execution. `Create` and
+`Move`, the operations that start work, are refused with `ErrJournalFull`
+before they record anything unless the record could also keep everything
+that can follow: a running source's stop, the destination's preparation and
+activation, its stop and a cancellation, each ended visit with a receipt for
+every allowance and the largest exit report, and the operation for that
+stop, plus 4096 bytes for fields rewritten in place. The size comes from the
+execution's own next launch, since harness arguments alone can make a
+launch about 256 KiB. `Move` is also refused when one operation would be
+left, so a stop of the active writer always has its own. `Finalize`,
+`Cancel` and `Recover` are never checked: the room they need was kept when
+their visit started. With one allowance the refusal now comes at about move
+410. With one allowance, a first visit starts with at most about 240 KiB of
+harness arguments in all and moves once with at most about 128 KiB (253777
+and 141008 bytes measured), so the 64 arguments of 4096 bytes each that
+argument validation still accepts are refused at `Create`.
+A refused move leaves the execution running, and the reply names `stop` and
+then `resume`, which continues the session in a new execution with its own
+journal.
+
+`finalize` from `idle` is no longer declared: a stop of an idle execution
+records nothing and returns it unchanged.
+
+A journal an earlier release moved past the reserve ends as its last
+write left it, which varies with the record's exact size. If that write was
+the move's launch, the execution is `preparing` with no launch: `recover`
+fails the same write, `stop` and `move` reply that the move requires
+recovery, and `cancel` ends it. So it was in the test runs with one
+allowance and with large arguments, and for the first move of an execution with
+the most and longest harness arguments. Any other phase, such as
+`activating` in the tested 32-allowance journal, or `stopping` when a stop
+near the bound did not fit, needs a write that does not fit; no command
+ends it, and this correction adds nothing for it.
+
+Revisit when executions need more moves or longer arguments than the
+reserve leaves: each move stores its launch three times, and storing it once
+would cut that growth. The operation's copy can go as journals are read
+today, but the receipt's copy is checked on every load and needs a new
+journal version.

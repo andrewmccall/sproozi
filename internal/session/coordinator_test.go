@@ -292,6 +292,18 @@ type fakePlacement struct {
 func newPlacement(data []byte, digest string) *fakePlacement {
 	return &fakePlacement{data: data, digest: digest, records: map[string]Observation{}, charge: budget.TrustedUsage{Units: visitUnits, CostMicros: visitCost}}
 }
+
+// usage is a sealed receipt's usage for l: the charge for testCapability and
+// none for every other capability l grants.
+func (p *fakePlacement) usage(l Launch) map[string]budget.TrustedUsage {
+	usage := map[string]budget.TrustedUsage{testCapability: p.charge}
+	for name := range l.Allowances {
+		if name != testCapability {
+			usage[name] = budget.TrustedUsage{}
+		}
+	}
+	return usage
+}
 func (p *fakePlacement) Prepare(_ context.Context, l Launch, data []byte) (Incarnation, error) {
 	p.prepareCalls++
 	if p.refuse != nil {
@@ -376,7 +388,7 @@ func (p *fakePlacement) Stop(_ context.Context, l Launch, i Incarnation) (Stoppe
 		return *o.Stopped, nil
 	}
 	p.stopped++
-	r := &Receipt{Launch: l, Incarnation: i, Usage: map[string]budget.TrustedUsage{testCapability: p.charge}}
+	r := &Receipt{Launch: l, Incarnation: i, Usage: p.usage(l)}
 	if p.corruptReceipt != nil {
 		p.corruptReceipt(r)
 	}
@@ -408,7 +420,7 @@ func (p *fakePlacement) Abort(_ context.Context, l Launch, i Incarnation) (Obser
 	o.State = PlacementStopped
 	o.Stopped = nil
 	if p.abortSealed {
-		receipt := &Receipt{Launch: l, Incarnation: i, Usage: map[string]budget.TrustedUsage{testCapability: p.charge}}
+		receipt := &Receipt{Launch: l, Incarnation: i, Usage: p.usage(l)}
 		o.Stopped = &Stopped{Launch: l, Incarnation: i, ActualStopped: true, ThreadID: l.ThreadID, Receipt: receipt}
 	}
 	p.records[l.AllocationID] = o

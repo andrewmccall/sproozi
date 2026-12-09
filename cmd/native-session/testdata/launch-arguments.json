@@ -306,7 +306,7 @@
       "resume",
       "01234567-89ab-cdef-0123-456789abcdef"
     ],
-    "validate": ""
+    "validate": "harness argument \"-mx\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -558,7 +558,7 @@
       "resume",
       "01234567-89ab-cdef-0123-456789abcdef"
     ],
-    "validate": ""
+    "validate": "harness argument \"-cmodel=x\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -608,7 +608,7 @@
       "resume",
       "01234567-89ab-cdef-0123-456789abcdef"
     ],
-    "validate": ""
+    "validate": "harness argument \"-c=model=x\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -712,7 +712,7 @@
       "resume",
       "01234567-89ab-cdef-0123-456789abcdef"
     ],
-    "validate": "harness argument \"-c=model_provider=x\" is refused: Sproozi sets \"model_provider\" for codex sessions; remove it"
+    "validate": "harness argument \"-c=model_provider=x\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -1651,7 +1651,7 @@
       "--resume",
       "01234567-89ab-cdef-0123-456789abcdef"
     ],
-    "validate": ""
+    "validate": "harness argument \"-mx\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -1806,7 +1806,7 @@
       "--resume",
       "01234567-89ab-cdef-0123-456789abcdef"
     ],
-    "validate": ""
+    "validate": "harness argument \"-cmodel=x\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -1837,7 +1837,7 @@
       "--resume",
       "01234567-89ab-cdef-0123-456789abcdef"
     ],
-    "validate": ""
+    "validate": "harness argument \"-c=model=x\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -1901,7 +1901,7 @@
       "--resume",
       "01234567-89ab-cdef-0123-456789abcdef"
     ],
-    "validate": ""
+    "validate": "harness argument \"-c=model_provider=x\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -2476,7 +2476,7 @@
       "configured-model",
       "-mx"
     ],
-    "validate": ""
+    "validate": "harness argument \"-mx\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -2571,7 +2571,7 @@
       "configured-model",
       "-cmodel=x"
     ],
-    "validate": ""
+    "validate": "harness argument \"-cmodel=x\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -2590,7 +2590,7 @@
       "configured-model",
       "-c=model=x"
     ],
-    "validate": ""
+    "validate": "harness argument \"-c=model=x\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -2611,7 +2611,7 @@
       "-c",
       "-mx"
     ],
-    "validate": ""
+    "validate": "harness argument \"-mx\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [
@@ -2630,7 +2630,7 @@
       "configured-model",
       "-c=model_provider=x"
     ],
-    "validate": ""
+    "validate": "harness argument \"-c=model_provider=x\" is refused: Sproozi judges each short option on its own; write each as a separate argument and give a value as the next argument (\"-a -b\", not \"-ab\"; \"-m NAME\", not \"-mNAME\")"
   },
   {
     "args": [

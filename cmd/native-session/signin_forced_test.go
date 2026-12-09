@@ -58,13 +58,12 @@ func TestHalfWrittenLoginIsNeverShared(t *testing.T) {
 }
 
 // Copilot writes config.json with a header of comment lines; that is still
-// a whole login.
+// a whole login, and its sign-in is shared.
 func TestCommentedCopilotConfigIsShared(t *testing.T) {
-	l := signedIn(t)
-	commented := "// Copilot settings\n// Do not edit\n{\n  \"logged_in_users\": [{\"login\": \"octocat\"}]\n}\n"
-	write(t, l.native, commented)
+	l := copilotLaunched(t, copilotStore(t, ""))
+	write(t, l.native, copilotSignedIn)
 	syncAll(t, l)
-	if content(t, l.stored) != commented {
+	if tokenOf(t, l.stored) != "gho_one" {
 		t.Fatalf("the store holds %q", content(t, l.stored))
 	}
 }

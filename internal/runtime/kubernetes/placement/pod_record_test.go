@@ -163,7 +163,7 @@ func reading(t *testing.T, pod *corev1.Pod) string {
 // reading of the Pod.
 func TestPodReadingsMatchTheRecordedTable(t *testing.T) {
 	t.Parallel()
-	lines := make([]string, 0, 2400)
+	var lines []string
 	containers := readingContainers()
 	for _, agent := range containers {
 		for _, capture := range containers[:5] {

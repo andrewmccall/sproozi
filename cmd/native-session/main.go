@@ -22,6 +22,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/reaper"
 	"github.com/google/uuid"
 )
 
@@ -115,21 +116,34 @@ var forcedStopWait = 3 * time.Second
 // submitted just before the gate whose native record has not appeared yet.
 var turnlessSettle = 2 * time.Second
 
+// serveCommand runs the supervisor.
+const serveCommand = "serve"
+
+// stopSignals are the signals that tell the supervisor to stop its harness.
+var stopSignals = []os.Signal{syscall.SIGTERM, syscall.SIGINT}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == serveCommand {
+		// As the container's PID 1, start serve again as its only child and
+		// reap what the container re-parents to PID 1 (ADR 0094).
+		if code, init := reaper.RunInit(stopSignals...); init {
+			os.Exit(code)
+		}
+	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 func run(args []string) error {
-	if len(args) == 3 && args[0] == "serve" && args[1] == "--config" && args[2] == configPath {
+	if len(args) == 3 && args[0] == serveCommand && args[1] == "--config" && args[2] == configPath {
 		c, err := loadConfig(configPath)
 		if err != nil {
 			return err
 		}
 		return serve(c, false)
 	}
-	if len(args) == 4 && args[0] == "serve" && args[1] == "--bootstrap" && args[2] == "--deadline" {
+	if len(args) == 4 && args[0] == serveCommand && args[1] == "--bootstrap" && args[2] == "--deadline" {
 		until, err := deadline.Parse(args[3])
 		if err != nil || until.Passed(time.Now()) {
 			return errors.New("bootstrap requires a future absolute deadline or none")
@@ -186,7 +200,7 @@ func serve(c config, bootstrap bool) error {
 		return err
 	}
 	s := newServer(c, bootstrap)
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, cancel := signal.NotifyContext(context.Background(), stopSignals...)
 	defer cancel()
 	go func() {
 		select {

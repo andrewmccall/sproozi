@@ -28,6 +28,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	model "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 )
@@ -530,30 +531,24 @@ func withCacheWrites(start string, fiveMinutes, oneHour int64) string {
 // rate of 2 and the given 1 hour rate, in dollars per million tokens; a zero
 // rate is one the price does not state.
 func cacheWritePricing(oneHour int64) *model.PricingTable {
-	table := anthropicFixturePricing()
-	for name, price := range table.Models {
-		price.CacheWrite5mMicrosPerMillionTokens, price.CacheWrite1hMicrosPerMillionTokens = 2_000_000, oneHour
-		table.Models[name] = price
-	}
-	return table
+	rates := anthropicFixtureRates()
+	rates.CacheWrite5mMicrosPerMillionTokens, rates.CacheWrite1hMicrosPerMillionTokens = 2_000_000, oneHour
+	return fixturePricing(rates)
 }
 
 // pricingWithout is the fixture model's price with one category's rate left
 // out: "input", "cacheRead" or "output".
 func pricingWithout(category string) *model.PricingTable {
-	table := anthropicFixturePricing()
-	for name, price := range table.Models {
-		switch category {
-		case "input":
-			price.InputMicrosPerMillionTokens = 0
-		case "cacheRead":
-			price.CachedInputMicrosPerMillionTokens = 0
-		case "output":
-			price.OutputMicrosPerMillionTokens = 0
-		}
-		table.Models[name] = price
+	rates := anthropicFixtureRates()
+	switch category {
+	case "input":
+		rates.InputMicrosPerMillionTokens = 0
+	case "cacheRead":
+		rates.CachedInputMicrosPerMillionTokens = 0
+	case "output":
+		rates.OutputMicrosPerMillionTokens = 0
 	}
-	return table
+	return fixturePricing(rates)
 }
 
 func gzipped(text string) string {
@@ -696,8 +691,8 @@ func TestModelOutcomesAreRecorded(t *testing.T) {
 		return settleFailingLedger{Ledger: budget.NewMemoryLedger(), err: errors.New("ledger down")}
 	}
 	priced := func(_ *caseRun, c *model.HandlerConfig) {
-		c.Pricing = &model.PricingTable{Models: map[string]model.ModelPrice{"test": {
-			InputMicrosPerMillionTokens: 1, CachedInputMicrosPerMillionTokens: 1, OutputMicrosPerMillionTokens: 1}}}
+		c.Pricing = &model.PricingTable{Models: map[string]price.Price{"test": price.New(price.Rates{
+			InputMicrosPerMillionTokens: 1, CachedInputMicrosPerMillionTokens: 1, OutputMicrosPerMillionTokens: 1})}}
 	}
 	var pipe *io.PipeWriter
 	send := func(run *caseRun, events ...string) {
@@ -794,7 +789,7 @@ func TestModelOutcomesAreRecorded(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
-		{name: "row 4/openai ledger unavailable reported as exhaustion", path: chatPath, body: chatBody,
+		{name: "row 4/openai ledger unavailable", path: chatPath, body: chatBody,
 			ledger: func() budget.Ledger { return failingLedger{} }},
 
 		// Forward before the response (rows 5-12).
@@ -1156,43 +1151,31 @@ func TestModelOutcomesAreRecorded(t *testing.T) {
 			body: anthropicStreamRequest, limits: cappedCost,
 			config: func(_ *caseRun, c *model.HandlerConfig) { c.Pricing = pricingWithout("cacheRead") },
 			client: respond(http.StatusOK, eventStream, anthropicStream)},
-		{name: "row 26/anthropic stream under a cost cap, no input rate, after message_start, workload left", anthropic: true,
+		// Without an input rate the request bytes cannot be priced, so the call
+		// is unbounded, and message_start's input is usage the price cannot
+		// price: the call is cut there.
+		{name: "row 24/anthropic stream under a cost cap, no input rate, cut at message_start", anthropic: true,
 			body: anthropicStreamRequest, limits: cappedCost, client: pipeClient(eventStream, &pipe),
 			config: func(_ *caseRun, c *model.HandlerConfig) { c.Pricing = pricingWithout("input") },
 			drive: func(run *caseRun) {
 				send(run, anthropicEvents[0])
-				run.writer.waitFor(t, "message_start")
-				run.cancel()
+				run.writer.waitFor(t, "budget_error")
 			}},
-		{name: "row 26/anthropic stream under a cost cap, no input rate, after message_delta, workload left", anthropic: true,
-			body: anthropicStreamRequest, limits: cappedCost, client: pipeClient(eventStream, &pipe),
-			config: func(_ *caseRun, c *model.HandlerConfig) { c.Pricing = pricingWithout("input") },
-			drive: func(run *caseRun) {
-				send(run, anthropicEvents[0], anthropicEvents[len(anthropicEvents)-2])
-				run.writer.waitFor(t, "message_delta")
-				run.cancel()
-			}},
-		{name: "row 26/anthropic stream under a cost cap, no input rate, completed", anthropic: true,
+		{name: "row 24/anthropic stream under a cost cap, no input rate, whole stream sent", anthropic: true,
 			body: anthropicStreamRequest, limits: cappedCost,
 			config: func(_ *caseRun, c *model.HandlerConfig) { c.Pricing = pricingWithout("input") },
 			client: respond(http.StatusOK, eventStream, anthropicStream)},
-		{name: "row 26/anthropic stream under a cost cap, no output rate, after message_start, workload left", anthropic: true,
+		// Without an output rate the output bound cannot be priced, so the call
+		// is unbounded, and message_start's output token is usage the price
+		// cannot price: the call is cut there.
+		{name: "row 24/anthropic stream under a cost cap, no output rate, cut at message_start", anthropic: true,
 			body: anthropicStreamRequest, limits: cappedCost, client: pipeClient(eventStream, &pipe),
 			config: func(_ *caseRun, c *model.HandlerConfig) { c.Pricing = pricingWithout("output") },
 			drive: func(run *caseRun) {
 				send(run, anthropicEvents[0])
-				run.writer.waitFor(t, "message_start")
-				run.cancel()
+				run.writer.waitFor(t, "budget_error")
 			}},
-		{name: "row 26/anthropic stream under a cost cap, no output rate, after message_delta, workload left", anthropic: true,
-			body: anthropicStreamRequest, limits: cappedCost, client: pipeClient(eventStream, &pipe),
-			config: func(_ *caseRun, c *model.HandlerConfig) { c.Pricing = pricingWithout("output") },
-			drive: func(run *caseRun) {
-				send(run, anthropicEvents[0], anthropicEvents[len(anthropicEvents)-2])
-				run.writer.waitFor(t, "message_delta")
-				run.cancel()
-			}},
-		{name: "row 26/anthropic stream under a cost cap, no output rate, completed", anthropic: true,
+		{name: "row 24/anthropic stream under a cost cap, no output rate, whole stream sent", anthropic: true,
 			body: anthropicStreamRequest, limits: cappedCost,
 			config: func(_ *caseRun, c *model.HandlerConfig) { c.Pricing = pricingWithout("output") },
 			client: respond(http.StatusOK, eventStream, anthropicStream)},

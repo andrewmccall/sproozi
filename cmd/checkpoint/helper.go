@@ -20,6 +20,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
+	"github.com/andrewmccall/sproozi/internal/reaper"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
@@ -120,6 +121,10 @@ func hold(until deadline.Deadline) error {
 	if until.Passed(time.Now()) {
 		return errors.New("checkpoint helper deadline expired")
 	}
+	// As the container's PID 1, reap what the commands run in the container
+	// leave behind, such as a detached Git; hold starts no process of its
+	// own (ADR 0094).
+	reaper.ReapOrphans()
 	if err := os.Mkdir(helperDirectory, 0700); err != nil {
 		return err
 	}

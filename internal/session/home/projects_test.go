@@ -1,4 +1,3 @@
-//nolint:goconst // Keep independent literal behavior expectations.
 package home
 
 import (

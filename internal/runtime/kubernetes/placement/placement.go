@@ -71,7 +71,7 @@ type Config struct {
 	MaxDuration        time.Duration
 	MaxCheckpointBytes int64
 	// Log, when set, receives a line for each stop that discards what its
-	// visit's harness did (ADR 0062).
+	// visit's harness did (ADR 0083).
 	Log io.Writer
 }
 
@@ -229,9 +229,6 @@ func inc(r registry.Record) session.Incarnation {
 }
 func account(r registry.Record, name api.CapabilityKind) budget.AccountKey {
 	return budget.AccountKey(budget.Account(r.RunUID, string(name)))
-}
-func (p *Placement) liveProfile(ctx context.Context, l session.Launch) (map[api.CapabilityKind]api.EndpointBudget, error) {
-	return p.liveProfileInput(ctx, l, false)
 }
 
 // liveProfileInput checks l against the live template and policy: the caller,

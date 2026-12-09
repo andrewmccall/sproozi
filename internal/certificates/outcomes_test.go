@@ -261,7 +261,7 @@ func describeCluster(t *testing.T, client *fake.Clientset, servingBefore []byte)
 // adopted ADR 0058's pattern; each later difference is a deliberate change
 // in its own commit.
 func TestReconcileOutcomesMatchTheRecordedTable(t *testing.T) {
-	lines := make([]string, 0, 128)
+	var lines []string
 	for _, state := range secretStates() {
 		c, built := setup(t)
 		state.build(t, c, built)

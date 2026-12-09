@@ -3,6 +3,11 @@
 Status: accepted
 Date: 2026-11-17
 
+Extended 2026-12-05 by [ADR 0087](0087-a-remote-session-the-executor-keeps-always-has-an-exit.md):
+the remote executor's catalogue applies the same rule to a session started
+under a harness, placement name, instructions or template the executor no
+longer has. It refuses new work and never blocks reads or ends.
+
 ## Problem and constraints
 
 The remote executor keeps one private file per Kubernetes visit, the

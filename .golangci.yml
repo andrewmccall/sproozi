@@ -17,7 +17,6 @@ linters:
     - modernize
     - misspell
     - nakedret
-    - prealloc
     - revive
     - staticcheck
     - unconvert
@@ -57,6 +56,11 @@ linters:
           - dupl
           - lll
         path: internal/*
+      # Repeated strings in tests are fixtures; naming them was mechanical
+      # churn, while goconst's one real find was in production code (4795e444).
+      - linters:
+          - goconst
+        path: _test\.go$
     paths:
       - third_party$
       - builtin$

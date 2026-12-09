@@ -1,4 +1,3 @@
-//nolint:goconst // Keep independent literal behavior expectations.
 package main
 
 import (
@@ -459,6 +458,30 @@ func TestRemoteResumeUsesANewOperation(t *testing.T) {
 	code, _, errOut := runCLI("resume", "4215", "--remote", "-d", "--operation", op)
 	if code != 1 || !strings.Contains(errOut, "repeat the command with --operation "+op) {
 		t.Fatalf("lost resume %d: %s", code, errOut)
+	}
+}
+
+// A cancel the cluster refused has a known outcome, so it gets no retry hint;
+// an unknown outcome's hint checks the same cluster, not this machine.
+func TestRemoteCancelRetriesOnlyAnUnknownOutcomeOnTheSameCluster(t *testing.T) {
+	for _, refusal := range []struct {
+		status int
+		body   string
+	}{{http.StatusConflict, `{"error":"conflict"}`}, {http.StatusForbidden, `{"error":"denied"}`}} {
+		f := serveFakeExecutor(t, interactiveView(work.PhaseRetained))
+		f.reply("cancel", answerStatus(refusal.status, refusal.body))
+		code, _, errOut := runCLI("cancel", remoteTestID, "--remote")
+		if code != 1 || strings.Contains(errOut, "outcome is unknown") || strings.Contains(errOut, "--operation") {
+			t.Errorf("refused cancel (HTTP %d) exited %d: %s", refusal.status, code, errOut)
+		}
+	}
+	f := serveFakeExecutor(t, interactiveView(work.PhaseRetained))
+	f.reply("cancel", answerStatus(http.StatusServiceUnavailable, `{"error":"unavailable"}`))
+	op := uuid.NewString()
+	code, _, errOut := runCLI("cancel", remoteTestID, "--remote", "--operation", op)
+	if code != 1 || !strings.Contains(errOut, `check with "sproozi status `+remoteTestID+` --remote"`) ||
+		!strings.Contains(errOut, "repeat the command with --operation "+op) {
+		t.Errorf("lost cancel exited %d: %s", code, errOut)
 	}
 }
 

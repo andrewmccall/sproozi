@@ -30,7 +30,11 @@ decided.
 ## Tested versions
 
 The repository's Kind checks use Kubernetes 1.33.1. This is a tested baseline,
-not a compatibility claim for every Kubernetes version. The demo tools image
+not a compatibility claim for every Kubernetes version. The controller needs
+Kubernetes 1.32 or later: admission selects AgentRuns by `status.phase`, a
+CRD selectable field, which is generally available from 1.32. An API server
+without selectable fields refuses that selection, and every queued run then
+stays `Queued` while the controller logs the refusal. The demo tools image
 uses kubectl 1.34.1; check the
 [kubectl version skew policy](https://kubernetes.io/releases/version-skew-policy/#kubectl)
 against your cluster.

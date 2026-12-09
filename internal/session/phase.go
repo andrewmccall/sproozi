@@ -90,7 +90,8 @@ const (
 	evCreate event = "create"
 	// evMove begins a move: stop the writer, or prepare when none runs.
 	evMove event = "move"
-	// evFinalize begins a stop that starts no destination.
+	// evFinalize begins a stop of the active writer that starts no
+	// destination. A stop of an idle execution records nothing.
 	evFinalize event = "finalize"
 	// evStopped: Stop fenced the writer and its sealed receipt was retained.
 	evStopped event = "stopped"
@@ -142,7 +143,7 @@ type rule struct {
 var transitions = map[event]rule{
 	evCreate:   {refusedAfterDeadline: true, to: map[Phase]Phase{phaseNone: PhasePreparing}},
 	evMove:     {to: map[Phase]Phase{PhaseIdle: PhasePreparing, PhaseActive: PhaseStopping}},
-	evFinalize: {to: map[Phase]Phase{PhaseIdle: PhaseIdle, PhaseActive: PhaseStopping}},
+	evFinalize: {to: map[Phase]Phase{PhaseActive: PhaseStopping}},
 	evStopped: {to: map[Phase]Phase{
 		PhaseStopping: PhasePreparing, PhaseUnknownStop: PhasePreparing, PhaseUnknownUsage: PhasePreparing}},
 	evStopUnproven: {to: map[Phase]Phase{

@@ -127,7 +127,7 @@ func TestDeadlineRaisedAfterAnOwnExitLeavesItTheHarnessesOwn(t *testing.T) {
 // reply was read (handle's reply grace). An exit watcher that takes to its
 // lock after the stop settled the exit must not conclude: the supervisor
 // would exit and could cut the reply, which on Kubernetes counts as an exit
-// (ADR 0062).
+// (ADR 0083).
 func TestExitWatcherDoesNotConcludeAGracefulStop(t *testing.T) {
 	completedCodexTurn(t)
 	for range 5 {
