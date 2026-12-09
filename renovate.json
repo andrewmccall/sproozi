@@ -6,6 +6,7 @@
     "docker:pinDigests"
   ],
   "semanticCommits": "enabled",
+  "postUpdateOptions": ["gomodTidy"],
   "ignorePaths": [
     "**/node_modules/**",
     "**/bower_components/**",
