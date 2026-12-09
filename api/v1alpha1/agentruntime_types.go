@@ -18,7 +18,6 @@ package v1alpha1
 
 import (
 	"fmt"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/nativeconfig"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -125,7 +125,7 @@ func validateRuntimeVolume(v corev1.Volume) error {
 	if v.DownwardAPI != nil {
 		sources++
 	}
-	if sources != 1 || !reflect.DeepEqual(v.VolumeSource, approved) {
+	if sources != 1 || !equality.Semantic.DeepEqual(v.VolumeSource, approved) {
 		return fmt.Errorf("volume %q uses an unapproved source", v.Name)
 	}
 	if v.EmptyDir != nil && (v.EmptyDir.SizeLimit == nil || v.EmptyDir.SizeLimit.Sign() <= 0) {
@@ -183,8 +183,6 @@ func forbiddenPodSecurity(p corev1.PodSpec) bool {
 		*p.AutomountServiceAccountToken ||
 		p.SecurityContext != nil && len(p.SecurityContext.Sysctls) > 0
 }
-
-func boolPtr(v bool) *bool { return &v }
 
 // AgentRuntimeSpec defines the administrator-owned configuration for a Sandbox.
 type AgentRuntimeSpec struct {
@@ -245,10 +243,14 @@ type RuntimeClientConfig struct {
 // /etc/sproozi/sign-in/KEY and, with Env, also set as that environment
 // variable. Claims gives each named login its own PersistentVolumeClaim,
 // mounted read-write, whose login file the supervisor keeps in step with the
-// harness's while it runs, so every session of one login shares it (ADR 0049).
+// harness's while it runs, so every session of one login in the runtime's
+// namespace shares it (ADRs 0049 and 0084).
 type RuntimeSignIn struct {
+	// SecretName names a Secret in sproozi-agents. It must start with the
+	// runtime's namespace and a dot, such as team-a.claude-sign-in, so that
+	// no other namespace's runtime can mount it (ADR 0084).
 	// +optional
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +kubebuilder:validation:MaxLength=253
 	SecretName string `json:"secretName,omitempty"`
 	// +optional
@@ -256,8 +258,9 @@ type RuntimeSignIn struct {
 	// +kubebuilder:validation:MaxLength=253
 	Key string `json:"key,omitempty"`
 	// Claims keeps each named login of the harness in its own
-	// PersistentVolumeClaim, sproozi-login-<harness>-<login>, which the
-	// controller creates in sproozi-agents on first use and never deletes.
+	// PersistentVolumeClaim, <namespace>.sproozi-login-<harness>-<login>,
+	// which the controller creates in sproozi-agents on first use and never
+	// deletes. Runtimes in other namespaces use other claims (ADR 0084).
 	// +optional
 	Claims *RuntimeLoginClaims `json:"claims,omitempty"`
 	// Env names an environment variable for the sign-in, such as

@@ -1,4 +1,4 @@
-// Package session retains trusted remote execution registration and fencing.
+// Package registry retains trusted remote execution registration and fencing.
 // Only the remote executor may write this store. Native workers, checkpoints
 // and Run annotations do not supply authority. Callers confirm restoration,
 // native-container termination and ledger seals before recording those effects.
@@ -61,18 +61,6 @@ var (
 	uuidPattern         = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 )
 
-type Phase string
-
-const (
-	Creating  Phase = "creating"
-	Bound     Phase = "bound"
-	Prepared  Phase = "prepared"
-	Active    Phase = "active"
-	Stopping  Phase = "stopping"
-	Stopped   Phase = "stopped"
-	Cancelled Phase = "cancelled"
-)
-
 // Reference identifies the registry incarnation as well as the session epoch.
 // A replacement ConfigMap with the same name is a different execution record.
 type Reference struct {
@@ -92,7 +80,7 @@ type Registration struct {
 	OperationID       string                                    `json:"operationId"`
 	NativeUUID        string                                    `json:"nativeUuid"`
 	InstructionDigest string                                    `json:"instructionDigest"`
-	OriginalDeadline  time.Time                                 `json:"originalDeadline"`
+	OriginalDeadline  time.Time                                 `json:"originalDeadline,omitzero"`
 	TemplateName      string                                    `json:"templateName"`
 	Ceilings          map[api.CapabilityKind]api.EndpointBudget `json:"ceilings"`
 	WorkspaceDigest   string                                    `json:"workspaceDigest,omitempty"`
@@ -177,10 +165,14 @@ func (s *Store) Create(ctx context.Context, registration Registration) (Record, 
 	if !apierrors.IsNotFound(err) {
 		return Record{}, err
 	}
-	if !registration.OriginalDeadline.After(s.now()) {
-		return Record{}, ErrExpired
+	state := stored{Version: 1, Registration: storedRegistration{Registration: registration}, Phase: phaseNone}
+	if err = state.admit(evCreate, s.now()); err != nil {
+		return Record{}, err
 	}
-	document, err := encode(stored{Version: 1, Registration: storedRegistration{Registration: registration}, Phase: Creating})
+	if err = state.apply(evCreate); err != nil {
+		return Record{}, err
+	}
+	document, err := encode(state)
 	if err != nil {
 		return Record{}, err
 	}
@@ -221,6 +213,27 @@ func (s *Store) Get(ctx context.Context, ref Reference) (Record, error) {
 	return record, err
 }
 
+// Lookup reads the registration for an intended run by name, for a caller
+// that lost the reference its own Create returned. It returns ErrGone when
+// none exists. The caller must still check the record is the intent it holds.
+func (s *Store) Lookup(ctx context.Context, intendedRunName string) (Record, error) {
+	var cm corev1.ConfigMap
+	if err := s.kube.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: NameForRun(intendedRunName)}, &cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return Record{}, ErrGone
+		}
+		return Record{}, err
+	}
+	record, err := read(&cm)
+	if err != nil {
+		return Record{}, err
+	}
+	if record.IntendedRunName != intendedRunName {
+		return Record{}, ErrConflict
+	}
+	return record, nil
+}
+
 func (s *Store) BindRun(ctx context.Context, ref Reference, runUID string) (Record, error) {
 	if !validUID(runUID) {
 		return Record{}, fmt.Errorf("invalid run UID")
@@ -229,16 +242,22 @@ func (s *Store) BindRun(ctx context.Context, ref Reference, runUID string) (Reco
 		if r.RunUID == runUID {
 			return nil
 		}
-		if r.Phase != Creating || r.RunUID != "" {
+		if err := r.admit(evBindRun, s.now()); err != nil {
+			return err
+		}
+		if r.RunUID != "" {
 			return ErrConflict
 		}
-		r.RunUID, r.Phase = runUID, Bound
-		return nil
+		r.RunUID = runUID
+		return r.apply(evBindRun)
 	})
 }
 
 // BindPod records an observed exact Pod before restore. Bound remains inert:
 // observation does not imply a successful checkpoint or enable gateway access.
+// A preparation cancelled before its Pod was bound also records a Pod that
+// appears afterwards, so the placement can fence that exact Pod; Cancelled
+// grants nothing either way.
 func (s *Store) BindPod(ctx context.Context, ref Reference, podUID string) (Record, error) {
 	if !validUID(podUID) {
 		return Record{}, fmt.Errorf("invalid pod UID")
@@ -247,11 +266,14 @@ func (s *Store) BindPod(ctx context.Context, ref Reference, podUID string) (Reco
 		if r.PodUID == podUID {
 			return nil
 		}
-		if r.Phase != Bound || r.PodUID != "" {
+		if err := r.admit(evBindPod, s.now()); err != nil {
+			return err
+		}
+		if r.PodUID != "" || r.Phase == Cancelled && r.RunUID == "" {
 			return ErrConflict
 		}
 		r.PodUID = podUID
-		return nil
+		return r.apply(evBindPod)
 	})
 }
 
@@ -262,30 +284,33 @@ func (s *Store) Prepared(ctx context.Context, ref Reference, podUID string) (Rec
 		return Record{}, fmt.Errorf("invalid pod UID")
 	}
 	return s.change(ctx, ref, func(r *stored) error {
-		if r.PodUID == podUID && r.Phase != Bound {
+		// A replay after the restore succeeded. A cancelled record may carry a
+		// Pod it never restored into (BindPod), so it is never a replay.
+		if r.PodUID == podUID && r.Phase != Bound && r.Phase != Cancelled {
 			return nil
 		}
-		if r.Phase != Bound || r.PodUID != "" && r.PodUID != podUID {
+		if err := r.admit(evPrepared, s.now()); err != nil {
+			return err
+		}
+		if r.PodUID != "" && r.PodUID != podUID {
 			return ErrConflict
 		}
-		r.PodUID, r.Phase = podUID, Prepared
-		return nil
+		r.PodUID = podUID
+		return r.apply(evPrepared)
 	})
 }
 
 func (s *Store) Activate(ctx context.Context, ref Reference) (Record, error) {
 	return s.change(ctx, ref, func(r *stored) error {
-		if !r.Registration.OriginalDeadline.After(s.now()) {
-			return ErrExpired
-		}
+		// A replay records an outcome that already happened, so the deadline
+		// does not refuse it (ADR 0058).
 		if r.Phase == Active {
 			return nil
 		}
-		if r.Phase != Prepared {
-			return ErrConflict
+		if err := r.admit(evActivate, s.now()); err != nil {
+			return err
 		}
-		r.Phase = Active
-		return nil
+		return r.apply(evActivate)
 	})
 }
 
@@ -303,11 +328,14 @@ func (s *Store) BindNative(ctx context.Context, ref Reference, nativeUUID string
 		if r.Registration.NativeUUID == nativeUUID {
 			return nil
 		}
-		if r.Registration.NativeUUID != "" || r.Phase != Active {
+		if err := r.admit(evBindNative, s.now()); err != nil {
+			return err
+		}
+		if r.Registration.NativeUUID != "" {
 			return ErrConflict
 		}
 		r.Registration.NativeUUID = nativeUUID
-		return nil
+		return r.apply(evBindNative)
 	})
 }
 
@@ -316,21 +344,24 @@ func (s *Store) Stop(ctx context.Context, ref Reference) (Record, error) {
 		if r.Phase == Stopping || r.Phase == Stopped {
 			return nil
 		}
-		if r.Phase != Active {
-			return ErrConflict
+		if err := r.admit(evStop, s.now()); err != nil {
+			return err
 		}
-		r.Phase = Stopping
-		return nil
+		return r.apply(evStop)
 	})
 }
 
 func (s *Store) Cancel(ctx context.Context, ref Reference) (Record, error) {
 	return s.change(ctx, ref, func(r *stored) error {
+		// A stopped registration is settled: its stop already ended the
+		// execution and retained its receipt, so there is nothing to cancel.
 		if r.Phase == Cancelled || r.Phase == Stopped {
 			return nil
 		}
-		r.Phase = Cancelled
-		return nil
+		if err := r.admit(evCancel, s.now()); err != nil {
+			return err
+		}
+		return r.apply(evCancel)
 	})
 }
 
@@ -339,7 +370,7 @@ func (s *Store) Cancel(ctx context.Context, ref Reference) (Record, error) {
 func (s *Store) CompleteStop(ctx context.Context, ref Reference, checkpointDigest string, seals map[api.CapabilityKind]budget.TrustedUsage) (Record, error) {
 	return s.change(ctx, ref, func(r *stored) error {
 		receipt := &StopReceipt{CheckpointDigest: checkpointDigest, Seals: seals}
-		if err := validateReceipt(receipt, r.Registration.Ceilings); err != nil {
+		if err := validateStopReceipt(receipt, r.Registration.Registration); err != nil {
 			return err
 		}
 		if r.Phase == Stopped {
@@ -348,19 +379,32 @@ func (s *Store) CompleteStop(ctx context.Context, ref Reference, checkpointDiges
 			}
 			return nil
 		}
-		if r.Phase != Stopping {
-			return ErrConflict
+		if err := r.admit(evCompleteStop, s.now()); err != nil {
+			return err
 		}
-		r.Receipt, r.Phase = receipt, Stopped
-		return nil
+		r.Receipt = receipt
+		return r.apply(evCompleteStop)
 	})
 }
 
 // CompleteCancel retains trusted seals after the placement revoked access and
 // physically fenced the exact bound Pod. Cancellation requires no new checkpoint.
+//
+// Invariant: a cancellation receipt is sealed only after the writer was
+// proven fenced (the placement's fenceCancelled calls this only once it saw
+// the native container end, or the Pod never scheduled). The placement
+// relies on it: a cancelled registration with a receipt proves the fence
+// even when the executor's own record of it was lost (ADR 0066). Never call
+// this before the fence is proven.
 func (s *Store) CompleteCancel(ctx context.Context, ref Reference, seals map[api.CapabilityKind]budget.TrustedUsage) (Record, error) {
 	return s.change(ctx, ref, func(r *stored) error {
-		if r.Phase != Cancelled || r.RunUID == "" || r.PodUID == "" {
+		// The receipt replay follows admission: only a cancelled record may
+		// hold a cancellation receipt, and a turnless stop's receipt would
+		// otherwise compare equal.
+		if err := r.admit(evCompleteCancel, s.now()); err != nil {
+			return err
+		}
+		if r.RunUID == "" || r.PodUID == "" {
 			return ErrConflict
 		}
 		receipt := &StopReceipt{Seals: seals}
@@ -374,7 +418,7 @@ func (s *Store) CompleteCancel(ctx context.Context, ref Reference, seals map[api
 			return nil
 		}
 		r.Receipt = receipt
-		return nil
+		return r.apply(evCompleteCancel)
 	})
 }
 
@@ -479,7 +523,7 @@ func validateRegistration(r Registration) error {
 	}
 	if !identifier.MatchString(r.Principal) || !identifier.MatchString(r.SessionID) || !identifier.MatchString(r.OperationID) || r.Epoch == 0 ||
 		!digestPattern.MatchString(r.InstructionDigest) ||
-		r.OriginalDeadline.IsZero() || r.OriginalDeadline.Location() != time.UTC || len(validation.IsDNS1123Subdomain(r.TemplateName)) != 0 ||
+		r.OriginalDeadline.Location() != time.UTC || len(validation.IsDNS1123Subdomain(r.TemplateName)) != 0 ||
 		len(validation.IsDNS1123Subdomain(r.IntendedRunName)) != 0 || len(r.Ceilings) == 0 || len(r.Ceilings) > 32 {
 		return fmt.Errorf("invalid mobility registration")
 	}
@@ -529,10 +573,7 @@ func validateStored(r stored) error {
 		return fmt.Errorf("invalid mobility phase")
 	}
 	if r.Phase == Stopped {
-		if !uuidPattern.MatchString(r.Registration.NativeUUID) {
-			return fmt.Errorf("stopped execution has no native identity")
-		}
-		return validateReceipt(r.Receipt, r.Registration.Ceilings)
+		return validateStopReceipt(r.Receipt, r.Registration.Registration)
 	}
 	if r.Phase == Cancelled && r.Receipt != nil {
 		if r.RunUID == "" || r.PodUID == "" {
@@ -546,11 +587,27 @@ func validateStored(r stored) error {
 	return nil
 }
 
-func validateReceipt(r *StopReceipt, ceilings map[api.CapabilityKind]api.EndpointBudget) error {
-	if r == nil || !digestPattern.MatchString(r.CheckpointDigest) {
+// validateStopReceipt keeps a graceful stop's outcomes explicit. A resumed
+// visit always keeps a checkpoint of its conversation, a new one or the one
+// it started from. Only a first visit, from a Git workspace, may stop without
+// one, and then its workspace input is the execution's state: a turnless one
+// with no native identity bound (ADR 0032), or one whose harness exited
+// without proving the conversation it bound (ADR 0083).
+func validateStopReceipt(r *StopReceipt, registration Registration) error {
+	if r == nil {
 		return fmt.Errorf("incomplete mobility stop receipt")
 	}
-	return validateSeals(r.Seals, ceilings)
+	first := registration.WorkspaceDigest != ""
+	turnless := first && registration.NativeUUID == ""
+	switch {
+	case turnless && r.CheckpointDigest != "":
+		return fmt.Errorf("turnless stop receipt names a checkpoint")
+	case !turnless && !uuidPattern.MatchString(registration.NativeUUID):
+		return fmt.Errorf("stopped execution has no native identity")
+	case r.CheckpointDigest == "" && !first, r.CheckpointDigest != "" && !digestPattern.MatchString(r.CheckpointDigest):
+		return fmt.Errorf("incomplete mobility stop receipt")
+	}
+	return validateSeals(r.Seals, registration.Ceilings)
 }
 
 func validateCancellationReceipt(r *StopReceipt, ceilings map[api.CapabilityKind]api.EndpointBudget) error {
@@ -583,7 +640,7 @@ func validateNativeInput(r Registration) error {
 			return err
 		}
 	}
-	if utf8.RuneCountInString(r.Task) > agentcontract.MaxTaskRunes || strings.ContainsRune(r.Task, 0) || r.Task != "" && (strings.TrimSpace(r.Task) == "" || r.Harness != harness.NativeCodex) {
+	if utf8.RuneCountInString(r.Task) > agentcontract.MaxTaskRunes || strings.ContainsRune(r.Task, 0) || r.Task != "" && (strings.TrimSpace(r.Task) == "" || !r.Harness.TakesTask()) {
 		return fmt.Errorf("invalid native task")
 	}
 	if r.WorkspaceDigest != "" {

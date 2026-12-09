@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func start(t *testing.T, script string, limit int, deadline time.Time) *nativepty.Supervisor {
 	t.Helper()
 	s, err := nativepty.Start(nativepty.Launch{Executable: "/bin/sh", Args: []string{"-c", script},
-		Env: []string{"PATH=/usr/bin:/bin", "TERM=xterm"}, Dir: t.TempDir(), Deadline: deadline,
+		Env: []string{"PATH=/usr/bin:/bin", "TERM=xterm"}, Dir: testutil.PrivateDir(t), Deadline: deadline,
 		Size: nativepty.Size{Rows: 24, Columns: 80}, ReplayBytes: limit})
 	if err != nil {
 		t.Fatal(err)
@@ -182,6 +183,26 @@ func TestDetachedReaderWakesAndNewReaderReceivesOutput(t *testing.T) {
 	b := attach(t, s, first.Next)
 	write(t, b, "fresh\r")
 	until(t, b, "<fresh>")
+}
+
+// A process without a deadline that ignores its quit is forced when the
+// caller's bound passes, so the caller can bound the wait for any harness.
+func TestIgnoredQuitIsForcedWhenTheCallerGivesUp(t *testing.T) {
+	s := start(t, `stty -echo; printf 'READY\n'; exec sleep 30`, 256, time.Time{})
+	a := attach(t, s, 0)
+	until(t, a, "READY")
+	s.GateInput()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := s.QuitAfterCompletedTurn(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ignored quit: %v", err)
+	}
+	wait, done := context.WithTimeout(context.Background(), 5*time.Second)
+	defer done()
+	exit, err := s.Wait(wait)
+	if err != nil || exit.Reason != nativepty.ForcedStop {
+		t.Fatalf("ignored quit outcome: %+v %v", exit, err)
+	}
 }
 
 func TestNativeQuitRequiresInputGate(t *testing.T) {

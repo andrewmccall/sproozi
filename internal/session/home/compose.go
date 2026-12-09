@@ -34,6 +34,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	gatewaydocker "github.com/andrewmccall/sproozi/internal/gateway/docker"
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	"github.com/andrewmccall/sproozi/internal/nativeconfig"
 	"github.com/andrewmccall/sproozi/internal/pki"
@@ -80,6 +81,22 @@ func providerHosts(stack *localStack) []string {
 	return p.Hosts(credential == harness.CredentialSignIn || p.Models[0].SignedIn)
 }
 
+// sandboxProxyEnvironment points a sandbox's four proxy variables at its
+// gateway, with the sandbox's own credential in endpoint's user information,
+// and empties its NO_PROXY, so every request the harness makes goes to the
+// gateway. It is the container's environment only: the gateway's own
+// outgoing clients read this process's variables
+// (internal/gateway/upstream), and nothing passes one to the other.
+func sandboxProxyEnvironment(endpoint *url.URL) []string {
+	keys := []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"}
+	env := make([]string, 0, len(keys)+2)
+	env = append(env, "NO_PROXY=", "no_proxy=")
+	for _, key := range keys {
+		env = append(env, key+"="+endpoint.String())
+	}
+	return env
+}
+
 func (a *authority) InitializeAllocation(ctx context.Context, l session.Launch, i session.Incarnation) (runtimedocker.NativeAccess, error) {
 	token, err := a.owner.Initialize(ctx, l, i)
 	if err != nil {
@@ -91,10 +108,7 @@ func (a *authority) InitializeAllocation(ctx context.Context, l session.Launch, 
 	if err != nil {
 		return runtimedocker.NativeAccess{}, err
 	}
-	env = append(env, "NO_PROXY=", "no_proxy=")
-	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
-		env = append(env, key+"="+u.String())
-	}
+	env = append(env, sandboxProxyEnvironment(u)...)
 	capabilities := make([]api.CapabilityKind, 0, len(l.Allowances))
 	for capability := range l.Allowances {
 		capabilities = append(capabilities, api.CapabilityKind(capability))
@@ -223,6 +237,13 @@ func servingNames(c Config, stacks []*localStack) pki.Names {
 // Open constructs fixed production adapters. It performs no Docker launch or
 // inference; Serve starts the listener before any control request can activate.
 func Open(c Config, log io.Writer) (_ *Service, err error) {
+	// The gateway's outgoing clients use the proxy variables this process
+	// inherited from the command that started it; Go would ignore a value it
+	// cannot use and connect directly.
+	proxy, err := upstream.Check()
+	if err != nil {
+		return nil, fmt.Errorf("home: %w", err)
+	}
 	stacks, err := localConfigs(c)
 	if err != nil {
 		return nil, err
@@ -247,8 +268,8 @@ func Open(c Config, log io.Writer) (_ *Service, err error) {
 		return nil, err
 	}
 
-	duration, err := time.ParseDuration(c.MaxDuration)
-	if err != nil || duration <= 0 || duration > 24*time.Hour {
+	duration, err := defaultDuration(c.MaxDuration)
+	if err != nil {
 		return nil, errors.New("home: invalid duration")
 	}
 	if err = privatefs.EnsureDir(c.DockerConfig); err != nil {
@@ -263,7 +284,8 @@ func Open(c Config, log io.Writer) (_ *Service, err error) {
 		return nil, err
 	}
 	s := &Service{config: c, duration: duration, ledger: ledger, placements: map[string]session.Placement{}, log: log,
-		images: engine, sweepStop: make(chan struct{})}
+		sweepStop: make(chan struct{}), proxy: proxy}
+	s.logf("Outgoing proxy: %s\n", proxy)
 	defer func() {
 		if err != nil {
 			_ = s.Close()
@@ -335,9 +357,6 @@ func (c configuredEngine) NetworkExists(ctx context.Context, name string) (bool,
 	return engine.NetworkExists(ctx, name)
 }
 
-// CheckDocker runs CheckDocker with the service's settings and engine.
-func (s *Service) CheckDocker(ctx context.Context) error { return checkDocker(ctx, s.config, s.images) }
-
 func checkDocker(ctx context.Context, c Config, images imageResolver) error {
 	if info, err := os.Stat(c.DockerBinary); err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("home: dockerBinary %s is not a file; set it to the Docker CLI's absolute path", c.DockerBinary)
@@ -382,9 +401,6 @@ func stackDirectory(base string, index int, name string) string {
 
 func (s *Service) openStack(c Config, engine *runtimedocker.Engine, ledger *budgetfile.Ledger, stack *localStack, index int, certificate tls.Certificate, log io.Writer) (err error) {
 	s.stacks = append(s.stacks, stack)
-	if notice := mcpNotice(stack.config.Harness, c.Allowances); notice != "" && log != nil {
-		_, _ = fmt.Fprintln(log, "Notice:", notice)
-	}
 	policyConfig := c
 	policyConfig.Local = stack.config
 	policy, err := approvedPolicy(policyConfig)
@@ -401,6 +417,7 @@ func (s *Service) openStack(c Config, engine *runtimedocker.Engine, ledger *budg
 	if err != nil {
 		return err
 	}
+	stack.placement.SetLog(log)
 	s.placements[stack.config.Name] = stack.placement
 	modelConfig, err := provider(stack.gateway, stack.config.Harness)
 	if err != nil {
@@ -506,7 +523,7 @@ func provider(c GatewayConfig, kind harness.NativeKind) (model.HandlerConfig, er
 	}
 	// A model call has no whole-call timeout: it streams until its own
 	// deadline, and the model handler ends a response that goes idle.
-	result.HTTPClient = &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 45 * time.Second, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	result.HTTPClient = upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{TLS: tlsConfig, ResponseHeaderTimeout: upstream.ModelHeaderTimeout}), upstream.ClientOptions{})
 	if c.PricingFile != "" {
 		data, err = readSetting("gateway.pricingFile", c.PricingFile, 128<<10)
 		if err != nil {
@@ -526,7 +543,7 @@ func providerAuth(result model.HandlerConfig, c GatewayConfig, kind harness.Nati
 		if _, err := store.Load(context.Background()); err != nil {
 			return result, fmt.Errorf("home: gateway.providerTokenFile %s: %w; run sproozi init --chatgpt", c.ProviderTokenFile, err)
 		}
-		result.ProviderAuth = modelauth.NewChatGPT(store, &http.Client{Timeout: 30 * time.Second})
+		result.ProviderAuth = modelauth.NewChatGPT(store, modelauth.NewRefreshClient())
 		return result, nil
 	}
 	if c.ProviderTokenFile == "" {
@@ -553,74 +570,28 @@ func providerAuth(result model.HandlerConfig, c GatewayConfig, kind harness.Nati
 			"it must hold only the provider API key", c.ProviderTokenFile)
 	}
 	h, _ := harness.Managed(kind)
-	switch {
-	case c.ProviderTokenKind == modelauth.TokenMode:
+	if c.ProviderTokenKind == modelauth.TokenMode {
 		p, _ := model.ProviderFor(h.Provider(true))
 		result.ProviderAuth = modelauth.Token{Value: token, Headers: p.TokenHeaders}
-	case h.Protocol == harness.ProtocolAnthropic:
-		result.ProviderAuth = modelauth.AnthropicAPIKey{Key: token}
-	default:
-		result.ProviderAuth = modelauth.APIKey{Key: token}
+		return result, nil
 	}
+	// A key is for the provider of the harness's own protocol, which has an
+	// API authority.
+	p, _ := model.ProviderFor(h.Provider(false))
+	result.ProviderAuth = p.APIKey(token)
 	return result, nil
 }
 
-// harnessAllowances are the allowances a session of this harness receives.
-// The configured MCP servers reach only harnesses whose native clients can
-// use them, so a home with MCP allowances can still run Claude Code: its
-// sessions simply have no named MCP servers.
-func harnessAllowances(kind harness.NativeKind, all map[string]session.Allowance) map[string]session.Allowance {
-	out := maps.Clone(all)
-	if supportsNamedMCP(kind) {
-		return out
-	}
-	for name := range out {
-		if _, named := api.CapabilityKind(name).MCPServerName(); named {
-			delete(out, name)
-		}
-	}
-	return out
-}
-
-// supportsNamedMCP asks the harness package whether kind can use configured
-// MCP servers, so home follows its rule instead of restating it.
-func supportsNamedMCP(kind harness.NativeKind) bool {
-	probe := harness.NativeClientConfig{MCPGateway: "https://sproozi-mcp.invalid", MCPServers: []string{"probe"}}
-	return probe.Validate(kind) == nil
-}
-
-// mcpNotice names the MCP allowances a harness's sessions do not receive, or "".
-func mcpNotice(kind harness.NativeKind, all map[string]session.Allowance) string {
-	if supportsNamedMCP(kind) {
-		return ""
-	}
-	var names []string
-	for name := range all {
-		if _, named := api.CapabilityKind(name).MCPServerName(); named {
-			names = append(names, name)
-		}
-	}
-	if len(names) == 0 {
-		return ""
-	}
-	slices.Sort(names)
-	return fmt.Sprintf("%s sessions get no configured MCP servers (%s): named MCP servers need Codex or Copilot; "+
-		"start a session with --harness codex or --harness copilot to use them", kind, strings.Join(names, ", "))
-}
-
 func approvedPolicy(c Config) (api.AgentPolicySpec, error) {
-	policy := api.AgentPolicySpec{Budgets: map[api.CapabilityKind]api.EndpointBudget{}}
-	if supportsNamedMCP(c.Local.Harness) {
-		policy.MCPServers = c.Gateway.MCPPolicy
-	}
+	policy := api.AgentPolicySpec{Budgets: map[api.CapabilityKind]api.EndpointBudget{}, MCPServers: c.Gateway.MCPPolicy}
 	if err := nativeScopes(c, &policy); err != nil {
 		return api.AgentPolicySpec{}, err
 	}
-	for name, a := range harnessAllowances(c.Local.Harness, c.Allowances) {
-		if !a.Units.Bounded || a.Units.Value <= 0 || a.CostMicros.Value < 0 || a.CostMicros.Bounded && a.CostMicros.Value == 0 || !a.CostMicros.Bounded && a.CostMicros.Value != 0 {
-			return api.AgentPolicySpec{}, errors.New("home: finite positive unit ceilings required")
-		}
+	for name, a := range c.Allowances {
 		capability := api.CapabilityKind(name)
+		if !a.Valid(capability) {
+			return api.AgentPolicySpec{}, errors.New("home: positive unit ceilings required, except for model inference")
+		}
 		_, mcpCapability := capability.MCPServerName()
 		if capability != api.CapabilityModelInference && !mcpCapability && !slices.Contains(configuredNative(c), capability) {
 			return api.AgentPolicySpec{}, errors.New("home: capability lacks configured gateway")
@@ -727,7 +698,7 @@ func nativeServices(c Config, certificate tls.Certificate, target *gatewaydocker
 		if err != nil {
 			return err
 		}
-		client := &http.Client{Timeout: 120 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		client := upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{TLS: &tls.Config{MinVersion: tls.VersionTLS12}}), upstream.ClientOptions{Timeout: upstream.CallTimeout})
 		provider, err := githubgateway.NewAppTokenProvider(github.AppID, github.InstallationID, key, client)
 		if err != nil {
 			return err
@@ -754,11 +725,10 @@ func nativeServices(c Config, certificate tls.Certificate, target *gatewaydocker
 		if err != nil {
 			return err
 		}
-		client, err := rest.HTTPClientFor(&rest.Config{Host: kube.UpstreamURL, BearerToken: credential, TLSClientConfig: rest.TLSClientConfig{CAData: ca}, Timeout: 120 * time.Second, Proxy: func(*http.Request) (*url.URL, error) { return nil, nil }})
+		client, err := upstream.NewKubernetesClient(&rest.Config{Host: kube.UpstreamURL, BearerToken: credential, TLSClientConfig: rest.TLSClientConfig{CAData: ca}}, upstream.ClientOptions{Timeout: 120 * time.Second})
 		if err != nil {
 			return err
 		}
-		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		target.Kubernetes = &kubernetesgateway.HandlerConfig{Upstream: endpoint, Client: client, MaxResponseBytes: 8 << 20, MaxWatchSeconds: 300}
 	}
 	return nil

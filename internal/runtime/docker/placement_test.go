@@ -65,6 +65,8 @@ type fakeContainer struct {
 	}
 	nativeState harness.NativeState
 	configured  []byte
+	// logs is the container's output, where the supervisor's exit report is.
+	logs []byte
 }
 type fakeDocker struct {
 	containers                               map[string]*fakeContainer
@@ -72,10 +74,21 @@ type fakeDocker struct {
 	next                                     int
 	capture                                  []byte
 	failStop, failCapture, failActivationAck bool
-	failRemove                               bool
-	rejectNativeActivation                   bool
-	quiesceAcknowledgesOnly                  bool
-	lostQuiesceAck                           bool
+	// captureExit makes the capture helper end with that code;
+	// captureFrom runs the helper's capture on a fixture state instead.
+	captureExit int
+	// cliFails makes the docker CLI itself fail the capture with code 1.
+	cliFails bool
+	// failLogs makes reading a container\'s output fail.
+	failLogs                bool
+	captureFrom             func(context.Context) ([]byte, error)
+	failRemove              bool
+	rejectNativeActivation  bool
+	quiesceAcknowledgesOnly bool
+	lostQuiesceAck          bool
+	// lostFinishAck makes the helper end on finish and the exec then fail,
+	// as a docker exec does when the container's main process exits first.
+	lostFinishAck bool
 	// turnless makes the supervisor report a first visit with no native
 	// conversation and stop it without one.
 	turnless       bool
@@ -248,6 +261,11 @@ func (f *fakeDocker) containerCommand(args []string) ([]byte, error) {
 	switch args[1] {
 	case "inspect":
 		return json.Marshal([]any{c})
+	case "logs":
+		if f.failLogs {
+			return nil, errors.New("docker logs unavailable")
+		}
+		return c.logs, nil
 	case "start":
 		c.State.Running = true
 		c.State.Status = "running"
@@ -256,6 +274,11 @@ func (f *fakeDocker) containerCommand(args []string) ([]byte, error) {
 	case "stop":
 		if f.failStop {
 			return nil, errors.New("engine stop failed")
+		}
+		if c.State.Running {
+			// A supervisor stopped from outside reports why, as the real
+			// one does on SIGTERM.
+			c.logs = append(c.logs, []byte(harness.NativeExitReportPrefix+`{"code":-1,"cause":"terminated"}`+"\n")...)
 		}
 		c.State.Running = false
 		c.State.Status = exitedStatus
@@ -273,6 +296,19 @@ func (f *fakeDocker) containerCommand(args []string) ([]byte, error) {
 	}
 	return nil, errors.New("unexpected fixture operation")
 }
+
+// finish ends the helper container c, as the helper does on finish, and
+// reports what the exec does.
+func (f *fakeDocker) finish(c *fakeContainer) error {
+	c.State.Running = false
+	c.State.Status = exitedStatus
+	c.State.Pid = 0
+	if f.lostFinishAck {
+		return exitCoded(137)
+	}
+	return nil
+}
+
 func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byte) ([]byte, error) {
 	c := f.containers[args[2]]
 	if c == nil || !c.State.Running {
@@ -290,12 +326,22 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 			if f.failCapture {
 				return nil, errors.New("capture failed")
 			}
+			if f.cliFails {
+				return nil, cliFailure{}
+			}
+			if f.captureExit != 0 {
+				return nil, exitCoded(f.captureExit)
+			}
+			if f.captureFrom != nil {
+				data, err := f.captureFrom(ctx)
+				if err != nil {
+					return nil, exitCoded(checkpoint.CaptureExitCode(err))
+				}
+				return data, nil
+			}
 			return f.capture, nil
 		case "finish":
-			c.State.Running = false
-			c.State.Status = exitedStatus
-			c.State.Pid = 0
-			return nil, nil
+			return nil, f.finish(c)
 		}
 	}
 	switch op {
@@ -357,7 +403,7 @@ type fakeAuthority struct {
 	active, revoked, bound bool
 	sealFail               bool
 	init, activate, seals  int
-	activateErr            error
+	activateErr, revokeErr error
 }
 
 func (a *fakeAuthority) InitializeAllocation(context.Context, session.Launch, session.Incarnation) (NativeAccess, error) {
@@ -376,6 +422,12 @@ func (a *fakeAuthority) Activate(context.Context, session.Launch, session.Incarn
 	return nil
 }
 func (a *fakeAuthority) Revoke(context.Context, session.Launch, session.Incarnation) error {
+	if a.init == 0 {
+		return ErrGrantMissing
+	}
+	if a.revokeErr != nil {
+		return a.revokeErr
+	}
 	a.revoked = true
 	a.active = false
 	return nil
@@ -524,6 +576,40 @@ func TestIgnoredSelectionBindsDockerVisitAndFixedCapture(t *testing.T) {
 	}
 	if strings.Join(stopped.Receipt.Launch.IncludeIgnored, ",") != "needed.bin,cache/chosen.bin" {
 		t.Fatal("trusted stop receipt dropped selection")
+	}
+}
+
+// The Docker stop runs the same helper's finish with a docker exec into a
+// container whose main process the finish ends, so its acknowledgement can be
+// lost the same way. The stop ignores that result: everything that proves it
+// is recorded before, and it then stops the helper container itself. A lost
+// finish therefore never leaves a Docker stop unproven. Guards: that the
+// Docker placement keeps not depending on finish's exit status.
+func TestDockerStopDoesNotDependOnFinishAcknowledgement(t *testing.T) {
+	t.Parallel()
+	data := fixtureArtifact(t)
+	l := fixtureLaunch(t, data)
+	f := newFakeDocker()
+	f.capture = data
+	f.lostFinishAck = true
+	p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
+	i, err := p.Prepare(t.Context(), l, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = p.Activate(t.Context(), l, i); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := p.Stop(t.Context(), l, i)
+	if err != nil || !stopped.ActualStopped || stopped.Receipt == nil || stopped.CheckpointDigest != l.CheckpointDigest {
+		t.Fatalf("stop with a lost finish acknowledgement: %+v %v", stopped, err)
+	}
+	finished := false
+	for _, call := range f.calls {
+		finished = finished || strings.HasSuffix(call, checkpointCommandPath+" finish")
+	}
+	if !finished || len(f.containers) != 0 {
+		t.Fatalf("finish ran %v; %d containers left", finished, len(f.containers))
 	}
 }
 
@@ -893,14 +979,17 @@ func TestNativeAcknowledgementIsNotAWriterFence(t *testing.T) {
 	}
 }
 
+// A task is a fresh launch's first prompt: it reaches the native contract,
+// with no conversation to resume, beside the observer's own bound.
 func TestPreparedNativeLaunchCarriesTaskAndIndependentRolloutLimit(t *testing.T) {
 	t.Parallel()
 	data := fixtureArtifact(t)
 	engine := newFakeDocker()
 	p := openFixture(t, testutil.PrivateDir(t), engine, &fakeAuthority{engine: engine})
 	launch := fixtureLaunch(t, data)
+	launch.ThreadID, launch.CheckpointDigest = "", ""
 	launch.Task = "Inspect the workspace and report the result."
-	if _, err := p.Prepare(context.Background(), launch, data); err != nil {
+	if _, err := p.Prepare(context.Background(), launch, []byte("workspace-continuity")); err != nil {
 		t.Fatal(err)
 	}
 	var configured harness.NativeLaunch
@@ -911,7 +1000,7 @@ func TestPreparedNativeLaunchCarriesTaskAndIndependentRolloutLimit(t *testing.T)
 			}
 		}
 	}
-	if configured.Task != launch.Task || configured.ThreadID != fixtureThread || configured.RolloutMaxBytes != 64<<20 || configured.RolloutMaxBytes == p.config.MaxCheckpointBytes {
+	if configured.Task != launch.Task || configured.ThreadID != "" || configured.RolloutMaxBytes != 64<<20 || configured.RolloutMaxBytes == p.config.MaxCheckpointBytes {
 		t.Fatalf("native task/thread/observer bound lost: %+v", configured)
 	}
 }

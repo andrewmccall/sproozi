@@ -5,13 +5,18 @@ cd "$(git rev-parse --show-toplevel)"
 # Release verification is an aggregator, not a best-effort smoke test. Every
 # gate is required and a missing live/Kind prerequisite is a failure.
 python3 hack/verify/release.py
+make lint-config
+make verify-deps
+make verify-generated
 make test lint
 make verify-fast
 make verify-protocol
 make verify-mcp
 make verify-workflow-fixtures
+make verify-formal
 make test-e2e
 make verify-kubernetes-release
+make verify-local-onboarding
 make verify-live SPROOZI_DEMO_REPO="${SPROOZI_DEMO_REPO:-}"
 make verify-docs
 make verify-public-tree

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func admissionConfig(t *testing.T) Config {
@@ -68,16 +69,13 @@ func TestAuthenticationDeadlineRetainsWorkerAdmissionUntilReturn(t *testing.T) {
 	close(release)
 	<-returned
 	// The callback relinquishes its admission when its worker has returned.
-	for deadline := time.Now().Add(time.Second); ; {
-		third := httptest.NewRecorder()
+	var third *httptest.ResponseRecorder
+	if !testutil.Eventually(10*time.Second, func() bool {
+		third = httptest.NewRecorder()
 		g.ServeHTTP(third, connectRequest("third"))
-		if third.Code == http.StatusInternalServerError {
-			break
-		} // authenticated; recorder cannot hijack
-		if time.Now().After(deadline) {
-			t.Fatalf("released callback status = %d", third.Code)
-		}
-		time.Sleep(time.Millisecond)
+		return third.Code == http.StatusInternalServerError // authenticated; recorder cannot hijack
+	}) {
+		t.Fatalf("released callback status = %d", third.Code)
 	}
 }
 

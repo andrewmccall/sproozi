@@ -1,12 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -14,12 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
 )
 
 // nativeAdapter holds what differs between supported harnesses inside the
-// supervisor. The lifecycle around it (gate, observe, stop) is shared.
+// supervisor. The lifecycle around it (gate, observe, stop) is shared. Every
+// function is required for a managed kind, except those named in
+// optionalAdapterFields (TestEveryAdapterSetsEveryRequiredFunction), so a
+// partly filled adapter fails a test rather than panicking in a sandbox.
 type nativeAdapter struct {
 	executable string
 	// prepare installs launch-generated files for a native process resuming
@@ -31,26 +33,38 @@ type nativeAdapter struct {
 	// turnless reports that a gated first visit has no native conversation
 	// to keep: none started, or its only turn ended without completing.
 	turnless func(s *server) bool
-	// completion reports lifecycle diagnostics when the harness has them.
+	// waiting describes, in fixed words, what a graceful stop that has not
+	// yet observed a completed turn waits for.
+	waiting func(s *server) string
+	// completion, optional, reports lifecycle diagnostics when the harness
+	// has them.
 	completion func(s *server) *harness.NativeCompletion
 	// finish ends the process once its turn completed.
 	finish func(n *nativepty.Supervisor, ctx context.Context) (nativepty.Exit, error)
+	// quits: finish asks the harness to quit rather than killing it.
+	quits bool
 	// settle maps that exit to the supervisor's exit code and, when the
 	// process did not stop as expected, a problem to report.
 	settle func(nativepty.Exit) (int, string)
 	// namesSession: the supervisor names a new conversation at launch
 	// rather than learning the harness's own choice.
 	namesSession bool
+	// observesHooks: the harness reports its lifecycle through Claude
+	// Code's hook command (opClaudeHook, read by claudeHook), which the
+	// supervisor refuses for every other kind.
+	observesHooks bool
 }
 
 var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 	harness.NativeCodex: {
-		executable: executable,
+		executable: codexExecutable,
 		prepare:    prepareCodexLaunch,
 		observe:    (*server).observeCodexTurn,
-		turnless:   func(*server) bool { return !codexJournalExists(nativeHome) },
+		turnless:   (*server).codexTurnless,
+		waiting:    (*server).codexWaiting,
 		// Codex quits itself after the completed turn and must exit cleanly.
 		finish: (*nativepty.Supervisor).QuitAfterCompletedTurn,
+		quits:  true,
 		settle: func(exit nativepty.Exit) (int, string) {
 			if exit.Code != 0 || exit.Reason != nativepty.NativeExit {
 				code := exit.Code
@@ -67,7 +81,10 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 		prepare:    prepareClaudeLaunch,
 		observe:    (*server).observeClaudeTurn,
 		turnless:   (*server).claudeTurnless,
+		waiting:    (*server).claudeWaiting,
 		completion: (*server).claudeCompletion,
+		// Claude Code's hooks report each prompt, tool and stop.
+		observesHooks: true,
 		// The observed lifecycle hooks proved completion; the supervisor
 		// stops Claude itself.
 		finish: (*nativepty.Supervisor).Stop,
@@ -83,6 +100,7 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 		prepare:      prepareCopilotLaunch,
 		observe:      (*server).observeCopilotTurn,
 		turnless:     (*server).copilotTurnless,
+		waiting:      (*server).copilotWaiting,
 		namesSession: true,
 		// The journal proved completion; the supervisor stops Copilot itself.
 		finish: (*nativepty.Supervisor).Stop,
@@ -104,17 +122,17 @@ func adapterFor(kind harness.NativeKind) (nativeAdapter, error) {
 }
 
 func prepareCodexLaunch(c config, thread string, env []string) ([]string, []string, error) {
-	if err := installCodexProjectTrust(nativeHome); err != nil {
+	if err := installCodexProjectTrust(codexHome); err != nil {
 		return nil, nil, err
 	}
 	profile, err := loadProfile(c)
 	if err != nil {
 		return nil, nil, fmt.Errorf("profile: %w", err)
 	}
-	if err := installManagedCodex(nativeHome, profile); err != nil {
+	if err := installManagedCodex(codexHome, profile); err != nil {
 		return nil, nil, err
 	}
-	env = append(env, "CODEX_HOME="+nativeHome)
+	env = append(env, "CODEX_HOME="+codexHome)
 	args := codexArguments(c, thread)
 	if notice := codexMigrationNotice(env); notice != "" {
 		args = append([]string{"-c", notice}, args...)
@@ -131,11 +149,15 @@ func prepareCodexLaunch(c config, thread string, env []string) ([]string, []stri
 func codexMigrationNotice(env []string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, executable, "debug", "models", "--bundled")
+	cmd := exec.CommandContext(ctx, codexExecutable, "debug", "models", "--bundled")
 	cmd.Env, cmd.Dir = env, workspace
-	var out bytes.Buffer
-	cmd.Stdout = &limitedWriter{w: &out, n: 8 << 20}
-	if err := cmd.Run(); err != nil {
+	out := &boundedio.Buffer{Max: 8 << 20}
+	cmd.Stdout = out
+	err := cmd.Run()
+	if out.Exceeded() {
+		err = fmt.Errorf("catalog %w of 8 MiB", boundedio.ErrExceeded)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "native-session: Codex model catalog unavailable; model upgrade prompts stay enabled:", err)
 		return ""
 	}
@@ -175,20 +197,6 @@ func migrationNotice(catalog []byte) (string, error) {
 
 var modelSlug = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 
-// limitedWriter keeps at most n bytes and reports an error beyond them.
-type limitedWriter struct {
-	w io.Writer
-	n int
-}
-
-func (l *limitedWriter) Write(p []byte) (int, error) {
-	if len(p) > l.n {
-		return 0, errors.New("output exceeds limit")
-	}
-	l.n -= len(p)
-	return l.w.Write(p)
-}
-
 func codexArguments(c config, id string) []string {
 	encoded, _ := json.Marshal(c.Instructions)
 	args := []string{"--no-daemon", "--no-alt-screen", "--sandbox", "danger-full-access",
@@ -225,18 +233,19 @@ func (s *server) observeNativeTurn() (string, string, error) {
 	return adapter.observe(s)
 }
 
-func (s *server) observeCodexTurn() (string, string, error) {
-	s.mu.Lock()
-	c := s.config
-	id := s.threadID
-	baseline := s.taskBaseline
-	s.mu.Unlock()
-	return observeTaskTurn(nativeHome, id, c.InstructionDigest, c.RolloutMaxBytes, c.Task, baseline)
+// turnWaiting is the wait text of a harness whose journal shows whether its
+// first turn has started, as Codex's and Copilot's do.
+func turnWaiting(kind harness.NativeKind, started bool) string {
+	name := harness.NativeDisplayName(kind)
+	if !started {
+		return name + " to start its first turn"
+	}
+	return "the current " + name + " turn to complete"
 }
 func (s *server) writeInput(a *nativepty.Attachment, data []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state != harness.NativeActive {
+	if !s.life.phase.takesInput() {
 		return 0, errors.New("native terminal input is gated")
 	}
 	n, err := a.Write(data)

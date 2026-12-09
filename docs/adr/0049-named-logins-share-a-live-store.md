@@ -6,6 +6,18 @@ Date: 2026-10-24
 Extends [ADR 0047](0047-harnesses-sign-in-to-their-own-model-providers.md),
 replacing how a harness's own sign-in is stored and reaches each session.
 
+Superseded in part 2026-12-05: [ADR 0084](0084-each-namespace-has-its-own-sign-ins.md)
+replaces the Kubernetes claim name and makes each namespace's logins its own:
+a claim is `<namespace>.sproozi-login-<harness>-<login>`, and a sign-in
+Secret's name starts with its runtime's namespace and a dot. Other decisions
+in this record remain in effect.
+
+Updated 2026-11-24: this record is the one place that decides how a login is
+named, stored, shared, refreshed and saved. ADR 0047's section on where a
+sign-in lives was removed, and the parts of it that still held moved here, each
+with a dated line; ADR 0047 keeps whose credentials reach the provider and how
+the gateway forwards them.
+
 ## Problem and constraints
 
 ADR 0047 kept a harness's own sign-in outside its sessions: locally in one
@@ -43,6 +55,38 @@ whether a provider's terms allow a mechanism stays the person's choice.
   signed in". A store the supervisor can't write, such as a Secret, only flows
   in. A link may resolve only inside the sign-in directory, as a Secret's keys
   do, and the file is bounded at 1 MiB.
+  Corrected 2026-11-16: the lock's wait and the final sync are bounded, and
+  only a whole login, or a sign-out two syncs see while the harness runs,
+  is copied either way; nothing from a killed harness
+  ([ADR 0061](0061-a-stop-survives-an-interrupted-write.md)).
+  Corrected 2026-12-05: for Copilot the store held the whole `config.json`,
+  which also holds Copilot's settings and folder trust, so one session's
+  harness could carry them into every later session of its login, which the
+  "persist the whole harness home" alternative below rejects. Only the members
+  the registry names as the sign-in (`SignInFields`: `authTokens`,
+  `copilotTokens`, `lastLoggedInUser` and `loggedInUsers`; ADR 0048 gives
+  their evidence), each strings in objects and
+  arrays at most three deep, now pass either way; the rest of the file stays
+  in its session. A store an earlier release wrote gives up only those
+  members, and its next write drops the rest. Codex's and Claude Code's login
+  files hold only their sign-in and still pass whole.
+  Corrected 2026-12-05: the 1 MiB bound applied only to reading. The harness
+  runs as the supervisor's user and can write the store directly, which is
+  the one writable mount in a managed sandbox with no size limit (the
+  claim's 16Mi request is not enforced by common storage classes), and a
+  store past the bound failed every later session's start. Now a store that
+  is not a bounded regular file starts the session without a sign-in, logged
+  once, and one past the bound is emptied under its lock, as Claude Code's
+  AgentRun launch helper also does; the next sign-in replaces it. This bounds
+  the damage to one sign-in, not the storage a harness can use while its
+  session runs ([security hardening](../reference/security-hardening.md#harness-sign-in-exposes-the-credential-to-the-agent)).
+  Two other options were set aside. Mounting the store only in the helper
+  container, so the helper is its only writer, would bound disk use, but it
+  changes both runtimes' Pod and container shape, turns the supervisor's sync
+  into requests across containers and needs its own record; it is deferred
+  to the owner. A size-limited volume is not viable on Docker Desktop: a tmpfs
+  volume loses the sign-in whenever Docker restarts, and the local driver has
+  no size option on the virtual machine's ext4 disk.
 - **Logins have names.** `--login NAME` names one of a harness's logins;
   `default` is used when none is named. Names are per harness, at most 24
   lowercase letters, digits and hyphens, since they become volume and claim
@@ -60,8 +104,34 @@ whether a provider's terms allow a mechanism stays the person's choice.
   runtime's storage class and access mode, and never deletes it. A managed
   session mounts its registration's login; an AgentRun has no session and
   uses `default`.
+  Superseded in part 2026-12-05 by [ADR 0084](0084-each-namespace-has-its-own-sign-ins.md):
+  the claim is `<namespace>.sproozi-login-<harness>-<login>`, named for the
+  runtime's namespace, so only sessions in one namespace share it; a claim
+  under the old name is no longer mounted.
 - **Gateway-held keys and tokens stay one per harness.** Naming them would
   need a credential and a gateway listener per name.
+
+### How a login store is prepared and delivered
+
+Moved 2026-11-24 from ADR 0047's "Where a harness's own sign-in lives",
+unchanged but for its heading, one connecting sentence and the dated
+corrections below.
+
+- The helper image's `checkpoint init-login`, run as root
+  with only `CAP_CHOWN` and no network, creates an empty mode-0600 file owned by
+  uid 1000 and leaves the volume's directory with root, so later runs can
+  inspect it.
+
+  Corrected 2026-11-24: the directory stays with root at mode 0711 and the
+  agent mounts it as the login store, not one file of it
+  (`initLogin` in `cmd/checkpoint/login.go`, `EnsureLoginVolume` in
+  `internal/runtime/docker/managed_engine.go`).
+- A Secret holds a credential the person obtained through
+  the provider's own flow, such as `claude setup-token`; the controller mounts it
+  read-only at `/etc/sproozi/sign-in/<key>` and, with `env`, sets it as that
+  variable.
+  Superseded in part 2026-12-05 by [ADR 0084](0084-each-namespace-has-its-own-sign-ins.md):
+  the Secret's name must start with the runtime's namespace and a dot.
 
 ## Evidence
 
@@ -74,6 +144,11 @@ whether a provider's terms allow a mechanism stays the person's choice.
   `internal/session/coordinator_test.go`, `internal/localsetup` and
   `internal/runtime/kubernetes` tests: per-login volumes and claims, a move
   keeping its login, refusals naming existing logins, claim creation once.
+- Claude Code 2.1.302: a linked `.credentials.json` is replaced by a regular
+  file on refresh, so a link into a volume loses every refresh; a mounted
+  file is written in place; an empty file reads as "Not logged in"; and every
+  refresh returns a new refresh token. (Moved 2026-11-24 from ADR 0047's
+  Evidence, unchanged.)
 - Not yet verified: that stock Codex, Claude Code and Copilot re-read their
   login file when another process changes it, rather than keeping the token
   they loaded. A client that keeps its own copy can still fail a refresh after
@@ -87,19 +162,27 @@ whether a provider's terms allow a mechanism stays the person's choice.
   on Kubernetes the session folder is restored after the Pod starts, so a
   mount there would break the restore's ownership checks.
 - **Link the login file into the store.** Claude Code replaces the link with a
-  regular file on refresh (ADR 0047), and Copilot replaces its file too, so
+  regular file on refresh (see Evidence), and Copilot replaces its file too, so
   the store would miss every refresh.
 - **Import the person's existing logins.** Rejected: Sproozi never copies a
   sign-in from the person's machine, and each placement signs in fresh.
 - **The remote executor creates claims.** The controller already writes the
-  sandbox objects in `sproozi-agents` (ADR 0023) and creates the Pod that
+  sandbox objects in `sproozi-agents` (ADR 0092) and creates the Pod that
   needs the claim; the executor would need new rights there.
+- **Persist the whole harness home.** Simpler mounts, but it carries hooks,
+  settings and instructions from one session into the next. (Moved
+  2026-11-24 from ADR 0047's alternatives, unchanged.)
+- **The first Kubernetes run writes its login into a ConfigMap.** Sandboxes
+  have no Kubernetes credentials, by design, and ConfigMaps aren't for
+  secrets. (Moved 2026-11-24 from ADR 0047's alternatives, unchanged.)
 - **Name gateway-held keys too.** Not needed for several accounts of a harness
   that signs in itself; revisit if people need several keys per harness.
 
 ## Consequences and limits
 
 - A sign-in reaches the other sessions of its login within about a second.
+  Corrected 2026-11-16: within about two seconds, and a sign-out within
+  about four ([ADR 0061](0061-a-stop-survives-an-interrupted-write.md)).
 - Sessions of one login on different Kubernetes nodes need a storage class
   that supports `ReadWriteMany`; the default `ReadWriteOnce` shares a claim
   only on one node.
@@ -115,6 +198,8 @@ several gateway-held keys per harness.
 [sync](../../cmd/native-session/signin.go),
 [login names](../../internal/harness/login.go),
 [Docker volume](../../internal/runtime/docker/placement.go),
+[Docker login volume and helper](../../internal/runtime/docker/managed_engine.go),
+[login file preparation](../../cmd/checkpoint/login.go),
 [Kubernetes claims](../../internal/runtime/kubernetes/sandbox.go),
 [service](../../internal/session/home/service.go),
 [local setup](../../internal/localsetup/install.go),

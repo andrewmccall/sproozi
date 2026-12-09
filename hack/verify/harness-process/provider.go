@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/endpoints/model"
 )
 
 func (f *fixture) model(w http.ResponseWriter, r *http.Request, selected string) {
@@ -19,6 +21,9 @@ func (f *fixture) model(w http.ResponseWriter, r *http.Request, selected string)
 	// Copilot's model list, model choice and account requests aren't model
 	// calls; they are checked for the credential but not counted.
 	metadata := selected == copilotGitHub && (r.Method == http.MethodGet || r.URL.Path == "/auto")
+	if metadata {
+		f.accountRequests = append(f.accountRequests, r.Method+" "+r.URL.Path)
+	}
 	if !metadata {
 		f.requests++
 	}
@@ -33,7 +38,8 @@ func (f *fixture) model(w http.ResponseWriter, r *http.Request, selected string)
 		// The gateway forwards Copilot's own GitHub sign-in.
 		expected = copilotFixtureToken
 	}
-	if credential != expected && credential != "Bearer "+expected {
+	scheme, token, _ := strings.Cut(credential, " ")
+	if credential != expected && (!strings.EqualFold(scheme, "Bearer") || token != expected) {
 		f.violations = append(f.violations, "gateway provider credential missing")
 	}
 	f.mu.Unlock()
@@ -240,6 +246,14 @@ func toolResults(value any) []string {
 func (f *fixture) copilotMetadata(w http.ResponseWriter, r *http.Request) bool {
 	var body any
 	switch {
+	case copilotAccountRequest(r.URL.Path) && !copilotRecordedAccountRequest(r):
+		// The gateway's own list of what Copilot is recorded requesting, which
+		// it serves under a gateway-held token, defines what is modelled here.
+		f.mu.Lock()
+		f.violations = append(f.violations, "unmodeled Copilot account request: "+r.Method+" "+r.URL.Path)
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNotFound)
+		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/models":
 		body = map[string]any{"object": "list", "data": []any{map[string]any{
 			"id": fixtureModel, "name": "Fixture", "object": "model", "vendor": "OpenAI", "version": fixtureModel,
@@ -261,7 +275,18 @@ func (f *fixture) copilotMetadata(w http.ResponseWriter, r *http.Request) bool {
 			"endpoints": map[string]any{"api": "https://api.individual.githubcopilot.com",
 				"telemetry": "https://telemetry.individual.githubcopilot.com",
 				"proxy":     "https://proxy.individual.githubcopilot.com"}}
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/copilot_internal/"):
+	case r.Method == http.MethodGet && r.URL.Path == "/copilot_internal/managed_settings":
+		f.mu.Lock()
+		f.policyRequests++
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNotFound)
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/copilot/mcp_registry":
+		f.mu.Lock()
+		f.registryRequests++
+		f.mu.Unlock()
+		body = map[string]any{"mcp_registries": []any{}, "registry_access": "allow_all"}
+	case r.Method == http.MethodGet && r.URL.Path == "/copilot_internal/team_customizations":
 		w.WriteHeader(http.StatusNotFound)
 		return true
 	default:
@@ -270,4 +295,17 @@ func (f *fixture) copilotMetadata(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)
 	return true
+}
+
+func copilotAccountRequest(path string) bool {
+	return strings.HasPrefix(path, "/copilot/") || strings.HasPrefix(path, "/copilot_internal/")
+}
+
+// copilotRecordedAccountRequest reports whether r is one of the account
+// requests the gateway serves under a gateway-held GitHub token (ADR 0086).
+func copilotRecordedAccountRequest(r *http.Request) bool {
+	copilot, _ := model.ProviderFor(model.ProviderCopilot)
+	return slices.ContainsFunc(copilot.HeldAccountRoutes, func(route model.RelayRoute) bool {
+		return route.Method == r.Method && route.Path == r.URL.Path
+	})
 }

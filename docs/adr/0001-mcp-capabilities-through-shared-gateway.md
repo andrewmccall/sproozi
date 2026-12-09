@@ -12,6 +12,11 @@ Current compatibility policy: [ADR 0015](0015-default-clients-and-native-tool-sc
 replaces exact client-version selection and the combined MCP discovery schema.
 Other decisions in this record remain in effect.
 
+Superseded in part 2026-11-25: [ADR 0075](0075-gateway-connections-use-the-standard-proxy-variables.md) replaces the rule that
+the MCP upstream client ignores ambient proxy configuration: it uses the
+gateway's `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, like every other gateway
+client. Other decisions in this record remain in effect.
+
 ## Decision
 
 Native MCP delivery reuses the existing service handler and capability. The
@@ -39,6 +44,10 @@ A CONNECT connection is a transport lifetime, not an MCP conversation. The
 trusted Codex launch receives its public connection fragment in the existing
 immutable run contract, derived from requested names and the runtime's gateway.
 
+Corrected 2026-11-16: the registry now renders the public connection for every
+harness, not only the trusted Codex launch (ADR 0039,
+`internal/harness/registry.go`).
+
 ## Boundary and ownership choices
 
 Remote connections use `/mcp/<server>` on the gateway's existing authority.
@@ -54,15 +63,19 @@ Registration may read bearer files only within a dedicated MCP credential mount,
 including symlinks contained within it. Otherwise a registry edit would acquire
 authority to read unrelated gateway credentials. The upstream client does not
 inherit workload headers, cookies, session IDs or ambient proxy configuration.
-Redirects and tool retries are disabled. A failure or uncertain result must not
+Redirects and tool retries are disabled.
+
+Superseded in part 2026-11-25 by [ADR 0075](0075-gateway-connections-use-the-standard-proxy-variables.md): the upstream client now uses
+the gateway's proxy variables. It still inherits no workload headers, cookies or
+session IDs, and redirects and tool retries stay disabled. A failure or uncertain result must not
 silently send the same operation again or move it to another destination.
 
 Use the official MCP SDK and a JSON Schema library behind one `http.Handler`,
 with shared policy compilation for admission and call enforcement. Provider and
 policy schemas retain their original dialects and validate the same parsed
 arguments independently. A merged schema can change draft-07 interpretation
-under a newer dialect and lose restrictions. The advertised `allOf` is client
-guidance only. Reject unsupported or unbounded schema forms and ambiguous JSON,
+under a newer dialect and lose restrictions. The gateway advertises the
+provider's schema unchanged. Reject unsupported or unbounded schema forms and ambiguous JSON,
 rather than fetching external references, applying defaults or building a custom
 validator. Missing approved tools fail preparation; newly discovered tools gain
 no authority.
@@ -74,6 +87,13 @@ a custom tool manifest or a general harness plugin registry. The workload may
 change its client configuration; gateway authorization still controls each call.
 Native Kubernetes MCP remains a separate trusted launch opt-in because it
 delivers an existing Semantic capability, not a registered remote server.
+
+Corrected 2026-11-16: the advertised schema is the provider's own, unchanged
+(ADR 0015, `internal/endpoints/mcp/handler.go`), where this section first said
+the gateway advertised an `allOf`. The concrete Codex renderer and the refusal
+of a harness registry above record what this decision relied on. ADR 0039 has
+since replaced them: `internal/harness/registry.go` renders the connections for
+every harness.
 
 ## Alternatives considered
 
@@ -160,3 +180,30 @@ reaches the agent and the audit log, so the administrator can correct the
 policy; `hack/mcp-tools.py` lists a server's tools before writing one. Local
 sessions give named MCP servers only to Codex placements; Claude Code
 placements on the same home start without them instead of failing.
+
+Corrected 2026-11-16: the sentence about Claude Code placements no longer
+holds. The clarification below, dated 2026-11-14, gives them named servers.
+
+## Later clarification (2026-11-14)
+
+Managed Claude Code sessions now receive named MCP servers on the Docker
+home and on remote executors, as Codex and Copilot sessions do. The launch
+renders each granted server as a `type: http` entry at
+`<gateway>/mcp/<name>` beside the `sproozi` control connection, still under
+`--strict-mcp-config`, so no other MCP source loads. The home no longer
+withholds MCP allowances or policy from Claude Code placements, and its
+start-up notice is gone. `make verify-harness-clients` starts stock Claude
+Code with that configuration and checks the servers it reports loading.
+
+The gateway still serves provider input schemas unchanged ([ADR
+0015](0015-default-clients-and-native-tool-schemas.md)). Claude Code 2.1.325
+omits, without an error, a tool whose schema has a top-level `allOf`, `anyOf`
+or `oneOf`, and keeps the rest of that server's tools; Kubernetes AgentRuns
+with Claude Code already behaved this way. We chose to document this and warn
+in `hack/mcp-tools.py --policy` rather than change the gateway. Failing
+preparation for such a tool would also break Codex and Copilot sessions that
+list it. Failing it only for Claude Code would make the gateway depend on the
+client, which ADR 0015 rejected. Rewriting the schema could change what it
+means. Revisit this if a provider that administrators need relies on
+top-level combinators, or if Claude Code starts rejecting the whole server
+instead of the one tool.

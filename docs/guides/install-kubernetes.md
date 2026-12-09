@@ -15,7 +15,7 @@ runtimes, templates and policies.
 
 ## Before you start
 
-You need kubectl 1.31 or later and a Linux cluster (Kind on macOS counts: its
+You need Kubernetes 1.32 or later, kubectl 1.31 or later and a Linux cluster (Kind on macOS counts: its
 nodes are Linux containers) whose network plugin
 enforces NetworkPolicy from the moment a Pod starts, such as Calico or
 Cilium. Kind's default network isn't enough: it lets a new Pod's first
@@ -67,10 +67,10 @@ creates; read the file itself if you need to audit it. It creates the
 namespaces `sproozi-system` and `sproozi-agents`; the
 controller and gateway Deployments in `sproozi-system`; and these cluster-wide permissions:
 
-- The controller reads Pods, ServiceAccounts, NetworkPolicies, ConfigMaps,
-  AgentPolicies, AgentRuntimes and AgentTemplates in every namespace, and
-  updates and deletes AgentRuns in every namespace. It creates and deletes
-  sandbox objects only in `sproozi-agents`. Nothing Sproozi installs creates
+- The controller reads ConfigMaps, AgentPolicies, AgentRuntimes and
+  AgentTemplates in every namespace, and updates and deletes AgentRuns in
+  every namespace. It reads, creates and deletes sandbox Pods,
+  ServiceAccounts and NetworkPolicies only in `sproozi-agents`. Nothing Sproozi installs creates
   AgentRuns; users and tools create them.
 - The gateway reads Pods and their logs, events, ServiceAccounts, Services,
   Deployments, ReplicaSets and StatefulSets, and Sproozi's AgentRuns,
@@ -173,7 +173,7 @@ To run it again, delete the finished run first:
 | Nodes are `NotReady` and Pods stay `Pending` | The Kind config disables the default network; install Calico as in [Create a Kind cluster](#create-a-kind-cluster). |
 | A Deployment has `ImagePullBackOff` | The nodes can't pull the release images. Check that they can reach `ghcr.io`, and that the node architecture is amd64 or arm64. |
 | The gateway has `CrashLoopBackOff`, or its rollout times out | Read `kubectl logs -n sproozi-system deployment/sproozi-gateway --previous`; the message names the Secret, key and fix. |
-| The gateway log starts with `WARNING: the gateway can <verb> ConfigMaps in sproozi-system, which hold its own configuration; remove the Role or binding that grants it (ADR 0041)` | A Role or ClusterRole bound to `sproozi-shared-gateway` lets it change its own configuration. Find the binding with `kubectl get rolebindings,clusterrolebindings -A -o wide \| grep sproozi-shared-gateway` and remove the rule or binding that grants that verb on ConfigMaps; the install grants none. The gateway checks once, at startup, so restart it afterwards to confirm the warning is gone. See [ADR 0041](../adr/0041-gateway-state-namespace-and-retained-state-owners.md). |
+| The gateway log starts with `WARNING: the gateway can <verb> ConfigMaps in sproozi-system, which hold its own configuration; remove the Role or binding that grants it (ADR 0045)` | A Role or ClusterRole bound to `sproozi-shared-gateway` lets it change its own configuration. Find the binding with `kubectl get rolebindings,clusterrolebindings -A -o wide \| grep sproozi-shared-gateway` and remove the rule or binding that grants that verb on ConfigMaps; the install grants none. The gateway checks once, at startup, so restart it afterwards to confirm the warning is gone. See [ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md). |
 | `kubectl wait ... --for=create` says the flag is unknown | Use kubectl 1.31 or later. |
 | The run stays `Queued` | Read its `Ready` condition. `WaitingForConcurrencyCap` means a concurrency cap is full. |
 | The run is `Failed` before a Pod appears | Run `kubectl describe agentrun first-check -n sproozi-system` and read the controller log: `kubectl logs -n sproozi-system deployment/sproozi-controller-manager`. |
@@ -193,12 +193,39 @@ new release's CRDs and overlay as in [Install](#install), and reapply
 `kubectl apply` does not delete objects a new release no longer ships. The
 release notes' "Breaking changes" name any you must delete and how.
 
+Sandbox Pods that a controller from before the gateway token's directory
+mount created keep the token they started with, and lose the gateway two hours
+after they started. Upgrading leaves them running. List them:
+
+```bash
+kubectl get pods -n sproozi-agents -l sproozi.com/managed-by=sproozi-controller -o json \
+  | jq -r '.items[] | select(any(.spec.containers[].volumeMounts[]?; .name == "gateway-token" and .subPath == "token")) | .metadata.name'
+```
+
+Stop and resume a session to give it a new Pod; an AgentRun whose command
+reads the token once is bounded by the token either way. A run whose Pod the
+old controller created but had not yet recorded when you upgraded stays where
+it is, and the controller logs `existing sandbox ... has unsafe Pod settings:
+containers` for it; cancel and resubmit the AgentRun, or stop and resume the
+session. See
+[security hardening](../reference/security-hardening.md#protect-transport-and-identities).
+
+The workload container now mounts the directory `/var/run/sproozi/tokens/gateway`
+rather than the file inside it. An AgentRuntime whose `podTemplate` mounts a
+volume at that directory now makes every sandbox Pod invalid, because two
+mounts share a path; move that mount elsewhere. A template mount at
+`/var/run/sproozi/tokens/gateway/token`, which the API server refused before,
+would now be accepted and hide the token.
+
 ## Uninstall
 
 Delete the runs in every namespace first, while the controller is still
 running: it removes each run's sandbox and then its `sproozi.com/agentrun-cleanup`
 finalizer. A run left behind after the controller is gone keeps that
 finalizer, and its namespace cannot be deleted until you remove it by hand.
+Removing it leaves the run's sandbox objects in `sproozi-agents`: a controller
+that starts again releases them, and deleting the overlay deletes that
+namespace with them.
 
 ```bash
 kubectl delete agentruns --all --all-namespaces --wait=true --timeout=5m

@@ -1,4 +1,3 @@
-//nolint:goconst // Test identity values remain literal inputs.
 package work
 
 import (
@@ -8,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +24,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/privatefs/privatefstest"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/google/uuid"
@@ -41,6 +42,16 @@ const testInstructions = "Act only within the approved task"
 const testResult = "Verified the repository change"
 const testLimit = int64(8 << 20)
 
+// fixtureVisit is what the fixture placement holds for one allocation.
+type fixtureVisit struct {
+	state       session.PlacementState
+	incarnation session.Incarnation
+	stopped     *session.Stopped
+}
+
+// fixturePlacement is a Kubernetes placement double for the coordinator: it
+// keeps each allocation's state, so Inspect reports what Prepare, Activate,
+// Stop and Abort did.
 type fixturePlacement struct {
 	mu                     sync.Mutex
 	data                   []byte
@@ -51,10 +62,62 @@ type fixturePlacement struct {
 	missingSeal            bool
 	missingFence           bool
 	lostInitial            bool
+	refusePrepare          error
 	heldStop               <-chan struct{}
 	stopStarted            chan struct{}
-	launches               []session.Launch
-	profiles               map[string][]byte
+	// turnPending is how many stops report that the task's turn is still
+	// running before one succeeds.
+	turnPending int
+	// turnPace is how long each stop takes before it answers, as the
+	// supervisor's quiesce wait does, so a driver waiting for a long turn
+	// does not spin.
+	turnPace time.Duration
+	// stopReturning closes just before a stop returns success.
+	stopReturning chan struct{}
+	launches      []session.Launch
+	// inputs is what each Prepare restored, by allocation.
+	inputs   map[string][]byte
+	profiles map[string][]byte
+	visits   map[string]fixtureVisit
+	// exited marks allocations whose harness ended on its own; exit is what
+	// their stop reports.
+	exited map[string]bool
+	exit   *session.Exit
+	// exitChecks counts the exit sweep's calls of Exited.
+	exitChecks int
+	// attached receives each attachment's input frames.
+	attached [][]byte
+	// checkpointFor, when set, is the checkpoint and thread a stop returns
+	// for a launch, in place of the shared Codex template.
+	checkpointFor func(session.Launch) ([]byte, checkpoint.Metadata, string, error)
+}
+
+func (p *fixturePlacement) Exited(_ context.Context, l session.Launch, i session.Incarnation) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.exitChecks++
+	v, ok := p.visits[l.AllocationID]
+	return ok && v.state == session.PlacementActive && v.incarnation == i && p.exited[l.AllocationID], nil
+}
+
+// Attach copies the attachment's frames to its output, as an echoing
+// terminal would, and keeps them.
+func (p *fixturePlacement) Attach(_ context.Context, l session.Launch, i session.Incarnation, input io.Reader, output io.Writer) error {
+	p.mu.Lock()
+	v, ok := p.visits[l.AllocationID]
+	p.mu.Unlock()
+	if !ok || v.state != session.PlacementActive || v.incarnation != i {
+		return errors.New("attachment needs the exact active visit")
+	}
+	data, err := io.ReadAll(input)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.attached = append(p.attached, data)
+	p.mu.Unlock()
+	_, err = output.Write(data)
+	return err
 }
 
 func (p *fixturePlacement) StoreProfile(_ context.Context, digest string, archive []byte) error {
@@ -67,32 +130,63 @@ func (p *fixturePlacement) StoreProfile(_ context.Context, digest string, archiv
 	return nil
 }
 
-func (p *fixturePlacement) CreateInitial(_ context.Context, l session.Launch, data []byte) (session.Incarnation, error) {
+func (p *fixturePlacement) set(l session.Launch, v fixtureVisit) {
+	if p.visits == nil {
+		p.visits = map[string]fixtureVisit{}
+	}
+	p.visits[l.AllocationID] = v
+}
+
+func (p *fixturePlacement) receipt(l session.Launch, i session.Incarnation) *session.Receipt {
+	usage := map[string]budget.TrustedUsage{}
+	for name := range l.Allowances {
+		usage[name] = budget.TrustedUsage{}
+	}
+	usage[fixtureModel] = budget.TrustedUsage{Units: 7}
+	return &session.Receipt{Launch: l, Incarnation: i, Usage: usage}
+}
+
+func (p *fixturePlacement) Prepare(_ context.Context, l session.Launch, data []byte) (session.Incarnation, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.initial++
 	p.launches = append(p.launches, l)
-	if l.ThreadID != "" || l.Task == "" || len(data) == 0 {
+	resumed := l.ThreadID != "" && l.CheckpointDigest == p.meta.SHA256 && bytes.Equal(data, p.data)
+	fresh := l.ThreadID == "" && l.CheckpointDigest == "" && len(data) > 0
+	if !resumed && !fresh {
 		return session.Incarnation{}, errors.New("invalid initial intent")
 	}
+	if p.inputs == nil {
+		p.inputs = map[string][]byte{}
+	}
+	p.inputs[l.AllocationID] = bytes.Clone(data)
+	if p.refusePrepare != nil {
+		return session.Incarnation{}, p.refusePrepare
+	}
+	i := session.Incarnation{ExecutionID: l.AllocationID, ResourceUID: fixtureResource}
 	if p.lostInitial {
 		p.lostInitial = false
+		p.set(l, fixtureVisit{state: session.PlacementPreparing, incarnation: i})
 		return session.Incarnation{}, errors.New("lost preparation reply")
 	}
-	return session.Incarnation{ExecutionID: l.AllocationID, ResourceUID: fixtureResource}, nil
+	p.set(l, fixtureVisit{state: session.PlacementPrepared, incarnation: i})
+	return i, nil
 }
-func (p *fixturePlacement) Prepare(context.Context, session.Launch, []byte) (session.Incarnation, error) {
-	return session.Incarnation{}, errors.New("unexpected resume")
-}
-func (p *fixturePlacement) Activate(_ context.Context, _ session.Launch, _ session.Incarnation) error {
+func (p *fixturePlacement) Activate(_ context.Context, l session.Launch, i session.Incarnation) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.active++
+	p.set(l, fixtureVisit{state: session.PlacementActive, incarnation: i})
 	return nil
 }
 func (p *fixturePlacement) Inspect(_ context.Context, l session.Launch) (session.Observation, error) {
-	return session.Observation{Launch: l, State: session.PlacementPreparing,
-		Incarnation: session.Incarnation{ExecutionID: l.AllocationID, ResourceUID: fixtureResource}}, nil
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v, ok := p.visits[l.AllocationID]
+	if !ok {
+		return session.Observation{Launch: l, State: session.PlacementAbsent}, nil
+	}
+	return session.Observation{Launch: l, State: v.state, Incarnation: v.incarnation, Stopped: v.stopped}, nil
 }
 func (p *fixturePlacement) Abort(_ context.Context, l session.Launch, i session.Incarnation) (session.Observation, error) {
 	p.mu.Lock()
@@ -101,11 +195,21 @@ func (p *fixturePlacement) Abort(_ context.Context, l session.Launch, i session.
 	if i.ResourceUID != fixtureResource {
 		return session.Observation{}, errors.New("exact incarnation required")
 	}
-	stopped := &session.Stopped{Launch: l, Incarnation: i, ActualStopped: true,
-		Receipt: &session.Receipt{Launch: l, Incarnation: i, Usage: map[string]budget.TrustedUsage{fixtureModel: {Units: 7}}}}
+	stopped := &session.Stopped{Launch: l, Incarnation: i, ActualStopped: true, Receipt: p.receipt(l, i)}
+	p.set(l, fixtureVisit{state: session.PlacementStopped, incarnation: i, stopped: stopped})
 	return session.Observation{Launch: l, Incarnation: i, State: session.PlacementStopped, Stopped: stopped}, nil
 }
 func (p *fixturePlacement) Stop(ctx context.Context, l session.Launch, i session.Incarnation) (session.Stopped, error) {
+	p.mu.Lock()
+	pace := p.turnPace
+	p.mu.Unlock()
+	if pace > 0 {
+		select {
+		case <-time.After(pace):
+		case <-ctx.Done():
+			return session.Stopped{}, ctx.Err()
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.stops++
@@ -117,18 +221,39 @@ func (p *fixturePlacement) Stop(ctx context.Context, l session.Launch, i session
 			return session.Stopped{}, ctx.Err()
 		}
 	}
+	if p.turnPending > 0 {
+		p.turnPending--
+		return session.Stopped{}, &harness.NativeTurnPending{Waiting: "the task's turn to complete"}
+	}
 	s := session.Stopped{Launch: l, Incarnation: i, ActualStopped: !p.missingFence, ThreadID: testThread, Checkpoint: p.data, CheckpointDigest: p.meta.SHA256}
-	if !p.missingSeal {
-		usage := map[string]budget.TrustedUsage{}
-		for name := range l.Allowances {
-			usage[name] = budget.TrustedUsage{}
+	if p.checkpointFor != nil {
+		data, meta, thread, err := p.checkpointFor(l)
+		if err != nil {
+			return session.Stopped{}, err
 		}
-		usage[fixtureModel] = budget.TrustedUsage{Units: 7}
-		s.Receipt = &session.Receipt{Launch: l, Incarnation: i, Usage: usage}
+		s.Checkpoint, s.CheckpointDigest, s.ThreadID = data, meta.SHA256, thread
+	}
+	if p.exited[l.AllocationID] && p.exit != nil {
+		exit := *p.exit
+		s.Exit = &exit
+	}
+	if !p.missingSeal {
+		s.Receipt = p.receipt(l, i)
 	}
 	if p.lostStop {
 		p.lostStop = false
 		return session.Stopped{}, errors.New("lost stopped reply")
+	}
+	if p.missingFence {
+		return s, nil
+	}
+	p.set(l, fixtureVisit{state: session.PlacementStopped, incarnation: i, stopped: &s})
+	if p.missingSeal {
+		return s, session.ErrUsageUnsealed
+	}
+	if p.stopReturning != nil {
+		close(p.stopReturning)
+		p.stopReturning = nil
 	}
 	return s, nil
 }
@@ -146,15 +271,27 @@ var template struct {
 }
 
 func TestMain(m *testing.M) {
+	// The tests write host-private files through privatefs; no test can
+	// observe a sync, and on macOS each one waits on every process's writes.
+	privatefstest.SkipSync()
 	code := m.Run()
+	if err := checkRetained(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
 	if template.root != "" {
 		_ = os.RemoveAll(template.root)
 	}
 	os.Exit(code)
 }
 
+// fixturePrefix begins the template directory's name, followed by the process
+// ID, so a run a timeout killed leaves a directory the next run removes.
+const fixturePrefix = "sproozi-work-fixture-"
+
 func buildTemplate() error {
-	root, err := os.MkdirTemp("", "sproozi-work-fixture-")
+	testutil.RemoveAbandoned(fixturePrefix)
+	root, err := testutil.FixtureDir(fixturePrefix)
 	if err != nil {
 		return err
 	}
@@ -199,11 +336,25 @@ func fixture(t *testing.T) (Config, *fixturePlacement) {
 	return fixtureConfig(t, repo, p), p
 }
 
-// fixtureConfig is the owner configuration for a snapshot repository. It runs
-// no Git, so tests of configuration validation need no repository.
+// fixtureConfig is the owner configuration for a snapshot repository, with a
+// coordinator whose only placement is p. It runs no Git, so tests of
+// configuration validation need no repository. The driver's automatic
+// recovery waits an hour, so a test sees an unsettled phase until it
+// recovers; tests of automatic recovery shorten it.
 func fixtureConfig(t *testing.T, repo string, p *fixturePlacement) Config {
 	t.Helper()
-	return Config{Directory: filepath.Join(testutil.PrivateDir(t), "catalog"), Principal: "hermes", Harness: harness.NativeCodex, Placement: executorKubernetes, InstructionDigest: hash([]byte(testInstructions)), Allowances: map[string]session.Allowance{fixtureModel: {Units: session.Limit{Bounded: true, Value: 100}}}, MaxDuration: time.Minute, MaxCheckpointBytes: testLimit, Repositories: map[string]Repository{repositorySproozi: {Snapshot: repo}}, Backend: p, Log: fixtureLog{t}}
+	root := testutil.PrivateDir(t)
+	coordinator, err := session.Open(filepath.Join(root, "sessions"), map[string]session.Placement{executorKubernetes: p}, testLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	return Config{Directory: filepath.Join(root, "work"), Principal: "hermes", Harness: harness.NativeCodex,
+		Placement: executorKubernetes, InstructionDigest: hash([]byte(testInstructions)),
+		Allowances:  map[string]session.Allowance{fixtureModel: {Units: session.Limit{Bounded: true, Value: 100}}},
+		MaxDuration: time.Minute, WorkTokenMaxDuration: time.Minute, MaxCheckpointBytes: testLimit,
+		Repositories: map[string]Repository{repositorySproozi: {Snapshot: repo}},
+		Coordinator:  coordinator, Profiles: p, Terminal: p, Log: fixtureLog{t}, retry: backoff{first: time.Hour}}
 }
 
 type fixtureLog struct{ t *testing.T }
@@ -216,7 +367,7 @@ func (l fixtureLog) Write(p []byte) (int, error) {
 
 func submit(t *testing.T, o *Owner) View {
 	t.Helper()
-	v, e := o.Submit(t.Context(), Submit{RequestID: uuid.NewString(), Repository: repositorySproozi, Harness: harness.NativeCodex, Executor: executorKubernetes, Task: fixtureTask})
+	v, e := submitRetained(t, o, CallerHome, Submit{RequestID: uuid.NewString(), Repository: repositorySproozi, Harness: harness.NativeCodex, Executor: executorKubernetes, Task: fixtureTask})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -233,6 +384,8 @@ func untilDeadline(t *testing.T) (context.Context, context.CancelFunc) {
 	return context.WithCancel(t.Context())
 }
 
+// waitPhase waits for the session to reach want. Reaching another settled
+// phase, from which it cannot move on its own, fails at once.
 func waitPhase(t *testing.T, o *Owner, id string, want Phase) View {
 	t.Helper()
 	ctx, cancel := untilDeadline(t)
@@ -245,7 +398,7 @@ func waitPhase(t *testing.T, o *Owner, id string, want Phase) View {
 		if v.Phase == want {
 			return v
 		}
-		if v.Phase == phaseUnknown {
+		if v.Phase.Settled() {
 			t.Fatalf("phase=%s want=%s problem=%s", v.Phase, want, v.Problem)
 		}
 		select {
@@ -261,12 +414,12 @@ func assertRemoteSubmissionReplay(t *testing.T, o *Owner, q Submit, v View) {
 	if v.ExecutionID != v.ID || !CanonicalID(v.AllocationID) || v.AllocationID == v.ExecutionID {
 		t.Fatalf("session, bounded execution and allocation identities differ: %+v", v)
 	}
-	again, e := o.Submit(t.Context(), q)
+	again, e := submitRetained(t, o, CallerHome, q)
 	if e != nil || again.ID != v.ID || again.ExecutionID != v.ExecutionID || again.AllocationID != v.AllocationID || again.Placement != executorKubernetes {
 		t.Fatalf("submission replay: %+v %v", again, e)
 	}
 	q.Task = "A different task"
-	if _, e = o.Submit(t.Context(), q); e == nil {
+	if _, e = submitRetained(t, o, CallerHome, q); e == nil {
 		t.Fatal("conflicting task accepted")
 	}
 }
@@ -279,7 +432,7 @@ func TestRemoteCatalogueRetainsCompletionAndExclusiveClaimAcrossRestart(t *testi
 	}
 	t.Cleanup(func() { _ = o.Close() })
 	q := Submit{RequestID: uuid.NewString(), Repository: repositorySproozi, Harness: harness.NativeCodex, Executor: executorKubernetes, Task: fixtureTask}
-	v, e := o.Submit(t.Context(), q)
+	v, e := submitRetained(t, o, CallerHome, q)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -295,6 +448,9 @@ func TestRemoteCatalogueRetainsCompletionAndExclusiveClaimAcrossRestart(t *testi
 	}
 	if export.Claimed || export.Stopped.Receipt.Usage[fixtureModel].Units != 7 {
 		t.Fatal("download altered ownership or receipt")
+	}
+	if listed, e := o.Info(t.Context(), v.ID); e != nil || listed.Phase != PhaseExporting {
+		t.Fatalf("export in progress: %+v %v", listed, e)
 	}
 	if _, e = o.Claim(t.Context(), v.ID, op, strings.Repeat("0", 64)); e == nil {
 		t.Fatal("wrong digest claimed ownership")
@@ -328,10 +484,14 @@ func TestRemoteCatalogueRetainsCompletionAndExclusiveClaimAcrossRestart(t *testi
 		t.Fatalf("task relaunched: initial=%d active=%d", p.initial, p.active)
 	}
 }
+
+// An unproven stop and unsealed usage are separate phases, and neither can
+// export.
 func TestUnknownStopOrAccountingCannotExport(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"fence", "accounting"} {
+	for name, want := range map[string]Phase{"fence": phaseUnknownStop, "accounting": phaseUnknownUsage} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c, p := fixture(t)
 			p.missingFence = name == "fence"
 			p.missingSeal = name == "accounting"
@@ -341,13 +501,17 @@ func TestUnknownStopOrAccountingCannotExport(t *testing.T) {
 			}
 			defer func() { _ = o.Close() }()
 			v := submit(t, o)
-			waitPhase(t, o, v.ID, phaseUnknown)
+			got := waitPhase(t, o, v.ID, want)
+			if got.Problem == "" {
+				t.Fatalf("%s without a problem", got.Phase)
+			}
 			if _, e = o.BeginExport(t.Context(), v.ID, uuid.NewString()); e == nil {
 				t.Fatal("unknown source exported")
 			}
 		})
 	}
 }
+
 func TestLostStopReplyRecoversWithoutReactivation(t *testing.T) {
 	t.Parallel()
 	c, p := fixture(t)
@@ -358,7 +522,8 @@ func TestLostStopReplyRecoversWithoutReactivation(t *testing.T) {
 	}
 	defer func() { _ = o.Close() }()
 	v := submit(t, o)
-	waitPhase(t, o, v.ID, phaseUnknown)
+	waitPhase(t, o, v.ID, phaseUnknownStop)
+	// The driver waits an hour before it retries; recover retries now.
 	if _, e = o.Recover(t.Context(), v.ID); e != nil {
 		t.Fatal(e)
 	}
@@ -369,6 +534,30 @@ func TestLostStopReplyRecoversWithoutReactivation(t *testing.T) {
 		t.Fatalf("recovery replayed launch: initial=%d active=%d stops=%d", p.initial, p.active, p.stops)
 	}
 }
+
+// The driver retries an unproven stop by itself, with a backoff, while the
+// executor runs.
+func TestDriverRecoversAnUnprovenStopByItself(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	c.retry = backoff{first: 5 * time.Millisecond, limit: 20 * time.Millisecond}
+	p.lostStop = true
+	o, e := Open(c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer func() { _ = o.Close() }()
+	v := submit(t, o)
+	if done := waitPhase(t, o, v.ID, phaseRetained); done.Result != testResult || done.Problem != "" {
+		t.Fatalf("recovered task: %+v", done)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.active != 1 || p.stops != 2 {
+		t.Fatalf("activations=%d stops=%d", p.active, p.stops)
+	}
+}
+
 func TestTaskCredentialCannotClaimHomeOwnership(t *testing.T) {
 	t.Parallel()
 	c, _ := fixture(t)
@@ -412,7 +601,7 @@ func TestSubmissionReplayDoesNotWaitForHeldNativeWork(t *testing.T) {
 	defer close(release)
 	q := Submit{RequestID: uuid.NewString(), Repository: repositorySproozi, Harness: harness.NativeCodex,
 		Executor: executorKubernetes, Task: fixtureTask}
-	initial, err := o.Submit(t.Context(), q)
+	initial, err := submitRetained(t, o, CallerHome, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,8 +626,9 @@ func TestSubmissionReplayDoesNotWaitForHeldNativeWork(t *testing.T) {
 	go func() { v, _ := o.Submit(t.Context(), q); done <- v }()
 	select {
 	case v := <-done:
-		if v.ID != initial.ID || v.ExecutionID != initial.ExecutionID || v.AllocationID != initial.AllocationID {
-			t.Fatal("replay changed identity")
+		if v.ID != initial.ID || v.ExecutionID != initial.ExecutionID || v.AllocationID != initial.AllocationID ||
+			v.Phase != phaseActive {
+			t.Fatalf("replay changed identity or phase: %+v", v)
 		}
 		stillHeld("submission replay")
 	case <-wait.Done():
@@ -485,7 +675,9 @@ func TestCancellationObservesIncarnationAfterLostPreparationReply(t *testing.T) 
 	}
 	defer func() { _ = o.Close() }()
 	v := submit(t, o)
-	waitPhase(t, o, v.ID, phaseUnknown)
+	if stalled := waitDriver(t, o, v.ID); stalled.Phase != phasePreparing || !strings.Contains(stalled.Problem, "recover") {
+		t.Fatalf("lost preparation reply: %+v", stalled)
+	}
 	operation := uuid.NewString()
 	cancelled, err := o.Cancel(t.Context(), v.ID, operation)
 	if err != nil || cancelled.Phase != phaseCancelled {
@@ -497,9 +689,9 @@ func TestCancellationObservesIncarnationAfterLostPreparationReply(t *testing.T) 
 	if _, err := o.Cancel(t.Context(), v.ID, uuid.NewString()); OutcomeCode(err) != profile.CodeConflict {
 		t.Fatalf("another cancellation operation accepted: %v", err)
 	}
-	r, err := o.read(v.ID)
-	if err != nil || r.Incarnation == nil || r.Incarnation.ResourceUID != fixtureResource {
-		t.Fatalf("lost exact observed binding: %+v %v", r, err)
+	rec, err := c.Coordinator.Inspect(v.ID)
+	if err != nil || len(rec.Visits) != 1 || rec.Visits[0].Incarnation.ResourceUID != fixtureResource || rec.Visits[0].Receipt == nil {
+		t.Fatalf("lost exact observed binding: %+v %v", rec.Visits, err)
 	}
 	if p.active != 0 {
 		t.Fatal("cancellation activated unfinished preparation")
@@ -521,19 +713,19 @@ func TestSubmissionStoresItsProfileAndLaunchesWithItsDigest(t *testing.T) {
 	}
 	q := Submit{RequestID: uuid.NewString(), Repository: repositorySproozi, Harness: harness.NativeCodex,
 		Executor: executorKubernetes, Task: fixtureTask, Profile: []byte("not an archive")}
-	if _, e = o.Submit(t.Context(), q); e == nil {
+	if _, e = submitRetained(t, o, CallerHome, q); e == nil {
 		t.Fatal("invalid profile archive accepted")
 	}
 	q.RequestID, q.Profile, q.ProfileDigest = uuid.NewString(), nil, digest
-	if _, e = o.Submit(t.Context(), q); e == nil {
+	if _, e = submitRetained(t, o, CallerHome, q); e == nil {
 		t.Fatal("caller named a profile digest without its archive")
 	}
 	q.RequestID, q.Profile, q.ProfileDigest = uuid.NewString(), archive, ""
-	v, e := o.Submit(t.Context(), q)
+	v, e := submitRetained(t, o, CallerHome, q)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if again, e := o.Submit(t.Context(), q); e != nil || again.ID != v.ID {
+	if again, e := submitRetained(t, o, CallerHome, q); e != nil || again.ID != v.ID {
 		t.Fatalf("profile submission replay: %+v %v", again, e)
 	}
 	waitPhase(t, o, v.ID, phaseRetained)
@@ -551,5 +743,30 @@ func TestSubmissionStoresItsProfileAndLaunchesWithItsDigest(t *testing.T) {
 		if bytes.Contains(data, []byte(base64.StdEncoding.EncodeToString(archive)[:32])) {
 			t.Fatalf("catalogue record %s retained the archive", entry.Name())
 		}
+	}
+}
+
+// A submission is refused once retained bytes, plus a checkpoint for each
+// unsettled session and the new one, would exceed the bound.
+func TestSubmissionRespectsRetainedBytes(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	c.RetainedBytes = 2 * c.MaxCheckpointBytes
+	release := make(chan struct{})
+	p.heldStop, p.stopStarted = release, make(chan struct{})
+	o, err := Open(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = o.Close() }()
+	defer close(release)
+	submit(t, o)
+	if _, err = submitRetained(t, o, CallerHome, Submit{RequestID: uuid.NewString(), Repository: repositorySproozi,
+		Harness: harness.NativeCodex, Executor: executorKubernetes, Task: fixtureTask}); OutcomeCode(err) != profile.CodeRetentionFull {
+		t.Fatalf("second submission beyond retainedBytes: %v", err)
+	}
+	c.RetainedBytes = c.MaxCheckpointBytes
+	if err = c.validate(); err == nil {
+		t.Fatal("retainedBytes below twice the checkpoint limit accepted")
 	}
 }

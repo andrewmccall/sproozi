@@ -15,9 +15,13 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const testPathEnvironment = "PATH=/usr/bin:/bin"
+
+// testTerminalEnvironment is the terminal type test harnesses run under.
+const testTerminalEnvironment = "TERM=xterm"
 
 const selected = "01234567-89ab-cdef-0123-456789abcdef"
 const instructions = "Only the isolated fixture is approved."
@@ -35,7 +39,7 @@ func journal(extra string) string {
 }
 func writeJournal(t *testing.T, data string) string {
 	t.Helper()
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	dir := filepath.Join(home, "sessions", "2026", "10", "11")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -48,11 +52,11 @@ func writeJournal(t *testing.T, data string) string {
 }
 func TestCompletedTurnObserver(t *testing.T) {
 	home := writeJournal(t, journal(""))
-	id, turn, err := observeTurn(home, selected, digest(), 8192)
+	id, turn, err := observeTaskTurn(home, selected, digest(), 8192, "")
 	if err != nil || id != selected || turn != firstFixtureTurn {
 		t.Fatalf("selected completed turn: id=%s turn=%s error=%v", id, turn, err)
 	}
-	id, turn, err = observeTurn(home, "", digest(), 8192)
+	id, turn, err = observeTaskTurn(home, "", digest(), 8192, "")
 	if err != nil || id != selected || turn != firstFixtureTurn {
 		t.Fatalf("new native selection: %s %s %v", id, turn, err)
 	}
@@ -69,7 +73,7 @@ func TestCompletedTurnObserver(t *testing.T) {
 `), digest()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, err := observeTurn(writeJournal(t, tc.data), selected, tc.hash, 8192); err == nil {
+			if _, _, err := observeTaskTurn(writeJournal(t, tc.data), selected, tc.hash, 8192, ""); err == nil {
 				t.Fatal("unsafe native observation accepted")
 			}
 		})
@@ -79,10 +83,10 @@ func TestCompletedTurnObserver(t *testing.T) {
 {"type":"event_msg","payload":{"type":"exec_command_end","call_id":"exec-one"}}
 {"type":"response_item","payload":{"type":"function_call_output","call_id":"tool-one"}}
 `)
-	if _, _, err := observeTurn(writeJournal(t, resolved), selected, digest(), 8192); err != nil {
+	if _, _, err := observeTaskTurn(writeJournal(t, resolved), selected, digest(), 8192, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := observeTurn(home, selected, digest(), 32); err == nil {
+	if _, _, err := observeTaskTurn(home, selected, digest(), 32, ""); err == nil {
 		t.Fatal("oversized journal accepted")
 	}
 }
@@ -90,7 +94,7 @@ func TestTrustedContract(t *testing.T) {
 	c := config{Harness: harness.NativeCodex, Deadline: time.Now().Add(time.Minute), Instructions: instructions,
 		InstructionDigest: digest(), ClientConfig: testClients,
 		Env: []string{testPathEnvironment}, RolloutMaxBytes: 8192}
-	path := filepath.Join(t.TempDir(), "config.json")
+	path := filepath.Join(testutil.PrivateDir(t), "config.json")
 	data, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +138,7 @@ func TestNativeLaunchRejectsReservedAndUnboundedOptions(t *testing.T) {
 func TestFixedAttachmentReconnectAndGate(t *testing.T) {
 	native, err := nativepty.Start(nativepty.Launch{Executable: "/bin/sh",
 		Args: []string{"-c", "stty -echo; while IFS= read -r line; do printf 'SEEN:%s\\n' \"$line\"; done"},
-		Env:  []string{testPathEnvironment, "TERM=xterm"}, Dir: t.TempDir(),
+		Env:  []string{testPathEnvironment, "TERM=xterm"}, Dir: testutil.PrivateDir(t),
 		Deadline: time.Now().Add(15 * time.Second), Size: nativepty.Size{Rows: 24, Columns: 80}})
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +148,7 @@ func TestFixedAttachmentReconnectAndGate(t *testing.T) {
 		defer cancel()
 		_, _ = native.Stop(ctx)
 	})
-	s := &server{native: native, state: harness.NativeActive, threadID: selected, done: make(chan struct{}),
+	s := &server{native: native, life: lifecycle{phase: phaseActive}, threadID: selected, done: make(chan struct{}),
 		config:   config{Harness: harness.NativeCodex, Deadline: time.Now().Add(15 * time.Second)},
 		deadline: time.Now().Add(15 * time.Second)}
 	connect := func() (net.Conn, *json.Decoder) {
@@ -174,17 +178,15 @@ func TestFixedAttachmentReconnectAndGate(t *testing.T) {
 		got += string(r.Data)
 	}
 	_ = client.Close()
-	until := time.Now().Add(time.Second)
-	for {
+	released := testutil.Eventually(10*time.Second, func() bool {
 		a, err := native.Attach(0)
 		if err == nil {
 			_ = a.Close()
-			break
 		}
-		if time.Now().After(until) {
-			t.Fatal("disconnect retained input lease")
-		}
-		time.Sleep(10 * time.Millisecond)
+		return err == nil
+	})
+	if !released {
+		t.Fatal("disconnect retained input lease")
 	}
 	client, d = connect()
 	defer func() { _ = client.Close() }()
@@ -222,7 +224,7 @@ func TestFixedAttachmentReconnectAndGate(t *testing.T) {
 func TestBootstrapConfigurationIsImmutable(t *testing.T) {
 	deadline := time.Now().UTC().Add(time.Minute)
 	s := &server{config: config{Harness: harness.NativeCodex, Deadline: deadline}, deadline: deadline,
-		state: harness.NativeUnconfigured, done: make(chan struct{})}
+		life: lifecycle{phase: phaseUnconfigured}, done: make(chan struct{})}
 	approved := config{Harness: harness.NativeCodex, Deadline: deadline, ThreadID: selected, Instructions: instructions,
 		InstructionDigest: digest(), ClientConfig: testClients,
 		Env: []string{}, RolloutMaxBytes: 8192}

@@ -58,6 +58,39 @@ the user's arguments. The lists are per harness:
   `--desktop`, `--tmux`), `--bare`, `--safe-mode`, `--restricted` and
   `--worktree`.
 
+Corrected 2026-11-20: the Codex validator did not refuse every override of
+the keys Sproozi sets: `-c=KEY=VALUE`, keys spelled with TOML quoting, escapes
+or spaces, a table holding a controlled key, an approved connection
+(`mcp_servers.<name>`), and `-c` or `--config` followed by another option or
+by nothing all passed. The Codex list's `mcp_servers.sproozi` is now the whole
+`mcp_servers` table. [ADR 0073](0073-codex-harness-arguments-fail-closed.md)
+records the fix and the rules it adds.
+
+Corrected 2026-11-21: the lists are three. Copilot has its own
+([ADR 0048](0048-github-copilot-cli-is-a-managed-harness.md)), and its
+supervisor appends the arguments after its own flags, which select the
+conversation with `--session-id <thread>`. Each list, the
+option that chooses the model and Codex's override syntax are now facts in
+the harness's registry entry (`RefusedFlags`, `ModelFlag`, `ConfigOverride`),
+which the validator reads without naming a harness
+([ADR 0072](0072-the-managed-harness-contract.md)).
+
+Corrected 2026-12-05: refused flags passed in two spellings the pinned
+clients read. A cluster of short options (`-cp`, `-cr ID`; Copilot `-sp
+TEXT`) reached Claude Code and Copilot CLI as the refused `-c -p` or `-s -p`,
+and a refused flag that takes no value passed as `--flag=VALUE`, which Claude
+Code 2.1.318 reads as `--flag`. The validator now refuses, for every managed
+harness, a single-dash argument with more than one character after the dash,
+whatever it holds, and a refused long flag with or without `=VALUE`. A value
+joined to an allowed short option (`-mNAME`) and a value or prompt such as
+`-10` are refused with them; the message tells the user to write each short
+option as a separate argument with its value next. A table of which letters
+each client clusters, or which take values, was not built: it would repeat
+three parsers that change between releases. Abbreviated long flags need no
+rule: Claude Code 2.1.318, Codex 0.166.0 and Copilot CLI 1.0.105 each reject
+`--versio` and `--hel` as unknown instead of expanding them. Revisit if a
+pinned client starts to expand abbreviations.
+
 The model is the user's: when the arguments choose one (`--model`, Codex `-m`
 or `-c model=...`), the configured model is left out of the launch.
 

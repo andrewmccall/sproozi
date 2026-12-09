@@ -1,0 +1,177 @@
+//go:build linux || darwin
+
+package localsetup
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/andrewmccall/sproozi/internal/privatefs"
+	"github.com/andrewmccall/sproozi/internal/session/home"
+)
+
+// fakeServiceSocket names, in a copy of this test binary started as
+// "sproozi service run", the control socket it serves; fakeEarlierService
+// makes it a service from an earlier release.
+// heldLock is the lock a serving fake service holds for its lifetime.
+var heldLock *os.File
+
+const (
+	fakeServiceSocket  = "SPROOZI_TEST_FAKE_SERVICE_SOCKET"
+	fakeEarlierService = "SPROOZI_TEST_FAKE_EARLIER_SERVICE"
+)
+
+// The test binary doubles as "sproozi service run". The first copy to take
+// the lock serves the control socket and names its own process in a session
+// listing, as the real service does once it owns the state directory's
+// stores. A later copy finds the lock taken and exits once the copy holding
+// it has. The real one exits on "another Sproozi service is using directory"
+// as soon as the service answers, which can come before the start that
+// spawned it polls the socket; StartService then reports that its copy
+// exited, which these tests do not cover. A copy exits by itself after 30
+// seconds, so a failed test leaves nothing running. A service from an
+// earlier release names no process; its "service start" wrote service.pid
+// instead.
+func init() {
+	socket := os.Getenv(fakeServiceSocket)
+	if socket == "" {
+		return
+	}
+	reply := home.Response{PID: os.Getpid()}
+	if root := os.Getenv(fakeEarlierService); root != "" {
+		reply = home.Response{}
+		if privatefs.Replace(root, "service.pid", []byte(strconv.Itoa(os.Getpid())+"\n")) != nil {
+			os.Exit(1)
+		}
+	}
+	time.AfterFunc(30*time.Second, func() { os.Exit(0) })
+	lock, err := os.OpenFile(socket+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		os.Exit(1)
+	}
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) // until the holder exits
+		os.Exit(1)
+	}
+	heldLock = lock // kept open: the lock is released when this copy exits
+	l, err := net.Listen("unix", socket)
+	if err != nil || os.Chmod(socket, 0o600) != nil {
+		os.Exit(1)
+	}
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			os.Exit(0)
+		}
+		go func() {
+			defer func() { _ = c.Close() }()
+			_, _ = bufio.NewReader(c).ReadBytes('\n')
+			_ = json.NewEncoder(c).Encode(reply)
+		}()
+	}
+}
+
+// fakeInstallation is a layout and state directory short enough for the
+// control socket's path, with this test binary as the service it starts.
+func fakeInstallation(t *testing.T) (Layout, home.Config, string) {
+	t.Helper()
+	root, err := privatefs.TempDir("/tmp", "sz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	state := filepath.Join(root, "s")
+	if err = privatefs.EnsureDir(state); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(fakeServiceSocket, home.SocketPath(state))
+	return Layout{Root: root}, home.Config{Directory: state}, executable
+}
+
+// Two session commands that each find the service stopped both start one;
+// the copy that loses exits. Whichever copy serves, "service stop" stops it.
+func TestServiceStopStopsTheServiceAfterConcurrentStarts(t *testing.T) {
+	for round := range 5 {
+		t.Run(fmt.Sprint(round), func(t *testing.T) {
+			l, c, executable := fakeInstallation(t)
+			var wg sync.WaitGroup
+			errs := make([]error, 2)
+			for i := range 2 {
+				wg.Go(func() { _, errs[i] = StartService(t.Context(), l, c, executable, 10*time.Second) })
+			}
+			wg.Wait()
+			if errs[0] != nil || errs[1] != nil {
+				t.Fatalf("starts returned %v", errs)
+			}
+			if _, err := StopService(t.Context(), l, c, false, 5*time.Second); err != nil {
+				t.Fatalf("service stop: %v", err)
+			}
+			if ServiceState(t.Context(), l, c).Running {
+				t.Fatal("the service still runs after service stop")
+			}
+		})
+	}
+}
+
+// A service.pid naming a live process that is not the service, such as one
+// that reused the PID of a copy that exited, is never signalled once the
+// service names its own process.
+func TestServiceStopNeverSignalsAProcessTheServiceDoesNotName(t *testing.T) {
+	l, c, executable := fakeInstallation(t)
+	if _, err := StartService(t.Context(), l, c, executable, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	other := exec.Command("sleep", "30")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { _ = other.Wait(); close(ended) }()
+	t.Cleanup(func() { _ = other.Process.Kill(); <-ended })
+	if err := privatefs.Replace(l.Root, filepath.Base(l.ServicePID()),
+		[]byte(strconv.Itoa(other.Process.Pid)+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	_, stopErr := StopService(t.Context(), l, c, false, 5*time.Second)
+	select {
+	case <-ended:
+		t.Fatalf("service stop signalled process %d, which service.pid named", other.Process.Pid)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if stopErr != nil || ServiceState(t.Context(), l, c).Running {
+		t.Fatalf("service stop left the service running: %v", stopErr)
+	}
+}
+
+// A service from an earlier release names no process, so service stop
+// stops the one its "service start" recorded in service.pid.
+func TestServiceStopStopsAnEarlierReleasesService(t *testing.T) {
+	l, c, executable := fakeInstallation(t)
+	t.Setenv(fakeEarlierService, l.Root)
+	if _, err := StartService(t.Context(), l, c, executable, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if status := ServiceState(t.Context(), l, c); status.PID <= 0 {
+		t.Fatalf("the earlier release's service.pid was not read: %+v", status)
+	}
+	if _, err := StopService(t.Context(), l, c, false, 5*time.Second); err != nil {
+		t.Fatalf("service stop: %v", err)
+	}
+	if ServiceState(t.Context(), l, c).Running {
+		t.Fatal("the service still runs after service stop")
+	}
+}

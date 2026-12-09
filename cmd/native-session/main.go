@@ -19,19 +19,23 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/reaper"
 	"github.com/google/uuid"
 )
 
+// socketPath is the supervisor's private control socket; tests replace it.
+var socketPath = "/tmp/sproozi-native/control.sock"
+
 const (
-	socketPath    = "/tmp/sproozi-native/control.sock"
 	configPath    = "/etc/sproozi/native/config.json"
-	nativeHome    = "/workspace/session/codex"
-	workspace     = "/workspace/session/workspace"
-	executable    = "/usr/local/bin/codex"
+	workspace     = harness.NativeSessionRoot + "/workspace"
 	agentHome     = "/home/agent"
 	inactiveError = "native execution is not active"
+	// deadlineExpired refuses configure or activate after the deadline.
+	deadlineExpired = "native deadline expired"
 )
 
 // Attachment frames and the Claude hook use the supervisor socket as well. The
@@ -55,60 +59,96 @@ type request struct {
 type response = harness.NativeReply
 
 type server struct {
-	config   config
+	config config
+	// deadline is the execution's deadline, owned by deadline.go.
 	deadline time.Time
-	mu       sync.Mutex
-	action   sync.Mutex
-	native   *nativepty.Supervisor
-	state    harness.NativeState
+	// expired raises the deadline once; deadlineRaised says it did.
+	expired        sync.Once
+	deadlineRaised bool
+	mu             sync.Mutex
+	action         sync.Mutex
+	native         *nativepty.Supervisor
+	// life is the supervisor's lifecycle; only apply changes it.
+	life     lifecycle
 	threadID string
 	// launchID is the conversation a new visit's supervisor named itself,
 	// for a harness that takes its ID at launch (Copilot).
 	launchID string
 	// login keeps the harness's sign-in in step with its login store.
-	login           *loginSync
-	done            chan struct{}
-	stopOnce        sync.Once
-	exitCode        int
+	login    *loginSync
+	done     chan struct{}
+	stopOnce sync.Once
+	// reports receives exit reports; nil is standard output.
+	reports io.Writer
+	// diagnostics receives diagnostic lines; nil is standard error.
+	diagnostics     io.Writer
 	claude          claudeLifecycle
 	inputGeneration uint64
-	taskBaseline    string
-	// gatedAt is when input was first gated; turnless latches the decision
-	// that this first visit has no native conversation to keep.
-	gatedAt  time.Time
-	turnless bool
 	// lastInputAt is when the last terminal write was accepted.
 	lastInputAt time.Time
 }
 
+// quiesceReplyGrace bounds how long a stopped quiesce waits for its client
+// to finish reading the reply before the supervisor concludes and exits.
+var quiesceReplyGrace = 10 * time.Second
+
 // quiesceWait bounds one quiesce request's wait for a completed turn.
 var quiesceWait = harness.NativeQuiesceWait
+
+// quitWait bounds the wait for a harness to exit once a graceful stop has
+// asked it to, after its turn completed (ADR 0035). A set deadline that comes
+// sooner ends the wait instead. Codex exits within seconds of /quit; the
+// bound must fit, with quiesceWait, inside the five minutes the control
+// client waits for the reply.
+var quitWait = 30 * time.Second
+
+// stopWait bounds stop's wait for the harness it kills at a terminate, a
+// deadline or a failed stop. It is set only here; the supervisor reads no
+// flag, file or variable that changes it, and only tests replace it.
+var stopWait = 3 * time.Second
+
+// forcedStopWait bounds the wait for a harness the supervisor killed after
+// quitWait.
+var forcedStopWait = 3 * time.Second
 
 // turnlessSettle is how long gated input must stay quiet before a first visit
 // with no native conversation counts as turnless. It covers a prompt
 // submitted just before the gate whose native record has not appeared yet.
 var turnlessSettle = 2 * time.Second
 
+// serveCommand runs the supervisor.
+const serveCommand = "serve"
+
+// stopSignals are the signals that tell the supervisor to stop its harness.
+var stopSignals = []os.Signal{syscall.SIGTERM, syscall.SIGINT}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == serveCommand {
+		// As the container's PID 1, start serve again as its only child and
+		// reap what the container re-parents to PID 1 (ADR 0094).
+		if code, init := reaper.RunInit(stopSignals...); init {
+			os.Exit(code)
+		}
+	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 func run(args []string) error {
-	if len(args) == 3 && args[0] == "serve" && args[1] == "--config" && args[2] == configPath {
+	if len(args) == 3 && args[0] == serveCommand && args[1] == "--config" && args[2] == configPath {
 		c, err := loadConfig(configPath)
 		if err != nil {
 			return err
 		}
 		return serve(c, false)
 	}
-	if len(args) == 4 && args[0] == "serve" && args[1] == "--bootstrap" && args[2] == "--deadline" {
-		deadline, err := time.Parse(time.RFC3339Nano, args[3])
-		if err != nil || !deadline.After(time.Now()) {
-			return errors.New("bootstrap requires a future absolute deadline")
+	if len(args) == 4 && args[0] == serveCommand && args[1] == "--bootstrap" && args[2] == "--deadline" {
+		until, err := deadline.Parse(args[3])
+		if err != nil || until.Passed(time.Now()) {
+			return errors.New("bootstrap requires a future absolute deadline or none")
 		}
-		return serve(config{Deadline: deadline}, true)
+		return serve(config{Deadline: until.Time()}, true)
 	}
 	if len(args) != 1 {
 		return errors.New("use serve --config /etc/sproozi/native/config.json, activate, status, attach, or quiesce")
@@ -159,24 +199,17 @@ func serve(c config, bootstrap bool) error {
 	if err = os.Chmod(socketPath, 0600); err != nil {
 		return err
 	}
-	s := &server{config: c, deadline: c.Deadline, state: harness.NativePrepared, threadID: c.ThreadID,
-		done: make(chan struct{})}
-	if bootstrap {
-		s.state = harness.NativeUnconfigured
-	}
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	s := newServer(c, bootstrap)
+	ctx, cancel := signal.NotifyContext(context.Background(), stopSignals...)
 	defer cancel()
 	go func() {
-		timer := time.NewTimer(time.Until(c.Deadline))
-		defer timer.Stop()
 		select {
 		case <-ctx.Done():
-		case <-timer.C:
+			s.stop(evTerminate)
 		case <-s.done:
-			return
 		}
-		s.stop()
 	}()
+	go s.watchDeadline()
 	go func() { <-s.done; _ = listener.Close() }()
 	for {
 		conn, err := listener.Accept()
@@ -184,7 +217,7 @@ func serve(c config, bootstrap bool) error {
 			select {
 			case <-s.done:
 				s.mu.Lock()
-				code := s.exitCode
+				code := s.life.exitCode
 				s.mu.Unlock()
 				if code != 0 {
 					return fmt.Errorf("native container stopped with exit code %d", code)
@@ -197,32 +230,127 @@ func serve(c config, bootstrap bool) error {
 		go s.handle(conn)
 	}
 }
-func (s *server) stop() {
+
+// newServer is a supervisor configured with c, or bootstrapped to wait for
+// its configuration.
+func newServer(c config, bootstrap bool) *server {
+	s := &server{config: c, deadline: c.Deadline, life: lifecycle{phase: phasePrepared}, threadID: c.ThreadID,
+		done: make(chan struct{})}
+	if bootstrap {
+		s.life.phase = phaseUnconfigured
+	}
+	return s
+}
+
+// apply changes the lifecycle (lifecycle.go). The caller holds s.mu.
+func (s *server) apply(c change) bool { return s.life.apply(c) }
+
+// exitCause is why the harness ended. It is decided once, by the lifecycle
+// event that forces or settles the end: the exit watcher's for a harness that
+// ended by itself, stop's for one the supervisor ends, and the graceful
+// stop's own.
+type exitCause int
+
+const (
+	causeNone exitCause = iota
+	causeSelf
+	causeQuiesced
+	causeDeadline
+	causeTerminated
+	causeFailed
+)
+
+// reported is the cause an exit report carries; a graceful stop has none.
+func (c exitCause) reported() (harness.NativeExitCause, bool) {
+	switch c {
+	case causeSelf:
+		return harness.NativeExitSelf, true
+	case causeDeadline:
+		return harness.NativeExitDeadline, true
+	case causeTerminated:
+		return harness.NativeExitTerminated, true
+	case causeFailed:
+		return harness.NativeExitFailed, true
+	}
+	return "", false
+}
+
+// forced reports a cause under which the supervisor killed the harness.
+func (c exitCause) forced() bool {
+	return c == causeDeadline || c == causeTerminated || c == causeFailed
+}
+
+// conclude writes the exit report, unless a graceful stop ended the harness,
+// and then closes done, after which the supervisor exits. It runs once.
+func (s *server) conclude() {
+	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		n, cause, code := s.native, s.life.cause, s.life.harnessCode
+		s.mu.Unlock()
+		if reported, ok := cause.reported(); ok && n != nil {
+			s.reportExit(n, reported, code)
+		}
+		close(s.done)
+	})
+}
+
+// stop ends the harness for e (terminate, deadline or fail), unless its end
+// is already decided.
+func (s *server) stop(e event) {
 	s.mu.Lock()
 	n, login := s.native, s.login
-	s.state = harness.NativeStopped
-	s.exitCode = 1
+	s.apply(change{event: e})
 	s.mu.Unlock()
+	var exit nativepty.Exit
+	var err error
 	if n != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), stopWait)
 		defer cancel()
-		exit, _ := n.Stop(ctx)
+		exit, err = n.Stop(ctx)
 		login.stop()
-		s.mu.Lock()
-		s.exitCode = exit.Code
-		if s.exitCode == 0 {
-			s.exitCode = 1
-		}
-		s.mu.Unlock()
 	}
-	s.stopOnce.Do(func() { close(s.done) })
+	s.mu.Lock()
+	s.apply(change{event: evExited, exit: exit, err: err})
+	s.mu.Unlock()
+	s.conclude()
+}
+
+// watch settles the harness's exit, unless a graceful stop in flight owns it.
+// An exit nobody forced is the harness's own.
+func (s *server) watch(n *nativepty.Supervisor, cleanup func()) {
+	<-n.Done()
+	exit, err := n.Wait(context.Background())
+	if exit.Reason != nativepty.NativeExit || exit.Code < 0 {
+		// A signal ended it, perhaps while it rewrote its login file. The
+		// supervisor's own kills were recorded before they were sent
+		// (nativepty.Launch.BeforeKill); one from outside is seen only now.
+		s.killing()
+	}
+	cleanup()
+	s.mu.Lock()
+	// The watcher concludes only an exit it settled itself. One a graceful
+	// stop settled is concluded by the stop, after its reply was read.
+	settled := s.life.phase != phaseEnded
+	s.apply(change{event: evExited, exit: exit, err: err})
+	settled = settled && s.life.phase == phaseEnded
+	s.mu.Unlock()
+	if settled {
+		s.conclude()
+	}
+}
+
+// finishing records that a graceful stop takes over the harness's exit.
+func (s *server) finishing() {
+	s.mu.Lock()
+	s.apply(change{event: evFinish})
+	s.mu.Unlock()
 }
 func (s *server) configure(c *config) response {
 	s.action.Lock()
 	defer s.action.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r := response{Op: harness.NativeConfigure, State: s.state, ThreadID: s.threadID}
+	r := response{Op: harness.NativeConfigure, State: s.life.phase.wire(), ThreadID: s.threadID}
 	if c == nil {
 		r.Error = "configure requires trusted launch configuration"
 		return r
@@ -235,18 +363,24 @@ func (s *server) configure(c *config) response {
 		r.Error = err.Error()
 		return r
 	}
-	if s.state != harness.NativeUnconfigured {
+	// A configured supervisor answers a configure as a replay. The contract's
+	// own validation has already refused a deadline that passed.
+	switch err := s.life.admit(evConfigure, s.pastDeadline()); {
+	case errors.Is(err, errUndeclared):
 		old, _ := json.Marshal(s.config)
 		newConfig, _ := json.Marshal(c)
 		if string(old) != string(newConfig) {
 			r.Error = "native configuration is immutable"
 		}
 		return r
+	case err != nil:
+		r.Error = deadlineExpired
+		return r
 	}
 	s.config = *c
 	s.threadID = c.ThreadID
-	s.state = harness.NativePrepared
-	r.State, r.ThreadID = s.state, s.threadID
+	s.apply(change{event: evConfigure})
+	r.State, r.ThreadID = s.life.phase.wire(), s.threadID
 	return r
 }
 func (s *server) activate() response {
@@ -254,20 +388,34 @@ func (s *server) activate() response {
 	defer s.action.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r := response{Op: harness.NativeActivate, State: s.state, ThreadID: s.threadID}
-	if s.state == harness.NativeActive {
+	r := response{Op: harness.NativeActivate, State: s.life.phase.wire(), ThreadID: s.threadID}
+	if s.life.phase == phaseActive {
+		// A replay answers before admission.
 		r.PID = s.native.PID()
 		return r
 	}
-	if s.state != harness.NativePrepared {
+	switch err := s.life.admit(evActivate, s.pastDeadline()); {
+	case errors.Is(err, errUndeclared):
 		r.Error = "native launch gate cannot reopen"
 		return r
-	}
-	if !s.config.Deadline.After(time.Now()) {
-		r.Error = "native deadline expired"
+	case err != nil:
+		r.Error = deadlineExpired
 		return r
 	}
-	env, err := s.config.Environment()
+	// The forwarder puts the current projected token on each gateway CONNECT,
+	// so the session outlives any one token (internal/nativeproxy).
+	forwarder, proxyURL, err := startGatewayForwarder(s.config.Gateway)
+	if err != nil {
+		r.Error = err.Error()
+		return r
+	}
+	launched := false
+	defer func() {
+		if !launched {
+			closeForwarder(forwarder)
+		}
+	}()
+	env, err := s.config.Environment(proxyURL)
 	if err != nil {
 		r.Error = err.Error()
 		return r
@@ -284,17 +432,9 @@ func (s *server) activate() response {
 		return r
 	}
 	env = append(env, "HOME="+agentHome)
-	if s.config.Task != "" && s.threadID != "" {
-		_, baseline, err := observeTurn(nativeHome, s.threadID, s.config.InstructionDigest, s.config.RolloutMaxBytes)
-		if err != nil {
-			r.Error = "initial task baseline is unavailable: " + err.Error()
-			return r
-		}
-		s.taskBaseline = baseline
-	}
 	// The sign-in comes first: a harness that keeps other settings in its
 	// login file, such as Copilot's config.json, has them merged in.
-	login, err := startLoginSync(s.config)
+	login, err := startLogin(s.config)
 	if err != nil {
 		r.Error = "harness sign-in is unavailable: " + err.Error()
 		return r
@@ -305,48 +445,65 @@ func (s *server) activate() response {
 		thread = uuid.NewString()
 		s.launchID = thread
 	}
-	args, env, err := adapter.prepare(s.config, thread, env)
+	args, env, err := prepareLaunch(adapter, s.config, thread, env, login)
 	if err != nil {
 		login.stop()
 		r.Error = err.Error()
 		return r
 	}
-	n, err := nativepty.Start(nativepty.Launch{Executable: adapter.executable, Args: args, Env: env,
-		Dir: workspace, Deadline: s.config.Deadline, Size: nativepty.Size{Rows: 40, Columns: 140}})
+	// Preparing can take seconds, so the deadline is checked again at the
+	// launch: the harness never starts after it.
+	if s.pastDeadline() {
+		login.stop()
+		r.Error = launchPastDeadline
+		return r
+	}
+	n, err := startTerminal(terminalLaunch(adapter.executable, args, env, login))
 	if err != nil {
 		login.stop()
 		r.Error = err.Error()
 		return r
 	}
-	s.native, s.state = n, harness.NativeActive
-	r.PID, r.State = n.PID(), s.state
-	go func() {
-		<-n.Done()
-		exit, waitErr := n.Wait(context.Background())
+	s.native = n
+	s.apply(change{event: evActivate})
+	r.PID, r.State = n.PID(), s.life.phase.wire()
+	launched = true
+	go s.watch(n, func() {
 		login.stop()
-		s.mu.Lock()
-		quiescing := s.state == harness.NativeStopping
-		if !quiescing {
-			s.exitCode = exit.Code
-			if waitErr != nil && s.exitCode == 0 {
-				s.exitCode = 1
-			}
-			s.state = harness.NativeStopped
-		}
-		s.mu.Unlock()
-		if !quiescing {
-			s.reportExit(n, exit.Code)
-			s.stopOnce.Do(func() { close(s.done) })
-		}
-	}()
+		closeForwarder(forwarder)
+	})
 	return r
 }
 
-// reportExit writes, for a harness that exited before any stop, its exit
-// code, the last lines of its terminal and the thread of a completed turn,
-// so the placement can explain the failure and keep a finished conversation.
-func (s *server) reportExit(n *nativepty.Supervisor, code int) {
-	report := harness.NativeExitReport{Code: code,
+// prepareLaunch runs the adapter's launch preparation, which may write the
+// harness's login file (Copilot's workspace trust), and then tells the login
+// sync that the supervisor's own writes are done, which starts its periodic
+// sync. Until then no periodic sync can take that write for the harness's.
+func prepareLaunch(adapter nativeAdapter, c config, thread string, env []string,
+	login *loginSync) ([]string, []string, error) {
+	args, env, err := adapter.prepare(c, thread, env)
+	if err != nil {
+		return nil, nil, err
+	}
+	login.settled()
+	return args, env, nil
+}
+
+// terminalLaunch is the harness's terminal. Every kill its supervisor sends
+// is recorded in the login sync first, so the harness's login file is no
+// longer copied out once a kill may land (loginSync). It has no deadline of
+// its own: the supervisor's deadline (deadline.go) stops it.
+func terminalLaunch(executable string, args, env []string, login *loginSync) nativepty.Launch {
+	return nativepty.Launch{Executable: executable, Args: args, Env: env, Dir: workspace,
+		Size: nativepty.Size{Rows: 40, Columns: 140}, BeforeKill: login.forced}
+}
+
+// reportExit writes, for a harness that ended without a graceful stop, why it
+// ended, its exit code, the last lines of its terminal and the thread of a
+// completed turn, so the placement can explain the exit and keep a finished
+// conversation.
+func (s *server) reportExit(n *nativepty.Supervisor, cause harness.NativeExitCause, code int) {
+	report := harness.NativeExitReport{Code: code, Cause: cause,
 		Output: harness.NativeExitOutput(n.Tail(16<<10), 20)}
 	s.mu.Lock()
 	report.Thread = s.threadID
@@ -358,17 +515,21 @@ func (s *server) reportExit(n *nativepty.Supervisor, code int) {
 	}
 	data, err := json.Marshal(report)
 	if err == nil {
-		fmt.Println(harness.NativeExitReportPrefix + string(data))
+		out := s.reports
+		if out == nil {
+			out = os.Stdout
+		}
+		_, _ = fmt.Fprintln(out, harness.NativeExitReportPrefix+string(data))
 	}
 }
 func (s *server) status() response {
 	s.mu.Lock()
-	state := s.state
+	p := s.life.phase
 	id := s.threadID
 	n := s.native
 	kind := s.config.Harness
 	s.mu.Unlock()
-	if id == "" && (state == harness.NativeActive || state == harness.NativeStopping) {
+	if id == "" && p.running() {
 		observed, _, err := s.observeNativeTurn()
 		if err == nil {
 			s.mu.Lock()
@@ -379,8 +540,8 @@ func (s *server) status() response {
 			s.mu.Unlock()
 		}
 	}
-	r := response{Op: harness.NativeStatus, State: state, ThreadID: id}
-	if id == "" && state == harness.NativeStopping {
+	r := response{Op: harness.NativeStatus, State: p.wire(), ThreadID: id}
+	if id == "" && p.stopping() {
 		r.Turnless = s.isTurnless()
 		if !r.Turnless {
 			r.Waiting = s.waitingFor()
@@ -399,14 +560,11 @@ func (s *server) gate() response {
 	defer s.action.Unlock()
 	s.mu.Lock()
 	n := s.native
-	if s.state != harness.NativeActive &&
-		s.state != harness.NativeStopping {
-		r := response{Op: harness.NativeGate, State: s.state, Error: inactiveError}
+	if !s.gateInput() {
+		r := response{Op: harness.NativeGate, State: s.life.phase.wire(), Error: inactiveError}
 		s.mu.Unlock()
 		return r
 	}
-	s.state = harness.NativeStopping
-	s.markGated()
 	thread := s.threadID
 	s.mu.Unlock()
 	n.GateInput()
@@ -417,18 +575,13 @@ func (s *server) quiesce() response {
 	defer s.action.Unlock()
 	s.mu.Lock()
 	n := s.native
-	if s.state != harness.NativeActive &&
-		s.state != harness.NativeStopping {
-		r := response{Op: harness.NativeQuiesce, State: s.state, Error: inactiveError}
+	if !s.gateInput() {
+		r := response{Op: harness.NativeQuiesce, State: s.life.phase.wire(), Error: inactiveError}
 		s.mu.Unlock()
 		return r
 	}
-	s.state = harness.NativeStopping
-	s.markGated()
 	s.mu.Unlock()
 	n.GateInput()
-	ctx, cancel := context.WithDeadline(context.Background(), s.deadline)
-	defer cancel()
 	timer := time.NewTicker(100 * time.Millisecond)
 	defer timer.Stop()
 	bound := time.NewTimer(quiesceWait)
@@ -436,20 +589,21 @@ func (s *server) quiesce() response {
 	var id, turn string
 	for {
 		if s.isTurnless() {
-			return s.stopTurnless(ctx, n)
+			return s.stopTurnless(n)
 		}
 		var err error
 		id, turn, err = s.observeNativeTurn()
 		if err == nil {
 			break
 		}
-		select {
-		case <-ctx.Done():
-			s.stop()
+		if s.expireIfPassed() {
 			return response{Op: harness.NativeQuiesce, State: harness.NativeStopping,
 				Error: "no completed safe native turn before deadline"}
+		}
+		select {
 		case <-n.Done():
-			s.stop()
+			// No graceful stop owns this exit, so the exit watcher settles
+			// and reports it as the harness's own.
 			return response{Op: harness.NativeQuiesce, State: harness.NativeStopping,
 				Error: "native process stopped before completed turn observation"}
 		case <-bound.C:
@@ -461,57 +615,161 @@ func (s *server) quiesce() response {
 	}
 	adapter, err := adapterFor(s.config.Harness)
 	if err != nil {
-		s.stop()
+		s.stop(evFail)
 		return response{Op: harness.NativeQuiesce, State: harness.NativeStopping, Error: err.Error()}
 	}
-	exit, err := adapter.finish(n, ctx)
+	s.finishing()
+	exit, forced, err := s.finishTurn(adapter, n)
+	if err == nil && forced != "" {
+		// The harness state must still show the turn the stop observed.
+		again, turnAgain, observeErr := s.observeNativeTurn()
+		switch {
+		case errors.Is(observeErr, errJournalRowIncomplete):
+			// Capture, after the placement fences the container, leaves
+			// the unfinished row out (ADR 0061).
+			err = errors.New("the forced stop left a native journal row unfinished; " +
+				"repeat the stop to complete it with the completed turns kept")
+		case observeErr != nil || again != id || turnAgain != turn:
+			err = errors.New("native turn changed before the forced stop")
+		}
+	}
 	s.mu.Lock()
 	login := s.login
 	s.mu.Unlock()
 	// Save the harness's last sign-in change before the supervisor exits.
 	login.stop()
 	if err != nil {
-		s.stop()
+		if s.expireIfPassed() {
+			return response{Op: harness.NativeQuiesce, State: harness.NativeStopping,
+				Error: "native quit did not finish before deadline"}
+		}
+		s.stop(evFail)
 		return response{Op: harness.NativeQuiesce, State: harness.NativeStopping, Error: err.Error()}
 	}
 	code, problem := adapter.settle(exit)
-	s.mu.Lock()
-	s.threadID, s.state, s.exitCode = id, harness.NativeStopped, code
-	s.mu.Unlock()
+	if forced != "" {
+		// Not a clean quit, but the turn completed and the harness is
+		// stopped, so the stop stands. The supervisor exits 0, as after
+		// Claude Code's kill: a placement that lost this reply and reads
+		// only the exit code must not take the stop for a failed agent.
+		code, problem = 0, ""
+		s.diagnose("%s", forced)
+	}
+	// A harness that quits (Codex) and was killed by a forced stop before
+	// its quit ended it did not stop gracefully. One the supervisor ends
+	// with a kill after its completed turn (Claude Code, Copilot) did, whose
+	// kill landed first: its stop stands and its turn is kept.
+	if overtaken := s.endGracefully(exit, code, id); overtaken != "" && adapter.quits {
+		return response{Op: harness.NativeQuiesce, State: harness.NativeStopping, Error: overtaken}
+	}
 	return response{Op: harness.NativeQuiesce, State: harness.NativeStopped, ThreadID: id, TurnID: turn,
 		Exit: &harness.NativeExit{Code: exit.Code, Reason: string(exit.Reason)}, Error: problem}
 }
 
-// waitingFor describes, in fixed words, what a graceful stop waits for.
+// finishTurn ends a harness whose turn completed, with input gated. The wait
+// for it to exit ends at a set deadline and in any case after quitWait, so a
+// harness that ignores its quit cannot hold the action lock. One still running
+// at quitWait, or whose full input buffer took no quit, is killed and waited
+// for at most forcedStopWait, within the deadline. No work is in flight, so
+// the stop stands. forced says why, only when the supervisor's kill ended the
+// harness rather than its own exit. At the deadline the error stands, for the
+// caller to report.
+func (s *server) finishTurn(adapter nativeAdapter, n *nativepty.Supervisor) (nativepty.Exit, string, error) {
+	until := s.until()
+	ctx, cancel := context.WithDeadline(context.Background(), until.Bound(time.Now(), quitWait))
+	defer cancel()
+	exit, err := adapter.finish(n, ctx)
+	var forced string
+	switch {
+	case err == nil || s.pastDeadline():
+		return exit, "", err
+	case errors.Is(err, nativepty.ErrInputBusy):
+		forced = "Forced the harness to stop after its terminal input was full when it was asked to quit"
+	case ctx.Err() == nil:
+		return exit, "", err
+	case adapter.quits:
+		forced = fmt.Sprintf("Forced the harness to stop after it did not exit within %s of its quit", quitWait)
+	default:
+		// The finish was a kill already; only its confirmation was late.
+		forced = fmt.Sprintf("Confirmed the harness stopped after its kill was not confirmed within %s", quitWait)
+	}
+	stopCtx, stopCancel := context.WithDeadline(context.Background(), until.Bound(time.Now(), forcedStopWait))
+	defer stopCancel()
+	exit, err = forceStop(n, stopCtx)
+	if err != nil || exit.Reason != nativepty.ForcedStop {
+		return exit, "", err
+	}
+	return exit, forced, nil
+}
+
+// forceStop kills the harness and waits for its exit; tests replace it.
+var forceStop = (*nativepty.Supervisor).Stop
+
+// startTerminal starts the harness's terminal; tests replace it.
+var startTerminal = nativepty.Start
+
+// startLogin starts the harness's sign-in sync; tests replace it.
+var startLogin = startLoginSync
+
+// launchPastDeadline is activate's reply when the deadline passed while it
+// prepared the launch: the terminal's own refusal of a passed deadline,
+// which gave this reply while the terminal was handed the deadline.
+const launchPastDeadline = "native terminal requires an absolute executable/workspace, " +
+	"explicit environment and a deadline not yet passed"
+
+// killing records that a signal from outside the supervisor ended the
+// harness, so its login file, which may be left half written, is no longer
+// copied to the login store. The supervisor's own kills are recorded before
+// they are sent (nativepty.Launch.BeforeKill).
+func (s *server) killing() {
+	s.mu.Lock()
+	login := s.login
+	s.mu.Unlock()
+	login.forced()
+}
+
+// diagnose writes one line about the harness to the supervisor's standard
+// error, or to diagnostics when set.
+func (s *server) diagnose(format string, args ...any) {
+	out := s.diagnostics
+	if out == nil {
+		out = os.Stderr
+	}
+	_, _ = fmt.Fprintf(out, format+"\n", args...)
+}
+
+// endGracefully settles a harness a graceful stop ended, with the
+// supervisor's own exit code and the conversation it kept. A cause decided
+// earlier, such as a SIGTERM that raced the stop, stays (evFinished). A stop
+// such a cause overtook did not end the harness gracefully: overtaken says
+// so, for the reply, which then agrees with the exit report and the
+// supervisor's nonzero exit code.
+func (s *server) endGracefully(exit nativepty.Exit, code int, thread string) (overtaken string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if thread != "" {
+		s.threadID = thread
+	}
+	s.apply(change{event: evFinished, exit: exit, code: code})
+	if reported, ok := s.life.cause.reported(); ok && s.life.cause.forced() {
+		return "native stop was overtaken: the supervisor stopped the harness with cause " + string(reported)
+	}
+	return ""
+}
+
+// waitingFor describes, in fixed words, what a graceful stop waits for: its
+// harness adapter's wait text. A kind without an adapter never stops
+// gracefully, since configure refuses it and activate cannot launch it, so it
+// has no wait text.
 func (s *server) waitingFor() string {
 	s.mu.Lock()
 	kind := s.config.Harness
 	s.mu.Unlock()
-	if kind == harness.NativeCopilot {
-		if _, _, err := s.observeCopilotTurn(); errors.Is(err, os.ErrNotExist) {
-			return "Copilot to start its first turn"
-		}
-		return "the current Copilot turn to complete"
+	adapter, err := adapterFor(kind)
+	if err != nil {
+		return ""
 	}
-	if kind != harness.NativeClaude {
-		if !codexJournalExists(nativeHome) {
-			return "Codex to start its first turn"
-		}
-		return "the current Codex turn to complete"
-	}
-	switch s.claudeCompletion().Observation {
-	case pendingTools:
-		return "a running Claude Code tool to finish"
-	case inputChanged:
-		return "terminal input sent after the last Claude Code turn to settle"
-	case "identity_unavailable":
-		return "Claude Code to report its conversation"
-	case "lifecycle_incomplete":
-		return "the current Claude Code turn to finish"
-	case "settled":
-		return "Claude Code to stop"
-	}
-	return "Claude Code's transcript to settle"
+	return adapter.waiting(s)
 }
 
 // inputSettled reports that gated input has been quiet long enough for any
@@ -521,7 +779,7 @@ func (s *server) inputSettled() bool {
 	if s.claude.lastHook.After(last) {
 		last = s.claude.lastHook
 	}
-	return s.state == harness.NativeStopping && !s.gatedAt.IsZero() && time.Since(last) >= inputSettle
+	return s.life.phase.stopping() && !s.life.gatedAt.IsZero() && time.Since(last) >= inputSettle
 }
 
 // inputSettle is how long gated input and lifecycle hooks must stay quiet
@@ -530,11 +788,15 @@ func (s *server) inputSettled() bool {
 // UserPromptSubmit well within it.
 var inputSettle = 3 * time.Second
 
-// markGated records when input was first gated. The caller holds s.mu.
-func (s *server) markGated() {
-	if s.gatedAt.IsZero() {
-		s.gatedAt = time.Now()
+// gateInput applies gate, recording for the login sync that a stop has
+// begun, unless the lifecycle refuses it. The caller holds s.mu and gates the
+// terminal itself.
+func (s *server) gateInput() bool {
+	if s.life.admit(evGate, s.pastDeadline()) != nil {
+		return false
 	}
+	s.login.stopping()
+	return s.apply(change{event: evGate, at: time.Now()})
 }
 
 // isTurnless reports, and latches, that a gated first interactive visit has
@@ -542,16 +804,16 @@ func (s *server) markGated() {
 // always has one, so it never qualifies.
 func (s *server) isTurnless() bool {
 	s.mu.Lock()
-	latched := s.turnless
-	eligible := s.state == harness.NativeStopping && s.config.ThreadID == "" && s.threadID == "" &&
-		s.config.Task == "" && !s.gatedAt.IsZero() && time.Since(s.gatedAt) >= turnlessSettle
+	latched := s.life.turnless
+	eligible := s.life.phase.stopping() && s.config.ThreadID == "" && s.threadID == "" &&
+		s.config.Task == "" && !s.life.gatedAt.IsZero() && time.Since(s.life.gatedAt) >= turnlessSettle
 	kind := s.config.Harness
 	s.mu.Unlock()
 	if latched || !eligible {
 		return latched
 	}
 	adapter, err := adapterFor(kind)
-	if err != nil || adapter.turnless == nil || !adapter.turnless(s) {
+	if err != nil || !adapter.turnless(s) {
 		return false
 	}
 	s.mu.Lock()
@@ -559,26 +821,31 @@ func (s *server) isTurnless() bool {
 	if s.threadID != "" {
 		return false
 	}
-	s.turnless = true
-	return true
+	return s.apply(change{event: evTurnless})
 }
 
 // stopTurnless ends a turnless first visit. There is no native conversation
 // to preserve, so the supervisor stops the process group itself rather than
-// typing a quit command into whatever the harness shows.
-func (s *server) stopTurnless(ctx context.Context, n *nativepty.Supervisor) response {
-	exit, err := n.Stop(ctx)
+// typing a quit command into whatever the harness shows. The wait for it to
+// exit has finishTurn's bound.
+func (s *server) stopTurnless(n *nativepty.Supervisor) response {
+	s.finishing()
+	ctx, cancel := context.WithDeadline(context.Background(), s.until().Bound(time.Now(), quitWait))
+	defer cancel()
+	exit, err := forceStop(n, ctx)
 	if err != nil {
-		s.stop()
+		if !s.expireIfPassed() {
+			s.stop(evFail)
+		}
 		return response{Op: harness.NativeQuiesce, State: harness.NativeStopping, Error: err.Error()}
 	}
 	s.mu.Lock()
 	login := s.login
 	s.mu.Unlock()
 	login.stop()
-	s.mu.Lock()
-	s.state, s.exitCode = harness.NativeStopped, 0
-	s.mu.Unlock()
+	if overtaken := s.endGracefully(exit, 0, ""); overtaken != "" {
+		return response{Op: harness.NativeQuiesce, State: harness.NativeStopping, Error: overtaken}
+	}
 	return response{Op: harness.NativeQuiesce, State: harness.NativeStopped, Turnless: true,
 		Exit: &harness.NativeExit{Code: exit.Code, Reason: string(exit.Reason)}}
 }
@@ -609,14 +876,20 @@ func (s *server) handle(conn net.Conn) {
 	case harness.NativeStatus:
 		_ = encoder.Encode(s.status())
 	case harness.NativeQuiesce:
-		_ = conn.SetDeadline(s.deadline)
+		_ = conn.SetDeadline(s.until().Time())
 		r := s.quiesce()
 		_ = encoder.Encode(r)
 		if r.State == harness.NativeStopped {
-			s.stopOnce.Do(func() { close(s.done) })
+			// Concluding exits the supervisor, which on Kubernetes ends the
+			// container and can cut the exec stream still carrying this reply.
+			// The client closes only after writing the reply out, so wait for
+			// that, within a bound.
+			_ = conn.SetReadDeadline(time.Now().Add(quiesceReplyGrace))
+			_, _ = io.Copy(io.Discard, conn)
+			s.conclude()
 		}
 	case harness.NativeAttach:
-		_ = conn.SetDeadline(s.deadline)
+		_ = conn.SetDeadline(s.until().Time())
 		s.attach(conn, scanner, encoder, q.Cursor)
 	default:
 		_ = encoder.Encode(response{Error: "unknown fixed native operation"})
@@ -636,9 +909,9 @@ func strictRequest(data []byte, q *request) error {
 }
 func (s *server) attach(conn net.Conn, scanner *bufio.Scanner, encoder *json.Encoder, cursor uint64) {
 	s.mu.Lock()
-	n, state := s.native, s.state
+	n, p := s.native, s.life.phase
 	s.mu.Unlock()
-	if n == nil || state != harness.NativeActive {
+	if n == nil || !p.takesInput() {
 		_ = encoder.Encode(response{Op: harness.NativeAttach, Error: inactiveError})
 		return
 	}
@@ -655,10 +928,10 @@ func (s *server) attach(conn net.Conn, scanner *bufio.Scanner, encoder *json.Enc
 		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return encoder.Encode(r)
 	}
-	if emit(response{Op: harness.NativeAttach, PID: n.PID(), State: state}) != nil {
+	if emit(response{Op: harness.NativeAttach, PID: n.PID(), State: p.wire()}) != nil {
 		return
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), s.deadline)
+	ctx, cancel := s.until().Context(context.Background())
 	defer cancel()
 	go func() {
 		defer cancel()

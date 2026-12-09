@@ -33,6 +33,11 @@ bridge. The rule below is unchanged.
   MCP renderer, the AgentRun contract renderer, native-kind validation,
   provider selection, inspection hosts and the profile's harness files read
   it. An unregistered selector is an error everywhere.
+
+  Corrected 2026-11-21: the gateway's inspection hosts come from the model
+  provider table (`internal/endpoints/model/providers.go`), not the
+  registry. Only tests ever called the registry's
+  `ModelProtocol.InspectionHost`, which is now removed.
 - **Two tiers.** Every registered harness is an AgentRun harness; one with a
   native kind is also a managed harness. The glossary and the harness
   reference name both.
@@ -65,6 +70,36 @@ the hook, strict decoding of each example, and `hack/verify/fake-mcp`, which
 serves the same fake MCP server locally so a real client can be checked on a
 laptop.
 
+### Correction, 15 November 2026: plain facts belong in the registry
+
+The decision said the registry holds the facts Go code needs, but several
+per-harness facts had stayed in `switch` statements elsewhere whose default
+branch gave a new harness Codex's value, so a sixth managed harness would have
+inherited Codex's refused flags, instructions file name, credential variable
+and wait text. The registry entry of every managed harness now also holds its
+display name and product name, executable path, instructions file name,
+placeholder credential variables, refused flags, reserved environment
+variables, whether it takes a task, whether a remote executor may run it,
+which harness is the default and the native options a local installation
+gives it. Each is required, with a guard test, and none has a zero value that
+means Codex. Behaviour stays in code: completion observers, checkpoint formats,
+and the parsing of Codex's `-c` overrides (the registry records facts, as the
+last alternative below says).
+
+Corrected 2026-11-20: the registry entry of every managed harness also holds
+its setup wizard sign-in choices (`SignInChoices`), which were a map keyed by
+kind in `cmd/sproozi/wizard.go`.
+
+Corrected 2026-11-21: since [ADR 0072](0072-the-managed-harness-contract.md)
+(2026-11-21) the registry also holds each managed harness's model option
+(`ModelFlag`), its configuration override as data (`ConfigOverride`,
+Codex's `-c` with the keys Sproozi sets, read by one parser for every
+harness) and the function that captures its conversation state
+(`CaptureState`); checkpoint formats sit behind the
+`harness.ConversationState` interface, and completion observers behind the
+supervisor adapter's required functions. That record changes the sentence
+above that behaviour stays in code.
+
 ## Alternatives
 
 - **Allow a harness without MCP, marked "no diagnose".** It would add a
@@ -77,6 +112,13 @@ laptop.
 - **One table for every per-harness behaviour.** Checkpoint formats,
   completion observers and supervisor adapters are code, not data; the
   registry records facts and the guards check the code exists.
+
+  Corrected 2026-11-21: since [ADR 0072](0072-the-managed-harness-contract.md)
+  the registry holds, besides each harness's MCP `Entry` renderer, one more
+  function, each managed harness's `CaptureState`; and the guards check
+  that the code behaves, not only that it exists: a conformance test runs
+  each managed harness's conversation state through the checkpoint format,
+  and another requires every supervisor adapter function.
 
 ## Consequences and limits
 

@@ -11,6 +11,7 @@ import (
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -31,7 +32,7 @@ var testProfile = agentprofile.Profile{Instructions: profileMarker, HarnessInstr
 // The trusted supervisor installs the current Sproozi files at every launch,
 // replacing whatever a restored state or earlier process left at those paths.
 func TestManagedCodexFilesAreReinstalledFromTheSupervisor(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	agents := filepath.Join(home, "AGENTS.md")
 	skill := managedSkillPath(home)
 	if err := os.MkdirAll(filepath.Dir(skill), 0700); err != nil {
@@ -64,7 +65,7 @@ func TestManagedCodexFilesAreReinstalledFromTheSupervisor(t *testing.T) {
 // The profile follows the Sproozi text, its skills sit beside the Sproozi
 // skill, and a skill removed from the profile is gone at the next launch.
 func TestCodexProfileFollowsTheSprooziIntegration(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	stale := filepath.Join(home, "skills", "removed", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(stale), 0700); err != nil {
 		t.Fatal(err)
@@ -92,7 +93,7 @@ func TestCodexProfileFollowsTheSprooziIntegration(t *testing.T) {
 }
 
 func TestClaudeProfilePluginIsOnlyLoadedWithSkills(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "profile-plugin")
+	dir := filepath.Join(testutil.PrivateDir(t), "profile-plugin")
 	loaded, err := installProfilePlugin(dir, testProfile)
 	if err != nil || !loaded {
 		t.Fatalf("loaded=%v err=%v", loaded, err)
@@ -122,7 +123,7 @@ func TestClaudeProfilePluginIsOnlyLoadedWithSkills(t *testing.T) {
 // Docker sends the profile in the launch configuration; Kubernetes mounts the
 // session's stored archive.
 func TestLoadProfileFromLaunchOrStoredArchive(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateDir(t)
 	profileArchive = filepath.Join(root, "archive", "profile.tar.gz")
 	t.Cleanup(func() { profileArchive = harness.NativeProfileArchive })
 	if p, err := loadProfile(config{}); err != nil || p.Instructions != "" || len(p.Skills) != 0 {
@@ -157,7 +158,7 @@ func TestLoadProfileFromLaunchOrStoredArchive(t *testing.T) {
 }
 
 func TestManagedClaudePluginDeclaresTheReservedNamespace(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	if err := installManagedClaudePlugin(dir); err != nil {
 		t.Fatal(err)
 	}

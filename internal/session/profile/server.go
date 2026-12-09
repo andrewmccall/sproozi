@@ -8,11 +8,13 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
+	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 )
@@ -20,8 +22,10 @@ import (
 // Config fixes one authenticated principal, placement and immutable profile.
 // Backend must itself be configured for this principal and retain owner binding,
 // exact operation intent, actual writer stop, accounting seal and policy checks.
-// MaxDuration constrains original-deadline request horizon; backend also enforces
-// its stricter admission/runtime deadline without rewriting immutable Launch.
+// MaxDuration, when set, caps the original-deadline request horizon and denies
+// a launch with no deadline; zero admits any deadline, none included (ADR
+// 0056). The backend also enforces its stricter admission/runtime deadline
+// without rewriting immutable Launch.
 type Config struct {
 	Harness            harness.NativeKind
 	Principal          string
@@ -36,6 +40,16 @@ type Config struct {
 	// Profiles retains profile archives that launches name. Without it, a
 	// launch with a profile is unsupported.
 	Profiles ProfileStore
+	// Stops tracks the stops the handler carries on after their requests
+	// end, so the executor can drain them at shutdown. Without it the handler
+	// keeps its own.
+	Stops *Stops
+	// Owned, when set, reports whether the executor's own session catalogue
+	// owns an execution: its coordinator journals it. Every action that
+	// names such an execution answers conflict before the backend sees it,
+	// because the placement protocol is for the executions its caller owns
+	// and only an execution's owner takes a step on it (ADR 0057).
+	Owned func(executionID string) (bool, error)
 }
 
 // ProfileStore retains a verified profile archive under its digest.
@@ -46,6 +60,10 @@ type handler struct {
 	config  Config
 	home    Authorizer
 	maxBody int64
+	// stops are the stops this executor carries on after their requests
+	// end, each for at most stopBound.
+	stops     *Stops
+	stopBound time.Duration
 }
 
 // ErrUnauthenticated means a bearer token identifies no caller at all.
@@ -81,12 +99,16 @@ func NewHandler(config Config) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	if config.Harness.Validate() != nil || !validName(config.Principal) || !validName(config.Placement) || !validDigest(config.InstructionDigest) || config.Backend == nil || config.MaxDuration <= 0 || len(config.Allowances) == 0 || len(config.Allowances) > 32 {
+	if config.Harness.Validate() != nil || !validName(config.Principal) || !validName(config.Placement) || !validDigest(config.InstructionDigest) || config.Backend == nil || config.MaxDuration < 0 || len(config.Allowances) == 0 || len(config.Allowances) > 32 {
 		return nil, errors.New("profile: invalid fixed configuration")
 	}
 	allowed := make(map[string]session.Allowance, len(config.Allowances))
 	for name, a := range config.Allowances {
-		if !validName(name) || !validLimit(a.Units) || !validLimit(a.CostMicros) {
+		// Fixed allowances come from the executor configuration, whose load
+		// refuses a bounded 0 (ADR 0051); this check has always also
+		// accepted an exhausted limit, and admission refuses a launch
+		// asking for one.
+		if !validName(name) || !a.Units.Valid() && !a.Units.Exhausted() || !a.CostMicros.Valid() && !a.CostMicros.Exhausted() {
 			return nil, errors.New("profile: invalid fixed allowance")
 		}
 		allowed[name] = a
@@ -97,7 +119,11 @@ func NewHandler(config Config) (http.Handler, error) {
 		return nil, errors.New("profile: home principal authorizer required")
 	}
 	config.Authorizer = nil
-	return &handler{config: config, home: home, maxBody: maxBody}, nil
+	stops := config.Stops
+	if stops == nil {
+		stops = &Stops{}
+	}
+	return &handler{config: config, home: home, maxBody: maxBody, stops: stops, stopBound: StopBound}, nil
 }
 
 // validToken trims a bearer token and checks the length and characters every
@@ -143,16 +169,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = h.validateAction(action, input); err != nil {
-		h.fail(w, err)
+		h.fail(w, action, err)
 		return
 	}
 	output, err := h.perform(r, action, input)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, action, err)
 		return
 	}
 	if err = validateResponse(action, input, output, h.config.MaxCheckpointBytes); err != nil {
-		h.fail(w, err)
+		h.fail(w, action, err)
 		return
 	}
 	encoded, err := json.Marshal(output)
@@ -163,6 +189,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(encoded)
 }
+
+// actions are the placement actions the handler serves. Every one but
+// describe names a launch, and is refused for an execution Config.Owned
+// reports.
+var actions = []string{actionPrepare, actionActivate, actionStop, actionInspect, actionAbort,
+	actionAbortPreparation, actionExited, actionAttach, actionDescribe}
+
 func (h *handler) requestAction(r *http.Request) (string, int, Code) {
 	if r.TLS == nil || r.TLS.Version < tls.VersionTLS13 {
 		return "", http.StatusUpgradeRequired, CodeDenied
@@ -181,9 +214,7 @@ func (h *handler) requestAction(r *http.Request) (string, int, Code) {
 	if r.URL.Path != "/v1/"+action || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Method != http.MethodPost {
 		return "", http.StatusNotFound, CodeInvalid
 	}
-	switch action {
-	case actionPrepare, actionActivate, actionStop, actionInspect, actionAbort, actionAttach, actionDescribe:
-	default:
+	if !slices.Contains(actions, action) {
 		return "", http.StatusNotFound, CodeInvalid
 	}
 	return action, 0, ""
@@ -240,7 +271,7 @@ func (h *handler) validatePayload(action string, input request) error {
 	} else if len(input.Checkpoint) > 0 || len(input.Profile) > 0 {
 		return &Rejection{Code: CodeInvalid}
 	}
-	if action == actionInspect {
+	if action == actionInspect || action == actionAbortPreparation {
 		if input.Incarnation != nil {
 			return &Rejection{Code: CodeInvalid}
 		}
@@ -250,6 +281,15 @@ func (h *handler) validatePayload(action string, input request) error {
 	return nil
 }
 func (h *handler) validateAdmission(action string, l session.Launch) error {
+	if h.config.Owned != nil {
+		owned, err := h.config.Owned(l.ExecutionID)
+		if err != nil {
+			return err
+		}
+		if owned {
+			return &Rejection{Code: CodeConflict}
+		}
+	}
 	if l.Harness != h.config.Harness {
 		return &Rejection{Code: CodeDenied}
 	}
@@ -257,12 +297,12 @@ func (h *handler) validateAdmission(action string, l session.Launch) error {
 		if err := ensureAlive(l.Deadline); err != nil {
 			return err
 		}
-		if l.InstructionDigest != h.config.InstructionDigest || l.Deadline.After(time.Now().Add(h.config.MaxDuration)) {
+		if l.InstructionDigest != h.config.InstructionDigest || !deadline.At(l.Deadline).Fits(time.Now(), h.config.MaxDuration) {
 			return &Rejection{Code: CodeDenied}
 		}
 		for name, want := range l.Allowances {
 			ceiling, ok := h.config.Allowances[name]
-			if !ok || !limitFits(want.Units, ceiling.Units) || !limitFits(want.CostMicros, ceiling.CostMicros) || want.Units.Bounded && want.Units.Value == 0 || want.CostMicros.Bounded && want.CostMicros.Value == 0 {
+			if !ok || !want.Units.Fits(ceiling.Units) || !want.CostMicros.Fits(ceiling.CostMicros) || want.Units.Exhausted() || want.CostMicros.Exhausted() {
 				return &Rejection{Code: CodeDenied}
 			}
 		}
@@ -294,26 +334,55 @@ func (h *handler) perform(r *http.Request, action string, input request) (respon
 		if err := p.Activate(r.Context(), input.Launch, *input.Incarnation); err != nil {
 			return output, err
 		}
-	case actionStop:
-		s, err := p.Stop(r.Context(), input.Launch, *input.Incarnation)
-		// A fenced writer with unsealed usage is a stop result, not a failure:
-		// its nil receipt tells the client to keep the allocation encumbered.
-		if errors.Is(err, session.ErrUsageUnsealed) && s.ActualStopped {
-			s.Receipt, s.Checkpoint, s.CheckpointDigest = nil, nil, ""
-			err = nil
+	case actionAbortPreparation:
+		// Unlike abort, it interrupts no stop: a stop names an incarnation
+		// the preparation never reported, and a visit with a stop is
+		// refused as not a preparation once the stop lets go of its lock.
+		aborter, ok := p.(session.PreparationAborter)
+		if !ok {
+			return output, &Rejection{Code: CodeUnsupported}
 		}
+		if err := aborter.AbortPreparation(r.Context(), input.Launch); err != nil {
+			return output, err
+		}
+	case actionExited:
+		observer, ok := p.(session.ExitObserver)
+		if !ok {
+			return output, &Rejection{Code: CodeUnsupported}
+		}
+		exited, err := observer.Exited(r.Context(), input.Launch, *input.Incarnation)
 		if err != nil {
 			return output, err
 		}
-		output.Stopped = &s
-		output.Checkpoint = s.Checkpoint
+		output.Exited = exited
+	case actionStop:
+		// The stop goes on to its outcome if home goes away or gives up, so
+		// a quiesce in flight is never abandoned; its retry joins it, and an
+		// abort of the same visit interrupts it.
+		return h.stops.run(r.Context(), input, h.stopBound, func(ctx context.Context) (response, error) {
+			output := response{Version: protocolVersion}
+			s, err := p.Stop(ctx, input.Launch, *input.Incarnation)
+			// A fenced writer with unsealed usage is a stop result, not a
+			// failure: its nil receipt tells the client to keep the allocation
+			// encumbered.
+			if errors.Is(err, session.ErrUsageUnsealed) && s.ActualStopped {
+				s.Receipt, s.Checkpoint, s.CheckpointDigest = nil, nil, ""
+				err = nil
+			}
+			if err != nil {
+				return output, err
+			}
+			output.Stopped = &s
+			output.Checkpoint = s.Checkpoint
+			return output, nil
+		})
 	case actionInspect, actionAbort:
 		var o session.Observation
 		var err error
 		if action == actionInspect {
 			o, err = p.Inspect(r.Context(), input.Launch)
 		} else {
-			o, err = p.Abort(r.Context(), input.Launch, *input.Incarnation)
+			o, err = h.abort(r.Context(), input)
 		}
 		if err != nil {
 			return output, err
@@ -325,7 +394,37 @@ func (h *handler) perform(r *http.Request, action string, input request) (respon
 	}
 	return output, nil
 }
-func (h *handler) fail(w http.ResponseWriter, err error) {
+
+// abort interrupts the visit's stops, and keeps new ones from waiting for a
+// turn, while the placement aborts it.
+func (h *handler) abort(ctx context.Context, input request) (session.Observation, error) {
+	release := h.stops.abort(input)
+	defer release()
+	return h.config.Backend.Abort(ctx, input.Launch, *input.Incarnation)
+}
+
+// fail answers action's failure err with its outcome.
+func (h *handler) fail(w http.ResponseWriter, action string, err error) {
+	if errors.Is(err, harness.ErrNativeTurnPending) {
+		// Still waiting is not unavailable: the client keeps the stop pending.
+		var pending *harness.NativeTurnPending
+		waiting := ""
+		if errors.As(err, &pending) {
+			waiting = pending.Waiting
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(response{Version: protocolVersion, Error: CodeTurnPending, Waiting: waitingText(waiting)})
+		return
+	}
+	var refused *session.StartRefused
+	if action == actionPrepare && errors.As(err, &refused) {
+		// The preparation can never be made: the home ends the start. A
+		// client accepts refused for a prepare only.
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(response{Version: protocolVersion, Error: CodeRefused,
+			Reason: session.RefusalReason(refused.Reason)})
+		return
+	}
 	var refusal *Rejection
 	if errors.As(err, &refusal) {
 		switch refusal.Code {

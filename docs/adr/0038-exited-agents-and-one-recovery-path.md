@@ -83,3 +83,40 @@ Implementation: [supervisor](../../cmd/native-session/main.go),
 [exit watcher and messages](../../internal/session/home/exits.go),
 [stop continuation](../../internal/session/finalize.go) and
 [status output](../../cmd/sproozi/output.go).
+
+## Later clarification (2026-11-14)
+
+The decision said the supervisor reports a harness that exits "before any
+stop". The implementation also reported the supervisor's own forced stops (at
+the deadline, on `SIGTERM`, or after a failed graceful stop) as such exits,
+because the stop marked the supervisor `stopped` before killing the harness
+and the exit watcher took any exit it saw outside `stopping` as the harness's
+own. The host then labelled the session `failed` unless its own clock showed
+the deadline had passed, so a container stopped early was a "failed" agent.
+A harness that died after input was gated, with no graceful stop running,
+left the supervisor `stopping` forever.
+
+The supervisor now decides why the harness ended once, where the decision is
+made, and every exit report carries that `cause`: `exited`, `deadline`,
+`terminated` or `failed`. A graceful stop writes no report. Only `exited`
+with a nonzero code makes a session `failed`; the host uses its clock only
+when there is no report, or for `terminated`, because the host's own deadline
+stop sends that signal. The format is in [native launch and
+control](../reference/native-control.md#exit-reports). A report without a
+cause is ignored rather than guessed at, which is acceptable while the API is
+alpha ([ADR 0044](0044-the-api-stays-alpha-with-a-written-policy.md)).
+
+## Later clarification: Kubernetes (2026-11-14)
+
+Claude Code interactive sessions on a remote executor met this record's
+revisit condition: a remote placement needed the same exit handling. The
+Kubernetes placement refused every stop of a Claude Code visit whose native
+container had ended, so `/exit` left the session `unknown-stop`. It now
+records the exit and stops as Docker does: a first visit is turnless and
+keeps the workspace it started from, and a resumed visit's stop names the
+checkpoint it started from, because the trusted registry's receipt names a
+checkpoint for every visit with a native identity. No conversation is claimed
+from a stopped container. Implementation:
+[Kubernetes placement](../../internal/runtime/kubernetes/placement/lifecycle.go).
+
+Corrected 2026-11-16: until [ADR 0062](https://github.com/andrewmccall/sproozi/blob/a0ce1e7cc9500958a967e342e024ac5df45c43dc/docs/adr/0062-one-exit-rule-and-exits-over-the-wire.md), a first Claude Code visit whose stop bound its conversation before its harness exited was captured, and an exited visit whose capture failed failed every retry; both placements now share one rule, under which only a stopped state the capture helper refuses keeps what the visit started from and any other capture failure, on Docker too, fails the stop so its retry captures again; home notices exits on a cluster.

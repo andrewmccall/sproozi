@@ -1,0 +1,81 @@
+[
+  {
+    "name": "Claude Code conversation turn with a tool result",
+    "source": "hack/verify/session-mobility/claude_test.py request(), with the max_tokens Claude Code sends on every request",
+    "path": "/v1/messages",
+    "bounded": true,
+    "body": {"model": "claude-sonnet-4-5", "max_tokens": 32000, "stream": true,
+      "system": [{"type": "text", "text": "instructions", "cache_control": {"type": "ephemeral"}}],
+      "messages": [
+        {"role": "user", "content": "first prompt"},
+        {"role": "assistant", "content": [{"type": "text", "text": "first answer"}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_claude_mobility", "content": "TOOL_FACT=ochre-mole-392\n"}]},
+        {"role": "user", "content": "second prompt"}],
+      "tools": [{"name": "Bash", "description": "Run a command", "input_schema": {"type": "object"}}]}
+  },
+  {
+    "name": "Claude Code tool call and failed tool result",
+    "source": "hack/verify/claude-remote-kind/provider_test.py body(), call() and result()",
+    "path": "/v1/messages",
+    "bounded": true,
+    "body": {"model": "claude-haiku-4-5", "max_tokens": 32000, "stream": true,
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "prompt"}]},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls"}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "denied", "is_error": true}]}],
+      "tools": [{"name": "Bash"}, {"name": "Skill"}]}
+  },
+  {
+    "name": "Claude Code auxiliary call without tools",
+    "source": "hack/verify/session-mobility/claude_test.py test_native_auxiliary_calls_are_not_history_or_conversation_turns",
+    "path": "/v1/messages",
+    "bounded": true,
+    "body": {"model": "claude-haiku-4-5-20251001", "max_tokens": 512, "stream": true,
+      "system": [{"type": "text", "text": "Analyze if this message indicates a new conversation topic."}],
+      "messages": [{"role": "user", "content": "first prompt"}]}
+  },
+  {
+    "name": "Claude Code tool loop with extended thinking",
+    "source": "built from the documented shape, not captured: platform.claude.com/docs/en/build-with-claude/thinking (preserving thinking blocks in a tool loop); a thinking block and a redacted one before the tool call, passed back unchanged with the tool result",
+    "path": "/v1/messages",
+    "bounded": true,
+    "body": {"model": "claude-sonnet-4-5", "max_tokens": 32000, "stream": true,
+      "thinking": {"type": "enabled", "budget_tokens": 10000},
+      "messages": [
+        {"role": "user", "content": "prompt"},
+        {"role": "assistant", "content": [
+          {"type": "thinking", "thinking": "I should list the files.", "signature": "EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds"},
+          {"type": "redacted_thinking", "data": "EmwKAhgBEgy3va3pzix/LafPsn4aDFIT2Xlxh0L5L8rLVyIwxtE3rAFBa8cr3qpP"},
+          {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls"}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "README.md"}]}],
+      "tools": [{"name": "Bash", "description": "Run a command", "input_schema": {"type": "object"}}]}
+  },
+  {
+    "name": "Copilot Responses turn with a function call and its output",
+    "source": "hack/verify/session-mobility/copilot_mobility.py classify() and reply(); the output bound field Copilot sends is not recorded",
+    "path": "/v1/responses",
+    "bounded": true,
+    "body": {"model": "gpt-fixture", "max_output_tokens": 8192, "stream": true, "instructions": "instructions",
+      "input": [
+        {"role": "user", "content": "first prompt"},
+        {"id": "fc_fixture", "type": "function_call", "status": "completed", "call_id": "call_fixture_1", "name": "bash", "arguments": "{\"command\":\"ls\"}"},
+        {"type": "function_call_output", "call_id": "call_fixture_1", "output": "TOOL_MARKER"},
+        {"id": "msg_fixture", "type": "message", "status": "completed", "role": "assistant",
+          "content": [{"type": "output_text", "text": "answer", "annotations": []}]}],
+      "tools": [{"type": "function", "name": "bash", "parameters": {"type": "object"}}]}
+  },
+  {
+    "name": "Codex Responses turn with a custom tool call",
+    "source": "hack/verify/session-mobility/host_test.py request() and its tool follow-up; Codex sends no output bound, so its calls are unbounded",
+    "path": "/v1/responses",
+    "bounded": false,
+    "body": {"model": "fixture-model", "stream": true,
+      "input": [
+        {"type": "additional_tools", "role": "developer", "tools": [{"type": "namespace", "name": "functions", "tools": [
+          {"type": "custom", "name": "exec", "description": "tools.exec_command(args)"}, {"type": "function", "name": "wait"}]}]},
+        {"role": "developer", "content": [{"type": "input_text", "text": "instructions"}]},
+        {"role": "user", "content": [{"type": "input_text", "text": "prompt"}]},
+        {"type": "custom_tool_call", "call_id": "call_1", "namespace": "functions", "name": "exec", "input": "tools.exec_command()"},
+        {"type": "custom_tool_call_output", "call_id": "call_1", "output": "{\"exit_code\":0}"}]}
+  }
+]

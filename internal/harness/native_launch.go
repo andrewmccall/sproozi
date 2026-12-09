@@ -7,9 +7,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,19 +17,18 @@ import (
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 
 	"github.com/andrewmccall/sproozi/internal/agentcontract"
+	"github.com/andrewmccall/sproozi/internal/deadline"
 
 	"github.com/andrewmccall/sproozi/internal/nativeconfig"
 )
 
 const NativeRolloutMaxBytes int64 = 64 << 20
-const nativeOpenAIKey = "OPENAI_API_KEY"
-const nativeAnthropicKey = "ANTHROPIC_API_KEY"
 
 // NativeLaunch is the trusted fixed native terminal launch contract. Portable
 // checkpoint contents do not supply these instructions, options or credentials.
 type NativeLaunch struct {
 	Harness           NativeKind          `json:"harness"`
-	Deadline          time.Time           `json:"deadline"`
+	Deadline          time.Time           `json:"deadline,omitzero"`
 	ThreadID          string              `json:"threadId"`
 	ClientConfig      *NativeClientConfig `json:"clientConfig,omitempty"`
 	Task              string              `json:"task,omitempty"`
@@ -57,14 +56,13 @@ type NativeLaunch struct {
 
 // NativeUserInstructionsFile is the native user-level instruction file name
 // inside each harness's native home, and of its harness's profile instructions.
+// It is empty for a kind that is not managed.
 func NativeUserInstructionsFile(kind NativeKind) string {
-	switch kind {
-	case NativeClaude:
-		return "CLAUDE.md"
-	case NativeCopilot:
-		return "copilot-instructions.md"
+	h, err := Managed(kind)
+	if err != nil {
+		return ""
 	}
-	return "AGENTS.md"
+	return h.InstructionsFile
 }
 
 // NativeGateway projects a fresh workload token only at activation. Its fixed
@@ -81,6 +79,8 @@ const (
 	nodeTrustEnvironment     = "NODE_EXTRA_CA_CERTS"
 	gitTrustEnvironment      = "GIT_SSL_CAINFO"
 	curlTrustEnvironment     = "CURL_CA_BUNDLE"
+	httpProxyEnvironment     = "HTTP_PROXY"
+	httpsProxyEnvironment    = "HTTPS_PROXY"
 	NativeLocalTrustBundle   = "/tmp/sproozi-native/ca.pem"
 	NativeGatewayTokenPath   = "/var/run/sproozi/tokens/gateway/token"
 	NativeGatewayTrustBundle = "/etc/sproozi/trust/ca-bundle.pem"
@@ -93,6 +93,10 @@ const (
 	NativeConfigureMaxBytes      = 256<<10 + ((NativeProfileArchiveMaxBytes+2)/3)*4
 )
 
+// nativeProxyEnvironment names every variable that points a harness at its
+// proxy, in both spellings that clients read.
+var nativeProxyEnvironment = []string{httpProxyEnvironment, httpsProxyEnvironment, "http_proxy", "https_proxy"}
+
 func (g NativeGateway) Validate(env []string) error {
 	endpoint, err := url.Parse(g.Endpoint)
 	if err != nil || endpoint.Scheme != nativeHTTPScheme || endpoint.Host == "" || endpoint.User != nil || endpoint.Path != "" || endpoint.RawQuery != "" || endpoint.Fragment != "" || endpoint.ForceQuery || g.TokenPath != NativeGatewayTokenPath || g.TrustBundle != NativeGatewayTrustBundle {
@@ -101,13 +105,19 @@ func (g NativeGateway) Validate(env []string) error {
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
 		switch strings.ToUpper(key) {
-		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", sslTrustEnvironment, nodeTrustEnvironment, gitTrustEnvironment, requestsTrustEnvironment, curlTrustEnvironment:
+		case httpProxyEnvironment, httpsProxyEnvironment, "ALL_PROXY", "NO_PROXY", sslTrustEnvironment, nodeTrustEnvironment, gitTrustEnvironment, requestsTrustEnvironment, curlTrustEnvironment:
 			return errors.New("projected gateway conflicts with literal proxy environment")
 		}
 	}
 	return nil
 }
-func (c NativeLaunch) Environment() ([]string, error) {
+
+// Environment is the harness's launch environment. With a projected gateway
+// binding, gatewayProxy is the supervisor's loopback forwarder
+// (internal/nativeproxy), which adds the current projected token to each
+// CONNECT, so a session outlives any one token; the token itself never
+// enters the harness's environment.
+func (c NativeLaunch) Environment(gatewayProxy string) ([]string, error) {
 	env := append([]string{}, c.Env...)
 	if len(c.TrustBundlePEM) > 0 {
 		if c.Gateway != nil {
@@ -121,27 +131,19 @@ func (c NativeLaunch) Environment() ([]string, error) {
 		}
 	}
 	if c.Gateway == nil {
+		if gatewayProxy != "" {
+			return nil, errors.New("gateway forwarder without a projected gateway binding")
+		}
 		return env, nil
 	}
 	if err := c.Gateway.Validate(env); err != nil {
 		return nil, err
 	}
-	f, err := os.Open(c.Gateway.TokenPath)
-	if err != nil {
-		return nil, errors.New("projected native token is unavailable")
+	proxy, err := url.Parse(gatewayProxy)
+	if err != nil || proxy.Scheme != "http" || proxy.Hostname() != "127.0.0.1" || proxy.Port() == "" || proxy.User == nil || proxy.Path != "" || proxy.RawQuery != "" {
+		return nil, errors.New("projected gateway requires the loopback gateway forwarder")
 	}
-	data, readErr := io.ReadAll(io.LimitReader(f, 16385))
-	closeErr := f.Close()
-	if readErr != nil || closeErr != nil || len(data) > 16384 {
-		return nil, errors.New("projected native token is unreadable or oversized")
-	}
-	token := strings.TrimSpace(string(data))
-	if token == "" || strings.ContainsAny(token, "\x00\r\n\t ") {
-		return nil, errors.New("invalid projected native token")
-	}
-	proxy, _ := url.Parse(c.Gateway.Endpoint)
-	proxy.User = url.UserPassword(nativeContextName, token)
-	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+	for _, key := range nativeProxyEnvironment {
 		env = append(env, key+"="+proxy.String())
 	}
 	env = append(env, "NO_PROXY=", "no_proxy=")
@@ -191,7 +193,7 @@ func (c NativeLaunch) Validate(now time.Time) error {
 	if err := c.Harness.Validate(); err != nil {
 		return err
 	}
-	if !c.Deadline.After(now) || (c.ThreadID != "" && !codexThreadID.MatchString(c.ThreadID)) ||
+	if deadline.At(c.Deadline).Passed(now) || (c.ThreadID != "" && !codexThreadID.MatchString(c.ThreadID)) ||
 		c.Env == nil || c.RolloutMaxBytes <= 0 || c.RolloutMaxBytes > NativeRolloutMaxBytes ||
 		len(c.ProfileArchive) > NativeProfileArchiveMaxBytes {
 		return errors.New("invalid native launch contract")
@@ -200,8 +202,13 @@ func (c NativeLaunch) Validate(now time.Time) error {
 		return errors.New("native sign-in must come from the controller's sign-in directory")
 	}
 	if utf8.RuneCountInString(c.Task) > agentcontract.MaxTaskRunes || strings.ContainsRune(c.Task, 0) ||
-		c.Task != "" && (strings.TrimSpace(c.Task) == "" || c.Harness != NativeCodex) {
-		return errors.New("native task requires bounded nonempty Codex input")
+		c.Task != "" && (strings.TrimSpace(c.Task) == "" || !c.Harness.TakesTask()) {
+		return fmt.Errorf("native task requires bounded nonempty %s input", TaskKindList())
+	}
+	if c.Task != "" && c.ThreadID != "" {
+		// A task is a session's first launch, which starts a new
+		// conversation; its completion must be its own turn.
+		return errors.New("native task launch cannot resume a conversation")
 	}
 	if err := ValidateNativeArgs(c.Harness, c.Args); err != nil {
 		return err
@@ -221,10 +228,7 @@ func (c NativeLaunch) Validate(now time.Time) error {
 			return errors.New("invalid explicit native environment")
 		}
 		seen[key] = true
-		switch key {
-		case "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PWD", "KUBECONFIG",
-			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER",
-			"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":
+		if reservedEnvironment(key) {
 			return errors.New("native environment cannot replace fixed home or workspace")
 		}
 	}
@@ -248,10 +252,6 @@ const (
 // supplies, or forwards, the real credential.
 const nativePlaceholder = "sproozi-worker-placeholder"
 
-// NativeCopilotTokenPlaceholder stands in for a GitHub token the gateway holds:
-// Copilot needs one to call its plan's service, and the gateway replaces it.
-const NativeCopilotTokenPlaceholder = "gho_sprooziworkerplaceholder0000000000"
-
 // NativeBaseEnvironment is the public, credential-free environment shared by
 // both backends. Each authority adds its own fresh proxy/token binding. A
 // harness that signs in itself gets no provider key placeholder, which would
@@ -269,18 +269,26 @@ func NativeBaseEnvironment(kind NativeKind, executionUID string, credential Nati
 	}
 	env := []string{"PATH=/opt/git/bin:/usr/local/bin:/usr/bin:/bin", "TERM=xterm-256color", "LANG=C.UTF-8",
 		"GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1", "SPROOZI_EXECUTION_UID=" + executionUID}
-	if kind != NativeCopilot || credential != CredentialSignIn {
+	h, _ := Managed(kind)
+	if !h.SignInYieldsGitHubToken || credential != CredentialSignIn {
 		env = append(env, "GH_TOKEN="+nativePlaceholder)
 	}
 	switch {
 	case credential == CredentialSignIn:
 		return env, nil
-	case kind == NativeCopilot && credential == CredentialToken:
-		return append(env, "COPILOT_GITHUB_TOKEN="+NativeCopilotTokenPlaceholder), nil
-	case kind == NativeCopilot:
-		return append(env, "COPILOT_PROVIDER_API_KEY="+nativePlaceholder), nil
-	case kind == NativeClaude:
-		return append(env, nativeAnthropicKey+"="+nativePlaceholder), nil
+	case credential == CredentialToken && h.TokenEnv != "":
+		return append(env, h.TokenEnv+"="+h.TokenPlaceholder), nil
 	}
-	return append(env, nativeOpenAIKey+"="+nativePlaceholder), nil
+	return append(env, h.KeyEnv+"="+nativePlaceholder), nil
+}
+
+// reservedEnvironment reports a variable a launch's explicit environment may
+// not set: the fixed home and workspace variables, and each managed
+// harness's ReservedEnv.
+func reservedEnvironment(key string) bool {
+	switch key {
+	case "HOME", "PWD", "KUBECONFIG":
+		return true
+	}
+	return slices.ContainsFunc(registry, func(h Harness) bool { return slices.Contains(h.ReservedEnv, key) })
 }

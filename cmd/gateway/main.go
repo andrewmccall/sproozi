@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -42,6 +43,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	budgetkubernetes "github.com/andrewmccall/sproozi/internal/budget/kubernetes"
+	"github.com/andrewmccall/sproozi/internal/certificates"
 	"github.com/andrewmccall/sproozi/internal/diagnose"
 	"github.com/andrewmccall/sproozi/internal/endpoints"
 	"github.com/andrewmccall/sproozi/internal/endpoints/destination"
@@ -52,12 +54,13 @@ import (
 	packagesgateway "github.com/andrewmccall/sproozi/internal/endpoints/packages"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	gatewaykubernetes "github.com/andrewmccall/sproozi/internal/gateway/kubernetes"
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	modelauthkube "github.com/andrewmccall/sproozi/internal/modelauth/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
 )
 
-const defaultHost = "sproozi-gateway.sproozi-system.svc"
+const defaultHost = certificates.GatewayHost
 
 // Startup errors name the installed object that supplies each value so an
 // administrator knows what to fix. ConfigMaps shipped by config/default carry
@@ -107,7 +110,24 @@ type startupConfig struct {
 	admission            connectionLimits
 	maxModelCall         time.Duration
 	ledgerRetention      time.Duration
+	// agentNamespace holds the AgentRuns and their sandboxes; credentialNamespace
+	// holds the ChatGPT sign-in Secret; budgetNamespace holds the budget ledgers.
+	agentNamespace, credentialNamespace, budgetNamespace string
+	// gitBaseURL and apiBaseURL are the GitHub upstream origins.
+	gitBaseURL, apiBaseURL string
+	// modelDiagnostics turns on provider-response diagnostics on stderr.
+	modelDiagnostics bool
+	// proxy describes the outgoing proxy by scheme, host and port only.
+	proxy string
 }
+
+// Defaults for the settings an empty or unset variable leaves open.
+const (
+	defaultAgentNamespace   = "sproozi-agents"
+	defaultSystemNamespace  = "sproozi-system"
+	defaultGitBaseURL       = "https://github.com"
+	defaultGitHubAPIBaseURL = "https://api.github.com"
+)
 
 // connectionLimits are the administrator-tunable gateway connection limits. They
 // must fit the gateway's memory limit; see proxytransport.DefaultMaxConnections.
@@ -161,6 +181,16 @@ func loadGatewayLimits() (connectionLimits, time.Duration, error) {
 // is still validated so a broken Deployment does not go unnoticed.
 const memoryLimitEnv = "SPROOZI_GATEWAY_MEMORY_LIMIT"
 
+// Environment variables that select model credentials.
+const (
+	openAIKeyEnv      = "OPENAI_API_KEY"
+	copilotTokenEnv   = "COPILOT_SIGN_IN_TOKEN"
+	openAITokenEnv    = "OPENAI_SIGN_IN_TOKEN"
+	anthropicTokenEnv = "ANTHROPIC_SIGN_IN_TOKEN"
+	anthropicKeyEnv   = "ANTHROPIC_API_KEY"
+	modelAuthModeEnv  = "MODEL_AUTH_MODE"
+)
+
 // minContainerMemoryLimit is the smallest container memory limit the gateway
 // accepts. Below it a 90% Go memory limit would leave the garbage collector
 // running continuously, and a mistyped value (bytes vs Mi) is the likely cause.
@@ -185,7 +215,7 @@ func goMemoryLimit() (memoryLimit, error) {
 				"check limits.memory on the gateway Deployment", memoryLimitEnv, raw, minContainerMemoryLimit)
 		}
 	}
-	if explicit := os.Getenv("GOMEMLIMIT"); explicit != "" {
+	if explicit := os.Getenv(goMemLimitEnv); explicit != "" {
 		return memoryLimit{source: "GOMEMLIMIT=" + explicit}, nil
 	}
 	if raw == "" {
@@ -210,15 +240,15 @@ func boundedInteger(key string, fallback, upper int) (int, error) {
 // loadGitHubApp reads and checks the GitHub App identity the pull request
 // module signs in with.
 func loadGitHubApp() (appID, installationID int64, privateKey []byte, err error) {
-	appID, err = githubAppInteger("GITHUB_APP_ID", "app-id")
+	appID, err = githubAppInteger(githubAppIDEnv, "app-id")
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	installationID, err = githubAppInteger("GITHUB_APP_INSTALLATION_ID", "installation-id")
+	installationID, err = githubAppInteger(githubAppInstallationIDEnv, "installation-id")
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	privateKey, err = os.ReadFile(os.Getenv("GITHUB_APP_PRIVATE_KEY_PATH"))
+	privateKey, err = os.ReadFile(os.Getenv(githubAppPrivateKeyPathEnv))
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, 0, nil, fmt.Errorf("GitHub App private key is missing: create key private-key.pem in %s",
 			githubAppSource)
@@ -235,6 +265,11 @@ func loadGitHubApp() (appID, installationID int64, privateKey []byte, err error)
 }
 
 func loadStartupConfig() (*startupConfig, error) {
+	// Go would ignore a proxy value it cannot use and connect directly.
+	proxy, err := upstream.Check()
+	if err != nil {
+		return nil, err
+	}
 	enabled, err := enabledCapabilities()
 	if err != nil {
 		return nil, err
@@ -247,8 +282,8 @@ func loadStartupConfig() (*startupConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	host := strings.ToLower(envOrDefault("SPROOZI_GATEWAY_HOST", defaultHost))
-	certFile, keyFile := os.Getenv("SPROOZI_GATEWAY_CERT_FILE"), os.Getenv("SPROOZI_GATEWAY_KEY_FILE")
+	host := strings.ToLower(envOrDefault(gatewayHostEnv, defaultHost))
+	certFile, keyFile := os.Getenv(gatewayCertFileEnv), os.Getenv(gatewayKeyFileEnv)
 	if certFile == "" || keyFile == "" {
 		return nil, errors.New("gateway TLS certificate and key are required: " +
 			"set SPROOZI_GATEWAY_CERT_FILE and SPROOZI_GATEWAY_KEY_FILE to tls.crt and tls.key " +
@@ -260,7 +295,7 @@ func loadStartupConfig() (*startupConfig, error) {
 	}
 	profileData := []byte("{}")
 	if enabled[sprooziv1alpha1.CapabilityNetworkEgress] {
-		profileData, err = os.ReadFile(envOrDefault("EGRESS_PROFILES_PATH", "/etc/sproozi/egress/profiles.json"))
+		profileData, err = os.ReadFile(envOrDefault(egressProfilesPathEnv, "/etc/sproozi/egress/profiles.json"))
 		if err != nil {
 			return nil, fmt.Errorf("read egress profiles (key profiles.json in %s): %w", egressProfilesSource, err)
 		}
@@ -276,10 +311,10 @@ func loadStartupConfig() (*startupConfig, error) {
 	var pricing *modelgateway.PricingTable
 	openAIKey, anthropicKey, modelAuthMode := "", "", ""
 	openAIToken, anthropicToken, copilotToken := "", "", ""
-	openAIUpstreamURL := envOrDefault("OPENAI_UPSTREAM_URL", "https://api.openai.com")
-	anthropicUpstreamURL := envOrDefault("ANTHROPIC_UPSTREAM_URL", "https://api.anthropic.com")
+	openAIUpstreamURL := envOrDefault(openAIUpstreamURLEnv, modelgateway.OpenAIUpstreamURL)
+	anthropicUpstreamURL := envOrDefault(anthropicUpstreamURLEnv, modelgateway.AnthropicUpstreamURL)
 	if enabled[sprooziv1alpha1.CapabilityModelInference] {
-		pricingFile, err := os.Open(envOrDefault("MODEL_PRICING_PATH", "/etc/sproozi/model/pricing.json"))
+		pricingFile, err := os.Open(envOrDefault(modelPricingPathEnv, "/etc/sproozi/model/pricing.json"))
 		if err != nil {
 			return nil, fmt.Errorf("read model pricing (key pricing.json in %s): %w", modelPricingSource, err)
 		}
@@ -292,11 +327,12 @@ func loadStartupConfig() (*startupConfig, error) {
 		if closeErr != nil {
 			return nil, fmt.Errorf("close model pricing: %w", closeErr)
 		}
-		openAIKey, anthropicKey, modelAuthMode, err = loadModelCredentials(openAIUpstreamURL)
+		openAIToken, anthropicToken, copilotToken = readSignInTokens()
+		openAIKey, anthropicKey, modelAuthMode, err = loadModelCredentials(openAIUpstreamURL, openAIToken, anthropicToken)
 		if err != nil {
 			return nil, err
 		}
-		openAIToken, anthropicToken, copilotToken, err = loadSignInTokens(modelAuthMode, openAIKey, anthropicKey)
+		err = checkSignInTokens(modelAuthMode, openAIKey, anthropicKey, openAIToken, anthropicToken, copilotToken)
 		if err != nil {
 			return nil, err
 		}
@@ -315,115 +351,170 @@ func loadStartupConfig() (*startupConfig, error) {
 			return nil, err
 		}
 	}
-	certificates := map[string]tls.Certificate{}
+	perHost := map[string]tls.Certificate{}
 	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
 	if err != nil {
 		return nil, err
 	}
 	hosts := inspectionHosts(host, enabled, profiles, mcpRegistry)
 	if enabled[sprooziv1alpha1.CapabilityModelInference] {
-		pruneModelHosts(hosts, modelAuthMode, openAIKey+openAIToken != "", anthropicKey+anthropicToken != "",
-			copilotToken != "")
+		// Hosts another capability or an egress profile routes stay, such as
+		// github.com and api.github.com for pull requests.
+		withoutModel := maps.Clone(enabled)
+		delete(withoutModel, sprooziv1alpha1.CapabilityModelInference)
+		owned := inspectionHosts(host, withoutModel, profiles, mcpRegistry)
+		pruneModelHosts(hosts, owned, providerModes(&startupConfig{modelAuthMode: modelAuthMode,
+			openAIKey: openAIKey, anthropicKey: anthropicKey, openAIToken: openAIToken, anthropicToken: anthropicToken,
+			copilotToken: copilotToken}))
+	}
+	if err := checkInspectedHostLimit(hosts, profiles); err != nil {
+		return nil, err
 	}
 	for name := range hosts {
 		if err := leaf.VerifyHostname(name); err != nil {
 			return nil, fmt.Errorf("gateway certificate in %s does not cover configured host %q: "+
 				"reissue the certificate with %q in its subjectAltName", gatewayTLSSource, name, name)
 		}
-		certificates[name] = certificate
+		perHost[name] = certificate
+	}
+	gitBaseURL, err := githubOrigin(gitBaseURLEnv, envOrDefault(gitBaseURLEnv, defaultGitBaseURL))
+	if err != nil {
+		return nil, err
+	}
+	apiBaseURL, err := githubOrigin(apiBaseURLEnv, envOrDefault(apiBaseURLEnv, defaultGitHubAPIBaseURL))
+	if err != nil {
+		return nil, err
 	}
 	return &startupConfig{
 		enabled: enabled,
-		host:    host, listenerCert: certificate, certificates: certificates, certFile: certFile, keyFile: keyFile,
+		host:    host, listenerCert: certificate, certificates: perHost, certFile: certFile, keyFile: keyFile,
 		profiles: profiles, pricing: pricing, openAIKey: openAIKey, anthropicKey: anthropicKey, modelAuthMode: modelAuthMode,
 		openAIToken: openAIToken, anthropicToken: anthropicToken, copilotToken: copilotToken,
 		openAIUpstreamURL: openAIUpstreamURL, anthropicUpstreamURL: anthropicUpstreamURL,
 		appID: appID, installationID: installationID, privateKey: privateKey,
 		mcpRegistry: mcpRegistry, admission: admission, maxModelCall: maxModelCall,
-		ledgerRetention: ledgerRetention,
+		ledgerRetention:     ledgerRetention,
+		agentNamespace:      envOrDefault(agentNamespaceEnv, defaultAgentNamespace),
+		credentialNamespace: envOrDefault(credentialNamespaceEnv, defaultSystemNamespace),
+		budgetNamespace:     envOrDefault(budgetNamespaceEnv, defaultSystemNamespace),
+		gitBaseURL:          gitBaseURL,
+		apiBaseURL:          apiBaseURL,
+		modelDiagnostics:    os.Getenv(modelDiagnosticsEnv) == "true",
+		proxy:               proxy,
 	}, nil
 }
 
-// pruneModelHosts drops model hosts no route serves: a provider API with no
-// credential, and a signed-in client's hosts unless the provider forwards its
-// sign-in, so a gateway with keys needs no extra certificate names.
-func pruneModelHosts(hosts map[string]bool, mode string, openAIHeld, anthropicHeld, copilotHeld bool) {
-	workload := mode == modelauth.WorkloadMode
-	if !anthropicHeld && !workload {
-		delete(hosts, "api.anthropic.com")
+// checkInspectedHostLimit refuses more inspected hosts than the transport
+// serves. Only the egress profiles can grow the set without bound, so the
+// error names them and how many hosts they contribute.
+func checkInspectedHostLimit(hosts map[string]bool, profiles *destination.ProfileStore) error {
+	if len(hosts) <= proxytransport.MaxInspectedHosts {
+		return nil
 	}
-	if !openAIHeld && mode == modelauth.APIKeyMode {
-		delete(hosts, "api.openai.com")
-	}
-	for name, forwards := range map[string]bool{modelgateway.ProviderOpenAI: workload && !openAIHeld,
-		modelgateway.ProviderAnthropic: workload && !anthropicHeld} {
-		provider, _ := modelgateway.ProviderFor(name)
-		if !forwards {
-			for _, extra := range provider.Hosts(true)[1:] {
-				delete(hosts, extra)
-			}
+	fromProfiles := map[string]bool{}
+	for _, dest := range profiles.Destinations() {
+		if hosts[dest.Host] {
+			fromProfiles[dest.Host] = true
 		}
 	}
-	// Copilot has only signed-in hosts, served with a gateway-held GitHub
-	// token or the harness's own sign-in.
-	copilot, _ := modelgateway.ProviderFor(modelgateway.ProviderCopilot)
-	for _, host := range copilot.Hosts(true) {
-		if copilotHeld || workload {
+	return fmt.Errorf("the gateway inspects at most %d hosts, but this configuration needs %d, "+
+		"%d of them destination hosts in key profiles.json of %s: list at most %d destination hosts there",
+		proxytransport.MaxInspectedHosts, len(hosts), len(fromProfiles), egressProfilesSource,
+		proxytransport.MaxInspectedHosts-(len(hosts)-len(fromProfiles)))
+}
+
+// pruneModelHosts keeps the hosts each provider's credential needs and drops
+// every other model host, so a gateway with keys needs no extra certificate
+// names. A credential that forwards the harness's own sign-in, or one for a
+// provider with no API host such as Copilot, needs every model, sign-in and
+// account host; any other needs the API host. A model.inference semantic
+// authority outside the provider table is never served, so its host is
+// dropped too. It never drops a host in owned, which other capabilities and
+// egress profiles route. modes are the credentials' modes by provider, as
+// providerModes chooses them.
+func pruneModelHosts(hosts, owned map[string]bool, modes map[string]string) {
+	needed := map[string]bool{}
+	for name, mode := range modes {
+		provider, _ := modelgateway.ProviderFor(name)
+		for _, host := range provider.Hosts(mode == modelauth.WorkloadMode || !provider.HasAPIAuthority()) {
+			needed[host] = true
+		}
+	}
+	var candidates []string
+	for _, provider := range modelgateway.Providers() {
+		candidates = append(candidates, provider.Hosts(true)...)
+	}
+	for authority, capability := range endpoints.SemanticAuthorities {
+		if capability == sprooziv1alpha1.CapabilityModelInference {
+			host, _, _ := net.SplitHostPort(authority)
+			candidates = append(candidates, host)
+		}
+	}
+	for _, host := range candidates {
+		if needed[host] {
 			hosts[host] = true
-		} else if host != "api.github.com" {
+		} else if !owned[host] {
 			delete(hosts, host)
 		}
 	}
 }
 
-// loadSignInTokens reads gateway-held sign-in tokens, such as one from claude
-// setup-token, which a provider without an API key attaches (ADR 0047).
-func loadSignInTokens(mode, openAIKey, anthropicKey string) (string, string, string, error) {
-	openAI := strings.TrimSpace(os.Getenv("OPENAI_SIGN_IN_TOKEN"))
-	anthropic := strings.TrimSpace(os.Getenv("ANTHROPIC_SIGN_IN_TOKEN"))
-	copilot := strings.TrimSpace(os.Getenv("COPILOT_SIGN_IN_TOKEN"))
+// readSignInTokens reads gateway-held sign-in tokens, such as one from claude
+// setup-token, which a provider without an API key attaches (ADR 0047). Each
+// is read once and trimmed, so a blank value is no token wherever it is used.
+func readSignInTokens() (openAI, anthropic, copilot string) {
+	return strings.TrimSpace(os.Getenv(openAITokenEnv)), strings.TrimSpace(os.Getenv(anthropicTokenEnv)),
+		strings.TrimSpace(os.Getenv(copilotTokenEnv))
+}
+
+// checkSignInTokens rejects a token that is not one line or that competes with
+// the provider's API key or with chatgpt mode.
+func checkSignInTokens(mode, openAIKey, anthropicKey, openAI, anthropic, copilot string) error {
 	for _, token := range []struct{ env, key, value, apiKey string }{
-		{"OPENAI_SIGN_IN_TOKEN", "openai-sign-in-token", openAI, openAIKey},
-		{"ANTHROPIC_SIGN_IN_TOKEN", "anthropic-sign-in-token", anthropic, anthropicKey},
-		{"COPILOT_SIGN_IN_TOKEN", "copilot-sign-in-token", copilot, ""},
+		{openAITokenEnv, "openai-sign-in-token", openAI, openAIKey},
+		{anthropicTokenEnv, "anthropic-sign-in-token", anthropic, anthropicKey},
+		{copilotTokenEnv, "copilot-sign-in-token", copilot, ""},
 	} {
 		if strings.ContainsAny(token.value, "\r\n") {
-			return "", "", "", errors.New(token.env + " is invalid: key " + token.key + " in " +
+			return errors.New(token.env + " is invalid: key " + token.key + " in " +
 				modelCredentialsSource + " must be a single line")
 		}
 		if token.value != "" && token.apiKey != "" {
-			return "", "", "", errors.New(token.env + " and the provider's API key are both set in " + modelCredentialsSource +
+			return errors.New(token.env + " and the provider's API key are both set in " + modelCredentialsSource +
 				": keep one")
 		}
 	}
 	if openAI != "" && mode == modelauth.ChatGPTMode {
-		return "", "", "", errors.New("OPENAI_SIGN_IN_TOKEN can't be used in chatgpt mode, which holds its own sign-in")
+		return errors.New("OPENAI_SIGN_IN_TOKEN can't be used in chatgpt mode, which holds its own sign-in")
 	}
-	return openAI, anthropic, copilot, nil
+	return nil
 }
 
-func loadModelCredentials(openAIUpstreamURL string) (string, string, string, error) {
-	openAIKey := strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
-	anthropicKey := strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
+// loadModelCredentials reads the API keys and the authentication mode. A
+// sign-in token from readSignInTokens satisfies api_key mode's need for a
+// credential.
+func loadModelCredentials(openAIUpstreamURL, openAIToken, anthropicToken string) (string, string, string, error) {
+	openAIKey := strings.TrimSpace(os.Getenv(openAIKeyEnv))
+	anthropicKey := strings.TrimSpace(os.Getenv(anthropicKeyEnv))
 	for _, credential := range []struct{ env, key, value string }{
-		{"OPENAI_API_KEY", openAIKeyName, openAIKey},
-		{"ANTHROPIC_API_KEY", anthropicKeyName, anthropicKey},
+		{openAIKeyEnv, openAIKeyName, openAIKey},
+		{anthropicKeyEnv, anthropicKeyName, anthropicKey},
 	} {
 		if strings.ContainsAny(credential.value, "\r\n") {
 			return "", "", "", errors.New(credential.env + " is invalid: key " + credential.key + " in " +
 				modelCredentialsSource + " must be a single line")
 		}
 	}
-	mode := envOrDefault("MODEL_AUTH_MODE", modelauth.APIKeyMode)
+	mode := envOrDefault(modelAuthModeEnv, modelauth.APIKeyMode)
 	if mode != modelauth.APIKeyMode && mode != modelauth.ChatGPTMode && mode != modelauth.WorkloadMode {
 		return "", "", "", fmt.Errorf("MODEL_AUTH_MODE=%q must be api_key, chatgpt or workload: check key mode in %s",
 			mode, modelAuthSource)
 	}
-	if mode == modelauth.ChatGPTMode && openAIUpstreamURL != "https://api.openai.com" {
+	if mode == modelauth.ChatGPTMode && openAIUpstreamURL != modelgateway.OpenAIUpstreamURL {
 		return "", "", "", errors.New("ChatGPT plan usage requires the public OpenAI API upstream")
 	}
 	if mode == modelauth.APIKeyMode && openAIKey == "" && anthropicKey == "" &&
-		os.Getenv("OPENAI_SIGN_IN_TOKEN") == "" && os.Getenv("ANTHROPIC_SIGN_IN_TOKEN") == "" {
+		openAIToken == "" && anthropicToken == "" {
 		return "", "", "", errors.New("OPENAI_API_KEY or ANTHROPIC_API_KEY is required in api_key mode: " +
 			"set key openai-api-key or anthropic-api-key in " + modelCredentialsSource +
 			", or set key mode to chatgpt in " + modelAuthSource)
@@ -452,7 +543,7 @@ func inspectionHosts(host string, enabled map[sprooziv1alpha1.CapabilityKind]boo
 
 func loadMCPRegistry(gatewayHost string) (*mcpgateway.Registry, error) {
 	data := []byte(`{"servers":{}}`)
-	if registryPath := os.Getenv("MCP_SERVERS_PATH"); registryPath != "" {
+	if registryPath := os.Getenv(mcpServersPathEnv); registryPath != "" {
 		var err error
 		data, err = os.ReadFile(registryPath)
 		if err != nil {
@@ -481,7 +572,7 @@ func enabledCapabilities() (map[sprooziv1alpha1.CapabilityKind]bool, error) {
 		sprooziv1alpha1.CapabilityNetworkEgress,
 	}
 	enabled := map[sprooziv1alpha1.CapabilityKind]bool{}
-	for item := range strings.SplitSeq(envOrDefault("SPROOZI_ENABLED_CAPABILITIES", "kubernetes.read"), ",") {
+	for item := range strings.SplitSeq(envOrDefault(enabledCapabilitiesEnv, "kubernetes.read"), ",") {
 		cap := sprooziv1alpha1.CapabilityKind(strings.TrimSpace(item))
 		if !slices.Contains(supported, cap) {
 			return nil, fmt.Errorf("SPROOZI_ENABLED_CAPABILITIES lists unknown capability %q", cap)
@@ -508,10 +599,13 @@ func githubAppInteger(key, secretKey string) (int64, error) {
 
 // providerAuth chooses one provider's credential (ADR 0047): its gateway
 // API key, then its gateway-held sign-in token, then in workload mode the
-// harness's own sign-in. ok is false when the provider has none.
+// harness's own sign-in. ok is false when the provider has none. A provider
+// the gateway has no key or token setting for can only forward a sign-in.
 func providerAuth(cfg *startupConfig, name string) (auth modelauth.Authenticator, ok bool) {
-	key, token := cfg.openAIKey, cfg.openAIToken
+	var key, token string
 	switch name {
+	case modelgateway.ProviderOpenAI:
+		key, token = cfg.openAIKey, cfg.openAIToken
 	case modelgateway.ProviderAnthropic:
 		key, token = cfg.anthropicKey, cfg.anthropicToken
 	case modelgateway.ProviderCopilot:
@@ -519,10 +613,8 @@ func providerAuth(cfg *startupConfig, name string) (auth modelauth.Authenticator
 	}
 	provider, _ := modelgateway.ProviderFor(name)
 	switch {
-	case key != "" && name == modelgateway.ProviderAnthropic:
-		return modelauth.AnthropicAPIKey{Key: key}, true
-	case key != "":
-		return modelauth.APIKey{Key: key}, true
+	case key != "" && provider.APIKey != nil:
+		return provider.APIKey(key), true
 	case token != "":
 		return modelauth.Token{Value: token, Headers: provider.TokenHeaders}, true
 	case cfg.modelAuthMode == modelauth.WorkloadMode:
@@ -531,100 +623,79 @@ func providerAuth(cfg *startupConfig, name string) (auth modelauth.Authenticator
 	return nil, false
 }
 
-// modelProviders are the providers the gateway composes routes for.
-var modelProviders = []string{modelgateway.ProviderOpenAI, modelgateway.ProviderAnthropic, modelgateway.ProviderCopilot}
-
-// signedInRoute is a provider route beyond its API host, and whether it
-// forwards the harness's own credential.
-type signedInRoute struct {
-	handler  http.Handler
-	forwards bool
-	// prefix makes the route a path route of a host another capability
-	// owns, such as Copilot's account requests on api.github.com.
-	prefix string
+// modelCredentials are each provider's one credential, keyed by provider
+// name; a provider without one is absent. In chatgpt mode the gateway's
+// ChatGPT sign-in is OpenAI's.
+func modelCredentials(cfg *startupConfig, chatGPT modelauth.SessionStore) map[string]modelauth.Authenticator {
+	credentials := map[string]modelauth.Authenticator{}
+	for name, mode := range providerModes(cfg) {
+		if mode == modelauth.ChatGPTMode {
+			credentials[name] = modelauth.NewChatGPT(chatGPT, modelauth.NewRefreshClient())
+		} else {
+			credentials[name], _ = providerAuth(cfg, name)
+		}
+	}
+	return credentials
 }
 
-// modelHandlers builds the OpenAI and Anthropic API routes' handlers; either
-// is nil when its route is disabled. signedIn holds the extra routes of each
-// provider that forwards the harness's own sign-in: a subscription backend
-// such as chatgpt.com, and the provider's sign-in relay.
-func modelHandlers(cfg *startupConfig, auditLogger audit.Writer, modelClient *http.Client,
-	drain *modelgateway.Drain, runtimeClient client.Client,
-) (openAIHandler, anthropicHandler http.Handler, signedIn map[string]signedInRoute) {
-	signedIn = map[string]signedInRoute{}
-	if !cfg.enabled[sprooziv1alpha1.CapabilityModelInference] {
-		return nil, nil, signedIn
-	}
-	config := func(upstream string, auth modelauth.Authenticator) modelgateway.HandlerConfig {
-		c := modelgateway.HandlerConfig{Pricing: cfg.pricing, AuditLogger: auditLogger, UpstreamURL: upstream,
-			ProviderAuth: auth, HTTPClient: modelClient, Drain: drain}
-		if os.Getenv("MODEL_DIAGNOSTICS") == "true" {
-			// Administrator opt-in: bounded provider errors only, separate from audit.
-			// Never log prompts, model text, reasoning, raw bodies or auth headers.
-			c.Diagnostics = func(d modelgateway.ResponseDiagnostic) { _ = json.NewEncoder(os.Stderr).Encode(d) }
+// providerModes are the mode of each provider's credential, keyed by
+// provider name, without building it; a provider without one is absent.
+func providerModes(cfg *startupConfig) map[string]string {
+	modes := map[string]string{}
+	for _, provider := range modelgateway.Providers() {
+		if auth, ok := providerAuth(cfg, provider.Name); ok {
+			modes[provider.Name] = auth.Mode()
 		}
-		return c
 	}
-	if auth, ok := providerAuth(cfg, modelgateway.ProviderAnthropic); ok {
-		anthropicHandler = modelgateway.NewAnthropicHandler(config(cfg.anthropicUpstreamURL, auth))
-	}
-	auth, ok := providerAuth(cfg, modelgateway.ProviderOpenAI)
 	if cfg.modelAuthMode == modelauth.ChatGPTMode {
-		// The ChatGPT credential stays in sproozi-system, where the gateway's
-		// access to it is limited to the one named Secret.
-		store := modelauthkube.SessionStore{Client: runtimeClient,
-			Namespace: envOrDefault("CREDENTIAL_NAMESPACE", "sproozi-system")}
-		if err := checkChatGPTSession(context.Background(), store); err != nil {
-			log.Fatal(err)
-		}
-		auth, ok = modelauth.NewChatGPT(store, newUpstreamClient(30*time.Second)), true
+		modes[modelgateway.ProviderOpenAI] = modelauth.ChatGPTMode
 	}
-	if ok {
-		openAIHandler = &modelgateway.Handler{Config: config(cfg.openAIUpstreamURL, auth)}
+	return modes
+}
+
+// modelRoutes are the provider table's routes for each provider with a
+// credential, or none when model inference is disabled.
+func modelRoutes(cfg *startupConfig, auditLogger audit.Writer, modelClient *http.Client,
+	drain *modelgateway.Drain, chatGPT modelauth.SessionStore,
+) []modelgateway.ServedRoute {
+	if !cfg.enabled[sprooziv1alpha1.CapabilityModelInference] {
+		return nil
 	}
-	for _, name := range modelProviders {
-		auth, ok := providerAuth(cfg, name)
-		if !ok {
-			continue
-		}
-		forwards := auth.Mode() == modelauth.WorkloadMode
-		provider, _ := modelgateway.ProviderFor(name)
-		apiRoute := !provider.Models[0].SignedIn
-		for _, m := range provider.Models {
-			// A provider's API route is composed above. Its signed-in routes
-			// serve a forwarded sign-in, or a gateway-held token for a provider
-			// with no API route, such as Copilot.
-			if !m.SignedIn || !forwards && apiRoute {
-				continue
-			}
-			signedIn[m.Authority] = signedInRoute{handler: m.New(config(m.UpstreamURL, auth)), forwards: forwards}
-		}
-		if forwards && provider.SignInAuthority != "" {
-			signedIn[provider.SignInAuthority] = signedInRoute{handler: provider.SignInRelay(modelClient, auditLogger),
-				prefix: provider.SignInPrefix}
-		}
-		if provider.AccountAuthority != "" {
-			signedIn[provider.AccountAuthority] = signedInRoute{handler: provider.AccountRelay(auth, modelClient, auditLogger),
-				forwards: forwards, prefix: provider.AccountPrefix}
+	config := modelgateway.RouteConfig{
+		Handler: modelgateway.HandlerConfig{Pricing: cfg.pricing, AuditLogger: auditLogger, HTTPClient: modelClient,
+			Drain: drain},
+		// The administrator's API origins; every other model authority keeps
+		// the table's.
+		Upstreams: map[string]string{modelgateway.OpenAIAuthority: cfg.openAIUpstreamURL,
+			modelgateway.AnthropicAuthority: cfg.anthropicUpstreamURL},
+	}
+	if cfg.modelDiagnostics {
+		// Administrator opt-in: bounded provider errors only, separate from audit.
+		// Never log prompts, model text, reasoning, raw bodies or auth headers.
+		config.Handler.Diagnostics = func(d modelgateway.ResponseDiagnostic) { _ = json.NewEncoder(os.Stderr).Encode(d) }
+	}
+	credentials := modelCredentials(cfg, chatGPT)
+	var routes []modelgateway.ServedRoute
+	for _, provider := range modelgateway.Providers() {
+		if auth, ok := credentials[provider.Name]; ok {
+			routes = append(routes, provider.Routes(auth, config)...)
 		}
 	}
-	return openAIHandler, anthropicHandler, signedIn
+	return routes
 }
 
 func composeDispatcher(
 	cfg *startupConfig, handlers map[sprooziv1alpha1.CapabilityKind]http.Handler,
-	mcpHandler http.Handler, anthropicHandler http.Handler, signedIn ...map[string]signedInRoute,
+	mcpHandler http.Handler, models []modelgateway.ServedRoute,
 ) gateway.Dispatcher {
 	routes := gateway.Dispatcher{}
 	host := cfg.host
-	if host == "" {
-		host = defaultHost
-	}
 	// Named MCP capabilities and the Sproozi control connection share the
 	// gateway's own authority. The module chooses the exact account only after
 	// authenticating the requested path.
 	for _, port := range []string{"443", "8443"} {
-		routes[net.JoinHostPort(host, port)] = gateway.Route{Tier: audit.TierProtocol, Handler: mcpHandler}
+		routes[net.JoinHostPort(host, port)] = gateway.Route{Admission: gateway.AdmitSelected,
+			Tier: audit.TierProtocol, Handler: mcpHandler}
 	}
 	if cfg.mcpRegistry != nil {
 		for _, authority := range cfg.mcpRegistry.Authorities() {
@@ -634,62 +705,26 @@ func composeDispatcher(
 	for authority, cap := range endpoints.SemanticAuthorities {
 		// Reserve semantic authorities even when a module is disabled. Generic
 		// egress must never become a weaker fallback for a semantic service.
-		route := gateway.Route{Capability: string(cap), Tier: audit.TierSemantic}
-		if cfg.enabled[cap] {
+		// A model authority stays closed unless a provider route below
+		// serves it, so one outside the provider table is never served.
+		route := gateway.Route{Capability: cap, Tier: audit.TierSemantic}
+		if cfg.enabled[cap] && cap != sprooziv1alpha1.CapabilityModelInference {
 			route.Handler = handlers[cap]
 		}
 		routes[authority] = route
 	}
-	// The two fixed provider protocols share model.inference accounting, while
-	// credentials and upstream transport remain administrator-owned.
-	anthropic := routes[modelgateway.AnthropicAuthority]
-	anthropic.Handler = anthropicHandler
-	routes[modelgateway.AnthropicAuthority] = anthropic
-	// A provider that forwards each harness's own sign-in marks its model
-	// routes so the transport keeps the credential (ADR 0047).
-	apiRoutes := map[string]string{modelgateway.OpenAIAuthority: modelgateway.ProviderOpenAI,
-		modelgateway.AnthropicAuthority: modelgateway.ProviderAnthropic}
-	for authority, name := range apiRoutes {
-		if auth, ok := providerAuth(cfg, name); ok && auth.Mode() == modelauth.WorkloadMode {
-			route := routes[authority]
-			route.ProviderCredential = true
-			routes[authority] = route
+	// A provider route serves its reserved authority, or is a path route of
+	// a host another capability owns. A provider that forwards each
+	// harness's own sign-in marks its routes so the transport keeps the
+	// credential (ADR 0047).
+	for _, served := range models {
+		route := routes[served.Authority]
+		if served.Prefix != "" {
+			route.Paths = append(route.Paths, gateway.PathRoute{Prefix: served.Prefix, Route: served.Route})
+		} else {
+			route.Handler, route.ProviderCredential = served.Route.Handler, served.Route.ProviderCredential
 		}
-	}
-	// The signed-in and sign-in authorities stay reserved but closed unless a
-	// provider serves them.
-	for _, name := range modelProviders {
-		provider, _ := modelgateway.ProviderFor(name)
-		var closed []string
-		if provider.SignInPrefix == "" {
-			// A sign-in path route shares its host with another owner,
-			// such as Copilot's on github.com, which stays open.
-			closed = append(closed, provider.SignInAuthority)
-		}
-		for _, m := range provider.Models {
-			if m.SignedIn {
-				closed = append(closed, m.Authority)
-			}
-		}
-		for _, authority := range closed {
-			if route, reserved := routes[authority]; reserved {
-				route.Handler = nil
-				routes[authority] = route
-			}
-		}
-	}
-	for _, extra := range signedIn {
-		for authority, served := range extra {
-			route := routes[authority]
-			if served.prefix != "" {
-				route.Paths = append(route.Paths, gateway.PathRoute{Prefix: served.prefix, Route: gateway.Route{
-					Capability: string(sprooziv1alpha1.CapabilityModelInference), Tier: audit.TierSemantic,
-					Handler: served.handler, ProviderCredential: served.forwards}})
-			} else {
-				route.Handler, route.ProviderCredential = served.handler, served.forwards
-			}
-			routes[authority] = route
-		}
+		routes[served.Authority] = route
 	}
 	if cfg.enabled[sprooziv1alpha1.CapabilityNetworkEgress] {
 		for _, dest := range cfg.profiles.Destinations() {
@@ -697,12 +732,75 @@ func composeDispatcher(
 			if _, semantic := routes[authority]; semantic {
 				continue
 			}
-			routes[authority] = gateway.Route{Capability: string(sprooziv1alpha1.CapabilityNetworkEgress),
+			routes[authority] = gateway.Route{Capability: sprooziv1alpha1.CapabilityNetworkEgress,
 				Tier:    audit.TierDestination,
 				Handler: handlers[sprooziv1alpha1.CapabilityNetworkEgress]}
 		}
 	}
 	return routes
+}
+
+// gatewayDeps are what composeGateway builds the handlers from: the
+// gateway's own clients and credentials, or a test's in-process fakes.
+type gatewayDeps struct {
+	journal      *diagnose.Journal
+	budgets      *budget.Tracker
+	drain        *modelgateway.Drain
+	upstream     *http.Client
+	model        *http.Client
+	kubeURL      *url.URL
+	kube         *http.Client
+	githubTokens githubgateway.TokenProvider
+	chatGPT      modelauth.SessionStore
+	// mcp is the named MCP servers' client; nil uses the default transport.
+	mcp *http.Client
+}
+
+// composeGateway builds every handler, composes the dispatcher, attaches
+// the budget tracker and journal, and refuses a route without a valid
+// admission. main and the route contract test both call it.
+func composeGateway(cfg *startupConfig, deps gatewayDeps) (gateway.Dispatcher, error) {
+	kube := kubernetesgateway.NewHandler(kubernetesgateway.HandlerConfig{Upstream: deps.kubeURL,
+		Client:           deps.kube,
+		MaxResponseBytes: 8 << 20,
+		AuditLogger:      deps.journal})
+	handlers := map[sprooziv1alpha1.CapabilityKind]http.Handler{sprooziv1alpha1.CapabilityKubernetesRead: kube}
+	models := modelRoutes(cfg, deps.journal, deps.model, deps.drain, deps.chatGPT)
+	if cfg.enabled[sprooziv1alpha1.CapabilityGitHubPullRequest] {
+		handlers[sprooziv1alpha1.CapabilityGitHubPullRequest] = &githubgateway.Handler{Config: githubgateway.HandlerConfig{
+			TokenProvider: deps.githubTokens,
+			AuditLogger:   deps.journal,
+			GitBaseURL:    cfg.gitBaseURL,
+			APIBaseURL:    cfg.apiBaseURL,
+			HTTPClient:    deps.upstream}}
+	}
+	handlers[sprooziv1alpha1.CapabilityPackagesInstall] = &packagesgateway.Handler{Config: packagesgateway.HandlerConfig{
+		HTTPClient:  deps.upstream,
+		AuditLogger: deps.journal}}
+	handlers[sprooziv1alpha1.CapabilityNetworkEgress] = &destination.Handler{Config: destination.HandlerConfig{
+		Profiles:    cfg.profiles,
+		AuditLogger: deps.journal,
+		HTTPClient:  deps.upstream}}
+	named := mcpgateway.NewHandler(mcpgateway.HandlerConfig{Registry: cfg.mcpRegistry, HTTPClient: deps.mcp,
+		Budgets: deps.budgets, AuditLogger: deps.journal})
+	dispatcher := composeDispatcher(cfg, handlers, diagnose.NewControl(deps.journal, named), models)
+	attachAccounting(dispatcher, deps.budgets, deps.journal)
+	if err := dispatcher.Validate(); err != nil {
+		return nil, err
+	}
+	return dispatcher, nil
+}
+
+// attachAccounting gives every route and path route the shared budget tracker
+// and audit writer.
+func attachAccounting(dispatcher gateway.Dispatcher, budgets *budget.Tracker, auditLogger audit.Writer) {
+	for authority, route := range dispatcher {
+		route.Budgets, route.AuditLogger = budgets, auditLogger
+		for i := range route.Paths {
+			route.Paths[i].Route.Budgets, route.Paths[i].Route.AuditLogger = budgets, auditLogger
+		}
+		dispatcher[authority] = route
+	}
 }
 
 func init() {
@@ -728,6 +826,7 @@ func main() {
 	} else {
 		log.Printf("Go memory limit is %d bytes, from %s", current, memory.source)
 	}
+	log.Printf("Outgoing proxy: %s", cfg.proxy)
 	// The authority watch cache logs through controller-runtime.
 	ctrl.SetLogger(zap.New())
 	drain := modelgateway.NewDrain()
@@ -736,22 +835,30 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	clientset, err := authentication.NewForConfig(config)
+	// TokenReview, the ledger and the authority cache all reach this API; a
+	// proxy chosen by accident would hold the gateway's authentication path.
+	if err := upstream.CheckAPIHost(config); err != nil {
+		log.Fatal(err)
+	}
+	controlPlane, err := upstream.NewControlPlaneClient(config)
 	if err != nil {
 		log.Fatal(err)
 	}
-	runtimeClient, err := client.New(config, client.Options{Scheme: scheme})
+	clientset, err := authentication.NewForConfigAndClient(config, controlPlane)
 	if err != nil {
 		log.Fatal(err)
 	}
-	agentNamespace := envOrDefault("AGENT_NAMESPACE", "sproozi-agents")
-	authorityClient, err := startAuthorityCache(context.Background(), config, agentNamespace)
+	runtimeClient, err := client.New(config, client.Options{Scheme: scheme, HTTPClient: controlPlane})
 	if err != nil {
 		log.Fatal(err)
 	}
-	authenticator := gatewaykubernetes.NewAuthenticator(clientset, "sproozi-gateway", runtimeClient, agentNamespace).
+	authorityClient, err := startAuthorityCache(context.Background(), config, controlPlane, cfg.agentNamespace)
+	if err != nil {
+		log.Fatal(err)
+	}
+	authenticator := gatewaykubernetes.NewAuthenticator(clientset, "sproozi-gateway", runtimeClient, cfg.agentNamespace).
 		WithWatchCache(authorityClient)
-	httpClient := newUpstreamClient(upstreamCallTimeout)
+	httpClient := newUpstreamClient(upstream.CallTimeout)
 	modelClient := newModelClient()
 	// The journal forwards every audit record unchanged and retains recent
 	// denials for each execution's own sproozi diagnose tool.
@@ -760,50 +867,35 @@ func main() {
 	// credentials. Build the upstream transport from its own in-cluster
 	// rest.Config so workload ServiceAccount tokens can never be forwarded to
 	// Kubernetes and no workload-specific RBAC is required.
-	kubeConfig := rest.CopyConfig(config)
-	// The handler clears this Timeout for watches, which it bounds by their
-	// timeoutSeconds instead.
-	kubeConfig.Timeout = kubernetesReadTimeout
-	kubeClient, err := rest.HTTPClientFor(kubeConfig)
+	kubeClient, kubeHost, err := newKubernetesUpstreamClient(config)
 	if err != nil {
 		log.Fatal(err)
 	}
-	kubeURL, err := url.Parse(kubeConfig.Host)
+	kubeURL, err := url.Parse(kubeHost)
 	if err != nil || kubeURL.Scheme == "" || kubeURL.Host == "" {
 		log.Fatal("invalid in-cluster Kubernetes API host")
 	}
-	kube := kubernetesgateway.NewHandler(kubernetesgateway.HandlerConfig{Upstream: kubeURL,
-		Client:           kubeClient,
-		MaxResponseBytes: 8 << 20,
-		AuditLogger:      auditLogger})
-	handlers := map[sprooziv1alpha1.CapabilityKind]http.Handler{sprooziv1alpha1.CapabilityKubernetesRead: kube}
-	openAIHandler, anthropicHandler, signedIn := modelHandlers(cfg, auditLogger, modelClient, drain, runtimeClient)
-	if openAIHandler != nil {
-		handlers[sprooziv1alpha1.CapabilityModelInference] = openAIHandler
-	}
+	var tokenProvider githubgateway.TokenProvider
 	if cfg.enabled[sprooziv1alpha1.CapabilityGitHubPullRequest] {
-		tokenProvider, err := githubgateway.NewAppTokenProvider(cfg.appID, cfg.installationID, cfg.privateKey, httpClient)
+		tokenProvider, err = githubgateway.NewAppTokenProvider(cfg.appID, cfg.installationID, cfg.privateKey, httpClient)
 		if err != nil {
 			log.Fatal(err)
 		}
-		provider := &githubgateway.Handler{Config: githubgateway.HandlerConfig{TokenProvider: tokenProvider,
-			AuditLogger: auditLogger,
-			GitBaseURL:  envOrDefault("GIT_BASE_URL", "https://github.com"),
-			APIBaseURL:  envOrDefault("API_BASE_URL", "https://api.github.com"),
-			HTTPClient:  httpClient}}
-		handlers[sprooziv1alpha1.CapabilityGitHubPullRequest] = provider
 	}
-	handlers[sprooziv1alpha1.CapabilityPackagesInstall] = &packagesgateway.Handler{Config: packagesgateway.HandlerConfig{
-		HTTPClient:  httpClient,
-		AuditLogger: auditLogger}}
-	raw := &destination.Handler{Config: destination.HandlerConfig{Profiles: cfg.profiles,
-		AuditLogger: auditLogger,
-		HTTPClient:  httpClient}}
-
-	handlers[sprooziv1alpha1.CapabilityNetworkEgress] = raw
+	var chatGPT modelauth.SessionStore
+	if cfg.modelAuthMode == modelauth.ChatGPTMode && cfg.enabled[sprooziv1alpha1.CapabilityModelInference] {
+		// The ChatGPT credential stays in sproozi-system, where the gateway's
+		// access to it is limited to the one named Secret.
+		store := modelauthkube.SessionStore{Client: runtimeClient,
+			Namespace: cfg.credentialNamespace}
+		if err := checkChatGPTSession(context.Background(), store); err != nil {
+			log.Fatal(err)
+		}
+		chatGPT = store
+	}
 
 	// Unknown authorities are absent and are denied before an upstream call.
-	budgetNamespace := envOrDefault("BUDGET_NAMESPACE", "sproozi-system")
+	budgetNamespace := cfg.budgetNamespace
 	budgets := budget.NewTrackerWithLedger(budgetkubernetes.NewLedger(runtimeClient, budgetNamespace))
 	// Every current reservation carries a lease, so a pending reservation
 	// without one can only come from a gateway from before leases. Settle
@@ -816,16 +908,11 @@ func main() {
 	}
 	startLedgerMaintenance(runtimeClient, budgetNamespace, cfg.ledgerRetention)
 	warnSystemConfigWrites(context.Background(), clientset, os.Stderr)
-	named := mcpgateway.NewHandler(mcpgateway.HandlerConfig{Registry: cfg.mcpRegistry,
-		Budgets: budgets, AuditLogger: auditLogger})
-	mcpHandler := diagnose.NewControl(auditLogger, named)
-	dispatcher := composeDispatcher(cfg, handlers, mcpHandler, anthropicHandler, signedIn)
-	for authority, route := range dispatcher {
-		route.Budgets, route.AuditLogger = budgets, auditLogger
-		for i := range route.Paths {
-			route.Paths[i].Route.Budgets, route.Paths[i].Route.AuditLogger = budgets, auditLogger
-		}
-		dispatcher[authority] = route
+	dispatcher, err := composeGateway(cfg, gatewayDeps{journal: auditLogger, budgets: budgets, drain: drain,
+		upstream: httpClient, model: modelClient, kubeURL: kubeURL, kube: kubeClient,
+		githubTokens: tokenProvider, chatGPT: chatGPT})
+	if err != nil {
+		log.Fatal(err)
 	}
 	guard := gateway.NewLeakGuard(dispatcher, nil)
 	serving, err := startCertificateReloader(cfg, host)
@@ -970,7 +1057,7 @@ func pruneLedgers(ctx context.Context, c client.Client, namespace string, now ti
 // A period under an hour could delete a ledger before a run that was just
 // deleted is gone from every component's view.
 func loadLedgerRetention() (time.Duration, error) {
-	retention, err := durationEnv("BUDGET_LEDGER_RETENTION", budgetkubernetes.DefaultRetention)
+	retention, err := durationEnv(budgetLedgerRetentionEnv, budgetkubernetes.DefaultRetention)
 	if err != nil {
 		return 0, err
 	}
@@ -1018,47 +1105,39 @@ func drainOnSignal(signals <-chan os.Signal, stopAccepting func() error, drain *
 // authority objects. The gateway is not ready until the cache has synced.
 const authorityCacheSyncTimeout = 2 * time.Minute
 
-// upstreamCallTimeout bounds one GitHub, package or egress call, from request
-// to the last byte of the response. A call cannot outlast the inspected
-// connection that carries it, so this is the longest request that connection
-// allows (4m50s).
-const upstreamCallTimeout = proxytransport.MaxRequestDuration
-
-// modelHeaderTimeout bounds the wait for a provider's response headers. A
-// model call has no whole-call timeout: its response streams until its
-// deadline, and the model handler ends a response idle for
-// modelgateway.DefaultIdleTimeout. A non-streaming call sends its headers
-// only once the model has finished, so this allows the longest request one
-// inspected connection allows, as before.
-const modelHeaderTimeout = proxytransport.MaxRequestDuration
-
-// directTransport is the default transport without ambient proxy settings.
-// Upstream calls carry injected provider credentials; an HTTPS_PROXY added to
-// the gateway Pod by a mutating webhook or a debugging edit must not route them
-// elsewhere. The MCP bridge does the same (ADR 0001).
-func directTransport() *http.Transport {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	return transport
-}
-
-// newUpstreamClient returns a client for provider and service calls: no
-// ambient proxy, and no redirects, which could carry an injected credential
+// newUpstreamClient returns a client for GitHub, App token, package and
+// egress calls, built by the upstream package like every outgoing client
+// (ADR 0001). It refuses redirects, which could carry an injected credential
 // to a host the policy did not name.
 func newUpstreamClient(timeout time.Duration) *http.Client {
-	return &http.Client{
-		Timeout:       timeout,
-		Transport:     directTransport(),
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	return upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{}),
+		upstream.ClientOptions{Timeout: timeout})
 }
 
 // newModelClient returns the provider client. A harness that disconnects
-// cancels the upstream call.
+// cancels the upstream call. It refuses redirects, as the model handler and
+// the relays also do on their copies: Go would keep X-Api-Key on a redirect
+// to another host.
 func newModelClient() *http.Client {
-	transport := directTransport()
-	transport.ResponseHeaderTimeout = modelHeaderTimeout
-	return &http.Client{Transport: transport}
+	transport := upstream.NewTransport(upstream.TransportOptions{ResponseHeaderTimeout: upstream.ModelHeaderTimeout})
+	return upstream.NewClient(transport, upstream.ClientOptions{})
+}
+
+// newKubernetesUpstreamClient returns the client that carries sandbox
+// requests to the Kubernetes API with the gateway's own credentials, and the
+// API host. upstream.NewKubernetesClient gives it the same proxy rule as the
+// other outgoing clients (ADR 0001). It refuses redirects, as the Kubernetes
+// handler also does on its copy: client-go would send the gateway's bearer
+// token to the redirect's target.
+func newKubernetesUpstreamClient(config *rest.Config) (*http.Client, string, error) {
+	// The handler clears this Timeout for watches, which it bounds by their
+	// timeoutSeconds instead.
+	kubeClient, err := upstream.NewKubernetesClient(config,
+		upstream.ClientOptions{Timeout: kubernetesReadTimeout})
+	if err != nil {
+		return nil, "", err
+	}
+	return kubeClient, config.Host, nil
 }
 
 // kubernetesReadTimeout bounds a get, list or log read. Watches last up to
@@ -1074,8 +1153,10 @@ const kubernetesReadTimeout = 120 * time.Second
 // ConfigMaps and sandbox Pods carry the source revocation of a session move,
 // so a watch delay there could let source and destination overlap. Any other
 // cached type fails instead of silently starting a cluster-wide informer.
-func startAuthorityCache(ctx context.Context, config *rest.Config, agentNamespace string) (client.Client, error) {
+func startAuthorityCache(ctx context.Context, config *rest.Config, httpClient *http.Client,
+	agentNamespace string) (client.Client, error) {
 	authorityCache, err := cache.New(config, cache.Options{
+		HTTPClient:                  httpClient,
 		Scheme:                      scheme,
 		ReaderFailOnMissingInformer: true,
 		DefaultTransform:            cache.TransformStripManagedFields(),
@@ -1103,7 +1184,7 @@ func startAuthorityCache(ctx context.Context, config *rest.Config, agentNamespac
 		return nil, errors.New("authority watch cache did not sync: check the shared-gateway ClusterRole " +
 			"grants list and watch on agentruns, agenttemplates, agentpolicies and serviceaccounts")
 	}
-	return client.New(config, client.Options{Scheme: scheme, Cache: &client.CacheOptions{
+	return client.New(config, client.Options{Scheme: scheme, HTTPClient: httpClient, Cache: &client.CacheOptions{
 		Reader: authorityCache, DisableFor: []client.Object{&corev1.ConfigMap{}, &corev1.Pod{}},
 	}})
 }
@@ -1148,20 +1229,38 @@ func envOrDefault(key, fallback string) string {
 // to use the reserved semantic authority and cannot choose an upstream. Both
 // providers receive credentials, so each must be a bare https origin.
 func validateModelUpstream(name, value string) error {
-	upstream, err := url.Parse(value)
-	if err != nil || upstream.Scheme != "https" || upstream.Host == "" ||
-		upstream.User != nil || value != "https://"+upstream.Host {
+	origin, err := url.Parse(value)
+	if err != nil || origin.Scheme != "https" || origin.Host == "" ||
+		origin.User != nil || value != "https://"+origin.Host {
 		return fmt.Errorf("%s must be an https origin", name)
 	}
 	return nil
 }
 
+// githubOrigin checks value, the GitHub upstream that the variable name set
+// or its default. GitHub calls carry the installation token, so a
+// set value must be an https URL with a host and no user information, query
+// or fragment. A path is allowed, as GitHub Enterprise Server's API has one.
+// The error names the variable, not its value, which could hold a secret.
+func githubOrigin(name, value string) (string, error) {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" ||
+		u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("%s must be an https URL with a host and no user information, query or fragment", name)
+	}
+	// The handlers append a path that begins with a slash, so a trailing
+	// slash would give "//owner/repo"; drop one, and keep a path such as
+	// /api/v3.
+	return strings.TrimSuffix(value, "/"), nil
+}
+
 // warnSystemConfigWrites reports any grant that lets the gateway write the
-// ConfigMaps in sproozi-system that hold its own configuration (ADR 0041). It
+// ConfigMaps in sproozi-system that hold its own configuration (ADR 0045). It
 // changes nothing; an administrator removes the binding.
 func warnSystemConfigWrites(ctx context.Context, clients authentication.Interface, out io.Writer) {
 	for _, verb := range []string{"create", "update", "patch", "delete"} {
-		attributes := &authorizationv1.ResourceAttributes{Namespace: "sproozi-system", Resource: "configmaps", Verb: verb}
+		attributes := &authorizationv1.ResourceAttributes{
+			Namespace: defaultSystemNamespace, Resource: "configmaps", Verb: verb}
 		review, err := clients.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx,
 			&authorizationv1.SelfSubjectAccessReview{
 				Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: attributes},
@@ -1171,7 +1270,7 @@ func warnSystemConfigWrites(ctx context.Context, clients authentication.Interfac
 		}
 		if review.Status.Allowed {
 			_, _ = fmt.Fprintf(out, "WARNING: the gateway can %s ConfigMaps in sproozi-system, "+
-				"which hold its own configuration; remove the Role or binding that grants it (ADR 0041)\n", verb)
+				"which hold its own configuration; remove the Role or binding that grants it (ADR 0045)\n", verb)
 			return
 		}
 	}

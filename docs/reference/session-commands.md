@@ -9,7 +9,7 @@ like this.
 A [session](../../GLOSSARY.md#session) is one agent conversation and its
 workspace. It keeps its ID while it stops, resumes and moves. Each start or
 resume is a new [execution](../../GLOSSARY.md#execution) with its own approval,
-deadline and usage allowance. Knowing a session ID gives no permission to run it.
+deadline, if it has one, and usage allowance. Knowing a session ID gives no permission to run it.
 
 ## Commands
 
@@ -20,14 +20,14 @@ usage, a short description and one line per flag. An unknown help topic fails.
 
 | Group | Command | What it does |
 | --- | --- | --- |
-| Sessions | `run [PATH] [-- AGENT ARGS]` | Start an agent on a copy of the Git repository at `PATH` (default: the current directory) and connect the terminal to it. With `--remote`, submit a task to a cluster instead. |
+| Sessions | `run [PATH] [-- AGENT ARGS]` | Start an agent on a copy of the Git repository at `PATH` (default: the current directory) and connect the terminal to it. With `--remote`, start the session in a cluster instead, from an approved repository or an uploaded `PATH`; with `--task`, submit a task there. |
 | Sessions | `sessions`, `ls` | List sessions on this machine and in the cluster. Never starts the service. |
 | Sessions | `status ID` | Show one session. |
-| Sessions | `attach ID` | Connect the terminal to a running session; `Ctrl-]` detaches. |
-| Sessions | `stop ID` | Stop after the agent's current turn and keep the work. |
-| Sessions | `resume ID [-- AGENT ARGS]` | Continue a stopped session where it left off, with a new deadline and allowance. |
+| Sessions | `attach ID` | Connect the terminal to a running session; `Ctrl-]` detaches. With `--remote`, a session in a cluster. |
+| Sessions | `stop ID` | Stop after the agent's current turn and keep the work. With `--remote`, a session in a cluster. |
+| Sessions | `resume ID [-- AGENT ARGS]` | Continue a stopped session where it left off, with a new deadline and allowance. With `--remote`, a session in a cluster, which takes no agent arguments. |
 | Sessions | `cancel ID` | Stop now, discarding the agent's current turn. Cancelling a cancelled session succeeds. |
-| Sessions | `rm ID` | Delete a stopped or cancelled session and its saved work. |
+| Sessions | `rm ID` | Delete a stopped or cancelled session and its saved work. With `--remote`, a session in a cluster, also a pulled one. |
 | Remote | `move ID --local\|--remote` | Move a running session after its current turn: `--local` brings it to this machine, `--remote` sends it to a cluster. |
 | Remote | `pull ID` | Bring a stopped session from a cluster to this machine; `resume` then continues it. |
 | Setup | `init` | Set up this machine: image, network, certificates, provider key and service. Run again to add an agent with `--harness` or to repair. |
@@ -58,13 +58,18 @@ runs the service in the foreground, which `service start` does for you.
   anything else. Every error is one line on standard error starting `error:`.
   A misspelt command, verb or flag gets `did you mean ...?`.
 - **Checked first.** Flags are checked before anything is read or sent, so
-  `sproozi run --harness bogus` fails with `--harness must be codex or
-  claude-code` and touches nothing.
+  `sproozi run --harness bogus` fails with `--harness must be codex,
+  claude-code or copilot` and touches nothing.
 - **Retries.** Only a request whose outcome is unknown, such as a dropped
   connection, ends with `the outcome is unknown: check with "sproozi status
-  ID", and to try again repeat the command with --operation OP`. A refused
-  request, an unknown session or a service that is not running has no retry
-  hint: nothing was recorded, so run the command again as it is.
+  ID", and to try again repeat the command with --operation OP`; for a
+  session in a cluster, the `status` command carries the same `--remote`,
+  `--context` and `--namespace`. A refused request, such as a cluster's
+  `conflict` or `denied`, an unknown session or a service that is not running
+  has no retry hint: nothing was recorded, so run the command again as it is.
+  Of the `stop`s that found a session on this machine already stopped, the
+  service keeps only the latest operation, so repeating an earlier one after a
+  `resume` stops the resumed session.
 - **The service.** The service only needs to run while you use sessions, and
   it may not be running: that is normal, not a problem. `status`, `attach`,
   `stop`, `resume`, `cancel`, `rm`, `move`, `pull` and `run` start it if it is
@@ -74,7 +79,10 @@ runs the service in the foreground, which `service start` does for you.
   sessions can't be listed; start it with "sproozi service start" (run,
   attach, stop and resume start it too)`. `service status` says whether it
   runs; `service stop` prints `Stopped the Sproozi service.`, or `The Sproozi
-  service was not running.`
+  service was not running.` It stops the process that answers on the
+  service's control socket, whether `service start`, a session command or
+  `sproozi service run` in a terminal started it. On Windows it cannot stop
+  the service; stop `sproozi service run` where it runs.
 - **Plain names.** This machine is `local` everywhere: in `move --local`, in
   the `placement`, `ownership` and `executor` values, and in text output.
 
@@ -85,14 +93,14 @@ anything is read or sent. `-d` is short for `--detach`.
 
 | Command | Flags |
 | --- | --- |
-| `run` | `--harness`, `--login`, `--detach`, `--include-ignored`, `--remote`, `--context`, `--namespace`, `--task`, `--task-file`, `--repository`, `--project`, `--json`, `--root` |
+| `run` | `--harness`, `--login`, `--detach`, `--allow-clipboard`, `--include-ignored`, `--max-duration`, `--remote`, `--context`, `--namespace`, `--task`, `--task-file`, `--repository`, `--project`, `--json`, `--root` |
 | `sessions` | `--remote`, `--context`, `--namespace`, `--project`, `--json`, `--root` |
 | `status` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
-| `attach` | `--root` |
-| `stop` | `--json`, `--root` |
-| `resume` | `--detach`, `--json`, `--root` |
+| `attach` | `--allow-clipboard`, `--remote`, `--context`, `--namespace`, `--root` |
+| `stop` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
+| `resume` | `--detach`, `--allow-clipboard`, `--max-duration`, `--remote`, `--context`, `--namespace`, `--json`, `--root` |
 | `cancel` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
-| `rm` | `--json`, `--root` |
+| `rm` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
 | `move` | `--local`, `--remote`, `--context`, `--namespace`, `--json`, `--root` |
 | `pull` | `--context`, `--namespace`, `--json`, `--root` |
 | `recover` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
@@ -108,13 +116,15 @@ anything is read or sent. `-d` is short for `--detach`.
 | --- | --- |
 | `--root PATH` | Installation directory. Without it: `$SPROOZI_ROOT`, else the root `init --root` recorded, else `~/.sproozi`. |
 | `--harness NAME` | `codex`, `claude-code` or `copilot`. For `run`, defaults to the first agent set up; for `init`, the agent to add, default `codex`. |
-| `-d`, `--detach` | Start or resume without connecting the terminal. Without a terminal on standard input, `run` and `resume` start the session and say they did not attach. |
-| `--include-ignored PATH` | Also copy this Git-ignored file into the session, on every visit. Repeatable. |
-| `--remote` | Work in a cluster: `run --remote` submits a task there (it needs `--task` or `--task-file` and takes no `PATH`, `--detach`, `--include-ignored` or agent arguments); `move --remote` sends the session there; `sessions`, `status`, `cancel` and `recover` with `--remote` read or act on the cluster's sessions only. Implied by `--context` or `--namespace`. |
+| `-d`, `--detach` | Start or resume without connecting the terminal. Without a terminal on standard input, `run` and `resume` start the session and say they did not attach. A remote task always runs detached and refuses it. |
+| `--allow-clipboard` | Let the agent set this machine's clipboard through the terminal while attached. Off by default, because the agent is untrusted and text it puts on the clipboard runs when you paste it into a shell. Clipboard reads are dropped even with it: a read would send your clipboard to the agent. Refused with `--detach` and for a task, which attach no terminal. See [Attaching](#attaching). |
+| `--include-ignored PATH` | Also copy this Git-ignored file into the session, on every visit. Repeatable. With `--remote`, only for a `run` that uploads its `PATH`, and only into that upload. |
+| `--max-duration DURATION\|none` | How long this run or resume may last, such as `8h`, or `none` for no deadline. Without it, a session uses its own earlier choice, else `maxDuration` in `config.json`, else no deadline. A session keeps the choice for later resumes. For `run --remote`, the cluster's `maxDuration` caps it and refuses `none`; without it the cluster's `maxDuration` applies, or no deadline when the cluster sets none. A service or remote executor older than this flag refuses it and starts nothing. |
+| `--remote` | Work in a cluster: `run --remote` starts an [interactive session](#interactive-sessions-in-a-cluster) there, or with `--task` or `--task-file` submits a task (a task takes no `PATH` or `--detach`); either needs `--repository` or `--project` and takes no `--login` or agent arguments. `move --remote` sends the session there; `sessions`, `status`, `attach`, `stop`, `resume`, `cancel` and `recover` with `--remote` read or act on the cluster's sessions only. Implied by `--context` or `--namespace`. |
 | `--context NAME` | The cluster, as a kubeconfig context name or a kubeconfig file. Default: the context named `sproozi`. See [Remote commands](#remote-commands). |
 | `--namespace NS` | Namespace of the remote executor. Default: the context's namespace, else `default`. |
-| `--task TEXT`, `--task-file FILE` | Task for a remote run, inline or from a UTF-8 file of at most 16 KiB. Choose one. |
-| `--repository NAME`, `--project ID` | Approved repository and [project](projects-and-revisions.md) for a remote run. `sessions --project` lists only that project's sessions. |
+| `--task TEXT`, `--task-file FILE` | Task for a remote run to complete, inline or from a UTF-8 file of at most 16 KiB. Choose one. Without either, a remote run is interactive. |
+| `--repository NAME`, `--project ID` | Approved repository and [project](projects-and-revisions.md) for a remote run; one is required. They set what the session belongs to and its allowances, and the workspace it starts from unless `run` uploads `PATH`. `sessions --project` lists only that project's sessions. |
 | `--local` | Move the session to this machine. `move` needs `--local` or `--remote`. |
 | `--model MODEL` | Model the agent added by `init` requests. Without it the agent uses its own default; `run -- --model NAME` chooses per session. |
 | `--credential-file FILE`, `--credential-stdin` | Read the provider key from a file only you can read, or from standard input, instead of a hidden prompt. A key is never a command-line value. |
@@ -130,7 +140,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `--no-service` | Write the configuration without starting the service. |
 | `--timeout DURATION` | Limit for `init`; default 30 minutes. |
 | `--check-provider` | Make `doctor` ask each provider to check its key (lists models only). |
-| `--leave-running` | Stop the service even while sessions run; they keep running until their deadline. |
+| `--leave-running` | Stop the service even while sessions run; they keep running until their deadline, or until stopped when they have none. |
 | `--json` | Print JSON instead of text. |
 
 Scripts and hand-written administrator setups may also use flags that help
@@ -163,14 +173,69 @@ mode for codex sessions; remove --sandbox`. The refused flags are:
 
 | Agent | Refused |
 | --- | --- |
-| `codex` | `--sandbox`, `-s`, `--ask-for-approval`, `-a`, `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--approve-for-me`, `--full-auto`, `--cd`, `-C`, `--worktree`, `--oss`, `--local-provider`, `--profile`, `-p`, `--remote`, `--remote-auth-token-env`, `--no-daemon`, `--no-alt-screen`; `-c`/`--config` for `developer_instructions`, `instructions`, `model_instructions_file`, `experimental_instructions_file`, `model_provider`, `model_providers`, `mcp_servers.sproozi`, `projects`, `sandbox_mode`, `sandbox_workspace_write`, `approval_policy`, `approvals_reviewer`, `check_for_update_on_startup`, `profile`, `profiles`, `notice` and keys below them |
+| `codex` | `--sandbox`, `-s`, `--ask-for-approval`, `-a`, `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--approve-for-me`, `--full-auto`, `--cd`, `-C`, `--worktree`, `--oss`, `--local-provider`, `--profile`, `-p`, `--remote`, `--remote-auth-token-env`, `--no-daemon`, `--no-alt-screen`; `-c`/`--config` for `developer_instructions`, `instructions`, `model_instructions_file`, `experimental_instructions_file`, `model_provider`, `model_providers`, `mcp_servers` (every connection, approved or control), `projects`, `sandbox_mode`, `sandbox_workspace_write`, `approval_policy`, `approvals_reviewer`, `check_for_update_on_startup`, `profile`, `profiles`, `notice`, the keys below them and a table that holds one, however TOML quotes, escapes or spaces the key; a `-c` value that is not a TOML key followed by `=` |
 | `claude-code` | `--permission-mode`, `--permission-prompts`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--tools`, `--allowedTools`, `--allowed-tools`, `--mcp-config`, `--strict-mcp-config`, `--plugin-dir`, `--plugin-url`, `--settings`, `--setting-sources`, `--bare`, `--safe-mode`, `--restricted`, `--system-prompt`, `--system-prompt-file`, `--append-system-prompt`, `--append-system-prompt-file`, `--resume`, `-r`, `--continue`, `-c`, `--session-id`, `--fork-session`, `--from-pr`, `--teleport`, `--no-session-persistence`, `--print`, `-p`, `--output-format`, `--input-format`, `--remote-control`, `--cloud`, `--environment`, `--bg`, `--background`, `--desktop`, `--tmux`, `--worktree`, `-w` |
+| `copilot` | `--allow-all`, `--yolo`, `--allow-all-tools`, `--allow-all-paths`, `--allow-all-urls`, `--additional-mcp-config`, `--disable-mcp-server`, `--mcp-github-auth`, `--plugin-dir`, `--bash-env`, `--disable-builtin-mcps`, `--enable-all-github-mcp-tools`, `--no-custom-instructions`, `--no-auto-update`, `--no-bash-env`, `--trust-folder`, `--add-github-mcp-tool`, `--add-github-mcp-toolset`, `--resume`, `-r`, `--continue`, `--session-id`, `--connect`, `--prompt`, `-p`, `--output-format`, `--stream`, `--share`, `--acp`, `--remote`, `--remote-export`, `--silent`, `-s`, `--share-gist` |
 
-A second `--` is refused too. Other words pass through, so a Codex positional
+A long flag is refused with or without `=VALUE`, even one that takes no
+value. A single-dash argument with more than one character after the dash,
+such as `-cp` or `-mNAME`, is refused whatever it holds, because the agent
+reads it as several short options or as an option and its value: write each
+short option as a separate argument and give a value as the next argument
+(`-c -p`, `-m NAME`), and each is then judged on its own. A value or prompt
+of that form, such as `-10`, is refused too. An abbreviated long flag
+such as `--cont` is not refused: none of the pinned agent programs expands it
+to `--continue`; each rejects it as an unknown option.
+
+A second `--` is refused too, and so is `-c`, `--config`, `--model` or Codex
+`-m` given as a separate argument whose value begins with `-` or is missing:
+write the value after it, or joined (`--model=NAME`). Other words pass through, so a Codex positional
 becomes its first prompt. At most 64 arguments of 4096 bytes each are
-accepted. Agent arguments apply on this machine: moving such a session to a
+accepted, and together they must leave the session's journal room to record
+its stop: a session starts with at most about 240 KiB of arguments in all,
+and moves once with at most about 128 KiB. `<`, `>`, `&` and control
+characters count six bytes each, and `"` and `\` two. A larger total is
+refused before anything starts, with `start it with fewer or shorter
+harness arguments`. Agent arguments apply on this machine: moving such a session to a
 cluster fails with `ID was started with harness arguments, which apply only at
 home; it cannot move to NAME`.
+
+## Attaching
+
+`attach`, and `run` and `resume` unless `-d`, put the terminal in raw mode and
+pass the agent's terminal output to it. `Ctrl-]` detaches and leaves the
+session running.
+
+The agent is untrusted, so the CLI drops the sequences in that output that
+write or read this machine's clipboard
+([ADR 0085](../adr/0085-attach-drops-clipboard-sequences-and-restores-the-terminal.md)).
+Everything else passes unchanged.
+
+| Sequence | Without `--allow-clipboard` | With it |
+| --- | --- | --- |
+| OSC 52 write (`ESC ] 52 ; Pc ; data`) | Dropped | Passed |
+| OSC 52 read (`ESC ] 52 ; Pc ; ?`) | Dropped | Dropped |
+| kitty clipboard, OSC 5522, `type=write`, `wdata` or `walias` | Dropped | Passed |
+| kitty clipboard, OSC 5522, `type=read` | Dropped | Dropped |
+| iTerm2 OSC 1337 `CopyToClipboard`, `EndCopy` and `Copy` | Dropped; text between `CopyToClipboard` and `EndCopy` shows on screen | Passed |
+| Every other OSC 1337 command, and every other sequence | Passed | Passed |
+
+A read is never passed: it would send your clipboard to the agent. A dropped
+sequence ends where the terminal would end it, or at the first byte that
+cannot belong to it, which is shown. While it decides, the CLI holds back at
+most 256 bytes of a sequence, and drops a clipboard sequence it cannot decide
+within them.
+
+However the attachment ends (`Ctrl-]`, the session ending, a lost
+connection, an error or a signal), the CLI returns the terminal to the mode
+it found it in. If the session accepted the attachment, the CLI first turns
+off what the agent may have turned on: synchronized output, focus reporting,
+mouse reporting and its encodings, bracketed paste, application cursor keys
+and keypad, the kitty keyboard protocol and `modifyOtherKeys`, a hidden
+cursor and text attributes. It leaves the alternate screen only when the
+agent's output left the terminal on it. It then starts a new line, clears
+below it, and discards terminal input not yet read, such as the terminal's
+reply to the agent's last query, so none of it reaches your shell.
 
 ## Stopping, removing and recovering
 
@@ -181,12 +246,35 @@ two minutes without a finished turn they fail with, for example, `the stop is
 still waiting for the current Claude Code turn to finish; the session keeps
 running with its terminal input paused: run "sproozi stop ID" to keep waiting,
 or "sproozi cancel ID" to force-stop it` (a stuck `move` names `sproozi
-recover ID` instead). The session stays `stopping`. Running `stop` again, with
+recover ID` instead). The session stays `stopping`, on this machine and on a
+remote executor alike. Running `stop` again, with
 any operation, continues the same stop, and `recover`, `attach` and `resume`
 name `sproozi stop ID` too, so there is one way on. A session with no
 conversation yet stops within a few seconds; `resume` then starts a new
 conversation from the workspace it started from. A resumed session stopped
 without a new prompt stops at once and keeps its conversation.
+
+A stop keeps the workspace except the entries its checkpoint cannot hold,
+which it leaves out rather than failing: a symbolic link the agent made, a
+repository it cloned inside the workspace, and the others listed under [what
+a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps). `stop`
+then lists them, and so do `status` and `resume` until a later stop replaces
+the checkpoint:
+
+```text
+Stopped session ID; its work is kept.
+Left out   2 workspace entries its checkpoint cannot hold, which resume does not restore
+           "link": a symbolic link
+           "vendor-src": a nested Git repository
+Continue it with: sproozi resume ID
+```
+
+Each path is quoted, with control characters escaped. At most 20 are listed,
+then `and N more`. A left-out tracked file shows as deleted after `resume`;
+recreate what the agent needs, such as cloning the repository again. With
+`--json` the list is `omitted`: `count`, and `listed` with each `path` and
+`reason`. A remote executor's own sessions do not list it in the cluster's
+`stop` or `status` output yet; `pull` the session and `status` shows it.
 
 If the agent exits by itself, for example on an argument it rejects or after
 Codex's `/quit`, the service notices within about five seconds and stops the
@@ -195,31 +283,155 @@ session through the same path. A nonzero exit code leaves it `failed`;
 `attach` refuses with `session ID stopped because its agent exited with code
 N; see "sproozi status ID", then "sproozi resume ID" to continue it or
 "sproozi rm ID" to remove it`. Code 0 leaves it `retained`. Codex keeps the
-conversation of a completed turn it reported before exiting; otherwise the
-session keeps its previous checkpoint, or the workspace it started from.
+conversation of a completed turn it reported before exiting; otherwise, or
+when the capture helper refuses it, as for a turn it left unfinished, the
+session keeps its previous checkpoint, or the workspace it started from, and
+the service logs `Discarded the captured state of stopped visit …`. A capture
+that fails for any other reason fails the stop; `sproozi stop ID` tries
+again, and `sproozi cancel ID` ends a stop that cannot finish
+([what a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps)).
+A stop that fails leaves the session `stopping` or `unknown-stop`. The
+service on this machine does not repeat it by itself, unlike a remote
+executor, which retries its own: run `sproozi stop ID` or `sproozi recover
+ID` to try again, or `sproozi cancel ID`.
+This holds on this machine and for a session moved to a cluster: the service
+asks the remote executor, and an executor older than this Sproozi reports no
+exits, so its sessions stay `active` until `stop`.
+
+A session with a deadline (`--max-duration`, or `maxDuration` in
+`config.json`; none by default) is stopped the same way when it reaches it, and
+the session is `retained`, not `failed`: `status` prints `Stopped    at its deadline`, and
+its JSON `exit` has `"deadline": true`. The deadline is wall-clock time. If the
+computer slept past it, the service stops the agent within about five seconds
+of waking.
+
+A deadline can also pass before the session starts at its destination: a
+`run` or `resume` interrupted before its agent started and retried later, or
+a `move` that begins after the deadline, such as `sproozi move ID --local` of
+a session on a cluster. Nothing starts after the deadline, but the session is
+not left waiting
+([ADR 0060](../adr/0060-no-state-waits-on-a-deadline-to-end.md)):
+
+- `resume` ends that start or move, then continues the session with a new
+  deadline.
+- `recover`, `move`, and a retried `run` or `resume` with the same operation,
+  end it and reply with `session ID reached its deadline before it started, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID", which gives it a new deadline`.
+- `stop` ends it and reports the session stopped, as for any other stop.
+
+The session is then `retained` with what it had kept. That is the checkpoint
+the move's stop saved, the checkpoint from before an interrupted resume, or,
+for a run that never started, the workspace it captured, which `resume` starts
+a new conversation from. If the destination had in fact started without the
+service recording it, it is stopped forcibly, so whatever the agent did there
+by itself is not kept; no input can be lost, because nothing could attach to
+it.
+
+Before it ends the start, the service makes sure no agent runs, or can start,
+at the destination. Until Docker or the cluster can show that, nothing is
+recorded: the session stays `preparing` or `activating`, and the command
+replies `session ID reached its deadline before it started, but the placement
+has not shown that nothing runs at the destination: WHAT; repeat the command
+once Docker or the cluster is reachable to end the start with the work kept,
+or run "sproozi cancel ID", which records the cancellation now and finishes it once the placement can show that nothing runs there`. `WHAT` names what is missing,
+such as `it cannot be inspected` or `its preparation remains unknown`, with
+the placement's own error. On a cluster the executor shows it by aborting the
+preparation, as for a [cancelled session whose sandbox has not started
+yet](#status-and-listing-output): a run waiting under a concurrency cap, one
+admitted with no Pod, and one the executor recorded but never registered all
+end this way once the controller has ended the cancelled run and any Pod it
+created is seen to stop, and repeating the command finishes an attempt that
+could not show that yet. Two cluster cases cannot be shown to hold no agent,
+however often the command is repeated: an executor older than this release,
+which cannot abort a preparation that has not reported its Pod, and a visit
+whose registration an administrator deleted or whose run one replaced. In
+those, `cancel` records the cancellation but replies that the placement has
+not yet proved the agent stopped, and `recover ID` finishes it only once the
+placement can show that: for an older executor, once it is updated.
+
+Until one of these commands runs, `status` prints `Overdue    its deadline
+passed before it started` and `Continue it with: sproozi resume ID, which
+ends this start with the work kept; if the placement cannot show that nothing
+runs there, sproozi cancel ID records the cancellation and finishes it once the placement can`.
+
+An agent whose container was stopped from outside, or which Sproozi stopped
+forcibly after a graceful stop failed, is also `retained`, whatever its code:
+`status` prints `Stopped    its container was stopped before the agent
+finished` or `Stopped    forcibly, after a graceful stop failed`. The JSON
+`exit` names why the agent ended in `cause`: `exited`, `deadline`,
+`terminated` or `failed` (see [native launch and
+control](native-control.md#exit-reports)).
 
 A stopped session's phase is `retained`, or `failed` after its agent exited
 with an error. `resume` continues either; `attach`, `move`, `cancel` and
-`recover` refuse it with `session ID is stopped; "sproozi resume ID" continues
-it`, or the `failed` message above. `resume` of a running session fails with
-`session ID is running; attach to it with "sproozi attach ID", or stop it with
-"sproozi stop ID" before resuming`; of a stopping one, with `session ID is
-still stopping; run "sproozi stop ID" to finish, or "sproozi cancel ID" to
-force-stop it`. `attach` refuses a session that isn't running before it
-prints `Attached`. Each `resume` is a new execution, so the
-`executionId` changes while `id` and `threadId` stay the same.
+`recover` refuse it with `session ID is retained (stopped, with its work
+kept); "sproozi resume ID" continues it`, or the `failed` message above. A
+pull whose claim is not recorded yet is `importing`; every command but `pull`,
+`status` and `rm` refuses it with `session ID is still being pulled; finish
+with "sproozi pull ID" first`. A stop whose record of the session could not be
+saved after its agent stopped, for example because the service's catalogue
+was full, still reads as `retained` or `failed` with that stop's checkpoint,
+and the next `resume`, `stop` or `rm` records it. Every other phase is the
+current execution's: `preparing`, `activating`, `active`, `stopping`,
+`unknown-stop`, `unknown-usage`, `cancelling` or `cancelled`; a session never
+reports `idle`.
+
+A command the session's phase does not allow is refused with one reply per
+state, which names the commands that work from it. A command that names the
+session's current execution instead of the session gets the same reply:
+
+| State | Refused | Reply |
+| --- | --- | --- |
+| `importing` | `resume`, `attach`, `stop`, `move`, `recover`, `cancel` | `session ID is still being pulled; finish with "sproozi pull ID" first` |
+| `retained` | `attach`, `move`, `recover`, `cancel` | `session ID is retained (stopped, with its work kept); "sproozi resume ID" continues it` |
+| `failed` | `attach`, `move`, `recover`, `cancel` | `session ID stopped because its agent exited with code N; see "sproozi status ID", then "sproozi resume ID" to continue it or "sproozi rm ID" to remove it` |
+| `preparing` or `activating` | `resume`, `attach`, `rm` | `session ID is still starting or moving; run "sproozi recover ID" to finish that first, or "sproozi cancel ID" to stop it now` |
+| `preparing` or `activating` after its deadline | `attach`, `rm` | `session ID reached its deadline before it started; "sproozi resume ID" ends that start and continues the session with a new deadline, or, if the placement cannot show that nothing runs there, "sproozi cancel ID" records the cancellation and finishes it once the placement can show that` |
+| `active` | `resume`, `rm` | `session ID is running; attach to it with "sproozi attach ID", stop it with "sproozi stop ID", or force-stop it with "sproozi cancel ID"` |
+| `stopping`, `unknown-stop` or `unknown-usage`, of a stop | `resume`, `attach`, `rm` | `session ID is still stopping; run "sproozi stop ID" to finish, or "sproozi cancel ID" to force-stop it` |
+| the same, of a move | `resume`, `attach`, `rm` | `session ID is still stopping to move; run "sproozi recover ID" to finish the move, or "sproozi cancel ID" to force-stop it` |
+| `cancelling`, or `unknown-stop` or `unknown-usage` of a cancellation | `resume`, `attach`, `rm` | `session ID is being cancelled; run "sproozi recover ID" to finish the cancellation, then "sproozi rm ID" to remove it` |
+| `cancelled` | `resume`, `attach`, `stop` | `session ID was cancelled, so it cannot be stopped or resumed; remove it with "sproozi rm ID", and start new work with "sproozi run"` |
+
+The service carries out every command a state does not refuse. It handles
+some itself: `pull`, `stop` of a stopped session, which reports it stopped
+again, `resume` of one, which starts a new execution, and `rm`. The rest go
+to the session's execution, which may still refuse them with one of the
+replies listed after `rm`. `attach` refuses before it prints `Attached`.
+Each `resume` is a new execution, so the `executionId` changes while `id`
+and `threadId` stay the same.
+
+An interrupted `resume` can keep a new execution that the session never
+recorded. Nothing ran in it. It counts towards the service's 256 executions
+until the session's next `resume` or `rm`, which cancels and deletes it
+([ADR 0063](../adr/0063-a-session-releases-executions-it-never-recorded.md)).
+If that cancellation cannot finish, `resume` goes on and the service logs
+`Failed to release an execution session ID never recorded: …`, while `rm`
+refuses with `cancelling execution EXECUTION that session ID never recorded:
+…`; either tries again next time, so repeat it once Docker or the cluster is
+reachable. A journal the service cannot read, such as one a newer release
+wrote, is kept, and the service logs `Failed to read execution EXECUTION's
+journal FILE, so kept it: …` once. Since the service cannot tell which
+session such a journal belongs to, `rm` of its session goes ahead and leaves
+it, still counting towards the 256; `status` and `rm` of its ID fail to read
+it too. Remove it with the release that wrote it, or delete `FILE` once you
+know nothing runs from it.
 
 `rm ID` deletes a `retained`, `failed` or `cancelled` session: its record, its executions'
 journals, and the saved workspaces, checkpoints and profiles no other session
 uses. It keeps the accounting and grant records, and the service's record of
-each finished container. It refuses:
+each finished container. Besides the replies in the table above, it refuses:
 
 | Reply | Cause | Run |
 | --- | --- | --- |
-| `session ID is running; stop it with "sproozi stop ID" or "sproozi cancel ID" first` | The session has a running agent. | `sproozi stop ID` or `sproozi cancel ID`, then `rm`. |
-| `session ID has unfinished work (PHASE); run "sproozi recover ID", then remove it` | A stop, move or cancellation was interrupted, or its usage is not settled. | `sproozi recover ID`. |
-| `session ID is still being pulled; finish with "sproozi pull ID" before removing it` | A pull has not finished. | The same `pull` command. |
-| `another operation is in progress; run the command again shortly` | Another command held the service's records for more than five seconds. | `rm` again. |
+| `another operation is in progress; run the command again shortly` | Another command on this session held it for more than five seconds. Operations on other sessions never delay `rm`. | `rm` again. |
+| `session ID is still being pulled, and its cluster did not say whether it hands the session over (...); finish with "sproozi pull ID" first` | `rm` of an `importing` session whose cluster could not be reached. | `sproozi pull ID`. |
+| `session ID was not removed: its cluster handed it to this machine, which finished pulling it, so it is now retained here; run "sproozi rm ID" again to remove it, or "sproozi resume ID" to continue it` | `rm` of an `importing` session whose cluster then handed it over. | `rm` again, or `resume`. |
+
+`rm` of an `importing` session first asks the cluster again to hand it over,
+with the pull's own request, which the cluster answers as before if it
+already did. It deletes the copy and its checkpoint only when the cluster
+refuses, as when another machine pulled the session first.
+| `session ID has execution EXECUTION, which the session never recorded and which may hold work; it is kept until you remove it: see "sproozi status EXECUTION", run "sproozi cancel EXECUTION" if it still runs, then "sproozi rm EXECUTION", then remove the session` | The session has an execution it never recorded that ran. No command of this release leaves one. | The commands it names, then `rm ID`. `rm EXECUTION` of an unrecorded execution that has not settled replies the same. |
 
 When an earlier operation blocks a command, the service refuses it and names
 the command that unblocks it. Nothing was recorded, so there is no retry
@@ -227,13 +439,19 @@ hint. `ID` is the session and `OP` an operation.
 
 | Reply | Cause | Run |
 | --- | --- | --- |
-| `session: previous KIND requires recovery; run "sproozi recover ID" to finish it, or "sproozi cancel ID" to stop it now` | A `move` or `stop` while an earlier `start`, `resume` or `move` is unfinished. | `sproozi recover ID`, or `sproozi cancel ID`. |
+| `session: previous KIND requires recovery; run "sproozi recover ID" to finish it, or "sproozi cancel ID" to stop it now` | A `move` or `stop` while an earlier `start`, `resume` or `move` is unfinished, before its deadline. After the deadline, `stop` and `move` end it instead. | `sproozi recover ID`, or `sproozi cancel ID`. |
+| `session ID reached its deadline before it started, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID", which gives it a new deadline` | `recover`, `move`, or a retried `run` or `resume`, of a session whose start or move its deadline passed. The command ended it, and the session is `retained`. | `sproozi resume ID`. |
+| `session ID can never start at its destination: its allowance is spent, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID"` | A `move` whose stop used up the session's allowance of any capability. The move stopped the agent and kept its work, and the session is `retained`. | `sproozi resume ID`, which gives it a fresh allowance. |
+| `session: the execution's journal has no room for another visit; run "sproozi stop" and then "sproozi resume" for the session, which continues it in a new execution with its own journal` | A `move` of a session moved so many times that its execution's journal, at most 1 MiB, could not also keep the move and the stop or cancellation that may follow it: about 400 moves with one allowance, fewer with more allowances or with harness arguments. Nothing was recorded, and the session keeps running. | `sproozi stop ID`, then `sproozi resume ID`. |
+| `session: the execution's journal has no room for another visit; start it with fewer or shorter harness arguments` | A `run` or `resume` whose harness arguments are so large that the execution's journal could not keep its first visit and that visit's stop. Nothing was recorded. | The command again with fewer or shorter agent arguments. |
+| `session: journal exceeds bound` | A command on a session an earlier release moved to its journal's bound, whose stop, or the move that crossed the bound, could not be written. `stop` and `move` after such a move reply that the previous move requires recovery. | If `sproozi status ID` shows it `preparing`, `sproozi cancel ID` ends it, then `sproozi rm ID` removes it; it cannot be resumed. In another state no command of this release ends it. |
+| `session ID reached its deadline before it started, but the placement has not shown that nothing runs at the destination: WHAT; repeat the command once Docker or the cluster is reachable to end the start with the work kept, or run "sproozi cancel ID", which records the cancellation now and finishes it once the placement can show that nothing runs there` | `resume`, `recover`, `stop` or `move` of such a session while Docker or the cluster cannot show that no agent runs there. Nothing was recorded. | The same command once it is reachable, or `sproozi cancel ID`, then `sproozi recover ID` until it finishes. |
 | `session ID is still stopping; run "sproozi stop ID" to keep waiting, or "sproozi cancel ID" to force-stop it` | A `move` while a stop is unfinished. | `sproozi stop ID`, or `sproozi cancel ID`. |
 | `session: cancellation unfinished; run "sproozi recover ID" to finish the cancellation` | A `move` or `stop` while a cancellation hasn't yet proved the agent stopped and its usage settled. | `sproozi recover ID`. |
 | `session: the writer stopped, but its usage is not finalized yet; recover again once the placement can finalize it` | `recover` of a cancellation whose usage could not be settled yet. | `sproozi recover ID` again; the service log has the cause. |
 | `session: the placement has not yet proved the writer stopped; recover again once it is reachable` | `recover` of a cancellation that could not confirm the agent stopped. | Restore Docker or the cluster, then `sproozi recover ID`. |
 | `session ID was cancelled, so it cannot be stopped or resumed; remove it with "sproozi rm ID", and start new work with "sproozi run"` | `stop`, `resume`, `move` or `attach` of a cancelled session. Nothing can continue it. | `sproozi rm ID`. |
-| `session ID is being cancelled; run "sproozi recover ID" to finish the cancellation, then "sproozi rm ID" to remove it` | `resume` while a cancellation is unfinished. | `sproozi recover ID`. |
+| `session ID now records execution EXECUTION; run the cancellation again` | `cancel EXECUTION` of an execution its session had not recorded, while a `resume` recorded it. Nothing was cancelled. | `sproozi cancel EXECUTION` again, or `sproozi cancel ID`. |
 
 When a Docker command the service runs fails, the error includes Docker's
 standard error, cut to its first 4096 bytes and marked ` [output truncated]`.
@@ -249,6 +467,7 @@ retry hint:
 | `workspace: ordinary Git directory required; PATH is inside the repository at TOP; try: sproozi run TOP` | Run it on the repository's top level, as it says. Elsewhere it says `PATH must be the top-level directory of a Git repository, holding its .git directory (linked worktrees and submodules are unsupported)`. |
 | `workspace: ignored file NAME does not exist in the repository`, or `NAME is not ignored by Git, so it is copied already; leave it out of --include-ignored` | Correct or drop that `--include-ignored`. |
 | `workspace: the repository has no commits; make a first commit in PATH, then run again` | `git commit`, then `sproozi run`. |
+| `workspace: "NAME" is unsupported: REASON`, such as `a symbolic link` or `a nested Git repository` | Remove or move `NAME`, or list it in `.gitignore` so the session does not copy it, then `sproozi run`. A stop leaves such an entry out instead. |
 | `workspace: byte limit exceeded: expanded Git objects total N MiB, and M MiB remains after working files; local.maxCheckpointBytes is L MiB: raise it ...` | Raise `local.maxCheckpointBytes` in `config.json` (at most 64 MiB, with `local.retainedBytes` at least twice it), then `sproozi service stop` and `sproozi service start`. |
 
 ## Remote commands
@@ -265,21 +484,215 @@ over a file of the same name. `--namespace` overrides the context's namespace.
 `move --remote` and `pull` hand the selection to the service, which reaches the
 cluster itself and remembers the executor, so it keeps working after the
 command exits. `move ID --local` needs no context. A `pull` the service already
-began continues from the same executor when you repeat it.
+began continues from the same executor when you repeat it. If the executor
+refuses to hand the session over, because it no longer holds the session for
+that pull (for example, another machine pulled it first and removed the
+cluster's record), the pull fails with `the cluster did not hand session ID
+over to this machine (...), as when another machine pulled it first, so this
+machine's copy cannot run; "sproozi rm ID" removes it`. The copy stays
+`importing`, since it may be the only one of the session's work. Any other
+failure, such as a lost connection, also keeps it, and repeating `pull`
+finishes it.
+
+If the service no longer knows the executor a pull began with, for example
+after `executors.json` was moved aside, `pull` of the `importing` session
+replies `no remote executor named "NAME" is known to this service; reach it
+with --context`, and `rm` refuses it as still being pulled. `pull ID
+--context CONTEXT` records the executor
+again only if it reports the name `NAME` and still holds this pull, and then
+continues the pull. Otherwise it changes nothing and replies `this context
+reaches the remote executor "OTHER", but the pull of session ID began with
+"NAME"; ...` or `the remote executor "NAME" this context reaches does not
+hold the pull of session ID: it may be a different cluster's executor of the
+same name, or the cluster no longer holds the session; nothing was changed`.
+In the last case, if the cluster the pull began with no longer holds the
+session, no command removes the `importing` copy: it stays until you
+[discard every local session](local-installation.md#refused-placement-records)
+by deleting `state/`.
 
 `sessions` without `--remote` lists this machine and, when the `sproozi`
 context exists, its cluster; an unreachable cluster is reported by its context
 on standard error. A remote `status` prints the session's phase, problem and its untrusted final text;
 `--json` prints the remote status document.
 
+`attach`, `stop`, `resume`, `status`, `cancel` and `recover` need `--remote`,
+`--context` or `--namespace` for a session the cluster owns: without one they
+look only on this machine, even when the ID appears in `sproozi ls`, and
+answer `no session ID starts with ID on this machine; "sproozi ls" lists
+sessions, and a session in a cluster needs --remote or --context`. The
+cluster's catalogue does not record which context reaches it, so the CLI
+never guesses one.
+
+### Interactive sessions in a cluster
+
+`run --remote` without `--task` or `--task-file` starts an interactive session
+that the cluster's [remote executor](remote-executors.md#interactive-sessions)
+owns, and connects the terminal to it once it runs, as `run` does on this
+machine. It needs `--repository NAME` or `--project ID`, which set what the
+session belongs to and its allowances. The workspace comes from one of two
+places:
+
+| Command | Workspace |
+| --- | --- |
+| `sproozi run --remote --repository NAME` | The approved repository's snapshot, as for a task. A repository approved only by URL starts empty; ask the agent to fetch it. |
+| `sproozi run --remote --repository NAME PATH` | A copy of the Git repository at `PATH`, made as a local `run` makes it and uploaded with the submission. Ignored files stay behind unless `--include-ignored` names them, and the [workspace problems](#workspace-problems) refuse it the same way before anything is sent. The upload is at most the executor's `maxCheckpointBytes`. |
+
+Each executor runs one harness, and Codex and Claude Code executors each run
+tasks and interactive sessions. `--harness`
+defaults to the first agent set up on this machine, else `codex`, and must
+name the executor's harness; reach the executor for another harness with
+`--namespace`, for example `sproozi run --remote --namespace
+sproozi-claude-sessions --harness claude-code --repository NAME`.
+
+`PATH` is the same operand as a local `run`, but has no default: without it a
+remote session starts from the approved repository, never from the current
+directory. `--max-duration DURATION|none` applies as for a task, `-d` starts
+without attaching, and `--workspace-from` (instead of `PATH`) starts from a
+[recorded commit](projects-and-revisions.md).
+
+While the session starts, `run` and `attach` print `Waiting for session ID to
+start in cluster NAME; Ctrl-C stops waiting and leaves it starting`, then
+attach. `Ctrl-]` detaches and leaves the session running; the CLI prints
+`Left session ID. Back to it: sproozi attach ID --remote   Stop it: sproozi
+stop ID --remote   List: sproozi ls`. The suggested commands repeat
+`--context` and `--namespace` when you gave them. The terminal behaves as on
+this machine: raw mode, resizing and output replay after reconnecting, within
+the executor's per-attachment bounds of 8 MiB of input and 64 MiB of output.
+
+`stop ID --remote` waits for the agent's current turn. After 30 seconds, or
+when the executor answers that it still waits, the CLI prints `Waiting for the
+agent's current turn in session ID to finish; run "sproozi cancel ID --remote"
+in another terminal to stop it now instead.` once and asks again with the same
+operation, also after a request that timed out or, up to three times in a
+row, a dropped connection, through a new one, until the session stops. More
+drops in a row end the command with a retry hint naming the operation. The executor carries the stop on while the CLI is away
+([request timeouts](remote-executors.md#request-timeouts-and-dropped-connections)). It then prints `Stopped
+session ID; its work is kept.` and the commands that continue it there
+(`sproozi resume ID --remote`) or bring it here (`sproozi pull ID`). Ctrl-C
+leaves the session `stopping` and ends with a retry hint naming the
+operation.
+
+`resume ID --remote` starts a new execution from the last checkpoint with a
+fresh deadline and allowance, and attaches unless `-d`. Each resume is a new
+operation; a resume whose outcome is unknown ends with a retry hint naming
+it. It takes no agent arguments after `--`.
+
+`rm ID --remote` deletes a cluster's `retained`, `failed`, `cancelled` or
+`pulled` session and everything its [remote
+executor](remote-executors.md#removing-sessions) keeps for it, and prints
+`Deleted session ID from cluster NAME.` It refuses a session that is
+starting, running, stopping, has unfinished work or is being pulled, with
+these replies, which name the commands with `--remote`. They are not the
+replies `rm` gives on this machine, which come from the table
+[above](#stopping-removing-and-recovering): `session ID is running; stop it with "sproozi stop ID
+--remote" or "sproozi cancel ID --remote" first`, `session ID has unfinished
+work (PHASE); run "sproozi recover ID --remote", then remove it`, `session ID
+is PHASE; wait for it to finish, then remove it` and `session ID is still
+being pulled; finish with "sproozi pull ID" before removing it`. A task takes
+no `stop`; one that is `active` while its turn runs, or `stopping` while its
+answer is recorded, gets `session ID is a task that is still running;
+wait for it to finish, or cancel it with "sproozi cancel ID --remote", then
+remove it`. A session another, unstarted session starts from (`run --remote
+--workspace-from`) is kept until that one starts: `session OTHER starts from
+session ID and has not started yet; wait for it to start, or cancel it with
+"sproozi cancel OTHER --remote", then remove session ID`. Removing a removed
+session succeeds, so a removal whose outcome is unknown ends with `run
+"sproozi rm ID --remote" again`. Removal does not wait for other sessions.
+
+A `pulled` session is removed from the cluster only when the Sproozi service
+on this machine holds it as pulled, because the cluster then no longer
+answers a claim the service repeats after a lost reply. So remove the
+cluster's record (`rm ID --remote`) before the local one (`rm ID`): once the
+machine that pulled a session no longer holds it, the cluster's record cannot
+be removed. Otherwise `rm --remote` refuses:
+
+| Reply | Cause | Run |
+| --- | --- | --- |
+| `session ID was pulled from the cluster, and the Sproozi service on this machine is not running, ...` | The command cannot ask the service. | `sproozi service start`, then `rm` again. |
+| `session ID was pulled from the cluster, but the Sproozi service on this machine does not hold it, so the cluster's record cannot be removed from here: ...` | Another machine pulled it, or this machine already removed its copy. | `rm --remote` on a machine that still holds it; if none does, the record stays. |
+| `session ID is still being pulled to this machine; finish with "sproozi pull ID", then remove it` | The pull's claim is not recorded here yet. | `sproozi pull ID`, then `rm` again. |
+
+When the executor is full it refuses `run --remote` and `resume ID --remote`
+and says which bound it reached, and a session at its own cap of executions
+or operations refuses `resume` or `stop` the same way; nothing changed, so
+there is no retry hint.
+
+| Error | Cause | Run |
+| --- | --- | --- |
+| `a --remote run needs --repository NAME or --project ID: ...` | Neither was given. | Add the approved repository or project. |
+| `a --remote task works in the cluster's approved repository; leave out PATH, ...` | `PATH` with `--task`. | Leave out `PATH`, or `--task` for an interactive session. |
+| `--detach applies to an interactive --remote run; a task runs without a terminal` | `-d` with `--task`. | Leave out `-d`. |
+| `--include-ignored applies only to a PATH this command uploads; ...` | `--include-ignored` without `PATH`. | Give `PATH`, or leave the flag out. |
+| `workspace: byte limit exceeded ...; the cluster accepts uploads of at most N MiB (its maxCheckpointBytes): ...` | The copy of `PATH` is larger than the executor allows. | Ask the administrator to raise `maxCheckpointBytes`, or start from the approved repository without `PATH`. |
+| `... the cluster's remote executor NAME refused an interactive session; an executor older than this release does not know them, so update the executor ...` | The executor answered `invalid_request` to an interactive run. | Update the executor, or give `--task`. |
+| `... the cluster's remote executor NAME runs HARNESS, not REQUESTED; give --harness HARNESS, or choose the executor for REQUESTED with --namespace ...` | Each executor runs one harness, and `--harness`, or this machine's harness, names another. | Give `--harness HARNESS`, or `--namespace` with the namespace of the executor for `REQUESTED`. |
+| `... the cluster's remote executor NAME refused a HARNESS task; an executor older than this release may run no HARNESS tasks ...` | A task for an executor of the same harness that refused it, such as a Claude Code executor from before Claude Code tasks. | Update the executor, or leave out `--task`. |
+| `... does not run interactive sessions for HARNESS; update the executor, ...` | The executor answered `unsupported` to an interactive session of its own harness. | Update the executor, or give `--task`. |
+| `the cluster's remote executor NAME is older than remote stop; update the executor ...` | The executor has no `stop`, `resume` or `attach` route. | Update the executor, or `sproozi pull ID`. |
+| `the cluster's remote executor NAME is older than remote rm; update the executor ...` | The executor has no `remove` route. | Update the executor. |
+| `Remote executor full: it keeps its maximum number of sessions; remove sessions you no longer need with "sproozi rm ID --remote", then retry: ...` | The executor keeps 1024 sessions. | `sproozi ls --remote`, then `sproozi rm ID --remote` for sessions you no longer need. |
+| `Remote executor full: what it keeps, plus the room its unfinished sessions and this request may still need, would exceed its retainedBytes; ...` | What the executor keeps, plus what its unfinished sessions and this request may still keep, exceeds [`retainedBytes`](remote-executors.md#retention). | `sproozi rm ID --remote`, stop running sessions, or ask the administrator to raise `retainedBytes`. |
+| `This session has run its maximum number of executions, so it cannot be resumed again there; ...` | `resume --remote` of a session resumed 255 times. | `sproozi pull ID`, or start new work. |
+| `This session has used its maximum number of stop and resume operations; ...` | `stop` or `resume --remote` of a session with 1024 of them. | `cancel`, or `sproozi pull ID` once it is stopped. |
+| `session ID is a task, which stops by itself when it completes; ...` | `attach`, `stop` or `resume` of a task. | `sproozi status ID --remote`, or `cancel`. |
+| `session ID is running; attach to it with "sproozi attach ID --remote", or stop it ...` | `resume` of a running session. | `attach`, or `stop` then `resume`. |
+| `session ID is stopped; "sproozi resume ID --remote" continues it` | `attach` or `stop` of a `retained` session. | `sproozi resume ID --remote`. |
+| `session ID has unfinished work (PHASE); run "sproozi recover ID --remote" to finish it` | An interrupted stop or cancellation. | `sproozi recover ID --remote`. |
+| `session ID was pulled to a machine; continue it there with "sproozi resume ID"` | The session left the cluster. | `sproozi resume ID` on that machine. |
+
 ## Status and listing output
 
 `status ID` prints the session, harness, phase, placement and, while the
-session runs, its deadline. `sessions` prints a table with `ID` (the first 8
+session runs, its deadline, or `none` when it has none. `sessions` prints a table with `ID` (the first 8
 characters), `HARNESS`, `PHASE`, `PLACEMENT` and `DEADLINE`, plus `LISTED BY`
-when rows come from more than one catalogue. A stopped or cancelled session
-shows `-` for the deadline, because its last execution's deadline no longer
-applies.
+when rows come from more than one catalogue. The deadline is shown while the
+session is starting, running or stopping gracefully: phases `preparing`,
+`activating`, `active` and `stopping`. Any other phase shows `-`: a stopped or cancelled session,
+because its last execution's deadline no longer applies, and an interrupted
+stop or cancellation (`unknown-stop`, `unknown-usage`, `cancelling`), which
+`sproozi recover ID` finishes. A running session without a deadline shows
+`none`.
+
+A remote executor reports the same phases for the work it owns, derived from
+its execution journal, plus two for a pull
+([ADR 0057](../adr/0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md)):
+
+| Remote phase | Meaning |
+| --- | --- |
+| `preparing` | The executor is capturing the task's input or preparing its first visit. A failed preparation keeps this phase with a problem; `recover ID --remote` retries it. An interactive session still preparing when its deadline passes becomes `retained` with the problem `the deadline passed before it started`, keeping its last checkpoint; `resume ID --remote` continues it. One whose sandbox can never start, such as an AgentRun that failed before its Pod, becomes `retained` at once, deadline or none, with the problem `it can never start: ` and the run's phase, `Ready` reason and message ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). A queued or quota-blocked run is not ended: a task stays `preparing` with no problem until its Pod runs or its deadline passes, and an interactive session's start gives up waiting after 2 minutes with the `unavailable` problem, which `recover ID --remote` retries. |
+| `activating`, `active` | The sandbox is being admitted, or the session runs. A task stays `active`, with no problem, until its own turn completes. |
+| `stopping` | The session is stopping: a task's turn completed and the executor is stopping its sandbox and recording its answer, or an interactive session's stop waits for the agent's current turn, with a problem that says so. |
+| `unknown-stop` | The placement has not proved the sandbox stopped. The executor retries by itself, waiting one second and doubling up to a minute; `recover ID --remote` retries now. |
+| `unknown-usage` | The sandbox stopped, but its usage is not finalized. The executor retries as for `unknown-stop`. |
+| `cancelling`, `cancelled` | A cancellation is in progress, or finished. A task whose deadline passed before it started is `cancelled` with the problem `the deadline passed before it started`. A task whose sandbox can never start is `cancelled` at once, deadline or none, with the problem `it can never start: ` and the reason; until the executor has shown that nothing runs, the problem ends `and tries again`, and the executor recovers it after its backoff, one second doubling to at most a minute, unless the problem names a cause only an administrator can clear, when it waits for `recover`. |
+| `retained` | The writer stopped, usage is finalized, the checkpoint is kept and the task's untrusted final answer is recorded. It can seed fresh work or be pulled. |
+| `failed` | The agent exited with a failure, or the task stopped with nothing to keep. |
+| `exporting`, `pulled` | A machine began to pull the session, or pulled it. |
+
+`cancel ID --remote` of a `retained` session is refused: its result is kept.
+
+Cancelling a session whose cluster sandbox has not started yet ends it
+`cancelled`: its run may be waiting under a concurrency cap, admitted with
+no Pod, or failed before its Pod. The executor cancels the visit's
+registration and run and waits until the controller ends the run. A Pod that
+appears meanwhile is stopped and must be observed terminated first, as for
+any cancellation. One attempt waits at most 30 seconds, so a Pod that takes
+its whole termination grace needs a second `recover`. The cancellation
+stays unfinished (`unknown-stop`), and `recover ID` (or `recover ID
+--remote`) resumes the same cancellation, in these cases only. A session the
+executor owns shows the executor's own problem; a session that moved there
+from this machine shows only the executor's answer.
+
+| Problem of a session the executor owns contains | A session moved from this machine shows | Cause | Run |
+| --- | --- | --- | --- |
+| `the controller has not ended it, so its Pod may still be created` | `session profile: unavailable (HTTP 503)` | The run is cancelled, but the Sproozi controller has not reconciled it within the 30 seconds. | Check the controller is running, then `recover`. |
+| `writer fence remains unknown`, or `absent Pod has no retained writer fence` | `session profile: unavailable (HTTP 503)` | A Pod appeared and its agent container was not seen to stop within the 30 seconds, for example because its node is unreachable or the container never started. | Restore the node, then `recover`. |
+| `the session registration … was deleted, so its Pod cannot be fenced`, or `AgentRun … now has UID …; an administrator replaced it`. For a start, the problem begins `it can never start: ` and says, after `the executor cannot show that nothing runs there: `, which of these it is and what clears it; the executor logs it once and stops driving the session. | `session profile: conflict (HTTP 409)` | An administrator deleted the visit's registration or replaced its run. The message names the Pod label to check. | A replaced run: an administrator confirms no Pod of the bound run remains and deletes the replacement AgentRun, then `recover` ends the start. A deleted registration: the executor can never show the end; the session stays `preparing`, or `unknown-stop` after `cancel`, and no owner command ends it. |
+| `… is active, not a preparation` (or `stopping`, `stopped`, `cancelled`) | `session profile: conflict (HTTP 409)` | The visit may already have run, so it is not cancelled as a preparation. A coordinator never asks this; it points to a defect. | Report it. |
+| `the retained record of visit … ` followed by what it contradicts, ending `cancel this session` or `stop or cancel this session` | `session profile: conflict (HTTP 409)` | The executor's own record of the visit contradicts itself or the visit's registration: a corrupt write, a hand edit or an older executor. Nothing starts from it again ([ADR 0066](../adr/0066-a-contradicted-retained-record-refuses-work-and-never-blocks-an-end.md)). | `cancel` (or `stop` an interactive session), then `rm`. If the visit had stopped and the executor lost the checkpoint its stop kept, neither works until the executor's storage is restored. |
+| `it can never start: AgentRun … failed before its sandbox started: REASON: MESSAGE` (or `was deleted`, `was cancelled`, `timed out`, or `the session registration … is cancelled`) | `session ID can never start at its destination: …, so it is stopped with its work kept` | The run ended, or lost its registration, before its Pod existed; the `Ready` reason says why ([AgentRun reasons](agentrun.md#ready-condition-reasons)). Retrying the same start cannot help ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). | Fix the cause, then `resume` (an interactive session) or submit the task again. |
+| — | `session profile: unavailable (HTTP 409): the remote executor answered "refused"` | This Sproozi is older than the executor and does not know the refusal. | Update Sproozi, then `recover ID`. |
+| — | `the remote executor cannot abort a preparation that has not reported its Pod; it is older than this Sproozi` | The executor is from before this release. | Update the executor, then `recover ID`. |
 
 With `--json`, `status` and the session commands print the session:
 
@@ -290,9 +703,10 @@ With `--json`, `status` and the session commands print the session:
 | `allocationId` | Current or last visit to a placement. |
 | `incarnation` | The backend's identity for the exact container or Pod. |
 | `threadId` | The harness conversation ID. It is not a command operand or a credential. |
-| `harness`, `phase`, `deadline` | Agent, lifecycle phase and the current execution's deadline. |
+| `harness`, `phase`, `deadline` | Agent, lifecycle phase and the current execution's deadline, absent when it has none. |
 | `placement` | Where it runs or last ran: `local` for this machine, or a cluster's placement name. |
 | `ownership` | Who owns it; see below. |
+| `omitted` | The workspace entries the stop that made its checkpoint left out: `count`, and up to 20 `listed`, each with `path` and `reason`. Absent when nothing was left out. |
 | `session` | The full execution journal, for detailed inspection. `initialStage` repeats `phase`. |
 
 `sessions --json` writes one document with `sessions`, `executors` and

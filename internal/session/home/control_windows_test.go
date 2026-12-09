@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"github.com/Microsoft/go-winio"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"golang.org/x/sys/windows"
 )
 
@@ -158,7 +159,11 @@ func TestWindowsControlServerIdentityFailsBeforeRequest(t *testing.T) {
 		t.Fatal("another account's expected SID accepted")
 	}
 	_ = conn.Close()
-	if n := <-observed; n != 0 {
+	// go-winio's Accept discards a client that disconnected before it was
+	// accepted and waits for the next, so closing the listener ends a wait for
+	// a client that has already gone; a client never accepted sent no bytes.
+	_ = listener.Close()
+	if n := <-observed; n > 0 {
 		t.Fatalf("unverified server received %d application bytes", n)
 	}
 }
@@ -177,7 +182,7 @@ func TestWindowsControlRejectsNonlocalAddresses(t *testing.T) {
 }
 
 func TestWindowsControlCanonicalAddress(t *testing.T) {
-	directory := t.TempDir()
+	directory := testutil.PrivateDir(t)
 	want := SocketPath(directory)
 	if want == "" || want != SocketPath(strings.ToUpper(directory)) || want != SocketPath(filepath.Join(directory, ".")) {
 		t.Fatal("equivalent home paths have different control addresses")

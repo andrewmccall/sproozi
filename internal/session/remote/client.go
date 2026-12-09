@@ -200,6 +200,28 @@ func (c *Client) Abort(ctx context.Context, l session.Launch, i session.Incarnat
 	return o, c.settle(p, err)
 }
 
+// AbortPreparation fences a pending launch on the executor; against an older
+// executor it degrades as profile.Client.AbortPreparation describes.
+func (c *Client) AbortPreparation(ctx context.Context, l session.Launch) error {
+	p, err := c.client(ctx)
+	if err != nil {
+		return err
+	}
+	return c.settle(p, p.AbortPreparation(ctx, l))
+}
+
+// Exited reports whether an active visit's harness on the executor exited on
+// its own; against an older executor it reports none, as
+// profile.Client.Exited describes.
+func (c *Client) Exited(ctx context.Context, l session.Launch, i session.Incarnation) (bool, error) {
+	p, err := c.client(ctx)
+	if err != nil {
+		return false, err
+	}
+	exited, err := p.Exited(ctx, l, i)
+	return exited, c.settle(p, err)
+}
+
 func (c *Client) Attach(ctx context.Context, l session.Launch, i session.Incarnation, input io.Reader, output io.Writer) error {
 	p, err := c.client(ctx)
 	if err != nil {
@@ -221,6 +243,20 @@ func (c *Client) CallOwner(ctx context.Context, action string, input, output any
 }
 
 var (
-	_ session.Placement         = (*Client)(nil)
-	_ session.TerminalPlacement = (*Client)(nil)
+	_ session.Placement          = (*Client)(nil)
+	_ session.TerminalPlacement  = (*Client)(nil)
+	_ session.PreparationAborter = (*Client)(nil)
+	_ session.ExitObserver       = (*Client)(nil)
 )
+
+// OpenOwnerAttachment attaches to an interactive session the executor owns;
+// see work.Client.Attach.
+func (c *Client) OpenOwnerAttachment(ctx context.Context, id string, frames io.Reader) (io.ReadCloser, error) {
+	p, err := c.client(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", profile.OwnerOutcomeMessage(profile.CodeUnavailable),
+			&profile.RemoteError{Code: profile.CodeUnavailable, Transport: err})
+	}
+	output, err := p.OpenOwnerAttachment(ctx, id, frames)
+	return output, c.settle(p, err)
+}

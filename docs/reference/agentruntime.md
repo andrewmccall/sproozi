@@ -4,6 +4,16 @@
 images, resources, commands and security settings in `podTemplate.spec`. Images
 must be pinned by digest.
 
+The release's native image (`ghcr.io/andrewmccall/sproozi-native`) runs as
+UID/GID 1000: it owns its home and workspace as 1000, managed sessions require
+it, and the Docker network anchor admits only that user's traffic to the
+gateway. Use `runAsUser: 1000` and `fsGroup: 1000` with it, for ordinary runs
+too. Runtimes that mount the same [login store](#harness-sign-in) must use the
+same user and group: Kubernetes applies each Pod's `fsGroup` to the claim when
+it mounts, so a different group would take the login from the others. Sproozi's
+own controller, gateway and certificate controller run as 65532; they share no
+files with agents.
+
 Ordinary runs use the configured command. For managed native sessions, the
 controller sets fixed supervisor and checkpoint-helper commands. Resources and
 security settings live in `podTemplate.spec`; there are no separate top-level
@@ -16,8 +26,8 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
-        runAsUser: 65532
-        fsGroup: 65532
+        runAsUser: 1000
+        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -57,11 +67,23 @@ workload containers. Every capability uses that identity and HTTPS proxy
 endpoint. Client-specific destination URLs belong in ordinary client settings.
 No additional egress token or local proxy process is injected.
 
+Workload containers get `OPENAI_API_KEY=sproozi-local-placeholder` only when
+their harness's client reads its key from the Pod's environment: for
+`harness: codex`, and for a runtime that names no harness, whose own launch
+command Sproozi can't inspect. Other harnesses get no key variable from the
+controller; their launch file or the runtime's command sets the placeholder
+the client reads (see [model providers](harnesses.md#model-providers)). A
+runtime with [`signIn`](#harness-sign-in) gets no key placeholder. See
+[ADR 0071](../adr/0071-a-pod-gets-a-key-placeholder-only-for-a-client-that-reads-it.md).
+
 `spec.gatewayEndpoint` names the gateway as an `https` URL whose host the
 gateway's TLS certificate covers. Sandboxes resolve no names, so the controller
 resolves that host itself when it creates each Pod and writes the address into
 the Pod's hosts file. The host must therefore resolve from the controller, not
-only from Pods. Keep it a host name: managed harnesses also use it as the
+only from Pods. A lookup with no answer within one second is asked once more
+with the resolver's own timeout, so a lost DNS reply delays the Pod, and every
+other AgentRun the controller is reconciling, by about a second rather than the
+resolver's five. Keep it a host name: managed harnesses also use it as the
 authority of their control connection, which the gateway serves only by name.
 The address is fixed for the Pod's life; a gateway Service recreated with a new
 cluster IP reaches only new runs. See [ADR 0040](../adr/0040-sandboxes-reach-the-gateway-without-dns.md).
@@ -108,12 +130,28 @@ The trust ConfigMap must be in `sproozi-agents`, immutable and contain public CA
 material only. Runtime, policy, template and run references resolve within the
 run's namespace.
 
-These rules are checked when a run is admitted, not when the `AgentRuntime` is
-created, and again on every later reconcile of an active run. A runtime that breaks
-any of them fails the run with reason `RuntimeInvalid` before it is admitted,
-so it never counts against a concurrency cap. The `Ready` condition message names the runtime and the rule, for
+These rules, and for a managed run the [managed rules](#managed-native-sessions),
+are checked when a run is admitted, not when the `AgentRuntime` is
+created, and again just before the run's Pod is built. A runtime that breaks
+any of them fails a queued run with reason `RuntimeInvalid` before it is admitted,
+so it never counts against a concurrency cap, and fails an admitted run that
+has no Pod yet when its Pod would be built. The API server can still refuse a
+Pod that passes them, for example for a `hostPort` or an `Unconfined` seccomp
+profile under the `restricted` Pod Security level of `sproozi-agents`, or for a
+negative `ephemeralWorkspace.sizeLimit`. That refusal also fails the run with
+`RuntimeInvalid`, with the API server's message, when the Pod is created;
+until then the run is `Running` and counts against its caps. A run or session that already has
+its Pod is not failed with `RuntimeInvalid` when its runtime is edited to break
+a rule, or when the edit is reverted
+([ADR 0077](../adr/0077-runtime-rules-gate-the-building-of-a-pod.md)). An edit
+that also breaks the policy's resource bounds (a limit removed or raised, a
+container added) still fails the run with `ResourceLimitExceeded`. To take
+running work off a runtime, ask each session's owner to stop it, which keeps a
+checkpoint, or set `spec.cancel: true` on its AgentRun. The `Ready` condition message names the runtime and the rule, for
 example `AgentRuntime codex: cannot launch a sandbox: container "agent" image
-must be digest pinned`. Fix the runtime, then create a new run.
+must be digest pinned`. Fix the runtime. Then create a new ordinary run, or
+start a managed session again from the session command that created it, such
+as `resume`.
 
 ## Ordinary run completion
 
@@ -148,19 +186,59 @@ Set exactly one source:
 
 | Field | Meaning |
 | --- | --- |
-| `secretName` | A Secret in `sproozi-agents` holding the sign-in. You create it from a credential the provider issued you, such as the output of `claude setup-token`. |
+| `secretName` | A Secret in `sproozi-agents` holding the sign-in. You create it from a credential the provider issued you, such as the output of `claude setup-token`. Its name must start with the runtime's namespace and a dot, such as `team-a.claude-sign-in`, so that no other namespace's runtime can mount it; otherwise the run fails with `RuntimeInvalid`. |
 | `key` | Required with `secretName`. The controller mounts that key read-only at `/etc/sproozi/sign-in/<key>` in each workload container. For a managed session, name it after the harness's login file (`.credentials.json`, `auth.json` or `config.json`). |
 | `env` | Optional, with `secretName` only. Also sets the sign-in as this environment variable, such as `CLAUDE_CODE_OAUTH_TOKEN`. Variables the controller sets itself, such as `SSL_CERT_FILE` or `HTTPS_PROXY`, are refused. |
-| `claims` | Keep each named login in its own PersistentVolumeClaim, `sproozi-login-<harness>-<login>` in `sproozi-agents`. The controller creates a missing claim before the Pod and never deletes it, and mounts it read-write at `/etc/sproozi/sign-in`. Needs `clientConfig.harness`. |
+| `claims` | Keep each named login in its own PersistentVolumeClaim, `<namespace>.sproozi-login-<harness>-<login>` in `sproozi-agents`, where `<namespace>` is the runtime's. The controller creates a missing claim before the Pod, labelled `sproozi.com/login=true` and `sproozi.com/login-namespace=<namespace>`, never deletes it, and mounts it read-write at `/etc/sproozi/sign-in`. Needs `clientConfig.harness`. |
 | `claims.storageClassName` | Optional. The claims' StorageClass; empty uses the cluster default. |
 | `claims.accessMode` | Optional, default `ReadWriteOnce`. Sessions of one login on different nodes need `ReadWriteMany` and a StorageClass that supports it. |
 
 In a managed session the supervisor copies the harness's login file
 (`.credentials.json` for Claude Code, `auth.json` for Codex, `config.json` for
 Copilot) from `/etc/sproozi/sign-in` into its native home before launch, then
-keeps the two in step while the harness runs: a sign-in, refresh or sign-out
-in one session reaches the other sessions of that login within about a second
-([ADR 0049](../adr/0049-named-logins-share-a-live-store.md)). With no login
+keeps the two in step while the harness runs, syncing every second. A sign-in
+or refresh in one session reaches the other sessions of that login within
+about two seconds, and a sign-out within about four
+([ADR 0049](../adr/0049-named-logins-share-a-live-store.md),
+[ADR 0061](../adr/0061-a-stop-survives-an-interrupted-write.md)). The sync
+copies only a whole login, in either direction: one that is not a JSON object
+(after Copilot's comment header) stays where it is. Empty, missing and `{}`
+mean "not signed in". For Copilot, whose `config.json` also holds its own
+settings and folder trust, the sync copies only the members that hold its
+sign-in, `authTokens`, `copilotTokens`, `lastLoggedInUser` and
+`loggedInUsers`, each strings in objects and
+arrays at most three deep; every other member stays in its session, which
+trusts only its own workspace. A store an earlier release wrote with the
+whole `config.json` gives sessions only those members, and the next sign-in,
+refresh or sign-out rewrites it with them alone. A sign-out is shared only once two consecutive syncs
+on each side have seen it, and from the harness's file only while the harness
+runs: a login file
+emptied or removed once a stop has begun leaves the store as it was. Nothing
+from the file is shared once the harness has been killed. Each sync waits at
+most five seconds for the store's lock, and a stop's save at most five
+seconds in all; a stop whose save cannot finish in that time completes
+anyway, leaves the store as it was and logs the missed save. A session that
+starts while another holder keeps the lock fails to start after five
+seconds; one whose volume itself stalls is not bounded.
+
+The login file is bounded at 1 MiB. A store that is larger, is not a regular
+file or links outside `/etc/sproozi/sign-in` does not fail a session's start:
+the session starts without a sign-in and logs `Started the harness without a
+sign-in: REASON` once. A store past the bound is emptied under its lock when
+the supervisor can write it, so signing in again in any session of that
+login restores it for all of them; a read-only store, such as a Secret, is
+left as it is. The harness can write the store directly, so the bound does
+not limit the storage it uses while its session runs (see
+[security hardening](security-hardening.md#harness-sign-in-exposes-the-credential-to-the-agent)).
+
+A store that stops updating shows in the supervisor's standard error, which
+is the agent container's output (`docker logs`, or `kubectl logs -c agent`):
+`Stopped syncing the harness's sign-in with its login store: REASON` appears
+once when syncing stops, again only if the reason changes, and `Resumed
+syncing ...` when it recovers. Reasons include a login file that is not a
+whole login, as from a client whose login format changed, and a store that
+stayed locked by another session. Sessions of the login then ask to sign in
+again, or keep a token another session has rotated. With no login
 stored yet, sign in inside the session as you would on your own machine
 (`/login`, or Codex's device-code sign-in). Sproozi never copies a login from
 your machine, and the login never enters a checkpoint, so a session moved here
@@ -168,7 +246,40 @@ signs in once with this cluster's store of its login.
 
 A session uses the login it was started with, `default` unless
 `sproozi run --login NAME` named another; an AgentRun has no session and uses
-`default`. A Secret stays as it is, so it suits a token that doesn't refresh,
+`default`. Sessions of one login share its claim only within one namespace:
+runtimes in different namespaces use different claims and sign in separately
+([ADR 0084](../adr/0084-each-namespace-has-its-own-sign-ins.md)).
+
+Claims made before each namespace had its own, named
+`sproozi-login-<harness>-<login>`, are no longer mounted: the first session in
+each namespace signs in again. List the old claims, and delete them once no
+Pod uses them, with:
+
+```sh
+kubectl -n sproozi-agents get pvc -l 'sproozi.com/login=true,!sproozi.com/login-namespace'
+kubectl -n sproozi-agents delete pvc -l 'sproozi.com/login=true,!sproozi.com/login-namespace'
+```
+
+A Secret named without its runtime's namespace fails that runtime's new runs
+with `RuntimeInvalid`. Recreate it in `sproozi-agents` as `<namespace>.<name>`
+and set `secretName` to the new name.
+
+An AgentRun has no supervisor. For Claude Code, `claude-launch.py` (the stock
+example's launch) does the same: it copies `.credentials.json` from the store
+into the run's fresh native home before launch, keeps the two in step every
+second under the store's lock, and saves the last change when Claude Code
+exits, so a token refreshed in one run reaches the next. It follows the same
+rules: a whole login only, a sign-out only once two syncs see it and never
+from the save at exit, nothing once Claude Code was killed, and a store that
+holds no whole login is never copied in. `--sign-in-wait SECONDS` (default 5)
+bounds each wait for the store's lock. To sign in a new
+Claude Code login once, start an AgentRun from a runtime with the same
+`signIn.claims` whose container waits instead of launching, for example
+`sleep 1800`, under a policy that grants `model.inference`. Then run
+`kubectl exec -it -n sproozi-agents POD -c agent -- python3
+/etc/sproozi/contract/claude-launch.py --login`, use `/login`, finish the
+browser step on your own machine and exit. Claude Code's sign-in and refresh
+reach the gateway's `platform.claude.com` route only in workload mode. A Secret stays as it is, so it suits a token that doesn't refresh,
 and gives every session the same token. A client that keeps its own copy of a
 refreshing token can still lose a refresh to another session of its login, as
 on one machine. Give the claims a filesystem the agent user (UID 1000) can
@@ -176,18 +287,21 @@ write, for example through the Pod's `fsGroup`; the supervisor creates the
 login file in an empty claim.
 
 With `signIn`, workload containers don't receive the `OPENAI_API_KEY`
-placeholder, which most clients would prefer over their own sign-in. A client
+placeholder, even for Codex, because most clients would prefer it over their
+own sign-in. A client
 that needs a writable credential file, such as Codex's `auth.json`, copies the
 mounted file into its home in the runtime's command. The gateway still
 inspects and counts every model call, and refuses the forwarded credential on
 any other inspected route. The agent can read its own sign-in.
 
 ```yaml
+metadata:
+  namespace: team-a
 spec:
   clientConfig:
     harness: claude-code
     signIn:
-      secretName: claude-sign-in
+      secretName: team-a.claude-sign-in
       key: token
       env: CLAUDE_CODE_OAUTH_TOKEN
 ```
@@ -225,8 +339,9 @@ provider account can use, and add a pricing row for it if a policy caps cost.
 
 ## Managed native sessions
 
-Managed sessions require explicit `clientConfig.harness: codex` or `claude-code`.
-Selecting OpenCode or Hermes does not make those harnesses movable. The
+Managed sessions require an explicit `clientConfig.harness` that names a
+managed harness; [managed interactive sessions](harnesses.md#managed-interactive-sessions)
+lists them. Selecting any other harness does not make it movable. The
 repository's client images pin their releases in
 [`hack/clients`](../../hack/clients/README.md). Sproozi checks supported native state and
 completion records without requiring an exact client version. A move keeps the
@@ -235,8 +350,17 @@ same harness.
 `clientConfig.nativeSession.model` selects the administrator's native model and
 is bounded to 128 bytes without NUL or line breaks. Empty uses the stock default.
 Codex also accepts `nativeSession.options`: at most 32 single-line
-`key=TOMLvalue` entries, each at most 4096 bytes. Keys use validated dotted bare
-or quoted segments; approved instructions and the update gate remain reserved.
+`key=TOMLvalue` entries, each at most 4096 bytes. Each key is read as a TOML
+dotted key, as a user's `-c` arguments are: bare, double-quoted (TOML escapes)
+or single-quoted parts, with spaces around them allowed; a key with an empty
+part or a control character, or an entry with no value, is refused. However it
+is spelled, a key cannot replace the approved instructions, the update gate
+(`check_for_update_on_startup`), the whole `mcp_servers` table or its
+`sproozi` control connection. Go string escapes that TOML lacks, such as
+`\x41`, are refused; how the pinned Codex reads such a key was not
+established. A `projects.*` option replaces the folder-trust entry Sproozi
+writes for the workspace and can leave an unattended session waiting at
+Codex's trust prompt.
 Claude Code and Copilot reject Codex options. `nativeSession.signInToken: true`
 says the gateway holds a sign-in token for the harness's provider rather than
 an API key; only Copilot's launch changes, calling its plan's service with the
@@ -260,8 +384,27 @@ This fragment supplements a complete managed runtime, which must have:
 
 - exactly two containers, named `agent` and `checkpoint`, with
   `workloadContainers: [agent]`;
+- a `checkpoint` container with no `env`, `envFrom`, `volumeMounts`,
+  `volumeDevices`, `lifecycle` or `ports`;
+- no template volume named `checkpoint-tmp`, which the controller reserves for
+  the helper;
 - non-root UID and GID 1000, read-only root filesystems and dropped capabilities;
 - explicit resources and a bounded memory-backed workspace.
+
+The first three are the managed shape. With `clientConfig.harness` naming the
+session's harness, they are the managed rules. A managed run's admission checks
+them with the [container validation rules](#container-validation-rules), so a
+runtime that breaks one fails the run with `RuntimeInvalid` before it takes a
+place under a cap, for example `AgentRuntime codex: cannot launch a sandbox:
+checkpoint helper cannot receive credentials, mounts or workload hooks` or
+`AgentRuntime codex: cannot launch a sandbox: managed runtime harness
+"claude-code" does not match the session's harness "codex"`. The remote
+executor refuses such a start with the same reason before it creates a run
+(see [placement outcomes](remote-executors.md#placement-outcomes)). An ordinary
+run on the same runtime is not checked against the managed rules. A managed
+session that already has its Pod is not checked again, so it can still be
+activated, attached to and stopped after such an edit, and one whose stop has
+completed builds no Pod, so it ends `Succeeded` with `SessionStopped`.
 
 The controller sets the supervisor and checkpoint-helper commands. The helper
 mounts the workspace and a private temporary volume. It gets no provider
@@ -273,7 +416,7 @@ The managed template carries `sessions.sproozi.com/managed: "true"`. Each visit
 gets fresh admission and gateway access. Trusted launch configuration supplies
 the approved instructions on every visit. Sproozi checks the initial developer
 instructions saved in the Codex conversation against the approved digest. Claude Code receives fresh
-instructions, foreground Bash, fixed completion hooks, permission mode and
+instructions, foreground Bash, its MCP connections, fixed completion hooks, permission mode and
 settings; its transcript cannot grant any of them. Both harnesses rely on the
 container and the enforced gateway network for isolation.
 

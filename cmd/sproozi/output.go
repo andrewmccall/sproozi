@@ -6,13 +6,18 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
+	"github.com/andrewmccall/sproozi/internal/deadline"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/work"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 // localName is the one name for this machine in commands and output.
@@ -21,11 +26,14 @@ const localName = "local"
 // serviceOwnership is the service's own name for sessions this machine owns.
 const serviceOwnership = "home"
 
-// phaseCancelled is the phase of a session whose cancellation finished.
-const phaseCancelled = "cancelled"
+// phaseCancelled is the phase of a session whose cancellation finished. Remote
+// work reports the same word.
+const phaseCancelled = string(session.PhaseCancelled)
 
-// livePhases are the phases in which a session's deadline still applies.
-var livePhases = []string{"preparing", "activating", "active", "stopping", "starting"}
+// livePhase reports a listed phase, from this machine or a remote executor,
+// in which the session's deadline still applies. Both owners report the
+// coordinator's phases (ADR 0057).
+func livePhase(phase string) bool { return session.Phase(phase).Live() }
 
 // writeJSON prints one indented JSON document.
 func writeJSON(w io.Writer, v any) error {
@@ -76,14 +84,19 @@ func (q *options) printStatus(s home.Status) error {
 // command to run.
 func statusText(action string, s home.Status, detached bool) string {
 	id, short := s.ID, shortID(s.ID)
+	left := omittedText(s.Omitted)
 	switch action {
 	case cmdStop:
-		if s.Exit != nil && s.Exit.Code != 0 {
-			return fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s\n"+
-				"Continue it with: sproozi resume %s    Delete it with: sproozi rm %s",
-				id, s.Exit.Code, exitOutput(s.Exit), short, short)
+		if s.Exit != nil && s.Exit.Deadline {
+			return fmt.Sprintf("Session %s had already stopped at its deadline.%s\n"+
+				"Continue it with: sproozi resume %s", id, left, short)
 		}
-		return fmt.Sprintf("Stopped session %s; its work is kept.\nContinue it with: sproozi resume %s", id, short)
+		if s.Exit.Failed() {
+			return fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s%s\n"+
+				"Continue it with: sproozi resume %s    Delete it with: sproozi rm %s",
+				id, s.Exit.Code, exitOutput(s.Exit), left, short, short)
+		}
+		return fmt.Sprintf("Stopped session %s; its work is kept.%s\nContinue it with: sproozi resume %s", id, left, short)
 	case cmdCancel:
 		return fmt.Sprintf("Cancelled session %s.\nDelete it with: sproozi rm %s", id, short)
 	case cmdRemove:
@@ -97,17 +110,32 @@ func statusText(action string, s home.Status, detached bool) string {
 		if action == cmdResume {
 			verb = "Resumed"
 		}
-		line := fmt.Sprintf("%s session %s (%s).", verb, id, s.Harness)
+		line := fmt.Sprintf("%s session %s (%s).", verb, id, s.Harness) + left
 		if detached {
 			line += fmt.Sprintf("\nConnect with: sproozi attach %s    Stop with: sproozi stop %s", short, short)
 		}
 		return line
 	}
-	text := describe(id, string(s.Harness), s.Phase, s.Placement, s.Deadline)
+	text := describe(id, string(s.Harness), s.Phase, s.Placement, s.Deadline) + left
 	switch {
-	case s.Exit != nil && s.Exit.Code != 0:
+	case session.Phase(s.Phase).Starting() && deadline.At(s.Deadline).Passed(time.Now()):
+		// resume ends the start or move and continues the session (ADR 0060).
+		text += "\nOverdue    its deadline passed before it started"
+		text += fmt.Sprintf("\nContinue it with: sproozi resume %s, which ends this start with the work kept; "+
+			"if the placement cannot show that nothing runs there, sproozi cancel %s records the cancellation "+
+			"and finishes it once the placement can", short, short)
+	case s.Exit != nil && s.Exit.Deadline:
+		text += "\nStopped    at its deadline (--max-duration, or maxDuration in config.json)"
+		text += fmt.Sprintf("\nContinue it with: sproozi resume %s", short)
+	case s.Exit.Failed():
 		text += fmt.Sprintf("\nExited     code %d%s", s.Exit.Code, exitOutput(s.Exit))
 		text += fmt.Sprintf("\nContinue it with: sproozi resume %s    Delete it with: sproozi rm %s", short, short)
+	case s.Exit != nil && s.Exit.Cause == harness.NativeExitTerminated:
+		text += "\nStopped    its container was stopped before the agent finished"
+		text += fmt.Sprintf("\nContinue it with: sproozi resume %s", short)
+	case s.Exit != nil && s.Exit.Cause == harness.NativeExitFailed:
+		text += "\nStopped    forcibly, after a graceful stop failed"
+		text += fmt.Sprintf("\nContinue it with: sproozi resume %s", short)
 	case s.Exit != nil:
 		text += "\nExited     code 0: the agent quit by itself"
 	}
@@ -122,14 +150,47 @@ func exitOutput(e *session.Exit) string {
 	return "\n           " + strings.ReplaceAll(e.Output, "\n", "\n           ")
 }
 
+// omittedText lists the workspace entries the stop that made a session's
+// checkpoint left out. They are untrusted text: paths are quoted.
+func omittedText(o *workspace.Omissions) string {
+	if o == nil || o.Count == 0 {
+		return ""
+	}
+	entries := "entries"
+	if o.Count == 1 {
+		entries = "entry"
+	}
+	var text strings.Builder
+	fmt.Fprintf(&text, "\nLeft out   %d workspace %s its checkpoint cannot hold, which resume does not restore",
+		o.Count, entries)
+	for _, e := range o.Listed {
+		fmt.Fprintf(&text, "\n           %s: %s", strconv.Quote(e.Path), printable(e.Reason))
+	}
+	if more := o.Count - len(o.Listed); more > 0 {
+		fmt.Fprintf(&text, "\n           and %d more", more)
+	}
+	return text.String()
+}
+
+// printable replaces each character of untrusted text that a terminal could
+// act on with "?".
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return '?'
+	}, s)
+}
+
 // describe is the status summary of a session.
-func describe(id, kind, phase, placement string, deadline time.Time) string {
+func describe(id, kind, phase, placement string, until time.Time) string {
 	lines := []string{"Session    " + id, "Harness    " + kind, "Phase      " + phase}
 	if placement != "" {
 		lines = append(lines, "Placement  "+placement)
 	}
-	if slices.Contains(livePhases, phase) && !deadline.IsZero() {
-		lines = append(lines, "Deadline   "+formatTime(deadline))
+	if ends := deadlineText(phase, until); ends != "-" {
+		lines = append(lines, "Deadline   "+ends)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -140,8 +201,14 @@ func (q *options) printView(cluster string, v work.View) error {
 		return writeJSON(q.out, v)
 	}
 	text := describe(v.ID, string(v.Harness), string(v.Phase), cluster, v.Deadline)
+	if v.Mode == work.ModeInteractive {
+		text += "\nMode       interactive"
+	}
 	if v.Problem != "" {
 		text += "\nProblem    " + v.Problem
+	}
+	if v.Exit.Failed() {
+		text += fmt.Sprintf("\nExited     code %d%s", v.Exit.Code, exitOutput(v.Exit))
 	}
 	if v.Result != "" {
 		text += "\n\n" + v.Result
@@ -151,6 +218,19 @@ func (q *options) printView(cluster string, v work.View) error {
 }
 
 func formatTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04 MST") }
+
+// deadlineText is a session's deadline as listed: its time, "none" for a
+// live session without one, or "-" once it no longer applies.
+func deadlineText(phase string, until time.Time) string {
+	switch d := deadline.At(until); {
+	case !livePhase(phase):
+		return "-"
+	case !d.Set():
+		return deadline.NoneArg
+	default:
+		return formatTime(d.Time())
+	}
+}
 
 // writeCatalogueTable prints the sessions as a table.
 func writeCatalogueTable(w io.Writer, c catalogue) error {
@@ -168,10 +248,7 @@ func writeCatalogueTable(w io.Writer, c catalogue) error {
 	}
 	_, _ = fmt.Fprintln(tw, strings.Join(header, "\t"))
 	for _, r := range c.Sessions {
-		ends := "-"
-		if slices.Contains(livePhases, r.Phase) && !r.Deadline.IsZero() {
-			ends = formatTime(r.Deadline)
-		}
+		ends := deadlineText(r.Phase, r.Deadline)
 		// A harness whose credential the gateway holds has no login.
 		row := []string{shortID(r.ID), string(r.Harness), cmp.Or(r.Login, "-"), r.Phase, r.Placement, ends}
 		if several {

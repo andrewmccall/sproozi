@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const openAIHost = "api.openai.com"
@@ -22,7 +24,7 @@ func (c *clock) now() time.Time { return c.t }
 func openTest(t *testing.T) (*Store, *clock) {
 	t.Helper()
 	c := &clock{t: time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)}
-	dir := filepath.Join(t.TempDir(), "pki")
+	dir := filepath.Join(testutil.PrivateDir(t), "pki")
 	s, err := Open(dir, DefaultPolicy, c.now)
 	if err != nil {
 		t.Fatal(err)

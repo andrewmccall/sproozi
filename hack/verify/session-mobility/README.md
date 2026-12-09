@@ -16,7 +16,17 @@ Docker access and cluster administration are required. Use a fresh dedicated
 cluster, private fixture directories and unused ports; do not use an existing
 development or production cluster.
 
+`host.py prepare` picks a free local gateway port and writes it to the generated
+configuration (`listen`, `GatewayPort`) and to its JSON output as `gatewayPort`; 18443,
+the default of a real local Sproozi service, is never assumed. Pass `--gateway-port N` to
+force a port; `prepare` stops with an error if that port is already in use. The Claude and
+Copilot follow-ups keep their own fixed ports (18453 and 18463) and fail the same way.
+
 ## Prepare the host and enforcing cluster
+
+The cluster name must match `sproozi-mobility-*`: `images.py` refuses any other name so
+that it never exports into or loads images for a cluster this proof does not own. Keep
+the `cluster=` line below as it is.
 
 Install Docker, Kind, kubectl, Go, Git, OpenSSL, Python 3 and Python's PyYAML
 package. See the [investigation-to-PR demo guide](../../../docs/guides/pr-demo.md)
@@ -292,12 +302,19 @@ python3 hack/verify/session-mobility/claude.py verify \
 Wait for Claude's socket and provider as above, with port 18775, before the
 driver.
 
+For Claude Code sessions and tasks that the remote executor owns, with no
+service on this machine, use the
+[Claude remote-executor driver](../claude-remote-kind/README.md) instead: it
+creates its own cluster and runs the Claude Code executor example.
+
 The Claude driver changes the profile marker before each move in the same way.
 With `--admin-probes` it reads the rendered profile skill in each visit's exact
 container or Pod and requires that visit's marker. Claude Code resumes a
 conversation with the system prompt and skill listing it started with, so every
 model request must carry the first visit's marker and the
-`profile:mobility-check` skill.
+`profile:mobility-check` skill. Newer clients also announce a skill whose
+description changed, so a request may carry an earlier visit's marker too, but
+never the marker of a visit that has not begun.
 
 Claude's preparation generates a fresh certificate covering Anthropic as well
 as OpenAI, gateway, executor and host names. The TLS Secret

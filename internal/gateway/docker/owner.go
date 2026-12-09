@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,19 +20,116 @@ import (
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/budget"
+	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/workspace"
+	"k8s.io/apimachinery/pkg/api/equality"
 )
 
+const engineRunning = "running"
+
+// grantPhase is where a grant record is in its lifecycle. The record declares
+// its phases and the events that move it (grantTransitions, ADR 0058). Only an
+// active grant authenticates. Revoking an initializing grant first finishes
+// creating its accounts, so every revoked grant can seal.
+//
+// An operation on a grant that already holds its outcome replays it without
+// an event: Initialize of an inactive or active grant, Activate of an active
+// one and Revoke of a revoked one.
+type grantPhase string
+
 const (
-	initializing  = "initializing"
-	inactive      = "inactive"
-	active        = "active"
-	revoked       = "revoked"
-	engineRunning = "running"
+	initializing grantPhase = "initializing"
+	inactive     grantPhase = "inactive"
+	active       grantPhase = "active"
+	revoked      grantPhase = "revoked"
+
+	// grantNone is the phase before Initialize retains a record.
+	grantNone grantPhase = ""
 )
+
+var grantPhases = []grantPhase{initializing, inactive, active, revoked}
+
+// grantEvent is a request to the grant owner or the outcome of its work.
+type grantEvent string
+
+const (
+	// evInitialize retains a new grant and its credential.
+	evInitialize grantEvent = "initialize"
+	// evInitialized: every account of the allocation exists.
+	evInitialized grantEvent = "initialized"
+	// evActivate lets the grant authenticate.
+	evActivate grantEvent = "activate"
+	// evRevoke ends the grant.
+	evRevoke grantEvent = "revoke"
+	// evSeal retains the receipt of a revoked grant; the phase stays.
+	evSeal grantEvent = "seal"
+	// evBindNative records a first visit's native UUID; the phase stays.
+	evBindNative grantEvent = "bind native"
+)
+
+// grantRule is what an event may do.
+type grantRule struct {
+	// refusedAfterDeadline: the event starts or extends work, so it is not
+	// attempted once the launch's deadline has passed. A launch without a
+	// deadline refuses nothing (ADR 0056).
+	refusedAfterDeadline bool
+	// to maps each phase the event may happen in to the phase it leads to.
+	to map[grantPhase]grantPhase
+}
+
+// grantTransitions declares every phase change the grant owner makes.
+var grantTransitions = map[grantEvent]grantRule{
+	evInitialize:  {refusedAfterDeadline: true, to: map[grantPhase]grantPhase{grantNone: initializing}},
+	evInitialized: {refusedAfterDeadline: true, to: map[grantPhase]grantPhase{initializing: inactive}},
+	evActivate:    {refusedAfterDeadline: true, to: map[grantPhase]grantPhase{inactive: active}},
+	evRevoke:      {to: map[grantPhase]grantPhase{initializing: revoked, inactive: revoked, active: revoked}},
+	evSeal:        {to: map[grantPhase]grantPhase{revoked: revoked}},
+	evBindNative:  {to: map[grantPhase]grantPhase{inactive: inactive, active: active, revoked: revoked}},
+}
+
+// admit checks, before the owner attempts ev's side effect, that ev may
+// happen in r's phase and, for an event that starts work, that the launch's
+// deadline has not passed at now.
+func (r record) admit(ev grantEvent, now time.Time) error {
+	rule := grantTransitions[ev]
+	if _, ok := rule.to[r.Phase]; !ok {
+		return refused(r.Phase, ev)
+	}
+	if rule.refusedAfterDeadline && deadline.At(r.Launch.Deadline).Passed(now) {
+		return fmt.Errorf("docker gateway: %s refused after the launch deadline", ev)
+	}
+	return nil
+}
+
+// apply records ev: it moves r to the phase grantTransitions declares, or
+// refuses an undeclared transition and leaves r unchanged. It is the only
+// place a grant's phase changes; save then validates the record.
+func (r *record) apply(ev grantEvent) error {
+	to, ok := grantTransitions[ev].to[r.Phase]
+	if !ok {
+		return refused(r.Phase, ev)
+	}
+	r.Phase = to
+	return nil
+}
+
+func refused(from grantPhase, ev grantEvent) error {
+	if from == grantNone {
+		return fmt.Errorf("docker gateway: %s refused without a record", ev)
+	}
+	return fmt.Errorf("docker gateway: %s refused while the allocation is %s", ev, from)
+}
+
+// commit applies ev and saves the record.
+func (o *Owner) commit(r *record, ev grantEvent) error {
+	if err := r.apply(ev); err != nil {
+		return err
+	}
+	return o.save(*r)
+}
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 var hexDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -64,6 +160,8 @@ type Owner struct {
 	profileDigest      string
 	instructionDigest  string
 	nativeCapabilities []api.CapabilityKind
+	// now is the clock deadlines are checked against.
+	now func() time.Time
 }
 
 // recordVersion 2 keeps Launch exactly as initialized and records a first
@@ -79,7 +177,7 @@ type record struct {
 	// name theirs in Launch.ThreadID.
 	Thread  string                         `json:"thread,omitempty"`
 	Token   string                         `json:"token"`
-	Phase   string                         `json:"phase"`
+	Phase   grantPhase                     `json:"phase"`
 	Receipt map[string]budget.TrustedUsage `json:"receipt,omitempty"`
 }
 
@@ -89,8 +187,8 @@ func Open(config Config) (*Owner, error) {
 	}
 	for _, capability := range config.Policy.Spec.AllowedCapabilities {
 		ceiling, ok := config.Policy.Spec.Budgets[capability]
-		if !ok || ceiling.MaxUnits <= 0 || ceiling.MaxCostMicros < 0 {
-			return nil, errors.New("docker gateway: fixed finite capability ceilings required")
+		if !ok || !gateway.CeilingValid(capability, ceiling) {
+			return nil, errors.New("docker gateway: fixed capability ceilings required")
 		}
 	}
 	for _, capability := range config.NativeCapabilities {
@@ -112,7 +210,7 @@ func Open(config Config) (*Owner, error) {
 		return nil, err
 	}
 	return &Owner{files: files, ledger: config.Ledger, observer: config.Observer, policy: profile.Policy, template: profile.Template,
-		profileDigest: fmt.Sprintf("%x", sha256.Sum256(data)), instructionDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(profile.Template.Spec.Instructions))), nativeCapabilities: slices.Clone(config.NativeCapabilities)}, nil
+		profileDigest: fmt.Sprintf("%x", sha256.Sum256(data)), instructionDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(profile.Template.Spec.Instructions))), nativeCapabilities: slices.Clone(config.NativeCapabilities), now: time.Now}, nil
 }
 
 func (o *Owner) Close() error { o.mu.Lock(); defer o.mu.Unlock(); return o.files.close() }
@@ -129,7 +227,7 @@ func (o *Owner) validateIntent(launch session.Launch, instance session.Incarnati
 			return errors.New("docker gateway: invalid launch name")
 		}
 	}
-	if launch.Epoch == 0 || launch.InstructionDigest != o.instructionDigest || launch.Deadline.IsZero() || instance.ExecutionID != launch.AllocationID || !hexDigest.MatchString(instance.ResourceUID) || len(launch.Allowances) == 0 || len(launch.Allowances) > 32 {
+	if launch.Epoch == 0 || launch.InstructionDigest != o.instructionDigest || instance.ExecutionID != launch.AllocationID || !hexDigest.MatchString(instance.ResourceUID) || len(launch.Allowances) == 0 || len(launch.Allowances) > 32 {
 		return errors.New("docker gateway: invalid immutable launch binding")
 	}
 	if initial {
@@ -151,18 +249,18 @@ func (o *Owner) validateAllocation(name string, a session.Allowance) error {
 	capability := api.CapabilityKind(name)
 	_, mcp := capability.MCPServerName()
 	native := slices.Contains(o.nativeCapabilities, capability)
-	if (capability != api.CapabilityModelInference && !mcp && !native) || !slices.Contains(o.policy.Spec.AllowedCapabilities, capability) || !a.Units.Bounded || a.Units.Value <= 0 || a.CostMicros.Value < 0 || (a.CostMicros.Bounded && a.CostMicros.Value == 0) || (!a.CostMicros.Bounded && a.CostMicros.Value != 0) {
-		return errors.New("docker gateway: launch capability or finite allocation denied")
+	if (capability != api.CapabilityModelInference && !mcp && !native) || !slices.Contains(o.policy.Spec.AllowedCapabilities, capability) || !a.Valid(capability) {
+		return errors.New("docker gateway: launch capability or allocation denied")
 	}
 	ceiling := o.policy.Spec.Budgets[capability]
-	if a.Units.Value > ceiling.MaxUnits || (ceiling.MaxCostMicros > 0 && (!a.CostMicros.Bounded || a.CostMicros.Value > ceiling.MaxCostMicros)) || ((mcp || native) && a.CostMicros.Bounded) {
+	if (ceiling.MaxUnits > 0 && (!a.Units.Bounded || a.Units.Value > ceiling.MaxUnits)) || (ceiling.MaxCostMicros > 0 && (!a.CostMicros.Bounded || a.CostMicros.Value > ceiling.MaxCostMicros)) || ((mcp || native) && a.CostMicros.Bounded) {
 		return errors.New("docker gateway: allocation exceeds approved profile or lacks trusted pricing")
 	}
 	return nil
 }
 
 func account(allocation, capability string) budget.AccountKey {
-	return budget.AccountKey(allocation + "/" + capability)
+	return budget.AccountKey(budget.Account(allocation, capability))
 }
 
 func (o *Owner) bound(ctx context.Context, r record, running bool) error {
@@ -189,33 +287,47 @@ func (o *Owner) load(id string) (record, error) {
 	if err != nil {
 		return record{}, err
 	}
+	if err = o.validate(r, id); err != nil {
+		return record{}, err
+	}
+	return r, nil
+}
+
+// save validates r as load does before writing it, so a record that
+// contradicts itself is never retained.
+func (o *Owner) save(r record) error {
+	if err := o.validate(r, r.Launch.AllocationID); err != nil {
+		return err
+	}
+	return o.files.save(r)
+}
+
+// validate checks a grant record retained, or about to be retained, under id.
+func (o *Owner) validate(r record, id string) error {
 	if r.Version != recordVersion || r.Launch.AllocationID != id || r.ProfileDigest != o.profileDigest || o.validateIntent(r.Launch, r.Incarnation, r.initial()) != nil ||
 		r.Thread != "" && (!r.initial() || !nativeUUID.MatchString(r.Thread)) {
-		return record{}, errors.New("docker gateway: registry binding is unavailable")
+		return errors.New("docker gateway: registry binding is unavailable")
 	}
 	separator := strings.LastIndex(r.Token, ".")
 	if separator < 1 || r.Token[:separator] != id {
-		return record{}, errors.New("docker gateway: invalid retained token")
+		return errors.New("docker gateway: invalid retained token")
 	}
 	secret, err := base64.RawURLEncoding.DecodeString(r.Token[separator+1:])
 	if err != nil || len(secret) != 32 {
-		return record{}, errors.New("docker gateway: invalid retained token")
+		return errors.New("docker gateway: invalid retained token")
 	}
-	if r.Phase != initializing && r.Phase != inactive && r.Phase != active && r.Phase != revoked {
-		return record{}, errors.New("docker gateway: invalid retained lifecycle")
+	if !slices.Contains(grantPhases, r.Phase) {
+		return errors.New("docker gateway: invalid retained lifecycle")
 	}
 	if r.Receipt != nil {
 		if r.Phase != revoked || len(r.Receipt) != len(r.Launch.Allowances) {
-			return record{}, errors.New("docker gateway: invalid retained receipt")
+			return errors.New("docker gateway: invalid retained receipt")
 		}
-		for cap, a := range r.Launch.Allowances {
-			u, ok := r.Receipt[cap]
-			if !ok || u.Units < 0 || u.CostMicros < 0 || u.Units > a.Units.Value || (a.CostMicros.Bounded && u.CostMicros > a.CostMicros.Value) {
-				return record{}, errors.New("docker gateway: inconsistent retained receipt")
-			}
+		if session.CheckUsage(r.Launch.Allowances, r.Receipt) != nil {
+			return errors.New("docker gateway: inconsistent retained receipt")
 		}
 	}
-	return r, nil
+	return nil
 }
 
 // initial reports a first visit started from a Git workspace, whose launch
@@ -250,13 +362,14 @@ func (o *Owner) Initialize(ctx context.Context, launch session.Launch, instance 
 	if err := o.validateIntent(launch, instance, launch.CheckpointDigest == ""); err != nil {
 		return "", err
 	}
-	if !launch.Deadline.After(time.Now()) {
-		return "", errors.New("docker gateway: launch expired")
-	}
 	r, err := o.load(launch.AllocationID)
 	if errors.Is(err, errRecordMissing) {
 		if launch.CheckpointDigest == "" && launch.ThreadID != "" {
 			return "", errors.New("docker gateway: initial UUID must come from actual native binding")
+		}
+		r = record{Version: recordVersion, Launch: launch, Incarnation: instance, ProfileDigest: o.profileDigest}
+		if err = r.admit(evInitialize, o.now()); err != nil {
+			return "", err
 		}
 		for capability := range launch.Allowances {
 			if _, stateErr := o.ledger.State(ctx, account(launch.AllocationID, capability)); !errors.Is(stateErr, budget.ErrAccountNotFound) {
@@ -267,27 +380,28 @@ func (o *Owner) Initialize(ctx context.Context, launch session.Launch, instance 
 		if _, err = rand.Read(secret); err != nil {
 			return "", err
 		}
-		r = record{Version: recordVersion, Launch: launch, Incarnation: instance, ProfileDigest: o.profileDigest, Token: launch.AllocationID + "." + base64.RawURLEncoding.EncodeToString(secret), Phase: initializing}
+		r.Token = launch.AllocationID + "." + base64.RawURLEncoding.EncodeToString(secret)
 		if err = o.bound(ctx, r, false); err != nil {
 			return "", err
 		}
-		if err = o.files.save(r); err != nil {
+		if err = o.commit(&r, evInitialize); err != nil {
 			return "", err
 		}
 	} else if err != nil {
 		return "", err
 	}
-	if !session.SameLaunch(r.Launch, launch) || r.Incarnation != instance || r.Phase == revoked {
-		return "", errors.New("docker gateway: allocation intent changed or revoked")
+	if !session.SameLaunch(r.Launch, launch) || r.Incarnation != instance {
+		return "", errors.New("docker gateway: allocation intent changed")
 	}
-	if r.Phase == initializing {
-		for cap := range launch.Allowances {
-			if err = o.ledger.Initialize(ctx, account(launch.AllocationID, cap)); err != nil {
-				return "", err
-			}
+	// An inactive or active grant already holds its accounts: a replay.
+	if r.Phase != inactive && r.Phase != active {
+		if err = r.admit(evInitialized, o.now()); err != nil {
+			return "", err
 		}
-		r.Phase = inactive
-		if err = o.files.save(r); err != nil {
+		if err = o.initializeAccounts(ctx, r); err != nil {
+			return "", err
+		}
+		if err = o.commit(&r, evInitialized); err != nil {
 			return "", err
 		}
 	}
@@ -306,8 +420,13 @@ func (o *Owner) Activate(ctx context.Context, launch session.Launch, instance se
 	if err != nil {
 		return err
 	}
-	if (r.Phase != inactive && r.Phase != active) || !r.Launch.Deadline.After(time.Now()) {
-		return errors.New("docker gateway: allocation cannot activate")
+	// An active grant already holds the outcome; the deadline does not refuse
+	// its replay (ADR 0058).
+	if r.Phase == active {
+		return nil
+	}
+	if err = r.admit(evActivate, o.now()); err != nil {
+		return err
 	}
 	if err = o.bound(ctx, r, true); err != nil {
 		return err
@@ -317,11 +436,26 @@ func (o *Owner) Activate(ctx context.Context, launch session.Launch, instance se
 			return err
 		}
 	}
-	r.Phase = active
-	return o.files.save(r)
+	return o.commit(&r, evActivate)
 }
 
-func (o *Owner) Revoke(_ context.Context, launch session.Launch, instance session.Incarnation) error {
+// initializeAccounts creates every account of the allocation. Ledger
+// initialization is idempotent, so a retry after a partial write converges.
+func (o *Owner) initializeAccounts(ctx context.Context, r record) error {
+	for cap := range r.Launch.Allowances {
+		if err := o.ledger.Initialize(ctx, account(r.Launch.AllocationID, cap)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Revoke ends the grant. An initializing grant never authenticated anything,
+// but some of its accounts may be missing, and Seal refuses a missing account
+// while Initialize refuses a revoked grant. Revoking it therefore finishes
+// creating the accounts first, and stays initializing if that fails, so a
+// revoked grant can always seal.
+func (o *Owner) Revoke(ctx context.Context, launch session.Launch, instance session.Incarnation) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	r, err := o.matched(launch, instance)
@@ -331,8 +465,15 @@ func (o *Owner) Revoke(_ context.Context, launch session.Launch, instance sessio
 	if r.Phase == revoked {
 		return nil
 	}
-	r.Phase = revoked
-	return o.files.save(r)
+	if err = r.admit(evRevoke, o.now()); err != nil {
+		return err
+	}
+	if r.Phase == initializing {
+		if err = o.initializeAccounts(ctx, r); err != nil {
+			return fmt.Errorf("docker gateway: revoking an initializing allocation: %w", err)
+		}
+	}
+	return o.commit(&r, evRevoke)
 }
 
 func (o *Owner) Seal(ctx context.Context, launch session.Launch, instance session.Incarnation) (map[string]budget.TrustedUsage, error) {
@@ -342,8 +483,8 @@ func (o *Owner) Seal(ctx context.Context, launch session.Launch, instance sessio
 	if err != nil {
 		return nil, err
 	}
-	if r.Phase != revoked {
-		return nil, errors.New("docker gateway: revoke before sealing")
+	if err = r.admit(evSeal, o.now()); err != nil {
+		return nil, fmt.Errorf("%w: revoke before sealing", err)
 	}
 	// A first visit can stop with no bound UUID: cancelled before its
 	// conversation started, or stopped turnless. Its usage still seals; the
@@ -360,7 +501,7 @@ func (o *Owner) Seal(ctx context.Context, launch session.Launch, instance sessio
 		usage[cap] = u
 	}
 	r.Receipt = usage
-	if err = o.files.save(r); err != nil {
+	if err = o.save(r); err != nil {
 		return nil, err
 	}
 	return maps.Clone(usage), nil
@@ -380,14 +521,14 @@ func (o *Owner) BindNative(_ context.Context, launch session.Launch, instance se
 	if err != nil {
 		return "", err
 	}
-	if !r.initial() || r.Phase == initializing || r.Receipt != nil {
+	if !r.initial() || r.admit(evBindNative, o.now()) != nil || r.Receipt != nil {
 		return "", errors.New("docker gateway: initial native binding is unavailable")
 	}
 	if r.Thread != "" && r.Thread != actualUUID {
 		return "", errors.New("docker gateway: native UUID cannot change")
 	}
 	r.Thread = actualUUID
-	if err = o.files.save(r); err != nil {
+	if err = o.save(r); err != nil {
 		return "", err
 	}
 	return r.Thread, nil
@@ -433,11 +574,11 @@ func (o *Owner) Revalidate(ctx context.Context, grant *gateway.ExecutionGrant) e
 		return gateway.ErrGrantRevoked
 	}
 	r, err := o.activeRecord(grant.Execution.Name)
-	if err != nil || !reflect.DeepEqual(o.grant(r), grant) || o.bound(ctx, r, true) != nil {
+	if err != nil || !equality.Semantic.DeepEqual(o.grant(r), grant) || o.bound(ctx, r, true) != nil {
 		return gateway.ErrGrantRevoked
 	}
 	r, err = o.activeRecord(grant.Execution.Name)
-	if err != nil || !reflect.DeepEqual(o.grant(r), grant) {
+	if err != nil || !equality.Semantic.DeepEqual(o.grant(r), grant) {
 		return gateway.ErrGrantRevoked
 	}
 	return nil
@@ -449,7 +590,7 @@ func (o *Owner) activeRecord(id string) (record, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	r, err := o.load(id)
-	if err != nil || r.Phase != active || !r.Launch.Deadline.After(time.Now()) {
+	if err != nil || r.Phase != active || deadline.At(r.Launch.Deadline).Passed(o.now()) {
 		return record{}, gateway.ErrGrantRevoked
 	}
 	return r, nil

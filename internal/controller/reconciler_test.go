@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -84,6 +85,15 @@ func newScheme() *runtime.Scheme {
 	_ = clientgoscheme.AddToScheme(s)
 	_ = networkingv1.AddToScheme(s)
 	return s
+}
+
+// newClientBuilder returns a fake client builder that, like the API server,
+// can select AgentRuns by their phase, as admission does.
+func newClientBuilder() *fake.ClientBuilder {
+	return fake.NewClientBuilder().WithScheme(newScheme()).
+		WithIndex(&sprooziv1alpha1.AgentRun{}, controller.AgentRunPhaseField, func(obj client.Object) []string {
+			return []string{string(obj.(*sprooziv1alpha1.AgentRun).Status.Phase)}
+		})
 }
 
 // fixtures creates the prerequisite AgentRuntime, AgentPolicy, and AgentTemplate.
@@ -160,8 +170,7 @@ func reconcileRun(t *testing.T, c client.Client, name string) (ctrl.Result, erro
 
 // newReconcilerWithSandbox returns a reconciler wired with the given SandboxClient.
 func newReconcilerWithSandbox(sc k8sresources.SandboxClient, objs ...client.Object) (*controller.AgentRunReconciler, client.Client) {
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -221,8 +230,7 @@ func TestReconcilerNewRunBecomesQueued(t *testing.T) {
 	t.Parallel()
 
 	objs := append(fixtures(), newRun(runOne))
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -246,8 +254,7 @@ func TestReconcilerQueuedRunAdmittedWhenNoActiveRun(t *testing.T) {
 	run := newRun(runOne)
 	run.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
 	objs := append(fixtures(), run)
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -276,8 +283,7 @@ func TestReconcilerQueuedRunIgnoresStaleCacheForCap(t *testing.T) {
 	admitted.Status.Phase = sprooziv1alpha1.AgentRunPhaseAdmitted
 	queued := newRun("a-queued")
 	queued.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
-	live := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	live := newClientBuilder().
 		WithObjects(append(fixtures(), admitted, queued)...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -329,6 +335,73 @@ func TestReconcilerQueuedRunStaysQueuedAtGlobalCap(t *testing.T) {
 	assertReadyMessage(t, c, "run2", "WaitingForConcurrencyCap", "cluster cap 1")
 }
 
+// runListReader counts the AgentRuns that live lists return, and the finished
+// ones among them.
+type runListReader struct {
+	client.Reader
+	read, finished int
+}
+
+func (r *runListReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := r.Reader.List(ctx, list, opts...)
+	if runs, ok := list.(*sprooziv1alpha1.AgentRunList); ok {
+		r.read += len(runs.Items)
+		for i := range runs.Items {
+			if runs.Items[i].Status.Phase.IsTerminal() {
+				r.finished++
+			}
+		}
+	}
+	return err
+}
+
+// Admission reads the live queue and active runs, never the finished runs a
+// cluster retains. Each queued reconcile used to list every AgentRun live, so
+// one wake of the queue read queued x retained runs.
+func TestReconcilerQueuedRunDoesNotReadFinishedRuns(t *testing.T) {
+	t.Parallel()
+
+	const retained, queued = 100, 10
+	objs := fixtures()
+	for i := range retained {
+		run := newRun(fmt.Sprintf("done-%d", i))
+		run.Status.Phase = []sprooziv1alpha1.AgentRunPhase{
+			sprooziv1alpha1.AgentRunPhaseSucceeded, sprooziv1alpha1.AgentRunPhaseFailed,
+			sprooziv1alpha1.AgentRunPhaseTimedOut, sprooziv1alpha1.AgentRunPhaseCancelled,
+		}[i%4]
+		objs = append(objs, run)
+	}
+	active := newRun("active")
+	active.Status.Phase = sprooziv1alpha1.AgentRunPhaseRunning
+	active.Status.PolicyName = testPolicy
+	objs = append(objs, active)
+	for i := range queued {
+		run := newRun(fmt.Sprintf("q-%d", i))
+		run.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
+		objs = append(objs, run)
+	}
+	r, c := newReconcilerWithSandbox(&k8sresources.FakeSandboxClient{}, objs...)
+	r.MaxActiveRuns = 1
+	reader := &runListReader{Reader: r.APIReader}
+	r.APIReader = reader
+
+	// One wake of every queued run: a policy edit, a run ending or the poll.
+	for i := range queued {
+		name := fmt.Sprintf("q-%d", i)
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: testNS}}); err != nil {
+			t.Fatal(err)
+		}
+		if phase := getPhase(t, c, name); phase != sprooziv1alpha1.AgentRunPhaseQueued {
+			t.Fatalf("%s phase = %q, want it held by the cluster cap", name, phase)
+		}
+	}
+	t.Logf("one queue wake read %d AgentRuns, %d of them finished", reader.read, reader.finished)
+	if reader.finished != 0 || reader.read > queued*(queued+1) {
+		t.Errorf("one queue wake read %d AgentRuns, %d of them finished; want at most %d and none finished",
+			reader.read, reader.finished, queued*(queued+1))
+	}
+}
+
 func TestReconcilerQueuedRunAdmittedAlongsideActiveRunWithoutCap(t *testing.T) {
 	t.Parallel()
 
@@ -337,8 +410,7 @@ func TestReconcilerQueuedRunAdmittedAlongsideActiveRunWithoutCap(t *testing.T) {
 	run1.Status.PolicyName = testPolicy
 	run2 := newRun("run2")
 	run2.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(append(fixtures(), run1, run2)...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -565,8 +637,7 @@ func TestReconcilerQueuedRunFailsWhenTemplateMissing(t *testing.T) {
 	pol := fixtures()[1]
 	run := newRun(runOne)
 	run.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(rt, pol, run).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -589,8 +660,7 @@ func TestReconcilerManagedRunWithoutRegistrationFailsWithMessage(t *testing.T) {
 	tmpl.Annotations = map[string]string{"sessions.sproozi.com/managed": managedValue}
 	run := newRun(runOne)
 	run.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(append(objs, run)...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -609,8 +679,7 @@ func TestReconcilerQueuedRunFailsWhenPolicyMissing(t *testing.T) {
 	tmpl := fixtures()[2]
 	run := newRun(runOne)
 	run.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(rt, tmpl, run).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -633,8 +702,7 @@ func TestReconcilerQueuedRunFailsWhenRuntimeMissing(t *testing.T) {
 	// No runtime.
 	run := newRun(runOne)
 	run.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(pol, tmpl, run).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -702,8 +770,7 @@ func TestReconcilerQueuedRunFailsWhenCapabilityDenied(t *testing.T) {
 	// Request a capability not in the policy
 	run.Spec.Capabilities = []sprooziv1alpha1.CapabilityKind{sprooziv1alpha1.CapabilityNetworkEgress}
 	objs := append(fixtures(), run)
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -724,8 +791,7 @@ func TestReconcilerQueuedRunCancelledWhenCancelSet(t *testing.T) {
 	run.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
 	run.Spec.Cancel = true
 	objs := append(fixtures(), run)
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -749,8 +815,7 @@ func TestReconcilerAdmittedRunCancelledWhenCancelSet(t *testing.T) {
 	run.Status.StartedAt = &startedAt
 	run.Spec.Cancel = true
 	objs := append(fixtures(), run)
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -773,8 +838,7 @@ func TestReconcilerAdmittedRunTimedOut(t *testing.T) {
 	run.Status.Phase = sprooziv1alpha1.AgentRunPhaseAdmitted
 	run.Status.StartedAt = &twoHoursAgo
 	objs := append(fixtures(), run)
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -798,8 +862,7 @@ func TestReconcilerRunningRunTimedOut(t *testing.T) {
 	twoHoursAgo := metav1.NewTime(time.Now().Add(-2 * time.Hour))
 	run.Status.StartedAt = &twoHoursAgo
 	objs := append(fixtures(), run)
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -813,6 +876,41 @@ func TestReconcilerRunningRunTimedOut(t *testing.T) {
 	}
 }
 
+// A policy without maxExecutionDuration sets no deadline: a run started two
+// days ago keeps running, and the reconciler waits for Pod and policy events
+// rather than requeueing at once.
+func TestReconcilerRunWithoutPolicyDurationNeverTimesOut(t *testing.T) {
+	t.Parallel()
+
+	for _, phase := range []sprooziv1alpha1.AgentRunPhase{sprooziv1alpha1.AgentRunPhaseAdmitted, sprooziv1alpha1.AgentRunPhaseRunning} {
+		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+			objs := fixtures()
+			objs[1].(*sprooziv1alpha1.AgentPolicy).Spec.MaxExecutionDuration = metav1.Duration{}
+			run := newRun(runOne)
+			run.Status.Phase = phase
+			twoDaysAgo := metav1.NewTime(time.Now().Add(-48 * time.Hour))
+			run.Status.StartedAt = &twoDaysAgo
+			c := newClientBuilder().
+				WithObjects(append(objs, run)...).
+				WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
+				Build()
+
+			r := &controller.AgentRunReconciler{Client: c, APIReader: c, SandboxClient: &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusPending}}
+			result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: runOne, Namespace: testNS}})
+			if err != nil {
+				t.Fatalf("Reconcile() error = %v", err)
+			}
+			if got := getPhase(t, c, runOne); got == sprooziv1alpha1.AgentRunPhaseTimedOut {
+				t.Fatalf("phase = %q, want a run with no policy duration to keep going", got)
+			}
+			if result.RequeueAfter < 0 {
+				t.Errorf("RequeueAfter = %s, want no negative requeue", result.RequeueAfter)
+			}
+		})
+	}
+}
+
 func TestReconcilerRunningRunCancelledWhenCancelSet(t *testing.T) {
 	t.Parallel()
 
@@ -822,8 +920,7 @@ func TestReconcilerRunningRunCancelledWhenCancelSet(t *testing.T) {
 	startedAt := metav1.NewTime(time.Now().Add(-5 * time.Minute))
 	run.Status.StartedAt = &startedAt
 	objs := append(fixtures(), run)
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -846,8 +943,7 @@ func TestReconcilerTerminalRunDeletedAfterTTL(t *testing.T) {
 	past := metav1.NewTime(time.Now().Add(-31 * 24 * time.Hour))
 	run.Status.CompletedAt = &past
 	objs := append(fixtures(), run)
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -872,8 +968,7 @@ func TestReconcilerTerminalRunNotDeletedBeforeTTL(t *testing.T) {
 	recent := metav1.NewTime(time.Now().Add(-1 * time.Hour))
 	run.Status.CompletedAt = &recent
 	objs := append(fixtures(), run)
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -898,8 +993,7 @@ func TestReconcilerTerminalRunNotRewrittenWhenTemplateMissing(t *testing.T) {
 	recent := metav1.NewTime(time.Now().Add(-1 * time.Hour))
 	run.Status.CompletedAt = &recent
 	// No template, policy, or runtime — they have been deleted.
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(run).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -918,8 +1012,7 @@ func TestReconcilerIdentityCreatedOnAdmit(t *testing.T) {
 
 	run := newRun("run-identity-1")
 	objs := append(fixtures(), run)
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -1077,8 +1170,7 @@ func TestReconcilerRecordsSandboxNameAfterStatusConflict(t *testing.T) {
 	run.Status.Identity.ServiceAccountName = "sproozi-run1"
 	startedAt := metav1.NewTime(time.Now().Add(-time.Minute))
 	run.Status.StartedAt = &startedAt
-	live := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	live := newClientBuilder().
 		WithObjects(append(fixtures(), run)...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -1101,7 +1193,7 @@ func TestReconcilerRecordsSandboxNameAfterStatusConflict(t *testing.T) {
 			return c.SubResource(sub).Update(ctx, obj, opts...)
 		},
 	})
-	r := &controller.AgentRunReconciler{Client: c, APIReader: live, SandboxClient: &k8sresources.FakeSandboxClient{}}
+	r := &controller.AgentRunReconciler{Client: c, APIReader: live, SandboxClient: &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusPending}}
 
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: run.Name, Namespace: testNS}}); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
@@ -1149,6 +1241,128 @@ func TestReconcilerStaleCacheDoesNotEnsureRecordedSandbox(t *testing.T) {
 	}
 }
 
+// A reconcile whose cached run predates a cancellation or a terminal phase
+// never creates the sandbox Pod: it checks the run live first. An executor
+// aborting a preparation relies on this, so that a run it has seen cancelled
+// and ended never gains a Pod afterwards.
+func TestReconcilerStaleCacheDoesNotCreateSandboxForEndedRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, test := range []struct {
+		name string
+		live func(client.Client, *sprooziv1alpha1.AgentRun) error
+	}{
+		{"cancelled", func(c client.Client, run *sprooziv1alpha1.AgentRun) error {
+			run.Spec.Cancel = true
+			return c.Update(ctx, run)
+		}},
+		{"terminal", func(c client.Client, run *sprooziv1alpha1.AgentRun) error {
+			run.Status.Phase = sprooziv1alpha1.AgentRunPhaseCancelled
+			return c.Status().Update(ctx, run)
+		}},
+		// The run's finalizer holds it with a deletion timestamp.
+		{"deleted", func(c client.Client, run *sprooziv1alpha1.AgentRun) error { return c.Delete(ctx, run) }},
+		{"replaced", func(c client.Client, run *sprooziv1alpha1.AgentRun) error {
+			run.Finalizers = nil
+			if err := c.Update(ctx, run); err != nil {
+				return err
+			}
+			if err := c.Delete(ctx, run); err != nil {
+				return err
+			}
+			replacement := newRun(run.Name)
+			replacement.UID = "replacement-uid"
+			return c.Create(ctx, replacement)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			sc := &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusRunning}
+			run := newRun("run-ended-" + test.name)
+			r, c := newReconcilerWithSandbox(sc, append(fixtures(), run)...)
+			driveToRunning(t, r, run.Name)
+			key := types.NamespacedName{Name: run.Name, Namespace: testNS}
+			var stale sprooziv1alpha1.AgentRun
+			if err := c.Get(context.Background(), key, &stale); err != nil {
+				t.Fatal(err)
+			}
+			if err := test.live(c, stale.DeepCopy()); err != nil {
+				t.Fatal(err)
+			}
+			r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+				Get: func(ctx context.Context, w client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if run, ok := obj.(*sprooziv1alpha1.AgentRun); ok && key.Name == stale.Name {
+						stale.DeepCopyInto(run)
+						return nil
+					}
+					return w.Get(ctx, key, obj, opts...)
+				},
+			})
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatalf("reconcile (stale cache) error: %v", err)
+			}
+			if len(sc.Ensured) != 0 {
+				t.Fatalf("Ensured = %v, want no sandbox for an ended run", sc.Ensured)
+			}
+		})
+	}
+}
+
+// A managed run whose registration was cancelled before any run was bound to
+// it ends Cancelled with reason SessionCancelled, not as a rejected binding.
+func TestReconcilerUnboundCancelledManagedSessionEndsAsCancelled(t *testing.T) {
+	t.Parallel()
+	objs := fixtures()
+	tmpl := objs[2].(*sprooziv1alpha1.AgentTemplate)
+	tmpl.Annotations = map[string]string{registry.ManagedTemplateAnnotation: managedValue}
+	run := newRun(runOne)
+	c := newClientBuilder().
+		WithObjects(append(objs, run)...).
+		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if obj.GetUID() == "" {
+					obj.SetUID("registration-uid")
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).
+		Build()
+	store, err := registry.NewStore(c, testNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := store.Create(context.Background(), registry.Registration{
+		Harness: harness.NativeCodex, Principal: testPrincipal, SessionID: testSessionID, Epoch: 1, OperationID: testOperationID,
+		InstructionDigest: registry.InstructionsDigest(tmpl.Spec.Instructions),
+		OriginalDeadline:  time.Now().Add(time.Hour), TemplateName: tmpl.Name,
+		Ceilings: map[sprooziv1alpha1.CapabilityKind]sprooziv1alpha1.EndpointBudget{
+			sprooziv1alpha1.CapabilityKubernetesRead: {MaxUnits: 10}},
+		NativeUUID: testNativeUUID, CheckpointDigest: strings.Repeat("b", 64), IntendedRunName: run.Name,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Cancel(context.Background(), created.Reference); err != nil {
+		t.Fatal(err)
+	}
+	sandbox := &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusRunning}
+	r := &controller.AgentRunReconciler{Client: c, APIReader: c, SandboxClient: sandbox}
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: runOne, Namespace: testNS}}
+	for range 3 {
+		if _, err := r.Reconcile(context.Background(), request); err != nil {
+			t.Fatalf("Reconcile() error = %v", err)
+		}
+	}
+	if phase := getPhase(t, c, runOne); phase != sprooziv1alpha1.AgentRunPhaseCancelled {
+		t.Fatalf("phase = %q, want Cancelled", phase)
+	}
+	assertReadyMessage(t, c, runOne, "SessionCancelled", "cancelled")
+	if len(sandbox.Ensured) != 0 {
+		t.Fatalf("Ensured = %v, want no sandbox", sandbox.Ensured)
+	}
+}
+
 // A managed run held in the queue past its session deadline must leave the
 // queue as TimedOut. Before the fix it stayed Queued forever and kept a
 // simulated admission slot ahead of later runs.
@@ -1160,8 +1374,7 @@ func TestReconcilerQueuedManagedRunPastDeadlineTimesOut(t *testing.T) {
 	tmpl.Annotations = map[string]string{registry.ManagedTemplateAnnotation: managedValue}
 	run := newRun(runOne)
 	run.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(append(objs, run)...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -1246,8 +1459,7 @@ func TestReconcilerQueuedRunWithInvalidInputFailsBeforeAdmission(t *testing.T) {
 			run := newRun(runOne)
 			run.Status.Phase = sprooziv1alpha1.AgentRunPhaseQueued
 			mutate(run)
-			c := fake.NewClientBuilder().
-				WithScheme(newScheme()).
+			c := newClientBuilder().
 				WithObjects(append(fixtures(), run)...).
 				WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 				Build()
@@ -1279,8 +1491,7 @@ func TestReconcilerRetentionUsesAdmittingPolicy(t *testing.T) {
 	run.Status.PolicyName = testPolicy // admitted under the 30-day policy
 	finished := metav1.NewTime(time.Now().Add(-2 * time.Hour))
 	run.Status.CompletedAt = &finished
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(append(objs, short, run)...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()
@@ -1309,9 +1520,33 @@ func TestReconcilerStoppedManagedSessionPastDeadlineEndsAsStopped(t *testing.T) 
 	checkStoppedManagedSessionEnds(t, true)
 }
 
-func checkStoppedManagedSessionEnds(t *testing.T, pastDeadline bool) {
+// A stop that completed needs no Pod built, so the managed-shape rules do not
+// end it: a runtime edited into a wrong shape after its Pod was created still
+// lets the run end Succeeded with SessionStopped. (The fixture runtime above
+// has one container, so it lacks the managed shape too.)
+func TestReconcilerStoppedManagedSessionIgnoresManagedShape(t *testing.T) {
+	t.Parallel()
+	checkStoppedManagedSessionEnds(t, false, func(rt *sprooziv1alpha1.AgentRuntime) {
+		withManagedShape(rt)
+		rt.Spec.PodTemplate.Spec.Containers[1].Env = []corev1.EnvVar{{Name: "LEAK", Value: "x"}}
+	})
+}
+
+func checkStoppedManagedSessionEnds(t *testing.T, pastDeadline bool, shapes ...func(*sprooziv1alpha1.AgentRuntime)) {
+	t.Helper()
+	c := newStoppedManagedSession(t, pastDeadline, shapes...)
+	sandbox := &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusRunning, ExitCode: 137}
+	checkStoppedManagedSessionEndsWith(t, c, sandbox)
+}
+
+// newStoppedManagedSession returns a client holding a Running managed run
+// whose session registration has stopped.
+func newStoppedManagedSession(t *testing.T, pastDeadline bool, shapes ...func(*sprooziv1alpha1.AgentRuntime)) client.Client {
 	t.Helper()
 	objs := fixtures()
+	for _, shape := range shapes {
+		shape(objs[0].(*sprooziv1alpha1.AgentRuntime))
+	}
 	tmpl := objs[2].(*sprooziv1alpha1.AgentTemplate)
 	tmpl.Annotations = map[string]string{registry.ManagedTemplateAnnotation: managedValue}
 	run := newRun(runOne)
@@ -1321,8 +1556,7 @@ func checkStoppedManagedSessionEnds(t *testing.T, pastDeadline bool) {
 	run.Status.PolicyName = testPolicy
 	run.Status.Identity = sprooziv1alpha1.AgentRunIdentity{ServiceAccountName: "sa", SandboxName: "sandbox-run1"}
 	controllerutil.AddFinalizer(run, "sproozi.com/agentrun-cleanup")
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(append(objs, run)...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -1359,8 +1593,11 @@ func checkStoppedManagedSessionEnds(t *testing.T, pastDeadline bool) {
 			registration["originalDeadline"] = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
 		}
 	})
+	return c
+}
 
-	sandbox := &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusRunning, ExitCode: 137}
+func checkStoppedManagedSessionEndsWith(t *testing.T, c client.Client, sandbox *k8sresources.FakeSandboxClient) {
+	t.Helper()
 	r := &controller.AgentRunReconciler{Client: c, APIReader: c, SandboxClient: sandbox}
 	reconcile := func() {
 		t.Helper()
@@ -1399,8 +1636,7 @@ func TestReconcilerCancelledManagedSessionEndsAsCancelled(t *testing.T) {
 	run.Status.PolicyName = testPolicy
 	run.Status.Identity = sprooziv1alpha1.AgentRunIdentity{ServiceAccountName: "sa", SandboxName: "sandbox-run1"}
 	controllerutil.AddFinalizer(run, "sproozi.com/agentrun-cleanup")
-	c := fake.NewClientBuilder().
-		WithScheme(newScheme()).
+	c := newClientBuilder().
 		WithObjects(append(objs, run)...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		WithInterceptorFuncs(interceptor.Funcs{

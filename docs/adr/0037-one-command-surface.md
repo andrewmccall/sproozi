@@ -24,6 +24,10 @@ in ADR 0036; no command
 returns work to the user's repository yet; and there is no CLI installer for
 Kubernetes.
 
+Corrected 2026-11-16: Sproozi has been released since v0.1.0 (2026-10-22), two days
+after this decision. The unreleased state is what the decision relied on to
+refuse aliases and shims.
+
 ## Decision
 
 ### Commands
@@ -45,6 +49,13 @@ Help groups the commands as Sessions (`run`, `sessions`/`ls`, `status`,
 - `cancel` succeeds on a cancelled session.
 - `credentials set AGENT|PROVIDER` and `credentials list` accept `codex` and
   `claude-code` as well as `openai` and `anthropic`.
+
+Corrected 2026-11-16: the surface has grown. `run` takes `--login NAME` (ADR
+0054) and `--max-duration DURATION|none` (ADR 0056), and `resume` takes
+`--max-duration`. Remote verbs exist that this list does not show: `stop`,
+`resume`, `attach` and `rm` with `--remote`, and `run --remote` without a task,
+which starts an interactive session (ADR 0057; `cmd/sproozi/commands.go`,
+`cmd/sproozi/remote_session.go`).
 
 ### Conventions
 
@@ -79,6 +90,27 @@ for operations in progress, so it never stalls the service behind a long stop.
 It keeps accounting and grant records and the Docker placement's record of
 each finished visit, which are small and are evidence for budgets and fencing.
 
+Corrected 2026-12-05: `rm` no longer refuses every session still being
+pulled. A pull whose cluster refused its claim for good, as when another
+machine pulled the session first, had no command that ended it: a repeated
+`pull` was refused the same way, and `rm` refused it. `rm` now asks the
+cluster again with the pull's own claim, which a cluster that recorded it
+replays, so a lost claim reply is still never mistaken for a refusal. A
+refusal deletes the copy and the checkpoint only it named; a granted claim
+finishes the pull, and `rm` deletes nothing and asks to be run again, since
+the session is now this machine's; any other answer refuses as before. The
+pull itself never deletes the copy, which may be the only one of the work.
+
+Correction (2026-11-15): `rm` no longer holds the coordinator exclusively.
+Every operation holds it shared for its whole run, including a stop waiting
+for a native turn, so `rm` was refused whenever any session was stopping.
+It now takes only the removed executions' locks and waits at most five
+seconds for an operation on one of them; the clean-up of shared content
+runs under a separate content lock, which operations hold only while they
+write content and while they release an execution
+([ADR 0057](0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md),
+section 12).
+
 ### Remote seam
 
 Remote commands reach a cluster through one file, `cmd/sproozi/remote.go`,
@@ -88,6 +120,9 @@ the commands the CLI runs against a cluster, and `move --remote` and `pull`
 send the selection to the service. (An interim build mapped a context name to
 the configured `remote` or `workSources` entries; ADR 0036's wiring removed
 them.)
+
+Corrected 2026-11-16: the interim build is history. ADR 0036's wiring replaced
+it and `remote` and `workSources` no longer exist.
 
 ## Alternatives
 
@@ -121,6 +156,9 @@ them.)
 
 - ADR 0036's context discovery lands: replace the seam's configured-entry
   lookup and accept kubeconfig files and `--namespace`.
+
+  Corrected 2026-11-16: this condition was met. ADR 0036's context discovery
+  has landed and the seam accepts `--context` and `--namespace`.
 - Users need placement inputs reclaimed: give placements a release contract
   and have `rm` call it.
 - A command returning work to the user's repository is designed; see

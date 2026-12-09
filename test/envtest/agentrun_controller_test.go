@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -149,7 +151,7 @@ func controllerNamespace(t *testing.T) string {
 			}
 			for i := range runs.Items {
 				run := &runs.Items[i]
-				if controller.IsTerminal(run.Status.Phase) {
+				if run.Status.Phase.IsTerminal() {
 					continue
 				}
 				if !run.Spec.Cancel {
@@ -542,4 +544,38 @@ func TestAgentRunControllerRepointedTemplateFailsRunningRun(t *testing.T) {
 		err := testClient.Get(ctx, sandboxKey, &pod)
 		return apierrors.IsNotFound(err) || err == nil && !pod.DeletionTimestamp.IsZero()
 	}, controllerTimeout, pollInterval).Should(gomega.BeTrue(), "sandbox Pod should be deleted")
+}
+
+// A runtime that ValidateRuntime accepts but whose Pod the API server refuses
+// fails the run with RuntimeInvalid and the API server's message. Before, the
+// run stayed Running without end, counted against its caps, and only the
+// controller log said why.
+func TestAgentRunControllerFailsRunWhosePodTheAPIServerRefuses(t *testing.T) {
+	c, ctx, ns := startAgentRunController(t)
+	g := gomega.NewGomegaWithT(t)
+	createControllerFixtures(t, c, ctx, ns)
+	var rt sprooziv1alpha1.AgentRuntime
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: testRuntimeName}, &rt); err != nil {
+		t.Fatal(err)
+	}
+	// API validation refuses a negative emptyDir sizeLimit.
+	rt.Spec.EphemeralWorkspace.SizeLimit = resource.MustParse("-1Gi")
+	if err := rt.Spec.ValidateRuntimeTemplate(); err != nil {
+		t.Fatalf("ValidateRuntimeTemplate() = %v; the test needs a runtime it accepts", err)
+	}
+	if err := c.Update(ctx, &rt); err != nil {
+		t.Fatalf("Update runtime error = %v", err)
+	}
+
+	run := validAgentRun("refused-pod", ns)
+	createRun(t, c, ctx, run)
+	waitForPhase(g, c, ctx, run, "run whose Pod the API server refuses should fail", sprooziv1alpha1.AgentRunPhaseFailed)
+	var failed sprooziv1alpha1.AgentRun
+	if err := c.Get(ctx, client.ObjectKeyFromObject(run), &failed); err != nil {
+		t.Fatal(err)
+	}
+	ready := apimeta.FindStatusCondition(failed.Status.Conditions, "Ready")
+	if ready == nil || ready.Reason != "RuntimeInvalid" || !strings.Contains(ready.Message, "sizeLimit") {
+		t.Fatalf("Ready condition = %#v, want RuntimeInvalid naming the refused sizeLimit", ready)
+	}
 }

@@ -78,6 +78,16 @@ const (
 	AgentRunPhaseCancelled AgentRunPhase = "Cancelled"
 )
 
+// IsTerminal reports whether phase is a terminal lifecycle state from which no
+// further transitions are permitted.
+func (phase AgentRunPhase) IsTerminal() bool {
+	switch phase {
+	case AgentRunPhaseSucceeded, AgentRunPhaseFailed, AgentRunPhaseTimedOut, AgentRunPhaseCancelled:
+		return true
+	}
+	return false
+}
+
 // AgentRunStatus defines the observed state of AgentRun.
 type AgentRunStatus struct {
 	// Phase is the current lifecycle state of the AgentRun.
@@ -156,6 +166,7 @@ type AgentRunIdentity struct {
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:selectablefield:JSONPath=`.status.phase`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="AgentRun names must be at most 63 characters, because they are copied into label values"
 
 // AgentRun is the Schema for the agentruns API

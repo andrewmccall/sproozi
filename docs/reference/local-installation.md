@@ -32,7 +32,7 @@ checkout and a directory holding other files, with a `root` error that suggests
 | `state/` | Journals, accounting, grants, placement records, retained checkpoints and the control socket. | No |
 | `docker-cli/` | A private Docker CLI configuration with no registry credentials. | No |
 | `logs/service.log` | Service log. | No |
-| `service.pid` | Process ID of a service started by `sproozi service start`. | No |
+| `service.pid` | Written only by earlier releases' `sproozi service start`. `service status` and `service stop` read it only for a running service of such a release, which does not name its own process; `service stop` removes it. | No |
 | `restart-pending` | Why the running service still uses earlier settings, written when `init` or `credentials set` could not restart it over running sessions; starting the service removes it. `doctor` and `service status` report it. | No |
 
 Directories are created with mode `0700` and files with `0600`. Setup and the
@@ -42,6 +42,32 @@ symbolic link, and never repair them.
 The Unix control socket path, `state/control.sock`, must be at most 103 bytes.
 Setup fails early with a `root` error when a long `--root` would exceed that.
 
+### Refused placement records
+
+The service checks each Docker placement record in `state/docker*/` every time
+it reads or writes one: the record's phase must be a known one, and the flags
+it carries must fit that phase (ADR 0058). A record that fails the check is
+refused rather than repaired, and each command that reaches that visit's
+placement fails with `docker placement record for execution NAME is invalid:
+REASON`. `stop`, `cancel` and `recover` cannot finish the session, and `rm`
+refuses it, because nothing can prove the agent stopped or its usage settled
+without the record.
+
+Sproozi is an unreleased preview, so earlier records are not migrated
+([ADR 0018](../adr/0018-coordinator-owns-every-visit.md#tradeoffs-and-consequences)).
+A refused record is not edited by hand. Either restore the file from a backup,
+or discard the local sessions:
+
+1. Stop the service with `sproozi service stop --leave-running`; a plain
+   `stop` refuses while the session counts as running.
+2. Remove the visit's containers and workspace volume. `NAME` is the value in
+   the error: `docker rm -f NAME-agent NAME-helper NAME-anchor`, then
+   `docker volume rm NAME-workspace`. Every session's containers carry the
+   label `sproozi.com/launch`; `docker ps -a --filter label=sproozi.com/launch`
+   lists any others to remove the same way.
+3. Delete `state/`. This discards every local session, its checkpoints,
+   accounting and grants; the service creates an empty `state/` when it starts.
+
 ## What setup does
 
 Each step records its result in `installation.json`. One `setup.lock` prevents
@@ -50,12 +76,12 @@ certificate authority, credentials and configuration.
 
 | Step | Behaviour |
 | --- | --- |
-| Questions | Before any step, when standard input and standard error are terminals and `--json` is not given: without `--harness`, asks which agent to set up; without `--sign-in`, `--token`, `--chatgpt`, `--credential-file` or `--credential-stdin`, asks how it signs in, offering first to keep an agent's current choice. Enter picks the first choice. Without a terminal, a missing `--harness` means `codex`. |
+| Questions | Before any step, when standard input and standard error are terminals and `--json` is not given: without `--harness`, asks which agent to set up; without `--sign-in`, `--token`, `--chatgpt`, `--credential-file` or `--credential-stdin`, asks how it signs in, offering first to keep an agent's current choice. Enter picks the first choice; Ctrl-C ends setup before it changes anything. Without a terminal, a missing `--harness` means `codex`. |
 | Docker | Uses `docker` from `PATH` and the current context's local Unix socket. Remote TCP engines are rejected. The engine must run Linux containers. |
 | Image | Reuses the recorded image when `--image` names it again. Otherwise pulls the native image digest built into the CLI release, or uses `--image REPOSITORY@sha256:DIGEST` or a local `sha256:` content ID, or builds with `--build SOURCE_DIRECTORY`. The image must report helper contract `1`. |
 | Network | Creates or reuses the bridge network `sproozi-ID`, labelled `sproozi.com/installation=ID`. Docker chooses a subnet that does not overlap its other networks. A same-named network that this installation does not own is rejected. |
 | Gateway address | Serves a one-time value from the host and fetches it from a container on the network. It tries, in order: host loopback reached through the engine's host name, the bridge gateway address, then each of those on all interfaces. The first address that works is recorded. |
-| Credentials | With `--sign-in`, stores no key: the harness signs in to its own provider account in its first session. Otherwise stores the provider key from a hidden prompt, `--credential-file` or `--credential-stdin`. With `--provider-ca-file`, copies that PEM bundle to `credentials/PROVIDER-ca.pem` and points the harness's gateway at the copy; a later run with the flag replaces it. It then lists the provider's models to check the key, unless `--skip-credential-check` is given. |
+| Credentials | With `--sign-in`, stores no key: the harness signs in to its own provider account in its first session. Otherwise stores the provider key from a hidden prompt, `--credential-file` or `--credential-stdin`; Ctrl-C at the prompt ends setup without saving a key. With `--provider-ca-file`, copies that PEM bundle to `credentials/PROVIDER-ca.pem` and points the harness's gateway at the copy; a later run with the flag replaces it. It lists the provider's models to check a new key before storing it, unless `--skip-credential-check` is given, so a key the provider refuses leaves the stored one in place. |
 | Certificates | Creates the certificate authority and a serving leaf covering the gateway address and the enabled provider authorities. |
 | Configuration | Writes `config.json`. On a later run it adds a new harness and keeps every other value. It refuses when the existing configuration's image, network, gateway address or approved instructions differ from the installation. |
 | Service | Starts `sproozi service run` detached from the terminal. After a configuration or credential change it restarts the service only when no session is running; otherwise it saves the change, skips the readiness check and prints `Saved. N session(s) are running, so the service keeps its previous settings; ...`, naming `sproozi service stop --leave-running` and `sproozi service start` to apply them, and exits 0. |
@@ -73,7 +99,7 @@ service with `sproozi service stop` and `sproozi service start`.
 
 | Setting | Default |
 | --- | --- |
-| Execution deadline (`maxDuration`) | 30 minutes |
+| Execution deadline (`maxDuration`) | None: a session runs until you stop it. Set a Go duration such as `"8h"` for a default deadline on every run and resume; `run` and `resume` override it with `--max-duration`. There is no upper limit. Installations set up before this change keep the `"30m"` they were given. |
 | Worker CPU, memory, processes | 1 CPU, 1 GiB, 256 |
 | Checkpoint helper | 0.5 CPU, 512 MiB, 128 processes |
 | Network anchor | 0.1 CPU, 64 MiB, 32 processes |
@@ -81,7 +107,7 @@ service with `sproozi service stop` and `sproozi service start`.
 | Maximum checkpoint (`local.maxCheckpointBytes`) | 32 MiB; it also bounds the workspace's expanded Git objects at `run`. The highest value home accepts is 64 MiB. |
 | Retained checkpoint storage (`local.retainedBytes`) | 256 MiB; at least twice the maximum checkpoint |
 | Model | None: each harness uses its own default model unless `--model` names one |
-| Model allowance | 200,000 accounted tokens |
+| Model allowance | No limit; usage is still counted. Set `allowances.model.inference.units` to `{"bounded": true, "value": N}` for one. A bound must be positive; leave an allowance out to forbid its capability |
 | Monetary allowance | Unbounded; a bound needs administrator pricing |
 | External services | Model inference only |
 | First gateway port | 18443; each further harness uses the next free port |
@@ -89,7 +115,11 @@ service with `sproozi service stop` and `sproozi service start`.
 
 Setup never rewrites these values in an existing `config.json`, so an
 existing installation keeps its checkpoint and retained limits until you
-raise them. When a workspace exceeds the
+raise them. One exception: a model allowance still at the earlier default of
+200,000 units becomes no limit
+([ADR 0051](../adr/0051-interactive-sessions-may-run-without-a-model-budget.md)).
+A session without a model limit can't move to a Kubernetes cluster, whose
+ceilings need one. When a workspace exceeds the
 limit, `run` names the size and `local.maxCheckpointBytes`.
 
 The image, network, gateway address and approved instructions bind retained
@@ -107,6 +137,7 @@ network, gateway address, limits, allowances and certificate authority.
 | --- | --- | --- | --- |
 | `codex` | `local` when first, otherwise `local-codex` | `https://api.openai.com` | Key file `credentials/openai`; `--token` stores a sign-in token there; `--chatgpt` keeps a ChatGPT plan sign-in in `credentials/chatgpt-session.json`; `--sign-in` uses Codex's own sign-in in its login volume |
 | `claude-code` | `local` when first, otherwise `local-claude` | `https://api.anthropic.com` | Key file `credentials/anthropic`; `--token` stores a sign-in token there; `--sign-in` uses Claude Code's own sign-in in its login volume |
+| `copilot` | `local` when first, otherwise `local-copilot` | With a key, `https://api.openai.com`; with `--token` or `--sign-in`, GitHub's Copilot service, `https://api.individual.githubcopilot.com` | With a key, key file `credentials/openai`; `--token` stores a GitHub token in `credentials/copilot`; `--sign-in` uses Copilot's own sign-in in its login volume |
 
 `--provider-url` and `--provider-ca-file` select a private HTTPS provider
 endpoint for the harness being added. The CA bundle is public, so its source
@@ -119,6 +150,32 @@ key, `token` for a sign-in token the gateway sends as a bearer (with
 Anthropic's OAuth beta header for Claude Code), or `chatgpt` for a ChatGPT plan
 sign-in the gateway refreshes
 ([ADR 0047](../adr/0047-harnesses-sign-in-to-their-own-model-providers.md)).
+The gateway refreshes a ChatGPT sign-in with `auth.openai.com`: it never
+follows a redirect and doesn't use `--provider-ca-file`
+([ADR 0069](../adr/0069-a-failed-chatgpt-refresh-is-remembered.md)).
+
+The gateway's own connections, to providers, the refresh, GitHub, MCP servers
+and a configured Kubernetes API, use `HTTPS_PROXY`, `HTTP_PROXY` and
+`NO_PROXY`, or their lower-case forms, by Go's rules
+([ADR 0075](../adr/0075-gateway-connections-use-the-standard-proxy-variables.md)).
+The service reads them from the environment of the command that started it,
+such as `sproozi service start` or setup, and keeps them until it restarts; a
+variable exported later in another shell has no effect.
+`sproozi service status` and `sproozi doctor` show the proxy in effect by
+scheme, host and port, and `doctor` says when the current shell's variables
+would give a restarted service another one. The service does not start when a
+value can't be used exactly, such as a SOCKS proxy; the reasons and messages are
+in [gateway proxy settings](required-secrets-and-config.md#gateway-proxy-settings).
+`sproozi init`'s provider check takes the same path as the gateway. A
+debugging proxy whose CA is in your keychain reads every provider key it
+carries; see [security hardening](security-hardening.md#outgoing-proxy).
+
+The gateway connects to a provider as the Kubernetes gateway does: it waits up
+to 4 minutes 50 seconds for the provider's response headers, gives up on a
+connection that takes longer than 30 seconds to open, and uses HTTP/2 when the
+provider offers it. A GitHub or GitHub App token call ends after 4 minutes 50
+seconds. See
+[long model calls](../guides/model-provider-auth.md#long-model-calls).
 
 With `--sign-in` the configuration has no `providerTokenFile`, and the agent
 receives no placeholder key. Its sign-in lives in a persistent Docker volume,
@@ -165,9 +222,89 @@ verifies upstream providers.
 
 A missing or unreadable authority key, or a lost `pki/state.json`, stops
 renewal and new launches; it never creates a replacement automatically. After a
-switch, the service checks its own listeners against the new trust before
-it retires the previous authority. `certificates replace-ca` creates a new
-authority, trusts only it and destroys every older key.
+switch, the service checks its own listeners against the new trust before it
+retires the previous authority. `certificates replace-ca` creates a new
+authority, trusts only it and destroys every older key. It refuses while a
+session is active or a container still runs on the installation's network,
+because those would lose trust in the gateway. A retired authority's key, a
+superseded serving certificate's key, or the files of an authority an
+interrupted command created but never recorded, are destroyed at the
+service's next start or check.
+
+A `pki/state.json` that no [rotation phase](../../GLOSSARY.md#rotation-phase)
+describes, or an authority certificate, trusted or kept as history, that is
+not the one it records, is refused with an error that names what is wrong and
+begins `pki: corrupt state:` or `pki: certificate authority files do not match
+state:`. `sproozi certificates status` and `sproozi doctor` print it; the
+service will not start, and a running service logs `Failed to maintain
+gateway certificate` with it every minute, keeps serving its current
+certificate until it expires without renewing it, and refuses new launches.
+Every certificate command but `replace-ca` refuses the store and changes
+nothing. Restore `pki` from a backup, or run `sproozi certificates
+replace-ca`: it numbers the new authority after every generation in the record
+or the directory, retires all of them, destroys every earlier authority and
+serving key and keeps earlier certificates as history. It refuses only a
+`state.json` it cannot parse, or one written by a different record version.
+
+A trusted authority's key is read only by the step that uses it. The service's
+check also reports, after renewing the certificate and writing the trust
+bundle, a trusted key that is unreadable (`pki: certificate authority key:
+generation N key ca-N.key is unreadable: <cause>`, for example a key other
+users can read) or does not match its certificate (`… does not match its
+certificate: <cause>`), and a retired key or stray file it could not remove
+(`pki: destroy retired keys: <cause>`). Neither stops the service: it starts,
+or carries on, serving the renewed certificate and advancing a rotation as
+usual, and logs, at start and on every check until the cause is gone:
+
+```text
+Failed to finish gateway certificate store cleanup err="<report>"
+```
+
+For a key report, fix the key file's owner and mode (owned by you, mode
+`0600`); if the key is lost or is not the authority's, run `sproozi
+certificates replace-ca`. For a removal report, remove the entry it names; it
+is not a file Sproozi wrote in that form, such as a directory with a key's
+name. A missing serving key is reported the same way (`… key ca-N.key is
+missing; the next renewal will fail: recover it, or replace the CA`), so you
+hear while the certificate is still valid. A trusted key that is broken
+still fails the step that needs it: renewing from it, switching to it, or
+retiring the authority before it, which would otherwise destroy the last key
+that works. Each fails with `pki: serving CA key unavailable; recover it or
+replace the CA: generation N key ca-N.key: <cause>`, where the cause is that
+it cannot be read, `pki: one PKCS#8 private key required`, or `pki: private
+key does not match certificate`. `sproozi certificates status` and `sproozi
+doctor` do not show these reports yet; they appear only in the service log.
+
+`pki/state.json` is read only up to 64 KiB. A rotation or `replace-ca` starts
+only while the record leaves 1024 bytes below that, so a rotation it starts
+can always finish or be undone. After several hundred generations one is
+refused, before anything is written, with `pki: refusing to prepare: the
+record is N bytes, and starting it needs 1024 bytes below the 65536 bytes
+load reads` (or `replace`). The store then keeps working with its current
+authority until that authority expires, renewing the certificate as usual,
+but cannot rotate. A change of harnesses or inspected hosts that would grow
+the record into those 1024 bytes is refused the same way, before a
+certificate is issued (`pki: refusing to change the serving names: … the
+serving names list does not fit`): the service keeps its current certificate,
+which is not renewed until the names list shrinks again. The history cannot be shortened in
+place, and no command starts a new local authority yet: `sproozi init`
+refuses an installation whose authority state is missing. `replace-ca` on a
+refused record also refuses, naming
+the cause, when a stray `ca-N` file or a generation id in `state.json` would
+number the new authority beyond that size: remove the stray file, or correct
+or restore `state.json`, and run it again. An interrupted `replace-ca` on a
+refused record, run again, ends with a valid store and every earlier key
+destroyed, but numbered one higher than an uninterrupted run, keeping the
+interrupted attempt's certificate as a retired generation.
+
+These checks find damage and mistakes. They cannot authenticate the record:
+whoever can write `pki/state.json` can write every file beside it, and the
+directory's private permissions are what protect it. Two consequences of an
+edit to `state.json` alone: from a replaced store (generation 1 retired, 2
+serving), un-retiring generation 1 and recording a switched rotation from 1 to
+2 loads, and the next check puts the retired authority's certificate back in
+the trust bundle; and marking a generation retired makes the next check
+destroy its key, without a retirement or the service's consumer check.
 
 ## Supported platforms
 

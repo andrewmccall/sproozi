@@ -25,14 +25,14 @@ ENV PATH="/opt/git/bin:${PATH}"
 # the repository root so hack/clients is in the context.
 COPY hack/clients/ /opt/sproozi-clients/
 RUN sh /opt/sproozi-clients/install.sh codex
-RUN case "$TARGETARCH" in \
-      amd64) expected=7721f265e18709862655affba5343e85e1980639395d5754473dafaadcaa69e3 ;; \
-      arm64) expected=420e6110e3ba7ee5a3927b5af868d18df17aae36b720529ffa4e9e945aa95450 ;; \
-      *) exit 1 ;; \
-    esac; \
+# hack/demo/kubectl.sha256 holds the only copy of kubectl's checksums.
+COPY hack/demo/kubectl.sha256 /tmp/kubectl.sha256
+RUN expected="$(awk -v path="$KUBECTL_VERSION/linux/$TARGETARCH/kubectl" '$2 == path { print $1 }' /tmp/kubectl.sha256)"; \
+    [ -n "$expected" ] || { echo "No pinned kubectl checksum for $KUBECTL_VERSION/linux/$TARGETARCH in hack/demo/kubectl.sha256" >&2; exit 1; }; \
     curl --fail --location --output /usr/local/bin/kubectl "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/$TARGETARCH/kubectl" \
     && printf '%s  %s\n' "$expected" /usr/local/bin/kubectl | sha256sum --check --status \
-    && chmod 0755 /usr/local/bin/kubectl
+    && chmod 0755 /usr/local/bin/kubectl \
+    && rm /tmp/kubectl.sha256
 RUN case "$TARGETARCH" in \
       amd64) expected=a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112 ;; \
       arm64) expected=73ea440ecad9c9e284429997ee6f93577bc6f7bc6fba357ef62c53ad8fb641a5 ;; \

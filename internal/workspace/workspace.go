@@ -13,7 +13,6 @@ package workspace
 
 import (
 	"archive/tar"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -30,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 )
 
@@ -55,6 +55,8 @@ type manifest struct {
 	Exclude string  `json:"exclude"`
 	Bundle  entry   `json:"bundle"`
 	Files   []entry `json:"files"`
+	// Omitted is what CaptureStopped left out; restore only reads it.
+	Omitted *Omissions `json:"omitted,omitempty"`
 }
 type gitRunner struct {
 	home     string
@@ -72,17 +74,6 @@ var ErrUnbornRepository = errors.New("workspace: the repository has no commits")
 // of an ordinary Git repository.
 var ErrNotRepository = errors.New("workspace: ordinary Git directory required")
 
-type boundedBuffer struct {
-	bytes.Buffer
-	limit int64
-}
-
-func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if int64(len(p)) > b.limit-int64(b.Len()) {
-		return 0, ErrByteLimit
-	}
-	return b.Buffer.Write(p)
-}
 func (g gitRunner) run(ctx context.Context, root string, args ...string) ([]byte, error) {
 	base := make([]string, 0, 20+len(args))
 	base = append(base, "-c", "core.hooksPath="+os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.attributesFile="+os.DevNull, "-c", "core.autocrlf=false", "-c", "core.fileMode=true", "-c", "core.longpaths=true", "-c", "core.ignoreCase=false", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true")
@@ -92,11 +83,17 @@ func (g gitRunner) run(ctx context.Context, root string, args ...string) ([]byte
 	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
 	cmd.Dir = root
 	cmd.Env = append(gitPlatformEnvironment(), "PATH="+os.Getenv("PATH"), "HOME="+g.home, "XDG_CONFIG_HOME="+g.home, "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_AUTHOR_NAME=Sproozi", "GIT_AUTHOR_EMAIL=checkpoint@invalid", "GIT_COMMITTER_NAME=Sproozi", "GIT_COMMITTER_EMAIL=checkpoint@invalid")
-	out := &boundedBuffer{limit: g.limit}
-	stderr := &boundedBuffer{limit: 4096}
+	out := &boundedio.Buffer{Max: g.limit}
+	stderr := &boundedio.Buffer{Max: 4096, Truncate: true}
 	cmd.Stdout = out
 	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if out.Exceeded() {
+		// The output stopped at the limit, so Git may also have failed on the
+		// closed pipe: the limit is the cause.
+		return nil, fmt.Errorf("workspace: git %s output: %w", args[0], ErrByteLimit)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("workspace: git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
 	return out.Bytes(), nil
@@ -243,7 +240,8 @@ func inspect(root string) error {
 // sourceEntry inspects only selected paths and their parents. Excluded ignored
 // sockets, symlinks and nested repositories are never traversed or transferred.
 // The caller has stopped all writers, so validated parents cannot change during
-// the subsequent read. Missing working paths represent tracked deletions.
+// the subsequent read. Missing working paths represent tracked deletions. An
+// entry refused for its own type or place is a *refusal.
 func sourceEntry(root, relative string) (os.FileInfo, error) {
 	base, err := os.Lstat(root)
 	if err != nil || !base.IsDir() || base.Mode()&os.ModeSymlink != 0 {
@@ -268,15 +266,24 @@ func sourceEntry(root, relative string) (os.FileInfo, error) {
 		if inspectErr != nil {
 			return nil, inspectErr
 		}
-		if entryVolume != volume || entryReparse || info.Mode()&(os.ModeSymlink|os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
-			return nil, fmt.Errorf("workspace: unsupported selected path %q", relative)
-		}
-		if i < len(parts)-1 && !info.IsDir() || !info.IsDir() && !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("workspace: unsupported selected file type %q", relative)
+		last := i == len(parts)-1
+		switch {
+		case info.Mode()&os.ModeSymlink != 0 && last:
+			return nil, &refusal{relative, reasonLink}
+		case info.Mode()&os.ModeSymlink != 0:
+			return nil, &refusal{relative, reasonBelowLink}
+		case entryVolume != volume || entryReparse:
+			return nil, &refusal{relative, reasonMount}
+		case info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0:
+			return nil, &refusal{relative, reasonPermissions}
+		case !last && !info.IsDir() || !info.IsDir() && !info.Mode().IsRegular():
+			return nil, &refusal{relative, reasonSpecial}
 		}
 		if info.IsDir() && current != filepath.Join(root, ".git") {
-			if _, err := os.Lstat(filepath.Join(current, ".git")); err == nil {
-				return nil, errors.New("workspace: selected nested repository unsupported")
+			if _, err := os.Lstat(filepath.Join(current, ".git")); err == nil && last {
+				return nil, &refusal{relative, reasonNested}
+			} else if err == nil {
+				return nil, &refusal{relative, reasonInNested}
 			} else if !os.IsNotExist(err) {
 				return nil, err
 			}
@@ -295,10 +302,13 @@ func sourceEntry(root, relative string) (os.FileInfo, error) {
 // Capture applies .gitignore files and .git/info/exclude but no core.excludesFile;
 // use CaptureLocal for a workspace on the user's own machine.
 func Capture(ctx context.Context, root string, selectedIgnored []string, maxBytes int64) ([]byte, error) {
-	return capture(ctx, root, selectedIgnored, "", maxBytes)
+	return capture(ctx, root, selectedIgnored, "", maxBytes, nil)
 }
 
-func capture(ctx context.Context, root string, selectedIgnored []string, excludes string, maxBytes int64) ([]byte, error) {
+// capture fails on a working-tree entry it refuses, or, when omitted is not
+// nil, leaves it out and records it there and in the archive.
+func capture(ctx context.Context, root string, selectedIgnored []string, excludes string, maxBytes int64,
+	omitted *Omissions) ([]byte, error) {
 	if err := ValidateIgnoredPaths(selectedIgnored); err != nil {
 		return nil, err
 	}
@@ -380,11 +390,14 @@ func capture(ctx context.Context, root string, selectedIgnored []string, exclude
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	entries, files, total, err := captureWorkingFiles(run, root, selectedIgnored, maxBytes)
+	entries, files, total, err := captureWorkingFiles(run, root, selectedIgnored, maxBytes, omitted)
 	if err != nil {
 		return nil, err
 	}
 	m.Files = entries
+	if omitted != nil && omitted.Count > 0 {
+		m.Omitted = omitted
+	}
 	if err = checkObjects(ctx, g, repo, maxBytes-total); err != nil {
 		return nil, err
 	}
@@ -511,13 +524,16 @@ func encode(m manifest, bundle []byte, files [][]byte, max int64) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	out := &boundedBuffer{limit: max}
+	out := &boundedio.Buffer{Max: max}
 	tw := tar.NewWriter(out)
 	write := func(name string, b []byte) error {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(b)), Typeflag: tar.TypeReg, Format: tar.FormatUSTAR}); err != nil {
-			return err
+		err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(b)), Typeflag: tar.TypeReg, Format: tar.FormatUSTAR})
+		if err == nil {
+			_, err = tw.Write(b)
 		}
-		_, err := tw.Write(b)
+		if out.Exceeded() {
+			return ErrByteLimit
+		}
 		return err
 	}
 	if err = write("manifest.json", meta); err != nil {
@@ -531,7 +547,9 @@ func encode(m manifest, bundle []byte, files [][]byte, max int64) ([]byte, error
 			return nil, err
 		}
 	}
-	if err = tw.Close(); err != nil {
+	if err = tw.Close(); out.Exceeded() {
+		return nil, ErrByteLimit
+	} else if err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
@@ -560,7 +578,10 @@ func checkIndexLayout(run func(...string) ([]byte, error)) error {
 	return nil
 }
 
-func captureWorkingFiles(run func(...string) ([]byte, error), root string, selectedIgnored []string, maxBytes int64) ([]entry, [][]byte, int64, error) {
+// captureWorkingFiles reads the index's and the untracked working files, and
+// the selected ignored ones. omitted is as for capture.
+func captureWorkingFiles(run func(...string) ([]byte, error), root string, selectedIgnored []string, maxBytes int64,
+	omitted *Omissions) ([]entry, [][]byte, int64, error) {
 	var entries []entry
 	names, err := run("ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	if err != nil {
@@ -574,6 +595,7 @@ func captureWorkingFiles(run func(...string) ([]byte, error), root string, selec
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	lost := map[string]bool{}
 	for _, name := range selectedIgnored {
 		if !validPath(name) {
 			return nil, nil, 0, fmt.Errorf("workspace: invalid ignored path %q", name)
@@ -589,6 +611,14 @@ func captureWorkingFiles(run func(...string) ([]byte, error), root string, selec
 			}
 		}
 		if !match {
+			if omitted != nil {
+				// A stop keeps a selection that is no longer ignored as any
+				// other working file, and leaves anything else out.
+				if !selected[name] {
+					selected[name], lost[name] = true, true
+				}
+				continue
+			}
 			info, statErr := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
 			switch {
 			case os.IsNotExist(statErr):
@@ -609,28 +639,30 @@ func captureWorkingFiles(run func(...string) ([]byte, error), root string, selec
 		ordered = append(ordered, name)
 	}
 	slices.Sort(ordered)
+	// The index's paths are portable (checkTree), so of an untracked path
+	// and an index path that alias each other, the untracked one is refused.
 	aliases := map[string]string{}
-	files := make([][]byte, 0, len(ordered))
-	total := int64(0)
-	for _, name := range ordered {
-		if !validPath(name) {
-			return nil, nil, 0, fmt.Errorf("workspace: invalid file path %q", name)
-		}
+	for name := range indexModes {
 		if err = recordPortablePath(aliases, name); err != nil {
 			return nil, nil, 0, err
 		}
-		file := filepath.Join(root, filepath.FromSlash(name))
-		info, err := sourceEntry(root, name)
-		if err != nil {
+	}
+	files := make([][]byte, 0, len(ordered))
+	total := int64(0)
+	for _, name := range ordered {
+		var info os.FileInfo
+		if lost[name] {
+			err = &refusal{name, reasonSelection}
+		} else {
+			info, err = workingEntry(root, name, aliases, indexModes)
+		}
+		if err = omitted.leaveOut(err); err != nil {
 			return nil, nil, 0, err
 		}
 		if info == nil {
 			continue
 		}
-		if !info.Mode().IsRegular() {
-			return nil, nil, 0, fmt.Errorf("workspace: nonregular selected file %q", name)
-		}
-		b, err := readBounded(file, maxBytes-total)
+		b, err := readBounded(filepath.Join(root, filepath.FromSlash(name)), maxBytes-total)
 		if err != nil {
 			return nil, nil, 0, err
 		}
@@ -641,6 +673,35 @@ func captureWorkingFiles(run func(...string) ([]byte, error), root string, selec
 		files = append(files, b)
 	}
 	return entries, files, total, nil
+}
+
+// workingEntry checks one name Git listed for capture. It is nil, with no
+// error, for a tracked file deleted from the working tree. An accepted
+// untracked name is recorded in aliases. Git lists an untracked nested
+// repository as its directory with a trailing slash.
+func workingEntry(root, name string, aliases map[string]string, indexModes map[string]int64) (os.FileInfo, error) {
+	if directory, ok := strings.CutSuffix(name, "/"); ok && validPath(directory) {
+		if _, err := sourceEntry(root, directory); err != nil {
+			return nil, err
+		}
+		return nil, &refusal{directory, reasonSpecial}
+	}
+	if !validPath(name) {
+		return nil, &refusal{name, reasonName}
+	}
+	info, err := sourceEntry(root, name)
+	if err != nil || info == nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, &refusal{name, reasonSpecial}
+	}
+	if _, tracked := indexModes[name]; !tracked {
+		if err = recordPortablePath(aliases, name); err != nil {
+			return nil, &refusal{name, reasonAlias}
+		}
+	}
+	return info, nil
 }
 
 func capturedIndexModes(run func(...string) ([]byte, error)) (map[string]int64, error) {

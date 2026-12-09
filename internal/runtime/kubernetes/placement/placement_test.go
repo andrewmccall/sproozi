@@ -11,9 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +25,10 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	runtimekube "github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
+	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -45,8 +50,19 @@ const fixtureMax = int64(8 << 20)
 const fixtureRuntimeName = "native"
 const fixtureTypeKey = "type"
 
+// fixtureWorker is the run's ServiceAccount the controller records.
+const fixtureWorker = "approved-worker"
+
 // fixtureTemplate is the managed template the fixtures register against.
 const fixtureTemplate = "approved"
+const fixturePolicy = "policy"
+
+// containerStatusUnknown is the kubelet's reason for a termination it made
+// up for a container it could no longer find.
+const containerStatusUnknown = "ContainerStatusUnknown"
+
+// unknownTerminationMessage is the kubelet's message for that termination.
+const unknownTerminationMessage = "The container could not be located when the pod was terminated"
 
 func fixtureTermination(containerID string, exitCode int32) corev1.ContainerState {
 	return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
@@ -73,7 +89,7 @@ func TestWriterFenceRejectsSyntheticUnknownContainerTermination(t *testing.T) {
 	// retained, but synthetic termination carries no runtime ID or finish time.
 	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 		ExitCode: 137, Reason: "ContainerStatusUnknown",
-		Message: "The container could not be located when the pod was terminated",
+		Message: unknownTerminationMessage,
 	}}
 	if err = kube.Status().Update(t.Context(), pod); err != nil {
 		t.Fatal(err)
@@ -111,7 +127,7 @@ func TestWriterFenceRejectsSyntheticUnknownContainerTermination(t *testing.T) {
 			candidate := pod.DeepCopy()
 			candidate.Status.ContainerStatuses[0].State = fixtureTermination(candidate.Status.ContainerStatuses[0].ContainerID, 0)
 			test.mutate(candidate.Status.ContainerStatuses[0].State.Terminated)
-			if got := terminated(candidate); got != test.want {
+			if got := sandboxpod.Observe(candidate).Agent.Ended(); got != test.want {
 				t.Fatalf("writer termination=%v, want %v", got, test.want)
 			}
 		})
@@ -125,6 +141,46 @@ type admissionClient struct {
 	client.Client
 	runCreates       int
 	deferTermination bool
+	// queued leaves a created run Queued with no Pod, as a run waiting
+	// under a concurrency cap is.
+	queued bool
+	// reconcile, when set, runs after each patch of a run, as the
+	// controller's next reconcile would.
+	reconcile func(context.Context, *api.AgentRun)
+	// patchErr fails the next patch once, as a crash before it would.
+	patchErr error
+	// podRead, when set, changes each Pod a Get reads, as a Pod the
+	// kubelet or a deletion changed between reads would read.
+	podRead atomic.Pointer[func(*corev1.Pod)]
+	// runRead, when set, is called with each AgentRun a Get reads, so a
+	// test can count the reads of a wait.
+	runRead atomic.Pointer[func(*api.AgentRun)]
+	// getErr, when set, is called with each object a Get is about to read,
+	// and a non-nil result fails that Get, as an API server that cannot
+	// answer does.
+	getErr atomic.Pointer[func(client.Object) error]
+}
+
+func (c *admissionClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, options ...client.GetOption) error {
+	if fail := c.getErr.Load(); fail != nil {
+		if err := (*fail)(obj); err != nil {
+			return err
+		}
+	}
+	if err := c.Client.Get(ctx, key, obj, options...); err != nil {
+		return err
+	}
+	if pod, ok := obj.(*corev1.Pod); ok {
+		if read := c.podRead.Load(); read != nil {
+			(*read)(pod)
+		}
+	}
+	if run, ok := obj.(*api.AgentRun); ok {
+		if read := c.runRead.Load(); read != nil {
+			(*read)(run)
+		}
+	}
+	return nil
 }
 
 func (c *admissionClient) Create(ctx context.Context, obj client.Object, options ...client.CreateOption) error {
@@ -136,8 +192,15 @@ func (c *admissionClient) Create(ctx context.Context, obj client.Object, options
 		return c.Client.Create(ctx, obj, options...)
 	}
 	c.runCreates++
+	if c.queued {
+		if err := c.Client.Create(ctx, run, options...); err != nil {
+			return err
+		}
+		run.Status.Phase = api.AgentRunPhaseQueued
+		return c.Client.Status().Update(ctx, run)
+	}
 	run.Status.Phase = api.AgentRunPhaseRunning
-	run.Status.Identity = api.AgentRunIdentity{SandboxName: runtimekube.RunName(run.UID), ServiceAccountName: "approved-worker"}
+	run.Status.Identity = api.AgentRunIdentity{SandboxName: runtimekube.RunName(run.UID), ServiceAccountName: fixtureWorker}
 	if err := c.Client.Create(ctx, run, options...); err != nil {
 		return err
 	}
@@ -160,7 +223,7 @@ func admittedPod(run *api.AgentRun) *corev1.Pod {
 				runtimekube.RunNamespaceLabel: run.Namespace,
 			},
 		},
-		Spec: corev1.PodSpec{ServiceAccountName: "approved-worker"},
+		Spec: corev1.PodSpec{ServiceAccountName: fixtureWorker},
 		Status: corev1.PodStatus{
 			Phase: corev1.PodRunning,
 			ContainerStatuses: []corev1.ContainerStatus{
@@ -205,7 +268,43 @@ type protocolExecutor struct {
 	onCommand                  func(string) error
 	failQuiesce                bool
 	lostQuiesce                bool
-	captureArgs                []string
+	// turnless makes the supervisor report a first visit with no native
+	// conversation once input is gated (ADR 0032).
+	turnless bool
+	// pendingQuiesce makes the supervisor answer a quiesce with a turn
+	// still running: input stays gated and the harness keeps running.
+	pendingQuiesce bool
+	// captureErr makes the capture helper fail; captureFailures makes it
+	// fail that many times first. captureInvalid makes it return bytes that
+	// are not a checkpoint, as a captured state that does not validate.
+	captureErr      error
+	captureFailures int
+	// captureExit makes the capture helper end with that code;
+	// captureFrom runs the helper's capture on a fixture state instead.
+	captureExit    int
+	captureFrom    func(context.Context) ([]byte, error)
+	captureInvalid bool
+	captures       int
+	captureArgs    []string
+	// finishOutcome, when set, carries out finish in place of the helper
+	// ending with code 0 and the exec reporting success: it changes the Pod
+	// as the helper's end would and returns what the exec reports.
+	finishOutcome func(ctx context.Context, namespace, pod string) error
+	// logs is the native container's output, where the supervisor writes
+	// its exit report.
+	logs []byte
+	// logsErr makes reading the native container's output fail.
+	logsErr error
+}
+
+func (e *protocolExecutor) Logs(_ context.Context, _, _, container string) ([]byte, error) {
+	if container != nativeContainer {
+		return nil, errors.New("unexpected container logs")
+	}
+	if e.logsErr != nil {
+		return nil, e.logsErr
+	}
+	return e.logs, nil
 }
 
 func (e *protocolExecutor) Execute(ctx context.Context, namespace, pod, container string, args []string, input io.Reader, output, _ io.Writer) error {
@@ -215,36 +314,76 @@ func (e *protocolExecutor) Execute(ctx context.Context, namespace, pod, containe
 		}
 	}
 	if container == runtimekube.CaptureContainer {
-		switch args[1] {
-		case helperPrepareWorkspace:
-			if slices.Contains(args, "--instruction-digest") {
-				return errors.New("initial workspace restore cannot accept resume-only instructions")
-			}
-			data, err := io.ReadAll(input)
-			if err != nil || string(data) != string(e.initial) {
-				return errors.New("invalid initial input")
-			}
-			return json.NewEncoder(output).Encode(checkpoint.Metadata{Harness: harness.NativeCodex, SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Bytes: len(data)})
-		case helperPrepare:
-			data, err := io.ReadAll(input)
-			if err != nil || string(data) != string(e.data) {
-				return errors.New("invalid input")
-			}
-			return json.NewEncoder(output).Encode(e.meta)
-		case helperCapture:
-			e.captureArgs = append([]string(nil), args...)
-			_, err := output.Write(e.data)
+		if handled, err := e.helper(ctx, namespace, pod, args, input, output); handled {
 			return err
-		case helperFinish:
-			e.finishes++
-			var actual corev1.Pod
-			if err := e.kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: pod}, &actual); err != nil {
-				return err
-			}
-			actual.Status.ContainerStatuses[1].State = fixtureTermination(actual.Status.ContainerStatuses[1].ContainerID, 0)
-			return e.kube.Status().Update(ctx, &actual)
 		}
 	}
+	return e.supervisor(ctx, namespace, pod, args, output)
+}
+
+// helper answers the fixed capture helper's commands, and reports false for
+// any other command.
+func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, args []string, input io.Reader, output io.Writer) (bool, error) {
+	switch args[1] {
+	case helperPrepareWorkspace:
+		if slices.Contains(args, "--instruction-digest") {
+			return true, errors.New("initial workspace restore cannot accept resume-only instructions")
+		}
+		data, err := io.ReadAll(input)
+		if err != nil || string(data) != string(e.initial) {
+			return true, errors.New("invalid initial input")
+		}
+		return true, json.NewEncoder(output).Encode(checkpoint.Metadata{Harness: e.meta.Harness, SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Bytes: len(data)})
+	case helperPrepare:
+		data, err := io.ReadAll(input)
+		if err != nil || string(data) != string(e.data) {
+			return true, errors.New("invalid input")
+		}
+		return true, json.NewEncoder(output).Encode(e.meta)
+	case helperCapture:
+		e.captureArgs = append([]string(nil), args...)
+		e.captures++
+		if e.captureErr != nil {
+			return true, e.captureErr
+		}
+		if e.captureFailures > 0 {
+			e.captureFailures--
+			return true, errors.New("capture helper failed")
+		}
+		if e.captureInvalid {
+			_, err := output.Write([]byte(`{"version":2,"harness":"codex"}`))
+			return true, err
+		}
+		if e.captureExit != 0 {
+			return true, exitStatus(e.captureExit)
+		}
+		if e.captureFrom != nil {
+			data, err := e.captureFrom(ctx)
+			if err != nil {
+				return true, exitStatus(checkpoint.CaptureExitCode(err))
+			}
+			_, err = output.Write(data)
+			return true, err
+		}
+		_, err := output.Write(e.data)
+		return true, err
+	case helperFinish:
+		e.finishes++
+		if e.finishOutcome != nil {
+			return true, e.finishOutcome(ctx, namespace, pod)
+		}
+		var actual corev1.Pod
+		if err := e.kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: pod}, &actual); err != nil {
+			return true, err
+		}
+		actual.Status.ContainerStatuses[1].State = fixtureTermination(actual.Status.ContainerStatuses[1].ContainerID, 0)
+		return true, e.kube.Status().Update(ctx, &actual)
+	}
+	return false, nil
+}
+
+// supervisor answers the native supervisor's commands.
+func (e *protocolExecutor) supervisor(ctx context.Context, namespace, pod string, args []string, output io.Writer) error {
 	switch args[1] {
 	case string(harness.NativeActivate):
 		if !e.skipActivate {
@@ -259,6 +398,10 @@ func (e *protocolExecutor) Execute(ctx context.Context, namespace, pod, containe
 	case string(harness.NativeQuiesce):
 		if e.failQuiesce {
 			return errors.New("native completed turn remains unavailable")
+		}
+		if e.pendingQuiesce {
+			return json.NewEncoder(output).Encode(harness.NativeReply{Op: harness.NativeQuiesce, State: e.state,
+				ThreadID: fixtureThread, Waiting: "the native turn to complete"})
 		}
 		e.state = harness.NativeStopped
 		var actual corev1.Pod
@@ -275,6 +418,13 @@ func (e *protocolExecutor) Execute(ctx context.Context, namespace, pod, containe
 	case string(harness.NativeStatus):
 	default:
 		return errors.New("unexpected command")
+	}
+	if e.turnless {
+		reply := map[string]any{"op": args[1], "state": e.state}
+		if e.state == harness.NativeStopping || e.state == harness.NativeStopped {
+			reply["turnless"] = true
+		}
+		return json.NewEncoder(output).Encode(reply)
 	}
 	thread := fixtureThread
 	if e.initial != nil && (e.state == harness.NativePrepared || args[1] == string(harness.NativeActivate)) {
@@ -357,7 +507,7 @@ func TestMoveStopWaitsForNativeTurnBeforeGatewayRevocationAndSeal(t *testing.T) 
 		if err != nil {
 			return err
 		}
-		if !terminated(pod) {
+		if !sandboxpod.Observe(pod).Agent.Ended() {
 			return errors.New("seal preceded actual writer stop")
 		}
 		events = append(events, "seal")
@@ -515,7 +665,9 @@ func TestStoppingRetryReusesDurableQuietHandoffAfterCaptureFailure(t *testing.T)
 func approvedRuntime() *api.AgentRuntime {
 	security := &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false), ReadOnlyRootFilesystem: ptr.To(true), RunAsNonRoot: ptr.To(true), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}}
 	c := corev1.Container{Name: nativeContainer, Image: "example/native@sha256:" + strings.Repeat("a", 64), SecurityContext: security, Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}}
-	return &api.AgentRuntime{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: fixtureRuntimeName}, Spec: api.AgentRuntimeSpec{ClientConfig: api.RuntimeClientConfig{Harness: "codex"}, WorkloadContainers: []string{nativeContainer}, PodTemplate: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{c}, AutomountServiceAccountToken: ptr.To(false), SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(65532))}}}}}
+	helper := *c.DeepCopy()
+	helper.Name = sandboxpod.CaptureContainer
+	return &api.AgentRuntime{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: fixtureRuntimeName}, Spec: api.AgentRuntimeSpec{ClientConfig: api.RuntimeClientConfig{Harness: "codex"}, WorkloadContainers: []string{nativeContainer}, PodTemplate: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{c, helper}, AutomountServiceAccountToken: ptr.To(false), SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(65532))}}}}}
 }
 func fixtureArtifact(t *testing.T) ([]byte, checkpoint.Metadata) {
 	return fixtureArtifactKind(t, harness.NativeCodex)
@@ -531,14 +683,21 @@ type builtArtifact struct {
 
 // fixtureArtifacts caches each native kind's fixture checkpoint. Its Git
 // capture is slow, so each kind is built once per test binary.
-var fixtureArtifacts sync.Map // harness.NativeKind -> *builtArtifact
+var fixtureArtifacts sync.Map // kind and note -> *builtArtifact
 
 func fixtureArtifactKind(t *testing.T, kind harness.NativeKind) ([]byte, checkpoint.Metadata) {
 	t.Helper()
-	value, _ := fixtureArtifacts.LoadOrStore(kind, &builtArtifact{})
+	return cachedFixtureArtifact(t, kind, "fixture\n")
+}
+
+// cachedFixtureArtifact builds, once per test binary, a kind's checkpoint
+// whose workspace note holds note, so a test can tell two checkpoints apart.
+func cachedFixtureArtifact(t *testing.T, kind harness.NativeKind, note string) ([]byte, checkpoint.Metadata) {
+	t.Helper()
+	value, _ := fixtureArtifacts.LoadOrStore(string(kind)+"/"+note, &builtArtifact{})
 	a := value.(*builtArtifact)
 	a.once.Do(func() {
-		a.data, a.meta = buildFixtureArtifactKind(t, kind)
+		a.data, a.meta = buildFixtureArtifactKind(t, kind, note)
 		a.built = true
 	})
 	if !a.built {
@@ -547,9 +706,9 @@ func fixtureArtifactKind(t *testing.T, kind harness.NativeKind) ([]byte, checkpo
 	return bytes.Clone(a.data), a.meta
 }
 
-func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind) ([]byte, checkpoint.Metadata) {
+func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note string) ([]byte, checkpoint.Metadata) {
 	t.Helper()
-	repo := t.TempDir()
+	repo := testutil.PrivateDir(t)
 	git := func(args ...string) {
 		t.Helper()
 		c := exec.Command("git", args...)
@@ -560,12 +719,12 @@ func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind) ([]byte, ch
 		}
 	}
 	git("init", "--quiet", "--template=", "-b", "main")
-	if err := os.WriteFile(filepath.Join(repo, "note"), []byte("fixture\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "note"), []byte(note), 0600); err != nil {
 		t.Fatal(err)
 	}
 	git("add", ".")
 	git("commit", "--quiet", "-m", "Fixture")
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	rollout := `{"type":"session_meta","payload":{"id":"01a126e8-288d-7350-9b52-627e16048343","cli_version":"0.161.0","cwd":"/workspace"}}
 {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Approved immutable instructions"}]}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture"}}
@@ -613,17 +772,23 @@ func setupKind(t *testing.T, kind harness.NativeKind) (*Placement, *admissionCli
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	template := &api.AgentTemplate{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: fixtureTemplate, Annotations: map[string]string{registry.ManagedTemplateAnnotation: "true"}}, Spec: api.AgentTemplateSpec{Instructions: fixtureInstruction, PolicyRef: api.AgentPolicyReference{Name: "policy"}, RuntimeRef: api.AgentRuntimeReference{Name: fixtureRuntimeName}}}
-	policy := &api.AgentPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "policy"}, Spec: api.AgentPolicySpec{AllowedCapabilities: []api.CapabilityKind{api.CapabilityModelInference}, MaxExecutionDuration: metav1.Duration{Duration: time.Hour}}}
+	template := &api.AgentTemplate{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: fixtureTemplate, Annotations: map[string]string{registry.ManagedTemplateAnnotation: "true"}}, Spec: api.AgentTemplateSpec{Instructions: fixtureInstruction, PolicyRef: api.AgentPolicyReference{Name: fixturePolicy}, RuntimeRef: api.AgentRuntimeReference{Name: fixtureRuntimeName}}}
+	policy := &api.AgentPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: fixturePolicy}, Spec: api.AgentPolicySpec{AllowedCapabilities: []api.CapabilityKind{api.CapabilityModelInference}, MaxExecutionDuration: metav1.Duration{Duration: time.Hour}}}
 	nativeRuntime := approvedRuntime()
 	nativeRuntime.Spec.ClientConfig.Harness = string(kind)
 	kube := &admissionClient{Client: fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.AgentRun{}, &corev1.Pod{}).WithObjects(template, policy, nativeRuntime).Build()}
 	a := map[string]session.Allowance{string(api.CapabilityModelInference): {Units: session.Limit{Bounded: true, Value: 100}, CostMicros: session.Limit{Bounded: true, Value: 1000}}}
-	p, err := Open(Config{Harness: kind, Kube: kube, RESTConfig: &rest.Config{Host: "https://fixture.invalid"}, Namespace: fixtureNamespace, TemplateName: fixtureTemplate, Principal: "developer", Directory: filepath.Join(t.TempDir(), "profile"), Name: "remote", InstructionDigest: registry.InstructionsDigest(fixtureInstruction), Allowances: a, MaxDuration: time.Hour, MaxCheckpointBytes: fixtureMax})
+	p, err := Open(Config{Harness: kind, Kube: kube, RESTConfig: &rest.Config{Host: "https://fixture.invalid"}, Namespace: fixtureNamespace, TemplateName: fixtureTemplate, Principal: "developer", Directory: filepath.Join(testutil.PrivateDir(t), "profile"), Name: "remote", InstructionDigest: registry.InstructionsDigest(fixtureInstruction), Allowances: a, MaxDuration: time.Hour, MaxCheckpointBytes: fixtureMax})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
+	// An opened placement waits the production bound; a helper the fixture
+	// never ends is not waited for long.
+	if p.helperEndWait != helperEndWait {
+		t.Fatalf("an opened placement waits %s for the helper's end, not %s", p.helperEndWait, helperEndWait)
+	}
+	p.helperEndWait = 300 * time.Millisecond
 	data, meta := fixtureArtifactKind(t, kind)
 	executor := &protocolExecutor{kube: kube, data: data, meta: meta, state: harness.NativePrepared}
 	p.exec = executor
@@ -956,7 +1121,7 @@ func TestDeleteRetainsPodUntilObservedTerminationAndPersistentFence(t *testing.T
 		t.Fatalf("early fence or seal: %+v %+v %v", local, r, err)
 	}
 	pod, err := p.exactPod(t.Context(), r)
-	if err != nil || pod.DeletionTimestamp.IsZero() || !running(pod, nativeContainer) ||
+	if err != nil || pod.DeletionTimestamp.IsZero() || !sandboxpod.Observe(pod).Agent.Running ||
 		!slices.Contains(pod.Finalizers, runtimekube.ManagedWriterFenceFinalizer) {
 		t.Fatalf("delete lost writer observation: %+v %v", pod, err)
 	}
@@ -1093,7 +1258,7 @@ func TestOldPartialPreparationObservesAndCancelsWithoutHelperOrAdmission(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	ceilings, err := p.liveProfile(t.Context(), l)
+	ceilings, err := p.liveProfileInput(t.Context(), l, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1102,7 +1267,7 @@ func TestOldPartialPreparationObservesAndCancelsWithoutHelperOrAdmission(t *test
 		t.Fatal(err)
 	}
 	local.Reference = r.Reference
-	if err = p.save(local); err != nil {
+	if err = p.save(local, &r); err != nil {
 		t.Fatal(err)
 	}
 	run, err := p.ensureRun(t.Context(), r)
@@ -1218,7 +1383,11 @@ func TestClaudePlacementRetainsKindPinAndUsesClaudeCheckpointHome(t *testing.T) 
 	}
 }
 
-func TestClaudeCannotRecoverUnacknowledgedQuiescenceFromTerminatedContainer(t *testing.T) {
+// A stopped container never proves a completed Claude turn (ADR 0011), so a
+// resumed Claude visit whose container ended without the graceful
+// acknowledgement captures nothing: its stop keeps the checkpoint the visit
+// started from, as the Docker placement does (ADR 0038).
+func TestExitedClaudeVisitKeepsItsPreviousCheckpoint(t *testing.T) {
 	t.Parallel()
 	for _, lostReply := range []bool{false, true} {
 		name := "already-terminated"
@@ -1250,18 +1419,26 @@ func TestClaudeCannotRecoverUnacknowledgedQuiescenceFromTerminatedContainer(t *t
 					t.Fatal(err)
 				}
 			}
-			for range 2 {
-				if _, err = p.Stop(t.Context(), l, i); err == nil {
-					t.Fatal("physical termination substituted for Claude completion")
+			stopped, err := p.Stop(t.Context(), l, i)
+			if lostReply {
+				// The lost reply leaves the stop unknown; the retry finds the
+				// container ended.
+				if err == nil {
+					t.Fatal("a lost Claude acknowledgement accepted as completion")
 				}
+				stopped, err = p.Stop(t.Context(), l, i)
 			}
-			local, r, err := p.retained(t.Context(), l)
-			if err != nil || local.NativeQuiet || local.OutputDigest != "" || r.Receipt != nil || len(e.captureArgs) != 0 {
-				t.Fatalf("unacknowledged turn captured or sealed: %+v %+v %v", local, r, err)
+			if err != nil {
+				t.Fatal(err)
 			}
-			o, err := p.Abort(t.Context(), l, i)
-			if err != nil || o.State != session.PlacementStopped || o.Stopped == nil || o.Stopped.Receipt == nil {
-				t.Fatalf("forced cancellation unavailable: %+v %v", o, err)
+			if len(e.captureArgs) != 0 || stopped.Exit == nil || stopped.ThreadID != fixtureThread ||
+				stopped.CheckpointDigest != l.CheckpointDigest || stopped.Receipt == nil ||
+				!bytes.Equal(stopped.Checkpoint, data) {
+				t.Fatalf("exited Claude visit: captured %v, stopped %+v", e.captureArgs, stopped)
+			}
+			again, err := p.Stop(t.Context(), l, i)
+			if err != nil || !reflect.DeepEqual(again, stopped) {
+				t.Fatalf("stop replay: %+v %v", again, err)
 			}
 		})
 	}
@@ -1298,28 +1475,10 @@ func TestPlacementRejectsEmptyMismatchedHarnessAndForeignCheckpoint(t *testing.T
 	if err := kube.Update(t.Context(), &nativeRuntime); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.liveProfile(t.Context(), l); err == nil {
+	// The runtime rules gate a new Pod (ADR 0077), so Prepare's check refuses
+	// the changed kind.
+	if _, err := p.prepareProfile(t.Context(), l, false); err == nil {
 		t.Fatal("changed runtime kind admitted")
-	}
-}
-
-// io.Copy from a reader without WriteTo, as the exec stream does, must not
-// bypass the bound through a ReadFrom method.
-func TestBoundedOutputEnforcesItsBoundThroughCopy(t *testing.T) {
-	large := strings.Repeat("x", 200000)
-	out := &boundedOutput{max: 1024}
-	if _, err := io.Copy(out, struct{ io.Reader }{strings.NewReader(large)}); err == nil {
-		t.Fatal("output over the bound was accepted")
-	}
-	if len(out.Bytes()) > 1024 {
-		t.Fatalf("kept %d bytes over a 1024-byte bound", len(out.Bytes()))
-	}
-	errout := &boundedOutput{max: 1024, truncate: true}
-	if _, err := io.Copy(errout, struct{ io.Reader }{strings.NewReader(large)}); err != nil {
-		t.Fatal(err)
-	}
-	if len(errout.Bytes()) != 1024 {
-		t.Fatalf("truncated output kept %d bytes", len(errout.Bytes()))
 	}
 }
 
@@ -1342,5 +1501,176 @@ func TestEnsureRunNamesTheInvalidField(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "spec.task") || !strings.Contains(err.Error(), "AgentRun run-1") {
 		t.Fatalf("ensureRun error does not name the run and field: %v", err)
+	}
+}
+
+// editFixture applies edit to the stored fixture object named name.
+func editFixture[T client.Object](t *testing.T, kube client.Client, name string, object T, edit func(T)) {
+	t.Helper()
+	if err := kube.Get(t.Context(), client.ObjectKey{Namespace: fixtureNamespace, Name: name}, object); err != nil {
+		t.Fatal(err)
+	}
+	edit(object)
+	if err := kube.Update(t.Context(), object); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// launchRuntimeFaults break the runtime a launch would run on, each with the
+// reason the run's admission would give.
+var launchRuntimeFaults = map[string]struct {
+	edit   func(*api.AgentRuntime)
+	reason string
+}{
+	"managed shape": {func(rt *api.AgentRuntime) {
+		rt.Spec.PodTemplate.Spec.Containers[1].Env = []corev1.EnvVar{{Name: "LEAK", Value: "x"}}
+	}, "AgentRuntime native: cannot launch a sandbox: checkpoint helper cannot receive credentials, mounts or workload hooks"},
+	"harness": {func(rt *api.AgentRuntime) { rt.Spec.ClientConfig.Harness = string(harness.NativeClaude) },
+		`AgentRuntime native: cannot launch a sandbox: managed runtime harness "claude-code" does not match the session's harness "codex"`},
+	"template rule": {func(rt *api.AgentRuntime) { rt.Spec.PodTemplate.Spec.Containers[0].Image = "example/native:latest" },
+		`AgentRuntime native: cannot launch a sandbox: container "agent" image must be digest pinned`},
+}
+
+// A launch whose runtime cannot launch a sandbox is refused by Prepare with
+// the reason a run's admission would give (ADR 0067), before a registration
+// or AgentRun exists, and its preparation can then be ended. (Activate and
+// Attach act on a session whose Pod exists, so they do not apply the runtime
+// rules: see runtime_edit_test.go.)
+func TestPrepareRefusesARuntimeThatCannotLaunch(t *testing.T) {
+	t.Parallel()
+	for name, fault := range launchRuntimeFaults {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, kube, _, l, data := setup(t)
+			editFixture(t, kube, fixtureRuntimeName, &api.AgentRuntime{}, fault.edit)
+			_, err := p.Prepare(t.Context(), l, data)
+			var refused *session.StartRefused
+			if !errors.As(err, &refused) || refused.Reason != fault.reason {
+				t.Fatalf("Prepare error = %v, want a start refusal with reason %q", err, fault.reason)
+			}
+			if kube.runCreates != 0 {
+				t.Fatalf("refused launch created %d AgentRuns", kube.runCreates)
+			}
+			var cm corev1.ConfigMap
+			if err := kube.Get(t.Context(), client.ObjectKey{Namespace: fixtureNamespace, Name: registry.NameForRun(runName(l))}, &cm); !apierrors.IsNotFound(err) {
+				t.Fatalf("refused launch left a registration: %v", err)
+			}
+			if err := p.AbortPreparation(t.Context(), l); err != nil {
+				t.Fatalf("AbortPreparation after the refusal: %v", err)
+			}
+		})
+	}
+}
+
+// Authorization is decided before a runtime's rules are reported: a launch
+// the policy or the deadline cap denies gets the bare denial even when its
+// runtime is also broken, so a denied caller learns nothing about it.
+func TestPrepareDeniesBeforeReportingTheRuntime(t *testing.T) {
+	t.Parallel()
+	denials := map[string]func(*testing.T, *admissionClient, *session.Launch){
+		"policy": func(t *testing.T, kube *admissionClient, _ *session.Launch) {
+			editFixture(t, kube, fixturePolicy, &api.AgentPolicy{}, func(policy *api.AgentPolicy) {
+				policy.Spec.AllowedCapabilities = []api.CapabilityKind{api.CapabilityKubernetesRead}
+			})
+		},
+		"deadline cap": func(_ *testing.T, _ *admissionClient, l *session.Launch) {
+			l.Deadline = time.Now().Add(2 * time.Hour).UTC()
+		},
+		"instructions": func(t *testing.T, kube *admissionClient, _ *session.Launch) {
+			editFixture(t, kube, fixtureTemplate, &api.AgentTemplate{}, func(template *api.AgentTemplate) {
+				template.Spec.Instructions = "Other instructions"
+			})
+		},
+	}
+	for name, deny := range denials {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, kube, _, l, data := setup(t)
+			editFixture(t, kube, fixtureRuntimeName, &api.AgentRuntime{}, launchRuntimeFaults["managed shape"].edit)
+			deny(t, kube, &l)
+			_, err := p.Prepare(t.Context(), l, data)
+			var rejection *profile.Rejection
+			var refused *session.StartRefused
+			if errors.As(err, &refused) || !errors.As(err, &rejection) || rejection.Code != profile.CodeDenied {
+				t.Fatalf("Prepare error = %v, want the bare denial", err)
+			}
+		})
+	}
+}
+
+// A policy without maxExecutionDuration leaves the executor's own maxDuration
+// as the only limit on a launch's deadline.
+func TestPolicyWithoutDurationUsesExecutorLimit(t *testing.T) {
+	t.Parallel()
+	p, kube, _, l, _ := setup(t)
+	var policy api.AgentPolicy
+	if err := kube.Get(t.Context(), client.ObjectKey{Namespace: fixtureNamespace, Name: fixturePolicy}, &policy); err != nil {
+		t.Fatal(err)
+	}
+	policy.Spec.MaxExecutionDuration = metav1.Duration{}
+	if err := kube.Update(t.Context(), &policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.liveProfileInput(t.Context(), l, false); err != nil {
+		t.Fatalf("launch within the executor's limit refused: %v", err)
+	}
+	l.Deadline = time.Now().Add(2 * time.Hour).UTC()
+	var rejection *profile.Rejection
+	if _, err := p.liveProfileInput(t.Context(), l, false); !errors.As(err, &rejection) || rejection.Code != profile.CodeDenied {
+		t.Fatalf("launch past the executor's limit: err = %v, want denied", err)
+	}
+}
+
+// clearPolicyDuration removes the fixture policy's maxExecutionDuration.
+func clearPolicyDuration(t *testing.T, kube client.Client) {
+	t.Helper()
+	var policy api.AgentPolicy
+	if err := kube.Get(t.Context(), client.ObjectKey{Namespace: fixtureNamespace, Name: fixturePolicy}, &policy); err != nil {
+		t.Fatal(err)
+	}
+	policy.Spec.MaxExecutionDuration = metav1.Duration{}
+	if err := kube.Update(t.Context(), &policy); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Either cap, the executor's maxDuration or the policy's
+// maxExecutionDuration, denies a launch with no deadline (ADR 0056).
+func TestCapDeniesLaunchWithoutDeadline(t *testing.T) {
+	t.Parallel()
+	for name, executorCap := range map[string]time.Duration{"executor": time.Hour, "policy": 0} {
+		t.Run(name, func(t *testing.T) {
+			p, kube, _, l, _ := setup(t)
+			p.config.MaxDuration = executorCap
+			if executorCap > 0 {
+				clearPolicyDuration(t, kube)
+			}
+			l.Deadline = time.Time{}
+			var rejection *profile.Rejection
+			if _, err := p.liveProfileInput(t.Context(), l, false); !errors.As(err, &rejection) || rejection.Code != profile.CodeDenied {
+				t.Fatalf("launch without deadline under a cap: err = %v, want denied", err)
+			}
+		})
+	}
+}
+
+// With neither cap, a launch without a deadline prepares, activates and
+// stops with its checkpoint and sealed usage like any other.
+func TestUncappedExecutorRunsLaunchWithoutDeadline(t *testing.T) {
+	t.Parallel()
+	p, kube, _, l, data := setup(t)
+	p.config.MaxDuration = 0
+	clearPolicyDuration(t, kube)
+	l.Deadline = time.Time{}
+	i, err := p.Prepare(t.Context(), l, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = p.Activate(t.Context(), l, i); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := p.Stop(t.Context(), l, i)
+	if err != nil || !stopped.ActualStopped || stopped.Receipt == nil || !stopped.Launch.Deadline.IsZero() {
+		t.Fatalf("stop without deadline: %+v %v", stopped, err)
 	}
 }

@@ -1,52 +1,209 @@
 # Publish a release
 
-The release workflow packages the CLI for macOS and Linux on x86-64 and ARM64,
-and Windows on x86-64. The target list is
-[`hack/release/targets.json`](../../hack/release/targets.json). Every target runs
-native host tests and executes its extracted release archive.
+release-please chooses each version, tags it and writes the release notes and
+`CHANGELOG.md`, from the titles of the pull requests merged since the last
+release. The **Releases** workflow then gates the release, builds the CLI for
+macOS and Linux on x86-64 and ARM64 and Windows on x86-64, and publishes it.
+The target list is [`hack/release/targets.json`](../../hack/release/targets.json);
+every target runs native host tests and executes its extracted release archive.
+[ADR 0095](../adr/0095-releases-come-from-release-please-and-conventional-pull-request-titles.md)
+records why.
 
-## Prepare
+## Title every pull request
 
-1. Merge the intended changes and check that Tests, Lint, E2E, Native platforms
-   and the release snapshot jobs pass for that commit.
-2. Review changes to commands, configuration and platform limits. Update the
-   affected guides and architecture decisions. Run `make verify-docs`.
-3. Run the applicable runtime acceptance checks in
-   [the testing guide](../../test/acceptance/README.md). Record the tested
-   revision and any limits. Packaging tests do not replace a real model,
-   Kubernetes or Docker Desktop acceptance run.
-4. Choose a new product version. Never replace an existing public release.
+A pull request's title becomes its merge commit's subject, and release-please
+reads it. Write it as `type(scope): summary`:
 
-A Sproozi release publishes worker images built from the client lockfiles in
-[`hack/clients`](../../hack/clients/README.md) at the tagged commit. The release's
-`images.json` records those client versions. Kubernetes runtimes and the stock
-examples can still select other images.
+- `type` is one of `feat`, `fix`, `perf`, `revert`, `docs`, `style`,
+  `refactor`, `test`, `build`, `ci` or `chore`. Only `feat`, `fix`, `perf` and
+  `revert` appear in the notes. Before 1.0, `feat` raises the minor version and
+  `fix` the patch version.
+- `(scope)` is optional, for example `fix(gateway): refuse an unsigned request`.
+- A `!` before the colon marks a breaking change, for example
+  `feat(api)!: rename spec.limits`. A breaking change raises the minor version.
 
-## Publish
+Branch commits stay plain sentences; only the title is read. A merge into
+another pull request's branch, as in a stacked pull request, keeps its own
+title, so it gets its own changelog line.
 
-Tag the tested commit and push the tag:
+The **Pull request title** workflow checks each pull request when it is
+opened, edited or pushed to, and says how to fix what it refuses.
 
-```sh
-git tag -a v0.1.0 -m 'Sproozi v0.1.0'
-git push origin v0.1.0
+### Record whether it breaks
+
+The pull request's description becomes its merge commit's body. When a pull
+request changes anything under `api/`, `config/` or `examples/`, its
+description must carry one of these lines, on a line of its own:
+
+```text
+BREAKING CHANGE: <what operators must do>
+Breaking-Change: none
 ```
 
-Replace `v0.1.0` with the new version. The **Releases** workflow first builds the
-native and control images on native amd64 and arm64 runners with
-[`hack/release/docker-bake.hcl`](../../hack/release/docker-bake.hcl). It pushes
-them by digest to `ghcr.io/OWNER/sproozi-native` and `ghcr.io/OWNER/sproozi`
-with provenance and SBOM attestations, merges each into one multi-platform
-index, and records `images.json`. It then builds the archives, embedding the
-native image digest in the CLI, and a source bundle with vendored Go modules
-and the same digest. Finally it renders `sproozi_VERSION_kubernetes.tar.gz` with
-the release digests. It verifies checksums,
-tests each archive on its native runner, builds and tests the Homebrew source
-formula on macOS and Linux, uploads a draft, downloads the assets
-again and compares their hashes before publishing. A public release cannot be
-overwritten. To retry a failed release, run **Releases** manually and enter the
-existing tag in the `tag` field. This checks out that tag and repeats every
-release gate. Leave the field empty to test a snapshot without publishing.
-An interrupted draft can be retried.
+Use the first when an operator upgrading has to act, and say what they must
+change; release-please lists it under "⚠ BREAKING CHANGES" in the notes. A
+`!` title also needs it, because the `!` alone gives operators no steps. Use
+the second when nothing breaks; it records that someone checked. Don't use both.
+
+Don't start a description paragraph with a conventional prefix such as
+`fix: `: release-please would read it as an extra changelog entry. Reword or
+indent it.
+
+## Set up the repository
+
+These settings live in the repository settings, not in the repository. Set
+them once, before the first release:
+
+1. **Merge commits use the pull request.** In **Settings > General > Pull
+   Requests**, under **Allow merge commits**, set the default commit message
+   to **Pull request title and description**
+   (`merge_commit_title: PR_TITLE`, `merge_commit_message: PR_BODY`). Without
+   the description, a `BREAKING CHANGE:` line never reaches the notes.
+2. **Actions can open pull requests.** In **Settings > Actions > General**,
+   turn on **Allow GitHub Actions to create and approve pull requests**, so
+   release-please can open its release pull request.
+3. **The `release` environment.** In **Settings > Environments**, create an
+   environment named `release`. Under **Deployment protection rules**, select
+   **Required reviewers** and add each maintainer who may approve a release.
+   Leave **Prevent self-review** off while there is a single maintainer. Under
+   **Deployment branches and tags**, choose **Selected branches and tags** and
+   add the tag rule `v*`.
+4. **Optional: a `v*` tag ruleset.** A ruleset in **Settings > Rules >
+   Rulesets** that restricts creating, updating and deleting `v*` tags must
+   let release-please through, because it creates the tag as GitHub Actions.
+   If GitHub Actions cannot be added as a bypass actor, give release-please a
+   GitHub App token instead (see [ADR 0095](../adr/0095-releases-come-from-release-please-and-conventional-pull-request-titles.md#alternatives-and-tradeoffs)).
+
+`release-checks` refuses while the `release` environment has no required
+reviewers, because GitHub creates an environment a job names, with no
+protection rules, if it does not exist.
+
+The **Pull request title** check is not a required status check. Making it
+one would block release-please's own pull request, which gets no CI because
+`GITHUB_TOKEN` opens it, unless release-please runs with a GitHub App token.
+
+Renovate is not configured on `main`; its onboarding pull request adds
+`renovate.json`. When you merge it, retitle it, for example
+`chore(deps): configure Renovate`, and add `"semanticCommits": "enabled"`, so
+its pull requests get conventional titles. Dependabot is not configured.
+
+## How a release happens
+
+1. **release-please keeps a release pull request open.** On every push to
+   `main`, the **Release PR** workflow runs release-please. It opens or
+   updates one pull request, titled `chore(main): release X.Y.Z`, that adds
+   the new section to `CHANGELOG.md` and sets the version in
+   `.release-please-manifest.json`. A pull request whose title type does not
+   appear in the notes (`docs`, `ci`, `chore` and so on) does not by itself
+   open one.
+2. **The release pull request shows the breaking-change record.** It gets no
+   CI of its own. The same workflow posts a `Breaking-change record` status on
+   it: green when every merge since the last release that changed `api/`,
+   `config/` or `examples/` has a record, red otherwise, with the merges listed
+   under **Details**. Tests, Lint and E2E run on its merge commit instead.
+3. **Merge the release pull request.** release-please creates the `vX.Y.Z` tag
+   at the merge commit and a draft GitHub release holding the notes. The
+   workflow then starts **Releases** on that tag.
+4. **`release-checks` waits, then gates.** It requires the tagged commit to be
+   on `main` with passing Tests, Lint and E2E runs from the push to `main`. It
+   waits up to 90 minutes for those runs, which start at the same moment as
+   the release, and refuses at once if one fails or is cancelled.
+5. **Approve the `release` environment** from the workflow run page. While it
+   waits, read the draft release's notes, and edit them if they need it:
+   release-please wrote them, and **Releases** publishes them as they stand
+   when it reaches the end.
+6. **Releases builds and publishes.** It builds the native and control images
+   on native amd64 and arm64 runners with
+   [`hack/release/docker-bake.hcl`](../../hack/release/docker-bake.hcl). It
+   pushes them by digest to `ghcr.io/OWNER/sproozi-native` and
+   `ghcr.io/OWNER/sproozi`, with provenance and SBOM attestations, merges each
+   into one multi-platform index, and records `images.json`. It builds the
+   archives with GoReleaser, embedding the native image digest in the CLI, and
+   a source bundle with vendored Go modules and the same digest. It renders
+   `sproozi_VERSION_kubernetes.tar.gz` with the release digests. It verifies
+   checksums, tests each archive on its native runner, and builds and tests the
+   Homebrew source formula on macOS and Linux. Finally it checks the
+   breaking-change record, appends to the draft's notes any breaking changes
+   merged before release-please (see [the first release](#the-first-release))
+   and the install section, uploads the assets into the draft, downloads them again, compares their
+   hashes and publishes. A public release is never replaced.
+
+Before merging the release pull request, check that Tests, Lint, E2E, Native
+platforms and the release snapshot jobs pass on `main`. Review changes to
+commands, configuration and platform limits, and update the affected guides
+and architecture decisions. Run the applicable runtime acceptance checks in
+[the testing guide](../../test/acceptance/README.md), and record the tested
+revision and any limits. Packaging tests do not replace a real model,
+Kubernetes or Docker Desktop acceptance run.
+
+A Sproozi release publishes worker images built from the client lockfiles in
+[`hack/clients`](../../hack/clients/README.md) at the tagged commit. The
+release's `images.json` records those client versions. Kubernetes runtimes and
+the stock examples can still select other images.
+
+### When the record is missing
+
+The publish step refuses a release in which a merge changed `api/`, `config/`
+or `examples/` with no record in its own message. Its log lists those merges.
+A merge commit's message cannot change, so add the record to the draft
+release's notes instead: describe what operators must do on a line starting
+`BREAKING CHANGE:`, or add the line `Breaking-Change: none` if nothing breaks.
+Then run **Releases** on the tag again (below). The release pull request's red
+`Breaking-change record` status gives the same warning before you merge.
+
+### Retry a release, or publish an existing tag
+
+A pushed tag starts nothing, and release-please creates every tag. To retry a
+release that stopped, for example after its `release-checks` refused a
+cancelled run or the approval was rejected:
+
+1. Fix the cause: re-run the cancelled workflow for the tagged commit from its
+   run page, or edit the draft's notes.
+2. Open **Actions > Releases > Run workflow**. Under **Use workflow from**,
+   choose the tag, not `main`: the `release` environment admits only `v*`
+   tags. Enter the same tag in the `tag` field, then run it.
+
+From the command line: `gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z`.
+
+The retry repeats every gate, including `release-checks` and the approval, and
+resumes the existing draft. Publishing refuses a tag that has no draft release,
+because only release-please drafts one. Leave the `tag` field empty to build a
+snapshot without publishing.
+
+A failed release can leave pushed images behind. The CLI pins digests, so a
+retry with the same tag is safe; the version tag then names the retried images.
+
+### The first release
+
+History before release-please has plain-English subjects that it cannot read,
+so the first release is set up by hand in `release-please-config.json`:
+
+- `last-release-sha` starts release-please's history at the commit this move
+  was based on. The first changelog lists only pull requests merged since.
+  Summarise earlier changes in the draft notes. After the first release,
+  release-please stops at that release instead, so the setting has no further
+  effect.
+- `release-as: 0.3.0` makes the first release a minor one, because changes
+  since v0.2.6 break compatibility. Once `v0.3.0` is tagged, the **Release PR**
+  workflow fails and says to remove it. Remove `release-as` from
+  `release-please-config.json` in a pull request after `v0.3.0` is published.
+- Changes merged before the move carry no record in their own messages.
+  They keep the earlier rule: a `BREAKING CHANGE:` footer anywhere in their
+  history covers them, and the publish step adds each such footer, in full,
+  to the notes under "Breaking changes merged before this changelog". Since
+  v0.2.6 there are two: the per-namespace login claims and the remote
+  executor's version-2 work records. The release pull request's
+  `Breaking-change record` status names them. If none of those changes had a
+  footer, publishing would refuse until the draft notes carry a record.
+
+### What the gate does not cover
+
+The gate runs from the `release.yml` in the tagged commit, so a manual run on
+a tag whose own `release.yml` drops the gate is not held by it. Only people who
+can run workflows can start one. The gate checks workflow runs, not the native
+platform or release snapshot jobs; the release runs those itself.
+
+### After publication
 
 The public [Homebrew tap](https://github.com/andrewmccall/homebrew-tap) checks
 stable releases every hour. To update immediately, run its **Update Sproozi**
@@ -57,12 +214,9 @@ then commits the formula with the bottle checksums. A failed matrix leaves the
 previous formula in place. Repeated polling preserves existing bottle metadata. Each repository uses its own workflow token. No tap
 write token is stored in Sproozi.
 
-After publication, check the download links and run a fresh
+Check the download links and run a fresh
 `brew install andrewmccall/tap/sproozi`. Confirm `sproozi --version` reports the
 intended release.
-
-A failed release can leave pushed images behind. The CLI pins digests, so a
-retry with the same tag is safe; the version tag then names the retried images.
 
 The first push creates the GHCR packages. GitHub may create them as private;
 make both packages public once in the package settings, or `sproozi init`
@@ -80,22 +234,19 @@ Sproozi is pre-1.0 and versions follow `v0.MINOR.PATCH`.
   conversion webhook, so an upgrade does not convert stored objects.
 - **A patch release does not break compatibility.** It fixes bugs and security
   issues only.
-- **Release notes name every break.** Give a breaking commit a
-  `BREAKING CHANGE:` footer that says what operators must do. The publish step
-  lists those commits under "Breaking changes" in the GitHub release, with the
-  full text of each footer. If a release changes anything under `api/`,
-  `config/` or `examples/` and no commit carries a footer, publishing is
-  refused until the tag's message says `Breaking-Change: none`, which records
-  that someone checked. A `type!:` subject alone is not enough, because it
-  gives operators no steps. The check also runs when publishing resumes an
-  existing draft, and rewrites that draft's notes. One footer anywhere in the
-  release satisfies the guard for every changed path, so make it cover every
-  change operators must act on. Release from an annotated tag (`git tag -a`):
-  publishing refuses a lightweight tag. The first release, with no earlier
-  `v*` tag in its history, needs no record. The guard needs full history: in a
-  shallow checkout, or when git cannot tell whether an earlier `v*` tag
-  exists, publishing refuses rather than treating the release as the first. The release body is
-  the changelog; there is no separate file.
+- **Release notes name every break.** Each pull request that breaks
+  compatibility carries a `BREAKING CHANGE:` line in its description saying
+  what operators must do, and release-please lists it under "⚠ BREAKING
+  CHANGES" in the notes. Every merge that changes `api/`, `config/` or
+  `examples/` records either that line or `Breaking-Change: none`. This is
+  checked on the pull request, shown on the release pull request, and checked
+  again before publishing, on every attempt (see
+  [record whether it breaks](#record-whether-it-breaks) and
+  [when the record is missing](#when-the-record-is-missing)). The first
+  release, with no earlier `v*` tag in its history, needs no record. The check
+  needs full history: in a shallow checkout, or when git cannot tell whether
+  an earlier `v*` tag exists, publishing refuses rather than treating the
+  release as the first. `CHANGELOG.md` collects every release's notes.
 - **Upgrade in place only within a minor version.** Across minor versions, stop
   running sessions and runs first, then follow the notes, which name any object
   a release no longer ships and `kubectl apply` leaves behind. See the
@@ -113,8 +264,8 @@ Sproozi stays at `0.x` while the API is alpha. Pin the release you install.
   stored objects.
 - **A minor release may change the CRDs incompatibly.** It may add, remove or
   rename a field, change what a field means, or tighten validation. Each such
-  change carries a `BREAKING CHANGE:` footer that names the field and says what
-  operators must change.
+  change's pull request carries a `BREAKING CHANGE:` line that names the field
+  and says what operators must change.
 - **A patch release never changes the CRDs.**
 - **Changes are additive where they can be.** A new field is optional, with a
   default that keeps existing objects valid. A field is removed or renamed only

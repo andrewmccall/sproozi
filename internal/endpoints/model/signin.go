@@ -2,7 +2,11 @@ package model
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 
@@ -18,19 +22,26 @@ const (
 	OpenAISignInAuthority = "auth.openai.com:443"
 	maxRelayRequestBytes  = 64 << 10
 	maxRelayResponseBytes = 8 << 20
+	// maxProjectedBytes bounds a response the gateway projects.
+	maxProjectedBytes = 64 << 10
 )
 
-// RelayRoute is one request a Relay passes on: an exact method and path,
-// and whether a query string is allowed.
+// RelayRoute is one request a Relay passes on: an exact method, an exact
+// path or clean path prefix, and whether a query string is allowed.
 type RelayRoute struct {
 	Method, Path string
 	Query        bool
+	Prefix       bool
+	// Project, when set, replaces a successful response's body with what it
+	// returns, and a refusal's with nothing, so no provider text reaches the
+	// workload unread. A body it cannot read is refused.
+	Project func(body []byte) ([]byte, error)
 }
 
 // Relay passes a harness's own sign-in, token refresh and account metadata
-// requests to its provider unchanged (ADR 0047). It holds no credential,
-// charges no budget and never records a body, because both directions carry
-// the harness's tokens. Every other request is refused.
+// requests to its provider unchanged (ADR 0047), except a response a route
+// projects (ADR 0086). It charges no budget and never records a body, because
+// both directions carry tokens. Every other request is refused.
 type Relay struct {
 	UpstreamURL string
 	Routes      []RelayRoute
@@ -45,7 +56,8 @@ type Relay struct {
 // NewAnthropicSignInHandler relays Anthropic's sign-in routes to upstreamURL,
 // such as a fixture.
 func NewAnthropicSignInHandler(upstreamURL string, client *http.Client, logger audit.Writer) *Relay {
-	relay := providers[ProviderAnthropic].SignInRelay(client, logger)
+	anthropic, _ := ProviderFor(ProviderAnthropic)
+	relay := anthropic.SignInRelay(client, logger)
 	relay.UpstreamURL = upstreamURL
 	return relay
 }
@@ -53,21 +65,50 @@ func NewAnthropicSignInHandler(upstreamURL string, client *http.Client, logger a
 func (h *Relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e := gateway.AuditEvent(r.Context(), r.URL.Path)
 	e.Service = h.Service
-	allowed := slices.ContainsFunc(h.Routes, func(route RelayRoute) bool {
-		return route.Method == r.Method && route.Path == r.URL.Path && (route.Query || r.URL.RawQuery == "")
+	matched := slices.IndexFunc(h.Routes, func(route RelayRoute) bool {
+		matches := route.Path == r.URL.Path
+		if route.Prefix {
+			matches = r.URL.Path == path.Clean(r.URL.Path) && strings.HasPrefix(r.URL.Path, route.Path)
+		}
+		return route.Method == r.Method && matches && (route.Query || r.URL.RawQuery == "")
 	})
-	if !allowed {
-		h.refuse(w, e, http.StatusForbidden, "the gateway relays only the provider's sign-in and account requests")
+	if matched < 0 {
+		// Record the request shape, never query names or values, which can
+		// contain credentials. An unrecognized method can carry one too.
+		method := "unrecognized"
+		if slices.Contains([]string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+			http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace, http.MethodPatch}, r.Method) {
+			method = r.Method
+		}
+		// A path the relay serves, with the wrong method or a query, is a
+		// malformed request; any other path is not relayed by decision.
+		e.Outcome = audit.RefusedPolicy
+		if slices.ContainsFunc(h.Routes, func(route RelayRoute) bool {
+			return route.Path == r.URL.Path || route.Prefix && strings.HasPrefix(r.URL.Path, route.Path)
+		}) {
+			e.Outcome = audit.RefusedRequest
+		}
+		h.refuse(r.Context(), w, e, http.StatusForbidden, fmt.Sprintf(
+			"the gateway relays only the provider's sign-in and account requests (method %s; query parameters present: %t)",
+			method, r.URL.RawQuery != ""))
 		return
 	}
 	body, err := readBounded(r.Body, maxRelayRequestBytes)
-	if err != nil {
-		h.refuse(w, e, http.StatusRequestEntityTooLarge, "relayed request exceeds gateway limit")
+	if errors.Is(err, gateway.ErrCredentialLeak) {
+		h.refuse(r.Context(), w, e, http.StatusForbidden, err.Error())
 		return
+	}
+	if err != nil {
+		h.refuse(r.Context(), w, e, http.StatusRequestEntityTooLarge, "relayed request exceeds gateway limit")
+		return
+	}
+	if r.Method == http.MethodGet {
+		// An account read sends no body, whatever the workload sent.
+		body = nil
 	}
 	upstream, err := http.NewRequestWithContext(r.Context(), r.Method, h.UpstreamURL+r.URL.RequestURI(), bytes.NewReader(body))
 	if err != nil {
-		h.refuse(w, e, http.StatusInternalServerError, "failed to build relayed request")
+		h.refuse(r.Context(), w, e, http.StatusInternalServerError, "failed to build relayed request")
 		return
 	}
 	for name, values := range r.Header {
@@ -79,7 +120,7 @@ func (h *Relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.Auth != nil && h.Auth.Mode() != modelauth.WorkloadMode {
 		if err = h.Auth.Authorize(upstream); err != nil {
-			h.refuse(w, e, http.StatusServiceUnavailable, "provider authentication is unavailable")
+			h.refuse(r.Context(), w, e, http.StatusServiceUnavailable, "provider authentication is unavailable")
 			return
 		}
 	}
@@ -87,18 +128,34 @@ func (h *Relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(upstream)
 	if err != nil {
-		h.refuse(w, e, http.StatusBadGateway, "relayed request failed")
+		h.refuse(r.Context(), w, e, http.StatusBadGateway, "relayed request failed")
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 	reply, err := readBounded(resp.Body, maxRelayResponseBytes)
 	if err != nil {
-		h.refuse(w, e, http.StatusBadGateway, "relayed response exceeds gateway limit")
+		h.refuse(r.Context(), w, e, http.StatusBadGateway, "relayed response exceeds gateway limit")
 		return
 	}
-	e.Allowed, e.UpstreamStatus = true, resp.StatusCode
-	h.log(e)
-	if contentType := resp.Header.Get("Content-Type"); contentType != "" {
+	contentType := resp.Header.Get("Content-Type")
+	if project := h.Routes[matched].Project; project != nil {
+		var projected []byte
+		if resp.StatusCode/100 == 2 {
+			if len(reply) > maxProjectedBytes {
+				err = errors.New("over the projection limit")
+			} else {
+				projected, err = project(reply)
+			}
+		}
+		if err != nil {
+			h.refuse(r.Context(), w, e, http.StatusBadGateway, "the gateway could not read the provider's account response")
+			return
+		}
+		contentType, reply = jsonMediaType, projected
+	}
+	e.Allowed, e.Outcome, e.UpstreamStatus = true, audit.Served, resp.StatusCode
+	h.log(r.Context(), e)
+	if contentType != "" {
 		w.Header().Set("Content-Type", contentType)
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -106,14 +163,17 @@ func (h *Relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(reply)
 }
 
-func (h *Relay) refuse(w http.ResponseWriter, e audit.Event, status int, reason string) {
+func (h *Relay) refuse(ctx context.Context, w http.ResponseWriter, e audit.Event, status int, reason string) {
 	e.DenyReason = reason
-	h.log(e)
+	if e.Outcome == "" {
+		e.Outcome = gateway.RefusalOutcome(status)
+	}
+	h.log(ctx, e)
 	http.Error(w, reason, status)
 }
 
-func (h *Relay) log(e audit.Event) {
+func (h *Relay) log(ctx context.Context, e audit.Event) {
 	if h.AuditLogger != nil {
-		h.AuditLogger.Log(e)
+		gateway.Record(ctx, h.AuditLogger, e)
 	}
 }

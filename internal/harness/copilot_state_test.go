@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // Fixtures are journals written by stock Copilot 1.0.102 in a Linux
@@ -48,9 +50,6 @@ func TestCopilotActualJournalsCompleteTheirLastTurn(t *testing.T) {
 		turn, err := CompletedCopilotTurn(state, 1<<20)
 		if err != nil || turn != lastTurnEnd(t, state) {
 			t.Fatalf("%s: turn %q, err %v", name, turn, err)
-		}
-		if !CopilotPrompted(state) {
-			t.Fatalf("%s: no prompt recorded", name)
 		}
 	}
 }
@@ -102,9 +101,6 @@ func TestCopilotRefusedModelCallIsNotACompletedTurn(t *testing.T) {
 	if _, err := CompletedCopilotTurn(state, 1<<20); !errors.Is(err, ErrCopilotTurnIncomplete) {
 		t.Fatalf("refused call completed: %v", err)
 	}
-	if !CopilotPrompted(state) {
-		t.Fatal("refused prompt not recorded")
-	}
 	// A first visit whose only prompt was refused has nothing to keep.
 	if !CopilotTurnless(state, 1<<20) {
 		t.Fatal("refused first prompt is not turnless")
@@ -149,7 +145,7 @@ func TestCopilotJournalOfAnotherOrBrokenSessionRejected(t *testing.T) {
 
 func TestCopilotCaptureAndFreshHomeRestore(t *testing.T) {
 	source := copilotFixture(t, "resumed-tool.jsonl", copilotFixtureSession)
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	if err := RestoreCopilotState(home, source, 1<<20); err != nil {
 		t.Fatal(err)
 	}
@@ -163,14 +159,14 @@ func TestCopilotCaptureAndFreshHomeRestore(t *testing.T) {
 	if _, err = CaptureCopilotState(home, copilotErrorSession, 1<<20); err == nil {
 		t.Fatal("captured a session that isn't there")
 	}
-	if err = RestoreCopilotState(t.TempDir(), copilotFixture(t, "error.jsonl", copilotErrorSession), 1<<20); err == nil {
+	if err = RestoreCopilotState(testutil.PrivateDir(t), copilotFixture(t, "error.jsonl", copilotErrorSession), 1<<20); err == nil {
 		t.Fatal("restored a journal with no completed turn")
 	}
 }
 
 func TestCopilotStateRefusesLinkedDirectories(t *testing.T) {
-	home := t.TempDir()
-	elsewhere := t.TempDir()
+	home := testutil.PrivateDir(t)
+	elsewhere := testutil.PrivateDir(t)
 	if err := os.Symlink(elsewhere, filepath.Join(home, "session-state")); err != nil {
 		t.Fatal(err)
 	}

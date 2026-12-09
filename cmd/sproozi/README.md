@@ -48,6 +48,12 @@ Printed commands quote paths that contain spaces, so you can paste them.
 
 `model` is optional: without it, each harness uses its own default.
 
+`maxDuration` is optional: the deadline of a run or resume that does not choose
+one with `--max-duration`. Without it, or with `"none"`, such a session has no
+deadline and runs until stopped. A value is a positive Go duration such as
+`"8h"`, with no upper limit. A session keeps a `--max-duration` choice for its
+later resumes ([ADR 0056](../../docs/adr/0056-whoever-starts-work-sets-its-deadline.md)).
+
 On this machine, `move --local` brings a session back to the configured
 `local.name` placement, whatever it is called, and output calls it `local`.
 
@@ -81,9 +87,12 @@ prefix)`. In `allowances`, `bounded` says whether a dimension has a limit at all
 is none. It is unrelated to a model call's
 [bounded reservation](../../GLOSSARY.md#bounded-reservation) or an
 [unbounded call](../../GLOSSARY.md#unbounded-call), which describe how one
-request reserves. Unit ceilings must be finite and positive. A
+request reserves. Unit ceilings must be finite and positive, except for
+`model.inference`, whose units may be unbounded (`bounded:false` with `value:0`;
+[ADR 0051](../../docs/adr/0051-interactive-sessions-may-run-without-a-model-budget.md)). A
 cost limit with `bounded:false` and `value:0` explicitly has no monetary cap;
-a bounded cost limit must be positive and requires administrator pricing. A value of the wrong JSON type is reported
+a bounded cost limit must be positive and requires administrator pricing. A
+bound of 0 is refused: to forbid a capability, leave its allowance out. A value of the wrong JSON type is reported
 by its key, for example `local.gatewayPort: number -1 is not a whole number from
 0 to 65535`.
 
@@ -108,16 +117,15 @@ by its key, for example `local.gatewayPort: number -1 is not a whole number from
     "helperLimits": {"MemoryBytes": 536870912, "CPUMilli": 500, "PIDs": 128},
     "anchorLimits": {"MemoryBytes": 67108864, "CPUMilli": 100, "PIDs": 32},
     "volumeBytes": 536870912,
-    "maxCheckpointBytes": 8388608,
-    "retainedBytes": 67108864
+    "maxCheckpointBytes": 33554432,
+    "retainedBytes": 268435456
   },
   "allowances": {
     "model.inference": {
-      "units": {"bounded": true, "value": 200000},
+      "units": {"bounded": false, "value": 0},
       "costMicros": {"bounded": false, "value": 0}
     }
   },
-  "maxDuration": "30m",
   "nativeOptions": [],
   "gateway": {
     "listen": "0.0.0.0:18443",
@@ -174,8 +182,9 @@ These optional fields are what `init` writes:
 ## Gateway certificates and provider
 
 The configured TLS certificate must cover both the exact gateway IPv4 as an IP SAN
-and the selected model authority as a DNS SAN: `api.openai.com` for Codex or
-`api.anthropic.com` for Claude Code. The trusted CA bundle must verify that chain.
+and the selected model authority as a DNS SAN: `api.openai.com` for Codex, or for Copilot with a key;
+`api.anthropic.com` for Claude Code; and `api.individual.githubcopilot.com` for Copilot
+with a token or its own sign-in. The trusted CA bundle must verify that chain.
 The listener can bind the exact IPv4, a loopback address the engine forwards or
 `0.0.0.0`, on the configured gateway port.
 Workers receive only the CA certificates, a fresh per-visit proxy token and
@@ -184,11 +193,15 @@ from `providerTokenFile`; `providerTokenKind` marks a sign-in token (`token`)
 or ChatGPT plan sign-in (`chatgpt`) there instead. With no `providerTokenFile`,
 the harness signs in itself: the worker gets no placeholder and mounts its
 login volume, and the gateway forwards its sign-in
-([ADR 0047](../../docs/adr/0047-harnesses-sign-in-to-their-own-model-providers.md)). The service refuses to start while that file still holds
-a setup placeholder such as `REPLACE_WITH_PROVIDER_API_KEY`.
+([ADR 0047](../../docs/adr/0047-harnesses-sign-in-to-their-own-model-providers.md)). The service refuses to start while that file, or a further harness's
+`providerTokenFile`, still holds a setup placeholder such as
+`REPLACE_WITH_PROVIDER_API_KEY`.
 `providerURL` accepts HTTPS; HTTP is permitted only for a literal loopback IP used
-by a controlled, credential-free verification fixture. Upstream redirects and
-environment proxy settings are disabled. If a certificate, key or CA file cannot
+by a controlled, credential-free verification fixture, which never goes
+through a proxy. Upstream redirects are refused. The gateway's connections use
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from the environment of the command
+that started the service; see
+[local installation](../../docs/reference/local-installation.md). If a certificate, key or CA file cannot
 be used, the service names its key and path, such as
 `gateway.certificateFile /absolute/private/gateway.crt: tls: failed to find any PEM data in certificate input`.
 For a private HTTPS provider, `gateway.providerCAFile` selects a private CA bundle
@@ -207,7 +220,7 @@ range, however large, even `1e1000000000`, the service lists `gateway.maxModelCa
 seconds; omit it for 1200)` among the settings to fix. A fraction, even one as small
 as `1e-1000000000`, a quoted number or any other JSON type except `null` fails with `gateway.maxModelCallSeconds: X is
 not a whole number of seconds`, where X is the value as written. JSON `null`
-counts as omitted. The home gateway waits 45
+counts as omitted. The home gateway waits up to 4 minutes 50
 seconds for a provider's response headers, and ends a response that sends
 nothing for 5 minutes. A call whose headers don't arrive in time is charged an
 estimate, because the provider already had the request. See
@@ -215,7 +228,7 @@ estimate, because the provider already had the request. See
 
 ## Native clients
 
-Set `local.harness` explicitly to `codex` or `claude-code`; it must match every
+Set `local.harness` explicitly to `codex`, `claude-code` or `copilot`; it must match every
 remote executor and runtime used by this session. There is no default or client
 switch during a move. Sproozi checks no client version; the repository's client images install the
 releases pinned in `hack/clients`. For Claude, use an approved Anthropic model/provider URL, omit
@@ -233,8 +246,7 @@ records, subagents, compaction and broad long-history portability are unproved.
 
 ### Named MCP
 
-Local Codex sessions can use configured MCP servers; Claude Code sessions get
-none. The `gateway.mcp*` keys and `mcp.<name>` allowances are described in
+Local Codex, Claude Code and Copilot sessions can use configured MCP servers. The `gateway.mcp*` keys and `mcp.<name>` allowances are described in
 [configured MCP: local sessions](../../docs/reference/configured-mcp.md#local-sessions).
 
 ## Remote executors
@@ -263,8 +275,11 @@ nohup sproozi service run --config /absolute/private/config.json </dev/null >/ab
 ```
 
 `service run` checks in order and exits at the first check that fails. It first
-lists every missing or invalid setting by JSON key, including a provider token
-file that still holds the placeholder `REPLACE_WITH_PROVIDER_API_KEY`. It then
+lists every missing or invalid setting by JSON key, including invalid
+`nativeOptions` and a provider token file that still holds the placeholder
+`REPLACE_WITH_PROVIDER_API_KEY`, for every harness (a further harness's key
+starts `harnesses[N].`). `sproozi doctor` reports the same list as failed
+`config` checks. It then
 checks Docker once, before writing anything: `dockerBinary`, `dockerSocket`
 and `local.nativeImageID` must be usable. It then checks, still before writing
 anything, that the gateway port is free; if a service already answers on this
@@ -335,7 +350,10 @@ sproozi attach ID
 `attach` prints `Attached to the agent's terminal; Ctrl-] detaches` to standard
 error, then shows the agent's terminal. Resizes are forwarded, and Ctrl-]
 detaches locally. Ctrl-C reaches the agent. Reattach with the same command; the
-supervisor keeps a bounded output tail. Detaching does not cancel a turn or
+supervisor keeps a bounded output tail. The agent's clipboard writes and
+reads are dropped unless `--allow-clipboard`, which passes writes only, and
+the terminal is restored however attach ends; see
+[Attaching](../../docs/reference/session-commands.md#attaching). Detaching does not cancel a turn or
 release allowance. Avoid the agent's own `/quit` if you mean to move the
 session: the move owns completed-turn shutdown and the container stop and
 capture. Codex uses native quit; Claude uses controlled process shutdown after
@@ -385,14 +403,14 @@ When the outcome of a move or cancellation is unknown, the error names its
 operation. Retry `move ID --operation OP` or `cancel ID --operation OP` with
 the same intent, or use `recover`. Cancellation revokes authority and forcibly
 stops the active incarnation; it does not require a new completed turn. Native
-processes enforce their original absolute deadline even while the service is
-unavailable. Stopping the service releases its private ownership locks and socket;
+processes enforce their original absolute deadline, when they have one, even
+while the service is unavailable. Stopping the service releases its private ownership locks and socket;
 it is not a claim that an execution stopped. Restart with the same configuration
 and recover the retained operation.
 
 Remote control requests to a remote executor default to a
-45-second timeout. This is separate from the home gateway's 45-second wait for
-a model provider's response headers, described in
+45-second timeout. This is separate from the home gateway's wait of up to 4
+minutes 50 seconds for a model provider's response headers, described in
 [long model calls](../../docs/guides/model-provider-auth.md#long-model-calls).
 If a turn takes longer,
 the response may be uncertain while its input gate remains closed. Use `status`

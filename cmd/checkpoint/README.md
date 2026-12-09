@@ -39,10 +39,18 @@ and supply Claude's approved instructions independently. The resulting pair is
 `workspace` plus `codex` or `claude`. Publication happens only after both staged
 components restore successfully.
 
-The helper persists an exact restore acknowledgement in its private directory.
-An identical retry returns the same metadata; a conflicting artifact or missing
-receipt after publication fails closed. It does not silently adopt an existing
-worker-supplied target. For an initial local conversation, stdin instead contains
+The helper persists an exact restore receipt, `restore.json`, in its private
+directory. Each write replaces it atomically (temporary file, `fsync`, rename).
+It holds the artifact metadata and a `stage`: `restoring` is written before the
+pair is published and `restored` once the published pair is durable, so an
+interrupted restore always leaves a receipt naming how far it got. An identical
+retry of a `restored` receipt returns the same metadata; a retry of a
+`restoring` one removes whatever the interrupted restore left at the target and
+restores again, which is safe because the agent stays inert until `prepare`
+succeeds. A conflicting artifact fails closed, and a target with no receipt is
+never adopted or removed. `capture-stopped` refuses to run without a `restored`
+receipt, and `finish` refuses while the receipt is `restoring`; repeating
+`prepare` completes that restore. For an initial local conversation, stdin instead contains
 the captured workspace artifact:
 
 ```sh
@@ -69,7 +77,29 @@ writes the artifact to stdout. Whole native homes, Git configuration/hooks, cred
 and launch preferences are excluded; only the selected rollout/transcript and
 workspace state travel. `--include-ignored` repeats for explicitly selected
 individual ignored files. The placement retains that immutable selection through
-all visits and seals. Missing selected files or unsafe paths fail capture.
+all visits and seals. A working-tree entry the capture refuses for its own
+content, such as a symbolic link, a nested repository or a selected file that
+is no longer an ignored regular file, is left out rather than failing the
+capture; the artifact's workspace manifest counts and lists what was left out
+(`omitted`), and `checkpoint.Omitted` reads it. Anything else unsafe, in the
+working tree as a whole or in Git's history and index, fails capture.
+
+### Capture results
+
+`capture-stopped` says why it failed with its exit code, defined in
+`internal/checkpoint` (`exit_codes.go`), which the placements import
+([ADR 0083](../../docs/adr/0083-a-stop-leaves-out-what-its-capture-refuses.md)):
+
+| Code | Meaning |
+| --- | --- |
+| 0 | The artifact is on stdout, including when it left working-tree entries out. |
+| 65 | The stopped state was refused: it is a property of the fenced bytes, so capturing again fails the same way. The conversation file has no completed turn, names another conversation, is not a plain file, is absent, or cannot be read because of its own permissions; a native directory fails the safety checks; the state exceeds `--max-bytes`; or the continuity check against `--instruction-digest` fails. |
+| 74 | The capture could not be carried out: an I/O error from the volume, a Git failure, anything else. Repeating it may succeed. |
+
+Every other command exits 1 on any failure, as every command of a helper
+older than these codes does. The reason is on stderr either way, after the
+line prefix `Checkpoint operation failed:`, which every release writes
+(`checkpoint.HelperFailurePrefix`).
 
 Once the placement has retained the artifact and finalized usage receipt:
 
@@ -79,6 +109,16 @@ Once the placement has retained the artifact and finalized usage receipt:
 
 `finish` acknowledges termination to the helper's private PID 1. It supplies no
 proof that the agent stopped and must not precede capture/receipt retention.
+
+The helper's exit ends its container, which can kill the `finish` command
+before its exit status reaches the placement. So after it replies, the helper
+waits for `finish` to read the reply and close, at most 10 seconds, and then
+exits 0. It exits 0 only after a finish: its deadline, `SIGTERM` and every
+error exit 1. `finish` keeps its connection open for writing until it has
+read the reply; the helper half-closes after replying, which ends that read.
+A Kubernetes stop whose `finish` exec fails anyway is complete when the Pod
+shows this container terminated with code 0 within 15 seconds
+([ADR 0068](../../docs/adr/0068-a-lost-finish-is-proven-by-the-helpers-end.md)).
 
 ## Inert restore and limits
 

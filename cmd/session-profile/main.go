@@ -38,24 +38,29 @@ import (
 )
 
 type serverConfig struct {
-	Harness            harness.NativeKind                `json:"harness"`
-	Listen             string                            `json:"listen"`
-	CertificateFile    string                            `json:"certificateFile"`
-	KeyFile            string                            `json:"keyFile"`
-	Principal          string                            `json:"principal"`
-	PlacementName      string                            `json:"placementName"`
-	Namespace          string                            `json:"namespace"`
-	BudgetNamespace    string                            `json:"budgetNamespace,omitempty"`
-	GatewayUser        string                            `json:"gatewayUser,omitempty"`
-	TemplateName       string                            `json:"templateName"`
-	Directory          string                            `json:"directory"`
-	InstructionDigest  string                            `json:"instructionDigest"`
-	Allowances         map[string]session.Allowance      `json:"allowances"`
-	MaxDuration        string                            `json:"maxDuration"`
-	MaxCheckpointBytes int64                             `json:"maxCheckpointBytes"`
-	WorkTokenFile      string                            `json:"workTokenFile,omitempty"`
-	Repositories       map[string]work.Repository        `json:"repositories,omitempty"`
-	Projects           map[project.ID]project.Definition `json:"projects,omitempty"`
+	Harness            harness.NativeKind           `json:"harness"`
+	Listen             string                       `json:"listen"`
+	CertificateFile    string                       `json:"certificateFile"`
+	KeyFile            string                       `json:"keyFile"`
+	Principal          string                       `json:"principal"`
+	PlacementName      string                       `json:"placementName"`
+	Namespace          string                       `json:"namespace"`
+	BudgetNamespace    string                       `json:"budgetNamespace,omitempty"`
+	GatewayUser        string                       `json:"gatewayUser,omitempty"`
+	TemplateName       string                       `json:"templateName"`
+	Directory          string                       `json:"directory"`
+	InstructionDigest  string                       `json:"instructionDigest"`
+	Allowances         map[string]session.Allowance `json:"allowances"`
+	MaxDuration        string                       `json:"maxDuration,omitempty"`
+	MaxCheckpointBytes int64                        `json:"maxCheckpointBytes"`
+	WorkTokenFile      string                       `json:"workTokenFile,omitempty"`
+	// WorkTokenMaxDuration caps work submitted with the work token. It is
+	// required with workTokenFile and fits within maxDuration when that is set.
+	WorkTokenMaxDuration string `json:"workTokenMaxDuration,omitempty"`
+	// RetainedBytes bounds what remote work keeps on the executor's volume.
+	RetainedBytes int64                             `json:"retainedBytes,omitempty"`
+	Repositories  map[string]work.Repository        `json:"repositories,omitempty"`
+	Projects      map[project.ID]project.Definition `json:"projects,omitempty"`
 }
 
 // Configuration field names, as errors name them.
@@ -142,26 +147,71 @@ func validateConfig(c serverConfig) error {
 	if len(c.Allowances) == 0 || len(c.Allowances) > 32 {
 		return invalid("allowances", "must hold between 1 and 32 capabilities")
 	}
+	// A bound of 0 is an exhausted allowance, never a configured one
+	// (ADR 0051): leaving the entry out is what forbids a capability.
+	zeroBound := "a bound must be positive, and leaving the entry out forbids its capability"
 	for name, a := range c.Allowances {
-		if !a.Units.Bounded || a.Units.Value <= 0 {
+		if a.Units.Exhausted() {
+			return invalid("allowances", fmt.Sprintf("entry %q has units bounded at 0; %s", name, zeroBound))
+		}
+		if !a.Units.Bounded || !a.Units.Valid() {
 			return invalid("allowances", fmt.Sprintf("entry %q needs bounded positive units", name))
 		}
-		if a.CostMicros.Bounded && a.CostMicros.Value <= 0 || !a.CostMicros.Bounded && a.CostMicros.Value != 0 {
+		if a.CostMicros.Exhausted() {
+			return invalid("allowances", fmt.Sprintf("entry %q has costMicros bounded at 0; a bound must be positive; "+
+				"for no cost cap write it unbounded with value 0, and to forbid the capability leave the entry out", name))
+		}
+		if !a.CostMicros.Valid() {
 			return invalid("allowances", fmt.Sprintf("entry %q needs costMicros bounded and positive, "+
 				"or unbounded with value 0", name))
 		}
 	}
-	if duration, err := time.ParseDuration(c.MaxDuration); err != nil || duration <= 0 {
-		return invalid("maxDuration", "must be a positive Go duration such as \"30m\"")
+	if _, err := maxDuration(c.MaxDuration); err != nil {
+		return invalid("maxDuration", "must be a positive Go duration such as \"8h\", or omitted for no cap")
 	}
 	if c.MaxCheckpointBytes <= 0 || c.MaxCheckpointBytes > 256<<20 {
 		return invalid("maxCheckpointBytes", "must be between 1 and 268435456")
 	}
+	return validateWork(c, invalid)
+}
+
+// validateWork checks the settings for remote work: the work token, its cap
+// and the retention bound.
+func validateWork(c serverConfig, invalid func(field, rule string) error) error {
 	if len(c.Repositories)+len(c.Projects) > 0 && c.WorkTokenFile == "" {
 		return invalid("workTokenFile", "is required with repositories or projects")
 	}
+	if c.WorkTokenFile != "" {
+		limit, _ := maxDuration(c.MaxDuration)
+		d, err := maxDuration(c.WorkTokenMaxDuration)
+		if err != nil || d == 0 {
+			return invalid("workTokenMaxDuration", "is required with workTokenFile: a positive Go duration such as \"2h\" "+
+				"that caps work submitted with the work token")
+		}
+		if limit > 0 && d > limit {
+			return invalid("workTokenMaxDuration", "must not exceed maxDuration")
+		}
+	}
+	if c.RetainedBytes != 0 && c.RetainedBytes < 2*c.MaxCheckpointBytes {
+		return invalid("retainedBytes", "must be at least twice maxCheckpointBytes, or omitted for the default")
+	}
 	return nil
 }
+
+// maxDuration reads the executor's cap on a launch's deadline. Omitted is no
+// cap: launches may have any deadline or none. Set, every launch must have a
+// deadline within it (ADR 0056).
+func maxDuration(s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, errors.New("maxDuration must be a positive duration")
+	}
+	return d, nil
+}
+
 func run(args []string) error {
 	flags := flag.NewFlagSet("session-profile", flag.ContinueOnError)
 	path := flags.String("config", "", "administrator configuration JSON file")
@@ -178,7 +228,7 @@ func run(args []string) error {
 	if err = validateConfig(fixed); err != nil {
 		return err
 	}
-	duration, err := time.ParseDuration(fixed.MaxDuration)
+	duration, err := maxDuration(fixed.MaxDuration)
 	if err != nil {
 		return err
 	}
@@ -211,7 +261,7 @@ func run(args []string) error {
 		BudgetNamespace: fixed.BudgetNamespace, TemplateName: fixed.TemplateName, Principal: fixed.Principal,
 		Directory: fixed.Directory, Name: fixed.PlacementName,
 		InstructionDigest: fixed.InstructionDigest, Allowances: fixed.Allowances,
-		MaxDuration: duration, MaxCheckpointBytes: fixed.MaxCheckpointBytes,
+		MaxDuration: duration, MaxCheckpointBytes: fixed.MaxCheckpointBytes, Log: os.Stderr,
 	})
 	if err != nil {
 		return err
@@ -221,22 +271,40 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	handler, err := profile.NewHandler(profile.Config{
+	// Stops carried on after their requests end hold the placement's and the
+	// coordinator's locks, so shutdown drains them before the deferred
+	// closes run.
+	stops := &profile.Stops{}
+	placementConfig := profile.Config{
 		Harness: fixed.Harness, Principal: fixed.Principal, Authorizer: home, Placement: fixed.PlacementName,
 		InstructionDigest: fixed.InstructionDigest, Allowances: fixed.Allowances,
 		MaxDuration: duration, MaxCheckpointBytes: fixed.MaxCheckpointBytes, Backend: backend, Profiles: backend,
-	})
-	if err != nil {
-		return err
+		Stops: stops,
 	}
-	if len(fixed.Repositories)+len(fixed.Projects) > 0 {
+	var handler http.Handler
+	if len(fixed.Repositories)+len(fixed.Projects) == 0 {
+		if handler, err = profile.NewHandler(placementConfig); err != nil {
+			return err
+		}
+	} else {
+		workDuration, _ := maxDuration(fixed.WorkTokenMaxDuration)
+		// The executor owns its sessions through the coordinator (ADR 0057),
+		// whose only placement is this executor's own. Deferred calls close
+		// the owner first, then the coordinator, then the placement.
+		coordinator, openErr := session.Open(filepath.Join(fixed.Directory, "sessions"),
+			map[string]session.Placement{fixed.PlacementName: backend}, fixed.MaxCheckpointBytes)
+		if openErr != nil {
+			return openErr
+		}
+		defer func() { _ = coordinator.Close() }()
 		owner, openErr := work.Open(work.Config{
 			Directory: filepath.Join(fixed.Directory, "work"), Principal: fixed.Principal,
 			Harness: fixed.Harness, Placement: fixed.PlacementName,
 			InstructionDigest: fixed.InstructionDigest, Allowances: fixed.Allowances,
-			MaxDuration: duration, MaxCheckpointBytes: fixed.MaxCheckpointBytes,
-			Repositories: fixed.Repositories, TemplateName: fixed.TemplateName, Projects: fixed.Projects,
-			Backend: backend, Log: os.Stderr,
+			MaxDuration: duration, WorkTokenMaxDuration: workDuration, MaxCheckpointBytes: fixed.MaxCheckpointBytes,
+			RetainedBytes: fixed.RetainedBytes,
+			Repositories:  fixed.Repositories, TemplateName: fixed.TemplateName, Projects: fixed.Projects,
+			Coordinator: coordinator, Profiles: backend, Terminal: backend, Log: os.Stderr, Stops: stops,
 		})
 		if openErr != nil {
 			return openErr
@@ -246,18 +314,11 @@ func run(args []string) error {
 		if readErr != nil {
 			return readErr
 		}
-		workHandler, handlerErr := work.NewHandler(owner, strings.TrimSpace(string(taskToken)), home)
-		if handlerErr != nil {
-			return handlerErr
+		// The placement protocol refuses the executions the owner's
+		// coordinator journals: only their owner takes a step on them.
+		if handler, err = work.NewExecutorHandler(owner, strings.TrimSpace(string(taskToken)), placementConfig); err != nil {
+			return err
 		}
-		profileHandler := handler
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/work/") {
-				workHandler.ServeHTTP(w, r)
-				return
-			}
-			profileHandler.ServeHTTP(w, r)
-		})
 	}
 	server := &http.Server{
 		Addr: fixed.Listen, Handler: handler, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13},
@@ -274,14 +335,45 @@ func run(args []string) error {
 		}
 		return err
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err = server.Shutdown(shutdown); err != nil {
-			_ = server.Close()
-		}
-		return err
+		return shutdown(server, stops, profile.StopBound, os.Stderr)
 	}
 }
+
+// shutdown stops accepting requests, gives those in flight
+// profile.ShutdownRequestGrace and then closes their connections,
+// attachments included. Stops the executor carries on after their requests
+// ended survive that: shutdown waits up to drain for them to reach their
+// outcome, then interrupts any still running and waits profile.DrainTail
+// for them to let go of their locks, so the placement and coordinator close
+// cleanly. A stop still holding one then, typically queued on a lock that
+// does not heed cancellation, would keep those closes waiting until the
+// kubelet's kill, so shutdown exits at once instead: the locks are file
+// locks the system releases, and every step a stop records is safe to stop
+// at. The Pod's terminationGracePeriodSeconds must exceed the sum for a stop
+// in flight to finish rather than be killed.
+func shutdown(server *http.Server, stops *profile.Stops, drain time.Duration, log io.Writer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), profile.ShutdownRequestGrace)
+	err := server.Shutdown(ctx)
+	cancel()
+	if err != nil {
+		_ = server.Close()
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), drain)
+	defer cancel()
+	switch drainErr := stops.Drain(ctx); {
+	case errors.Is(drainErr, profile.ErrStopsLeftRunning):
+		_, _ = fmt.Fprintf(log, "Exited without closing the placement: %v after %s at shutdown; "+
+			"repeat each stop to finish it\n", drainErr, drain+profile.DrainTail)
+		exit(1)
+	case drainErr != nil:
+		_, _ = fmt.Fprintf(log, "Interrupted stops still running after %s at shutdown; "+
+			"repeat each stop to finish it\n", drain)
+	}
+	return err
+}
+
+// exit ends the process without running deferred closes; tests replace it.
+var exit = os.Exit
 
 // homeAuthorizer decides the home principal: a caller whose Kubernetes
 // identity a TokenReview authenticates and RBAC allows to use this executor.

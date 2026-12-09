@@ -43,9 +43,28 @@ to a Secret. The Pod name must be the run's sandbox name, and the Pod UID must
 equal the UID of the sandbox Pod the gateway reads live from `sproozi-agents`
 when the connection opens. A token from any other Pod is refused, even if that
 Pod uses the run's ServiceAccount, and so is a token from an earlier Pod with
-the sandbox's name. Every refusal returns the same `401 invalid gateway
-identity`; the gateway logs the cause, never the token, once per cause every
-10 seconds, with a count of the repeats.
+the sandbox's name. Since 2026-12-05, a token from the sandbox Pod itself is
+also refused once that Pod has Succeeded or Failed: a Pod with no running
+container has no legitimate caller. Every refusal returns the same `401 invalid
+gateway identity`; the gateway logs the cause, never the token, once per cause
+every 10 seconds, with a count of the repeats.
+
+An open connection keeps the authority of the Pod that opened it, not of the
+ServiceAccount alone. Each live recheck (below) reads that Pod again, by name
+and UID, and closes the connection once the Pod is deleted, replaced by a Pod
+of the same name, or has Succeeded or Failed, even while the run and its
+ServiceAccount remain: under 16 seconds, as for a stalled watch below. If the
+Pod can't be read, the recheck closes the connection.
+
+Two Pod states keep their connections, because the Pod still exists with the
+same UID:
+
+- A Pod that is being deleted keeps them until it stops, so a `preStop` hook
+  can still call the gateway.
+- A Pod whose phase is `Unknown`, such as one on a lost node, keeps them until
+  the run ends or the connection reaches its own lifetime cap (5 minutes, or
+  longer while a model call holds it; see the limits table below). Ending a run
+  on a lost node is the controller's decision, not the gateway's.
 
 The CNI must also enforce a Pod's policy from the moment the Pod starts.
 Sproozi creates each run's NetworkPolicy before its Pod, but some
@@ -70,7 +89,9 @@ API server load doesn't grow with connections times checks. When the cache
 disagrees with what the connection was admitted under, the gateway confirms
 with a live read before it closes the connection. Each execution with open
 connections also gets a live recheck at least every 10 seconds, so a stalled
-watch can't hide a revocation for long.
+watch can't hide a revocation for long. The recheck is scheduled separately for
+each sandbox Pod with open connections, and it also reads that Pod: 5 GETs
+every 10 seconds per execution and Pod, and none per request.
 
 Managed-session registrations and sandbox Pods are always read live, because a
 session move revokes the source through them. For a managed session, API reads
@@ -80,7 +101,7 @@ therefore do grow with connections and checks:
 | --- | --- |
 | Each managed session, every second | 2 GETs |
 | Each inspected request | 2 more GETs |
-| 10-second live recheck | about 0.4 per second more per execution |
+| 10-second live recheck | about 0.5 per second more per execution |
 | Each new CONNECT | 1 TokenReview and 9 GETs |
 
 Authentication and each authority lookup have a five-second deadline. A
@@ -110,7 +131,7 @@ Both gateway backends (Kubernetes and Docker) apply these default limits:
 | TCP connections before TLS and header parsing, shared by all runs | 2048 | Excess connections close. Exhausted CONNECT capacity returns 503. |
 | Inspected connections per execution | 16, or the connection limit if lower | The gateway returns 429 with `execution inspected-connection limit reached`. The first refusal logs `Rejected inspected connection at per-execution limit` with `backend`, `namespace`, `execution`, `executionUID` and `limit`; later refusals for that execution within 10 seconds log one `Rejected further inspected connections at per-execution limit` with the same keys and a `count`. |
 | Inspected connection lifetime, including CONNECT and TLS setup | 5 minutes | The connection closes. Each request on it other than a model call must finish by the request deadline, 10 seconds earlier, so one such request, such as a watch, has at most 4 minutes 50 seconds from the CONNECT. A model call has its own deadline (next row), and the connection stays open for it until it ends. At the request deadline the gateway turns off keep-alive: an idle connection closes, and a running request's reply carries `Connection: close` if its headers haven't been sent. A request other than a model call still running then gets its handler's reply, and a watch ends; the gateway logs `Ended inspected request at connection lifetime` with `execution`, `host`, `method` and `lifetime`. A request that arrives after the deadline gets a 503 with `Connection: close` and `gateway connection reached its lifetime; open a new connection and retry`. |
-| Model call deadline, from when the gateway receives the call | 20 minutes; `SPROOZI_GATEWAY_MAX_MODEL_CALL_SECONDS` on Kubernetes, `gateway.maxModelCallSeconds` at home, both 1–3600 seconds | The stream ends without an error event and the call is charged an estimate ([interrupted calls](../guides/model-provider-auth.md#interrupted-calls)). `AgentPolicy.spec.maxModelCallSeconds` can lower it for a policy's runs. A call still waiting for budget gets a 408 (for OpenAI with code `request_cancelled`) and is not charged. The shared gateway waits up to 4 minutes 50 seconds for a provider's response headers and the home gateway 45 seconds; a call whose headers don't arrive gets a 502 and, because the provider had the request, is charged an estimate. A response that sends nothing for 5 minutes ends and is charged an estimate. |
+| Model call deadline, from when the gateway receives the call | 20 minutes; `SPROOZI_GATEWAY_MAX_MODEL_CALL_SECONDS` on Kubernetes, `gateway.maxModelCallSeconds` at home, both 1–3600 seconds | The stream ends without an error event and the call is charged an estimate ([interrupted calls](../guides/model-provider-auth.md#interrupted-calls)). `AgentPolicy.spec.maxModelCallSeconds` can lower it for a policy's runs. A call still waiting for budget gets a 408 (for OpenAI with code `request_cancelled`) and is not charged. The shared gateway and the home gateway each wait up to 4 minutes 50 seconds for a provider's response headers; a call whose headers don't arrive gets a 502 and, because the provider had the request, is charged an estimate. A response that sends nothing for 5 minutes ends and is charged an estimate. |
 | Authentication and authority lookup | 5 seconds each | The lookup times out; see above. |
 
 Every admitted CONNECT becomes an inspected connection: the gateway terminates
@@ -133,9 +154,41 @@ the home configuration's `gateway.maxModelCallSeconds` sets. See
 [concurrency and gateway capacity](#concurrency-and-gateway-capacity) before
 changing them.
 
-The projected token lifetime is two hours; policy limits execution to one hour.
-The demo reads the token once. Revocation depends on live gateway checks rather
-than waiting for token expiry.
+Don't lower `ndots` on the Kubernetes gateway Pod. The gateway looks up
+provider names with its Pod's resolver, and a name with at least `ndots` dots
+is asked as written before the cluster's search list, so CoreDNS forwards it
+to public DNS first. At `ndots:2`, any two-dot in-cluster name, a Service
+name, its namespace and `svc`, leaves the cluster that way, and at 3 or 4 so
+does any in-cluster name with that many dots. At
+`ndots:1`, a partly qualified name such as `models.ai`, meant as Service
+`models` in namespace `ai`, can resolve to a public host of that name instead.
+The install's resolver settings are in
+[gateway name lookups](required-secrets-and-config.md#gateway-name-lookups).
+
+The projected token lifetime is two hours, and the kubelet refreshes the file
+before it expires. The controller mounts the token volume's directory,
+`/var/run/sproozi/tokens/gateway`, which holds only the token, at
+`/var/run/sproozi/tokens/gateway/token`; Kubernetes never refreshes a file
+mounted through `subPath`. A sandbox Pod created by a controller from before
+this mount, which mounted the token through `subPath`, keeps the token it
+started with and loses the gateway two hours after it started; stop and resume
+such a session to give it a new Pod. Upgrading the controller leaves these
+Pods running, because the controller does not compare a Pod again once its run
+has recorded it. A run whose Pod the earlier controller created but had not yet
+recorded when it was replaced is refused instead: the controller logs
+`Reconciler error` with `existing sandbox ... has unsafe Pod settings:
+containers` and retries. Cancel and resubmit such an AgentRun, or stop and
+resume such a session; the controller still removes the Pod.
+A managed session's supervisor never puts the token in the
+harness's environment: it runs a loopback forwarder that reads the current
+token for each gateway connection, so a session outlives any one token
+([ADR 0056](../adr/0056-whoever-starts-work-sets-its-deadline.md)). The
+forwarder accepts only connections carrying a secret made for that launch, so
+other containers in the Pod, such as the checkpoint helper, cannot use it. An
+ordinary AgentRun whose command reads the token once, as the demo does, loses
+the gateway when that token expires; give such runs a `maxExecutionDuration`
+under two hours, or re-read the token for each connection. Revocation depends
+on live gateway checks rather than waiting for token expiry.
 
 Keep `sproozi-agents` dedicated to managed sandboxes. Restrict who can create
 workloads, ServiceAccounts or runtimes. All containers in a Pod share one run
@@ -144,6 +197,64 @@ long-running sidecar. The [AgentRuntime container
 rules](agentruntime.md#container-validation-rules) list what admission rejects.
 Runtime authors are trusted: keep provider credentials out of public ConfigMaps
 and literal environment values.
+
+### Outgoing proxy
+
+Both gateways send their own connections through the proxy that
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` name, in the gateway's environment
+([settings](required-secrets-and-config.md#gateway-proxy-settings),
+[ADR 0075](../adr/0075-gateway-connections-use-the-standard-proxy-variables.md)).
+This is separate from the sandbox's `HTTPS_PROXY`, which points at the gateway
+and lives only in the sandbox.
+
+What a proxy sees and doesn't:
+
+- **It sees** the host, port, time and size of every provider, GitHub,
+  package, egress, MCP and Kubernetes connection, and can block, delay or cut
+  any of them. It holds the proxy password the gateway sends.
+- **It does not see** request or response content, or any credential the
+  gateway attaches, while TLS is verified end to end, which it is for every
+  client, against the client's own roots. A plain-HTTP request is never sent
+  through a proxy.
+- **It resolves names and connects from its own address.** The gateway looks
+  up only the proxy's name. An approved upstream name can reach whatever it
+  resolves to from the proxy's network.
+
+What changes for address-based controls: a NetworkPolicy, firewall rule or
+egress log on the gateway Pod, or on the machine running the local service,
+sees one destination, the proxy. The effective outgoing boundary is the
+proxy's own policy. The Kubernetes gateway does not start when a proxy would
+carry its traffic to the cluster's API server; add the API's address to
+`NO_PROXY`.
+
+A TLS-inspecting proxy fails every call unless its CA is trusted, and once
+trusted it reads the API keys, tokens and sign-ins sent by the clients that
+trust it. Sproozi
+does not support one. On Kubernetes the gateway trusts its image's roots and,
+on Linux, anything `SSL_CERT_FILE` or `SSL_CERT_DIR` names; keep both unset.
+
+On macOS the local service verifies with the keychain. A debugging proxy such
+as mitmproxy or Charles, whose CA you installed in the keychain and whose
+address is in the shell that started the service, can read what the local
+gateway's clients that verify with the system's roots send:
+
+- **Exposed** (they trust the keychain, so a proxy whose CA is there can
+  terminate their TLS): the model client when `gateway.providerCAFile` is
+  not set, which carries the provider key or the agent's own sign-in token;
+  the ChatGPT sign-in refresh, which carries the refresh token; GitHub, which
+  carries the installation token and the App's signed JWT; and MCP upstreams,
+  which carry the bearer tokens of their registrations.
+- **Not exposed** (they verify with their own pool, so a proxy their pool does
+  not trust fails the call before any credential is sent): the model client
+  when `gateway.providerCAFile` is set, and the local Kubernetes client, which
+  trusts only `gateway.kubernetes.caFile`. A proxy, or a pool that trusts it,
+  changes this.
+
+The service takes its proxy variables from the command that started it and
+keeps them until it restarts; `sproozi service status` and `sproozi doctor`
+show the proxy in effect, and `doctor` says when the current shell's
+variables differ. Unset the variables and run `sproozi service stop` then
+`sproozi service start` to send provider traffic direct again.
 
 ### Gateway certificates
 
@@ -223,8 +334,9 @@ Every active run adds load that Sproozi doesn't cap for you:
   event repeats the whole output. A response that doesn't stream is kept, up
   to 8 MiB, to read its usage. Many concurrent model calls need more memory
   headroom than the connection count suggests.
-- **API server load.** The controller lists every AgentRun on each admission
-  check, and each run creates a ServiceAccount, NetworkPolicy, ConfigMap and
+- **API server load.** Each admission check of a queued run lists the queued
+  and active AgentRuns live, four requests filtered by phase; finished runs
+  that a cluster retains are not read. Each run creates a ServiceAccount, NetworkPolicy, ConfigMap and
   Pod. The gateway's watch cache and live rechecks also grow with the number of
   runs, and managed sessions add live reads for every connection and request
   ([figures](#protect-transport-and-identities)).
@@ -270,8 +382,9 @@ sandbox Pod. The run stays `Running` with `Ready` reason `QuotaExceeded` and
 keeps counting against the caps. The controller retries with a backoff from 5
 seconds up to one minute, and the wait counts toward the run's execution
 deadline. If the quota still rejects the Pod at the deadline, the run ends
-`TimedOut`. The controller recognises a quota rejection from the API server's
-error, a `Forbidden` response whose message contains `exceeded quota`; other
+`TimedOut`. A run without a deadline keeps retrying until the Pod fits or the
+run is cancelled. The controller recognises a quota rejection from the API
+server's error, a `Forbidden` response whose message contains `exceeded quota`; other
 Pod creation errors are retried without that condition. See the
 [AgentRun reasons](agentrun.md#ready-condition-reasons).
 
@@ -286,6 +399,12 @@ Sproozi. Grant the scaffolded `sproozi-agentruntime-editor-role`,
 `sproozi-agentpolicy-admin-role` ClusterRoles only to administrators, including
 through namespaced RoleBindings. Users who only start work need `AgentRun`
 access and read access to templates.
+
+Sign-ins are the one thing kept apart by namespace
+([ADR 0084](../adr/0084-each-namespace-has-its-own-sign-ins.md)). A runtime's
+Pod template can still name any ConfigMap in `sproozi-agents`, including
+another run's contract with its task and instructions, and any image pull
+Secret there.
 
 The install also ships `sproozi-budgetledger-editor-role` and
 `sproozi-budgetledger-admin-role`. Anyone who can write a
@@ -339,16 +458,72 @@ A harness that signs in itself ([ADR 0047](../adr/0047-harnesses-sign-in-to-thei
 own provider credential, where a gateway-held key never enters the sandbox.
 
 - The gateway refuses that credential on any route other than its provider's,
-  in the URL, headers or body, but only for traffic it inspects. Opaque
-  egress destinations and an encoded or split copy get past it, so keep
-  egress profiles narrow for runs that use a harness sign-in.
+  in the URL, headers or body, including another provider's model routes,
+  but only for traffic it inspects. The refusal is `credential_leak_denied`
+  and never repeats the credential. Opaque egress destinations, an encoded or
+  split copy, and a copy inside a compressed request body get past it, so
+  keep egress profiles narrow for runs that use a harness sign-in.
+- A credential belongs to the first provider the run sends it to. If a misled
+  agent sends it to another provider first, the run's own model calls with
+  it are refused from then on; start a new run.
+- The gateway remembers at most 64 different sign-in values of at most 8 KiB
+  for one run, so a run can't grow gateway memory without limit. A run that
+  sends one more, for example after many token refreshes, or a longer one, is
+  refused with `this run presented a provider credential the gateway cannot
+  remember: ...; start a new run`. From then on every request of that run
+  fails except model calls that carry values the gateway already holds for
+  that model's provider, until you start a new run.
 - A stolen sign-in works anywhere until you revoke it with the provider. Prefer
   short-lived or narrowly scoped tokens, and revoke one you suspect.
 - On a forwarding route the workload's own headers choose the provider
   account; budgets still apply to every call.
 - Locally, a harness's login volume outlives its sessions. `docker volume rm`
   removes the sign-in.
+- On Kubernetes, sign-ins are separate per namespace: a runtime mounts only
+  login claims and sign-in Secrets in `sproozi-agents` whose names start with
+  its own namespace and a dot
+  ([ADR 0084](../adr/0084-each-namespace-has-its-own-sign-ins.md)). Anyone
+  who can create Secrets or claims in `sproozi-agents` can still give one to
+  any namespace, so keep that right with cluster administrators.
+- The login store is the one writable mount in a managed sandbox with no size
+  limit. The workspace, `/tmp` and the home directory are size-limited, and
+  the root filesystem is read-only, but the login volume is an ordinary
+  Docker volume, and the login claim's 16Mi request is not enforced by common
+  storage classes (Kind's `local-path`, NFS or EFS; block storage bounds it
+  only at its own minimum size). The harness runs as the same user as the
+  supervisor and can write the store directly, so while its session runs it
+  can fill the storage behind the store: Docker's disk (on Docker Desktop, its
+  virtual machine's disk, shared with images and containers) or the volume
+  behind the claim. The supervisor bounds the damage, not the disk use: a store
+  past 1 MiB is emptied under its lock the next time a session of that login
+  syncs it (each second while one runs, and at each start). A session that
+  starts against it starts without a sign-in and logs why, and signing in
+  again restores the login for every session. A store the supervisor cannot write,
+  such as a Secret, is left as it is, and sessions start without its sign-in.
+  Nothing limits what the harness writes before the next sync, or while it
+  holds the store's lock, which can last the rest of its session. Give agents
+  you do not trust a gateway-held credential instead of their own sign-in.
 - Whether a provider's terms allow a mechanism is the administrator's call.
+
+## The attached terminal is a path out of the sandbox
+
+While you are attached, the agent's terminal output reaches your terminal
+emulator, and your terminal's replies reach the agent. The CLI drops the
+clipboard sequences it knows (OSC 52, kitty's OSC 5522 and iTerm2's
+pasteboard commands) and never passes a clipboard read; `--allow-clipboard`
+passes writes. See [Attaching](session-commands.md#attaching) and
+[ADR 0085](../adr/0085-attach-drops-clipboard-sequences-and-restores-the-terminal.md).
+
+- Other sequences pass unchanged, including ones some terminals act on
+  outside the screen: iTerm2 file downloads (`OSC 1337 ; File=`), kitty file
+  transfer and remote control, and user-defined keys (`DECUDK`). Turn these
+  off in your terminal's settings, or attach from a terminal that does not
+  support them, if the agent may be steered by untrusted input.
+- Replies to the agent's queries (device attributes, cursor position,
+  colours, and a window title where your terminal reports it) go to the
+  agent while you are attached.
+- With `--allow-clipboard`, read what you copied from a session before you
+  paste it into a shell.
 
 ## Model budgets are not hard spending ceilings
 
@@ -358,17 +533,25 @@ This section is the reference for how budget limits behave. Field syntax is in
 The deployed gateway stores reservations atomically in Kubernetes, keyed by Run
 UID and capability. Before a model call, the gateway reserves capacity:
 
-- A self-contained request with an output bound (`max_tokens`,
-  `max_completion_tokens` or `max_output_tokens`) makes a
-  [bounded reservation](../../GLOSSARY.md#bounded-reservation): its bytes plus
-  the output bound in units and, under a cost limit, its bytes at the highest
-  input or cache-write rate plus the output bound at the output rate. Claude
-  Code's requests carry `max_tokens`, so they are usually bounded.
+- A self-contained request whose content is all text, with its operation's
+  output bound (Anthropic Messages' `max_tokens`, Responses'
+  `max_output_tokens`, or chat completions' `max_completion_tokens` or
+  `max_tokens`), makes a
+  [bounded reservation](../../GLOSSARY.md#bounded-reservation): its bytes, plus
+  1,000 tokens for the provider's hidden tool prompt when it carries tools,
+  plus the output bound in units and, under a cost limit, that input at the
+  highest input or cache-write rate plus the output bound at the output rate.
+  Claude Code's text requests carry `max_tokens`, so they are usually bounded.
+  [Reservations and parallel calls](../guides/model-provider-auth.md#reservations-and-parallel-calls)
+  lists the content kinds that count as text.
 - Any other request reserves all remaining units and cost: one without an
-  output bound, such as every Codex and ChatGPT-mode call, one that references
-  input its bytes don't contain, such as `previous_response_id` or a `file_id`,
-  and one that enables a tool the provider runs itself, such as web search,
-  including chat completions' `web_search_options`.
+  output bound, such as every Codex and ChatGPT-mode call; one with inline
+  images, documents, audio or file data, a replayed Responses reasoning item, an
+  Anthropic-defined tool, or a content kind the gateway doesn't know, because
+  the provider can bill those at many times their bytes; one that references
+  input its bytes don't contain, such as `previous_response_id` or a
+  `file_id`; and one that enables a tool the provider runs itself, such as web
+  search, including chat completions' `web_search_options`.
 
 Bounded calls from one run run in parallel while their reservations fit. A
 call that reserves all remaining capacity runs alone. Cancellation and the
@@ -406,8 +589,9 @@ Anthropic's exact `message_start` usage, or the request bytes ÷ 4. Output is
 the larger of the visible output bytes, counted as one token each, and 250
 tokens per second since the request was fully written to the provider (since
 the headers only if the transport doesn't report the write), but no more than
-the output bound; Anthropic's exact output from
-`message_delta` replaces it once reported. The estimate can under-charge, for
+the output bound, and never less than the output Anthropic's stream has
+reported so far. Anthropic's exact output from a `message_delta` with a
+`stop_reason` replaces it. The estimate can under-charge, for
 example when hidden reasoning runs faster than 250 tokens a second, and can
 over-charge. A response that doesn't stream and has arrived whole settles from
 its usage even if the harness then leaves. A call is free only when it is
@@ -418,15 +602,18 @@ see [calls that aren't charged](../guides/model-provider-auth.md#calls-that-aren
 
 The gateway charges the whole reservation when it can't estimate, or at a
 budget cut. It can't estimate an
-interrupted request that references input it can't size, a provider event over
+interrupted request that references input it can't size or enables a tool
+the provider runs itself, a provider event over
 the 8 MiB parse limit or, under a cost cap, an Anthropic response that
 reports tokens in a category whose rate the administrator didn't set, such as a
-cache write. The charge applies only in the parts of the budget that have a
+cache write. An interrupted call is charged this way once its stream has
+reported such tokens; before that it is estimated. The charge applies only in the parts of the budget that have a
 limit. While an unbounded call streams, the gateway also performs a
 [budget cut](../../GLOSSARY.md#budget-cut): when the call's observed input plus
 its visible output bytes ÷ 4 reaches its reservation, it sends the protocol's error event,
 cancels the provider call and charges the whole reservation. Elapsed time
-doesn't count towards the cut, and an unbounded call whose input the gateway
+doesn't count towards the cut, usage the model's pricing has no rate for
+counts as reaching the reservation, and an unbounded call whose input the gateway
 can't size is never cut: it settles from provider usage, or is charged its
 whole reservation if interrupted. A cost-capped call for a model with no pricing
 row is refused before inference and not charged. Each charge is logged
@@ -458,7 +645,10 @@ OpenAI admission accepts only `GET /v1/models`, `POST /v1/responses` and
 retains its narrower Responses contract. Both OpenAI authentication modes remove
 workload organization, project and account selector headers before applying the
 trusted provider credential. Use a suitably scoped key; workload headers cannot
-select the provider identity.
+select the provider identity. In the other direction, OpenAI-protocol responses
+reach the sandbox without `Set-Cookie`, `Set-Cookie2`, `Openai-Organization`
+and `Openai-Project`, so the administrator's organisation ID stays on the
+gateway; see [headers on model calls](harnesses.md#headers-on-model-calls).
 
 The API-key route has no complete allowlist of billable request fields. The
 token ledger does not price provider-hosted tools, storage, image or audio work,
@@ -557,6 +747,16 @@ the Pod gone or terminal. A Pod in `Unknown` phase counts as still running. If
 Sproozi can't confirm which Pod belongs to a run, cleanup waits. After an
 interrupted run, check the Pod and its containment yourself. Don't remove
 Sproozi finalizers by hand. A deleted Pod doesn't mean its usage was recorded.
+
+Anyone who can update an AgentRun can remove its `sproozi.com/agentrun-cleanup`
+finalizer and then delete it; the scaffolded AgentRun editor role and the
+remote executor's role both can. The controller then releases the run's sandbox
+objects by the run UID on them, once a live read shows the run gone, in the
+same order as the finalizer would. Until the Pod stops it is outside AgentRun
+concurrency accounting, so it counts against no cap; it still runs within its
+Pod limits and any ResourceQuota on `sproozi-agents`, and the gateway refuses
+it. A ResourceQuota on `sproozi-agents` is the bound that holds while it runs
+([ADR 0093](../adr/0093-the-controller-releases-sandbox-objects-of-deleted-runs.md)).
 [ADR 0014](../adr/0014-review-boundaries-and-native-contracts.md#implementation-notes)
 records how release recovers ownership.
 
@@ -570,15 +770,15 @@ registrations in run namespaces are not yet removed automatically: list them
 with `kubectl get configmaps -A -l sessions.sproozi.com/registry=true` and delete those
 whose AgentRun is gone and whose sessions you no longer need to stop or
 resume. See
-[ADR 0041](../adr/0041-gateway-state-namespace-and-retained-state-owners.md) and
 [ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md).
 
 ## Restrict trusted services
 
-The installed controller-manager reads Pods, ServiceAccounts, NetworkPolicies
-and ConfigMaps across the cluster. It creates and deletes Pods, ServiceAccounts,
-NetworkPolicies and ConfigMaps only in `sproozi-agents`, through the Role in
-`config/agent-rbac`. It cannot read Secrets through the API, but a Pod it
+The installed controller-manager reads ConfigMaps across the cluster, for
+managed-session registrations. It reads, watches, creates and deletes Pods,
+ServiceAccounts, NetworkPolicies and contract ConfigMaps only in
+`sproozi-agents`, through the Role in `config/agent-rbac`, and it cannot write
+ConfigMaps in `sproozi-system`, where the gateway's configuration lives. It cannot read Secrets through the API, but a Pod it
 creates can mount any Secret in `sproozi-agents`, so keep Secrets out of that
 namespace except the harness sign-in Secrets and claims that AgentRuntimes name
 in `clientConfig.signIn`. Every run of such a runtime receives that sign-in, and
@@ -595,7 +795,7 @@ The remote executor example's Roles are not limited to its own runs. In
 `sproozi-system` it can update any BudgetLedger, though no ConfigMap. A compromised executor therefore
 holds the authority of every Kubernetes run in the cluster. Run it only where
 all runs share one trust domain, and treat its ServiceAccount like the
-controller's ([ADR 0041](../adr/0041-gateway-state-namespace-and-retained-state-owners.md)).
+controller's ([ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md)).
 
 The gateway's only plain HTTP listener is its health port, 8081, for the
 kubelet readiness probe. It serves `GET /readyz` with a fixed `ok` body and
@@ -616,7 +816,7 @@ integration; Sproozi has no event receiver, so its runs are created by hand.
 
 ## Persistent assistant permissions and answers
 
-The Hermes coordinator is a separate trusted workload. It keeps its own model
+The Hermes persistent assistant is a separate trusted workload. It keeps its own model
 and optional channel credentials and persistent state. It has no Kubernetes
 API token; the private task service holds namespaced Run create/observe/patch
 permission and fixes the templates and capability subsets exposed to that
@@ -627,6 +827,6 @@ channel user independently.
 An agent's final text is untrusted and can contain sensitive scoped tool results. It
 is retained in AgentRun status, visible to authorized Run readers, and expires
 with Run retention. Do not treat it as operating instructions or grant more
-permissions to a later task because of answer text. Coordinator state has
+permissions to a later task because of answer text. Persistent assistant state has
 separate retention and spending limits. See [orchestration](orchestration.md)
 for the exact retry and result bounds.

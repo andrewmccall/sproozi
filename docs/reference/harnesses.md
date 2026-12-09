@@ -62,8 +62,23 @@ Use the [stock runtime examples](../../examples/harnesses/README.md), supply rev
 digest-pinned images and select the runtime in `AgentTemplate.spec.runtimeRef`.
 The completion container is still named `agent`.
 
-Codex and Claude Code replace the launch shell with the stock process. OpenCode
-can exit zero on an API denial and lose terminal JSON stdout events.
+Codex replaces the launch shell with the stock process. Claude Code uses
+`claude-launch.py`, from its immutable contract: this Python 3 helper prepares a
+fresh native home (`$HOME/.claude`), runs one stock `claude --print` with the
+approved instructions appended to its system prompt and `request.json` as its
+prompt, and publishes Claude Code's final `--output-format json` `result` in the
+UID-bound termination-file envelope, truncated to the limit and marked when it
+is. An error record, a nonzero exit or a missing or malformed record fails the
+container with no result. Claude Code's output goes to a file, not a pipe, so a
+tool process left holding standard output can't delay completion. When the
+runtime has a sign-in (`clientConfig.signIn`), the helper gives Claude Code no
+key placeholder and keeps its `.credentials.json` in step with the mounted login
+store while it runs, as the managed-session supervisor does
+([ADR 0054](../adr/0054-claude-code-agentruns-launch-through-a-helper.md)).
+`claude-launch.py --login` runs Claude Code interactively with the same sync, to
+sign in once into a login store (see [AgentRuntime](agentruntime.md#harness-sign-in)).
+
+OpenCode can exit zero on an API denial and lose terminal JSON stdout events.
 Sproozi therefore supplies `opencode-launch.py` in its immutable contract. This
 small Python 3 adapter starts the stock CLI, forwards termination signals, and
 then reads the harness conversation through OpenCode's session list and
@@ -95,7 +110,7 @@ size and marks incomplete text explicitly. Missing or malformed native completio
 fails the container; output text does not determine task quality. The helper
 runs as PID 1, forwards signals to the native process group and reaps children.
 The official image's root/s6 startup is bypassed in bounded non-root sandboxes.
-The separate persistent coordinator uses stock image startup and native state.
+The separate persistent assistant uses stock image startup and native state.
 
 The Hermes runtime example opts into the gateway's native Kubernetes Pod-list
 MCP connection with `--kubernetes-mcp`. This is trusted configuration; calls
@@ -130,10 +145,33 @@ immutable `codex`, `claude-code` or `copilot` selector. Both placements, the
 profile and the checkpoint must use the same selected harness. A move cannot
 switch harnesses. OpenCode and Hermes runs can't be moved.
 
-The workflow in [Run a task remotely, then resume it locally](../guides/portable-workflows.md) supports remote tasks only for managed Codex. Its completion observer requires the
-submitted task text and a new completed turn. It then follows the usual stop,
+The workflow in [Run a task remotely, then resume it locally](../guides/portable-workflows.md) supports remote tasks for managed Codex and Claude Code. Its completion
+observer requires a new completed turn of the submitted task: for Codex, the
+task text in its rollout; for Claude Code, the prompt its `UserPromptSubmit`
+hook reports. A Claude Code task's result is the reply at the checkpoint's
+selected transcript leaf. It then follows the usual stop,
 finalized usage and checkpoint steps. A later local resume gets fresh
 permissions.
+
+A remote executor runs one harness. Codex and Claude Code executors each run
+tasks and
+[interactive sessions the cluster owns](../guides/portable-workflows.md#start-a-session-on-the-cluster-and-attach-from-anywhere);
+an executor answers a task for another harness `unsupported`. Codex and Claude Code on one cluster are two executors in two
+namespaces, which the CLI chooses with `--namespace`
+([Claude Code executor example](../../examples/portable-workflows/kubernetes/claude/kustomization.yaml)).
+An executor configured with `repositories` or `projects` for a harness it
+cannot start work for, such as Copilot, fails at start-up with
+`work: fixed owner configuration required`; configured without them, it still
+runs sessions of its harness moved to it.
+A Claude Code session started on the cluster starts Claude Code fresh, as a
+local Docker session does: the supervisor writes onboarding as complete and
+the workspace as trusted before launch, so no first-run or folder-trust
+dialog waits for input. Its first stop after a completed turn binds the
+conversation Claude Code reported through its hooks. If Claude Code exits by
+itself, for example on `/exit`, the session keeps no turns from that visit:
+a first visit keeps the workspace it started from, and a resumed visit keeps
+its previous checkpoint
+([ADR 0038](../adr/0038-exited-agents-and-one-recovery-path.md)).
 Managed launches also receive the user's [profile](profile.md): Codex in
 `$CODEX_HOME/AGENTS.md` and `$CODEX_HOME/skills`, and Claude Code as a section
 appended to its system prompt and a `profile` plugin, because its isolated
@@ -143,21 +181,29 @@ settings sources exclude user memory, and Copilot in
 and never replaces the approved developer instructions.
 Managed Codex MCP connections and placeholder Kubernetes configuration are
 regenerated for each launch; portable history cannot select upstream credentials
-or server registrations. Managed Copilot loads the same connections with
-`--additional-mcp-config`. Managed Claude tasks and named MCP servers, and
-managed Copilot tasks, are not supported.
+or server registrations. Managed Claude Code loads the same connections as
+`--strict-mcp-config` entries and managed Copilot with
+`--additional-mcp-config`. The Claude Code supervisor submits a task as the
+launch's prompt and counts only the turn that prompt started; remote executors
+don't accept Copilot tasks yet.
 
 | Managed selector | Selected native state | Completed-turn observation |
 | --- | --- | --- |
 | `codex` | One same-UUID rollout | Native completed turn, resolved supported tools and initial developer instruction digest |
-| `claude-code` | One same-UUID primary project transcript | Fresh prompt/tool/Stop hooks plus a settled transcript with paired foreground Bash tools |
+| `claude-code` | One same-UUID primary project transcript | Fresh prompt/tool/Stop hooks plus a settled transcript with paired foreground Bash, MCP and `Skill` calls, including Bash and MCP calls that failed |
 | `copilot` | One `session-state/<id>/events.jsonl` journal, for the ID the supervisor chose with `--session-id` | The main agent's last `assistant.turn_end` after an answer with no tool requests, every tool finished and no error or abort after it, once terminal input has settled ([ADR 0048](../adr/0048-github-copilot-cli-is-a-managed-harness.md)) |
 
-The supervisor owns the PTY across attachment disconnects. It uses the installed
+The supervisor owns the PTY across attachment disconnects. On Linux it runs
+as the only child of the agent container's PID 1, the same `native-session`
+binary, which forwards SIGTERM and SIGINT to it, continues it if it is
+stopped, reaps every process the harness leaves behind and exits with the
+supervisor's status. The checkpoint helper, PID 1 of its own container,
+reaps the same way ([ADR 0094](../adr/0094-the-agent-containers-pid-1-reaps-and-the-supervisor-is-its-child.md)).
+It uses the installed
 client without an exact-version check. The
 [recorded round trips](../../test/acceptance/reports/verified-session-mobility.md)
 used Codex 0.161.0 and Claude Code 2.1.27; movement hasn't been re-recorded with
-the currently pinned Codex 0.163.0 and Claude Code 2.1.302. The selected state and workspace are
+the currently pinned Codex 0.166.0 and Claude Code 2.1.318. The selected state and workspace are
 published together under `/workspace/session`; personal homes, caches, provider
 credentials and previous launch settings are excluded. Every visit supplies
 fresh trusted configuration, gateway access and the same approved instructions.
@@ -177,14 +223,18 @@ cancellation revokes first. See [ADR
 0011](../adr/0011-native-session-compatibility-and-completion.md).
 
 The managed Codex launch uses `--sandbox danger-full-access` to run tools within the outer container boundary. The restricted sandbox
-kernel does not support the inner bubblewrap sandbox. Claude uses fixed `bypassPermissions` and foreground Bash.
+kernel does not support the inner bubblewrap sandbox. Claude uses fixed `bypassPermissions`, with the client's confirmation of it
+already accepted in the launch's settings so a task starts unattended, foreground Bash, the tools of its MCP connections (`mcp__<server>__<tool>`, such as `mcp__sproozi__diagnose`) and the `Skill` tool for the profile's skills and `sproozi:sproozi-access`.
 Copilot uses `--allow-all` with its built-in GitHub MCP server disabled. All
 rely on the outer non-root, read-only, capability-restricted container and
 enforced gateway network boundary. Portable history cannot select these settings.
 
 A Claude transcript that records a rate-limit (429) retry is supported once a
-later successful reply follows it. Other error records, background or parallel
-tasks, subagents, compaction and imported personal settings are not supported.
+later successful reply follows it. A Bash command that exits non-zero or an MCP
+tool that reports an error ends its call, as a successful call does; a call the
+user interrupts does not. A Bash or MCP call still running blocks the stop until
+it ends. Other error records, background or parallel tasks, subagents,
+compaction and imported personal settings are not supported.
 New input after a completed Claude turn means that turn's completion no longer
 counts. [ADR 0011](../adr/0011-native-session-compatibility-and-completion.md)
 records the transcript edge cases.
@@ -200,6 +250,15 @@ see [ADR 0047](../adr/0047-harnesses-sign-in-to-their-own-model-providers.md),
 [AgentRuntime sign-in](agentruntime.md#harness-sign-in). The rest of this
 section describes gateway-held credentials.
 
+With a gateway-held credential, each client sends a public placeholder key,
+which the gateway replaces. In an AgentRun Pod, the controller sets
+`OPENAI_API_KEY` only for `codex`, whose provider configuration reads it
+(`env_key`), and for a runtime that names no harness. `claude-launch.py` sets
+Claude Code's `ANTHROPIC_API_KEY`, `hermes-launch.py` sets Hermes's
+`OPENAI_API_KEY`, and the OpenCode and Copilot examples set their key in the
+launch command (`apiKey`, `COPILOT_PROVIDER_API_KEY`). A managed session's
+supervisor gives its harness the placeholder in the launch environment.
+
 Codex, Hermes and the OpenCode and Copilot examples use the existing OpenAI
 Responses route. Copilot runs in its bring-your-own-key mode
 (`COPILOT_PROVIDER_BASE_URL`, `COPILOT_PROVIDER_WIRE_API=responses`), so it
@@ -212,8 +271,20 @@ the gateway's `copilot-sign-in-token` (for a managed session, set
 GitHub's device flow through a `/login/` path route on `github.com`, beside the
 GitHub capability's Git route. The gateway then serves Copilot's model
 API (`/responses`, `/v1/messages`, `/chat/completions`, `/models` and `/auto`)
-and its `/copilot_internal/` account requests on `api.github.com`, and refuses
-GitHub's built-in MCP server, agents, experiments and telemetry. Copilot loads
+and its account requests on `api.github.com`, and refuses GitHub's built-in
+MCP server, agents, experiments and telemetry. With Copilot's own sign-in the
+account requests are every `GET` under `/copilot_internal/` and `/copilot/`.
+With the gateway's `copilot-sign-in-token` they are exactly
+`/copilot_internal/user`, `/copilot_internal/managed_settings`,
+`/copilot_internal/team_customizations` and `/copilot/mcp_registry`: any
+other path, such as GitHub's Copilot token exchange, is refused, and
+`/copilot_internal/user` is answered with only the fields Copilot reads
+([model provider guide](../guides/model-provider-auth.md#copilot-account-requests)).
+The `GET /copilot_internal/managed_settings` route accepts the client identity
+and version query parameters and returns GitHub's policy response unchanged.
+Other account routes refuse queries under a gateway-held token. A refused relay request records
+its HTTP method and whether query parameters were present, without their
+names or values. Copilot loads
 MCP servers, including Sproozi's, only if its account allows them
 (`is_mcp_enabled`). Models that stream chat completions, such as Gemini, are
 refused.
@@ -238,6 +309,32 @@ OpenAI or Anthropic key or token must be configured when model inference is
 enabled. Anthropic-only operation does not require an OpenAI key. Bedrock,
 Vertex and remote-control integration are outside this contract.
 
+### Headers on model calls
+
+The model endpoint treats the two provider protocols differently
+([ADR 0076](../adr/0076-the-model-endpoint-relays-headers-by-protocol.md)).
+Matching is by header name, ignoring case.
+
+| Direction | Anthropic Messages (`api.anthropic.com`, Copilot's `/messages`) | OpenAI (OpenAI, ChatGPT, Copilot's `/chat/completions`) |
+| --- | --- | --- |
+| Request to the provider | Only `Content-Type`, `Accept`, `Anthropic-Beta` and a credential. `Anthropic-Version` is always `2023-06-01`. Copilot's Messages route also forwards the harness's other headers. | Every header except those below. |
+| Response to the sandbox | Only `Content-Type` and `Request-Id`. A provider's non-2xx answer is replaced by the gateway's own error. | Every header except `Set-Cookie`, `Set-Cookie2`, `Openai-Organization` and `Openai-Project`. |
+
+Never forwarded to the provider, on any route: `Cookie`, `Proxy-Authorization`
+and `Content-Encoding`, and the gateway removes `Accept-Encoding` so its own
+transport negotiates compression. A gateway-held credential replaces the harness's `Authorization` and
+`X-Api-Key`; the harness's own sign-in is forwarded, so with its own Anthropic
+sign-in both headers reach Anthropic and the provider chooses. With a
+gateway-held OpenAI key, token or ChatGPT sign-in the gateway also removes the
+harness's `OpenAI-Organization`, `OpenAI-Project` and `ChatGPT-Account-ID`
+before it sends the credential; with the harness's own sign-in it forwards them.
+
+The four denied response headers are dropped in every credential mode, for
+streamed, JSON and non-2xx answers alike. The first two set cookies the gateway
+never sends back; the others name the organisation and project of the
+credential, which under a gateway-held key is the administrator's. A new
+identifying header from a provider is relayed until the list names it.
+
 The gateway certificate must cover `api.anthropic.com` when its handler is
 active. The sandbox trust bundle must include the inspection CA. A disabled
 Anthropic authority stays reserved, so generic destination egress cannot supply
@@ -253,12 +350,13 @@ reasons complete one model response; the stock CLI continues its own loop.
 Token counts include ordinary input, cache reads, cache writes and output. Both
 provider routes share the same run's `model.inference` account.
 
-A self-contained Anthropic call makes a
+A self-contained Anthropic call whose content is all text makes a
 [bounded reservation](../../GLOSSARY.md#bounded-reservation) from its request
 bytes and `max_tokens`, so Claude Code's calls within a run can proceed in
-parallel while their reservations fit. A call that enables a provider-run tool
-or references input its bytes don't contain reserves all remaining capacity and
-runs alone, as does every Codex and ChatGPT-mode call, which carry no output
+parallel while their reservations fit, including calls that replay extended
+thinking. A call that carries an image or a document, enables a provider-run tool or references input
+its bytes don't contain reserves all remaining capacity and runs alone, and so
+does every later call of a conversation that holds one, as does every Codex and ChatGPT-mode call, which carry no output
 bound. A call interrupted after the provider received the whole request, such
 as by Esc, is charged an estimate, even before the response headers arrive;
 see [calls that aren't charged](../guides/model-provider-auth.md#calls-that-arent-charged)
@@ -286,7 +384,11 @@ positive input, cached input and output rates. Cache creation also requires
 any consumed category. Rates are microdollars per million tokens. Missing model
 pricing denies Anthropic and OpenAI requests before inference, with a 403 and
 nothing charged; a consumed category without a rate charges the whole
-reservation, after the output has reached the client. Explicit one-hour cache
+reservation, after the output has reached the client. An interrupted call is
+charged the same way when its stream has already reported tokens in a category
+without a rate, instead of an estimate, and an unbounded call is cut when its
+stream reports them. A pricing file should therefore carry
+both cache-write rates for any model used with prompt caching. Explicit one-hour cache
 requests, hosted billable tools, nonstandard service tiers, `context-1m`
 long-context betas in `anthropic-beta` and other unpriced extras are denied
 under a monetary cap. The pricing table has no long-context premium rate.
@@ -303,7 +405,7 @@ different approved instructions is not supported. See
 [ADR 0008](../adr/0008-selected-native-and-git-checkpoints.md).
 
 
-Copilot is pinned to 1.0.103. Launches omit the removed `--no-remote` option;
+Copilot's pinned version is in [`hack/clients/copilot/package.json`](../../hack/clients/copilot/package.json). Launches omit the removed `--no-remote` option;
 no replacement remote-session setting is imposed. `--disable-builtin-mcps`
 disables its automatic GitHub MCP integration, while the explicitly rendered
 MCP configuration still loads. `--no-auto-update` keeps the image's tested

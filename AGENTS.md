@@ -31,6 +31,7 @@ internal/gateway/, internal/proxytransport/   Gateway dispatch, TLS inspection, 
 internal/endpoints/<service>/ Per-service handlers: kubernetes, github, model, packages, mcp, destination
 internal/runtime/{kubernetes,docker}/         Execution backends
 internal/budget/              Usage accounting (Kubernetes store in internal/budget/kubernetes)
+internal/localsetup/          Local setup on Docker: `sproozi init`, `sproozi doctor`, images, owned network, private CA, provider credentials and the supervised local service
 internal/session/, internal/work/, internal/checkpoint/, internal/workspace/   Sessions, remote work, checkpoints
 internal/harness/, internal/nativeconfig/, internal/nativepty/                 Harness registry (registry.go), configuration and terminal
 internal/policy/, internal/mcppolicy/, internal/modelauth/, internal/pki/, internal/privatefs/   Policy evaluation, provider auth, CA and host-private files (`ls internal` for the rest)
@@ -40,6 +41,7 @@ examples/                     Runnable example resources (not config/samples)
 docs/                         Guides, explanations, references and ADRs
 test/                         envtest, e2e, manifests, integration and acceptance tests
 hack/verify/                  Verification scripts behind the make targets
+hack/lint/                    This repository's analyzers, a golangci-lint plugin: each rule's message names the fix
 ```
 
 Generated, never edited by hand: `config/crd/bases/*.yaml` and
@@ -56,9 +58,11 @@ Run the gates that match the change before declaring it done:
 | Any Go code | `make lint-fix`, `make test`, `make verify-fast` |
 | `go.mod`, `go.sum` or the Go toolchain pin | also `make verify-deps` (tidiness and `govulncheck`) |
 | Controller, gateway, network policy or install manifests | also `make test-e2e` (creates and removes its own Kind cluster) |
+| `internal/localsetup`, `hack/release`, `config/install` or `config/certificates` | also `make verify-local-onboarding` (Docker with Buildx) and `make verify-kubernetes-release` (creates and removes its own Kind cluster; needs Docker with Buildx, Kind and kubectl); CI runs neither |
 | Documentation | `make verify-docs` |
-| A new harness | follow `docs/contributing/add-a-harness.md`; `go test ./internal/harness/ ./cmd/native-session/ ./internal/checkpoint/` guards the registry, CRD enum, rendered `sproozi` connection, MCP loader and bridge hook, examples, reference row and managed wiring; client loading and launch behaviour need review and `make verify-harness-clients`, `make verify-harness-process` (see the guide's "What the guards check") |
+| A new harness | follow `docs/contributing/add-a-harness.md`; `go test ./internal/harness/ ./cmd/native-session/ ./internal/checkpoint/ ./cmd/sproozi/ ./internal/nativeconfig/ ./internal/localsetup/ ./internal/runtime/kubernetes/` guards the registry, CRD enum, rendered `sproozi` connection, MCP loader and bridge hook, examples, reference row, Pod credential variables and managed wiring (each managed kind's facts, its conversation state through the checkpoint format, its supervisor adapter's required functions, and every remaining kind switch naming it), and the recorded outcomes; client loading and launch behaviour need review and `make verify-harness-clients`, `make verify-harness-process` (see the guide's "What the guards check") |
 | MCP registry, policy or examples | `make verify-mcp` |
+| Native supervisor stop (`cmd/native-session`), Kubernetes placement `Stop`, coordinator stop phases or the remote `turn_pending` answer | also `make verify-formal`; follow `.agents/skills/verify-stop-protocol/SKILL.md` |
 | Release candidate | `make verify-release` |
 
 `make help` lists every target, and
@@ -67,6 +71,17 @@ maps each one to what it checks, whether CI runs it and what it needs.
 `test/acceptance/README.md` defines the behaviours that tests must preserve.
 Run cluster tests only in a dedicated Kind cluster, never against a real dev or
 prod context.
+
+## Pull requests
+
+Title every pull request `type(scope): summary` (types `feat`, `fix`, `perf`,
+`revert`, `docs`, `style`, `refactor`, `test`, `build`, `ci`, `chore`; `!`
+before the colon for a breaking change). The title becomes the merge commit's
+subject, and release-please reads it for the version and the notes. Commit
+messages stay plain sentences. A change to `api/`, `config/` or `examples/`
+needs `BREAKING CHANGE: <what operators must do>` or `Breaking-Change: none` on
+a line of its own in the description. `hack/release/pull_request.py` checks
+both; see `docs/contributing/releases.md`.
 
 ## Documentation and decisions
 

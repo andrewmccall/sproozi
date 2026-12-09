@@ -4,12 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
 
 // AccountKey combines the immutable Run UID and capability to partition usage.
 type AccountKey string
+
+// Account builds the account key that partitions usage: id, a slash, then the
+// capability, as in "3f2a.../model.inference". The id is an execution's UID or
+// a Docker allocation ID, which never contain a slash. Account does not check
+// that: an id with a slash, or an empty id or capability, gives a key that
+// SplitAccount reads differently, because SplitAccount cuts at the first
+// slash and leaves any later slash to the capability.
+func Account(id, capability string) string {
+	return id + "/" + capability
+}
+
+// SplitAccount is the inverse of Account. ok is false for a key with no slash.
+func SplitAccount(key string) (id, capability string, ok bool) {
+	return strings.Cut(key, "/")
+}
 
 // UsageReservation describes a conservative admission request. Limits are
 // supplied on every call so tightening a policy takes effect immediately.
@@ -48,6 +64,8 @@ type Ledger interface {
 	// Seal atomically prevents new reservations and retains the used plus
 	// outstanding reserved usage as an immutable receipt for this account.
 	// Pending unbounded usage and unknown legacy reservation history cannot seal.
+	// A reservation that settles after the seal is charged at most what it
+	// reserved, so settled usage never passes the receipt.
 	Seal(context.Context, AccountKey) (TrustedUsage, error)
 }
 
@@ -57,8 +75,9 @@ type State struct {
 }
 
 // ErrUsageExceeded reports that trusted usage exceeded its reservation or the
-// allowance. Settlement still recorded the usage, capped at the allowance, and
-// the reservation is settled; callers must not release or forfeit it.
+// allowance. Settlement still recorded the usage, capped at the allowance, or
+// at the reservation once the account is sealed, and the reservation is
+// settled; callers must not release or forfeit it.
 var ErrUsageExceeded = errors.New("budget: settled usage exceeds reservation or budget")
 
 type ErrExhausted struct{ UnitsUsed, MaxUnits int64 }

@@ -266,23 +266,49 @@ type fakePlacement struct {
 	prepared, activated, stopped, aborted int
 	lostPrepare, lostActivate, lostStop   bool
 	partialPrepare                        bool
-	prepareCalls                          int
-	unknownStop                           bool
-	missingUsage                          bool
-	unsealed                              bool
+	// failActivate refuses activation, leaving the incarnation prepared.
+	failActivate bool
+	// inspectErr fails Inspect, as Docker does once a prepared supervisor
+	// stopped itself at its deadline.
+	inspectErr error
+	// inspections counts Inspect calls.
+	prepareCalls, inspections int
+	unknownStop               bool
+	missingUsage              bool
+	unsealed                  bool
 	// turnless stops a visit from the retained workspace with no native
 	// conversation: no thread and no checkpoint.
-	turnless       bool
-	pendingTurn    bool
-	corruptReceipt func(*Receipt)
-	charge         budget.TrustedUsage
+	turnless    bool
+	pendingTurn bool
+	// abortUnreachable fails Abort; abortSealed makes it seal the usage.
+	abortUnreachable, abortSealed bool
+	corruptReceipt                func(*Receipt)
+	charge                        budget.TrustedUsage
+	// refuse makes Prepare refuse every launch with it, as a placement
+	// whose run ended before its sandbox started does.
+	refuse error
 }
 
 func newPlacement(data []byte, digest string) *fakePlacement {
 	return &fakePlacement{data: data, digest: digest, records: map[string]Observation{}, charge: budget.TrustedUsage{Units: visitUnits, CostMicros: visitCost}}
 }
+
+// usage is a sealed receipt's usage for l: the charge for testCapability and
+// none for every other capability l grants.
+func (p *fakePlacement) usage(l Launch) map[string]budget.TrustedUsage {
+	usage := map[string]budget.TrustedUsage{testCapability: p.charge}
+	for name := range l.Allowances {
+		if name != testCapability {
+			usage[name] = budget.TrustedUsage{}
+		}
+	}
+	return usage
+}
 func (p *fakePlacement) Prepare(_ context.Context, l Launch, data []byte) (Incarnation, error) {
 	p.prepareCalls++
+	if p.refuse != nil {
+		return Incarnation{}, p.refuse
+	}
 	if l.CheckpointDigest == "" && len(data) == 0 || l.CheckpointDigest != "" && (l.CheckpointDigest != p.digest || string(data) != string(p.data)) {
 		return Incarnation{}, errors.New("wrong checkpoint")
 	}
@@ -322,6 +348,9 @@ func (p *fakePlacement) Activate(_ context.Context, l Launch, i Incarnation) err
 	if o.State != PlacementPrepared {
 		return errors.New("not inert")
 	}
+	if p.failActivate {
+		return errors.New("activation refused")
+	}
 	p.activated++
 	o.State = PlacementActive
 	p.records[l.AllocationID] = o
@@ -332,6 +361,10 @@ func (p *fakePlacement) Activate(_ context.Context, l Launch, i Incarnation) err
 	return nil
 }
 func (p *fakePlacement) Inspect(_ context.Context, l Launch) (Observation, error) {
+	p.inspections++
+	if p.inspectErr != nil {
+		return Observation{}, p.inspectErr
+	}
 	if o, ok := p.records[l.AllocationID]; ok {
 		return o, nil
 	}
@@ -355,7 +388,7 @@ func (p *fakePlacement) Stop(_ context.Context, l Launch, i Incarnation) (Stoppe
 		return *o.Stopped, nil
 	}
 	p.stopped++
-	r := &Receipt{Launch: l, Incarnation: i, Usage: map[string]budget.TrustedUsage{testCapability: p.charge}}
+	r := &Receipt{Launch: l, Incarnation: i, Usage: p.usage(l)}
 	if p.corruptReceipt != nil {
 		p.corruptReceipt(r)
 	}
@@ -380,9 +413,16 @@ func (p *fakePlacement) Abort(_ context.Context, l Launch, i Incarnation) (Obser
 	if !ok || o.Incarnation != i || !SameLaunch(l, o.Launch) {
 		return Observation{}, errors.New("stale abort")
 	}
+	if p.abortUnreachable {
+		return Observation{}, errors.New("unreachable placement")
+	}
 	p.aborted++
 	o.State = PlacementStopped
 	o.Stopped = nil
+	if p.abortSealed {
+		receipt := &Receipt{Launch: l, Incarnation: i, Usage: p.usage(l)}
+		o.Stopped = &Stopped{Launch: l, Incarnation: i, ActualStopped: true, ThreadID: l.ThreadID, Receipt: receipt}
+	}
 	p.records[l.AllocationID] = o
 	return o, nil
 }
@@ -918,19 +958,23 @@ func TestCheckpointDigestMismatchCannotActivateDestination(t *testing.T) {
 }
 func TestExpiredOriginalDeadlinePreventsPreparation(t *testing.T) {
 	t.Parallel()
-	c, _, local, remote, start := setup(t)
-	deadline := time.Now().Add(time.Second).UTC()
-	source := start.Source
-	source.ExecutionID, source.OperationID, source.AllocationID = uuid.NewString(), uuid.NewString(), uuid.NewString()
-	source.Deadline = deadline
-	expiring := seedExecution(t, c, local, source, start.Input)
-	// The deadline passes on the coordinator's clock without waiting for it.
-	c.now = func() time.Time { return deadline }
-	if _, err := c.Move(context.Background(), expiring.Source.ExecutionID, uuid.NewString(), testRemote); err == nil {
-		t.Fatal("move reset expired deadline")
+	c, _, _, remote, start := setup(t)
+	id := start.Source.ExecutionID
+	before, err := c.Inspect(id)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if remote.prepared != 0 || remote.activated != 0 {
+	// The deadline passes on the coordinator's clock without waiting for it.
+	c.now = func() time.Time { return start.Source.Deadline }
+	r, err := c.Move(context.Background(), id, uuid.NewString(), testRemote)
+	if !errors.Is(err, ErrDeadlinePassed) || r.Phase != PhaseIdle {
+		t.Fatalf("move after the deadline: %s %v", r.Phase, err)
+	}
+	if remote.prepareCalls != 0 || remote.activated != 0 || remote.inspections != 0 {
 		t.Fatal("expired session prepared a destination")
+	}
+	if stored, err := c.Inspect(id); err != nil || stored.Phase != PhaseIdle || len(stored.Operations) != len(before.Operations) {
+		t.Fatalf("refused move was retained: %s %d operations %v", stored.Phase, len(stored.Operations), err)
 	}
 }
 

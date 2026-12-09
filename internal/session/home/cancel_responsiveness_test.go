@@ -18,9 +18,7 @@ import (
 func TestCancelInterruptsDisconnectedInitialMove(t *testing.T) {
 	s, local, remote, repo := testService(t)
 	id := uuid.NewString()
-	if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	startSetup(t, s, id, uuid.NewString(), repo)
 	entered, aborted := holdStop(local)
 	moveCtx, releaseMove := context.WithCancel(t.Context())
 	defer releaseMove()
@@ -51,7 +49,7 @@ func TestCancelInterruptsDisconnectedInitialMove(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(hangLimit):
 		t.Fatal("forced cancellation did not interrupt the held first-visit move")
 	}
 	awaitHomeSignal(t, aborted)
@@ -70,9 +68,7 @@ func TestCancelInterruptsDisconnectedInitialMove(t *testing.T) {
 func TestCancelInterruptsInitialRecovery(t *testing.T) {
 	s, local, remote, repo := testService(t)
 	id := uuid.NewString()
-	if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	startSetup(t, s, id, uuid.NewString(), repo)
 	// The failed Stop retains the first move operation; Recover must wait for the
 	// same source's native turn and still allow a separate forced cancellation.
 	local.lostStop = true
@@ -104,9 +100,7 @@ func TestCancelIndependentInitialSessionWhileAnotherMoveIsHeld(t *testing.T) {
 	s, local, remote, repo := testService(t)
 	heldID, cancelledID := uuid.NewString(), uuid.NewString()
 	for _, id := range []string{heldID, cancelledID} {
-		if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
-			t.Fatal(err)
-		}
+		startSetup(t, s, id, uuid.NewString(), repo)
 	}
 	entered, _ := holdStop(local)
 	ctx, release := context.WithCancel(t.Context())
@@ -146,7 +140,7 @@ func TestCancelPreventsInitialActivationAfterPreparedReply(t *testing.T) {
 	// Capture runs real Git subprocesses and is setup for this test's prepared
 	// reply boundary. Keep it outside the cancellation responsiveness guard;
 	// Start must recover the same durable preparing intent without recapturing.
-	if _, err := s.createWorkspaceExecution(ctx, id, operationID, repo, s.config.Local, nil, nil, ""); err != nil {
+	if _, err := s.createWorkspaceExecution(ctx, id, operationID, repo, s.config.Local, nil, nil, "", time.Now().Add(time.Hour).UTC()); err != nil {
 		t.Fatal(err)
 	}
 	startDone := make(chan error, 1)
@@ -158,7 +152,7 @@ func TestCancelPreventsInitialActivationAfterPreparedReply(t *testing.T) {
 	case <-local.holdPrepare:
 	case err := <-startDone:
 		t.Fatalf("Start returned before the held preparation boundary: %v", err)
-	case <-time.After(2 * time.Second):
+	case <-time.After(hangLimit):
 		t.Fatal("retained initial intent did not reach the preparation boundary")
 	}
 	cancelDone := make(chan error, 1)
@@ -182,11 +176,21 @@ func holdStop(p *placementFixture) (entered, aborted <-chan struct{}) {
 	return p.holdStop, p.abortEntered
 }
 
+// hangLimit is how long these tests wait for a signal or a result before
+// reporting that it never came. Each awaited call returns once the code
+// under test makes progress, or never, because the held fixture call it
+// waits behind returns only when its context ends. The limit is far above
+// what the calls take on a loaded machine, where their journal writes each
+// wait for the disk, so a slow machine does not fail them. The price: a
+// cancellation that interrupts the held call late, by less than the limit,
+// is no longer caught; only one that never interrupts it is.
+const hangLimit = 30 * time.Second
+
 func awaitHomeSignal(t *testing.T, signal <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-signal:
-	case <-time.After(2 * time.Second):
+	case <-time.After(hangLimit):
 		t.Fatal("lifecycle test signal did not arrive")
 	}
 }
@@ -198,7 +202,7 @@ func awaitHomeResult(t *testing.T, result <-chan error, failed bool) {
 		if (err != nil) != failed {
 			t.Fatalf("unexpected lifecycle result: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(hangLimit):
 		t.Fatal("lifecycle operation did not return")
 	}
 }

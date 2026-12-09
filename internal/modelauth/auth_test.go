@@ -11,7 +11,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -264,7 +267,7 @@ func TestChatGPTRefreshErrorsDoNotLeakProviderBody(t *testing.T) {
 }
 
 func TestPrivateCredentialFilesAndRequiredPlanScope(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "session.json")
+	path := filepath.Join(testutil.PrivateDir(t), "session.json")
 	session := fixtureSession()
 	if err := WritePrivateJSON(path, session); err != nil {
 		t.Fatal(err)
@@ -278,7 +281,7 @@ func TestPrivateCredentialFilesAndRequiredPlanScope(t *testing.T) {
 	if _, err := LoadFile(path); err == nil {
 		t.Fatal("public credential file accepted")
 	}
-	link := filepath.Join(t.TempDir(), "link.json")
+	link := filepath.Join(testutil.PrivateDir(t), "link.json")
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
@@ -299,28 +302,34 @@ func TestPrivateCredentialFilesAndRequiredPlanScope(t *testing.T) {
 	}
 }
 
+// slowStore runs read before each Load.
 type slowStore struct {
 	*memoryStore
-	delay time.Duration
+	read func()
 }
 
 func (s slowStore) Load(ctx context.Context) (Session, error) {
-	time.Sleep(s.delay)
+	s.read()
 	return s.memoryStore.Load(ctx)
 }
 
+// In the bubble a read takes 30ms of the clock the reload interval is judged
+// by, whatever the machine's speed.
 func TestChatGPTReloadIntervalStartsBeforeTheSecretRead(t *testing.T) {
-	store := &memoryStore{session: fixtureSession()}
-	auth := NewChatGPT(slowStore{memoryStore: store, delay: 30 * time.Millisecond}, http.DefaultClient)
-	auth.reloadInterval = 20 * time.Millisecond // shorter than one read
-	for range 2 {
-		if err := auth.Authorize(httptest.NewRequest(http.MethodPost, Resource+"/responses", nil)); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		store := &memoryStore{session: fixtureSession()}
+		auth := NewChatGPT(slowStore{memoryStore: store, read: func() { time.Sleep(30 * time.Millisecond) }},
+			http.DefaultClient)
+		auth.reloadInterval = 20 * time.Millisecond // shorter than one read
+		for range 2 {
+			if err := auth.Authorize(httptest.NewRequest(http.MethodPost, Resource+"/responses", nil)); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	if loads := store.loads.Load(); loads != 2 {
-		t.Fatalf("Secret reads = %d, want 2: a read slower than the reload interval extended the cached session", loads)
-	}
+		if loads := store.loads.Load(); loads != 2 {
+			t.Fatalf("Secret reads = %d, want 2: a read slower than the reload interval extended the cached session", loads)
+		}
+	})
 }
 
 func TestTokenInstallsTheGatewaySignInWithProviderHeaders(t *testing.T) {
@@ -342,7 +351,7 @@ func TestTokenInstallsTheGatewaySignInWithProviderHeaders(t *testing.T) {
 }
 
 func TestFileSessionStoreReplacesOnlyTheSessionItRead(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "private")
+	dir := filepath.Join(testutil.PrivateDir(t), "private")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

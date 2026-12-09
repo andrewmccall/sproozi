@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // A refused identity gets the same generic 401 whatever the cause, but the
@@ -50,10 +51,7 @@ func TestRefusedIdentitiesLogTheirCauseOncePerWindow(t *testing.T) {
 		!strings.Contains(first, "sandbox") || strings.Contains(first, secret) {
 		t.Fatalf("first refusal logs = %q", first)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(logs.String(), "Rejected further") && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Eventually(10*time.Second, func() bool { return strings.Contains(logs.String(), "Rejected further") })
 	if summary := logs.String(); !strings.Contains(summary,
 		`Rejected further inspected connections with invalid gateway identity" count=2 reason="agentruns.sproozi.com`) ||
 		strings.Contains(summary, secret) {
@@ -72,10 +70,7 @@ func TestRefusedIdentityCausesAreBounded(t *testing.T) {
 	if got := strings.Count(logs.String(), "Rejected inspected connection"); got != authFailureMaxCauses {
 		t.Fatalf("logged %d first lines, want %d", got, authFailureMaxCauses)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(logs.String(), "other causes") && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Eventually(10*time.Second, func() bool { return strings.Contains(logs.String(), "other causes") })
 	if !strings.Contains(logs.String(), `count=5 reason="other causes"`) {
 		t.Fatalf("overflow summary missing: %q", logs.String())
 	}

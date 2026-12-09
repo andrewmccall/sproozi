@@ -8,6 +8,8 @@ import (
 // Finalize retains an actual stopped writer, sealed usage and checkpoint without
 // activating a destination. Its durable operation uses the ordinary stop/recovery
 // path, so a lost reply cannot turn finalization into another placement visit.
+// An idle execution is returned as it is: there is nothing to stop, so
+// nothing is recorded, and a repeated stop never spends an operation.
 func (c *Coordinator) Finalize(ctx context.Context, id, operationID string) (Record, error) {
 	unlock, err := c.lockSession(id)
 	if err != nil {
@@ -45,25 +47,32 @@ func (c *Coordinator) Finalize(ctx context.Context, id, operationID string) (Rec
 		if last := len(r.Operations) - 1; r.Operations[last].Finalize {
 			return c.drive(ctx, r, last)
 		}
-		return r, pendingRecovery(r)
+		// A move or first visit the deadline ended no longer blocks a stop:
+		// it ends first, and the stop then has an idle execution, or the
+		// destination that did become active, to finalize (ADR 0060).
+		if r, err = c.settleLate(ctx, r); err != nil && !errors.Is(err, ErrStartEnded) {
+			return r, err
+		}
+		if r.PendingOperation != "" {
+			return r, pendingRecovery(r)
+		}
 	}
 	for _, visit := range r.Visits {
 		if visit.Launch.OperationID == operationID {
 			return r, errors.New("session: operation ID reused")
 		}
 	}
+	if r.Active == nil {
+		// Nothing runs and nothing is pending: the execution is already
+		// stopped. Recording the stop would only spend an operation.
+		return r, nil
+	}
 	if len(r.Operations) >= maxOperations {
 		return r, errors.New("session: operation retention limit reached")
 	}
-	if r.Active == nil {
-		// Nothing runs: retain the operation binding so a replay stays idle.
-		r.Operations = append(r.Operations, Operation{ID: operationID, Finalize: true, Stage: stageComplete})
-		return r, c.save(r)
-	}
 	r.Operations = append(r.Operations, Operation{ID: operationID, Finalize: true, Stage: stageStop})
 	r.PendingOperation = operationID
-	r.Phase = PhaseStopping
-	if err = c.save(r); err != nil {
+	if err = c.commit(&r, evFinalize); err != nil {
 		return r, err
 	}
 	return c.drive(ctx, r, len(r.Operations)-1)
@@ -75,6 +84,5 @@ func (c *Coordinator) finishFinalization(r Record, index int) (Record, error) {
 	}
 	r.Operations[index].Stage = stageComplete
 	r.PendingOperation = ""
-	r.Phase = PhaseIdle
-	return r, c.save(r)
+	return r, c.commit(&r, evFinalized)
 }

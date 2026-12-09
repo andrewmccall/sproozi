@@ -24,8 +24,30 @@ into each run's contract. Every registered harness is one; see the
 
 An AgentRun harness that is also a native kind for managed sessions
 (`sproozi run`, `stop`, `resume`, `move`): Sproozi supervises its terminal,
-observes completed turns and checkpoints its conversation. Codex and Claude
-Code. Also seen as: native kind, native harness.
+observes completed turns and checkpoints its conversation. Codex, Claude
+Code and GitHub Copilot CLI. Also seen as: native harness.
+
+### Managed kind
+
+The value that names a [managed harness](#managed-harness) in a launch, a
+session and a checkpoint (`harness.NativeKind` in code), equal to its
+selector, such as `codex` or `claude-code`. Each has a constant in
+`internal/harness/native_kind.go`. Also seen as: native kind.
+
+### Supervisor
+
+The trusted `native-session` command that runs a managed harness on a
+terminal inside its sandbox, as the only child of the agent container's
+PID 1, which reaps what the harness leaves behind
+([ADR 0094](docs/adr/0094-the-agent-containers-pid-1-reaps-and-the-supervisor-is-its-child.md)). It takes the
+control actions (`configure`, `activate`, `gate`, `status`, `quiesce`,
+`attach`), stops the harness at the execution deadline, and writes an exit
+report when the harness ends without a graceful stop. Its lifecycle is one
+declared state, though it stores nothing; see
+[ADR 0058](docs/adr/0058-lifecycle-records-declare-states-and-transitions.md).
+It is not the terminal it runs the harness on (`nativepty.Supervisor`, the
+"terminal supervisor" of ADR 0061), and not a managed session.
+Also seen as: native supervisor.
 
 ### Run contract
 
@@ -83,9 +105,29 @@ refuse to start without `sproozi`. See
 
 ### Managed wiring
 
-The per-kind code a [managed harness](#managed-harness) needs outside the
-registry: its supervisor adapter, checkpoint format and native configuration
-check. Guard tests require each one.
+The per-kind code a [managed harness](#managed-harness) needs beyond its
+registry facts: its [conversation state](#conversation-state), its
+[supervisor adapter](#supervisor-adapter) and its native configuration check.
+Guard tests require each one; see
+[ADR 0072](docs/adr/0072-the-managed-harness-contract.md).
+
+### Conversation state
+
+A managed harness's conversation as a [checkpoint](#checkpoint) carries it:
+the selected native file, such as Codex's rollout, Claude Code's transcript or
+Copilot's events journal, never configuration or credentials. Each kind's
+state type implements `harness.ConversationState` (its thread, completed turn,
+size, restore, final text and continuity check), and its registry entry
+captures it (`CaptureState`). Also seen as: native state (in older records;
+`NativeState` in code is the supervisor's lifecycle state).
+
+### Supervisor adapter
+
+The per-kind part of the [supervisor](#supervisor): one entry in
+`nativeAdapters` (`cmd/native-session/launch.go`) holding the functions that
+prepare a managed harness's launch, observe its completed turn, describe what
+a graceful stop waits for and stop it. Every function is required unless the
+guard names it optional. Also seen as: native adapter.
 
 ### Deterministic provider
 
@@ -116,6 +158,23 @@ harness's own sign-in only to its provider, identifies the run and checks each
 request against current policy. See
 [capabilities and gateways](docs/explanations/capabilities-and-gateways.md).
 
+### Gateway forwarder
+
+The loopback proxy a managed session's supervisor runs on Kubernetes. The
+harness's `HTTPS_PROXY` points at it with a secret made for that launch, and
+it opens each tunnel to the [gateway](#gateway) with the projected token read
+at that moment, so the token never enters the harness's environment and a
+session outlives any one token. See
+[ADR 0056](docs/adr/0056-whoever-starts-work-sets-its-deadline.md).
+
+### Outgoing proxy
+
+The operator's HTTP proxy that a [gateway](#gateway)'s own connections go
+through, named by `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the gateway's
+environment. It is not the gateway acting as a sandbox's proxy, and not the
+[gateway forwarder](#gateway-forwarder). See
+[gateway proxy settings](docs/reference/required-secrets-and-config.md#gateway-proxy-settings).
+
 ### Harness sign-in
 
 A harness's own credential for its model provider, such as a Claude or ChatGPT
@@ -131,9 +190,9 @@ Also seen as: harness-held credential, own sign-in, workload credential.
 
 Where a harness's own sign-in lives, outside every session: a Docker volume on
 your machine, or a PersistentVolumeClaim on Kubernetes. Each
-[named login](#named-login) has one. The supervisor keeps it and the harness's
-login file the same while the harness runs, so every session of the login
-shares it. It never enters a checkpoint. See
+[named login](#named-login) has one, and on Kubernetes each namespace has its
+own. The supervisor keeps it and the harness's login file the same while the
+harness runs, so every session of the login shares it. It never enters a checkpoint. See
 [how credentials reach an agent](docs/explanations/credentials.md).
 
 ### Named login
@@ -152,8 +211,9 @@ agent containers mount it.
 ### Sign-in relay
 
 The gateway route that passes a harness's own sign-in and token-refresh
-requests to its provider unchanged, without recording or charging them, such as
-`platform.claude.com` for Claude Code or `auth.openai.com` for Codex.
+requests to its provider unchanged, without charging them, such as
+`platform.claude.com` for Claude Code or `auth.openai.com` for Codex. It
+audits each request, never its body or tokens.
 
 ### Control connection
 
@@ -167,6 +227,24 @@ capability and grants none. See
 The gateway's bounded, in-memory record of each execution's recent refused
 requests, kept from its audit records. `diagnose` reads it.
 
+### Outcome
+
+How the gateway's audit record says one request ended: `served`,
+`refused_request`, `refused_policy`, `refused_budget`, `unavailable`,
+`upstream_failed`, `cancelled`, or `unrecorded` when the handler wrote no
+record and the dispatcher wrote one for the route. Recorded as `outcome`,
+beside `allowed`. See
+[audit records](docs/reference/gateway-certificates.md#audit-records).
+
+### Route admission
+
+What a gateway route declares about who admits its requests: the dispatcher
+for its capability (`AdmitCapability`), or its handler for a capability it
+selects from the request (`AdmitSelected`, named MCP). The gateway refuses to
+start with a route that has a handler and no valid declaration, and refuses a
+request to one. See
+[ADR 0070](docs/adr/0070-gateway-routes-declare-admission-and-requests-record-one-decision.md).
+
 ### Sproozi integration
 
 What Sproozi adds to every harness it launches: environment instructions, the
@@ -177,7 +255,7 @@ authority. Also seen as: managed harness configuration.
 
 Your own instructions and skills, in the `profile` folder beside the home
 configuration (`~/.sproozi/profile` for a local installation), that every
-managed Codex and Claude Code session receives after the Sproozi integration.
+managed Codex, Claude Code and Copilot session receives after the Sproozi integration.
 Like the integration, it is guidance, not authority. See
 [Profile](docs/reference/profile.md). Also seen as: shared agent files, agents
 directory, user preferences.
@@ -264,7 +342,10 @@ amounts reserved and the [leases](#lease) that cover them. On Kubernetes each
 ledger is a [BudgetLedger](#budgetledger) resource in `sproozi-system`; the
 gateway deletes it once the run is gone, it is settled and it has not been
 written for `BUDGET_LEDGER_RETENTION` (seven days by default). The local
-service keeps ledgers in files. Also seen as: ledger, budget ConfigMap (the
+service keeps ledgers in files. A request whose ledger the gateway cannot read
+or write is answered 503 `budget_unavailable` on every route, never as an
+exhausted or denied budget; one whose managed account the ledger reports
+absent is refused. Also seen as: ledger, budget ConfigMap (the
 earlier storage).
 
 ### Allowance
@@ -272,7 +353,8 @@ earlier storage).
 The total usage limit, per capability, granted to one execution and shared by
 all of its visits. For local executions it comes from the service's
 `allowances` configuration. A move doesn't refill it; a new execution gets a
-fresh one.
+fresh one. A local model allowance may have no limit, which still counts
+usage ([ADR 0051](docs/adr/0051-interactive-sessions-may-run-without-a-model-budget.md)).
 
 ### Reservation
 
@@ -288,22 +370,27 @@ Also seen as: forfeit, charged in full (charging the whole reservation).
 
 ### Bounded reservation
 
-A reservation sized from the request itself: its bytes plus its output bound
-in units and, under a cost limit, its bytes at the highest input rate plus the
-output bound at the output rate. Only a self-contained request with an output
-bound and no provider-run tools gets one, such as a Claude Code request with
-`max_tokens`. Bounded calls from one run can run in parallel. See
+A reservation sized from the request itself: its bytes, plus a fixed allowance
+for the provider's hidden tool prompt when it carries tools, plus its output
+bound in units and, under a cost limit, that input at the highest input rate
+plus the output bound at the output rate. Only a self-contained request whose
+content is all text, with an output bound and no provider-run tools, gets one,
+such as a Claude Code text request with `max_tokens`. An image, document,
+audio, a Responses reasoning item, an Anthropic-defined tool or an unknown content
+kind makes the call an [unbounded call](#unbounded-call). Bounded calls from one run can run in parallel. See
 [reservations and parallel calls](docs/guides/model-provider-auth.md#reservations-and-parallel-calls).
 
 ### Unbounded call
 
 A model call without a bounded reservation, because its request has no output
-bound, references input the gateway can't size or enables a provider-run tool.
+bound, has content that isn't text, references input the gateway can't size
+or enables a provider-run tool.
 It reserves all remaining units and cost, runs alone and can meet a budget
 cut, unless its request references input the gateway can't size: such a call
-is never cut. Every Codex and ChatGPT-mode call is unbounded. Unrelated to the
+is never cut. Under an allowance with neither limit it reserves nothing and
+runs alongside other calls. Every Codex and ChatGPT-mode call is unbounded. Unrelated to the
 `bounded` field of a home allowance, such as `"units": {"bounded": true,
-"value": 200000}`, which says only whether that dimension has a limit.
+"value": 5000000}`, which says only whether that dimension has a limit.
 
 ### Estimated charge
 
@@ -312,8 +399,9 @@ the whole request, before or after its response headers, such as by Esc, the
 model call deadline or a provider failure: input from Anthropic's reported
 usage or the request bytes ÷ 4, plus output as the larger of the visible
 output bytes, counted as one token each, and 250 tokens per second, capped at
-the output bound and the reservation. Anthropic's exact output replaces this
-once `message_delta` reports it. Calls refused before inference or while
+the output bound and the reservation, and never less than the output
+Anthropic's stream has reported so far. Anthropic's exact output replaces this
+once a `message_delta` with a `stop_reason` reports it. Calls refused before inference or while
 waiting for their budget, calls whose request never fully reached the
 provider and calls the provider answers with an error are free; see
 [calls that aren't charged](docs/guides/model-provider-auth.md#calls-that-arent-charged).
@@ -343,7 +431,7 @@ What the ledger charges an abandoned [lease](#lease) once it expires: the
 request bytes ÷ 4 at the plain input rate, plus the whole model call deadline
 at 250 output tokens a second, capped at the output bound and the
 reservation, or the whole reservation when the request references input the
-gateway can't size. It is an estimate, fixed when the call reserves. Unlike an
+gateway can't size or enables a provider-run tool. It is an estimate, fixed when the call reserves. Unlike an
 [estimated charge](#estimated-charge), it knows nothing of how the call went:
 no reported input or output, no visible output and no elapsed time, so it
 charges the whole deadline even for a call that ended sooner. The recovery is
@@ -355,7 +443,7 @@ reservation`, with no audit record.
 
 A model call whose usage the gateway can neither read from the provider nor
 estimate: an interrupted request that references input the gateway can't
-size, a response with an event over the 8 MiB parse limit, or, under a cost
+size or enables a provider-run tool, a response with an event over the 8 MiB parse limit, or, under a cost
 cap, one that reports a cost category the administrator didn't price. The
 gateway charges the whole reservation. See
 [unverifiable calls](docs/guides/model-provider-auth.md#unverifiable-calls).
@@ -363,7 +451,8 @@ gateway charges the whole reservation. See
 ### Budget cut
 
 The gateway ending an unbounded streaming model call whose observed usage, its
-input plus its visible output bytes ÷ 4, reached its reservation. Unlike an
+input plus its visible output bytes ÷ 4, reached its reservation, or, under a
+cost cap, has tokens in a category the model's pricing has no rate for. Unlike an
 estimated charge, which counts each visible byte as one token, the cut divides
 visible bytes by 4. Bounded calls are never cut, and neither are unbounded
 calls whose request references input the gateway can't size. The harness receives the
@@ -479,6 +568,18 @@ that doesn't match it (`SessionBindingRejected`). It carries the label
 `sessions.sproozi.com/registry=true` and is not yet removed automatically.
 Also seen as: registry record, session registry record.
 
+### Retained record
+
+The remote executor's private file for one Kubernetes visit, beside its
+[session registration](#session-registration): the exact launch, the
+registration's reference and what a stop or cancellation has established so
+far (a quiet source, an exit, a turnless visit, a fenced writer, the kept
+output) or an aborted preparation. It stores no phase. Its facts are checked
+against each other on every load and save, and against the registration
+once it exists; see
+[ADR 0066](docs/adr/0066-a-contradicted-retained-record-refuses-work-and-never-blocks-an-end.md).
+Also seen as: `retained`.
+
 ### Harness conversation ID
 
 The harness's own ID for its conversation, shown as `threadId` in session
@@ -495,11 +596,40 @@ held in a Kubernetes Secret. One active gateway owns it. It is not a
 [model provider authentication](docs/guides/model-provider-auth.md).
 Also seen as: ChatGPT session.
 
+### Refresh hold
+
+The 10 seconds after a transient failure to refresh the
+[ChatGPT credential](#chatgpt-credential) during which the gateway sends no
+further refresh for it; the first model request after the hold tries again,
+and until 30 seconds before the access token expires requests still use
+it. A refused refresh
+(`invalid_grant`: the provider rejected the refresh token) is not held but
+remembered until an administrator signs in again or the gateway restarts.
+Neither waits on time: a new sign-in ends both within the 10-second reload
+interval. See
+[ADR 0069](docs/adr/0069-a-failed-chatgpt-refresh-is-remembered.md). Also
+seen as: refresh backoff, failed-until state.
+
 ### Execution
 
 One approved period of work on a session, with its own permissions, allowance
-and deadline. `resume` starts a new execution; `move` keeps the current one.
-Its ID is `executionId`. Also seen as: Sproozi execution.
+and [execution deadline](#execution-deadline). `resume` starts a new execution;
+`move` keeps the current one. Its ID is `executionId`. Also seen as: Sproozi
+execution.
+
+### Execution deadline
+
+The wall-clock instant at which an execution stops, or none. Whoever starts the
+work sets it: `sproozi run` and `resume` take `--max-duration DURATION|none`,
+otherwise the session's earlier choice, otherwise the home's `maxDuration`,
+otherwise none. A remote executor's `maxDuration` and an AgentPolicy's
+`maxExecutionDuration` cap it when set and refuse an execution without one. A
+move keeps it. A set deadline is reached at its instant, not after it. Once
+it passes, nothing starts, but no state waits on it to end: a start or move it
+overtakes ends with the execution idle and its last checkpoint kept. See
+[ADR 0056](docs/adr/0056-whoever-starts-work-sets-its-deadline.md) and
+[ADR 0060](docs/adr/0060-no-state-waits-on-a-deadline-to-end.md). Also seen
+as: original deadline, session deadline.
 
 ### Placement
 
@@ -513,6 +643,26 @@ starts another, with fresh admission, gateway access and a new sandbox. The
 execution's deadline and allowance carry across visits. Its ID is
 `allocationId`. Also seen as: allocation.
 
+### Execution journal
+
+The service's trusted record of one [execution](#execution): its visits,
+pending operation, cancellation intent, allowance and phase (`idle`,
+`preparing`, `activating`, `active`, `stopping`, `unknown-stop`,
+`unknown-usage`, `cancelling` or `cancelled`). Only declared transitions
+change the phase. See
+[ADR 0018](docs/adr/0018-coordinator-owns-every-visit.md) and
+[ADR 0058](docs/adr/0058-lifecycle-records-declare-states-and-transitions.md).
+Also seen as: `session.Record`.
+
+### Lifecycle record
+
+A trusted record that steps a writer through declared phases: a typed phase
+validated on load and save, a `(from, event) → to` table that says which events
+the deadline refuses, and one apply function used by live code and recovery.
+The execution journal, the Docker placement record, the Docker gateway grant
+and the Kubernetes session registration are lifecycle records. See
+[ADR 0058](docs/adr/0058-lifecycle-records-declare-states-and-transitions.md).
+
 ### Turnless visit
 
 A first visit whose harness never started a conversation: no prompt was
@@ -521,12 +671,37 @@ any turn completed. `stop` ends it without waiting for a turn and keeps no
 checkpoint; the session keeps the workspace it started from. See
 [ADR 0032](docs/adr/0032-stopping-a-visit-with-no-native-conversation.md).
 
+### Refused start
+
+A move or first visit whose placement can never prepare it, because what it
+would start from has ended: a Kubernetes AgentRun that failed, timed out, was
+cancelled or deleted, or lost its session registration, before its sandbox Pod
+existed. The coordinator ends it as `abandoned`, deadline or none, keeping the
+execution's last checkpoint; the placement protocol answers it `refused`. A
+queued or quota-blocked run is not refused. See
+[ADR 0067](docs/adr/0067-a-start-ends-when-its-run-has-ended.md).
+
+### Exit cause
+
+Why a visit's harness ended without a graceful stop: `exited` (by itself),
+`deadline`, `terminated` (its supervisor was told to stop) or `failed` (a
+graceful stop failed and the supervisor stopped it). The supervisor decides it
+once and writes it in its exit report; only `exited` with a nonzero code makes
+a session `failed`. See [exit reports](docs/reference/native-control.md#exit-reports).
+
 ### Harness arguments
 
 The user's own arguments for the stock harness, given after `--` on `run` or
 `resume`. They belong to that execution, not the session. Sproozi refuses the
 ones that would replace a flag it controls. See
 [pass arguments to the harness](docs/reference/session-commands.md#agent-arguments).
+
+### Clipboard sequence
+
+A terminal escape sequence in the agent's output that writes or reads the
+user's clipboard: OSC 52, kitty's OSC 5522 and iTerm2's pasteboard commands.
+Attach drops them; `--allow-clipboard` passes the writes, never the reads. See
+[attaching](docs/reference/session-commands.md#attaching).
 
 ### Writer
 
@@ -540,6 +715,14 @@ The saved conversation state and Git workspace of a stopped harness. It carries
 work, never permissions or credentials. See
 [ADR 0008](docs/adr/0008-selected-native-and-git-checkpoints.md).
 Also seen as: Sproozi checkpoint.
+
+### Left-out entry
+
+A working-tree entry, such as a symbolic link or a nested repository, that a
+stop's checkpoint does not hold because capture refuses it. The stop succeeds
+without it, and `stop`, `status` and `resume` list it. See
+[what a stopped visit keeps](docs/reference/native-control.md#what-a-stopped-visit-keeps).
+Also seen as: omitted entry (`omitted` in JSON and code).
 
 ### Finalized usage
 
@@ -558,9 +741,11 @@ commit with a clean checkout and a fresh conversation. See
 
 A session that a remote executor runs in a Kubernetes sandbox and keeps in its
 catalogue after the sandbox stops. It starts from `sproozi run --remote` or a
-coordinator's request. Once the writer has stopped, usage is finalized and the
+persistent assistant's request. Once the writer has stopped, usage is finalized and the
 checkpoint is stored, its phase is `retained`: it can seed fresh work at its
-workspace revision, or be pulled to this machine and resumed there. See
+workspace revision, or be pulled to this machine and resumed there. Its other
+phases are the same words this machine's sessions use, such as `stopping` and
+`unknown-stop`, plus `exporting` and `pulled` while and after a pull. See
 [Run a task remotely, then resume it locally](docs/guides/portable-workflows.md).
 Also seen as: retained work, work session.
 
@@ -575,7 +760,9 @@ template, capability limits and explicit membership. See
 ### Owner
 
 This machine's service or a remote executor: whichever's catalogue holds a
-session. Only the owner starts, stops or hands over that session's executions.
+session. Only the owner starts, stops or hands over that session's executions,
+and both kinds of owner drive them through the same execution journal
+([ADR 0057](docs/adr/0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md)).
 The owner is not the placement: this machine stays the owner when `move
 --remote` runs an execution in Kubernetes. A successful `pull` transfers
 ownership from a remote executor to this machine, one way. Catalogue rows
@@ -610,6 +797,17 @@ installation root.
 One certificate authority in the gateway's certificate store. A worker trusts
 the generations in the bundle it received at launch; rotation adds a new
 generation and retires the old one only after every consumer has the new one.
+
+### Rotation phase
+
+Where the gateway certificate store's rotation is: `single` (one trust
+generation, which serves), `prepared` (the old and new generations trusted,
+the old one serving) or `switched` (both trusted, the new one serving). It is
+derived from which generations are trusted and which serves, and a store whose
+record no phase describes is refused rather than repaired; only an explicit
+replace moves it on, to a new authority. The certificate
+controller's `sproozi.com/rotation-stage` annotation reports it as `none`,
+`prepared N to M` or `switched N to M`. Also seen as: rotation stage.
 
 ### Certificate controller
 
@@ -659,32 +857,81 @@ any other name is a remote executor. Remote commands select one with
 are lowercase DNS labels of 1 to 63 characters. See
 [remote commands](docs/reference/session-commands.md#remote-commands).
 
+### Unrecorded execution
+
+An execution whose journal names a home session that the session's
+catalogue entry neither lists nor names as current. Only an interrupted
+`resume` leaves one, and the session's next `resume` or `rm` releases it
+([ADR 0063](docs/adr/0063-a-session-releases-executions-it-never-recorded.md)).
+Also seen as: orphan, orphaned execution.
+
 ### Catalogue
 
 The list of sessions that one owner holds. `sproozi sessions` combines this
-machine's catalogue with each cluster's. See
+machine's catalogue with each cluster's. On this machine each session has a
+catalogue entry: what the session keeps between its executions and which
+execution is current. The session's phase is derived from the entry and that
+execution's journal: `importing` until a pull's claim is recorded, `retained`
+or `failed` once stopped, and otherwise the execution's own phase. See
 [status and listing output](docs/reference/session-commands.md#status-and-listing-output).
+
+### Persistent assistant
+
+A long-running assistant outside Sproozi, currently Hermes, that starts
+delegated runs through the task service or a remote executor's remote work. It
+runs outside the sandboxes it starts and keeps its own model credential and
+state ([ADR 0003](docs/adr/0003-persistent-assistants-and-retained-results.md)).
+Also seen as: coordinator in older text (the word now means only the
+[coordinator](#coordinator) below), Hermes coordinator.
 
 ### Coordinator
 
-A persistent assistant, currently Hermes, that starts delegated runs through
-the task service or a remote executor's remote work. It runs outside the
-sandboxes it starts.
+`session.Coordinator`: the trusted component that owns one protected directory
+of [execution journals](#execution-journal) and its placements. It creates an
+execution's first visit, prepares and activates each later visit, and handles
+stop, move, cancel and recovery through one path, so every
+[visit](#visit) goes through it ([ADR 0018](docs/adr/0018-coordinator-owns-every-visit.md)).
+The local service and the remote executor each open one, which is why both
+kinds of [owner](#owner) keep the same safety rules
+([ADR 0057](docs/adr/0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md)).
+It is not the [persistent assistant](#persistent-assistant). Also seen as:
+home coordinator, move coordinator.
 
 ### Delegated run
 
-An AgentRun that a coordinator starts, one per unit of work it delegates.
+An AgentRun that a persistent assistant starts, one per unit of work it delegates.
 Delegated runs count against concurrency caps like any other run; the
-coordinator does not. The example policy and template they use are in
+persistent assistant does not. The example policy and template they use are in
 `examples/orchestration/worker.yaml`. Also seen as: delegated task, delegated
 job, job, disposable job, worker.
 
 ### Task service
 
-The `sproozi-tasks` program: a private MCP service that turns a coordinator's
-request into a delegated run of a fixed, approved workflow. It keeps the run's
+The `sproozi-tasks` program: a private MCP service that turns a persistent
+assistant's request into a delegated run of a fixed, approved workflow. It keeps the run's
 status and final answer, not its conversation or workspace. For a delegated run
-that keeps a checkpoint for later resume, the coordinator uses
+that keeps a checkpoint for later resume, the persistent assistant uses
 [remote work](#remote-work) instead. See
 [orchestration](docs/reference/orchestration.md). Also seen as: task API,
 bounded task API, disposable-job service, orchestration service.
+
+## Releases
+
+### Release pull request
+
+The one pull request release-please keeps open on `main`, titled
+`chore(main): release X.Y.Z`. It adds the next section to `CHANGELOG.md` and
+the version to `.release-please-manifest.json`. Merging it tags `vX.Y.Z` and
+starts **Releases** ([ADR 0095](docs/adr/0095-releases-come-from-release-please-and-conventional-pull-request-titles.md)).
+See [publish a release](docs/contributing/releases.md). Also seen as: release
+PR.
+
+### Breaking-change record
+
+The line in a pull request's description that says whether its change to
+`api/`, `config/` or `examples/` breaks compatibility:
+`BREAKING CHANGE: <what operators must do>` or `Breaking-Change: none`. The
+description becomes the merge commit's body, where release-please and the
+publish step read it; a release's draft notes can carry it instead. See
+[record whether it breaks](docs/contributing/releases.md#record-whether-it-breaks).
+Also seen as: breaking-change footer, `Breaking-Change: none` record.

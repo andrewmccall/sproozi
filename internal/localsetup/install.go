@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"time"
 
+	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
@@ -141,7 +143,7 @@ func (o Options) withDefaults() Options {
 		o.Progress = io.Discard
 	}
 	if o.Harness == "" {
-		o.Harness = harness.NativeCodex
+		o.Harness = harness.Default()
 	}
 	if o.Instructions == "" {
 		o.Instructions = DefaultInstructions
@@ -293,7 +295,10 @@ func (i *installer) prepareHarness(ctx context.Context) error {
 			"leave out --sign-in and give it a provider key")
 	}
 	mechanism := chooseMechanism(o, *i.selected, keyGiven)
-	provider := ProviderFor(i.selected.Harness, mechanism)
+	provider, err := ProviderFor(i.selected.Harness, mechanism)
+	if err != nil {
+		return fail("harness", err, "use --harness "+harness.ManagedKindList())
+	}
 	i.selected.ProviderURL = providerURL(o.ProviderURL, i.selected.ProviderURL, provider)
 	// An explicit CA bundle replaces the stored one on every run.
 	if o.ProviderCAFile != "" {
@@ -307,14 +312,8 @@ func (i *installer) prepareHarness(ctx context.Context) error {
 	if o.ChatGPT {
 		return i.signInChatGPT(ctx, provider)
 	}
-	if o.Login != "" && mechanism != harness.CredentialSignIn {
-		return fail("harness", fmt.Errorf("--login names a login of a harness that signs in itself, but %s uses a "+
-			"credential the gateway holds", o.Harness), "add --sign-in")
-	}
-	if o.Login != "" && o.Login != harness.DefaultLogin && !slices.Contains(i.selected.Logins, o.Login) {
-		i.selected.Logins = append(i.selected.Logins, o.Login)
-		i.step("%s has a login %q; start a session on it with: sproozi run --harness %s --login %s",
-			o.Harness, o.Login, o.Harness, o.Login)
+	if err = i.addLogin(mechanism); err != nil {
+		return err
 	}
 	if mechanism == harness.CredentialSignIn {
 		// The harness signs in in its first session; the gateway forwards
@@ -332,25 +331,54 @@ func (i *installer) prepareHarness(ctx context.Context) error {
 	case keyGiven:
 		i.selected.Kind = ""
 	}
-	if !HasCredential(i.l, provider.Name) || o.Credential.File != "" || o.Credential.Stdin != nil {
+	if err = i.prepareKey(ctx, provider, mechanism, keyGiven); err != nil {
+		return err
+	}
+	return i.save("harness:" + string(i.selected.Harness))
+}
+
+// prepareKey reads a key that was given, or is missing, and checks it, or the
+// stored one, with the provider unless asked not to. A new key is stored only
+// after the check, so a key the provider rejects never replaces the stored one.
+func (i *installer) prepareKey(ctx context.Context, provider Provider, mechanism harness.NativeCredential,
+	keyGiven bool) error {
+	o := i.o
+	newKey := keyGiven || !HasCredential(i.l, provider.Name)
+	var key string
+	var err error
+	replace := fmt.Sprintf("replace it with \"sproozi credentials set %s\"", o.Harness)
+	if newKey {
 		o.Credential.Label = fmt.Sprintf("%s API key for %s", provider.Name, o.Harness)
 		if mechanism == harness.CredentialToken {
 			o.Credential.Label = fmt.Sprintf("%s sign-in token for %s", provider.Name, o.Harness)
 		}
-		if _, err := StoreCredential(i.l, provider.Name, o.Credential); err != nil {
+		if key, err = ReadCredential(provider.Name, o.Credential); err != nil {
+			return err
+		}
+		replace = "nothing was saved; check the key and run \"sproozi init\" again"
+	}
+	if o.CheckCredential && i.selected.Kind == "" {
+		h := i.selected
+		if !newKey {
+			var stored []byte
+			if stored, err = privatefs.ReadFile(h.Credential, 16<<10); err != nil {
+				return err
+			}
+			key = string(stored)
+		}
+		if err = CheckCredential(ctx, h.Harness, h.ProviderURL, h.ProviderCAFile, key, replace); err != nil {
+			return err
+		}
+		i.step("The %s credential is accepted", provider.Name)
+	}
+	if newKey {
+		if _, err = StoreCredential(i.l, provider.Name, key); err != nil {
 			return err
 		}
 		i.credential = true
 		i.step("Stored the %s credential in %s", provider.Name, i.l.Credentials())
 	}
-	if o.CheckCredential && i.selected.Kind == "" {
-		h := i.selected
-		if err := CheckCredential(ctx, h.Harness, h.ProviderURL, h.ProviderCAFile, h.Credential); err != nil {
-			return err
-		}
-		i.step("The %s credential is accepted", provider.Name)
-	}
-	return i.save("harness:" + string(i.selected.Harness))
+	return nil
 }
 
 // chooseMechanism is how the harness will reach its provider after this run:
@@ -370,6 +398,23 @@ func chooseMechanism(o Options, current Harness, keyGiven bool) harness.NativeCr
 		return mechanism
 	}
 	return harness.CredentialKey
+}
+
+// addLogin refuses --login for a harness that uses a credential the gateway
+// holds, and records a named login --login gives a harness that signs in
+// itself.
+func (i *installer) addLogin(mechanism harness.NativeCredential) error {
+	o := i.o
+	if o.Login != "" && mechanism != harness.CredentialSignIn {
+		return fail("harness", fmt.Errorf("--login names a login of a harness that signs in itself, but %s uses a "+
+			"credential the gateway holds", o.Harness), "add --sign-in")
+	}
+	if o.Login != "" && o.Login != harness.DefaultLogin && !slices.Contains(i.selected.Logins, o.Login) {
+		i.selected.Logins = append(i.selected.Logins, o.Login)
+		i.step("%s has a login %q; start a session on it with: sproozi run --harness %s --login %s",
+			o.Harness, o.Login, o.Harness, o.Login)
+	}
+	return nil
 }
 
 // providerURL is the harness's provider URL: the flag's, or a default that
@@ -420,7 +465,10 @@ func (i *installer) addHarness() error {
 	if err != nil {
 		return err
 	}
-	provider := ProviderFor(o.Harness, harness.CredentialKey)
+	provider, err := ProviderFor(o.Harness, harness.CredentialKey)
+	if err != nil {
+		return fail("harness", err, "use --harness "+harness.ManagedKindList())
+	}
 	name := "local"
 	if len(i.inst.Harnesses) > 0 {
 		directory, _ := harness.NativeDirectory(o.Harness)
@@ -589,23 +637,6 @@ var (
 	anchorLimits = runtimedocker.ResourceLimits{MemoryBytes: 64 << 20, CPUMilli: 100, PIDs: 32}
 )
 
-// codexOptions point stock Codex at the OpenAI Responses API through the
-// gateway with the worker's placeholder key, and trust the managed workspace.
-var codexOptions = []string{
-	`model_provider="sproozi"`,
-	`model_providers.sproozi.name="OpenAI through Sproozi"`,
-	`model_providers.sproozi.base_url="https://api.openai.com/v1"`,
-	`model_providers.sproozi.env_key="OPENAI_API_KEY"`,
-	`model_providers.sproozi.wire_api="responses"`,
-	`model_providers.sproozi.supports_websockets=false`,
-	codexTrust,
-}
-
-// codexTrust trusts the session workspace. A Codex that signs in itself keeps
-// only this option and uses its built-in OpenAI provider, which reaches the
-// ChatGPT backend or the API to match its sign-in (ADR 0047).
-const codexTrust = `projects."/workspace/session/workspace".trust_level="trusted"`
-
 // MCPAuthority is the name workers use for the gateway's MCP endpoint, which
 // always serves the Sproozi control connection. The home's certificate
 // authority issues the gateway a certificate that covers it.
@@ -622,8 +653,8 @@ func renderConfig(l Layout, inst Installation, instructions string) home.Config 
 			Instructions: instructions, InstructionDigest: digest,
 			AgentLimits: agentLimits, HelperLimits: helperLimits, AnchorLimits: anchorLimits,
 			VolumeBytes: 512 << 20, MaxCheckpointBytes: 32 << 20, RetainedBytes: 256 << 20},
-		Allowances:  map[string]session.Allowance{"model.inference": {Units: session.Limit{Bounded: true, Value: 200000}}},
-		MaxDuration: "30m", Model: primary.Model, NativeOptions: nativeOptions(primary.Harness, primary.Credential == ""),
+		Allowances: map[string]session.Allowance{string(api.CapabilityModelInference): {}},
+		Model:      primary.Model, NativeOptions: nativeOptions(primary.Harness, primary.Credential == ""),
 		Gateway: home.GatewayConfig{Listen: fmt.Sprintf("%s:%d", inst.Endpoint.ListenHost, primary.Port), PKIDirectory: l.PKI(),
 			ProviderURL: primary.ProviderURL, ProviderTokenFile: primary.Credential, ProviderTokenKind: tokenKind(primary),
 			ProviderCAFile: primary.ProviderCAFile,
@@ -653,14 +684,14 @@ func tokenKind(h Harness) string {
 	return h.Kind
 }
 
+// nativeOptions are the registry's options for the harness: with its own
+// sign-in, or with a credential the gateway holds.
 func nativeOptions(kind harness.NativeKind, signIn bool) []string {
-	if kind == harness.NativeCodex && signIn {
-		return []string{codexTrust}
+	h, _ := harness.Managed(kind)
+	if signIn {
+		return slices.Clone(h.SignInOptions)
 	}
-	if kind == harness.NativeCodex {
-		return slices.Clone(codexOptions)
-	}
-	return nil
+	return slices.Clone(h.KeyOptions)
 }
 
 func readExistingConfig(l Layout) (home.Config, bool, error) {
@@ -677,6 +708,10 @@ func readExistingConfig(l Layout) (home.Config, bool, error) {
 // mergeConfig keeps every user-tunable value in an existing configuration.
 // Setup only adds missing harnesses. Fields that bind retained placement
 // records must still match the installation; setup never rewrites them.
+// previousModelAllowance is the model budget setup wrote before sessions
+// could run without one.
+var previousModelAllowance = session.Allowance{Units: session.Limit{Bounded: true, Value: 200000}}
+
 func mergeConfig(existing, rendered home.Config) (home.Config, bool, error) {
 	pinned := func(c home.Config) []any {
 		return []any{c.Directory, c.Local.Harness, c.Local.Name, c.Local.NativeImageID, c.Local.HelperImageID,
@@ -695,6 +730,13 @@ func mergeConfig(existing, rendered home.Config) (home.Config, bool, error) {
 	changed := false
 	if existing.Gateway.MCPAuthority == "" {
 		existing.Gateway.MCPAuthority, changed = rendered.Gateway.MCPAuthority, true
+	}
+	// A model budget still at the earlier default becomes no limit (ADR
+	// 0051); an edited one stays.
+	inference := string(api.CapabilityModelInference)
+	if existing.Allowances[inference] == previousModelAllowance {
+		existing.Allowances = maps.Clone(existing.Allowances)
+		existing.Allowances[inference], changed = rendered.Allowances[inference], true
 	}
 	for _, h := range rendered.Harnesses {
 		if !slices.ContainsFunc(existing.Harnesses, func(e home.LocalHarness) bool { return e.Harness == h.Harness }) {

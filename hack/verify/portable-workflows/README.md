@@ -10,7 +10,7 @@ Personal infrastructure is never selected.
 First follow the [mobility setup](../session-mobility/README.md) through image
 resolution, Codex configuration, TLS Secrets, `sproozi` context and enforcing
 two-node Kind installation. Use its explicit private `work`, `codex` and
-`cluster` variables. Use `export GOTOOLCHAIN=go1.26.10` for the repository
+`cluster` variables. Use `export GOTOOLCHAIN=go1.26.11` for the repository
 checks and host builds. Start the provider, but leave this machine's service
 stopped. If you already started it, stop its saved PID gracefully and wait for
 exit. Check the saved PID command still belongs to this fixture before
@@ -55,11 +55,11 @@ retries the original submission instead of manufacturing a replacement.
 
 Prepare the same dedicated mobility cluster, images, gateway and Codex fixture.
 Use a fresh fixture directory and do not start this machine's service. Pull the
-pinned Hermes 0.22.2 image (the same digest as
+pinned Hermes 0.22.7 image (the same digest as
 `hack/verify/orchestration-kind/build.py`) and include it when importing images:
 
 ```sh
-HERMES_IMAGE=docker.io/nousresearch/hermes-agent@sha256:36099926da316742423544e055d4734777105ffe6341873af5459b957d0c2919
+HERMES_IMAGE=docker.io/nousresearch/hermes-agent@sha256:e6d81ae52ebf6a43efa529701405509f20054ba818f179ddd748bed4f8af584c
 docker pull "$HERMES_IMAGE"
 docker tag "$HERMES_IMAGE" docker.io/sproozi-kind/hermes:acceptance
 python3 hack/verify/session-mobility/images.py \
@@ -197,7 +197,7 @@ home-network diagnosis. Actual operator setup is in the
 [deployment guide](../../../docs/guides/retained-work-kubernetes.md) and
 [Project reference](../../../docs/reference/projects-and-revisions.md).
 
-A resource-policy denial before writer preparation retains `unknown` status.
+A resource-policy denial before writer preparation keeps `preparing` status with its problem.
 Inspect the exact cause, correct the reviewed policy, then pass the original
 `report.json` request UUID via `--request-id` into a **fresh** output directory.
 The verifier uses the public CLI recovery path when necessary and preserves the

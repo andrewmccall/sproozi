@@ -6,8 +6,10 @@ agent's native terminal throughout. The harness conversation ID (`threadId`) and
 workspace state stay the same, and the service on your machine stays the
 owner wherever the session runs.
 
-A move keeps the execution's original deadline and total usage allowance. Each
-destination gets fresh identity and access. To hand a task to Kubernetes, let it
+A move keeps the execution's original deadline, or its lack of one, and total
+usage allowance. A cluster whose executor or policy caps the deadline refuses a
+session that has none; start or resume it with `--max-duration` to move it
+there. Each destination gets fresh identity and access. To hand a task to Kubernetes, let it
 finish there, and later take it over on your machine with a new deadline and
 allowance, use
 [Run a task remotely, then resume it locally](portable-workflows.md) instead.
@@ -426,7 +428,9 @@ Check that it started: `$SPROOZI_ADMIN/service.log` holds the `Started the
 Sproozi service: control socket PATH, gateway HOST:PORT` line, and `sproozi ls`
 answers. If the log holds configuration errors instead, the service has exited;
 correct them and start it again. To stop the service, send it `SIGTERM` (`kill
-PID`). It first drains its model calls for up
+PID`): `sproozi service stop` stops a hand-started service only in an
+installation `sproozi init` set up, and this guide's administrator directory
+is not one. The service first drains its model calls for up
 to 10 seconds, charging each one in flight as
 [interrupted](model-provider-auth.md#gateway-restarts), and the log then ends
 with `Stopped the Sproozi service`.
@@ -466,8 +470,9 @@ The ignored-file selection cannot change after start. It remains recorded for
 every visit and usage receipt. It accepts at most 32 clean relative file paths
 of at most 512 bytes each. It rejects traversal, absolute paths, `.git` control
 paths, symlinks, external mounts and special files. Each selected path must
-remain an ignored regular file at capture; a missing or unsupported selection
-fails the checkpoint. Do not include credential files in the checkpoint.
+be an ignored regular file when `run` captures the workspace, or `run` fails. A
+stop leaves out a selection that has since gone missing or become unsupported,
+and lists it. Do not include credential files in the checkpoint.
 
 An initial status can have an empty harness conversation ID (`threadId`). The
 harness creates it, and the first successful stopped checkpoint binds that
@@ -501,7 +506,7 @@ sproozi attach ID
 ```
 
 A graceful move blocks new terminal input and waits for the current turn and
-supported tools to finish within the original deadline. Source gateway access
+supported tools to finish, within the original deadline if it has one. Source gateway access
 remains available during that wait. After the turn and tools finish, the
 placement revokes access and confirms that the exact agent container has
 stopped. It finalizes usage accounting and saves the checkpoint before preparing
@@ -553,9 +558,12 @@ sproozi move ID --operation MOVE_OPERATION_UUID --remote
 
 The start retry must repeat every original ignored-file flag. A changed operation
 or destination cannot supersede an unfinished move. Remote control requests
-default to 45 seconds; a slower completed-turn wait can return uncertainty with
-input gated. Repeat the exact intent or recover after the backend can establish
-its retained state. Attachment disconnects do not cancel the native turn.
+wait as long as the executor may take over them
+([timeouts](../reference/remote-executors.md#request-timeouts-and-dropped-connections)):
+a stop up to 10 minutes 43 seconds, and the executor finishes a stop even when
+the connection drops. Repeat the exact intent or recover after the backend can
+establish its retained state. Attachment disconnects do not cancel the native
+turn.
 
 If stop is unknown, the execution is unreachable or usage is missing, the visit
 stays open and its allowance stays held. The destination cannot start. A lost reply is not proof
@@ -563,7 +571,7 @@ of absence or zero consumption. Keep the home and profile journals intact,
 restore backend connectivity, and recover the existing operation. Restart the
 service or remote executor with the same protected state and configuration; stopping those
 processes alone doesn't prove that the agent stopped. The native original
-deadline still applies.
+deadline, if any, still applies.
 
 Managed remote Pods keep a Sproozi finalizer until the remote executor records
 that their harness container stopped. A stopped helper or lost remote executor
@@ -604,9 +612,13 @@ native history travels with sanitized Git state;
 whole home directories, authentication files, hooks and Git config do not.
 
 Workspace capture currently rejects unborn, conflicted, shallow/partial,
-sparse/split-index and linked-worktree repositories, submodules, selected symlinks
-and special files. Large archives, unsupported state and bounded storage failures
-stop explicitly. Journals and retained artifacts also have limits; `sproozi rm`
+sparse/split-index and linked-worktree repositories, submodules, symlinks,
+nested repositories and special files. `run` refuses such a workspace. A stop
+instead leaves out a working-tree symlink, nested repository or other entry it
+refuses, keeps the rest and lists what it left out
+([what a stopped visit keeps](../reference/native-control.md#what-a-stopped-visit-keeps));
+one staged in the index or committed still fails the stop. Large archives,
+unsupported state and bounded storage failures stop explicitly. Journals and retained artifacts also have limits; `sproozi rm`
 deletes a stopped or cancelled session, and there is no allowance-reset command.
 
 GUI and IDE attachment, adoption of existing sessions, large or compacted

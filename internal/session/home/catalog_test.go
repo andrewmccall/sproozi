@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
 	"github.com/google/uuid"
 )
@@ -27,6 +29,8 @@ type workSourceFixture struct {
 	claims    int
 	lostClaim bool
 	denyClaim bool
+	// refuseClaim, when set, is the source's answer to every claim.
+	refuseClaim error
 }
 
 func (f *workSourceFixture) BeginExport(_ context.Context, id, operation string) (work.Export, error) {
@@ -39,6 +43,9 @@ func (f *workSourceFixture) BeginExport(_ context.Context, id, operation string)
 
 func (f *workSourceFixture) Claim(_ context.Context, id, operation, digest string) (work.Export, error) {
 	f.claims++
+	if f.refuseClaim != nil {
+		return work.Export{}, f.refuseClaim
+	}
 	if f.denyClaim || id != f.export.ID || operation != f.export.OperationID || digest != f.export.Stopped.CheckpointDigest {
 		return work.Export{}, errors.New("claim denied")
 	}
@@ -83,7 +90,7 @@ func TestPullClaimReplayAndFreshResumePreserveSourceAccounts(t *testing.T) {
 	}
 	// A retry with a fresh operation and no source continues the retained pull.
 	status, err := s.Pull(t.Context(), id, uuid.NewString(), "")
-	if err != nil || source.begins != 1 || source.claims != 2 || status.InitialStage != stageRetained || status.ThreadID != testNativeUUID {
+	if err != nil || source.begins != 1 || source.claims != 2 || status.InitialStage != string(PhaseRetained) || status.ThreadID != testNativeUUID {
 		t.Fatalf("claim replay: %+v %v, begin=%d claim=%d", status, err, source.begins, source.claims)
 	}
 	assertFreshResume(t, s, local, source, id)
@@ -127,7 +134,7 @@ func assertCompletedResumeCycle(t *testing.T, s *Service, local *placementFixtur
 	id := source.export.ID
 	stopOperation := uuid.NewString()
 	stopped, err := s.Stop(t.Context(), id, stopOperation)
-	if err != nil || stopped.ID != id || stopped.ExecutionID != status.ExecutionID || stopped.AllocationID != status.AllocationID || stopped.Incarnation == nil || stopped.InitialStage != stageRetained || stopped.ThreadID != testNativeUUID {
+	if err != nil || stopped.ID != id || stopped.ExecutionID != status.ExecutionID || stopped.AllocationID != status.AllocationID || stopped.Incarnation == nil || stopped.InitialStage != string(PhaseRetained) || stopped.ThreadID != testNativeUUID {
 		t.Fatalf("stopped session checkpoint: %+v %v", stopped, err)
 	}
 	next, err := s.Resume(t.Context(), id, uuid.NewString(), nil)
@@ -184,6 +191,132 @@ func TestPullRejectsUnknownSourceAndChangedClaim(t *testing.T) {
 	}
 }
 
+// errUnansweredClaim is a source that could not be reached; claimRefusals are
+// a source's answers that it holds no claim the pull could make or repeat:
+// the session is gone, as after another machine pulled it and the cluster's
+// record was removed, or another pull holds it.
+var (
+	errUnansweredClaim = fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeUnavailable})
+	claimRefusals      = map[string]error{
+		"removed": fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeInvalid, Status: 400}),
+		"taken":   fmt.Errorf("work owner: %w", &profile.RemoteError{Code: profile.CodeConflict, Status: 409}),
+	}
+)
+
+// pulledCheckpoints lists the checkpoints the service keeps for pulls.
+func pulledCheckpoints(t *testing.T, s *Service) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(s.config.Directory, "sessions", "*.checkpoint"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// unfinishedPull is a pull whose claim got no answer, so it stays importing.
+func unfinishedPull(t *testing.T) (*Service, *workSourceFixture) {
+	t.Helper()
+	s, _, source := importedFixture(t)
+	source.refuseClaim = errUnansweredClaim
+	if _, err := s.Pull(t.Context(), source.export.ID, source.export.OperationID, testRemote); err == nil {
+		t.Fatal("an unanswered claim finished the pull")
+	}
+	if len(pulledCheckpoints(t, s)) != 1 {
+		t.Fatal("the pull kept no checkpoint")
+	}
+	return s, source
+}
+
+// A pull whose claim the source refuses keeps what it downloaded, which may
+// be the only copy of the session's work, and names rm, which removes it.
+func TestPullRefusedByItsSourceKeepsTheCopyAndNamesRemove(t *testing.T) {
+	t.Parallel()
+	for name, refusal := range claimRefusals {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, source := unfinishedPull(t)
+			id := source.export.ID
+			source.refuseClaim = refusal
+			reply := exchange(t, s, Request{Action: ActionPull, ID: id, OperationID: source.export.OperationID})
+			if !reply.Rejected || !strings.Contains(reply.Error, `"sproozi rm `+id+`" removes it`) {
+				t.Fatalf("refused pull replied %+v", reply)
+			}
+			if status, err := s.Status(id); err != nil || status.Phase != string(PhaseImporting) ||
+				len(pulledCheckpoints(t, s)) != 1 {
+				t.Fatalf("a refused pull discarded its copy: %+v %v", status, err)
+			}
+		})
+	}
+}
+
+// rm of an unfinished pull asks the source again with the pull's claim: a
+// refusal removes the entry and its checkpoint, after which the session can
+// be pulled again.
+func TestRemoveOfAPullItsSourceRefusesRemovesTheCopy(t *testing.T) {
+	t.Parallel()
+	for name, refusal := range claimRefusals {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, source := unfinishedPull(t)
+			id := source.export.ID
+			source.refuseClaim = refusal
+			if reply := exchange(t, s, Request{Action: ActionRemove, ID: id}); reply.Error != "" {
+				t.Fatalf("rm replied %+v", reply)
+			}
+			if _, err := s.readCatalog(id); !os.IsNotExist(err) {
+				t.Fatalf("rm left the refused pull: %v", err)
+			}
+			if found := pulledCheckpoints(t, s); len(found) != 0 {
+				t.Fatalf("rm kept the refused pull's checkpoint: %v", found)
+			}
+			source.refuseClaim = nil
+			if _, err := s.Pull(t.Context(), id, source.export.OperationID, testRemote); err != nil {
+				t.Fatalf("a later pull of the session: %v", err)
+			}
+		})
+	}
+}
+
+// rm of an unfinished pull whose claim the source then grants finishes the
+// pull and removes nothing: the session is this machine's, stopped, and a
+// second rm removes it.
+func TestRemoveOfAPullItsSourceGrantsFinishesIt(t *testing.T) {
+	t.Parallel()
+	s, source := unfinishedPull(t)
+	id := source.export.ID
+	source.refuseClaim = nil
+	reply := exchange(t, s, Request{Action: ActionRemove, ID: id})
+	if !reply.Rejected || !strings.Contains(reply.Error, `run "sproozi rm `+id+`" again`) {
+		t.Fatalf("rm of a granted pull replied %+v", reply)
+	}
+	status, err := s.Status(id)
+	if err != nil || status.Phase != string(PhaseRetained) || status.Ownership != ownershipHome {
+		t.Fatalf("the granted pull left %+v %v", status, err)
+	}
+	if reply = exchange(t, s, Request{Action: ActionRemove, ID: id}); reply.Error != "" {
+		t.Fatalf("the second rm replied %+v", reply)
+	}
+}
+
+// rm of an unfinished pull whose source does not answer changes nothing.
+func TestRemoveOfAPullItsSourceDoesNotAnswerChangesNothing(t *testing.T) {
+	t.Parallel()
+	s, source := unfinishedPull(t)
+	id := source.export.ID
+	before, err := os.ReadFile(filepath.Join(s.config.Directory, "sessions", id+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := exchange(t, s, Request{Action: ActionRemove, ID: id})
+	if !reply.Rejected || !strings.Contains(reply.Error, `finish with "sproozi pull `+id+`" first`) {
+		t.Fatalf("rm replied %+v", reply)
+	}
+	after, err := os.ReadFile(filepath.Join(s.config.Directory, "sessions", id+".json"))
+	if err != nil || string(after) != string(before) || len(pulledCheckpoints(t, s)) != 1 {
+		t.Fatalf("rm changed the unfinished pull: %v", err)
+	}
+}
+
 func TestImportedResumeLostActivationAndUnknownStopKeepOneWriter(t *testing.T) {
 	t.Parallel()
 	s, local, source := importedFixture(t)
@@ -230,7 +363,7 @@ func TestStopMovedProductFinalizesWithoutDestinationAndRemainsReplayable(t *test
 	}
 	prepares := local.prepares + remote.prepares
 	status, err := s.Stop(t.Context(), id, uuid.NewString())
-	if err != nil || status.InitialStage != stageRetained || prepares != local.prepares+remote.prepares {
+	if err != nil || status.InitialStage != string(PhaseRetained) || prepares != local.prepares+remote.prepares {
 		t.Fatalf("stop activated destination: %+v %v", status, err)
 	}
 	if _, err = s.Resume(t.Context(), id, uuid.NewString(), nil); err != nil {
@@ -301,7 +434,7 @@ func exchange(t *testing.T, s *Service, q Request) Response {
 	t.Helper()
 	client, server := net.Pipe()
 	defer func() { _ = client.Close() }()
-	go s.handle(t.Context(), server)
+	goFor(s, func() { s.handle(t.Context(), server) })
 	if err := json.NewEncoder(client).Encode(q); err != nil {
 		t.Fatal(err)
 	}
@@ -338,37 +471,90 @@ func TestUnknownSessionRepliesWithoutJournalPath(t *testing.T) {
 	}
 }
 
+// searchArg is the harness argument the resume tests pass through.
+const searchArg = "--search"
+
 // A session created by start resumes where it stopped: a new execution from
 // its last checkpoint, with the same conversation, fresh limits and a new
 // deadline, even after the first execution's deadline.
+//
+// The deadline is real and short. Start, a refused resume and the stop must
+// finish before it; set-up that it overtakes starts again with a deadline
+// twice as far ahead (testutil.PassDeadline). Resume then runs once the
+// deadline has passed for every clock: the coordinator's, home's and the
+// placement's.
 func TestResumeContinuesAStartedSessionAfterItsDeadline(t *testing.T) {
 	t.Parallel()
-	s, local, _, repo := testService(t)
+	var s *Service
+	var local *placementFixture
 	id := uuid.NewString()
-	// Long enough for start, a refused resume and the stop to finish before the
-	// deadline on a loaded machine; the test then waits for it to pass.
-	s.duration = 15 * time.Second
-	if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	r := exchange(t, s, Request{Action: ActionResume, ID: id, OperationID: uuid.NewString()})
-	if !r.Rejected || !strings.Contains(r.Error, `is running; attach to it with "sproozi attach `+id+`"`) {
-		t.Fatalf("resume of a running session replied %+v", r)
-	}
-	stopped, err := s.Stop(t.Context(), id, uuid.NewString())
-	if err != nil || stopped.Phase != stageRetained || stopped.ThreadID != testNativeUUID {
-		t.Fatalf("stop of a started session: %+v %v", stopped, err)
-	}
-	time.Sleep(time.Until(stopped.Deadline) + 100*time.Millisecond)
+	testutil.PassDeadline(t, time.Second, func(ahead time.Duration) (time.Time, error) {
+		var repo string
+		s, local, _, repo = testService(t)
+		s.duration = ahead
+		// The execution's deadline is set during Start, no earlier than this.
+		earliest := time.Now().Add(ahead)
+		if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
+			return earliest, err
+		}
+		r := exchange(t, s, Request{Action: ActionResume, ID: id, OperationID: uuid.NewString()})
+		if !r.Rejected || !strings.Contains(r.Error, `is running; attach to it with "sproozi attach `+id+`"`) {
+			return earliest, fmt.Errorf("resume of a running session replied %+v", r)
+		}
+		stopped, err := s.Stop(t.Context(), id, uuid.NewString())
+		if err != nil || stopped.Phase != string(PhaseRetained) || stopped.ThreadID != testNativeUUID {
+			return earliest, fmt.Errorf("stop of a started session: %+v %w", stopped, err)
+		}
+		return stopped.Deadline, nil
+	})
 	s.duration = time.Hour
-	resumed, err := s.Resume(t.Context(), id, uuid.NewString(), []string{"--search"})
+	resumed, err := s.Resume(t.Context(), id, uuid.NewString(), []string{searchArg})
 	if err != nil {
 		t.Fatal(err)
 	}
 	active := resumed.Session.Active
 	if resumed.ID != id || resumed.ExecutionID == id || active == nil || active.Launch.ThreadID != testNativeUUID ||
 		active.Launch.CheckpointDigest != local.digest || !active.Launch.Deadline.After(time.Now().Add(time.Minute)) ||
-		!slices.Equal(active.Launch.HarnessArgs, []string{"--search"}) {
+		!slices.Equal(active.Launch.HarnessArgs, []string{searchArg}) {
+		t.Fatalf("resumed session: %+v", resumed)
+	}
+	if again, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil || again.ThreadID != testNativeUUID {
+		t.Fatalf("stop of the resumed execution: %+v %v", again, err)
+	}
+}
+
+// Home decides whether a stopped session may resume from its state as the
+// coordinator judges it, by the coordinator's clock (derive with
+// Coordinator.PastDeadline). Here only the coordinator's clock is past the
+// first execution's deadline, reopened on a clock a minute after it, while
+// home's own clock, which sets the new deadline, and the placement fixture
+// stay on the machine's: production, where every reader shares one clock,
+// never reaches that state. The test covers only home's use of the
+// coordinator's judgement, quickly; TestResumeContinuesAStartedSessionAfterItsDeadline
+// covers the deadline passing for every reader.
+func TestResumeFollowsTheCoordinatorsJudgementOfTheDeadline(t *testing.T) {
+	t.Parallel()
+	s, local, _, repo := testService(t)
+	id := uuid.NewString()
+	startSetup(t, s, id, uuid.NewString(), repo)
+	stopped, err := s.Stop(t.Context(), id, uuid.NewString())
+	if err != nil || stopped.Phase != string(PhaseRetained) || stopped.ThreadID != testNativeUUID {
+		t.Fatalf("stop of a started session: %+v %v", stopped, err)
+	}
+	late := stopped.Deadline.Add(time.Minute)
+	reopenWithClock(t, s, func() time.Time { return late })
+	if first, err := s.coordinator.Inspect(id); err != nil || !s.coordinator.PastDeadline(first) {
+		t.Fatalf("the first execution is not past its deadline at %s: %+v %v", late, first, err)
+	}
+	s.duration = 3 * time.Hour
+	resumed, err := s.Resume(t.Context(), id, uuid.NewString(), []string{searchArg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := resumed.Session.Active
+	if resumed.ID != id || resumed.ExecutionID == id || active == nil || active.Launch.ThreadID != testNativeUUID ||
+		active.Launch.CheckpointDigest != local.digest || !active.Launch.Deadline.After(late.Add(time.Minute)) ||
+		!slices.Equal(active.Launch.HarnessArgs, []string{searchArg}) {
 		t.Fatalf("resumed session: %+v", resumed)
 	}
 	if again, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil || again.ThreadID != testNativeUUID {
@@ -383,11 +569,9 @@ func TestResumeOfTurnlessSessionStartsFromItsWorkspace(t *testing.T) {
 	s, local, _, repo := testService(t)
 	local.turnless = true
 	id := uuid.NewString()
-	if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	startSetup(t, s, id, uuid.NewString(), repo)
 	stopped, err := s.Stop(t.Context(), id, uuid.NewString())
-	if err != nil || stopped.Phase != stageRetained || stopped.ThreadID != "" {
+	if err != nil || stopped.Phase != string(PhaseRetained) || stopped.ThreadID != "" {
 		t.Fatalf("turnless stop: %+v %v", stopped, err)
 	}
 	resumed, err := s.Resume(t.Context(), id, uuid.NewString(), nil)
@@ -420,9 +604,7 @@ func TestMoveNamesUnconfiguredDestination(t *testing.T) {
 	t.Parallel()
 	s, _, _, repo := testService(t)
 	id := uuid.NewString()
-	if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	startSetup(t, s, id, uuid.NewString(), repo)
 	for _, tc := range []struct{ operation, destination, want string }{
 		{uuid.NewString(), "docker", `home: this service cannot move a session to "docker"; run ` +
 			`"sproozi move ID --local" to bring it to this machine, or "sproozi move ID --remote" ` +
@@ -441,9 +623,7 @@ func TestRemoveDeletesAStoppedSessionAndItsFiles(t *testing.T) {
 	t.Parallel()
 	s, _, _, repo := testService(t)
 	id := uuid.NewString()
-	if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	startSetup(t, s, id, uuid.NewString(), repo)
 	r := exchange(t, s, Request{Action: ActionRemove, ID: id})
 	if !r.Rejected || !strings.Contains(r.Error, `stop it with "sproozi stop `+id+`"`) {
 		t.Fatalf("remove of a running session replied %+v", r)
@@ -494,9 +674,7 @@ func TestMoveToLocalAliasReturnsToThisMachine(t *testing.T) {
 	t.Parallel()
 	s, _, _, repo := testService(t)
 	id := uuid.NewString()
-	if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	startSetup(t, s, id, uuid.NewString(), repo)
 	if _, err := s.Move(t.Context(), id, uuid.NewString(), testRemote); err != nil {
 		t.Fatal(err)
 	}

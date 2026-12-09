@@ -1,8 +1,8 @@
-//nolint:goconst // Keep independently stated literal behavior expectations.
 package work
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,13 +54,13 @@ func TestProjectsGroupSessionsAndNarrowActualAdmission(t *testing.T) {
 	}
 	defer func() { _ = o.Close() }()
 	q := projectRequest("sproozi-dev")
-	engineering, err := o.Submit(t.Context(), q)
+	engineering, err := submitRetained(t, o, CallerHome, q)
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitPhase(t, o, engineering.ID, phaseRetained)
 	q.Project = "home-ops"
-	if _, err = o.Submit(t.Context(), q); err == nil {
+	if _, err = submitRetained(t, o, CallerHome, q); err == nil {
 		t.Fatal("Project change replayed an existing operation")
 	}
 	ops, err := o.Submit(t.Context(), projectRequest("home-ops"))
@@ -100,11 +100,11 @@ func TestProjectAccessGatesSubmitAndEveryRetainedRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = o.Submit(t.Context(), projectRequest("private")); err == nil {
+	if _, err = submitRetained(t, o, CallerHome, projectRequest("private")); err == nil {
 		t.Fatal("A nonmember submitted work")
 	}
 	q := projectRequest("sproozi-dev")
-	v, err := o.Submit(t.Context(), q)
+	v, err := submitRetained(t, o, CallerHome, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestProjectAccessGatesSubmitAndEveryRetainedRead(t *testing.T) {
 	if leaked, infoErr := o.Info(t.Context(), v.ID); OutcomeCode(infoErr) != profile.CodeDenied || leaked.ID != "" {
 		t.Fatalf("Revoked membership revealed retained work: %#v %v", leaked, infoErr)
 	}
-	if _, err = o.Submit(t.Context(), q); OutcomeCode(err) != profile.CodeDenied {
+	if _, err = submitRetained(t, o, CallerHome, q); OutcomeCode(err) != profile.CodeDenied {
 		t.Fatal("Submission replay bypassed membership")
 	}
 	if _, err = o.BeginExport(t.Context(), v.ID, uuid.NewString()); OutcomeCode(err) != profile.CodeDenied {
@@ -153,11 +153,13 @@ func TestRevokedProjectStillFencesUnfinishedWriterAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := o.Submit(t.Context(), projectRequest("sproozi-dev"))
+	v, err := submitRetained(t, o, CallerHome, projectRequest("sproozi-dev"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitPhase(t, o, v.ID, phaseUnknown)
+	if stalled := waitDriver(t, o, v.ID); stalled.Phase != phasePreparing {
+		t.Fatalf("lost preparation reply: %+v", stalled)
+	}
 	if err = o.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -168,23 +170,23 @@ func TestRevokedProjectStillFencesUnfinishedWriterAfterRestart(t *testing.T) {
 	}
 	defer func() { _ = o.Close() }()
 	// Public access is revoked, but owner cleanup must independently finish.
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		r, readErr := o.read(v.ID)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		if r.Phase == phaseCancelled {
-			if r.Stopped == nil || !r.Stopped.ActualStopped || r.Stopped.Receipt == nil ||
-				r.Incarnation == nil || r.Incarnation.ResourceUID != "exact-resource" {
-				t.Fatalf("Revocation lost fencing/accounting: %#v", r)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Revoked writer remains %s", r.Phase)
-		}
-		time.Sleep(5 * time.Millisecond)
+	var r session.Record
+	var readErr error
+	if !testutil.Eventually(time.Minute, func() bool {
+		r, readErr = c.Coordinator.Inspect(v.ID)
+		return readErr != nil || r.Phase == session.PhaseCancelled
+	}) {
+		t.Fatalf("Revoked writer remains %s", r.Phase)
+	}
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(r.Visits) != 1 || !r.Visits[0].ActualStopped || r.Visits[0].Receipt == nil ||
+		r.Visits[0].Incarnation.ResourceUID != "exact-resource" {
+		t.Fatalf("Revocation lost fencing/accounting: %#v", r)
+	}
+	if w, err := o.read(v.ID); err != nil || w.Problem != problemRevoked {
+		t.Fatalf("Revocation not explained: %#v %v", w, err)
 	}
 	if _, err = o.Info(t.Context(), v.ID); err == nil {
 		t.Fatal("Cleanup restored user access")
@@ -202,7 +204,7 @@ func TestConfiguredTemplateCannotRebindRetainedAssociation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := o.Submit(t.Context(), projectRequest("sproozi-dev"))
+	v, err := submitRetained(t, o, CallerHome, projectRequest("sproozi-dev"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,9 +217,12 @@ func TestConfiguredTemplateCannotRebindRetainedAssociation(t *testing.T) {
 		definition.Template = c.TemplateName
 		c.Projects[id] = definition
 	}
-	if rebound, openErr := Open(c); openErr == nil {
-		_ = rebound.Close()
-		t.Fatal("Retained catalogue rebound to a different template")
+	// The executor opens, and the session keeps the template it started
+	// under: it starts no more work under the new one (ADR 0087).
+	rebound := openOwner(t, c)
+	got, err := rebound.Info(t.Context(), v.ID)
+	if err != nil || got.Template != "portable-codex" || !strings.Contains(got.Problem, "template changed") {
+		t.Fatalf("Retained catalogue rebound to a different template: %+v %v", got, err)
 	}
 }
 

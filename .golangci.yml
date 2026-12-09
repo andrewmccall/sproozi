@@ -17,18 +17,21 @@ linters:
     - modernize
     - misspell
     - nakedret
-    - prealloc
     - revive
     - staticcheck
     - unconvert
     - unparam
     - unused
     - logcheck
+    - sproozilint
   settings:
     custom:
       logcheck:
         type: "module"
         description: Checks Go logging calls for Kubernetes logging conventions.
+      sproozilint:
+        type: "module"
+        description: This repository's analyzers (hack/lint); each message names the fix.
     depguard:
       rules:
         forbid-sort-pkg:
@@ -53,6 +56,11 @@ linters:
           - dupl
           - lll
         path: internal/*
+      # Repeated strings in tests are fixtures; naming them was mechanical
+      # churn, while goconst's one real find was in production code (4795e444).
+      - linters:
+          - goconst
+        path: _test\.go$
     paths:
       - third_party$
       - builtin$

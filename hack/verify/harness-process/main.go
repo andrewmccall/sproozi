@@ -37,6 +37,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
+	"github.com/andrewmccall/sproozi/internal/nativeproxy"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -68,30 +69,39 @@ const providerKey = "fixture-gateway-provider-key"
 const proxyToken = "fixture-projected-token"
 
 type result struct {
-	Harness                string `json:"harness"`
-	Mode                   string `json:"mode"`
-	Scenario               string `json:"scenario"`
-	Version                string `json:"version"`
-	ExitCode               int    `json:"exitCode"`
-	TimedOut               bool   `json:"timedOut"`
-	ModelRequests          int    `json:"modelRequests"`
-	ToolCalls              int    `json:"toolCalls"`
-	ReceivedToolResult     bool   `json:"receivedToolResult"`
-	AuthenticatedSessions  int    `json:"authenticatedSessions"`
-	UnitsUsed              *int64 `json:"unitsUsed"`
-	ReservedUnits          *int64 `json:"reservedUnits"`
-	ToolUnitsUsed          *int64 `json:"toolUnitsUsed"`
-	JournaledDenial        bool   `json:"journaledDenial"`
-	Diagnosed              bool   `json:"diagnosed"`
-	MissingIdentityDenied  bool   `json:"missingIdentityDenied"`
-	UnknownAuthorityDenied bool   `json:"unknownAuthorityDenied"`
-	Output                 string `json:"output"`
-	SessionExport          string `json:"sessionExport,omitempty"`
-	Passed                 bool   `json:"passed"`
+	Harness                string   `json:"harness"`
+	Mode                   string   `json:"mode"`
+	Proxy                  string   `json:"proxy"`
+	Scenario               string   `json:"scenario"`
+	Version                string   `json:"version"`
+	ExitCode               int      `json:"exitCode"`
+	TimedOut               bool     `json:"timedOut"`
+	ModelRequests          int      `json:"modelRequests"`
+	PolicyRequests         int      `json:"policyRequests,omitempty"`
+	RegistryRequests       int      `json:"registryRequests,omitempty"`
+	RegistryProbePassed    bool     `json:"registryProbePassed,omitempty"`
+	AccountDenials         int      `json:"accountDenials,omitempty"`
+	AccountRequests        []string `json:"accountRequests,omitempty"`
+	ToolCalls              int      `json:"toolCalls"`
+	ReceivedToolResult     bool     `json:"receivedToolResult"`
+	AuthenticatedSessions  int      `json:"authenticatedSessions"`
+	UnitsUsed              *int64   `json:"unitsUsed"`
+	ReservedUnits          *int64   `json:"reservedUnits"`
+	ToolUnitsUsed          *int64   `json:"toolUnitsUsed"`
+	JournaledDenial        bool     `json:"journaledDenial"`
+	Diagnosed              bool     `json:"diagnosed"`
+	MissingIdentityDenied  bool     `json:"missingIdentityDenied"`
+	UnknownAuthorityDenied bool     `json:"unknownAuthorityDenied"`
+	Output                 string   `json:"output"`
+	SessionExport          string   `json:"sessionExport,omitempty"`
+	Passed                 bool     `json:"passed"`
 }
 type fixture struct {
 	mu                        sync.Mutex
 	requests, tools, sessions int
+	policyRequests            int
+	registryRequests          int
+	accountRequests           []string
 	violations                []string
 	tool                      bool
 	scenario                  string
@@ -99,10 +109,25 @@ type fixture struct {
 	diagnosed                 bool
 }
 
+// viaForwarder routes each harness through the loopback forwarder that
+// managed Kubernetes sessions use, which adds the projected token itself.
+var viaForwarder bool
+
+// fromLoginStore has copilot-github sign in from config.json as a login
+// store restores it, holding only the registry's SignInFields, instead of
+// from COPILOT_GITHUB_TOKEN (ADR 0049).
+var fromLoginStore bool
+
 func main() {
 	selected := flag.String("harness", "all", "all, claude-code, opencode, copilot or copilot-github")
 	output := flag.String("output", ".local/verification/harness-process.json", "evidence output path")
 	withTool := flag.Bool("tool", true, "require a generated native MCP configuration and actual tool call")
+	flag.BoolVar(&viaForwarder, "forwarder", false,
+		"reach the gateway through the managed session's loopback forwarder (internal/nativeproxy) "+
+			"instead of a token in the proxy URL")
+	flag.BoolVar(&fromLoginStore, "login-store", false,
+		"copilot-github signs in from a config.json holding only its login store's members, "+
+			"with no token in its environment")
 	flag.Parse()
 	names := []string{claudeHarness, opencodeHarness, copilotHarness, copilotGitHub}
 	if *selected != "all" {
@@ -124,8 +149,8 @@ func main() {
 				}
 				results = append(results, r)
 				passed = passed && r.Passed
-				fmt.Printf("%s %s %s: passed=%v exit=%d model_requests=%d tool_calls=%d units=%s\n",
-					name, r.Mode,
+				fmt.Printf("%s %s %s %s: passed=%v exit=%d model_requests=%d tool_calls=%d units=%s\n",
+					name, r.Mode, r.Proxy,
 					scenario,
 					r.Passed,
 					r.ExitCode,
@@ -137,6 +162,8 @@ func main() {
 	}
 	evidence := map[string]any{"results": results, "limitations": []string{
 		"Local mocked model providers; no paid provider inference or Kubernetes Pod/CNI proof",
+		"Copilot uses a fixture individual account; an explicit gateway probe verifies the registry URL, " +
+			"not a real organization's policy selection",
 		"In-memory ledger; persistent ledger, policy revocation and cancellation have separate existing verification",
 		"Stock OpenCode can exit zero on provider errors; evidence retains the actual process status",
 	}}
@@ -152,11 +179,21 @@ func main() {
 	}
 }
 
-func run(selected, scenario string, withTool, supervised bool) (result, error) {
-	out := result{Harness: selected, Scenario: scenario, ExitCode: -1, Mode: "stock"}
-	if supervised {
-		out.Mode = "supervised"
+// runMode names how the harness runs: under the supervisor, stock, or
+// stock signed in from a restored login store.
+func runMode(selected string, supervised bool) string {
+	switch {
+	case supervised:
+		return "supervised"
+	case fromLoginStore && selected == copilotGitHub:
+		return "login-store"
 	}
+	return "stock"
+}
+
+func run(selected, scenario string, withTool, supervised bool) (result, error) {
+	out := result{Harness: selected, Scenario: scenario, ExitCode: -1, Mode: runMode(selected, supervised),
+		Proxy: "gateway"}
 	binary := selected
 	switch selected {
 	case claudeHarness:
@@ -262,14 +299,19 @@ func run(selected, scenario string, withTool, supervised bool) (result, error) {
 		HTTPClient:  mcpUpstream.Client(),
 		Budgets:     tracker,
 		AuditLogger: journal})
-	// As in the gateway binaries, the MCP authority route carries no capability:
-	// the broker checks each named server's, and the control connection needs none.
-	routes := gateway.Dispatcher{authority: {Capability: string(api.CapabilityModelInference),
+	// As in the gateway binaries, the MCP authority route is AdmitSelected:
+	// the broker checks each named server's capability, and the control
+	// connection needs none.
+	forwards := ""
+	if selected == copilotGitHub {
+		forwards = model.ProviderCopilot
+	}
+	routes := gateway.Dispatcher{authority: {Capability: api.CapabilityModelInference,
 		Tier:               audit.TierSemantic,
 		Handler:            modelHandler,
-		ProviderCredential: selected == copilotGitHub,
+		ProviderCredential: forwards,
 		Budgets:            tracker},
-		"gateway.fixture:443": {Tier: audit.TierProtocol,
+		"gateway.fixture:443": {Admission: gateway.AdmitSelected, Tier: audit.TierProtocol, AuditLogger: journal,
 			Handler: diagnose.NewControl(journal, http.HandlerFunc(func(w http.ResponseWriter,
 				r *http.Request) {
 				if _,
@@ -286,7 +328,7 @@ func run(selected, scenario string, withTool, supervised bool) (result, error) {
 				broker.ServeHTTP(w, r)
 			}))}}
 	if selected == copilotGitHub {
-		authority, route := copilotAccountRoute(upstream, tracker)
+		authority, route := copilotAccountRoute(upstream, tracker, journal)
 		routes[authority] = route
 	}
 	guard := gateway.NewLeakGuard(routes, nil)
@@ -328,8 +370,12 @@ func run(selected, scenario string, withTool, supervised bool) (result, error) {
 		"unregistered.fixture:443",
 		proxyToken,
 		ca) == http.StatusForbidden
-	proxyURL, _ := url.Parse(proxy.URL)
-	proxyURL.User = url.UserPassword("sproozi", proxyToken)
+	proxyURL, closeProxy, mode, err := harnessProxy(proxy.URL, ca, directory)
+	if err != nil {
+		return out, err
+	}
+	defer closeProxy()
+	out.Proxy = mode
 	env := []string{"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
 		"TMPDIR=" + directory,
@@ -361,24 +407,13 @@ func run(selected, scenario string, withTool, supervised bool) (result, error) {
 		"OPENCODE_DISABLE_DEFAULT_PLUGINS=true",
 		"OPENCODE_DISABLE_SHARE=true",
 		"OPENCODE_DISABLE_LSP_DOWNLOAD=true"}
-	v := exec.Command(path, "--version")
-	v.Dir = directory
-	v.Env = env
-	version, err := v.CombinedOutput()
+	out.Version, err = clientVersion(path, directory, env)
 	if err != nil {
 		return out, err
 	}
-	out.Version = strings.TrimSpace(string(version))
-	env, args, err := clientCommand(directory, selected, withTool, env)
+	commandPath, args, env, err := harnessCommand(path, directory, selected, withTool, supervised, env)
 	if err != nil {
 		return out, err
-	}
-	commandPath := path
-	if supervised {
-		commandPath, args, err = supervisorCommand(directory, withTool)
-		if err != nil {
-			return out, err
-		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -407,7 +442,25 @@ func run(selected, scenario string, withTool, supervised bool) (result, error) {
 		out.ExitCode = process.ProcessState.ExitCode()
 	}
 	out.JournaledDenial = journaledDenial(journal, identity.Execution.UID)
+	out = observeCopilotAccount(out, selected, proxyURL, ca, journal, identity.Execution.UID)
 	return inspectResult(out, f, ledger, selected, scenario, withTool, processErr)
+}
+
+func observeCopilotAccount(out result, selected string, proxyURL *url.URL, ca []byte,
+	journal *diagnose.Journal, execution string) result {
+	if selected != copilotGitHub {
+		return out
+	}
+	if out.Scenario != deniedScenario {
+		out.RegistryProbePassed = probeCopilotRegistry(proxyURL, ca)
+	}
+	for _, entry := range journal.Denials(execution, time.Time{}, time.Now()) {
+		if strings.Contains(entry.Event.Operation, "/copilot/") ||
+			strings.Contains(entry.Event.Operation, "/copilot_internal/") {
+			out.AccountDenials++
+		}
+	}
+	return out
 }
 
 func supervisorCommand(directory string, withTool bool) (string, []string, error) {
@@ -447,13 +500,18 @@ func fixtureModelRoute(selected string, config model.HandlerConfig) (string, htt
 
 // copilotAccountRoute serves Copilot's account requests on api.github.com as
 // the gateway does, beside the GitHub capability, from the fixture upstream.
-func copilotAccountRoute(upstream *httptest.Server, tracker *budget.Tracker) (string, gateway.Route) {
+func copilotAccountRoute(upstream *httptest.Server, tracker *budget.Tracker,
+	logger audit.Writer) (string, gateway.Route) {
 	copilot, _ := model.ProviderFor(model.ProviderCopilot)
-	relay := copilot.AccountRelay(modelauth.Workload{}, upstream.Client(), audit.NewLogger(io.Discard))
+	relay := copilot.AccountRelay(modelauth.Workload{}, upstream.Client(), logger)
 	relay.UpstreamURL = upstream.URL
-	return copilot.AccountAuthority, gateway.Route{Paths: []gateway.PathRoute{{Prefix: copilot.AccountPrefix,
-		Route: gateway.Route{Capability: string(api.CapabilityModelInference), Tier: audit.TierSemantic, Handler: relay,
-			Budgets: tracker, ProviderCredential: true}}}}
+	paths := make([]gateway.PathRoute, 0, len(copilot.AccountPrefixes))
+	for _, prefix := range copilot.AccountPrefixes {
+		paths = append(paths, gateway.PathRoute{Prefix: prefix,
+			Route: gateway.Route{Capability: api.CapabilityModelInference, Tier: audit.TierSemantic, Handler: relay,
+				Budgets: tracker, AuditLogger: logger, ProviderCredential: copilot.Name}})
+	}
+	return copilot.AccountAuthority, gateway.Route{Paths: paths}
 }
 
 func connectStatus(proxyURL, authority, token string, ca []byte) int {
@@ -644,8 +702,14 @@ func clientCommand(directory, selected string, withTool bool, env []string) ([]s
 	case copilotGitHub:
 		// No bring-your-own-key provider: Copilot signs in to GitHub with its
 		// own token and calls Copilot's model API, which the gateway forwards.
-		env = append(env, "COPILOT_HOME="+filepath.Join(directory, "home", ".copilot"),
-			"COPILOT_GITHUB_TOKEN="+copilotFixtureToken, "COPILOT_AUTO_UPDATE=false")
+		env = append(env, "COPILOT_HOME="+filepath.Join(directory, "home", ".copilot"), "COPILOT_AUTO_UPDATE=false")
+		if fromLoginStore {
+			if env, err = restoredCopilotLogin(directory, env); err != nil {
+				return nil, nil, err
+			}
+		} else {
+			env = append(env, "COPILOT_GITHUB_TOKEN="+copilotFixtureToken)
+		}
 		args = []string{"--prompt", prompt, modelFlag, fixtureModel, outputFormatFlag, jsonFormat,
 			"--additional-mcp-config", "@" + filepath.Join(directory, "copilot-mcp.json"),
 			"--disable-builtin-mcps", "--allow-all", "--no-ask-user",
@@ -703,6 +767,9 @@ func inspectResult(out result,
 	error) {
 	f.mu.Lock()
 	out.ModelRequests = f.requests
+	out.PolicyRequests = f.policyRequests
+	out.RegistryRequests = f.registryRequests
+	out.AccountRequests = append([]string(nil), f.accountRequests...)
 	out.ToolCalls = f.tools
 	out.ReceivedToolResult = f.receivedToolResult
 	out.Diagnosed = f.diagnosed
@@ -719,6 +786,10 @@ func inspectResult(out result,
 		out.AuthenticatedSessions > 0 && len(violations) == 0
 	out.Passed = accepted(out, scenario, withTool, answered, completed)
 	out.Passed = out.Passed && out.MissingIdentityDenied && out.UnknownAuthorityDenied
+	if selected == copilotGitHub && scenario != deniedScenario {
+		out.Passed = out.Passed && out.PolicyRequests > 0 && out.RegistryRequests > 0 &&
+			out.RegistryProbePassed && out.AccountDenials == 0
+	}
 	if out.Mode == "supervised" {
 		if scenario != deniedScenario {
 			out.Passed = out.Passed && recoveredAnswer(out.Output) == answer
@@ -735,6 +806,31 @@ func inspectResult(out result,
 				out.Output)
 	}
 	return out, nil
+}
+
+// The individual fixture account can skip registry discovery. Probe this
+// independently observed URL through the authenticated TLS gateway as well;
+// model completion alone must not stand in for account-route coverage.
+func probeCopilotRegistry(proxyURL *url.URL, ca []byte) bool {
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(ca)
+	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL),
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	request, err := http.NewRequest(http.MethodGet, "https://api.github.com/copilot/mcp_registry", nil)
+	if err != nil {
+		return false
+	}
+	request.Header.Set("Authorization", "Bearer "+copilotFixtureToken)
+	response, err := client.Do(request)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1024))
+	return err == nil && response.StatusCode == http.StatusOK &&
+		string(body) == "{\"mcp_registries\":[],\"registry_access\":\"allow_all\"}\n"
 }
 
 func accepted(out result, scenario string, withTool, answered, completed bool) bool {
@@ -812,4 +908,100 @@ func recoveredAnswer(output string) string {
 		}
 	}
 	return ""
+}
+
+// harnessCommand is the stock client's command, or the supervisor's for a
+// supervised run, with the client's environment.
+func harnessCommand(path, directory, selected string, withTool, supervised bool,
+	env []string) (string, []string, []string, error) {
+	env, args, err := clientCommand(directory, selected, withTool, env)
+	if err != nil || !supervised {
+		return path, args, env, err
+	}
+	commandPath, args, err := supervisorCommand(directory, withTool)
+	return commandPath, args, env, err
+}
+
+func clientVersion(path, directory string, env []string) (string, error) {
+	v := exec.Command(path, "--version")
+	v.Dir = directory
+	v.Env = env
+	version, err := v.CombinedOutput()
+	return strings.TrimSpace(string(version)), err
+}
+
+// harnessProxy is the harness's proxy URL: the gateway with the token in it,
+// as ordinary AgentRuns use, or with -forwarder the managed session's
+// loopback forwarder.
+func harnessProxy(gatewayURL string, ca []byte, directory string) (*url.URL, func(), string, error) {
+	proxyURL, err := url.Parse(gatewayURL)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if !viaForwarder {
+		proxyURL.User = url.UserPassword("sproozi", proxyToken)
+		return proxyURL, func() {}, "gateway", nil
+	}
+	forwarder, err := startForwarder(gatewayURL, ca, directory)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	proxyURL, err = url.Parse(forwarder.ProxyURL())
+	return proxyURL, func() { _ = forwarder.Close() }, "forwarder", err
+}
+
+// startForwarder writes the fixture token where a projected token would be
+// and starts the managed session's forwarder in front of the gateway.
+func startForwarder(gatewayURL string, ca []byte, directory string) (*nativeproxy.Forwarder, error) {
+	tokenPath := filepath.Join(directory, "gateway-token")
+	if err := os.WriteFile(tokenPath, []byte(proxyToken+"\n"), 0o600); err != nil {
+		return nil, err
+	}
+	trust := x509.NewCertPool()
+	if !trust.AppendCertsFromPEM(ca) {
+		return nil, fmt.Errorf("fixture CA has no certificates")
+	}
+	endpoint, err := url.Parse(gatewayURL)
+	if err != nil {
+		return nil, err
+	}
+	return nativeproxy.Start(nativeproxy.Config{Gateway: endpoint, TokenPath: tokenPath, Trust: trust})
+}
+
+// restoredCopilotLogin writes Copilot's home as a managed session's starts
+// from its login store: config.json holding the fixture sign-in in the
+// registry's SignInFields alone, and settings.json letting Copilot keep its
+// token there. A gh that knows no token stands in for any on the machine,
+// which Copilot would otherwise prefer.
+func restoredCopilotLogin(directory string, env []string) ([]string, error) {
+	h, err := harness.Managed(harness.NativeCopilot)
+	if err != nil {
+		return nil, err
+	}
+	const login, host = "fixture", "https://github.com"
+	account := host + ":" + login
+	user := map[string]string{"host": host, "login": login}
+	members := map[string]any{"authTokens": map[string]any{account: map[string]string{"token": copilotFixtureToken}},
+		"copilotTokens": map[string]string{account: copilotFixtureToken}, "lastLoggedInUser": user,
+		"loggedInUsers": []any{user}}
+	restored := map[string]any{}
+	for _, name := range h.SignInFields {
+		value, ok := members[name]
+		if !ok {
+			return nil, fmt.Errorf("no fixture value for Copilot's sign-in member %s", name)
+		}
+		restored[name] = value
+	}
+	home := filepath.Join(directory, "home", ".copilot")
+	stub := filepath.Join(directory, "no-gh")
+	config, err := json.Marshal(restored)
+	if err == nil {
+		err = errors.Join(os.MkdirAll(home, 0o700), os.MkdirAll(stub, 0o700))
+	}
+	if err == nil {
+		err = errors.Join(os.WriteFile(filepath.Join(home, h.SignInFile), config, 0o600),
+			os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"storeTokenPlaintext":true}`), 0o600),
+			os.WriteFile(filepath.Join(stub, "gh"), []byte("#!/bin/sh\nexit 1\n"), 0o700))
+	}
+	return append(env, "PATH="+stub+string(os.PathListSeparator)+os.Getenv("PATH")), err
 }

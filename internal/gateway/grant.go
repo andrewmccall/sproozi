@@ -3,18 +3,21 @@ package gateway
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/budget"
+	"k8s.io/apimachinery/pkg/api/equality"
 )
 
 var ErrTokenInvalid = errors.New("gateway: token invalid or expired")
 var ErrGrantRevoked = errors.New("gateway: execution grant revoked")
 var ErrBudgetUnavailable = errors.New("gateway: budget accounting unavailable")
+
+// errAllocationDenied is a managed allocation the grant does not hold, or
+// holds exhausted.
+var errAllocationDenied = spendError{kind: ErrRefusedBudget, err: errors.New("gateway: allocation denied")}
 
 const (
 	BackendKubernetes = "kubernetes"
@@ -50,8 +53,13 @@ type Allocation struct {
 // ExecutionGrant contains resolved authorization snapshots, without requiring
 // a Kubernetes AgentRun for other execution backends.
 type ExecutionGrant struct {
-	Execution    Reference
-	Authority    Reference
+	Execution Reference
+	Authority Reference
+	// Sandbox is the sandbox the authenticated token was issued to, for a
+	// backend that binds tokens to one: the sandbox Pod on Kubernetes.
+	// Revalidation keeps the grant only while it is still the execution's
+	// sandbox.
+	Sandbox      Reference
 	Policy       PolicySnapshot
 	Template     TemplateSnapshot
 	Capabilities []api.CapabilityKind
@@ -66,7 +74,7 @@ func (g *ExecutionGrant) Validate() error {
 	if g.Managed {
 		for _, cap := range g.Capabilities {
 			a, ok := g.Allocations[cap]
-			if !ok || a.AccountKey == "" || a.Ceiling.MaxUnits <= 0 || a.Ceiling.MaxCostMicros < 0 {
+			if !ok || a.AccountKey == "" || !CeilingValid(cap, a.Ceiling) {
 				return ErrTokenInvalid
 			}
 		}
@@ -103,7 +111,7 @@ func (g *ExecutionGrant) SameAuthority(fresh *ExecutionGrant) bool {
 	if g == nil || fresh == nil {
 		return false
 	}
-	return reflect.DeepEqual(g.authority(), fresh.authority())
+	return equality.Semantic.DeepEqual(g.authority(), fresh.authority())
 }
 
 // authority is the grant without the fields that SameAuthority ignores.
@@ -116,19 +124,27 @@ func (g *ExecutionGrant) authority() *ExecutionGrant {
 
 // BudgetLimits intersects current policy with the placement's issued ceiling.
 // Exhaustion and missing managed allocations are explicit denials, rather than
-// the zero values used for ordinary unbounded budgets.
+// the zero values used for ordinary unbounded budgets; the error matches
+// ErrRefusedBudget.
 func (g *ExecutionGrant) BudgetLimits(cap api.CapabilityKind) (api.EndpointBudget, bool, error) {
 	limits, configured := g.Policy.Spec.Budgets[cap]
 	if !g.Managed {
 		return limits, configured, nil
 	}
 	a, ok := g.Allocations[cap]
-	if !ok || a.AccountKey == "" || a.Ceiling.MaxUnits <= 0 || a.Ceiling.MaxCostMicros < 0 || a.Exhausted {
-		return api.EndpointBudget{}, false, fmt.Errorf("gateway: allocation denied")
+	if !ok || a.AccountKey == "" || !CeilingValid(cap, a.Ceiling) || a.Exhausted {
+		return api.EndpointBudget{}, false, errAllocationDenied
 	}
 	limits.MaxUnits = tighter(limits.MaxUnits, a.Ceiling.MaxUnits)
 	limits.MaxCostMicros = tighter(limits.MaxCostMicros, a.Ceiling.MaxCostMicros)
 	return limits, true, nil
+}
+
+// CeilingValid reports a managed allocation's ceiling: positive units, or
+// for model inference no unit limit (zero), and a cost cap that is positive
+// or absent (ADR 0051).
+func CeilingValid(cap api.CapabilityKind, c api.EndpointBudget) bool {
+	return c.MaxCostMicros >= 0 && (c.MaxUnits > 0 || c.MaxUnits == 0 && cap == api.CapabilityModelInference)
 }
 
 func tighter(policy, allocation int64) int64 {
@@ -141,7 +157,11 @@ func tighter(policy, allocation int64) int64 {
 	return allocation
 }
 
-// Meter selects the account and limits together for every capability entrypoint.
+// Meter selects the account and limits together for every capability
+// entrypoint. Its error matches ErrRefusedBudget for an allocation the grant
+// denies or a managed account the ledger confirms is absent, and
+// ErrBudgetUnavailable when there is no tracker or a managed account cannot be
+// read.
 func (g *ExecutionGrant) Meter(ctx context.Context, tracker *budget.Tracker, cap api.CapabilityKind) (*budget.Meter, error) {
 	limits, configured, err := g.BudgetLimits(cap)
 	if err != nil || !configured {
@@ -153,9 +173,9 @@ func (g *ExecutionGrant) Meter(ctx context.Context, tracker *budget.Tracker, cap
 	if g.Managed {
 		meter := tracker.InitializedMeter(g.Allocations[cap].AccountKey, limits)
 		if _, err := meter.State(ctx); err != nil {
-			return nil, err
+			return nil, ClassifyBudget(err)
 		}
 		return meter, nil
 	}
-	return tracker.Meter(g.Execution.UID+"/"+string(cap), limits), nil
+	return tracker.Meter(budget.Account(g.Execution.UID, string(cap)), limits), nil
 }

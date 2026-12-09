@@ -37,3 +37,24 @@ var OpenCodeLaunch = launchFile("opencode-launch.py")
 // HermesLaunch projects stock Hermes' terminal result into the bounded run result.
 // It leaves the native model/tool loop intact and needs Python 3 in the image.
 var HermesLaunch = launchFile("hermes-launch.py")
+
+// ClaudeLaunch runs one stock Claude Code task for an AgentRun, keeps its
+// login file in step with a mounted login store, and publishes the bounded run
+// result. It needs Python 3 in the image.
+var ClaudeLaunch = launchFile("claude-launch.py")
+
+// RunKeyEnvironment is the variable in which an AgentRun Pod gets the public
+// key placeholder for a runtime with this selector, or empty for none: the
+// harness's RunKeyEnv. A runtime that names no harness runs the
+// administrator's own launch command, which Sproozi can't inspect, so it
+// keeps the OPENAI_API_KEY placeholder such runtimes have always had.
+func RunKeyEnvironment(selector string) string {
+	if selector == "" {
+		return nativeOpenAIKey
+	}
+	h, err := Lookup(selector)
+	if err != nil {
+		return ""
+	}
+	return h.RunKeyEnv
+}

@@ -177,8 +177,12 @@ func allowsAny(grants []grant, namespace, resource, verb string) bool {
 
 var configMapWrites = []string{verbCreate, verbUpdate, verbPatch, verbDelete, "deletecollection"}
 
+// executorNamespaces are the example executors' namespaces: Codex's and
+// Claude Code's.
+var executorNamespaces = []string{sessionsNamespace, claudeSessionsNamespace}
+
 // The documented managed-session deployment: the install, the sandbox
-// namespace, the remote executor example and CLI access.
+// namespace, both remote executor examples and their CLI access.
 func managedSessionDocs(t *testing.T) []map[string]any {
 	t.Helper()
 	root := repoRoot(t)
@@ -187,25 +191,30 @@ func managedSessionDocs(t *testing.T) []map[string]any {
 		filepath.Join(root, "config", "agent-rbac"),
 		filepath.Join(root, "config", "cli-access"),
 		filepath.Join(root, "examples", "portable-workflows", "kubernetes"),
+		claudeExampleDir(t),
+		filepath.Join(claudeExampleDir(t), "cli-access"),
 	}
-	docs := make([]map[string]any, 0, 256)
+	var docs []map[string]any
 	for _, path := range paths {
 		docs = append(docs, renderKustomization(t, path)...)
 	}
 	return docs
 }
 
-// No identity other than the controller can write the gateway's
-// configuration ConfigMaps in sproozi-system (ADR 0041). A writer there could
-// repoint an MCP registration and receive its bearer token after a restart.
-// A write limited to named ConfigMaps still counts.
-func TestOnlyTheControllerWritesSystemConfigMaps(t *testing.T) {
+// No identity Sproozi installs can write the gateway's configuration
+// ConfigMaps in sproozi-system (ADR 0045): only the administrator does. A
+// writer there could repoint an MCP registration and receive its bearer token
+// after a restart. The controller, which parses every AgentRun, is no
+// exception. A write limited to named ConfigMaps still counts.
+func TestNoInstalledIdentityWritesSystemConfigMaps(t *testing.T) {
 	docs := managedSessionDocs(t)
-	for _, sa := range [][2]string{
-		{systemNamespace, gatewayAccount},
-		{sessionsNamespace, "sproozi-work"},
-		{sessionsNamespace, "sproozi-cli"},
-	} {
+	accounts := make([][2]string, 0, 2+2*len(executorNamespaces))
+	accounts = append(accounts,
+		[2]string{systemNamespace, gatewayAccount}, [2]string{systemNamespace, controllerManagerName})
+	for _, ns := range executorNamespaces {
+		accounts = append(accounts, [2]string{ns, "sproozi-work"}, [2]string{ns, "sproozi-cli"})
+	}
+	for _, sa := range accounts {
 		grants := grantsFor(t, docs, sa[0], sa[1])
 		for _, verb := range configMapWrites {
 			if allowsAny(grants, systemNamespace, resourceConfigMaps, verb) {
@@ -225,9 +234,24 @@ func TestOnlyTheControllerWritesSystemConfigMaps(t *testing.T) {
 // accounts; the CLI discovers and reaches the executor.
 func TestManagedSessionPathIsAuthorized(t *testing.T) {
 	docs := managedSessionDocs(t)
+	for _, ns := range executorNamespaces {
+		t.Run(ns, func(t *testing.T) { checkManagedSessionPath(t, docs, ns) })
+	}
+}
+
+// checkManagedSessionPath checks the path of the executor in namespace ns,
+// and that it reaches no other executor's namespace.
+func checkManagedSessionPath(t *testing.T, docs []map[string]any, sessionsNamespace string) {
 	executor := grantsFor(t, docs, sessionsNamespace, "sproozi-work")
 	gateway := grantsFor(t, docs, systemNamespace, gatewayAccount)
 	cli := grantsFor(t, docs, sessionsNamespace, "sproozi-cli")
+	for _, other := range executorNamespaces {
+		if other != sessionsNamespace && (allowsAny(executor, other, resourceConfigMaps, verbGet) ||
+			allows(executor, other, groupSproozi, resourceAgentRuns, verbCreate) ||
+			allows(cli, other, "", "pods/portforward", verbCreate)) {
+			t.Errorf("the executor or CLI of %s reaches %s", sessionsNamespace, other)
+		}
+	}
 	for _, check := range []struct {
 		who                              string
 		grants                           []grant
@@ -251,6 +275,9 @@ func TestManagedSessionPathIsAuthorized(t *testing.T) {
 		{whoExecutor, executor, agentsNamespace, "", resourcePods, verbPatch},
 		{whoExecutor, executor, agentsNamespace, "", resourcePods, verbDelete},
 		{whoExecutor, executor, agentsNamespace, "", "pods/exec", verbCreate},
+		// The exit sweep reads the supervisor's exit report from the native
+		// container's output.
+		{whoExecutor, executor, agentsNamespace, "", resourcePodLogs, verbGet},
 		{whoExecutor, executor, "", "authentication.k8s.io", resourceTokenReviews, verbCreate},
 		{whoExecutor, executor, "", "authorization.k8s.io", "subjectaccessreviews", verbCreate},
 		{whoGateway, gateway, sessionsNamespace, "", resourceConfigMaps, verbGet},
@@ -271,11 +298,11 @@ func TestManagedSessionPathIsAuthorized(t *testing.T) {
 		t.Error("cli cannot read the executor's CA ConfigMap sproozi-remote-executor")
 	}
 	if allows(cli, sessionsNamespace, "", resourceConfigMaps, verbGet) {
-		t.Error("cli can read every ConfigMap in sproozi-sessions; it needs only sproozi-remote-executor")
+		t.Errorf("cli can read every ConfigMap in %s; it needs only sproozi-remote-executor", sessionsNamespace)
 	}
 	for _, verb := range []string{verbCreate, verbUpdate, verbPatch, verbDelete} {
 		if allowsAny(gateway, sessionsNamespace, resourceConfigMaps, verb) {
-			t.Errorf("gateway can %s registrations in sproozi-sessions; it only reads them", verb)
+			t.Errorf("gateway can %s registrations in %s; it only reads them", verb, sessionsNamespace)
 		}
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
@@ -74,7 +75,7 @@ func TestRenderedConfigIsAcceptedByTheHomeService(t *testing.T) {
 	if len(read.Harnesses) != 1 || read.Harnesses[0].GatewayPort != 18444 || read.Harnesses[0].NativeOptions != nil {
 		t.Fatalf("second harness %+v", read.Harnesses)
 	}
-	if read.MaxDuration != "30m" || read.Allowances["model.inference"].Units.Value != 200000 || read.Allowances["model.inference"].CostMicros.Bounded {
+	if read.MaxDuration != "" || read.Allowances["model.inference"] != (session.Allowance{}) {
 		t.Fatal("starter limits differ from the proposal")
 	}
 	if read.Local.AgentLimits != agentLimits || read.Local.VolumeBytes != 512<<20 || read.Local.MaxCheckpointBytes != 32<<20 || read.Local.RetainedBytes != 256<<20 {
@@ -84,6 +85,23 @@ func TestRenderedConfigIsAcceptedByTheHomeService(t *testing.T) {
 		if strings.HasPrefix(path, l.Profile()) {
 			t.Fatalf("trusted path %s is inside the profile", path)
 		}
+	}
+}
+
+// The earlier default model budget becomes no limit; an edited one stays.
+func TestMergeLiftsOnlyTheEarlierDefaultModelBudget(t *testing.T) {
+	l, inst := testInstallation(t)
+	older := renderConfig(l, inst, DefaultInstructions)
+	older.Allowances = map[string]session.Allowance{"model.inference": previousModelAllowance}
+	lifted, changed, err := mergeConfig(older, renderConfig(l, inst, DefaultInstructions))
+	if err != nil || !changed || lifted.Allowances["model.inference"] != (session.Allowance{}) {
+		t.Fatalf("lifted %+v changed %v err %v", lifted.Allowances, changed, err)
+	}
+	edited := session.Allowance{Units: session.Limit{Bounded: true, Value: 5000000}}
+	older.Allowances = map[string]session.Allowance{"model.inference": edited}
+	kept, _, err := mergeConfig(older, renderConfig(l, inst, DefaultInstructions))
+	if err != nil || kept.Allowances["model.inference"] != edited {
+		t.Fatalf("kept %+v err %v", kept.Allowances, err)
 	}
 }
 
@@ -131,6 +149,7 @@ func TestMergeKeepsUserEditsAddsHarnessesAndRefusesPlacementChanges(t *testing.T
 func TestWriteConfigBacksUpTheExistingFile(t *testing.T) {
 	l, inst := testInstallation(t)
 	c := renderConfig(l, inst, DefaultInstructions)
+	c.MaxDuration = "30m"
 	if err := writeConfig(l, c, false); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +169,11 @@ func TestWriteConfigBacksUpTheExistingFile(t *testing.T) {
 
 func TestCredentialInputsStorePrivatelyAndRejectBadValues(t *testing.T) {
 	l, _ := testInstallation(t)
-	path, err := StoreCredential(l, "openai", CredentialInput{Stdin: strings.NewReader("sk-test-123\n")})
+	key, err := ReadCredential("openai", CredentialInput{Stdin: strings.NewReader("sk-test-123\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := StoreCredential(l, "openai", key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,20 +184,20 @@ func TestCredentialInputsStorePrivatelyAndRejectBadValues(t *testing.T) {
 	if string(data) != "sk-test-123\n" {
 		t.Fatalf("stored %q", data)
 	}
-	if _, err = StoreCredential(l, "openai", CredentialInput{Prompt: func(string) (string, error) { return "has space", nil }}); err == nil {
+	if _, err = ReadCredential("openai", CredentialInput{Prompt: func(string) (string, error) { return "has space", nil }}); err == nil {
 		t.Fatal("credential with whitespace accepted")
 	}
-	public := filepath.Join(t.TempDir(), "public-key")
+	public := filepath.Join(testutil.PrivateDir(t), "public-key")
 	if err = os.WriteFile(public, []byte("sk"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != goosWindows {
-		if _, err = StoreCredential(l, "openai", CredentialInput{File: public}); err == nil {
+		if _, err = ReadCredential("openai", CredentialInput{File: public}); err == nil {
 			t.Fatal("world-readable credential file accepted")
 		}
 	}
 	var failure *Failure
-	if _, err = StoreCredential(l, "anthropic", CredentialInput{}); !errors.As(err, &failure) || !strings.Contains(failure.Next, "credentials add anthropic") {
+	if _, err = ReadCredential("anthropic", CredentialInput{}); !errors.As(err, &failure) || !strings.Contains(failure.Next, "credentials set anthropic") {
 		t.Fatalf("missing input: %v", err)
 	}
 }
@@ -198,6 +221,71 @@ func TestInstallationJournalRoundTripsAndRejectsCorruption(t *testing.T) {
 	}
 	if _, err = LoadInstallation(l); err == nil || !strings.Contains(err.Error(), "corrupt") {
 		t.Fatalf("corrupt journal accepted: %v", err)
+	}
+}
+
+// A sproozi init that writes the journal while an image is resolved keeps its
+// changes: the image is recorded in the journal as it stands under the lock,
+// not in the copy read before the image was resolved.
+func TestAdoptedImageKeepsConcurrentJournalChanges(t *testing.T) {
+	l, inst := testInstallation(t)
+	if err := l.save(inst); err != nil {
+		t.Fatal(err)
+	}
+	resolvedFor, err := LoadInstallation(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	concurrent := resolvedFor
+	concurrent.Harnesses = append(slices.Clone(concurrent.Harnesses), Harness{Harness: harness.NativeCodex,
+		Name: claudePlacement, Port: 18444, Model: "gpt-fixture", ProviderURL: openAIURL})
+	concurrent.done("pki")
+	if err = l.save(concurrent); err != nil {
+		t.Fatal(err)
+	}
+	const other = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	image := Image{Reference: other, ID: other, Source: SourceOverride, Contract: helperContract}
+	if _, active, err := adoptImage(l, resolvedFor, image); err != nil || !active {
+		t.Fatalf("adopt: active=%v err=%v", active, err)
+	}
+	got, err := LoadInstallation(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Image == nil || got.Image.ID != other {
+		t.Fatalf("image = %+v, want %s", got.Image, other)
+	}
+	if len(got.Harnesses) != 2 || got.Stages["pki"].Completed.IsZero() {
+		t.Fatalf("concurrent journal changes lost: harnesses=%+v stages=%+v", got.Harnesses, got.Stages)
+	}
+}
+
+// An image resolved for one installation is never recorded in another that
+// replaced its journal meanwhile, and a placement created meanwhile keeps the
+// current image.
+func TestAdoptedImageRechecksTheJournalUnderTheLock(t *testing.T) {
+	l, inst := testInstallation(t)
+	if err := l.save(inst); err != nil {
+		t.Fatal(err)
+	}
+	const other = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	image := Image{Reference: other, ID: other, Source: SourceOverride, Contract: helperContract}
+	resolvedFor := inst
+	resolvedFor.ID = "ffffffff"
+	if _, _, err := adoptImage(l, resolvedFor, image); err == nil {
+		t.Fatal("image resolved for another installation was adopted")
+	}
+	if err := os.MkdirAll(filepath.Join(l.State(), "docker"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(l.State(), "docker", "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, active, err := adoptImage(l, inst, image); err != nil || active {
+		t.Fatalf("adopt with a placement: active=%v err=%v", active, err)
+	}
+	if got, err := LoadInstallation(l); err != nil || got.Image.ID != testImage {
+		t.Fatalf("image changed under a placement: %+v %v", got.Image, err)
 	}
 }
 
@@ -237,9 +325,6 @@ func TestRootDiscoveryPrefersFlagThenEnvironmentThenRecordedRoot(t *testing.T) {
 	}
 	if root, err = ResolveRoot(""); err != nil || root != custom {
 		t.Fatalf("recorded root %s %v", root, err)
-	}
-	if path, err := DefaultConfigPath(); err != nil || path != (Layout{Root: custom}).Config() {
-		t.Fatalf("config path %s %v", path, err)
 	}
 	environment := filepath.Join(homeDir, "from-env")
 	t.Setenv(RootEnvironment, environment)
@@ -361,7 +446,7 @@ func TestStoreProviderCACopiesAPrivateFile(t *testing.T) {
 		t.Skip("POSIX permission bits")
 	}
 	l, _ := testInstallation(t)
-	source := filepath.Join(t.TempDir(), "ca.pem")
+	source := filepath.Join(testutil.PrivateDir(t), "ca.pem")
 	if err := os.WriteFile(source, testCAPEM(t), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -413,12 +498,7 @@ func TestSetProviderCAReplacesTheStoredValue(t *testing.T) {
 func TestUntrustedProviderCertificateNamesTheCAFlag(t *testing.T) {
 	server := httptest.NewTLSServer(http.NotFoundHandler())
 	defer server.Close()
-	l, _ := testInstallation(t)
-	key, err := StoreCredential(l, "openai", CredentialInput{Stdin: strings.NewReader("sk-test")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = CheckCredential(t.Context(), harness.NativeCodex, server.URL, "", key)
+	err := CheckCredential(t.Context(), harness.NativeCodex, server.URL, "", "sk-test", "")
 	if err == nil || !strings.Contains(err.Error(), "certificate is not trusted") ||
 		!strings.Contains(err.Error(), "--provider-ca-file") {
 		t.Fatalf("untrusted certificate: %v", err)
@@ -474,21 +554,21 @@ func TestSignInIsChosenPerHarness(t *testing.T) {
 // no browser, and only an OpenAI harness can choose it (ADR 0047).
 func TestChatGPTSignInIsReusedForAnOpenAIHarness(t *testing.T) {
 	l, inst := testInstallation(t)
-	session := modelauth.Session{Issuer: modelauth.Issuer, Subject: "account", ClientID: "oaiapp_fixture",
+	signedIn := modelauth.Session{Issuer: modelauth.Issuer, Subject: "account", ClientID: "oaiapp_fixture",
 		HostID: "urn:uuid:fixture", AccessToken: "fixture-access", RefreshToken: "fixture-refresh", IDToken: "fixture-id",
 		TokenType: "Bearer", ExpiresIn: 3600, SavedAt: time.Now().UTC(), Scopes: []string{modelauth.PlanScope}}
-	if err := modelauth.NewFileSessionStore(filepath.Join(l.Credentials(), "chatgpt-session.json")).Save(session); err != nil {
+	if err := modelauth.NewFileSessionStore(filepath.Join(l.Credentials(), "chatgpt-session.json")).Save(signedIn); err != nil {
 		t.Fatal(err)
 	}
 	i := &installer{l: l, inst: inst, o: Options{Harness: harness.NativeCodex, ChatGPT: true, Progress: io.Discard}, selected: &inst.Harnesses[0]}
-	if err := i.signInChatGPT(t.Context(), ProviderFor(harness.NativeCodex, harness.CredentialKey)); err != nil {
+	if err := i.signInChatGPT(t.Context(), providerFor(t, harness.NativeCodex, harness.CredentialKey)); err != nil {
 		t.Fatal(err)
 	}
 	if i.selected.Kind != modelauth.ChatGPTMode || tokenKind(*i.selected) != modelauth.ChatGPTMode {
 		t.Fatalf("harness %+v", *i.selected)
 	}
 	i.o.Harness = harness.NativeClaude
-	if err := i.signInChatGPT(t.Context(), ProviderFor(harness.NativeClaude, harness.CredentialKey)); err == nil {
+	if err := i.signInChatGPT(t.Context(), providerFor(t, harness.NativeClaude, harness.CredentialKey)); err == nil {
 		t.Fatal("Claude Code was given a ChatGPT sign-in")
 	}
 }
@@ -502,11 +582,11 @@ func TestCopilotProviderFollowsItsMechanism(t *testing.T) {
 		harness.CredentialToken:  {Name: ProviderCopilot, URL: copilotURL},
 		harness.CredentialSignIn: {Name: ProviderCopilot, URL: copilotURL},
 	} {
-		if got := ProviderFor(harness.NativeCopilot, credential); got != want {
+		if got := providerFor(t, harness.NativeCopilot, credential); got != want {
 			t.Fatalf("%s: %+v", credential, got)
 		}
 	}
-	if got := ProviderFor(harness.NativeCodex, harness.CredentialSignIn); got.Name != "openai" {
+	if got := providerFor(t, harness.NativeCodex, harness.CredentialSignIn); got.Name != "openai" {
 		t.Fatalf("Codex signed in: %+v", got)
 	}
 	l, inst := testInstallation(t)
@@ -574,5 +654,102 @@ func TestInitSetsUpNamedLoginsForASignedInHarness(t *testing.T) {
 		Credential: CredentialInput{Stdin: strings.NewReader("sk-fixture")}}
 	if err := i.prepareHarness(t.Context()); err == nil || !strings.Contains(err.Error(), "--sign-in") {
 		t.Fatalf("a login for a gateway-held key: %v", err)
+	}
+}
+
+// doctor reports a configuration that the service refuses to start with as a
+// failed config check, naming each problem, not as a valid one.
+func TestDoctorReportsWhatServiceRunRefuses(t *testing.T) {
+	l, inst := testInstallation(t)
+	c := renderConfig(l, inst, DefaultInstructions)
+	c.Model = " "
+	if err := writeConfig(l, c, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.save(inst); err != nil {
+		t.Fatal(err)
+	}
+	read, err := home.ReadConfig(l.Config())
+	if err != nil {
+		t.Fatalf("the case must be one ReadConfig accepts: %v", err)
+	}
+	want := "model (model name the harness requests, or omit it for the harness's default)"
+	if !slices.Contains(read.ServeProblems(), want) {
+		t.Fatalf("serve does not refuse the case: %q", read.ServeProblems())
+	}
+	report := Doctor(t.Context(), l, false)
+	named := slices.ContainsFunc(report.Checks, func(c Check) bool {
+		return c.Component == "config" && !c.OK && c.Detail == want
+	})
+	if !named || report.OK {
+		t.Fatalf("doctor on a refused configuration: %+v", report)
+	}
+}
+
+// A token file that holds a placeholder or nothing is fixed in that file, or
+// with "credentials set" when that command writes it; never by editing the
+// configuration, which is fine.
+func TestDoctorSaysHowToFixAProviderTokenFile(t *testing.T) {
+	placeholder := "REPLACE_WITH_PROVIDER_API_KEY\n"
+	placeholderIn := func(key string) func(string) string {
+		return func(p string) string {
+			return key + " (replace REPLACE_WITH_PROVIDER_API_KEY in " + p + " with the provider API key)"
+		}
+	}
+	for _, tc := range []struct {
+		name, content   string
+		further, custom bool
+		detail, next    func(path string) string
+	}{
+		{name: "primary placeholder", content: placeholder, detail: placeholderIn("gateway.providerTokenFile"),
+			next: func(string) string { return "run sproozi credentials set codex" }},
+		{name: "further placeholder", content: placeholder, further: true,
+			detail: placeholderIn("harnesses[0].providerTokenFile"),
+			next:   func(string) string { return "run sproozi credentials set claude-code" }},
+		{name: "empty", content: " \n",
+			detail: func(p string) string {
+				return "gateway.providerTokenFile (" + p + " is empty; write the provider API key there)"
+			},
+			next: func(string) string { return "run sproozi credentials set codex" }},
+		{name: "file credentials set does not write", content: placeholder, custom: true,
+			detail: placeholderIn("gateway.providerTokenFile"),
+			next:   func(p string) string { return "write the provider API key to " + p }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, inst := testInstallation(t)
+			path := filepath.Join(l.Credentials(), "openai")
+			if tc.further {
+				inst.Harnesses = append(inst.Harnesses, Harness{Harness: harness.NativeClaude, Name: claudePlacement, Port: 18444,
+					Model: "claude-model", ProviderURL: anthropicURL, Credential: filepath.Join(l.Credentials(), "anthropic")})
+				path = filepath.Join(l.Credentials(), "anthropic")
+			}
+			c := renderConfig(l, inst, DefaultInstructions)
+			if tc.custom {
+				path = filepath.Join(filepath.Dir(l.Root), "my-key")
+				c.Gateway.ProviderTokenFile = path
+			}
+			if err := testutil.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeConfig(l, c, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.save(inst); err != nil {
+				t.Fatal(err)
+			}
+			report := Doctor(t.Context(), l, false)
+			var found []Check
+			for _, check := range report.Checks {
+				if strings.Contains(check.Detail, "providerTokenFile") {
+					found = append(found, check)
+				}
+			}
+			if len(found) != 1 || found[0].OK || found[0].Detail != tc.detail(path) || found[0].Next != tc.next(path) {
+				t.Fatalf("checks %+v; want one failure %q, next %q", found, tc.detail(path), tc.next(path))
+			}
+			if strings.Contains(found[0].Next, "config.json") {
+				t.Fatalf("next step sends the user to the configuration: %q", found[0].Next)
+			}
+		})
 	}
 }

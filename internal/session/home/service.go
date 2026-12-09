@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	budgetfile "github.com/andrewmccall/sproozi/internal/budget/file"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
+	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
@@ -59,16 +61,23 @@ type Service struct {
 	legacySwept atomic.Bool
 	// remoteMu guards remotes, workSources and the remote entries of
 	// placements, which a first move or pull through a context adds.
-	remoteMu    sync.RWMutex
-	remotes     map[string]*remote.Client
-	discover    func(context.Context, remote.Selection) (remote.Executor, error)
-	closeOnce   sync.Once
-	closeError  error
-	workSources map[string]WorkSource
+	remoteMu sync.RWMutex
+	remotes  map[string]*remote.Client
+	discover func(context.Context, remote.Selection) (remote.Executor, error)
+	// workSourceOf, when set, replaces the work catalogue an executor's
+	// client reaches; tests set it.
+	workSourceOf func(*remote.Client) WorkSource
+	closeOnce    sync.Once
+	closeError   error
+	workSources  map[string]WorkSource
 	// log receives the daemon's operator messages; nil discards them.
 	log io.Writer
-	// images resolves Docker image IDs; CheckDocker uses it to reach the engine.
-	images imageResolver
+	// proxy describes the gateway's outgoing proxy, from the environment
+	// this process started with, by scheme, host and port only.
+	proxy string
+	// exitChecks holds the sessions whose exit check runs, and exitProblems
+	// the reason each failing one last logged (sweepExits).
+	exitChecks, exitProblems sync.Map
 }
 
 // imageResolver is the part of the Docker engine CheckDocker needs.
@@ -82,18 +91,21 @@ type imageResolver interface {
 type Status struct {
 	project.Association
 	CheckpointInfo *checkpoint.Metadata `json:"checkpointInfo,omitempty"`
-	ID             string               `json:"id"`
-	ExecutionID    string               `json:"executionId,omitempty"`
-	AllocationID   string               `json:"allocationId,omitempty"`
-	Incarnation    *session.Incarnation `json:"incarnation,omitempty"`
-	Harness        harness.NativeKind   `json:"harness"`
-	Ownership      string               `json:"ownership"`
-	Phase          string               `json:"phase"`
-	Placement      string               `json:"placement,omitempty"`
+	// Omitted lists the working-tree entries the stop that captured
+	// CheckpointInfo left out of it, which a resume does not restore.
+	Omitted      *workspace.Omissions `json:"omitted,omitempty"`
+	ID           string               `json:"id"`
+	ExecutionID  string               `json:"executionId,omitempty"`
+	AllocationID string               `json:"allocationId,omitempty"`
+	Incarnation  *session.Incarnation `json:"incarnation,omitempty"`
+	Harness      harness.NativeKind   `json:"harness"`
+	Ownership    string               `json:"ownership"`
+	Phase        string               `json:"phase"`
+	Placement    string               `json:"placement,omitempty"`
 	// InitialStage repeats Phase for existing clients.
 	InitialStage string    `json:"initialStage"`
 	ThreadID     string    `json:"threadId,omitempty"`
-	Deadline     time.Time `json:"deadline"`
+	Deadline     time.Time `json:"deadline,omitzero"`
 	// Login is the named login a harness that signs in itself uses; empty
 	// when the gateway holds its credential.
 	Login string `json:"login,omitempty"`
@@ -108,7 +120,7 @@ func executionStatus(r session.Record) Status {
 	if r.ID == "" {
 		return Status{}
 	}
-	out := Status{ID: cmp.Or(r.Session, r.ID), ExecutionID: r.ID, Harness: r.Harness, Ownership: "home",
+	out := Status{ID: cmp.Or(r.Session, r.ID), ExecutionID: r.ID, Harness: r.Harness, Ownership: ownershipHome,
 		Phase: string(r.Phase), InitialStage: string(r.Phase), ThreadID: r.ThreadID, Deadline: r.Deadline, Session: &r}
 	var launch *session.Launch
 	var incarnation *session.Incarnation
@@ -189,13 +201,40 @@ func (s *Service) Start(ctx context.Context, id, operationID, path string, kind 
 // itself; empty uses harness.DefaultLogin (ADR 0049).
 func (s *Service) StartWithLogin(ctx context.Context, id, operationID, path string, kind harness.NativeKind,
 	includeIgnored, harnessArgs []string, login string) (Status, error) {
-	if err := workspace.ValidateIgnoredPaths(includeIgnored); err != nil {
+	return s.StartWithMaxDuration(ctx, id, operationID, path, kind, includeIgnored, harnessArgs, login, "")
+}
+
+// executionDeadline is the deadline of an execution starting now. choice is
+// a run's or session's own maxDuration: "none", a positive Go duration, or
+// empty for the home's maxDuration. It is the zero time for no deadline.
+func (s *Service) executionDeadline(choice string) (time.Time, error) {
+	d := s.duration
+	if choice != "" {
+		var err error
+		if d, err = deadline.ParseMaxDuration(choice); err != nil {
+			return time.Time{}, rejectedError("home: --max-duration " + err.Error())
+		}
+	}
+	return deadline.After(time.Now(), d).Time().UTC(), nil
+}
+
+// StartWithMaxDuration is StartWithLogin with the session's choice of
+// deadline (ADR 0056): "none" for no deadline, a positive Go duration, or
+// empty for the home's maxDuration. The session keeps the choice for later
+// resumes.
+func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, path string, kind harness.NativeKind,
+	includeIgnored, harnessArgs []string, login, maxDuration string) (Status, error) {
+	until, err := s.executionDeadline(maxDuration)
+	if err != nil {
+		return Status{}, err
+	}
+	if err = workspace.ValidateIgnoredPaths(includeIgnored); err != nil {
 		return Status{}, err
 	}
 	if kind == "" {
 		kind = s.config.Local.Harness
 	}
-	if err := harness.ValidateNativeArgs(kind, harnessArgs); err != nil {
+	if err = harness.ValidateNativeArgs(kind, harnessArgs); err != nil {
 		return Status{}, rejectedError("home: " + err.Error())
 	}
 	local, err := s.localFor(kind)
@@ -219,7 +258,7 @@ func (s *Service) StartWithLogin(ctx context.Context, id, operationID, path stri
 	}
 	r, err := s.coordinator.Inspect(id)
 	if os.IsNotExist(err) {
-		r, err = s.createWorkspaceExecution(ctx, id, operationID, path, local, includeIgnored, harnessArgs, login)
+		r, err = s.createWorkspaceExecution(ctx, id, operationID, path, local, includeIgnored, harnessArgs, login, until)
 	}
 	if err != nil {
 		return Status{}, err
@@ -242,27 +281,40 @@ func (s *Service) StartWithLogin(ctx context.Context, id, operationID, path stri
 	}
 	// Catalogue the session before its first visit starts, so stop, cancel
 	// and resume address it like any other home session.
-	if err = s.catalogStarted(r); err != nil {
+	if err = s.catalogStarted(r, maxDuration); err != nil {
 		return Status{}, err
 	}
-	return s.startFirstVisit(ctx, r)
+	status, err := s.startFirstVisit(ctx, r)
+	if errors.Is(err, session.ErrStartEnded) {
+		// The deadline, or the placement's refusal, ended the first visit:
+		// the session keeps the workspace it started from, and resume
+		// continues it.
+		unlock, lockErr := s.lockSession(id)
+		if lockErr != nil {
+			return Status{}, lockErr
+		}
+		defer unlock()
+		return status, errors.Join(err, s.retireSettledSession(id))
+	}
+	return status, err
 }
 
 // catalogStarted records a session created by start in the home catalogue,
 // once. Its first execution shares the session UUID. A started execution that
-// is already idle (catalogued late, after an interruption) is recorded as
-// stopped, ready to resume.
-func (s *Service) catalogStarted(r session.Record) error {
+// is already idle (catalogued late, after an interruption, or ended by its
+// deadline before it started) is recorded as stopped, ready to resume.
+func (s *Service) catalogStarted(r session.Record, maxDuration string) error {
 	unlock, err := s.lockSession(r.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return s.catalogStartedLocked(r)
+	return s.catalogStartedLocked(r, maxDuration)
 }
 
 // catalogStartedLocked is catalogStarted for a caller holding the session lock.
-func (s *Service) catalogStartedLocked(r session.Record) error {
+// maxDuration is the session's own choice of deadline, kept for resumes.
+func (s *Service) catalogStartedLocked(r session.Record, maxDuration string) error {
 	existing, err := s.readCatalog(r.ID)
 	if err == nil {
 		if existing.Source != ReservedHome {
@@ -276,9 +328,9 @@ func (s *Service) catalogStartedLocked(r session.Record) error {
 	first := r.Operations[0].Launch
 	c := localSession{Version: 1, ID: r.ID, Source: ReservedHome, Operation: first.OperationID, Claimed: true,
 		Original: work.Export{ID: r.ID, Harness: r.Harness, OperationID: first.OperationID, Claimed: true},
-		Current:  r.ID, Executions: []string{r.ID}}
-	if r.Phase == session.PhaseIdle && r.CancelOperation == "" {
-		if c.Committed, err = s.lastStop(r); err != nil {
+		Current:  r.ID, Executions: []string{r.ID}, MaxDuration: maxDuration}
+	if derive(nil, &r, s.coordinator.PastDeadline).stopped() {
+		if c.Committed, err = s.settledStop(c, r); err != nil {
 			return err
 		}
 		if c.Committed.CheckpointDigest != "" {
@@ -291,12 +343,12 @@ func (s *Service) catalogStartedLocked(r session.Record) error {
 	return s.saveCatalog(c)
 }
 
-func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID, path string, local runtimedocker.PlacementConfig, includeIgnored, harnessArgs []string, login string) (session.Record, error) {
+func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID, path string, local runtimedocker.PlacementConfig, includeIgnored, harnessArgs []string, login string, until time.Time) (session.Record, error) {
 	first := session.Launch{Harness: local.Harness, ExecutionID: id, OperationID: operationID,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
 		InstructionDigest: local.InstructionDigest, IncludeIgnored: slices.Clone(includeIgnored),
 		HarnessArgs: slices.Clone(harnessArgs), Login: login,
-		Deadline: time.Now().Add(s.duration).UTC(), Allowances: harnessAllowances(local.Harness, s.config.Allowances)}
+		Deadline: until, Allowances: maps.Clone(s.config.Allowances)}
 	return s.createExecution(first, "", func() ([]byte, error) {
 		limit := s.config.Local.MaxCheckpointBytes
 		data, err := workspace.CaptureLocal(ctx, path, includeIgnored, limit)
@@ -316,6 +368,13 @@ func repositoryAbove(path string) string {
 		}
 	}
 	return ""
+}
+
+// WorkspaceProblem explains why a workspace at path cannot be captured and
+// what would let it, as a local run does. A byte limit other than
+// local.maxCheckpointBytes needs its own explanation of workspace.ErrByteLimit.
+func WorkspaceProblem(path string, err error, limit int64) string {
+	return workspaceProblem(path, err, limit)
 }
 
 // workspaceProblem explains why start cannot capture a workspace and what
@@ -344,6 +403,9 @@ func workspaceProblem(path string, err error, limit int64) string {
 // startFirstVisit prepares and activates a retained first visit that has not
 // started yet, after checking current Project approval.
 func (s *Service) startFirstVisit(ctx context.Context, r session.Record) (Status, error) {
+	if r.Abandoned(r.Operations[0].ID) {
+		return executionStatus(r), s.coordinator.StartEnded(r)
+	}
 	if r.PendingOperation != r.Operations[0].ID || r.CancelOperation != "" {
 		return executionStatus(r), nil
 	}

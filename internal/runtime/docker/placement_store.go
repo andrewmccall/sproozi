@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -29,11 +30,11 @@ type placementRecord struct {
 	Launch       session.Launch `json:"launch"`
 	// Thread is the genuine native thread a first visit bound; resumed
 	// launches name theirs in Launch.ThreadID.
-	Thread                string  `json:"thread,omitempty"`
-	InputDigest           string  `json:"inputDigest"`
-	Execution             string  `json:"execution"`
-	Phase                 string  `json:"phase"`
-	Volume                *Volume `json:"volume,omitempty"`
+	Thread                string      `json:"thread,omitempty"`
+	InputDigest           string      `json:"inputDigest"`
+	Execution             string      `json:"execution"`
+	Phase                 dockerPhase `json:"phase"`
+	Volume                *Volume     `json:"volume,omitempty"`
 	Agent, Helper, Anchor *Instance
 	ActualStopped         bool `json:"actualStopped"`
 	NativeQuiet           bool `json:"nativeQuiet,omitempty"`
@@ -63,6 +64,22 @@ type Placement struct {
 	config    PlacementConfig
 	digest    string
 	authority Authority
+	// now is the clock deadlines are checked against.
+	now func() time.Time
+	// log, when set, receives a line for each stop that discards what its
+	// visit's harness did (ADR 0083). It is not part of the configuration
+	// the records are prepared under.
+	log io.Writer
+}
+
+// SetLog sends the placement's log lines to w.
+func (p *Placement) SetLog(w io.Writer) { p.log = w }
+
+// logf writes one line to the placement's log.
+func (p *Placement) logf(format string, args ...any) {
+	if p.log != nil {
+		_, _ = fmt.Fprintf(p.log, format+"\n", args...)
+	}
 }
 
 // placementConfigFile holds the settings a placement's records were prepared under.
@@ -95,7 +112,7 @@ func OpenPlacement(dir string, engine *Engine, cfg PlacementConfig, authority Au
 		_ = lock.Close()
 		return nil, err
 	}
-	p := &Placement{dir: dir, lock: lock, engine: engine, config: cfg, authority: authority, digest: fmt.Sprintf("%x", sha256.Sum256(encoded))}
+	p := &Placement{dir: dir, lock: lock, engine: engine, config: cfg, authority: authority, now: time.Now, digest: fmt.Sprintf("%x", sha256.Sum256(encoded))}
 	existing, err := p.read(placementConfigFile, maxRecordBytes)
 	if os.IsNotExist(err) {
 		err = p.write(placementConfigFile, encoded)
@@ -246,9 +263,12 @@ func (p *Placement) load(l session.Launch) (placementRecord, error) {
 	if r.Version != recordVersion || r.ConfigDigest != p.digest || r.Execution != "spz-"+operationKey(l)[:32] || !session.SameLaunch(r.Launch, l) {
 		return r, errors.New("docker placement immutable intent conflict")
 	}
-	return r, nil
+	return r, validateRecord(r)
 }
 func (p *Placement) save(r placementRecord) error {
+	if err := validateRecord(r); err != nil {
+		return err
+	}
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err

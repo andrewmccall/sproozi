@@ -40,8 +40,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	fieldpath "k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
@@ -567,7 +569,7 @@ func TestValidateRuntimeRejectsUnsafeTemplate(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(testTrustConfigMap(t)).Build()
 	rt := testRuntime()
 	rt.Spec.PodTemplate.Spec.HostNetwork = true
-	if err := newSandboxClient(c).ValidateRuntime(context.Background(), rt); !errors.Is(err, kubernetes.ErrInvalidRuntime) {
+	if err := newSandboxClient(c).ValidateRuntime(context.Background(), rt, nil); !errors.Is(err, kubernetes.ErrInvalidRuntime) {
 		t.Fatalf("ValidateRuntime error = %v, want ErrInvalidRuntime", err)
 	}
 }
@@ -595,7 +597,7 @@ func TestValidateRuntimeFailsClosedWithoutImmutableCertificateOnlyTrustBundle(t 
 				builder = builder.WithObjects(tc.configMap)
 			}
 			c := builder.Build()
-			err := newSandboxClient(c).ValidateRuntime(context.Background(), testRuntime())
+			err := newSandboxClient(c).ValidateRuntime(context.Background(), testRuntime(), nil)
 			if !errors.Is(err, kubernetes.ErrInvalidRuntime) {
 				t.Fatalf("ValidateRuntime error = %v, want ErrInvalidRuntime for unavailable, mutable, or non-certificate trust material", err)
 			}
@@ -790,6 +792,63 @@ func TestIsQuotaExceeded(t *testing.T) {
 	}
 }
 
+// The API server can refuse a sandbox Pod that ValidateRuntime accepted: the
+// namespace's Pod Security level or API validation. Such a refusal is
+// permanent until the runtime changes, so Ensure reports it as
+// ErrInvalidRuntime and the run fails with RuntimeInvalid instead of holding
+// its place under a cap. A quota rejection or a server error is retried.
+func TestEnsureSandboxReportsAPIServerRefusalAsInvalidRuntime(t *testing.T) {
+	t.Parallel()
+
+	pods := corev1.Resource("pods")
+	tests := []struct {
+		name        string
+		createErr   error
+		wantInvalid bool
+	}{
+		{
+			name: "pod security",
+			createErr: apierrors.NewForbidden(pods, "sandbox",
+				errors.New(`violates PodSecurity "restricted:latest": hostPort (container "agent" uses hostPort 8080)`)),
+			wantInvalid: true,
+		},
+		{
+			name: "api validation",
+			createErr: apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "sandbox", fieldpath.ErrorList{
+				fieldpath.Forbidden(fieldpath.NewPath("spec", "volumes").Index(0).Child("emptyDir", "sizeLimit"), "SizeLimit field must be a valid resource quantity"),
+			}),
+			wantInvalid: true,
+		},
+		{name: "quota", createErr: apierrors.NewForbidden(pods, "sandbox", errors.New("exceeded quota: agents"))},
+		{name: "authorization", createErr: apierrors.NewForbidden(pods, "sandbox", errors.New(`User "system:serviceaccount:sproozi-system:sproozi-controller" cannot create resource "pods"`))},
+		{name: "server error", createErr: apierrors.NewInternalError(errors.New("etcdserver: request timed out"))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(testTrustConfigMap(t)).Build(), interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, ok := obj.(*corev1.Pod); ok {
+						return tt.createErr
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			})
+			run := testRunForSandbox("cccccccc-0000-0000-0000-000000000130")
+			_, err := newSandboxClient(c).Ensure(context.Background(), run, testRuntime())
+			if err == nil {
+				t.Fatal("Ensure succeeded although the API server refused the Pod")
+			}
+			if got := errors.Is(err, kubernetes.ErrInvalidRuntime); got != tt.wantInvalid {
+				t.Fatalf("errors.Is(%v, ErrInvalidRuntime) = %v, want %v", err, got, tt.wantInvalid)
+			}
+			if !strings.Contains(err.Error(), tt.createErr.Error()) {
+				t.Fatalf("error %q does not carry the API server's message %q", err, tt.createErr)
+			}
+		})
+	}
+}
+
 // testGatewayAddress stands in for the gateway Service's cluster IP.
 const testGatewayAddress = "10.96.0.42"
 
@@ -976,10 +1035,10 @@ func TestBuildPodSpecDeliversTheHarnessSignIn(t *testing.T) {
 
 // A claim keeps a harness's login across sessions, so it is mounted
 // read-write and never set as an environment variable. An AgentRun has no
-// session and signs in with the default login's claim (ADR 0049).
+// session and signs in with the default login's claim (ADRs 0049 and 0084).
 func TestBuildPodSpecMountsASignInClaimReadWrite(t *testing.T) {
 	rt := testRuntime()
-	rt.Spec.ClientConfig.Harness = "claude-code"
+	rt.Spec.ClientConfig.Harness = testClaudeHarness
 	rt.Spec.ClientConfig.SignIn = &sprooziv1alpha1.RuntimeSignIn{Claims: &sprooziv1alpha1.RuntimeLoginClaims{}}
 	run := testRunForSandbox("cccccccc-0000-0000-0000-000000000302")
 	pod := kubernetes.BuildPodSpec(run, rt, kubernetes.RunName(run.UID))
@@ -989,7 +1048,7 @@ func TestBuildPodSpecMountsASignInClaimReadWrite(t *testing.T) {
 	})
 	claim := slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
 		return v.Name == signInVolume && v.PersistentVolumeClaim != nil &&
-			v.PersistentVolumeClaim.ClaimName == "sproozi-login-claude-code-default"
+			v.PersistentVolumeClaim.ClaimName == "default.sproozi-login-claude-code-default"
 	})
 	if !writable || !claim || slices.ContainsFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == "OPENAI_API_KEY" }) {
 		t.Fatalf("writable=%v claim=%v env=%v", writable, claim, c.Env)
@@ -1008,7 +1067,7 @@ func TestBuildPodSpecMountsASignInClaimReadWrite(t *testing.T) {
 func TestEnsureSandboxCreatesTheLoginClaimOnce(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(testTrustConfigMap(t)).Build()
 	rt := testRuntime()
-	rt.Spec.ClientConfig.Harness = "claude-code"
+	rt.Spec.ClientConfig.Harness = testClaudeHarness
 	rt.Spec.ClientConfig.SignIn = &sprooziv1alpha1.RuntimeSignIn{Claims: &sprooziv1alpha1.RuntimeLoginClaims{
 		StorageClassName: "shared", AccessMode: corev1.ReadWriteMany}}
 	for _, uid := range []string{"cccccccc-0000-0000-0000-000000000303", "cccccccc-0000-0000-0000-000000000304"} {
@@ -1017,7 +1076,7 @@ func TestEnsureSandboxCreatesTheLoginClaimOnce(t *testing.T) {
 		}
 	}
 	var claim corev1.PersistentVolumeClaim
-	key := client.ObjectKey{Namespace: kubernetes.AgentsNamespace, Name: "sproozi-login-claude-code-default"}
+	key := client.ObjectKey{Namespace: kubernetes.AgentsNamespace, Name: "default.sproozi-login-claude-code-default"}
 	if err := c.Get(context.Background(), key, &claim); err != nil {
 		t.Fatal(err)
 	}
@@ -1026,8 +1085,9 @@ func TestEnsureSandboxCreatesTheLoginClaimOnce(t *testing.T) {
 		claim.OwnerReferences != nil {
 		t.Fatalf("login claim %+v", claim)
 	}
-	if kubernetes.LoginClaim("copilot", "work") != "sproozi-login-copilot-work" ||
-		kubernetes.LoginClaim("copilot", "") != "sproozi-login-copilot-default" {
+	rt.Spec.ClientConfig.Harness = "copilot"
+	if kubernetes.LoginClaim(rt, "work") != "default.sproozi-login-copilot-work" ||
+		kubernetes.LoginClaim(rt, "") != "default.sproozi-login-copilot-default" {
 		t.Fatal("login claim names")
 	}
 }

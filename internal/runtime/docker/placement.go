@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
+	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/workspace"
@@ -25,23 +27,14 @@ import (
 )
 
 const (
-	phaseCreating            = "creating"
-	phasePrepared            = "prepared"
-	phaseActivating          = "activating"
-	phaseActive              = "active"
-	phaseStopping            = "stopping"
-	phaseStopped             = "stopped"
-	phaseAborting            = "aborting"
-	phaseAborted             = "aborted"
-	phasePreparationAborting = "preparation-aborting"
-	roleAgent                = "agent"
-	roleHelper               = "helper"
-	roleAnchor               = "anchor"
-	nativeCommandPath        = "/usr/local/bin/native-session"
-	checkpointCommandPath    = "/usr/local/bin/checkpoint"
-	networkCommandPath       = "/usr/local/bin/sproozi-network"
-	launchLabel              = "sproozi.com/launch"
-	nativeUser               = "1000:1000"
+	roleAgent             = "agent"
+	roleHelper            = "helper"
+	roleAnchor            = "anchor"
+	nativeCommandPath     = "/usr/local/bin/native-session"
+	checkpointCommandPath = "/usr/local/bin/checkpoint"
+	networkCommandPath    = "/usr/local/bin/sproozi-network"
+	launchLabel           = "sproozi.com/launch"
+	nativeUser            = "1000:1000"
 )
 
 var _ session.Placement = (*Placement)(nil)
@@ -55,6 +48,10 @@ type NativeAccess struct {
 	Options        []string
 	ClientConfig   *harness.NativeClientConfig
 }
+
+// ErrGrantMissing is what an Authority returns when the visit has no grant:
+// its preparation stopped before InitializeAllocation recorded one.
+var ErrGrantMissing = errors.New("docker gateway: allocation record missing")
 
 // Authority is the trusted home gateway/accounting owner. It persists exact
 // allocation/container bindings; native diagnostics and checkpoint bytes never
@@ -78,7 +75,8 @@ type PlacementConfig struct {
 	AgentLimits, HelperLimits, AnchorLimits        ResourceLimits
 	VolumeBytes, MaxCheckpointBytes, RetainedBytes int64
 	// SignIn mounts the harness's own persistent sign-in file into every
-	// agent, because the gateway forwards that credential (ADR 0047).
+	// agent, because the gateway forwards that credential (ADR 0047). The
+	// login store is ADR 0049's.
 	SignIn bool
 	// ProfileDirectory is the user's profile folder, set by the home from the
 	// configuration file's location, never from its contents. Each launch
@@ -137,14 +135,14 @@ func (p *Placement) validateLaunch(l session.Launch) error {
 	if err := workspace.ValidateIgnoredPaths(l.IncludeIgnored); err != nil {
 		return err
 	}
-	if l.Harness != p.config.Harness || !validUUID(l.ExecutionID) || !validUUID(l.OperationID) || !validUUID(l.AllocationID) || l.Epoch == 0 || l.Placement != p.config.Name || l.InstructionDigest != p.config.InstructionDigest || l.Deadline.IsZero() || len(l.Allowances) == 0 || len(l.Allowances) > 32 {
+	if l.Harness != p.config.Harness || !validUUID(l.ExecutionID) || !validUUID(l.OperationID) || !validUUID(l.AllocationID) || l.Epoch == 0 || l.Placement != p.config.Name || l.InstructionDigest != p.config.InstructionDigest || len(l.Allowances) == 0 || len(l.Allowances) > 32 {
 		return errors.New("invalid Docker launch binding")
 	}
 	if (!initial && !validUUID(l.ThreadID)) || (initial && l.ThreadID != "") {
 		return errors.New("invalid initial/resume native identity")
 	}
 	for name, a := range l.Allowances {
-		if !resourceName.MatchString(name) || a.Units.Value < 0 || a.CostMicros.Value < 0 || (!a.Units.Bounded && a.Units.Value != 0) || (!a.CostMicros.Bounded && a.CostMicros.Value != 0) || (a.Units.Bounded && a.Units.Value == 0) || (a.CostMicros.Bounded && a.CostMicros.Value == 0) {
+		if !resourceName.MatchString(name) || !a.Units.Valid() || !a.CostMicros.Valid() {
 			return errors.New("invalid or exhausted Docker allowance")
 		}
 	}
@@ -181,16 +179,16 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 func (p *Placement) prepare(ctx context.Context, l session.Launch, data []byte) (session.Incarnation, error) {
 	l.Deadline = l.Deadline.UTC()
 	l.IncludeIgnored = append([]string(nil), l.IncludeIgnored...)
-	if !l.Deadline.After(time.Now()) {
-		return session.Incarnation{}, errors.New("docker launch deadline expired")
-	}
 	r, err := p.load(l)
 	if os.IsNotExist(err) {
-		r = placementRecord{Version: recordVersion, ConfigDigest: p.digest, Launch: l, Execution: "spz-" + operationKey(l)[:32], InputDigest: fmt.Sprintf("%x", sha256.Sum256(data)), Phase: phaseCreating}
+		r = placementRecord{Version: recordVersion, ConfigDigest: p.digest, Launch: l, Execution: "spz-" + operationKey(l)[:32], InputDigest: fmt.Sprintf("%x", sha256.Sum256(data))}
+		if err = r.admit(evCreate, p.now()); err != nil {
+			return session.Incarnation{}, err
+		}
 		if err = p.retain(operationKey(l)+".input", data); err != nil {
 			return session.Incarnation{}, err
 		}
-		if err = p.save(r); err != nil {
+		if err = p.commit(&r, evCreate); err != nil {
 			return session.Incarnation{}, err
 		}
 	} else if err != nil {
@@ -199,13 +197,15 @@ func (p *Placement) prepare(ctx context.Context, l session.Launch, data []byte) 
 	if r.InputDigest != fmt.Sprintf("%x", sha256.Sum256(data)) {
 		return session.Incarnation{}, errors.New("docker prepare input changed")
 	}
-	if r.Phase == phaseCreating {
-		if err = p.drivePrepare(ctx, &r, data); err != nil {
-			return session.Incarnation{}, err
-		}
+	if r.Phase == phasePrepared {
+		// The preparation already happened: replay its incarnation.
+		return p.incarnation(r)
 	}
-	if r.Phase != phasePrepared {
-		return session.Incarnation{}, errors.New("docker operation cannot be prepared again")
+	if err = r.admit(evPrepared, p.now()); err != nil {
+		return session.Incarnation{}, err
+	}
+	if err = p.drivePrepare(ctx, &r, data); err != nil {
+		return session.Incarnation{}, err
 	}
 	return p.incarnation(r)
 }
@@ -221,7 +221,7 @@ func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 			network = "container:" + r.Anchor.ID
 		}
 	}
-	spec := ManagedSpec{Name: r.Execution + "-" + role, Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: r.Launch.Deadline.Format(time.RFC3339Nano), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
+	spec := ManagedSpec{Name: r.Execution + "-" + role, Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: deadline.At(r.Launch.Deadline).String(), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
 	encoded, _ := json.Marshal(r.Launch)
 	spec.IntentDigest = fmt.Sprintf("%x", sha256.Sum256(append(encoded, []byte(r.ConfigDigest+r.InputDigest)...)))
 	if role != roleAnchor {
@@ -265,10 +265,10 @@ func (p *Placement) resource(ctx context.Context, r *placementRecord, role strin
 	}
 	return p.engine.Start(ctx, **target)
 }
+
+// drivePrepare creates and configures a creating visit's containers. The
+// caller has admitted evPrepared.
 func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data []byte) error {
-	if !r.Launch.Deadline.After(time.Now()) {
-		return errors.New("docker preparation deadline expired")
-	}
 	if r.Volume == nil {
 		v, err := p.engine.EnsureVolume(ctx, r.Execution+"-workspace", r.Launch.AllocationID, p.config.VolumeBytes)
 		if err != nil {
@@ -316,7 +316,7 @@ func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data [
 		signIn = api.SignInDirectory
 	}
 	contract := harness.NativeLaunch{SignInDirectory: signIn, Harness: p.config.Harness, Deadline: r.Launch.Deadline, ThreadID: r.Launch.ThreadID, Task: r.Launch.Task, Instructions: p.config.Instructions, InstructionDigest: p.config.InstructionDigest, Env: access.Env, Model: access.Model, Options: access.Options, Args: r.Launch.HarnessArgs, ClientConfig: access.ClientConfig, TrustBundlePEM: access.TrustBundlePEM, RolloutMaxBytes: harness.NativeRolloutMaxBytes, ProfileArchive: profile}
-	if err := contract.Validate(time.Now()); err != nil {
+	if err := contract.Validate(p.now()); err != nil {
 		return err
 	}
 	input, err := json.Marshal(contract)
@@ -330,10 +330,14 @@ func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data [
 	if _, err = harness.DecodeNativeReply(output, harness.NativeConfigure, harness.NativePrepared, contract.ThreadID); err != nil {
 		return err
 	}
-	r.Phase = phasePrepared
-	return p.save(*r)
+	return p.commit(r, evPrepared)
 }
 func (p *Placement) incarnation(r placementRecord) (session.Incarnation, error) {
+	return r.incarnation()
+}
+
+// incarnation is the visit's native incarnation: its exact agent container.
+func (r placementRecord) incarnation() (session.Incarnation, error) {
 	if r.Agent == nil || !objectID.MatchString(r.Agent.ID) || r.Agent.Execution != r.Launch.AllocationID {
 		return session.Incarnation{}, errors.New("docker native incarnation unavailable")
 	}
@@ -387,18 +391,19 @@ func (p *Placement) Activate(ctx context.Context, l session.Launch, i session.In
 
 // activate retries only the exact retained intent. The same trusted authority
 // and fixed native launch gate are revalidated before recording activation.
+// An active visit already holds the outcome, so it replays without repeating
+// the side effects or consulting the deadline (ADR 0058).
 func (p *Placement) activate(ctx context.Context, r *placementRecord, i session.Incarnation) error {
-	if r.Phase != phasePrepared && r.Phase != phaseActivating && r.Phase != phaseActive {
-		return errors.New("docker activation cannot reopen stopped allocation")
+	if r.Phase == phaseActive {
+		return nil
 	}
-	if !r.Launch.Deadline.After(time.Now()) {
-		return errors.New("docker activation deadline expired")
+	if err := r.admit(evActivate, p.now()); err != nil {
+		return err
 	}
 	if err := p.verify(ctx, *r); err != nil {
 		return err
 	}
-	r.Phase = phaseActivating
-	if err := p.save(*r); err != nil {
+	if err := p.commit(r, evActivate); err != nil {
 		return err
 	}
 	if err := p.authority.Activate(ctx, r.Launch, i); err != nil {
@@ -411,8 +416,7 @@ func (p *Placement) activate(ctx context.Context, r *placementRecord, i session.
 	if _, err = harness.DecodeInitialNativeReply(output, harness.NativeActivate, harness.NativeActive, r.Launch.ThreadID); err != nil {
 		return err
 	}
-	r.Phase = phaseActive
-	return p.save(*r)
+	return p.commit(r, evActivated)
 }
 
 func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Observation, error) {
@@ -443,6 +447,8 @@ func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Obse
 	}
 	o.Launch, o.Incarnation = r.Launch, inc
 	if r.Phase == phaseActivating {
+		// An activation interrupted after its record was saved is completed
+		// from the same retained intent rather than reported as prepared.
 		if err = p.activate(ctx, &r, inc); err != nil {
 			return o, err
 		}
@@ -521,16 +527,17 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 	if err != nil {
 		return session.Stopped{}, err
 	}
+	// An aborting or aborted visit has no new move checkpoint, and a
+	// preparation is cancelled rather than stopped.
 	if r.Phase == phaseStopped {
 		// The stop is durable; removal failure is retried by the next call.
 		_ = p.release(ctx, &r)
 		return p.stopped(r)
 	}
-	if r.Phase == phaseAborted {
-		return session.Stopped{}, errors.New("aborted Docker execution has no new move checkpoint")
+	if err = r.admit(evStop, p.now()); err != nil {
+		return session.Stopped{}, err
 	}
-	r.Phase = phaseStopping
-	if err = p.save(r); err != nil {
+	if err = p.commit(&r, evStop); err != nil {
 		return session.Stopped{}, err
 	}
 	// Preserve admitted capability work while input is gated and the native turn
@@ -560,7 +567,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		}
 	}
 
-	if !validUUID(r.thread()) && !r.Turnless && r.Exited == nil {
+	if !r.writerKnown() {
 		return session.Stopped{}, errors.New("initial native UUID remains unknown")
 	}
 	if err = p.seal(ctx, &r, i); err != nil {
@@ -572,14 +579,21 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 	// exited harness keeps a checkpoint only when a harness whose state proves
 	// completion, such as Codex, reported a completed conversation that
 	// validates; otherwise the session keeps its previous one.
-	exitedWithout := r.Exited != nil && (!harness.ProvesCompletion(r.Launch.Harness) || r.thread() == "")
-	if r.CheckpointDigest == "" && !r.Turnless && !exitedWithout {
-		if err = p.capture(ctx, &r); err != nil && r.Exited == nil {
-			return session.Stopped{}, err
+	if proves := harness.ProvesCompletion(r.Launch.Harness); r.needsCapture(proves) {
+		// An exited harness whose captured state does not validate keeps
+		// what the visit started from, and the discard is logged; any other
+		// failure fails the stop, and its retry captures again.
+		if err = p.capture(ctx, &r); err != nil {
+			_, onFailure := r.kept(proves)
+			if !session.FallsBack(ctx, err, onFailure) {
+				return session.Stopped{}, err
+			}
+			p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s it started from: %v",
+				r.Launch.AllocationID, r.Launch.ExecutionID, map[session.Kept]string{session.KeptInput: "checkpoint",
+					session.KeptWorkspace: "workspace"}[onFailure], err)
 		}
 	}
-	r.Phase = phaseStopped
-	if err = p.save(r); err != nil {
+	if err = p.commit(&r, evStopped); err != nil {
 		return session.Stopped{}, err
 	}
 	// Retain every receipt and checkpoint before asking the helper to unmount.
@@ -639,8 +653,11 @@ func (p *Placement) abort(ctx context.Context, r placementRecord, i session.Inca
 		o.State, o.Stopped = session.PlacementStopped, &s
 		return o, err
 	}
-	r.Phase = phaseAborting
-	if err = p.save(r); err != nil {
+	// A preparation that never completed is cancelled by AbortPreparation.
+	if err = r.admit(evAbort, p.now()); err != nil {
+		return o, err
+	}
+	if err = p.commit(&r, evAbort); err != nil {
 		return o, err
 	}
 	if err = p.authority.Revoke(ctx, r.Launch, i); err != nil {
@@ -660,8 +677,7 @@ func (p *Placement) abort(ctx context.Context, r placementRecord, i session.Inca
 	// Cancellation does not depend on a completed native turn or a fresh artifact.
 	// Missing accounting is explicit; never turn it into zero consumption.
 	_ = p.seal(ctx, &r, i)
-	r.Phase = phaseAborted
-	if err = p.save(r); err != nil {
+	if err = p.commit(&r, evAborted); err != nil {
 		return o, err
 	}
 	s, err := p.stopped(r)
@@ -746,7 +762,9 @@ func (p *Placement) release(ctx context.Context, r *placementRecord) error {
 // AbortPreparation fences an allocation even when preparation failed before it
 // could return a native incarnation. Lookup resolves lost create replies but
 // never creates or starts resources. Records that never activated grant no
-// authority; this cancellation returns no accounting or native continuity receipt.
+// authority, but a grant initialized during preparation is revoked so that
+// every grant ends revoked; this cancellation returns no accounting or native
+// continuity receipt.
 func (p *Placement) AbortPreparation(ctx context.Context, l session.Launch) error {
 	unlock, err := p.lockOperation(l)
 	if err != nil {
@@ -760,9 +778,10 @@ func (p *Placement) AbortPreparation(ctx context.Context, l session.Launch) erro
 	if err != nil {
 		return err
 	}
+	// A creating record becomes preparation-aborting; a prepared or later one
+	// is handed to Abort below.
 	if r.Phase == phaseCreating {
-		r.Phase = phasePreparationAborting
-		if err = p.save(r); err != nil {
+		if err = p.commit(&r, evAbortPreparation); err != nil {
 			return err
 		}
 	}
@@ -817,6 +836,17 @@ func (p *Placement) AbortPreparation(ctx context.Context, l session.Launch) erro
 			}
 		}
 	}
+	// A grant exists only once the agent container does. Revoke it before
+	// recording the stop, so a release never leaves a grant open.
+	if r.Agent != nil {
+		i, err := p.incarnation(r)
+		if err != nil {
+			return err
+		}
+		if err = p.authority.Revoke(ctx, r.Launch, i); err != nil && !errors.Is(err, ErrGrantMissing) {
+			return err
+		}
+	}
 	r.ActualStopped = true
 	if err = p.save(r); err != nil {
 		return err
@@ -850,9 +880,9 @@ func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Inca
 		unlock()
 		return err
 	}
-	if r.Phase != phaseActive || !r.Launch.Deadline.After(time.Now()) {
+	if err = r.admit(evAttach, p.now()); err != nil {
 		unlock()
-		return errors.New("docker attachment is not active")
+		return fmt.Errorf("docker attachment is not active: %w", err)
 	}
 	if err = p.verify(ctx, r); err != nil {
 		unlock()
@@ -860,9 +890,9 @@ func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Inca
 	}
 	agent := *r.Agent
 	unlock()
-	deadline, cancel := context.WithDeadline(ctx, r.Launch.Deadline)
+	attachCtx, cancel := deadline.At(r.Launch.Deadline).Context(ctx)
 	defer cancel()
-	return p.engine.AttachNative(deadline, agent, input, output)
+	return p.engine.AttachNative(attachCtx, agent, input, output)
 }
 
 func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i session.Incarnation) error {
@@ -900,6 +930,10 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 		}
 		// Only a turnless first visit quiesces without a bound thread.
 		r.Turnless = thread == ""
+	} else if p.endedGracefully(ctx, *r, state) {
+		// A stop whose quiesce reply was lost, and whose own call did not
+		// see the container stop, as the Kubernetes placement decides.
+		r.Turnless = r.thread() == ""
 	} else if err = p.recordExit(ctx, r, i, state); err != nil {
 		return err
 	}
@@ -907,8 +941,11 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 	return p.save(*r)
 }
 
-// recordExit keeps what the supervisor reported when its harness exited on its
-// own. A first visit of a harness whose state proves completion, such as
+// recordExit keeps what the supervisor reported when its harness ended
+// without a graceful stop, including why it ended. Only a harness the
+// supervisor did not stop itself, or one with no report, falls back to the
+// host's clock for the deadline: the host stops a late container itself. A
+// first visit of a harness whose state proves completion, such as
 // Codex, binds the thread of a completed turn it reported, so the stop can
 // still checkpoint that conversation; Claude needs its graceful
 // acknowledgement, so its exited visit keeps no new checkpoint.
@@ -917,7 +954,16 @@ func (p *Placement) recordExit(ctx context.Context, r *placementRecord, i sessio
 	if !ok {
 		report = harness.NativeExitReport{Code: state.ExitCode}
 	}
-	r.Exited = &session.Exit{Code: report.Code, Output: report.Output}
+	r.Exited = &session.Exit{Code: report.Code, Output: report.Output, Cause: report.Cause}
+	switch report.Cause {
+	case harness.NativeExitDeadline:
+		r.Exited.Deadline = true
+	case harness.NativeExitSelf, harness.NativeExitFailed:
+	default:
+		// No report, or a supervisor told to stop: the host's own deadline
+		// stop sends that signal.
+		r.Exited.Deadline = deadline.At(r.Launch.Deadline).Passed(p.now())
+	}
 	if harness.ProvesCompletion(r.Launch.Harness) && r.thread() == "" && report.Thread != "" {
 		if err := p.authority.BindNative(ctx, r.Launch, i, report.Thread); err != nil {
 			return err
@@ -925,6 +971,20 @@ func (p *Placement) recordExit(ctx context.Context, r *placementRecord, i sessio
 		r.Thread = report.Thread
 	}
 	return p.save(*r)
+}
+
+// endedGracefully reports, for a stop that finds the agent container already
+// stopped, that this placement's own quiesce stopped it and its reply was
+// lost: a harness whose state proves completion, a supervisor that exited 0
+// and output, read, that holds no exit report. The supervisor writes one for
+// every other ending (ADR 0038, ADR 0083). A Claude Code container never
+// proves its turn, so its ending is always an exit.
+func (p *Placement) endedGracefully(ctx context.Context, r placementRecord, state Observation) bool {
+	if !harness.ProvesCompletion(r.Launch.Harness) || state.ExitCode != 0 {
+		return false
+	}
+	logs, err := p.engine.ExitLogs(ctx, *r.Agent)
+	return err == nil && !bytes.Contains(logs, []byte(harness.NativeExitReportPrefix))
 }
 
 // agentStops reports whether the agent container is observed stopped within
@@ -948,6 +1008,28 @@ func (p *Placement) agentStops(ctx context.Context, agent Instance) bool {
 	return false
 }
 
+// captureFailure maps a failed capture-stopped command onto the shared rule
+// (session.FallsBack, ADR 0083). The helper's checkpoint.ExitStateRefused is
+// a refusal of the fenced state, session.ErrUncapturable. Its
+// ExitCaptureFailed, a Docker or exec failure, a killed helper and any other
+// code fail the stop, and its retry captures again. Code 1 is what a helper
+// image older than the codes returns for every failure, which cannot be told
+// apart: this placement keeps what it did before the codes and treats it as a
+// refusal, so an exited visit still finishes its stop keeping what it started
+// from, and a newer image says which it is. The docker CLI also exits 1 for
+// its own failures, so code 1 counts as the helper's only when the error
+// carries the helper's own failure line from its standard error; any other
+// code 1 fails the stop. The legacy mapping goes once images older than the
+// codes are no longer supported.
+func captureFailure(err error) error {
+	code, exited := checkpoint.HelperExitCode(err)
+	legacy := exited && code == 1 && strings.Contains(err.Error(), checkpoint.HelperFailurePrefix)
+	if exited && code == checkpoint.ExitStateRefused || legacy {
+		return fmt.Errorf("%w: %w", session.ErrUncapturable, err)
+	}
+	return err
+}
+
 // capture retains the stopped visit's checkpoint.
 func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	if err := p.engine.VerifyManaged(ctx, *r.Helper, p.spec(*r, roleHelper)); err != nil {
@@ -955,14 +1037,16 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	}
 	data, err := p.engine.CaptureCheckpoint(ctx, *r.Helper, p.config.Harness, r.thread(), r.Launch.IncludeIgnored, p.config.MaxCheckpointBytes)
 	if err != nil {
-		return err
+		return captureFailure(err)
 	}
+	// What came back is the fenced state's checkpoint: a failure of these
+	// checks is the state's, and capturing again finds the same.
 	if err = checkpoint.ValidateContinuity(data, p.config.Harness, p.config.InstructionDigest, p.config.MaxCheckpointBytes); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", session.ErrUncapturable, err)
 	}
 	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
 	if err != nil || meta.Harness != r.Launch.Harness || meta.ThreadID != r.thread() {
-		return errors.New("docker capture identity mismatch")
+		return fmt.Errorf("%w: docker capture identity mismatch", session.ErrUncapturable)
 	}
 	if err = p.retain("out-"+meta.SHA256+".checkpoint", data); err != nil {
 		return err
@@ -972,7 +1056,8 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 }
 
 // Exited reports whether an active visit's agent container has stopped
-// without a stop being requested: its harness exited on its own.
+// without a stop being requested: its harness exited on its own, or reached
+// its deadline, when Exited stops the container itself.
 func (p *Placement) Exited(ctx context.Context, l session.Launch, i session.Incarnation) (bool, error) {
 	unlock, err := p.lockOperation(l)
 	if err != nil {
@@ -989,6 +1074,16 @@ func (p *Placement) Exited(ctx context.Context, l session.Launch, i session.Inca
 	state, err := p.engine.Observe(ctx, *r.Agent)
 	if err != nil {
 		return false, err
+	}
+	if state.Running && deadline.At(r.Launch.Deadline).Passed(p.now()) {
+		// The supervisor ends its harness at the deadline, but its timer can
+		// run late after the host slept; the host's clock decides.
+		if err = p.engine.Stop(ctx, *r.Agent); err != nil {
+			return false, err
+		}
+		if state, err = p.engine.Observe(ctx, *r.Agent); err != nil {
+			return false, err
+		}
 	}
 	return !state.Running && state.PID == 0, nil
 }

@@ -1,11 +1,13 @@
 # Hermes with remote work
 
-This deployment connects the persistent stock Hermes coordinator to the remote
+This deployment connects the stock Hermes persistent assistant to the remote
 work endpoint of a [remote executor](../../GLOSSARY.md#remote-executor) at
 `/work/mcp`. Each Codex [remote work](../../GLOSSARY.md#remote-work) session runs
 in `sproozi-agents`; its conversation, supported Git workspace and bounded final
 answer survive the Pod. The developer can claim that stopped session and
-continue it in local Docker.
+continue it in local Docker. Hermes can also delegate to a
+[Claude Code executor](portable-workflows.md#start-a-session-on-the-cluster-and-attach-from-anywhere)
+with `"harness": "claude-code"`; each executor runs one harness.
 [Run a persistent Hermes assistant on Kubernetes](hermes-orchestration.md)
 covers the separate [task service](../../GLOSSARY.md#task-service), which
 retains answers but not the conversation or workspace.
@@ -38,7 +40,7 @@ persistent Hermes Deployment. You need a default StorageClass or explicit PVC
 `storageClassName` values. Use quota-enforced remote executor storage: Git
 revision restoration stages retained objects on that PVC under the profile
 service container's
-resource limits. It selects the same Hermes coordinator names as the
+resource limits. It selects the same Hermes persistent assistant names as the
 older example; choose the intended MCP configuration before installation.
 
 Render and review a private copy:
@@ -78,7 +80,7 @@ Use your internal PKI or the test-CA procedure in the Hermes guide with this
 service hostname. Save the chain and private key as
 `.local/retained-work/owner.crt` and `owner.key`, and the issuing CA as
 `owner-ca.crt`, mode `0600`. Generate the Hermes work token, and save the
-coordinator's separate model credential directly to `model-key` using your
+persistent assistant's separate model credential directly to `model-key` using your
 secret tooling:
 
 ```sh
@@ -114,7 +116,9 @@ the approved repository/ref, principal, duration, byte limit and allowances:
     }
   },
   "maxDuration": "30m",
+  "workTokenMaxDuration": "30m",
   "maxCheckpointBytes": 33554432,
+  "retainedBytes": 2147483648,
   "repositories": {
     "sproozi": {"url": "https://github.com/andrewmccall/sproozi", "ref": "main"}
   }
@@ -124,6 +128,22 @@ the approved repository/ref, principal, duration, byte limit and allowances:
 `maxCheckpointBytes` must equal `local.maxCheckpointBytes` in your local
 installation's `config.json`: 32 MiB for a new `sproozi init`
 installation, 8 MiB for one created before that default changed.
+
+`workTokenMaxDuration`, required with `workTokenFile`, caps each task Hermes
+submits with the work token: a task without a `maxDuration` gets it, and a
+longer one or `none` is refused. `maxDuration`, optional, caps every launch,
+yours included, and `workTokenMaxDuration` must fit within it. Omit
+`maxDuration` to let work you submit yourself run without a deadline; see
+[ADR 0056](../adr/0056-whoever-starts-work-sets-its-deadline.md) and
+[ADR 0057](../adr/0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md).
+
+`retainedBytes`, optional, bounds what remote work keeps on the executor's
+volume, at least twice `maxCheckpointBytes`; it defaults to 1 GiB, or twice
+`maxCheckpointBytes` when that is larger. Keep it below the volume's size. A
+task is refused with `retention_full` while what is kept, plus what each
+unfinished session and the new one may still keep, would exceed it, and with
+`sessions_full` at 1024 sessions. Make room with `sproozi rm ID --remote`
+([retention](../reference/remote-executors.md#retention)).
 
 Apply namespaces from the installation before creating these objects. The
 remote executor, its profile and credentials, and its managed runs live in
@@ -159,7 +179,7 @@ Combine Hermes's normal public roots with the remote executor's public CA as
 procedure. Create `hermes-task-trust` in `sproozi-coordinators` from that bundle.
 Hermes receives only the work token. Your CLI and service sign in as the
 `sproozi-cli` ServiceAccount, which additionally authorizes exclusive
-export/claim. The coordinator
+export/claim. The persistent assistant
 manifest, shared with the [task service](hermes-orchestration.md), reads its
 bearer token from the `hermes-coordinator` key `task-token`, so that key holds
 the work token here.
@@ -195,6 +215,14 @@ saved JSON request containing a new UUID and the exact native-work fields:
 }
 ```
 
+To delegate Claude Code tasks too, apply the
+[Claude Code executor example](../../examples/portable-workflows/kubernetes/claude/kustomization.yaml),
+which admits Hermes on port 8443, give it its own work token, and add a second
+entry under `mcp_servers` in Hermes's configuration with
+`url: https://sproozi-work.sproozi-claude-sessions.svc:8443/work/mcp` and that
+token. Its submissions name `"harness": "claude-code"` and its executor's
+`placementName`; the result is Claude's final reply.
+
 Ask Hermes to call `sproozi_run` with that exact object, then call
 `sproozi_status` for the returned `id` until the remote executor reports `retained` or an
 actionable failure. Reuse the complete saved submission after an uncertain reply.
@@ -228,7 +256,9 @@ conversation. Cross-harness handoff is a separate deferred feature.
 | --- | --- |
 | Hermes cannot discover tools | Inspect its native logs and the remote executor's TLS, CA and work token. All MCP output schemas must have object roots. |
 | Remote executor is unready | Inspect its logs, PVC permissions, mounted config/credentials and namespace-scoped RBAC. |
-| Remote phase is `unknown` | Preserve the session/operation UUID and journals. Inspect the Pod and remote executor logs, then use `recover`; do not manufacture a new submission. |
+| Remote phase is `unknown-stop` or `unknown-usage` | The executor retries by itself. Preserve the session/operation UUID and journals. Inspect the Pod and remote executor logs, then use `recover` to retry at once; do not manufacture a new submission. |
+| Remote phase stays `active` | The task's turn is still running; the executor waits for it to complete. `cancel` stops it now instead. |
+| Remote phase is `preparing` with a problem | Preparation failed, for example a denied policy. Fix the cause, then `recover`. |
 | Native state is missing or incompatible | Retain the source evidence. Use the same harness and matching instructions. Check whether its saved state is supported. |
 | A deadline or cancellation stops work | Inspect status. Deadline/cancellation does not guarantee a resumable completed turn. Unknown stop or accounting prevents export. |
 | Home storage is full | Resolve capacity before pull/resume. A failed capacity check does not transfer ownership or start another writer. |

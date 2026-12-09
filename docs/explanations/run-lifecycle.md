@@ -81,12 +81,15 @@ for ownership checks and retained state.
 
 ## Gateway revocation
 
-The projected gateway token lasts two hours; policy limits execution to one
-hour. The demo reads the token once. The gateway does not wait for token expiry
+The projected gateway token lasts two hours, and the kubelet refreshes it in
+the mounted token directory before it expires; an AgentPolicy's optional
+`maxExecutionDuration` can limit execution and has no default. The demo reads the token once, so it keeps the gateway for two hours after its Pod starts. The gateway does not wait for token expiry
 to revoke access. It checks run identity and policy on every new connection and
 request, and rechecks open connections every second by default. On Kubernetes,
 the checks after the first read a watch cache, confirm any change live and run
-a live recheck at least every 10 seconds per execution. Each policy lookup has a
+a live recheck at least every 10 seconds per execution and sandbox Pod. That
+recheck also closes a connection whose sandbox Pod was deleted, replaced or has
+ended, while the run is still Running. Each policy lookup has a
 five-second deadline, so a revocation closes open connections within 1 second
 plus watch delay plus 5 seconds, or under 16 seconds if the watch stalls. Closing a connection doesn't prove that the upstream work
 stopped. A model call cut off this way after the provider received its whole
@@ -94,4 +97,7 @@ request is charged an [estimated charge](../../GLOSSARY.md#estimated-charge),
 capped at its reservation, even if its response hadn't started; one cut off
 before the provider received the whole request is not charged. See the [transport
 limits](../reference/security-hardening.md#protect-transport-and-identities).
-The workload has no Sproozi proxy sidecar or local proxy process.
+The workload has no Sproozi proxy sidecar. A managed Kubernetes session runs a
+loopback forwarder inside its Pod that adds the current projected token to each
+CONNECT (`internal/nativeproxy`, ADR 0056); an ordinary AgentRun has no local
+proxy process.

@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 )
 
@@ -57,13 +59,17 @@ func (h *Handler) newMCPHandler() http.Handler {
 }
 
 func (h *Handler) serveMCP(w http.ResponseWriter, r *http.Request) {
+	// Discovery, these shape refusals and a tool call refused before its pod
+	// list is authorized have no audit record, pending a decision (ADR 0070).
+	// A tool call that reaches authorizeAndForward records as REST does.
+	gateway.Unrecorded(r.Context(), gateway.UnrecordedKubernetesMCP())
 	// This CLI-only connection accepts no browser origins. Proxy authentication
 	// and per-request lifecycle revalidation remain outside the MCP protocol.
 	if len(r.Header.Values("Origin")) != 0 || r.URL.RawQuery != "" || r.URL.RawPath != "" {
 		http.Error(w, "unsupported MCP request", http.StatusForbidden)
 		return
 	}
-	h.mcp.ServeHTTP(w, r)
+	gateway.ServeRefusable(w, r, h.mcp)
 }
 
 func (h *Handler) listPods(ctx context.Context, _ *mcp.CallToolRequest, args listPodsArguments) (*mcp.CallToolResult, any, error) {
@@ -78,7 +84,13 @@ func (h *Handler) listPods(ctx context.Context, _ *mcp.CallToolRequest, args lis
 	}
 	resp, err := h.authorizeAndForward(ctx, identity, req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("kubernetes request denied or failed")
+		refusal := gateway.UpstreamRefusal(sprooziv1alpha1.CapabilityKubernetesRead, err,
+			gateway.Refusal{Message: "kubernetes request denied or failed"})
+		if refusal.Code == gateway.BudgetUnavailableCode {
+			// The tool's reply becomes the route's 503 (ADR 0082).
+			gateway.RefuseReply(ctx, refusal)
+		}
+		return nil, nil, errors.New(refusal.Text())
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {

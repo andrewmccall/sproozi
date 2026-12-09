@@ -18,6 +18,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // anyLoopbackPort asks the system for a free loopback port.
@@ -333,6 +334,12 @@ func TestRecoveryRequiredNamesRecoverAndCancel(t *testing.T) {
 	if err = needsRecovery(errors.New("other"), id, "recover"); errors.Is(err, ErrRejected) {
 		t.Fatal("unrelated error became a rejection")
 	}
+	// A start or move refused for room in the journal recorded nothing, and
+	// repeating it cannot help.
+	full := fmt.Errorf("%w; run \"sproozi stop\" and then \"sproozi resume\" for the session", session.ErrJournalFull)
+	if err = needsRecovery(full, id, "recover"); !errors.Is(err, ErrRejected) || err.Error() != full.Error() {
+		t.Fatalf("journal full: %v", err)
+	}
 }
 
 // The serve preflight names a gateway address in use without touching the
@@ -344,7 +351,7 @@ func TestCheckListenNamesTheGatewayAddressInUse(t *testing.T) {
 	}
 	defer func() { _ = held.Close() }()
 	address := held.Addr().String()
-	missing := t.TempDir() + "/home"
+	missing := testutil.PrivateDir(t) + "/home"
 	err = CheckListen(controlContext(t), Config{Directory: missing, Gateway: GatewayConfig{Listen: address}})
 	want := "home: gateway.listen \"" + address + "\": address already in use; stop the other process or choose " +
 		"another port (and local.gatewayPort)"
@@ -398,15 +405,22 @@ func TestCheckListenNamesTheRunningHomeDaemon(t *testing.T) {
 // only printable text from inside the sandbox.
 func TestTerminalFailureNamesReasonAndNextStep(t *testing.T) {
 	id := controlTestID
-	err := terminalFailure(id, terminalFrame{Op: "attach", Error: "native execution is not active"})
+	err := terminalFailure(id, "", terminalFrame{Op: "attach", Error: "native execution is not active"})
 	want := "home: session " + id + " has no running native process to attach to; run \"sproozi status " + id +
 		"\" to see its phase: \"sproozi recover " + id + "\" finishes an unfinished start or move, and " +
 		"\"sproozi resume " + id + "\" continues a stopped session"
 	if err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}
-	err = terminalFailure(id, terminalFrame{Op: terminalResize, Error: "bad\x1b[2Jsize"})
+	err = terminalFailure(id, "", terminalFrame{Op: terminalResize, Error: "bad\x1b[2Jsize"})
 	want = "home: native terminal resize failed: bad[2Jsize; run \"sproozi status " + id + "\" to see the session's phase"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+	// A remote attachment's hints name the cluster's flags.
+	err = terminalFailure(id, "--remote", terminalFrame{Op: "attach", Error: "attachment unavailable"})
+	want = "home: native terminal attach failed: attachment unavailable; run \"sproozi status " + id +
+		" --remote\" to see the session's phase"
 	if err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}

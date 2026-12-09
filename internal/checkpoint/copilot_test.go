@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // The journal is a stock Copilot 1.0.102 session resumed with a tool call
@@ -19,7 +20,7 @@ func TestCopilotCheckpointCarriesOnlyTheSessionJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	if err = harness.RestoreCopilotState(home, harness.CopilotState{ThreadID: id, Events: events}, checkpointLimit); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func TestCopilotCheckpointCarriesOnlyTheSessionJournal(t *testing.T) {
 	if text, _, err := FinalText(data, checkpointLimit); err != nil || text != "Fixture reply." {
 		t.Fatalf("final text %q: %v", text, err)
 	}
-	target := filepath.Join(t.TempDir(), "session")
+	target := filepath.Join(testutil.PrivateDir(t), "session")
 	if restored, err := Restore(t.Context(), data, target, checkpointLimit); err != nil || restored != meta {
 		t.Fatalf("restore: %v", err)
 	}

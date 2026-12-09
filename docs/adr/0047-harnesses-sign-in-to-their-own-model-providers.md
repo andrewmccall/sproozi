@@ -1,7 +1,6 @@
 # 0047: Every credential mechanism for every harness
 
-Status: accepted; its login storage is replaced by
-[ADR 0049](0049-named-logins-share-a-live-store.md), a live store per named login
+Status: accepted
 Date: 2026-10-22
 
 ## Problem and constraints
@@ -40,6 +39,10 @@ would have to be repeated for each new harness.
   on `api.github.com` use this beside the GitHub pull-request capability, and
   the leak check treats each path route as its own owner, so Copilot's GitHub
   token is refused in a pull request on the same host.
+
+  Corrected 2026-11-24: Copilot's account requests are GET requests under two
+  prefixes, `/copilot_internal/` and `/copilot/`
+  ([ADR 0048](0048-github-copilot-cli-is-a-managed-harness.md#account-namespaces-and-policy-verification)).
 - **Compressed requests are decoded.** A model request with a gzip or zstd
   `Content-Encoding` is decoded before inspection and forwarded uncompressed,
   so every mechanism inspects the same JSON.
@@ -50,10 +53,62 @@ would have to be repeated for each new harness.
   and never record the credential. A request with no credential is refused
   before budget is reserved. The provider's sign-in relay passes only its
   sign-in and refresh requests, unrecorded and uncharged.
+
+  Corrected 2026-11-20: the relay is uncharged but not unrecorded. It audits
+  each request's path, status and refusal reason, never its body, query or
+  tokens (`internal/endpoints/model/signin.go`).
 - **The gateway refuses a forwarded credential elsewhere.** `LeakGuard` keeps
   each run's forwarded credentials in memory until the run's maximum duration
   has passed, and refuses any inspected request to another authority whose
   URL, headers or streamed body contain one.
+
+  Corrected 2026-11-20: a URL or header refusal is now audited, naming the
+  route and never the credential
+  ([ADR 0070](0070-gateway-routes-declare-admission-and-requests-record-one-decision.md)).
+
+  Extended 2026-12-05: the guard stored every value a workload sent, so one
+  run could grow shared gateway memory without limit. It now holds at most 64
+  values of at most 8 KiB for one run (`MaxWatchedCredentials`,
+  `MaxWatchedCredentialBytes`), and releases a run's values when its lifetime
+  ends, without waiting for other traffic. It remembers every credential a
+  forwarding route sends upstream, each `X-Api-Key` value and each
+  `Authorization` value whatever its scheme, where it used to remember one.
+  A value past either bound is never stored, and nothing is evicted to make
+  room, since an evicted or unstored value could then leave unrecognized.
+  Instead the run is refused from then on: the request that carried the value,
+  every new value on a forwarding route, and every request on any other route,
+  whether or not it carries the value, each with an audited refusal that says
+  to start a new run. Values already remembered keep working on their
+  forwarding routes. So a run that presents more than 64 sign-in values, for
+  example through many refreshes, or one longer than 8 KiB, loses its other
+  requests; nothing the guard refused before is now allowed.
+
+  Extended 2026-12-05: the guard checked nothing on a forwarding route, so a
+  credential a run sent to one provider could be sent to another provider's
+  forwarding route, as that provider's credential or in the body. Each
+  forwarding route now names its provider (`gateway.Route.ProviderCredential`,
+  set from the provider table's `Name`), and a remembered value belongs to
+  the first provider it was sent to rather than to a route. Every forwarding
+  route of one provider shares its sign-in: OpenAI's API and the `chatgpt.com`
+  backend; Copilot's three plan hosts and its account routes on
+  `api.github.com`; Anthropic's one API host. On a forwarding route the guard
+  now refuses another provider's value in the credential headers, the URL,
+  other headers and the body, as it does on every other route; the
+  provider's own values pass, and a new value is remembered for it. The
+  `api.github.com` routes outside Copilot's account prefixes forward nothing,
+  so Copilot's token is still refused in a pull request there. Past the
+  bounds, a provider's remembered values keep working on its routes, another
+  provider's are refused there and a new value is refused. A body is checked
+  only when the run holds another provider's value, with the same streaming
+  check as other routes: nothing is buffered beyond the last 8 KiB − 1
+  bytes, and the whole body is checked however long; the model handler and
+  relays refuse a stopped body with `credential_leak_denied`, recorded
+  without the value. Still accepted: a value is recognized only after it has
+  been sent once, so a value sent first to the wrong provider belongs to that
+  provider and the harness's own calls with it are then refused; a
+  compressed request body is checked as sent, before the gateway decodes it,
+  so a value inside one is not recognized; encoded or split values and
+  uninspected traffic get past it as before.
 - **Budgets keep counting tokens.** Reservations, settlement and the optional
   pricing table are unchanged for every mechanism.
 - **MCP, GitHub and destination credentials stay on the gateway.**
@@ -68,42 +123,38 @@ would have to be repeated for each new harness.
 | Gateway-held ChatGPT plan sign-in | `--chatgpt`: browser sign-in, stored in `credentials/chatgpt-session.json` | `MODEL_AUTH_MODE=chatgpt` | Placeholder key |
 | The harness's own sign-in | `--sign-in`: a persistent login volume per installation and placement | `MODEL_AUTH_MODE=workload` and no key or token for the provider | `clientConfig.signIn`: a Secret delivered as a file and, optionally, an environment variable; no placeholder |
 
+Corrected 2026-11-20: "Placeholder key" in the Kubernetes sandbox column is
+the placeholder the harness's client sends, which the controller sets in the
+Pod only for some harnesses; see
+[ADR 0071](0071-a-pod-gets-a-key-placeholder-only-for-a-client-that-reads-it.md).
+
+Corrected 2026-11-24: the harness's own sign-in is kept per named login, a
+volume per installation, placement and login locally, and a claim per harness
+and login on Kubernetes, beside the Secret; see
+[ADR 0049](0049-named-logins-share-a-live-store.md#decision)
+(`LoginVolume` in `internal/runtime/docker/placement.go`, `LoginClaim` in
+`internal/runtime/kubernetes/sandbox.go`).
+
 A Kubernetes gateway chooses per provider: a key, then a token, then, in
 workload mode, forwarding. One gateway can hold an OpenAI key while Claude Code
 signs in itself.
 
 ### Where a harness's own sign-in lives
 
-Locally, the agent container mounts one file of a persistent Docker volume,
-`sproozi-<installation>-<placement>-login`, at
-`/workspace/session/<native directory>/<SignInFile>` (`volume-subpath`, Docker
-Engine 26 or later). The helper image's `checkpoint init-login`, run as root
-with only `CAP_CHOWN` and no network, creates an empty mode-0600 file owned by
-uid 1000 and leaves the volume's directory with root, so later runs can
-inspect it. The harness writes and refreshes the file itself; Sproozi never
-reads it. Checkpoints select only each harness's conversation, so a sign-in
-never moves with a session.
-
-On Kubernetes, `clientConfig.signIn` names a Secret or a PersistentVolumeClaim
-in `sproozi-agents`. A Secret holds a credential the person obtained through
-the provider's own flow, such as `claude setup-token`; the controller mounts it
-read-only at `/etc/sproozi/sign-in/<key>` and, with `env`, sets it as that
-variable. A claim is mounted read-write there. For a managed session the
-supervisor copies the harness's `SignInFile` from that directory into its
-native home before launch, and writes the refreshed file back after the
-harness exits when the directory is writable. A Kubernetes pod can't mount the
-file into the session folder directly, as Docker does: the folder is restored
-after the pod starts, so a mount there would break the restore's ownership
-checks.
+Removed 2026-11-24: where a login is stored, how it reaches a session and how
+it is saved back is decided in ADR 0049, under
+[Decision](0049-named-logins-share-a-live-store.md#decision) (a live store per
+named login, replacing the single volume file and the copy at launch and back
+at exit) and
+[How a login store is prepared and delivered](0049-named-logins-share-a-live-store.md#how-a-login-store-is-prepared-and-delivered)
+(the Docker helper and the Secret, moved there unchanged).
 
 ## Evidence
 
 All with deterministic providers unless stated:
 
-- Claude Code 2.1.302: a linked `.credentials.json` is replaced by a regular
-  file on refresh, so a link into a volume loses every refresh; a mounted
-  file is written in place; an empty file reads as "Not logged in"; and every
-  refresh returns a new refresh token.
+- Claude Code 2.1.302's login-file behaviour: moved 2026-11-24 to
+  [ADR 0049](0049-named-logins-share-a-live-store.md#evidence).
 - Codex 0.163.0, with a real ChatGPT sign-in through a recording proxy on the
   user's machine (method, path and status only; two account routing fields
   read once): model calls go to `chatgpt.com/backend-api/codex/responses`;
@@ -113,18 +164,8 @@ All with deterministic providers unless stated:
   falls back to HTTPS; it refreshes at `auth.openai.com/oauth/token` and
   writes a mounted `auth.json` in place; its terminal offers device-code
   sign-in. Account routing fields must be `NO_CONSTRAINT` in the fixture.
-- Copilot 1.0.102 signed in to GitHub (free plan), through a recording proxy
-  on the user's machine and in a Linux container with the GitHub CLI's token
-  (method, path and status; the account response's policy flags and endpoint
-  hosts): model calls go to `api.individual.githubcopilot.com` `/responses`,
-  `/v1/messages` or `/chat/completions` by model, with `/models` and `/auto`
-  beside them; Copilot completes with `api.github.com` limited to
-  `copilot_internal/user`, `managed_settings` and `team_customizations`, and
-  with GitHub's built-in MCP server, agents, experiments and telemetry
-  refused. Without a keychain, Copilot must fetch `copilot_internal/user`,
-  whose `is_mcp_enabled` flag decides whether it loads any MCP server. `make
-  verify-harness-process` runs Copilot with a fixture GitHub sign-in through
-  the gateway's Copilot routes: a tool call, a refusal and `diagnose` pass.
+- Copilot's recorded sign-in evidence: moved 2026-11-24 to
+  [ADR 0048](0048-github-copilot-cli-is-a-managed-harness.md#evidence).
 - `make verify-local-onboarding` passed both ways with the stock clients:
   gateway-held keys for Codex and Claude Code, and with `SIGN_IN=1` each
   harness's own seeded sign-in, every model request carrying it. That run
@@ -142,11 +183,9 @@ All with deterministic providers unless stated:
 - **The gateway runs each provider's sign-in.** The person can store a
   provider-issued token instead; a gateway-run OAuth flow per provider would
   be provider code the gateway doesn't need.
-- **Persist the whole harness home.** Simpler mounts, but it carries hooks,
-  settings and instructions from one session into the next.
-- **The first Kubernetes run writes its login into a ConfigMap.** Sandboxes
-  have no Kubernetes credentials, by design, and ConfigMaps aren't for
-  secrets.
+- Persisting the whole harness home, and writing the first Kubernetes login
+  into a ConfigMap: moved 2026-11-24 to
+  [ADR 0049](0049-named-logins-share-a-live-store.md#alternatives).
 - **Stop inspecting forwarded traffic.** It would lose refusal of hidden
   work, usage records and `diagnose`.
 
@@ -162,16 +201,16 @@ All with deterministic providers unless stated:
   acceptance rules "Provider credentials stay in the gateway" and "Workload
   headers cannot select another account" still hold for gateway-held
   credentials and for MCP, GitHub and destination routes.
-- Two sessions sharing one refreshing sign-in may race, because refresh
-  tokens rotate; a long-lived token avoids it.
+- Removed 2026-11-24: two sessions of one login sharing a refreshing sign-in,
+  and a refreshed login saved only when the harness exits, are decided in
+  [ADR 0049](0049-named-logins-share-a-live-store.md#decision) (a live store)
+  and its open revisit condition, whether a stock client re-reads a login
+  another session refreshed.
 - Codex tries WebSockets first and falls back after the gateway refuses each
   upgrade; see [WebSocket model traffic](../explanations/future-architecture/websocket-model-traffic.md).
-- Copilot models on `/chat/completions` (Gemini, Kimi and similar) stream,
-  which the gateway's chat-completions route refuses; Copilot's OpenAI and
-  Claude models work. Business and Enterprise hosts are routed but unverified.
-- On Kubernetes, a managed session's refreshed login is saved only when the
-  harness exits; a supervisor killed without that loses the refresh, and the
-  person signs in again.
+- Copilot's `/chat/completions` models and unverified Business and Enterprise
+  hosts: moved 2026-11-24 to
+  [ADR 0048](0048-github-copilot-cli-is-a-managed-harness.md#consequences-and-limits).
 - Extends ADR 0002 and leaves ADR 0026 in place.
 
 Revisit if a provider offers scoped, short-lived tokens a harness can request
@@ -185,6 +224,6 @@ gains streaming chat completions.
 [sign-in relay](../../internal/endpoints/model/signin.go),
 [leak guard](../../internal/gateway/leak.go),
 [credential modes](../../internal/modelauth/auth.go),
-[local routes](../../internal/gateway/docker/gateway.go),
-[login volume](../../internal/runtime/docker/managed_engine.go),
-[Kubernetes sign-in delivery](../../internal/runtime/kubernetes/sandbox.go).
+[local routes](../../internal/gateway/docker/gateway.go).
+Login storage: moved 2026-11-24 to the Implementation of
+[ADR 0049](0049-named-logins-share-a-live-store.md#implementation).

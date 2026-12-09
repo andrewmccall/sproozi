@@ -32,22 +32,24 @@ so CI does not run `make test`. `Lint` and `E2E` are separate workflows.
 | `make verify-deps` | `go.mod` and `go.sum` are tidy, and the pinned `govulncheck` finds no known vulnerability reachable from Sproozi code. | Lint (`verify-deps` step) | Go; network for the vulnerability database |
 | `make verify-protocol` | Pinned `gh` and `git` clients produce the GitHub protocol the gateway inspects. Zero matched or skipped tests fail. | Tests (`checks`) | Downloads the checksum-pinned `gh` |
 | `make verify-mcp` | MCP and gateway packages pass under race, every `examples/*/servers.json` example is consistent, the live MCP verifier's safety and failure reports pass offline, and `hack/mcp-tools.py` handles JSON, SSE and legacy-SSE servers. | Tests: `checks` runs the two Python checks, `hack/verify/mcp-live-test.py` and `hack/mcp_tools_test.py`; the race shards cover the Go tests | Go, Python 3 |
-| `make verify-workflow-fixtures` | Session-mobility protocol fixtures, quickstart ownership and CRD checks, Kind bootstrap readiness ordering, Kind image import and build cache selection, demo setup credential preservation and registry wiring, and `make demo` input
-checks before cluster creation and cleanup after a setup failure. Stubs replace Docker and Kind. | Tests (`checks`) | Python 3, Bash; fetches the pinned Calico manifest into `.local/cni` on first run |
+| `make verify-workflow-fixtures` | Session-mobility and Claude remote-executor protocol fixtures, the Claude executor proof's rendering of the shipped example, quickstart ownership and CRD checks, Kind bootstrap readiness ordering, refusal to create a cluster when Kind cannot list clusters and no deletion after a failed create, Kind image import (including a stalled node, a failed save or node, and two images that share a layer) and build cache selection, demo setup credential preservation and registry wiring, `make demo` input
+checks before cluster creation and cleanup after a setup failure, the demo kubectl and release GoReleaser downloads refusing any file that does not match its pinned checksum, the release CI check refusing a tag off main or without green Tests, Lint and E2E runs, and every publishing job in the `Releases` workflow waiting for the release approval. Stubs replace Docker and Kind. | Tests (`checks`) | Python 3, Bash; fetches the pinned Calico manifest into `.local/cni` on first run |
+| `make verify-formal` | The TLA+ model of a managed-session stop ([`StopProtocol.tla`](../../hack/verify/formal/stop-protocol/StopProtocol.tla)) gives its recorded results under TLC: current main passes (unknown-stop only after no reply or an error, a stop still waiting for its turn stays `stopping`, an acknowledged stop keeps its turn, every stop ends in one outcome), and each replayed bug (3d1241eb, ea67ac41, 1d924314, 3a0eb0d5) and the open forced-stop finding fails on its own property. It covers the model's bounds, not the code: see [verify-stop-protocol](../../.agents/skills/verify-stop-protocol/SKILL.md). | Tests (`checks`) | Java 11 or later; downloads the checksum-pinned `tla2tools.jar` |
 | `make verify-docs` | Local Markdown links resolve and no private-plan paths are referenced. It does not establish that documentation is current. | Tests (`checks`) | Python 3 |
-| `make lint` | golangci-lint reports no issues; `make lint-config` checks its configuration. | Lint | Go; downloads the checksum-pinned golangci-lint release |
+| `make lint` | The repository's own analyzers (`hack/lint`) pass their tests, then golangci-lint, built with `logcheck` and those analyzers, reports no issues; `make lint-config` checks its configuration. | Lint | Go; downloads the checksum-pinned golangci-lint release |
 | `make test-e2e` | The full stack works in an owned two-node Kind cluster with enforcing CNI, using the pinned clients and Hermes digest. See [Harnesses and Hermes in Kind](#harnesses-and-hermes-in-kind). | E2E | Docker, Kind, kubectl, Calico from `hack/verify/fetch-calico.sh` |
 | `make test-e2e-existing` | The same e2e suite passes against a Kind cluster you created (`KIND_CLUSTER`), then removes the controller, CRDs and test namespaces. `make test-e2e` skips that teardown because it deletes the whole cluster. | No | An existing dedicated Kind cluster |
-| `make verify-mcp-client` | Generated run-local MCP configuration loads in installed stock Codex. No model request. | No | Codex CLI |
-| `make verify-harness-clients` | Generated native MCP configuration loads in installed Codex, Claude Code, OpenCode and Copilot. No model request. | No | All four CLIs |
+| `make verify-harness-clients` | Generated native MCP configuration loads in installed Codex, Claude Code, OpenCode and Copilot, and a managed Claude Code session's strict configuration loads its named and `sproozi` servers. No model request: the managed Claude check's only model endpoint is a closed loopback port. | No | All four CLIs |
 | `make verify-native-session` | Installed stock Codex resumes through production checkpoint capture and restore against a local provider. | No | Codex CLI |
-| `make verify-harness-process` | Installed Claude Code, OpenCode and Copilot (in bring-your-own-key mode and signed in to GitHub) complete model and tool loops through the inspected-TLS gateway with local providers, and call `sproozi` `diagnose` to explain a request the gateway refused. | No | Claude Code, OpenCode, Copilot |
+| `make verify-harness-process` | Installed Claude Code, OpenCode and Copilot (in bring-your-own-key mode and signed in to GitHub) complete model and tool loops through the inspected-TLS gateway with local providers, and call `sproozi` `diagnose` to explain a refused request. A separate authenticated probe verifies Copilot's registry-policy URL; the fixture individual account can skip registry discovery. No live organization policy is claimed. With `go run ./hack/verify/harness-process --harness copilot-github --login-store`, Copilot instead signs in from a `config.json` holding only the members its login store carries, with no token in its environment and no usable `gh`. | Copilot GitHub case, and its `--login-store` run, only, using the lockfile client | Claude Code, OpenCode, Copilot |
 | `make verify-mcp-kind` | Configured MCP providers work with stock Codex in an owned Kind cluster, including denials, budgets and revocation. Real model requests. | No | See [Configured MCP in Kind](#configured-mcp-in-kind) |
 | `make verify-local-onboarding` | On this computer's Docker engine, `init` provisions Codex and adds Claude Code and Copilot, `doctor` passes, one stock terminal turn per harness completes through `attach`, every stop binds its native UUID, each harness's profile instructions reach its provider, a renewed certificate reaches the running gateway, and a configured kubeconfig receives no calls. Every model request carries the gateway's key; with `SIGN_IN=1` Codex and Claude Code sign in themselves from fixture sign-ins seeded in their default login stores and every request carries those instead (Copilot's own sign-in is covered by `verify-harness-process`). Deterministic local providers. See [Local onboarding](#local-onboarding). | No | Docker with Buildx, Go, Python 3, OpenSSL |
 | `make verify-kubernetes-release` | In an owned Kind cluster with enforcing CNI, the rendered release assets install as documented; the provider-free first check passes with permitted, denied and blocked paths; renewal reaches the running gateway; a CA rotation passes through new immutable trust objects; and the certificate controller lacks other rights. See [Kubernetes release assets](#kubernetes-release-assets). | No | Docker with Buildx, Kind, kubectl, Python 3 |
+| `make verify-claude-remote-kind` | In an owned Kind cluster with enforcing CNI, the [Claude Code executor example](../../examples/portable-workflows/kubernetes/claude/kustomization.yaml) runs stock Claude Code through the public CLI and `sproozi-cli` context: a session from the approved repository and one from an uploaded `PATH` reach the prompt with no dialog; a turn, `stop` and `resume` keep one conversation in a retained Claude checkpoint; `/exit` before a turn, after one and in a resumed visit is retained without `unknown-stop`; a `--task` completes with Claude's final reply; and a turn calls `diagnose` and loads a profile skill. The first session's sandbox has a refreshable gateway token directory. With `SPROOZI_TOKEN_REFRESH=1`, only a session that takes a turn, through a tunnel admitted with a refreshed token, once every tunnel its sandbox's first gateway token could open has closed. A deterministic in-cluster Anthropic fixture; the runtime's sign-in claim holds a fixture sign-in. The `refresh` scenario passed on 2026-11-17; the other scenarios run in CI. See [Claude Code on the cluster](#claude-code-on-the-cluster). | E2E (`Claude Code on the cluster`, without `refresh`) | Docker with Buildx, Kind, kubectl, Go, Python 3 with PyYAML, OpenSSL |
+| `make verify-dns-stall` | Through Go's own resolver with the gateway Pod's `resolv.conf` (`ndots:5`, three search domains) and a loopback DNS fixture, two concurrent calls of the gateway's model client stall by exactly one resolver timeout per lost query: 5 s with Kubernetes' defaults, 1 s with the install's `timeout:1 attempts:3`. The suite also records that exhausted attempts fail with `no such host` after asking the bare name upstream, that a DNS slower than a second fails lookups with the install's options, that `use-vc` asks over TCP, and that the options change no name asked or answered while a lower `ndots` does. `TestDNSLostDatagramDoesNotStallModelDial` is skipped until the gateway bounds a lookup itself. It needs `-ldflags=-checklinkname=0` and fails on a toolchain other than go1.26. | No | Go 1.26 |
 | `make verify-live` | One real AgentRun on a provisioned cluster opens a scoped PR in `SPROOZI_DEMO_REPO`. Denial probes run inside its sandbox and fail closed, and a second Pod using the run's identity is refused by the gateway. | No | Provisioned cluster and credentials; creates a PR |
 | `make verify-public-tree` | No private local material is tracked. | No | Git |
-| `make verify-release` | Release inputs are pinned, then `test`, `lint`, every `Tests` row, `test-e2e`, `verify-kubernetes-release`, `verify-live` and `verify-public-tree` pass and the release image builds. A missing prerequisite fails. No push. | No | Everything above; `RELEASE_BUILD=1`, `SPROOZI_DEMO_REPO` |
+| `make verify-release` | Release inputs are pinned, then `lint-config`, `verify-deps`, `verify-generated`, `test`, `lint`, every `Tests` row, `test-e2e`, `verify-kubernetes-release`, `verify-local-onboarding`, `verify-live` and `verify-public-tree` pass and the release image builds. A missing prerequisite fails. No push. | No | Everything above; `RELEASE_BUILD=1`, `SPROOZI_DEMO_REPO` |
 
 `make verify-release` does not run the installed-client targets or
 `verify-mcp-kind`; run those when changing client configuration or configured MCP.
@@ -65,6 +67,33 @@ requests. `SPROOZI_BUILD_CACHE=gha` selects the Docker layer cache and works
 only inside GitHub Actions; leave it unset locally. See the
 [CI caching amendment](../../docs/adr/0021-pinned-ci-inputs-and-latest-client-canary.md#amendment-ci-caching)
 to ADR 0021.
+
+## Tests that write host-private files
+
+A test package whose tests write host-private files through
+`internal/privatefs` calls `privatefstest.SkipSync()` from its `TestMain`,
+before `m.Run()`. `privatefs.Replace` and `privatefs.SyncDir` then skip only
+their file and directory syncs; every name, ownership, mode and symbolic-link
+check, the exclusive temporary file and the rename still run. On macOS a sync
+is `F_FULLFSYNC`, which waits for the drive to write everything every process
+has written, so while other builds or tests write, a package making thousands
+of replacements can take minutes and reach the 10-minute test timeout. A sync
+matters only if power is lost, which no test observes. `internal/work`,
+`internal/session`, `internal/session/home`, `internal/certificates`,
+`internal/runtime/docker`, `internal/gateway/docker` and `internal/pki` do
+this.
+
+`privatefs`'s own tests do not, so they keep exercising real syncs.
+`SkipSync` panics outside a test binary. Tests in
+`internal/privatefs/privatefstest` fail if any non-test file imports it (the
+helper program under that package's `testdata`, which the panic test runs, is the
+only exception); if any non-test file other than privatefs's three files that
+read the switch and `privatefstest` imports the internal `durability` package,
+or names `Skip` in a file that imports it; if any non-test file has a
+`go:linkname` directive that names `internal/privatefs`, which would reach the
+switch without an import; or if any `main` package in the module depends on
+`privatefstest` or on `testing`. They read every Go file except hidden
+directories, `vendor` and the git-ignored top-level `bin/`.
 
 ## Investigation-to-PR demo guide
 
@@ -112,13 +141,13 @@ proof under `.local`; keep the skill and its feature map current with
 
 ## Harnesses and Hermes in Kind
 
-Install Docker, Python 3, Go 1.26.10, kubectl and Kind. Docker must be running;
+Install Docker, Python 3, Go 1.26.11, kubectl and Kind. Docker must be running;
 the cluster and five stock clients need several GiB of memory and disk. From
 the repository root:
 
 ```sh
 bash hack/verify/fetch-calico.sh .local/verification/calico-v3.30.4.yaml
-GOTOOLCHAIN=go1.26.10 \
+GOTOOLCHAIN=go1.26.11 \
 SPROOZI_CNI_MANIFEST="$PWD/.local/verification/calico-v3.30.4.yaml" \
 SPROOZI_CNI_SELECTOR=k8s-app=calico-node \
 make test-e2e
@@ -126,7 +155,7 @@ make test-e2e
 
 The command owns a dedicated two-node Kind cluster, builds and loads the release
 image, fixture providers and stock clients, and launches the complete
-controller, TLS gateway, task service and persistent Hermes coordinator. Native
+controller, TLS gateway, task service and persistent Hermes assistant. Native
 API chat and a native scheduled job delegate real AgentRuns. The suite checks
 all five stock worker loops, denials, budgets, cancellation, deadlines, UID-bound
 replay, result retention, PVC restart and direct-network isolation. On the same
@@ -147,8 +176,18 @@ failed cluster for investigation.
 
 `hack/verify/kind.sh` builds the images and compiles the suite while the
 cluster starts. Once the cluster is up, both nodes pull the digest-pinned Hermes
-image themselves while the built images are loaded into both nodes at once. The
-first of these jobs to fail stops the run and prints its log. The suite then
+image themselves while the built images are loaded. `build.py` streams one
+`docker save` into both nodes' `ctr images import` at once, one image at a
+time: two images that share a layer, imported into the same containerd
+together, can block each other for good. An import attempt that moves no byte
+for 120 seconds, or whose `ctr` has not exited 300 seconds after the stream
+ended, is stopped on the host and inside the nodes and retried from a new
+`docker save`, three attempts in all. Each failed attempt prints a line such
+as `Kind image import of docker.io/sproozi-kind/clients:acceptance failed,
+attempt 1: no byte moved for 120 s, blocked writing to <node>; docker save
+produced <n> bytes; <node> accepted <n> bytes, …`, and the load fails with
+every attempt's line once the attempts are spent. The first of these jobs to
+fail stops the run and prints its log. The suite then
 skips its own image step, because `kind.sh` sets `SPROOZI_E2E_IMAGES_LOADED=1`.
 `make test-e2e-existing` builds and loads the images inside the suite, using
 `build.py` without arguments.
@@ -284,14 +323,36 @@ It covers both selected clients and provides Codex held-turn and cancellation
 scenarios. Run the complete placement failure matrix for each client when changing
 movement or completion behaviour.
 
+## Claude Code on the cluster
+
+`make verify-claude-remote-kind` builds this checkout's images, creates a
+dedicated `sproozi-mobility-claude-*` Kind cluster with Calico, installs the
+controller, gateway and Claude Code executor example with a deterministic
+Anthropic fixture inside the cluster, and drives the public CLI through each
+scenario. It needs no host address reachable from Kind and no credentials. It
+deletes the cluster when it finishes; set `SPROOZI_PRESERVE_ON_FAILURE=1` to
+keep a failed one. Read
+`.local/verification/claude-remote-kind/<run>/proof/report.json`. See the
+[driver's README](../../hack/verify/claude-remote-kind/README.md).
+
+`SPROOZI_TOKEN_REFRESH=1 make verify-claude-remote-kind` runs only the
+`refresh` scenario, which proves a session keeps the gateway after the gateway
+token its sandbox Pod started with has expired, through a tunnel the API
+server's audit log shows was admitted with a refreshed token. The cluster's API
+server caps ServiceAccount tokens at 3607 seconds, so that token expires about
+an hour after the Pod starts; no Sproozi setting changes. The run takes about
+70 minutes longer than the others. It passed on 2026-11-17; the
+[driver's README](../../hack/verify/claude-remote-kind/README.md) records the
+run and the failure of the same scenario against a controller without the fix.
+
 ## Retained work and Projects in Kind
 
 Use the [complete mobility setup](../../hack/verify/session-mobility/README.md)
 to create a dedicated two-node Kind cluster with enforcing Calico, build the
 approved native/helper images, prepare TLS and install the controller/gateway.
 The [stock Hermes walkthrough](../../hack/verify/portable-workflows/README.md#stock-hermes-and-a-persistent-kubernetes-owner)
-then installs this owner and coordinator and runs the complete native round trip.
-It needs Docker, Kind, kubectl, Git, Go 1.26.10, OpenSSL, Python 3 and PyYAML from `hack/requirements.txt`.
+then installs this owner and persistent assistant and runs the complete native round trip.
+It needs Docker, Kind, kubectl, Git, Go 1.26.11, OpenSSL, Python 3 and PyYAML from `hack/requirements.txt`.
 It selects no personal credentials or home-network resources. The development
 fixture seeds only public Sproozi compiler sources. Follow the
 [Project dogfooding walkthrough](../../hack/verify/portable-workflows/README.md#development-and-governed-home-ops-projects)

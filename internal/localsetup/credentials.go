@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 )
@@ -30,7 +31,6 @@ type Provider struct {
 	URL  string
 }
 
-// ProviderFor is the gateway-owned provider each harness uses by default.
 // SignsIn reports a harness that signs in to its own model provider, so the
 // local gateway forwards its sign-in and holds no key for it (ADR 0047).
 func SignsIn(kind harness.NativeKind) bool {
@@ -41,16 +41,29 @@ func SignsIn(kind harness.NativeKind) bool {
 // ProviderFor is the provider a harness reaches with credential, by
 // default: OpenAI or Anthropic with a key, and for Copilot with a token or
 // its own sign-in, GitHub's Copilot service. Name also names the stored
-// credential file.
-func ProviderFor(kind harness.NativeKind, credential harness.NativeCredential) Provider {
-	h, _ := harness.Managed(kind)
-	switch name := h.Provider(credential != harness.CredentialKey); name {
-	case string(harness.ProtocolAnthropic):
-		return Provider{Name: name, URL: anthropicURL}
-	case ProviderCopilot:
-		return Provider{Name: name, URL: copilotURL}
+// credential file. It refuses an unregistered kind, and a provider whose
+// default URL local setup does not know, rather than give either OpenAI's.
+func ProviderFor(kind harness.NativeKind, credential harness.NativeCredential) (Provider, error) {
+	h, err := harness.Managed(kind)
+	if err != nil {
+		return Provider{}, err
 	}
-	return Provider{Name: string(harness.ProtocolOpenAI), URL: openAIURL}
+	return providerNamed(h.Provider(credential != harness.CredentialKey))
+}
+
+// providerNamed is the provider with its default URL, by the name a
+// harness's registry entry gives it.
+func providerNamed(name string) (Provider, error) {
+	switch name {
+	case string(harness.ProtocolOpenAI):
+		return Provider{Name: name, URL: openAIURL}, nil
+	case string(harness.ProtocolAnthropic):
+		return Provider{Name: name, URL: anthropicURL}, nil
+	case ProviderCopilot:
+		return Provider{Name: name, URL: copilotURL}, nil
+	}
+	return Provider{}, fmt.Errorf("local setup has no default URL for model provider %q; "+
+		"add it to providerNamed in internal/localsetup/credentials.go", name)
 }
 
 // ProviderCopilot names GitHub Copilot's service and the GitHub token stored
@@ -68,9 +81,9 @@ type CredentialInput struct {
 	Label string
 }
 
-// StoreCredential reads the provider credential and publishes it atomically
-// under credentials/. The value is never printed or logged.
-func StoreCredential(l Layout, name string, in CredentialInput) (string, error) {
+// ReadCredential reads the provider credential and checks its form; it stores
+// nothing. The value is never printed or logged.
+func ReadCredential(name string, in CredentialInput) (string, error) {
 	var value string
 	switch {
 	case in.File != "":
@@ -95,7 +108,7 @@ func StoreCredential(l Layout, name string, in CredentialInput) (string, error) 
 			return "", err
 		}
 	default:
-		return "", fail("credential", fmt.Errorf("no %s credential supplied", name), fmt.Sprintf("sproozi credentials add %s", name))
+		return "", fail("credential", fmt.Errorf("no %s credential supplied", name), fmt.Sprintf("sproozi credentials set %s", name))
 	}
 	value = strings.TrimSpace(value)
 	if value == "" || strings.ContainsAny(value, " \r\n\t\x00") || len(value) > 8<<10 {
@@ -109,6 +122,13 @@ func StoreCredential(l Layout, name string, in CredentialInput) (string, error) 
 		}
 		return "", fail("credential", errors.New("the key is empty or contains whitespace"), next)
 	}
+	return value, nil
+}
+
+// StoreCredential publishes a credential ReadCredential read atomically under
+// credentials/ and returns its path. Check a new key before storing it, so a
+// key the provider rejects never replaces one it accepts.
+func StoreCredential(l Layout, name, value string) (string, error) {
 	if err := privatefs.EnsureDir(l.Credentials()); err != nil {
 		return "", err
 	}
@@ -160,23 +180,20 @@ func HasCredential(l Layout, name string) bool {
 	return err == nil
 }
 
-// CheckCredential asks the provider to list models with the stored key. It
-// makes no inference request. An authentication rejection is an error; an
-// unreachable provider is reported separately.
-func CheckCredential(ctx context.Context, kind harness.NativeKind, providerURL, caFile, credentialFile string) error {
-	key, err := privatefs.ReadFile(credentialFile, 16<<10)
-	if err != nil {
-		return err
-	}
+// CheckCredential asks the provider to list models with key. It makes no
+// inference request. An authentication rejection is an error whose next step
+// is replace, which says how to give another key; an unreachable provider is
+// reported separately.
+func CheckCredential(ctx context.Context, kind harness.NativeKind, providerURL, caFile, key, replace string) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(providerURL, "/")+"/v1/models", nil)
 	if err != nil {
 		return err
 	}
-	if kind == harness.NativeClaude {
-		request.Header.Set("x-api-key", strings.TrimSpace(string(key)))
+	if h, err := harness.Managed(kind); err == nil && h.Protocol == harness.ProtocolAnthropic {
+		request.Header.Set("x-api-key", strings.TrimSpace(key))
 		request.Header.Set("anthropic-version", "2023-06-01")
 	} else {
-		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(key)))
+		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(key))
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 	if caFile != "" {
@@ -187,8 +204,13 @@ func CheckCredential(ctx context.Context, kind harness.NativeKind, providerURL, 
 		tlsConfig.RootCAs = x509.NewCertPool()
 		tlsConfig.RootCAs.AppendCertsFromPEM(data)
 	}
-	client := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsConfig, Proxy: nil},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// The check takes the path the gateway will: the same client, the same
+	// proxy variables and the same refusal of a value Go would ignore.
+	if _, err = upstream.Check(); err != nil {
+		return fail("provider", err, "fix or unset the variable, then run setup again")
+	}
+	client := upstream.NewClient(upstream.NewTransport(upstream.TransportOptions{TLS: tlsConfig}),
+		upstream.ClientOptions{Timeout: 20 * time.Second})
 	response, err := client.Do(request)
 	var unknownAuthority x509.UnknownAuthorityError
 	var verification *tls.CertificateVerificationError
@@ -203,7 +225,7 @@ func CheckCredential(ctx context.Context, kind harness.NativeKind, providerURL, 
 	_ = response.Body.Close()
 	switch {
 	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
-		return fail("provider", fmt.Errorf("the provider rejected the credential (HTTP %d)", response.StatusCode), "replace it with sproozi credentials add")
+		return fail("provider", fmt.Errorf("the provider rejected the credential (HTTP %d)", response.StatusCode), replace)
 	case response.StatusCode >= 300:
 		return fail("provider", fmt.Errorf("credential check returned HTTP %d", response.StatusCode), "retry, or pass --skip-credential-check")
 	}

@@ -39,6 +39,7 @@ import (
 
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/agentcontract"
+	"github.com/andrewmccall/sproozi/internal/deadline"
 	policy "github.com/andrewmccall/sproozi/internal/policy/kubernetes"
 	k8sresources "github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
@@ -72,21 +73,23 @@ const (
 	agentTemplateRuntimeIndex = "sproozi.com/agenttemplate-runtime"
 )
 
-// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns,verbs=get;list;watch;update;patch;delete
-// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns/finalizers,verbs=update
+// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns,verbs=get;list;watch;update;delete
+// +kubebuilder:rbac:groups=sproozi.com,resources=agentruns/status,verbs=update
 // +kubebuilder:rbac:groups=sproozi.com,resources=agenttemplates,verbs=get;list;watch
 // +kubebuilder:rbac:groups=sproozi.com,resources=agentpolicies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=sproozi.com,resources=agentruntimes,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch
-// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get
+// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=pods;serviceaccounts,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,namespace=sproozi-agents,resources=networkpolicies,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=configmaps,verbs=get;create;delete
+// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=persistentvolumeclaims,verbs=create
 
-// Sandbox writes (Pods, ServiceAccounts, NetworkPolicies and contract
-// ConfigMaps) happen only in sproozi-agents. The Role in config/agent-rbac
-// grants them there; markers cannot express it because the default
-// kustomization moves every generated object into sproozi-system.
+// Every sandbox object (Pods, ServiceAccounts, NetworkPolicies, contract
+// ConfigMaps and login claims) is in sproozi-agents, and cmd/main.go scopes
+// the sandbox informers there. The generated config/rbac/role.yaml is not
+// installed: config/rbac/controller_manager_role.yaml and the Role in
+// config/agent-rbac grant these rules, and leader election's Lease and events
+// are in config/rbac/leader_election_role.yaml.
 
 // AgentRunReconciler reconciles AgentRun objects.
 type AgentRunReconciler struct {
@@ -100,13 +103,20 @@ type AgentRunReconciler struct {
 	MaxActiveRuns int
 }
 
+// getConfirmed reads through the cache and confirms a NotFound with
+// APIReader. The cache can lag an object just created, and a NotFound here
+// fails a run, drops a run from a cap or skips a release step.
+func (r *AgentRunReconciler) getConfirmed(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+	return k8sresources.GetConfirmingAbsence(ctx, r.Client, r.APIReader, key, obj)
+}
+
 // admission holds the live objects a non-terminal run was last admitted against.
 type admission struct {
 	template *sprooziv1alpha1.AgentTemplate
 	policy   *sprooziv1alpha1.AgentPolicy
 	runtime  *sprooziv1alpha1.AgentRuntime
 	binding  *registry.Record
-	deadline time.Time
+	deadline deadline.Deadline
 }
 
 // Reconcile drives an AgentRun through its lifecycle phases.
@@ -118,7 +128,7 @@ func (r *AgentRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if !run.DeletionTimestamp.IsZero() {
 		return r.finalizeDeletion(ctx, &run)
 	}
-	if !IsTerminal(run.Status.Phase) && controllerutil.AddFinalizer(&run, agentRunFinalizer) {
+	if !run.Status.Phase.IsTerminal() && controllerutil.AddFinalizer(&run, agentRunFinalizer) {
 		if err := r.Update(ctx, &run); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -131,7 +141,7 @@ func (r *AgentRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	// Terminal runs are only subject to retention TTL deletion.
-	if IsTerminal(run.Status.Phase) {
+	if run.Status.Phase.IsTerminal() {
 		return r.handleTerminal(ctx, &run)
 	}
 
@@ -191,20 +201,22 @@ func (r *AgentRunReconciler) resolveAdmission(ctx context.Context, run *sprooziv
 		return nil, *sessionResult, nil
 	}
 
-	// Reject a runtime that cannot launch before the run is admitted.
-	if err := r.SandboxClient.ValidateRuntime(ctx, rt); err != nil {
-		if !errors.Is(err, k8sresources.ErrInvalidRuntime) {
-			return nil, ctrl.Result{}, err
+	// Reject a runtime that cannot launch before the run is admitted, so it
+	// never takes a place under a cap. Runtime rules gate the building of a
+	// Pod (ADR 0077): an admitted run is checked again only when its Pod is
+	// about to be built (ensureSandbox), so an edit never ends a run that
+	// already has one.
+	if run.Status.Phase == sprooziv1alpha1.AgentRunPhaseQueued {
+		if err := r.SandboxClient.ValidateRuntime(ctx, rt, binding); err != nil {
+			result, err := r.failInvalidRuntime(ctx, run, rt, err)
+			return nil, result, err
 		}
-		logger.Info("AgentRuntime cannot launch AgentRun", "name", run.Name, "runtime", rt.Name, "error", err)
-		message := fmt.Sprintf("AgentRuntime %s: %v", rt.Name, err)
-		_, err := r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseFailed, "RuntimeInvalid", message)
-		return nil, ctrl.Result{}, err
 	}
 
 	// Reject input the agent contract will refuse before the run is admitted.
 	// Otherwise an admitted run would hold a slot under its cap while contract
-	// creation failed on every reconcile until its deadline.
+	// creation failed on every reconcile until its deadline, or indefinitely
+	// when it has none.
 	if _, err := k8sresources.BuildAgentContract(run, tmpl, rt); err != nil {
 		if !agentcontract.IsInvalid(err) {
 			return nil, ctrl.Result{}, err
@@ -237,17 +249,17 @@ func (r *AgentRunReconciler) resolveAdmission(ctx context.Context, run *sprooziv
 		}
 		logger.Info("Recovered missing StartedAt on AgentRun", "name", run.Name, "phase", run.Status.Phase)
 	}
-	deadline := registry.EffectiveDeadline(run, pol, binding)
+	limit := registry.EffectiveDeadline(run, pol, binding)
 	// A completed session stop ends the run as stopped even past the deadline
-	// (ADR 0041); handleRunning waits for its sandbox to finish.
+	// (ADR 0045); handleRunning waits for its sandbox to finish.
 	stopped := binding != nil && binding.Phase == registry.Stopped
-	if !stopped && time.Now().After(deadline) {
+	if !stopped && limit.Passed(time.Now()) {
 		logger.Info("AgentRun deadline exceeded", "name", run.Name, "phase", run.Status.Phase)
 		_, err := r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseTimedOut, "MaxExecutionDurationExceeded",
-			fmt.Sprintf("AgentRun passed its execution deadline %s", deadline.UTC().Format(time.RFC3339)))
+			fmt.Sprintf("AgentRun passed its execution deadline %s", limit.Time().UTC().Format(time.RFC3339)))
 		return nil, ctrl.Result{}, err
 	}
-	return &admission{template: tmpl, policy: pol, runtime: rt, binding: binding, deadline: deadline}, ctrl.Result{}, nil
+	return &admission{template: tmpl, policy: pol, runtime: rt, binding: binding, deadline: limit}, ctrl.Result{}, nil
 }
 
 // handleQueued admits the run if a first-in, first-out simulation of the
@@ -259,18 +271,24 @@ func (r *AgentRunReconciler) handleQueued(ctx context.Context, run *sprooziv1alp
 	// A cached list can miss an admission this reconciler has just written,
 	// or a run it has not yet seen initialized, and so admit past a cap or
 	// let a later run overtake an earlier one. Reconciles are serialized, so a
-	// live list reflects every earlier admission decision.
-	var allRuns sprooziv1alpha1.AgentRunList
-	if err := r.APIReader.List(ctx, &allRuns); err != nil {
-		return ctrl.Result{}, err
+	// live list reflects every earlier admission decision. Finished runs
+	// neither count nor queue, so only the queue and the active runs are
+	// read; only this reconciler writes a phase, so the lists agree.
+	var runs []sprooziv1alpha1.AgentRun
+	for _, phase := range admissionPhases {
+		var list sprooziv1alpha1.AgentRunList
+		if err := r.APIReader.List(ctx, &list, client.MatchingFields{AgentRunPhaseField: string(phase)}); err != nil {
+			return ctrl.Result{}, err
+		}
+		runs = append(runs, list.Items...)
 	}
 
-	state, err := r.admissionState(ctx, allRuns.Items)
+	state, err := r.admissionState(ctx, runs)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	target := client.ObjectKeyFromObject(run)
-	queue, err := r.admissionQueue(ctx, allRuns.Items, target, pol)
+	queue, err := r.admissionQueue(ctx, runs, target, pol)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -301,6 +319,22 @@ func (r *AgentRunReconciler) handleQueued(ctx context.Context, run *sprooziv1alp
 		fmt.Sprintf("AgentRun was admitted under AgentPolicy %s", pol.Name))
 }
 
+// AgentRunPhaseField is the AgentRun selectable field that holds its phase,
+// so the API server can select runs by it. Only the controller writes status,
+// so a run's author cannot move a run out of a selection, as a label would
+// allow.
+const AgentRunPhaseField = "status.phase"
+
+// admissionPhases are the phases admission reads: the queue, including runs
+// not yet initialized, whose phase is empty, and the active runs. Finished
+// runs, which a cluster can retain by the thousand, are never read.
+var admissionPhases = []sprooziv1alpha1.AgentRunPhase{
+	"",
+	sprooziv1alpha1.AgentRunPhaseQueued,
+	sprooziv1alpha1.AgentRunPhaseAdmitted,
+	sprooziv1alpha1.AgentRunPhaseRunning,
+}
+
 // admissionState counts active runs cluster-wide and per policy. A run counts
 // against the policy recorded at its admission; a run admitted before that
 // field existed is resolved through its template's current policyRef.
@@ -311,7 +345,7 @@ func (r *AgentRunReconciler) admissionState(ctx context.Context, runs []sprooziv
 		policyName := active.Status.PolicyName
 		if policyName == "" {
 			var tmpl sprooziv1alpha1.AgentTemplate
-			err := r.Get(ctx, types.NamespacedName{Name: active.Spec.TemplateRef.Name, Namespace: active.Namespace}, &tmpl)
+			err := r.getConfirmed(ctx, types.NamespacedName{Name: active.Spec.TemplateRef.Name, Namespace: active.Namespace}, &tmpl)
 			if apierrors.IsNotFound(err) {
 				continue
 			}
@@ -376,7 +410,7 @@ func (r *AgentRunReconciler) queuedPolicy(
 	policies map[types.NamespacedName]*sprooziv1alpha1.AgentPolicy,
 ) (*sprooziv1alpha1.AgentPolicy, error) {
 	var tmpl sprooziv1alpha1.AgentTemplate
-	if err := r.Get(ctx, types.NamespacedName{Name: run.Spec.TemplateRef.Name, Namespace: run.Namespace}, &tmpl); err != nil {
+	if err := r.getConfirmed(ctx, types.NamespacedName{Name: run.Spec.TemplateRef.Name, Namespace: run.Namespace}, &tmpl); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
 	key := types.NamespacedName{Namespace: run.Namespace, Name: tmpl.Spec.PolicyRef.Name}
@@ -384,7 +418,7 @@ func (r *AgentRunReconciler) queuedPolicy(
 		return pol, nil
 	}
 	var pol sprooziv1alpha1.AgentPolicy
-	if err := r.Get(ctx, key, &pol); err != nil {
+	if err := r.getConfirmed(ctx, key, &pol); err != nil {
 		if apierrors.IsNotFound(err) {
 			policies[key] = nil
 			return nil, nil
@@ -439,11 +473,14 @@ func (r *AgentRunReconciler) handleRunning(ctx context.Context, run *sprooziv1al
 			return ctrl.Result{}, err
 		}
 	}
-	if err := k8sresources.EnsureAgentContract(ctx, r.Client, run, admitted.template, admitted.runtime); err != nil {
-		return ctrl.Result{}, err
+	sandboxName, err := r.ensureSandbox(ctx, run, admitted)
+	if errors.Is(err, k8sresources.ErrInvalidRuntime) {
+		return r.failInvalidRuntime(ctx, run, admitted.runtime, err)
 	}
-
-	sandboxName, err := r.ensureSandbox(ctx, run, admitted.runtime, admitted.binding)
+	if errors.Is(err, errRunEnded) {
+		logger.Info("Skipped sandbox Pod for ended AgentRun", "name", run.Name)
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
 	if k8sresources.IsQuotaExceeded(err) {
 		return r.waitForQuota(ctx, run, err, admitted.deadline)
 	}
@@ -466,7 +503,26 @@ func (r *AgentRunReconciler) handleRunning(ctx context.Context, run *sprooziv1al
 	}
 
 	// Pending, Running or Unknown: wake at the deadline; Pod events wake sooner.
-	return ctrl.Result{RequeueAfter: time.Until(admitted.deadline)}, nil
+	// Without a deadline, Pod and policy events are the only wake-ups.
+	left, ok := admitted.deadline.Remaining(time.Now())
+	if !ok {
+		return ctrl.Result{}, nil
+	}
+	return ctrl.Result{RequeueAfter: max(left, time.Second)}, nil
+}
+
+// failInvalidRuntime fails run with reason RuntimeInvalid when err, from
+// ValidateRuntime or from building the run's Pod, says rt cannot launch a
+// sandbox. Any other error is returned for a retry.
+func (r *AgentRunReconciler) failInvalidRuntime(ctx context.Context, run *sprooziv1alpha1.AgentRun,
+	rt *sprooziv1alpha1.AgentRuntime, err error,
+) (ctrl.Result, error) {
+	if !errors.Is(err, k8sresources.ErrInvalidRuntime) {
+		return ctrl.Result{}, err
+	}
+	log.FromContext(ctx).Info("AgentRuntime cannot launch AgentRun", "name", run.Name, "runtime", rt.Name, "error", err)
+	return r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseFailed, "RuntimeInvalid",
+		k8sresources.RuntimeInvalidMessage(rt, err))
 }
 
 // waitForQuota keeps a run whose sandbox Pod a ResourceQuota rejected active,
@@ -474,7 +530,7 @@ func (r *AgentRunReconciler) handleRunning(ctx context.Context, run *sprooziv1al
 // the time since the first rejection. The condition is written only when it
 // first appears, so the write does not trigger a reconcile per retry. The
 // run's deadline still applies on each reconcile.
-func (r *AgentRunReconciler) waitForQuota(ctx context.Context, run *sprooziv1alpha1.AgentRun, quotaErr error, deadline time.Time) (ctrl.Result, error) {
+func (r *AgentRunReconciler) waitForQuota(ctx context.Context, run *sprooziv1alpha1.AgentRun, quotaErr error, limit deadline.Deadline) (ctrl.Result, error) {
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, readyCondition)
 	if ready == nil || ready.Reason != quotaExceededReason {
 		log.FromContext(ctx).Info("ResourceQuota rejected sandbox Pod", "name", run.Name, "error", quotaErr.Error())
@@ -483,7 +539,7 @@ func (r *AgentRunReconciler) waitForQuota(ctx context.Context, run *sprooziv1alp
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: run.Generation,
 			Reason:             quotaExceededReason,
-			Message:            fmt.Sprintf("A ResourceQuota rejected the sandbox Pod; retrying until the run deadline: %v", quotaErr),
+			Message:            fmt.Sprintf("A ResourceQuota rejected the sandbox Pod; retrying until it fits or the run ends: %v", quotaErr),
 		})
 		if err := r.Status().Update(ctx, run); err != nil {
 			return ctrl.Result{}, err
@@ -491,7 +547,9 @@ func (r *AgentRunReconciler) waitForQuota(ctx context.Context, run *sprooziv1alp
 		ready = apimeta.FindStatusCondition(run.Status.Conditions, readyCondition)
 	}
 	wait := min(max(time.Since(ready.LastTransitionTime.Time), quotaRetryMin), quotaRetryMax)
-	wait = min(wait, max(time.Until(deadline), time.Second))
+	if left, ok := limit.Remaining(time.Now()); ok {
+		wait = min(wait, max(left, time.Second))
+	}
 	return ctrl.Result{RequeueAfter: wait}, nil
 }
 
@@ -548,7 +606,7 @@ func (r *AgentRunReconciler) ReconcileRelease(ctx context.Context, run *sprooziv
 	}
 	if run.Status.Identity.SandboxName == "" {
 		var pod corev1.Pod
-		err := r.Get(ctx, client.ObjectKey{Namespace: k8sresources.AgentsNamespace, Name: k8sresources.RunName(run.UID)}, &pod)
+		err := r.getConfirmed(ctx, client.ObjectKey{Namespace: k8sresources.AgentsNamespace, Name: k8sresources.RunName(run.UID)}, &pod)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return false, err
 		}
@@ -573,17 +631,17 @@ func (r *AgentRunReconciler) ReconcileRelease(ctx context.Context, run *sprooziv
 	}
 	// Terminal phase is the gateway revocation point: gateway lookups reject it
 	// before any disposable identity is removed.
-	if err := k8sresources.RevokeAgentContract(ctx, r.Client, run, string(run.UID)); err != nil {
+	if err := k8sresources.RevokeAgentContract(ctx, r.Client, r.APIReader, run, string(run.UID)); err != nil {
 		return false, err
 	}
 	saName := run.Status.Identity.ServiceAccountName
 	if saName == "" {
 		saName = k8sresources.RunName(run.UID)
 	}
-	if err := k8sresources.RevokeNetworkPolicy(ctx, r.Client, saName, string(run.UID)); err != nil {
+	if err := k8sresources.RevokeNetworkPolicy(ctx, r.Client, r.APIReader, saName, string(run.UID)); err != nil {
 		return false, err
 	}
-	if err := k8sresources.RevokeServiceAccount(ctx, r.Client, saName, string(run.UID)); err != nil {
+	if err := k8sresources.RevokeServiceAccount(ctx, r.Client, r.APIReader, saName, string(run.UID)); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -625,7 +683,7 @@ func (r *AgentRunReconciler) resolveRefs(
 	run *sprooziv1alpha1.AgentRun,
 ) (*sprooziv1alpha1.AgentTemplate, *sprooziv1alpha1.AgentPolicy, *sprooziv1alpha1.AgentRuntime, error) {
 	var tmpl sprooziv1alpha1.AgentTemplate
-	if err := r.Get(ctx, types.NamespacedName{Name: run.Spec.TemplateRef.Name, Namespace: run.Namespace}, &tmpl); err != nil {
+	if err := r.getConfirmed(ctx, types.NamespacedName{Name: run.Spec.TemplateRef.Name, Namespace: run.Namespace}, &tmpl); err != nil {
 		if apierrors.IsNotFound(err) {
 			_, ferr := r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseFailed, "TemplateNotFound",
 				fmt.Sprintf("AgentTemplate %s not found in namespace %s", run.Spec.TemplateRef.Name, run.Namespace))
@@ -644,7 +702,7 @@ func (r *AgentRunReconciler) resolveRefs(
 	}
 
 	var pol sprooziv1alpha1.AgentPolicy
-	if err := r.Get(ctx, types.NamespacedName{Name: tmpl.Spec.PolicyRef.Name, Namespace: run.Namespace}, &pol); err != nil {
+	if err := r.getConfirmed(ctx, types.NamespacedName{Name: tmpl.Spec.PolicyRef.Name, Namespace: run.Namespace}, &pol); err != nil {
 		if apierrors.IsNotFound(err) {
 			_, ferr := r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseFailed, "PolicyNotFound",
 				fmt.Sprintf("AgentPolicy %s referenced by AgentTemplate %s not found in namespace %s",
@@ -655,7 +713,7 @@ func (r *AgentRunReconciler) resolveRefs(
 	}
 
 	var rt sprooziv1alpha1.AgentRuntime
-	if err := r.Get(ctx, types.NamespacedName{Name: tmpl.Spec.RuntimeRef.Name, Namespace: run.Namespace}, &rt); err != nil {
+	if err := r.getConfirmed(ctx, types.NamespacedName{Name: tmpl.Spec.RuntimeRef.Name, Namespace: run.Namespace}, &rt); err != nil {
 		if apierrors.IsNotFound(err) {
 			_, ferr := r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseFailed, "RuntimeNotFound",
 				fmt.Sprintf("AgentRuntime %s referenced by AgentTemplate %s not found in namespace %s",
@@ -698,7 +756,7 @@ func (r *AgentRunReconciler) transitionPhase(
 	}
 
 	// Set CompletedAt when the run enters a terminal phase.
-	if IsTerminal(phase) && run.Status.CompletedAt == nil {
+	if phase.IsTerminal() && run.Status.CompletedAt == nil {
 		run.Status.CompletedAt = &now
 	}
 
@@ -754,7 +812,7 @@ func (r *AgentRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// with per-policy caps the run that can now be admitted need not be the
 	// queue head.
 	queuedOnRelease := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		if !IsTerminal(obj.(*sprooziv1alpha1.AgentRun).Status.Phase) && obj.GetDeletionTimestamp().IsZero() {
+		if !obj.(*sprooziv1alpha1.AgentRun).Status.Phase.IsTerminal() && obj.GetDeletionTimestamp().IsZero() {
 			return nil
 		}
 		return r.queuedRequests(ctx)
@@ -819,6 +877,9 @@ func (r *AgentRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return obj.GetLabels()[k8sresources.ManagedByLabel] == k8sresources.ManagedByValue
 	})
 
+	if err := r.setupDeletedRunRelease(mgr, managedBySproozi); err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(ctrlcontroller.Options{
 			// One reconciler at a time keeps admission counts and FIFO order
@@ -859,7 +920,7 @@ func registerIndexes(mgr ctrl.Manager) error {
 func nonTerminalRequests(runs []sprooziv1alpha1.AgentRun) []reconcile.Request {
 	requests := make([]reconcile.Request, 0, len(runs))
 	for i := range runs {
-		if !IsTerminal(runs[i].Status.Phase) {
+		if !runs[i].Status.Phase.IsTerminal() {
 			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: runs[i].Name, Namespace: runs[i].Namespace}})
 		}
 	}

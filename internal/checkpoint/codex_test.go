@@ -10,10 +10,19 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const fixtureThread = "01a126e8-288d-7350-9b52-627e16048343"
 const checkpointLimit = int64(8 << 20)
+
+// codexFixtureRollout is a completed Codex turn with no approved instructions
+// and no final answer.
+const codexFixtureRollout = `{"type":"session_meta","payload":{"id":"01a126e8-288d-7350-9b52-627e16048343","cli_version":"0.161.0","cwd":"/workspace"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture-turn"}}
+{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"opaque remembered fact"}]}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture-turn"}}
+`
 
 func git(t *testing.T, root string, args ...string) string {
 	t.Helper()
@@ -37,7 +46,7 @@ func write(t *testing.T, name, content string) {
 
 func source(t *testing.T) (string, string, []byte) {
 	t.Helper()
-	repository, home := t.TempDir(), t.TempDir()
+	repository, home := testutil.PrivateDir(t), testutil.PrivateDir(t)
 	git(t, repository, "init", "--quiet", "--template=", "-b", "main")
 	write(t, filepath.Join(repository, "note"), "committed\n")
 	write(t, filepath.Join(repository, ".gitignore"), "ignored\n")
@@ -50,11 +59,7 @@ func source(t *testing.T) (string, string, []byte) {
 	write(t, filepath.Join(repository, "ignored"), "explicit only\n")
 	state := harness.CodexState{
 		ThreadID: fixtureThread, Path: "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + fixtureThread + ".jsonl",
-		Rollout: []byte(`{"type":"session_meta","payload":{"id":"01a126e8-288d-7350-9b52-627e16048343","cli_version":"0.161.0","cwd":"/workspace"}}
-{"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture-turn"}}
-{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"opaque remembered fact"}]}}
-{"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture-turn"}}
-`),
+		Rollout: []byte(codexFixtureRollout),
 	}
 	if err := harness.RestoreCodexState(home, state, checkpointLimit); err != nil {
 		t.Fatal(err)
@@ -75,7 +80,7 @@ func TestNativeAndUnfinishedWorkspaceRestoreTogether(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			target := filepath.Join(t.TempDir(), "inert")
+			target := filepath.Join(testutil.PrivateDir(t), "inert")
 			restored, err := Restore(context.Background(), data, target, checkpointLimit)
 			if err != nil || restored != meta || meta.ThreadID != fixtureThread || meta.TurnID != "fixture-turn" {
 				t.Fatalf("checkpoint restore metadata: %+v, %v", restored, err)
@@ -121,7 +126,7 @@ func TestNativeWorkspaceRestoreUnderSetgidVolumeCreatesPrivateDirectories(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := t.TempDir()
+	parent := testutil.PrivateDir(t)
 	if err = os.Chmod(parent, 0700|os.ModeSetgid|os.ModeSticky); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +167,7 @@ func TestFailedComponentNeverPublishesPlacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := t.TempDir()
+	parent := testutil.PrivateDir(t)
 	if _, err = Restore(context.Background(), corrupt, filepath.Join(parent, "placement"), checkpointLimit); err == nil {
 		t.Fatal("published a corrupt workspace")
 	}

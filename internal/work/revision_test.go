@@ -1,8 +1,6 @@
-//nolint:goconst // Keep independent literal behavior expectations.
 package work
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -21,7 +19,7 @@ func TestFreshNativeWorkStartsAtRecordedCommitAndKeepsSourceReceipt(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = o.Close() }()
-	v, err := o.Submit(t.Context(), projectRequest("sproozi-dev"))
+	v, err := submitRetained(t, o, CallerHome, projectRequest("sproozi-dev"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,10 +36,10 @@ func TestFreshNativeWorkStartsAtRecordedCommitAndKeepsSourceReceipt(t *testing.T
 	}
 	waitPhase(t, o, fresh.ID, phaseRetained)
 	r, err := o.read(fresh.ID)
-	if err != nil || r.Launch.ThreadID != "" || r.Launch.CheckpointDigest != "" {
-		t.Fatalf("Workspace source became native resume: %#v %v", r.Launch, err)
+	if err != nil || r.First.ThreadID != "" || r.First.CheckpointDigest != "" {
+		t.Fatalf("Workspace source became native resume: %#v %v", r.First, err)
 	}
-	data, err := os.ReadFile(o.path(fresh.ID, ".input"))
+	data, err := c.Coordinator.Workspace(fresh.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,12 +58,12 @@ func TestFreshNativeWorkStartsAtRecordedCommitAndKeepsSourceReceipt(t *testing.T
 	}
 	q.RequestID = uuid.NewString()
 	q.WorkspaceFrom.Digest = "wrong-digest"
-	if _, err = o.Submit(t.Context(), q); err == nil || OutcomeCode(err) != profile.CodeInvalid {
+	if _, err = submitRetained(t, o, CallerHome, q); err == nil || OutcomeCode(err) != profile.CodeInvalid {
 		t.Fatal("Unbound checkpoint selected a fresh execution")
 	}
 	q.WorkspaceFrom.Digest = source.CheckpointDigest
 	q.WorkspaceFrom.Revision = "main"
-	if _, err = o.Submit(t.Context(), q); err == nil || OutcomeCode(err) != profile.CodeInvalid {
+	if _, err = submitRetained(t, o, CallerHome, q); err == nil || OutcomeCode(err) != profile.CodeInvalid {
 		t.Fatal("A moving ref selected an exact recorded revision")
 	}
 	p.mu.Lock()

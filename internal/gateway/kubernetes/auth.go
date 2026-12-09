@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
 	authv1 "k8s.io/api/authentication/v1"
@@ -73,6 +74,10 @@ var (
 	// a Pod other than the run's current sandbox Pod, by name or by UID.
 	ErrSandboxPodMismatch = errors.New("gateway: token is bound to a Pod other than the AgentRun's sandbox")
 
+	// ErrSandboxPodEnded is returned when the token's Pod is the run's
+	// sandbox but has Succeeded or Failed.
+	ErrSandboxPodEnded = errors.New("gateway: the AgentRun's sandbox Pod has ended")
+
 	// errAuthorityChanged explains a revocation because what the run may do
 	// changed: its policy, template, capabilities or allocation.
 	errAuthorityChanged = errors.New("gateway: the AgentRun's policy, template, capabilities or allocation changed")
@@ -86,8 +91,8 @@ type ServiceAccountIdentity struct {
 	UID       string
 	// PodName and PodUID are the Pod a projected token was issued to.
 	// Authenticate requires both, and only the run's own sandbox Pod, matched
-	// by name and UID, may use the run's authority. Revalidation of an
-	// admitted session leaves them empty.
+	// by name and UID, may use the run's authority. The grant keeps them as
+	// its Sandbox, and revalidation checks that Pod again.
 	PodName string
 	PodUID  string
 }
@@ -102,10 +107,13 @@ const (
 // LiveRecheckInterval bounds how long a session of one execution relies on the
 // watch cache alone. If a watch stalls, the first revalidation after this
 // interval claims a live read, and every session of the execution reads live
-// from that claim until a live read completes. A revocation therefore reaches
-// every open session within LiveRecheckInterval plus one revocation tick plus
-// one authority timeout: under 10s + 1s + 5s after the revocation with the
-// gateway defaults, and about 11s when the API server answers promptly.
+// from that claim until a live read completes. Rechecks are scheduled per
+// sandbox Pod, so a session from a replacement Pod cannot take the replaced
+// Pod's recheck, and only the live read checks the Pod. A revocation
+// therefore reaches every open session within LiveRecheckInterval plus one
+// revocation tick plus one authority timeout: under 10s + 1s + 5s after the
+// revocation with the gateway defaults, and about 11s when the API server
+// answers promptly.
 const LiveRecheckInterval = 10 * time.Second
 
 // Authenticator is the Kubernetes execution authority at the shared gateway
@@ -120,7 +128,8 @@ const LiveRecheckInterval = 10 * time.Second
 // the session was admitted live, and any revocation is confirmed live before a
 // session is closed. Managed-session registrations and sandbox Pods stay live
 // reads (see cmd/gateway): a session move revokes the source through them, and
-// it must not overlap with the destination.
+// it must not overlap with the destination. An ordinary run's sandbox Pod is
+// read only on a live read, so it adds no API read per request.
 type Authenticator struct {
 	clientset      kubernetes.Interface
 	audience       string
@@ -129,15 +138,25 @@ type Authenticator struct {
 	agentNamespace string
 
 	mu       sync.Mutex
-	lastLive map[gateway.Reference]liveCheck
+	lastLive map[liveKey]liveCheck
 	now      func() time.Time
+}
+
+// liveKey schedules live rechecks for the sessions of one ServiceAccount
+// authority from one sandbox Pod.
+type liveKey struct {
+	authority, sandbox gateway.Reference
+}
+
+func liveKeyOf(grant *gateway.ExecutionGrant) liveKey {
+	return liveKey{authority: grant.Authority, sandbox: grant.Sandbox}
 }
 
 // NewAuthenticator validates tokens for audience through the TokenReview API
 // and resolves their owners in agentNamespace with the uncached client c.
 func NewAuthenticator(clientset kubernetes.Interface, audience string, c client.Client, agentNamespace string) *Authenticator {
 	return &Authenticator{clientset: clientset, audience: audience, live: c, agentNamespace: agentNamespace,
-		lastLive: map[gateway.Reference]liveCheck{}, now: time.Now}
+		lastLive: map[liveKey]liveCheck{}, now: time.Now}
 }
 
 // WithWatchCache serves revalidation from cached, a client whose AgentRun,
@@ -159,27 +178,32 @@ func (a *Authenticator) Authenticate(ctx context.Context, token string) (*gatewa
 	started := a.now()
 	grant, err := a.Find(ctx, serviceAccount)
 	if err == nil {
-		a.recordLive(grant.Authority, started, true)
+		a.recordLive(liveKeyOf(grant), started, true)
 	}
 	return grant, err
 }
 
 // Revalidate resolves the owning resources again, binding an inspected session
-// to the same execution, policy, template and placement allocation.
+// to the same execution, sandbox Pod, policy, template and placement
+// allocation.
 func (a *Authenticator) Revalidate(ctx context.Context, grant *gateway.ExecutionGrant) error {
-	if grant == nil || grant.Execution.Backend != gateway.BackendKubernetes || grant.Authority.Backend != gateway.BackendKubernetes {
+	if grant == nil || grant.Execution.Backend != gateway.BackendKubernetes || grant.Authority.Backend != gateway.BackendKubernetes ||
+		grant.Sandbox.Backend != gateway.BackendKubernetes || grant.Sandbox.Namespace != a.agentNamespace ||
+		grant.Sandbox.Name == "" || grant.Sandbox.UID == "" {
 		return gateway.ErrGrantRevoked
 	}
-	identity := ServiceAccountIdentity{Namespace: grant.Authority.Namespace, Name: grant.Authority.Name, UID: grant.Authority.UID}
-	if a.cached == nil || a.claimLiveCheck(grant.Authority) {
+	identity := ServiceAccountIdentity{Namespace: grant.Authority.Namespace, Name: grant.Authority.Name, UID: grant.Authority.UID,
+		PodName: grant.Sandbox.Name, PodUID: grant.Sandbox.UID}
+	key := liveKeyOf(grant)
+	if a.cached == nil || a.claimLiveCheck(key) {
 		return a.revalidateLive(ctx, grant, identity)
 	}
 	// A cached pass counts only if no live read became due or was claimed while
 	// it ran: a slow cached read (managed sessions read their registration and
 	// Pod live) must not carry stale state past the recheck. The live read then
 	// shares this revalidation's authority deadline.
-	if fresh, err := a.find(ctx, a.cached, identity); err == nil && grant.SameAuthority(fresh) &&
-		!a.claimLiveCheck(grant.Authority) {
+	if fresh, err := a.find(ctx, a.cached, identity, false); err == nil && grant.SameAuthority(fresh) &&
+		!a.claimLiveCheck(key) {
 		return nil
 	}
 	// The cache can lag the live read that admitted this session, for example
@@ -194,40 +218,41 @@ func (a *Authenticator) revalidateLive(ctx context.Context, grant *gateway.Execu
 		err = errAuthorityChanged
 	}
 	if err != nil {
-		a.recordLive(grant.Authority, started, false)
+		a.recordLive(liveKeyOf(grant), started, false)
 		return fmt.Errorf("%w: %w", gateway.ErrGrantRevoked, err)
 	}
-	a.recordLive(grant.Authority, started, true)
+	a.recordLive(liveKeyOf(grant), started, true)
 	return nil
 }
 
-// liveCheck is the newest live read of one execution's authority.
+// liveCheck is the newest live read of one execution's authority for the
+// sessions from one sandbox Pod.
 type liveCheck struct {
 	// at is when that read, or the pending claim, started.
 	at time.Time
 	// pending marks a claimed live read that has not completed. Until it does,
-	// every session of the execution reads live rather than trust a cache the
+	// every such session reads live rather than trust a cache the
 	// claim found too old, so a stalled read cannot extend the stale window.
 	pending bool
-	// failed makes every session of the execution read live until a live read
+	// failed makes every such session read live until a live read
 	// succeeds, so one failed check closes all of them on their next tick.
 	failed bool
 }
 
-// claimLiveCheck reports whether a session must read live: the execution's
-// last live read failed, is still pending, or is older than
+// claimLiveCheck reports whether a session must read live: the last live read
+// for its execution and sandbox Pod failed, is still pending, or is older than
 // LiveRecheckInterval. A due recheck is claimed, so that when live reads are
 // prompt, concurrent sessions of one execution do not all read live.
-func (a *Authenticator) claimLiveCheck(authority gateway.Reference) bool {
+func (a *Authenticator) claimLiveCheck(key liveKey) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
-	last, ok := a.lastLive[authority]
+	last, ok := a.lastLive[key]
 	if ok && !last.failed && !last.pending && now.Sub(last.at) < LiveRecheckInterval {
 		return false
 	}
 	if !ok || (!last.failed && !last.pending) {
-		a.lastLive[authority] = liveCheck{at: now, pending: true}
+		a.lastLive[key] = liveCheck{at: now, pending: true}
 	}
 	return true
 }
@@ -236,23 +261,23 @@ func (a *Authenticator) claimLiveCheck(authority gateway.Reference) bool {
 // always applies. A success applies only if it started no earlier than the
 // newest recorded read or claim, so a slow read that began before a claim
 // cannot clear it with older state.
-func (a *Authenticator) recordLive(authority gateway.Reference, started time.Time, ok bool) {
+func (a *Authenticator) recordLive(key liveKey, started time.Time, ok bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
-	for key, last := range a.lastLive {
+	for stale, last := range a.lastLive {
 		if now.Sub(last.at) >= 2*LiveRecheckInterval {
-			delete(a.lastLive, key) // the execution has no recent session
+			delete(a.lastLive, stale) // the execution has no recent session
 		}
 	}
 	if !ok {
-		a.lastLive[authority] = liveCheck{at: now, failed: true}
+		a.lastLive[key] = liveCheck{at: now, failed: true}
 		return
 	}
-	if last, found := a.lastLive[authority]; found && started.Before(last.at) {
+	if last, found := a.lastLive[key]; found && started.Before(last.at) {
 		return
 	}
-	a.lastLive[authority] = liveCheck{at: started}
+	a.lastLive[key] = liveCheck{at: started}
 }
 
 // reviewToken submits a TokenReview and returns the complete ServiceAccount subject.
@@ -290,12 +315,16 @@ func (a *Authenticator) reviewToken(ctx context.Context, token string) (ServiceA
 
 // Find returns the active AgentRun owned by the complete ServiceAccount
 // identity, read through to the API server. ServiceAccount name reuse and
-// stale owner labels fail closed.
+// stale owner labels fail closed. An identity that names a Pod must name the
+// run's sandbox Pod, and the grant keeps it as its Sandbox.
 func (a *Authenticator) Find(ctx context.Context, serviceAccount ServiceAccountIdentity) (*gateway.ExecutionGrant, error) {
-	return a.find(ctx, a.live, serviceAccount)
+	return a.find(ctx, a.live, serviceAccount, true)
 }
 
-func (a *Authenticator) find(ctx context.Context, reader client.Client, serviceAccount ServiceAccountIdentity) (*gateway.ExecutionGrant, error) {
+// find resolves serviceAccount through reader. readPod reads the identity's
+// Pod live, as Find does; a cached pass leaves the Pod to the live recheck,
+// since the gateway does not cache Pods.
+func (a *Authenticator) find(ctx context.Context, reader client.Client, serviceAccount ServiceAccountIdentity, readPod bool) (*gateway.ExecutionGrant, error) {
 	if serviceAccount.Namespace != a.agentNamespace {
 		return nil, ErrWrongAgentNamespace
 	}
@@ -327,11 +356,16 @@ func (a *Authenticator) find(ctx context.Context, reader client.Client, serviceA
 	// A token bound to a Pod must come from the run's current sandbox Pod,
 	// matched by name and UID. Another Pod given the run's ServiceAccount, or
 	// a replacement Pod reusing the sandbox name, does not inherit the run's
-	// authority.
+	// authority, and a session ends with the Pod that opened it.
+	var sandbox gateway.Reference
 	if serviceAccount.PodName != "" || serviceAccount.PodUID != "" {
-		if err := a.requireSandboxPod(ctx, run, serviceAccount); err != nil {
-			return nil, err
+		if readPod {
+			if err := a.requireSandboxPod(ctx, run, serviceAccount); err != nil {
+				return nil, err
+			}
 		}
+		sandbox = gateway.Reference{Backend: gateway.BackendKubernetes, Namespace: a.agentNamespace,
+			Name: serviceAccount.PodName, UID: serviceAccount.PodUID}
 	}
 	if run.Status.Phase != sprooziv1alpha1.AgentRunPhaseRunning || run.Spec.Cancel || !run.DeletionTimestamp.IsZero() {
 		return nil, ErrRunNotRunning
@@ -363,13 +397,14 @@ func (a *Authenticator) find(ctx context.Context, reader client.Client, serviceA
 	if err := registry.RequireActive(ctx, reader, &run, record, a.agentNamespace); err != nil {
 		return nil, err
 	}
-	if deadline := registry.EffectiveDeadline(&run, &pol, record); !deadline.IsZero() && !deadline.After(time.Now()) {
+	if registry.EffectiveDeadline(&run, &pol, record).Passed(time.Now()) {
 		return nil, ErrRunNotRunning
 	}
 
 	grant := &gateway.ExecutionGrant{
 		Execution:    gateway.Reference{Backend: gateway.BackendKubernetes, Namespace: run.Namespace, Name: run.Name, UID: string(run.UID)},
 		Authority:    gateway.Reference{Backend: gateway.BackendKubernetes, Namespace: serviceAccount.Namespace, Name: serviceAccount.Name, UID: serviceAccount.UID},
+		Sandbox:      sandbox,
 		Capabilities: append([]sprooziv1alpha1.CapabilityKind(nil), run.Spec.Capabilities...),
 		Policy:       gateway.PolicySnapshot{Name: pol.Name, UID: string(pol.UID), Generation: pol.Generation, Spec: *pol.Spec.DeepCopy()},
 		Template:     gateway.TemplateSnapshot{Name: tmpl.Name, UID: string(tmpl.UID), Generation: tmpl.Generation, Spec: *tmpl.Spec.DeepCopy()},
@@ -378,15 +413,17 @@ func (a *Authenticator) find(ctx context.Context, reader client.Client, serviceA
 		grant.Managed = true
 		grant.Allocations = make(map[sprooziv1alpha1.CapabilityKind]gateway.Allocation, len(record.Ceilings))
 		for capability, ceiling := range record.Ceilings {
-			grant.Allocations[capability] = gateway.Allocation{AccountKey: record.RunUID + "/" + string(capability), Ceiling: ceiling}
+			grant.Allocations[capability] = gateway.Allocation{AccountKey: budget.Account(record.RunUID, string(capability)), Ceiling: ceiling}
 		}
 	}
 	return grant, nil
 }
 
-// requireSandboxPod checks that the token's Pod is the run's sandbox Pod. The
-// Pod is read live: its UID changes when it is replaced, and the watch cache
-// may not have seen the replacement.
+// requireSandboxPod checks that the token's Pod is the run's sandbox Pod and
+// has not ended. Authentication and every live revalidation use it, so an open
+// session keeps the run's authority only while its Pod does. The Pod is read
+// live: its UID changes when it is replaced, and the gateway does not cache
+// Pods. A read that fails for another reason than NotFound refuses too.
 func (a *Authenticator) requireSandboxPod(ctx context.Context, run sprooziv1alpha1.AgentRun, serviceAccount ServiceAccountIdentity) error {
 	name := sandboxName(run)
 	if serviceAccount.PodName == "" || serviceAccount.PodUID == "" || serviceAccount.PodName != name {
@@ -401,6 +438,11 @@ func (a *Authenticator) requireSandboxPod(ctx context.Context, run sprooziv1alph
 	}
 	if string(pod.UID) != serviceAccount.PodUID {
 		return ErrSandboxPodMismatch
+	}
+	// A terminating Pod still running is kept: its containers may call the
+	// gateway until they stop.
+	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		return ErrSandboxPodEnded
 	}
 	return nil
 }

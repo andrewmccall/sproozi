@@ -17,9 +17,10 @@ package kubernetes
 
 import (
 	"context"
-	"fmt"
+	"errors"
 
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
+	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
 )
 
 // FakeSandboxClient is a recording SandboxClient for use in unit tests.
@@ -42,12 +43,10 @@ type FakeSandboxClient struct {
 	Deleted []string
 }
 
-// ValidateRuntime applies the template check; there is no trust bundle to read.
-func (f *FakeSandboxClient) ValidateRuntime(_ context.Context, rt *sprooziv1alpha1.AgentRuntime) error {
-	if err := rt.Spec.ValidateRuntimeTemplate(); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidRuntime, err)
-	}
-	return nil
+// ValidateRuntime applies the Pod-backed client's template and managed
+// checks; there is no trust bundle to read.
+func (f *FakeSandboxClient) ValidateRuntime(_ context.Context, rt *sprooziv1alpha1.AgentRuntime, binding *registry.Record) error {
+	return validateRuntimeTemplate(rt, binding)
 }
 
 // Ensure records and returns RunName(run.UID).
@@ -60,13 +59,15 @@ func (f *FakeSandboxClient) Ensure(_ context.Context, run *sprooziv1alpha1.Agent
 	return name, nil
 }
 
-// GetStatus returns Status (or SandboxStatusAbsent if zero) and StatusErr.
+// GetStatus returns Status and StatusErr. A zero Status is an error, not
+// Absent: Absent lets release revoke a run's containment, so a test must ask
+// for it by name.
 func (f *FakeSandboxClient) GetStatus(_ context.Context, _ string) (SandboxStatus, error) {
 	if f.StatusErr != nil {
 		return SandboxStatusUnknown, f.StatusErr
 	}
 	if f.Status == "" {
-		return SandboxStatusAbsent, nil
+		return SandboxStatusUnknown, errors.New("FakeSandboxClient.Status is unset: set it to an explicit SandboxStatus (use SandboxStatusAbsent for a missing Pod)")
 	}
 	return f.Status, nil
 }

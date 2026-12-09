@@ -101,7 +101,8 @@ test-e2e-existing: ## Run the e2e suite against an existing caller-owned Kind cl
 	@KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -timeout=45m -ginkgo.v
 
 .PHONY: lint
-lint: golangci-lint ## Run golangci-lint. CI (Lint).
+lint: golangci-lint ## Run golangci-lint, after the repository's own analyzers' tests. CI (Lint).
+	cd hack/lint && go test ./...
 	GOTOOLCHAIN=$(LINT_TOOLCHAIN) "$(GOLANGCI_LINT)" run
 
 .PHONY: lint-fix
@@ -147,10 +148,6 @@ verify-mcp: ## Race-test the MCP and gateway packages, check examples/*/servers.
 	python3 hack/verify/mcp-live-test.py
 	python3 hack/mcp_tools_test.py
 
-.PHONY: verify-mcp-client
-verify-mcp-client: ## Load generated MCP config in the installed stock Codex CLI; no model request.
-	python3 hack/verify/mcp-client.py
-
 .PHONY: verify-harness-clients
 verify-harness-clients: ## Load generated MCP config in installed Codex, Claude Code, OpenCode and Copilot; no model request.
 	python3 hack/verify/harness-clients.py
@@ -175,16 +172,35 @@ verify-local-onboarding: ## Prove sproozi init, both harnesses, profile instruct
 verify-kubernetes-release: ## Install the release Kubernetes assets in an owned Kind cluster; prove first check, renewal, rotation and RBAC.
 	KIND_NODE_IMAGE='$(KIND_NODE_IMAGE)' python3 hack/verify/kubernetes-release.py
 
+.PHONY: verify-claude-remote-kind
+verify-claude-remote-kind: ## Prove Claude Code sessions and tasks on the Claude Code executor example in an owned Kind cluster with a deterministic provider.
+	KIND_NODE_IMAGE='$(KIND_NODE_IMAGE)' bash hack/verify/claude-remote-kind/run.sh
+
 .PHONY: verify-workflow-fixtures
 verify-workflow-fixtures: ## Run offline Python and shell regressions for fixtures, quickstart, Kind and demo scripts. CI.
 	python3 -m unittest discover -s hack/verify/session-mobility -p '*_test.py'
 	python3 -m unittest discover -s hack/verify/orchestration-kind -p '*_test.py'
+	python3 -m unittest discover -s hack/verify/claude-remote-kind -p '*_test.py'
 	python3 hack/verify/quickstart_test.py
+	python3 hack/verify/docs_test.py
 	python3 hack/release/publish_test.py
+	python3 hack/release/breaking_test.py
+	python3 hack/release/pull_request_test.py
+	python3 hack/release/release_pr_test.py
+	python3 hack/release/release_as_test.py
+	python3 hack/release/checks_test.py
+	python3 hack/release/workflow_test.py
+	bash hack/release/install-goreleaser-test.sh
 	bash hack/verify/kind-test.sh
 	bash hack/demo/setup-test.sh
 	python3 hack/demo/render_test.py
 	bash hack/demo/run-test.sh
+	bash hack/demo/install-kubectl-test.sh
+
+.PHONY: verify-formal
+verify-formal: $(LOCALBIN) ## Model-check the managed-session stop protocol with the checksum-pinned TLC: current main passes, every replayed bug fails. CI.
+	bash hack/verify/install-tla2tools.sh "$(LOCALBIN)/tla2tools.jar"
+	bash hack/verify/formal/run.sh "$(LOCALBIN)/tla2tools.jar"
 
 .PHONY: verify-protocol
 verify-protocol: protocol-tools ## Run the pinned gh/git protocol fixtures; zero matched or skipped tests fail. CI.
@@ -194,12 +210,16 @@ verify-protocol: protocol-tools ## Run the pinned gh/git protocol fixtures; zero
 protocol-tools: $(LOCALBIN) ## Install the checksum-pinned gh client used by the protocol fixtures.
 	bash hack/verify/install-gh.sh "$(LOCALBIN)/protocol"
 
+.PHONY: verify-dns-stall
+verify-dns-stall: ## Measure what lost and slow DNS answers cost the gateway's model dial through Go's resolver, against a loopback DNS fixture.
+	go test -tags dnsstall -ldflags=-checklinkname=0 -run '^TestDNS' -count=1 -v ./cmd/gateway/
+
 .PHONY: verify-live
 verify-live: ## Run opt-in live acceptance on a provisioned cluster; creates a real PR in SPROOZI_DEMO_REPO.
 	bash hack/verify/live.sh
 
 .PHONY: verify-release
-verify-release: ## Run the CI gates, Kind e2e, live acceptance and the release image build; no push.
+verify-release: ## Run the CI gates, Kind e2e, release install and local onboarding proofs, live acceptance and the release image build; no push.
 	bash hack/verify/release.sh
 
 .PHONY: verify-docs
@@ -266,23 +286,6 @@ docker-build: ## Build docker image with the manager.
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
 	$(CONTAINER_TOOL) push ${IMG}
-
-# PLATFORMS defines the target platforms for the manager image be built to provide support to multiple
-# architectures. (i.e. make docker-buildx IMG=myregistry/mypoperator:0.0.1). To use this option you need to:
-# - be able to use docker buildx. More info: https://docs.docker.com/build/buildx/
-# - have enabled BuildKit. More info: https://docs.docker.com/develop/develop-images/build_enhancements/
-# - be able to push the image to your registry (i.e. if you do not set a valid value via IMG=<myregistry/image:<tag>> then the export will fail)
-# To adequately provide solutions that are compatible with multiple platforms, you should consider using this option.
-PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
-.PHONY: docker-buildx
-docker-buildx: ## Build and push docker image for the manager for cross-platform support
-	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
-	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
-	- $(CONTAINER_TOOL) buildx create --name sproozi-builder
-	$(CONTAINER_TOOL) buildx use sproozi-builder
-	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross .
-	- $(CONTAINER_TOOL) buildx rm sproozi-builder
-	rm Dockerfile.cross
 
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
@@ -351,10 +354,19 @@ ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
   printf '%s\n' "$$v" | sed -E 's/^v?[0-9]+\.([0-9]+).*/1.\1/')
 
 GOLANGCI_LINT_VERSION ?= v2.12.2
-# golangci-lint v2.12.2 reads compiler export data only from Go 1.26, so lint
-# loads packages with CI's toolchain whatever Go is installed; the go command
-# downloads it once if it is missing.
-LINT_TOOLCHAIN ?= go1.26.10
+# Every Go command a recipe runs uses go.mod's toolchain line, the version CI
+# pins, whatever Go is installed: GOTOOLCHAIN=auto would pick a newer local Go,
+# whose different defaults failed tests CI passes. The go command downloads the
+# pinned toolchain once if it is missing. Override with make GOTOOLCHAIN=...
+GO_TOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.mod)
+export GOTOOLCHAIN := $(GO_TOOLCHAIN)
+# golangci-lint v2.12.2 reads compiler export data only from Go 1.26.
+LINT_TOOLCHAIN ?= $(GO_TOOLCHAIN)
+# golangci-lint's default cache is shared by every checkout of this module, and
+# it replays a cached issue with the path of the checkout that found it, so
+# lint-fix in one worktree rewrote files in another. Keep one cache per checkout.
+GOLANGCI_LINT_CACHE ?= $(CURDIR)/.local/golangci-lint-cache
+export GOLANGCI_LINT_CACHE
 GOVULNCHECK_VERSION ?= v1.8.0
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -381,15 +393,16 @@ $(ENVTEST): | $(LOCALBIN)
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
-$(GOLANGCI_LINT): | $(LOCALBIN)
+# The binary is rebuilt when its plugins change, and a failed plugin build
+# fails: a stale or plugin-less binary would lint without the plugins' rules.
+LINT_PLUGIN_SOURCES := .custom-gcl.yml $(shell find hack/lint -type f \( -name '*.go' -o -name go.mod -o -name go.sum \))
+$(GOLANGCI_LINT): $(LINT_PLUGIN_SOURCES) | $(LOCALBIN)
 	@[ -f "$(GOLANGCI_LINT)-$(GOLANGCI_LINT_VERSION)" ] || \
 		GOLANGCI_LINT_VERSION='$(GOLANGCI_LINT_VERSION)' bash hack/verify/install-golangci-lint.sh "$(GOLANGCI_LINT)-$(GOLANGCI_LINT_VERSION)"
 	@ln -sf "$$(realpath "$(GOLANGCI_LINT)-$(GOLANGCI_LINT_VERSION)")" "$(GOLANGCI_LINT)"
-	@test -f .custom-gcl.yml && { \
-		echo "Building custom golangci-lint with plugins..." && \
-		GOTOOLCHAIN=$(LINT_TOOLCHAIN) $(GOLANGCI_LINT) custom --destination $(LOCALBIN) --name golangci-lint-custom && \
-		mv -f $(LOCALBIN)/golangci-lint-custom $(GOLANGCI_LINT); \
-	} || true
+	@echo "Building custom golangci-lint with plugins..."
+	GOTOOLCHAIN=$(LINT_TOOLCHAIN) "$(GOLANGCI_LINT)" custom --destination $(LOCALBIN) --name golangci-lint-custom
+	mv -f $(LOCALBIN)/golangci-lint-custom $(GOLANGCI_LINT)
 
 # go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary

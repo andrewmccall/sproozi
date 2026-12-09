@@ -32,6 +32,7 @@ import (
 	remote "github.com/andrewmccall/sproozi/internal/endpoints/mcp"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -139,7 +140,7 @@ func newFixture(t *testing.T, change func(*gateway.ExecutionGrant)) *fixture {
 	f.otherIdentity.Execution.UID = "second-run"
 	f.otherIdentity.Policy.Spec.MCPServers[docsName] = api.MCPServerScope{Tools: map[string]api.MCPToolScope{searchTool: {Arguments: &runtime.RawExtension{Raw: []byte(`{"required":["collection"],"properties":{"collection":{"const":"other-team"}}}`)}}}}
 	registry := map[string]any{}
-	credentialDir := t.TempDir()
+	credentialDir := testutil.PrivateDir(t)
 	tokenFiles := make([]string, 0, 2)
 	roots := x509.NewCertPool()
 	for _, name := range []string{docsName, inventoryName} {
@@ -223,7 +224,7 @@ func newFixture(t *testing.T, change func(*gateway.ExecutionGrant)) *fixture {
 	t.Cleanup(upstreamTransport.CloseIdleConnections)
 	f.budgets = budget.NewTracker()
 	handler := remote.NewHandler(remote.HandlerConfig{Registry: registrations, HTTPClient: &http.Client{Transport: upstreamTransport}, Budgets: f.budgets, AuditLogger: &f.audit})
-	dispatch := gateway.Dispatcher{fixtureHost + ":8443": {Tier: audit.TierProtocol, Handler: handler}}
+	dispatch := gateway.Dispatcher{fixtureHost + ":8443": {Admission: gateway.AdmitSelected, Tier: audit.TierProtocol, Handler: handler}}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -546,8 +547,8 @@ func TestUnsupportedProviderSchemaFailsBeforeToolExecution(t *testing.T) {
 }
 
 func TestRegistryCredentialsStayWithinDedicatedSecretMount(t *testing.T) {
-	root := t.TempDir()
-	outside := filepath.Join(t.TempDir(), "gateway-token")
+	root := testutil.PrivateDir(t)
+	outside := filepath.Join(testutil.PrivateDir(t), "gateway-token")
 	inside := filepath.Join(root, "token")
 	for _, path := range []string{outside, inside} {
 		if err := os.WriteFile(path, []byte("provider-token"), 0600); err != nil {
@@ -575,7 +576,7 @@ func TestRegistryCredentialsStayWithinDedicatedSecretMount(t *testing.T) {
 }
 
 func TestRegistryCredentialErrorsNameTheSecretMount(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateDir(t)
 	raw, _ := json.Marshal(map[string]any{registryServersField: map[string]any{docsName: map[string]string{
 		registryURLField: "https://safe.example/mcp", tokenFileField: filepath.Join(root, "missing")}}})
 	_, err := remote.LoadRegistry(raw, root)
@@ -719,5 +720,36 @@ func TestRegistryErrorsNameTheKeyAndTheName(t *testing.T) {
 		if _, err := remote.LoadRegistry([]byte(raw), remote.CredentialDirectory); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", raw, err, want)
 		}
+	}
+}
+
+// A monetary cap on an MCP server, which has no trusted pricing, is a budget
+// refusal as on every endpoint: refused with the budget's reason before the
+// gateway connects upstream, not answered as an outage the workload retries.
+func TestMCPMonetaryCapIsRefusedAsABudgetLimit(t *testing.T) {
+	f := newFixture(t, func(g *gateway.ExecutionGrant) {
+		g.Policy.Spec.Budgets = map[api.CapabilityKind]api.EndpointBudget{docsCapability: {MaxUnits: 5, MaxCostMicros: 10}}
+	})
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+fixtureHost+":8443"+docsPath,
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	response, err := f.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusForbidden || !strings.Contains(string(body), budget.ErrNoMonetaryPricing.Error()) {
+		t.Fatalf("monetary cap answered %d %q, want 403 naming %q", response.StatusCode, body, budget.ErrNoMonetaryPricing)
+	}
+	if f.requests.Load() != 0 {
+		t.Fatalf("monetary cap opened %d upstream requests", f.requests.Load())
+	}
+	if recorded := f.audit.data(); !strings.Contains(recorded, `"outcome":"refused_budget"`) {
+		t.Fatalf("monetary cap recorded %s", recorded)
 	}
 }

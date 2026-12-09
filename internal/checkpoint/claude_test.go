@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // Exact headless first completed exchange from the pinned credential-free proof.
@@ -35,7 +36,7 @@ const claudeCheckpointTranscript = `{"type":"queue-operation","operation":"deque
 
 func TestClaudeCheckpointPreservesExplicitHarnessAndNativeBytes(t *testing.T) {
 	repository, _, _ := source(t)
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	const id = "26386254-894d-4504-9bac-23ab929077cd"
 	path, err := harness.ClaudeProjectPath(repository, id)
 	if err != nil {
@@ -61,7 +62,7 @@ func TestClaudeCheckpointPreservesExplicitHarnessAndNativeBytes(t *testing.T) {
 	if err = ValidateContinuity(data, harness.NativeClaude, strings.Repeat("0", 64), checkpointLimit); err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(t.TempDir(), "session")
+	target := filepath.Join(testutil.PrivateDir(t), "session")
 	restored, err := Restore(context.Background(), data, target, checkpointLimit)
 	if err != nil || restored != meta {
 		t.Fatalf("atomic restore: %v", err)

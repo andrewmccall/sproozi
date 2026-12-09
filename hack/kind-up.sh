@@ -9,8 +9,9 @@
 # Inputs: KIND_NODE_IMAGE (required), SPROOZI_CNI_MANIFEST and
 # SPROOZI_CNI_SELECTOR (required unless --no-cni), SPROOZI_CNI_TIMEOUT, and
 # optional KIND and KUBECTL binaries. Sourcing callers own cleanup: kind_up
-# refuses an existing cluster, sets kind_cluster_created=1 only after
-# `kind create cluster` succeeds, and exports KUBECONFIG. A create that fails,
+# refuses an existing cluster, or any when it cannot list them, sets
+# kind_cluster_created=1 only after `kind create cluster` succeeds, and
+# exports KUBECONFIG. A create that fails,
 # for example because another run took the name first, leaves the flag at 0 so
 # the caller never deletes a cluster it did not create. The existence check is
 # not atomic; callers that may run concurrently with the same name also hold a
@@ -33,7 +34,13 @@ kind_up() {
     fi
     : "${SPROOZI_CNI_SELECTOR:?Set SPROOZI_CNI_SELECTOR to the CNI agent label selector}"
   fi
-  if "$kind" get clusters | grep -Fxq "$cluster"; then
+  # A listing that fails cannot show the name is free, so it refuses too.
+  local clusters
+  clusters="$("$kind" get clusters)" || {
+    echo "Could not list Kind clusters, so cluster $cluster may already exist; check that $kind get clusters works" >&2
+    return 1
+  }
+  if grep -Fxq "$cluster" <<<"$clusters"; then
     echo "Refusing to reuse existing cluster $cluster" >&2
     return 1
   fi

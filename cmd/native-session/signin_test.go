@@ -10,6 +10,7 @@ import (
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func TestSignInPathsComeFromTheRegistry(t *testing.T) {
@@ -33,13 +34,15 @@ const (
 	missing = "<missing>"
 	// refreshedR3 is a login after its third refresh.
 	refreshedR3 = `{"refresh":"r3"}`
+	// refreshedR4 is the login after its fourth refresh.
+	refreshedR4 = `{"refresh":"r4"}`
 )
 
 // session is one supervisor's view: its harness's login file and the shared
 // store.
 func session(t *testing.T, store string) *loginSync {
 	t.Helper()
-	l := &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(t.TempDir(), "auth.json")}
+	l := &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(testutil.PrivateDir(t), "auth.json")}
 	if err := l.sync(); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +81,7 @@ func syncAll(t *testing.T, sessions ...*loginSync) {
 // refresh (which rotates the refresh token) or a sign-out in either reaches
 // the other, as it would between two processes on one machine.
 func TestTwoSessionsOfOneLoginBothSurviveARefreshByEither(t *testing.T) {
-	store := t.TempDir()
+	store := testutil.PrivateDir(t)
 	// Docker's init-login leaves an empty file for the native user.
 	write(t, filepath.Join(store, "auth.json"), "")
 	a, b := session(t, store), session(t, store)
@@ -107,7 +110,8 @@ func TestTwoSessionsOfOneLoginBothSurviveARefreshByEither(t *testing.T) {
 	if err := os.Remove(b.native); err != nil { // B signs out.
 		t.Fatal(err)
 	}
-	syncAll(t, b, a)
+	// A sign-out is shared once two syncs on each side have seen it.
+	syncAll(t, b, a, b, a, a)
 	if content(t, a.native) != missing {
 		t.Fatal("B's sign-out didn't reach A")
 	}
@@ -115,7 +119,7 @@ func TestTwoSessionsOfOneLoginBothSurviveARefreshByEither(t *testing.T) {
 
 // Two different logins never touch each other.
 func TestDifferentLoginsKeepSeparateStores(t *testing.T) {
-	work, personal := session(t, t.TempDir()), session(t, t.TempDir())
+	work, personal := session(t, testutil.PrivateDir(t)), session(t, testutil.PrivateDir(t))
 	write(t, work.native, `{"account":"work"}`)
 	syncAll(t, work, personal)
 	if content(t, personal.native) != missing || content(t, personal.stored) != "" {
@@ -126,7 +130,7 @@ func TestDifferentLoginsKeepSeparateStores(t *testing.T) {
 // A stored sign-in the supervisor can't write, such as a Secret's
 // non-refreshing token, still reaches the harness and is never overwritten.
 func TestReadOnlyStoreOnlyFlowsIn(t *testing.T) {
-	store := t.TempDir()
+	store := testutil.PrivateDir(t)
 	stored := filepath.Join(store, "auth.json")
 	write(t, stored, `{"token":"long-lived"}`)
 	if err := os.Chmod(stored, 0o400); err != nil {
@@ -146,7 +150,7 @@ func TestReadOnlyStoreOnlyFlowsIn(t *testing.T) {
 // A Secret's key is a link inside its directory, which is followed; a link
 // leading out of the sign-in directory, or a file over the limit, is refused.
 func TestStoreLinksStayInsideAndFilesStayBounded(t *testing.T) {
-	store := t.TempDir()
+	store := testutil.PrivateDir(t)
 	write(t, filepath.Join(store, "data"), `{"token":"x"}`)
 	if err := os.Symlink("data", filepath.Join(store, "auth.json")); err != nil {
 		t.Fatal(err)
@@ -154,19 +158,19 @@ func TestStoreLinksStayInsideAndFilesStayBounded(t *testing.T) {
 	if l := session(t, store); content(t, l.native) != `{"token":"x"}` {
 		t.Fatal("a link inside the directory wasn't followed")
 	}
-	outside := t.TempDir()
+	outside := testutil.PrivateDir(t)
 	write(t, filepath.Join(outside, "auth.json"), `{"token":"y"}`)
-	escape := t.TempDir()
+	escape := testutil.PrivateDir(t)
 	if err := os.Symlink(filepath.Join(outside, "auth.json"), filepath.Join(escape, "auth.json")); err != nil {
 		t.Fatal(err)
 	}
-	l := &loginSync{stored: filepath.Join(escape, "auth.json"), native: filepath.Join(t.TempDir(), "auth.json")}
+	l := &loginSync{stored: filepath.Join(escape, "auth.json"), native: filepath.Join(testutil.PrivateDir(t), "auth.json")}
 	if err := l.sync(); err == nil || !strings.Contains(err.Error(), "outside") {
 		t.Fatalf("a link out of the sign-in directory: %v", err)
 	}
-	big := t.TempDir()
+	big := testutil.PrivateDir(t)
 	write(t, filepath.Join(big, "auth.json"), strings.Repeat("x", maxSignInBytes+1))
-	l = &loginSync{stored: filepath.Join(big, "auth.json"), native: filepath.Join(t.TempDir(), "auth.json")}
+	l = &loginSync{stored: filepath.Join(big, "auth.json"), native: filepath.Join(testutil.PrivateDir(t), "auth.json")}
 	if err := l.sync(); err == nil {
 		t.Fatal("an oversized stored sign-in was accepted")
 	}
@@ -174,18 +178,18 @@ func TestStoreLinksStayInsideAndFilesStayBounded(t *testing.T) {
 
 // stop saves the harness's last change once, and a nil sync does nothing.
 func TestStopSavesTheLastChange(t *testing.T) {
-	store := t.TempDir()
+	store := testutil.PrivateDir(t)
 	l, err := startLoginSync(config{Harness: harness.NativeCodex})
 	if err != nil || l != nil {
 		t.Fatalf("a launch without a sign-in directory: %v %v", l, err)
 	}
 	l.stop()
-	l = &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(t.TempDir(), "auth.json"),
+	l = &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(testutil.PrivateDir(t), "auth.json"),
 		quit: make(chan struct{}), stopped: make(chan struct{})}
 	if err = l.sync(); err != nil {
 		t.Fatal(err)
 	}
-	go l.run()
+	l.settled()
 	write(t, l.native, `{"refresh":"last"}`)
 	l.stop()
 	l.stop()

@@ -6,6 +6,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/gateway"
@@ -37,7 +40,7 @@ func TestDockerGrantEnforcesInitializedAllocationWithoutAgentRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	dispatch := gateway.Dispatcher{fixtureAuthority: {Capability: string(api.CapabilityKubernetesRead), Budgets: tracker, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	dispatch := gateway.Dispatcher{fixtureAuthority: {Capability: api.CapabilityKubernetesRead, Budgets: tracker, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := budget.FromContext(r.Context()).SpendRequest(r.Context()); err != nil {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
@@ -85,7 +88,7 @@ func TestManagedDispatchDeniesMissingOrExhaustedAllocations(t *testing.T) {
 				grant.Allocations[cap] = allocation
 			}
 			calls := 0
-			dispatch := gateway.Dispatcher{fixtureAuthority: {Capability: string(cap), Budgets: budget.NewTracker(), Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ })}}
+			dispatch := gateway.Dispatcher{fixtureAuthority: {Capability: cap, Budgets: budget.NewTracker(), Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ })}}
 			r := httptest.NewRequest(http.MethodGet, "https://service.test/path", nil)
 			w := httptest.NewRecorder()
 			dispatch.ServeHTTP(w, r.WithContext(gateway.WithIdentity(r.Context(), grant)))
@@ -154,5 +157,21 @@ func TestSameAuthorityIgnoresOnlyAdmissionFields(t *testing.T) {
 	}
 	if admitted.SameAuthority(nil) {
 		t.Fatal("a missing grant kept the session")
+	}
+}
+
+// A policy whose resource bounds were formatted on one side only is still the
+// same authority: resource.Quantity caches its string form lazily, so a
+// structural comparison revoked an open session for an unchanged policy.
+func TestSameAuthorityComparesQuantitiesByValue(t *testing.T) {
+	admitted := dockerGrant()
+	admitted.Policy.Spec.ResourceBounds.Max = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")}
+	fresh := admitted.Clone()
+	fresh.Policy.Spec.ResourceBounds.Max = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")}
+	memory := admitted.Policy.Spec.ResourceBounds.Max[corev1.ResourceMemory]
+	_ = memory.String()
+	admitted.Policy.Spec.ResourceBounds.Max[corev1.ResourceMemory] = memory
+	if !admitted.SameAuthority(fresh) {
+		t.Fatal("an unchanged policy revoked the grant")
 	}
 }

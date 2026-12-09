@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 )
@@ -16,13 +17,15 @@ import (
 // remote work catalogue. It cannot select a different origin or arbitrary path.
 func (c *Client) CallOwner(ctx context.Context, action string, input, output any) error {
 	switch action {
-	case "run", "info", "list", "begin", "claim", "cancel", "recover":
+	case "run", "info", "list", "begin", "claim", "cancel", "recover", "stop", "resume", "remove":
 	default:
 		return errors.New("profile: unsupported owner action")
 	}
 	limit := metadataLimit
 	if action == "run" {
-		limit += agentprofile.EncodedArchiveBytes
+		// A submission carries the caller's profile and, from the home
+		// principal, may carry an uploaded workspace up to the checkpoint limit.
+		limit += agentprofile.EncodedArchiveBytes + (c.maxCheckpoint+2)/3*4
 	}
 	b, err := json.Marshal(input)
 	if err != nil || int64(len(b)) > limit {
@@ -34,11 +37,12 @@ func (c *Client) CallOwner(ctx context.Context, action string, input, output any
 	}
 	r.Header.Set(headerAuthorization, bearerPrefix+c.token)
 	r.Header.Set(headerContentType, jsonMedia)
-	response, err := c.http.Do(r)
+	response, release, err := c.do(r, ownerWait(action))
 	if err != nil {
 		return fmt.Errorf("%s: %w", OwnerOutcomeMessage(CodeUnavailable),
 			&RemoteError{Code: CodeUnavailable, Transport: err})
 	}
+	defer release()
 	defer func() { _ = response.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(response.Body, c.maxBody+1))
 	if err != nil || int64(len(data)) > c.maxBody {
@@ -65,6 +69,89 @@ func (c *Client) CallOwner(ctx context.Context, action string, input, output any
 	return nil
 }
 
+// ownerWait is how long an owner action may take on the executor: a stop, or
+// a recovery that continues one, as long as a placement stop; a cancellation
+// as long as an abort. It is zero for a short action.
+func ownerWait(action string) time.Duration {
+	switch action {
+	case "stop", "recover":
+		return stopWait
+	case "cancel":
+		return abortWait
+	}
+	return 0
+}
+
+// OpenOwnerAttachment attaches to an interactive session the remote work
+// owner runs: it sends the envelope naming the session, then frames, which
+// must be native terminal input frames, and returns the terminal's output
+// frames once the owner admits the attachment. The owner finds the session's
+// visit itself, so the caller never sends a launch. Closing the returned
+// reader ends the attachment; the session keeps running.
+func (c *Client) OpenOwnerAttachment(ctx context.Context, id string, frames io.Reader) (io.ReadCloser, error) {
+	if frames == nil {
+		return nil, errors.New("profile: invalid attachment")
+	}
+	envelope, err := json.Marshal(struct {
+		ID string `json:"id"`
+	}{ID: id})
+	if err != nil || int64(len(envelope))+1 > metadataLimit {
+		return nil, errors.New("profile: invalid attachment envelope")
+	}
+	envelope = append(envelope, '\n')
+	body := &attachmentBody{Reader: io.MultiReader(bytes.NewReader(envelope), newFrameReader(frames))}
+	body.closer, _ = frames.(io.Closer)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/work/attach", body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set(headerAuthorization, bearerPrefix+c.token)
+	req.Header.Set(headerContentType, jsonMedia)
+	// An attachment lasts as long as the user stays; the transport still
+	// bounds the wait for the owner's answer.
+	client := *c.http
+	client.Timeout = 0
+	resp, err := client.Do(req)
+	if err != nil {
+		_ = body.Close()
+		return nil, fmt.Errorf("%s: %w", OwnerOutcomeMessage(CodeUnavailable),
+			&RemoteError{Code: CodeUnavailable, Transport: err})
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer func() { _ = resp.Body.Close(); _ = body.Close() }()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, metadataLimit+1))
+		var failure struct {
+			Error Code `json:"error"`
+		}
+		if err == nil && int64(len(data)) <= metadataLimit && strictDecode(data, &failure) == nil &&
+			ownerErrorStatus(failure.Error, resp.StatusCode) {
+			return nil, ownerFailure(failure.Error, resp.StatusCode)
+		}
+		code := CodeUnavailable
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			code = CodeDenied
+		}
+		return nil, ownerFailure(code, resp.StatusCode)
+	}
+	output, write := io.Pipe()
+	go func() { _ = write.CloseWithError(CopyTerminalOutput(resp.Body, write)) }()
+	return &ownerAttachment{PipeReader: output, response: resp.Body, body: body}, nil
+}
+
+// ownerAttachment is an admitted attachment's output; closing it ends both
+// directions.
+type ownerAttachment struct {
+	*io.PipeReader
+	response io.Closer
+	body     io.Closer
+}
+
+func (a *ownerAttachment) Close() error {
+	_ = a.response.Close()
+	_ = a.body.Close()
+	return a.PipeReader.Close()
+}
+
 func ownerFailure(code Code, status int) error {
 	return fmt.Errorf("%s: %w", OwnerOutcomeMessage(code), &RemoteError{Code: code, Status: status})
 }
@@ -82,11 +169,30 @@ func OwnerOutcomeMessage(code Code) string {
 		return "Work execution expired; inspect retained status before submitting fresh work"
 	case CodeUnsupported:
 		return "Work continuity is incompatible; check harness support and the retained checkpoint before retrying"
+	case CodeSessionsFull:
+		return "Remote executor full: it keeps its maximum number of sessions; remove sessions you no longer need " +
+			"with \"sproozi rm ID --remote\", then retry"
+	case CodeRetentionFull:
+		return "Remote executor full: what it keeps, plus the room its unfinished sessions and this request may " +
+			"still need, would exceed its retainedBytes; remove sessions you no longer need with " +
+			"\"sproozi rm ID --remote\", stop running ones, or raise retainedBytes, then retry"
+	case CodeExecutionsFull:
+		return "This session has run its maximum number of executions, so it cannot be resumed again there; " +
+			"bring it to this machine with \"sproozi pull ID\", or start new work"
+	case CodeOperationsFull:
+		return "This session has used its maximum number of stop and resume operations; cancel it, or bring it " +
+			"to this machine with \"sproozi pull ID\" once it is stopped"
 	default:
 		return "Work owner unavailable; restore connectivity or owner storage, then inspect status and retry with the same operation UUID"
 	}
 }
 
+// ownerErrorStatus accepts a work outcome; turn_pending is a placement stop's
+// answer only, so the owner never uses it, and only the owner answers that
+// it is full.
 func ownerErrorStatus(code Code, status int) bool {
-	return errorResponse(response{Error: code}, status)
+	if OwnerFull(code) {
+		return status == http.StatusInsufficientStorage
+	}
+	return code != CodeTurnPending && errorResponse(response{Error: code}, status)
 }

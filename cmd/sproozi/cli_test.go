@@ -1,4 +1,3 @@
-//nolint:goconst // Keep independent literal behavior expectations.
 package main
 
 import (
@@ -16,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
@@ -33,7 +34,7 @@ func runCLI(args ...string) (int, string, string) {
 
 // writeTestConfig writes the smallest configuration commands accept, as an
 // installation when installed is set, with the named clusters.
-func writeTestConfig(t *testing.T, root string, installed bool) string {
+func writeTestConfig(t *testing.T, root string, installed bool) {
 	t.Helper()
 	if err := privatefs.EnsureDir(root); err != nil {
 		t.Fatal(err)
@@ -50,7 +51,6 @@ func writeTestConfig(t *testing.T, root string, installed bool) string {
 			t.Fatal(err)
 		}
 	}
-	return path
 }
 
 // shortTempDir is a private directory whose control socket path fits the
@@ -162,16 +162,14 @@ func TestCommandHelpListsVisibleFlagsOnce(t *testing.T) {
 
 // A command line that cannot run as written exits 2 before reading anything.
 func TestUsageErrorsExitTwoBeforeReadingAnything(t *testing.T) {
-	t.Setenv("SPROOZI_ROOT", filepath.Join(t.TempDir(), "absent"))
+	t.Setenv("SPROOZI_ROOT", filepath.Join(testutil.PrivateDir(t), "absent"))
 	for want, args := range map[string][]string{
 		`unknown command "stat"; did you mean "status"?`:            {"stat"},
 		`unknown command "start"`:                                   {"start"},
 		"sessions does not accept --jsn; did you mean --json?":      {"ls", "--jsn"},
-		"--harness must be codex, claude-code or copilot":           {"run", "--harness", "bogus"},
+		"--harness must be " + harness.ManagedKindList():            {"run", "--harness", "bogus"},
 		"status needs a session ID":                                 {"status"},
 		"--task applies only to a --remote run":                     {"run", "--task", "x"},
-		"give --repository NAME instead of PATH":                    {"run", "--remote", "repo", "--task", "x"},
-		"a --remote run needs --task TEXT or --task-file FILE":      {"run", "--remote"},
 		"a --remote run does not take agent arguments":              {"run", "--context", "c", "--task", "x", "--", "-x"},
 		"move needs --local (to this machine) or --remote":          {"move", "abc"},
 		"move needs --local (to this machine) or --remote (to a":    {"move", "abc", "--local", "--context", "c"},
@@ -221,7 +219,7 @@ func TestParseOperandsAndAgentArguments(t *testing.T) {
 }
 
 func TestVersionNeedsNoInstallation(t *testing.T) {
-	t.Setenv("SPROOZI_ROOT", filepath.Join(t.TempDir(), "absent"))
+	t.Setenv("SPROOZI_ROOT", filepath.Join(testutil.PrivateDir(t), "absent"))
 	for _, args := range [][]string{{"version"}, {"--version"}, {"-v"}} {
 		if code, out, _ := runCLI(args...); code != 0 || out != sourceBuildLine+"\n" {
 			t.Fatalf("%v exited %d: %q", args, code, out)
@@ -278,6 +276,36 @@ func TestStatusTextNamesThisMachineLocal(t *testing.T) {
 	}
 }
 
+// A session stopped at its deadline reads as kept, not as a crashed agent.
+func TestStatusTextNamesADeadlineStop(t *testing.T) {
+	id := uuid.NewString()
+	s := home.Status{ID: id, Harness: "claude-code", Phase: "retained", Placement: localName,
+		Exit: &session.Exit{Code: 1, Deadline: true}}
+	for action, want := range map[string]string{
+		cmdStatus: "Stopped    at its deadline", cmdStop: "had already stopped at its deadline",
+	} {
+		if text := statusText(action, s, false); !strings.Contains(text, want) || strings.Contains(text, "code 1") {
+			t.Errorf("%s: %q lacks %q or names the exit code", action, text, want)
+		}
+	}
+}
+
+// A harness its supervisor stopped reads as kept, not as a crashed agent.
+func TestStatusTextNamesASupervisorStop(t *testing.T) {
+	for cause, want := range map[harness.NativeExitCause]string{
+		harness.NativeExitTerminated: "its container was stopped", harness.NativeExitFailed: "after a graceful stop failed",
+	} {
+		s := home.Status{ID: uuid.NewString(), Harness: "codex", Phase: "retained", Placement: localName,
+			Exit: &session.Exit{Code: 137, Cause: cause}}
+		if text := statusText(cmdStatus, s, false); !strings.Contains(text, want) || strings.Contains(text, "code 137") {
+			t.Errorf("%s: %q lacks %q or names the exit code", cause, text, want)
+		}
+		if text := statusText(cmdStop, s, false); strings.Contains(text, "code 137") {
+			t.Errorf("%s stop: %q names the exit code", cause, text)
+		}
+	}
+}
+
 // sessions prints a table, or one JSON document, naming this machine local.
 func TestSessionsListsThisMachineAsLocal(t *testing.T) {
 	id := uuid.NewString()
@@ -312,13 +340,13 @@ func TestSessionsNeverStartsTheService(t *testing.T) {
 		"start it too)\n" {
 		t.Fatalf("exited %d: %q %q", code, out, stderr)
 	}
-	if _, err := os.Stat(filepath.Join(root, "service.pid")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, "logs", "service.log")); !os.IsNotExist(err) {
 		t.Fatal("sessions started the service")
 	}
 }
 
 func TestMissingInstallationNamesInit(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "absent")
+	root := filepath.Join(testutil.PrivateDir(t), "absent")
 	code, _, stderr := runCLI("status", "abcd", "--root", root)
 	if code != 1 || !strings.Contains(stderr, "no Sproozi installation at "+root+`; run "sproozi init"`) {
 		t.Fatalf("exited %d: %q", code, stderr)
@@ -346,7 +374,8 @@ func TestSessionPrefixesAndRetryHints(t *testing.T) {
 		retry    bool
 	}{
 		{home.Response{Error: "no session " + id + " on this machine", UnknownSession: true},
-			"no session " + id + ` on this machine; "sproozi ls" lists sessions`, false},
+			"no session " + id + ` on this machine; "sproozi ls" lists sessions, and a session in a cluster needs ` +
+				"--remote or --context", false},
 		{home.Response{Error: "home: session is not stopped", Rejected: true}, "session is not stopped", false},
 		{home.Response{Error: "home: docker fixed operation failed"}, "docker fixed operation failed", true},
 	} {
@@ -356,6 +385,21 @@ func TestSessionPrefixesAndRetryHints(t *testing.T) {
 			strings.Contains(stderr, "home:") {
 			t.Errorf("%+v exited %d: %q", tc.response, code, stderr)
 		}
+	}
+}
+
+// A cancel the service refused because a resume recorded the execution
+// meanwhile did nothing, so the CLI gives no outcome-unknown hint.
+func TestRefusedCancelOfARecordedExecutionHasNoRetryHint(t *testing.T) {
+	id, execution := uuid.NewString(), uuid.NewString()
+	socket, _ := fakeService(t, func(r home.Request) home.Response {
+		return home.Response{Error: "home: session " + id + " now records execution " + execution +
+			"; run the cancellation again", Rejected: true}
+	})
+	code, _, stderr := runCLI("cancel", execution, testSocketFlag, socket)
+	if code != 1 || !strings.Contains(stderr, "now records execution "+execution) ||
+		strings.Contains(stderr, "outcome is unknown") || strings.Contains(stderr, "--operation") {
+		t.Fatalf("exited %d: %q", code, stderr)
 	}
 }
 
@@ -511,7 +555,7 @@ func TestSourceBuildsReportTheirCommit(t *testing.T) {
 // With --json, an error is one JSON object on standard error with the next
 // step; flags given before the command work.
 func TestJSONErrorsAndFlagsBeforeTheCommand(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "absent")
+	root := filepath.Join(testutil.PrivateDir(t), "absent")
 	code, out, stderr := runCLI("--json", "ls", "--root", root)
 	var reply struct {
 		Error, Next string
@@ -559,7 +603,7 @@ func TestRetryHintsRepeatTheSameRequest(t *testing.T) {
 	})
 	hinted := regexp.MustCompile(`repeat the command with ((?:--id \S+ )?--operation \S+)`)
 	last := func() home.Request { return (*requests)[len(*requests)-1] }
-	repo := t.TempDir()
+	repo := testutil.PrivateDir(t)
 	for _, args := range [][]string{{"run", repo, "-d"}, {"stop", id}, {"resume", id, "-d"}, {"cancel", id},
 		{"move", id, "--local"}} {
 		_, _, stderr := runCLI(append(args, testSocketFlag, socket)...)
@@ -599,7 +643,7 @@ func TestDocumentationPathsBecomeLinks(t *testing.T) {
 		!strings.Contains(got, "("+docURL("docs/guides/install.md")+")") {
 		t.Fatalf("links: %s", got)
 	}
-	if line := detachedLine(uuid.Nil.String()); !strings.Contains(line, "sproozi attach 00000000") {
+	if line := detachedLine(uuid.Nil.String(), ""); !strings.Contains(line, "sproozi attach 00000000") {
 		t.Fatalf("detached line: %s", line)
 	}
 }

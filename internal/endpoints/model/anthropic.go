@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"mime"
 	"net/http"
 	"strings"
 )
@@ -35,7 +34,7 @@ func validateAnthropicRequest(r *http.Request, body []byte, costCapped bool) err
 	if json.Unmarshal(request["model"], &model) != nil || strings.TrimSpace(model) == "" {
 		return fmt.Errorf("anthropic: model is required")
 	}
-	maxTokens, err := anthropicCount(request["max_tokens"], true)
+	maxTokens, err := anthropicCount(request[maxTokensField], true)
 	if err != nil || maxTokens <= 0 {
 		return fmt.Errorf("positive Anthropic max_tokens is required")
 	}
@@ -72,7 +71,7 @@ func validateAnthropicRequest(r *http.Request, body []byte, costCapped bool) err
 		for _, tool := range tools {
 			if rawType, present := tool["type"]; present {
 				var toolType string
-				if json.Unmarshal(rawType, &toolType) != nil || toolType != "custom" {
+				if json.Unmarshal(rawType, &toolType) != nil || toolType != customToolType {
 					return fmt.Errorf("anthropic: server tools have no administrator pricing")
 				}
 			}
@@ -169,14 +168,8 @@ func validateAnthropicCacheBlocks(raw json.RawMessage) error {
 	return nil
 }
 
-func decodeAnthropicUsage(body []byte, streaming bool, contentType string) (anthropicUsage, error) {
-	if streaming {
-		mediaType, _, err := mime.ParseMediaType(contentType)
-		if strings.TrimSpace(contentType) != "" && (err != nil || mediaType != eventStreamMediaType) {
-			return anthropicUsage{}, fmt.Errorf("unsupported Anthropic streaming response")
-		}
-		return decodeAnthropicStream(body)
-	}
+// decodeAnthropicUsage reads the usage of a whole Messages JSON response.
+func decodeAnthropicUsage(body []byte) (anthropicUsage, error) {
 	var message anthropicMessage
 	if err := json.Unmarshal(body, &message); err != nil {
 		return anthropicUsage{}, fmt.Errorf("invalid Anthropic response")
@@ -196,7 +189,7 @@ type anthropicMessage struct {
 }
 
 func (m anthropicMessage) valid() bool {
-	return m.Type == "message" && m.Role == "assistant" && strings.TrimSpace(m.Model) != ""
+	return m.Type == messageType && m.Role == "assistant" && strings.TrimSpace(m.Model) != ""
 }
 
 func validAnthropicStopReason(reason string) bool {
@@ -267,20 +260,6 @@ func totalAnthropicUsage(usage anthropicUsage) (anthropicUsage, error) {
 	return usage, nil
 }
 
-func decodeAnthropicStream(body []byte) (anthropicUsage, error) {
-	normalized := bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
-	if !bytes.HasSuffix(normalized, []byte("\n\n")) || bytes.Contains(normalized, []byte("\r")) {
-		return anthropicUsage{}, fmt.Errorf("truncated Anthropic event stream")
-	}
-	var stream anthropicStream
-	for frame := range bytes.SplitSeq(normalized, []byte("\n\n")) {
-		if err := stream.next(frame); err != nil {
-			return anthropicUsage{}, err
-		}
-	}
-	return stream.finish()
-}
-
 type anthropicPhase uint8
 
 const (
@@ -299,8 +278,6 @@ type anthropicStream struct {
 	fields  map[string]json.RawMessage
 	phase   anthropicPhase
 	visible int64
-	// delta is set once message_delta has reported exact output usage.
-	delta bool
 }
 
 // next validates one frame, normalized to LF line endings.
@@ -341,7 +318,7 @@ func (s *anthropicStream) next(frame []byte) error {
 		if err != nil {
 			return err
 		}
-		s.usage, s.delta = updated, true
+		s.usage = updated
 		if event.Delta.StopReason != "" {
 			if !validAnthropicStopReason(event.Delta.StopReason) {
 				return fmt.Errorf("invalid Anthropic stop reason")
@@ -368,6 +345,11 @@ func (s *anthropicStream) next(frame []byte) error {
 func (s *anthropicStream) started() bool { return s.phase != anthropicBeforeMessage }
 
 func (s *anthropicStream) stopped() bool { return s.phase == anthropicStoppedMessage }
+
+// stoppedOutput reports whether a message_delta with a stop_reason has
+// reported the call's whole output. An earlier message_delta reports only the
+// output so far.
+func (s *anthropicStream) stoppedOutput() bool { return s.phase >= anthropicCompletedMessage }
 
 func (s *anthropicStream) finish() (anthropicUsage, error) {
 	if s.phase != anthropicStoppedMessage {

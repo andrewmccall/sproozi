@@ -1,4 +1,3 @@
-//nolint:goconst // Command lines in tests use literal flags to show the public interface.
 package main
 
 import (
@@ -15,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func TestImagesBuildRejectsAmbiguousRequests(t *testing.T) {
@@ -37,7 +38,7 @@ func TestImagesBuildWithoutInstallation(t *testing.T) {
 	if isWindows() {
 		t.Skip("fake Docker uses a POSIX shell")
 	}
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	log := filepath.Join(dir, "docker.log")
 	// Capture the real CLI invocation, including its working directory. The
 	// source tree is the repository; no installation or credentials exist.
@@ -89,7 +90,7 @@ func TestImagesBuildWithoutInstallation(t *testing.T) {
 }
 
 func TestImagesBuildRejectsMismatchedRelease(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	writeSourceTree(t, dir, nil)
 	previous := build
 	t.Cleanup(func() { build = previous })
@@ -189,7 +190,7 @@ func serveRelease(t *testing.T, bundle []byte, checksum string) {
 
 func fakeDocker(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	log := filepath.Join(dir, "docker.log")
 	script := "#!/bin/sh\npwd > \"$BUILD_LOG\"\ncat release.json >> \"$BUILD_LOG\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil {
@@ -279,7 +280,7 @@ func TestInstalledSourceFollowsPackageLayout(t *testing.T) {
 	setVersion(t, "0.2.0")
 	// Homebrew links PREFIX/bin/sproozi to Cellar/sproozi/VERSION/bin/sproozi
 	// and installs the release source in Cellar/sproozi/VERSION/share/sproozi.
-	root := t.TempDir()
+	root := testutil.PrivateDir(t)
 	keg := filepath.Join(root, "Cellar", "sproozi", "0.2.0")
 	exe := filepath.Join(keg, "bin", "sproozi")
 	writeSourceTree(t, filepath.Join(keg, "share", "sproozi"), []byte(`{"version":"0.2.0"}`))

@@ -2,7 +2,7 @@
 
 Start with `AGENTS.md`: it maps the code and lists the checks each kind of
 change needs. You need Go 1.26 or later, Make and Python 3; some checks also
-need Docker. Lint runs with Go 1.26.10 whatever Go you have installed
+need Docker. Lint runs with Go 1.26.11 whatever Go you have installed
 (`LINT_TOOLCHAIN` in the Makefile); the go command downloads it once.
 
 Run the narrowest check that covers your change before opening it. The
@@ -17,6 +17,12 @@ reached the upstream service.
 
 ## Workflow
 
+Use the [issue forms](https://github.com/andrewmccall/sproozi/issues/new/choose)
+for bugs, feature requests, documentation problems and questions. Bug reports
+ask for the Sproozi version, placement, harness and a reproduction; add redacted
+configuration and diagnostics where useful. Report vulnerabilities through the
+[security policy](SECURITY.md).
+
 1. **Open an issue first for anything larger than a fix.** Say what you want to
    change and why; a change to a trust boundary, an API field or a harness
    needs an ADR (see [`docs/adr/README.md`](docs/adr/README.md)).
@@ -25,13 +31,17 @@ reached the upstream service.
    package's tests, run `go test` on its path, for example
    `go test ./internal/controller/`. Envtest packages need
    `make setup-envtest` once.
-4. **Write the commit message as a sentence** saying what changed, for example
-   "Bound the audit fields a sandbox controls". For a breaking change, add a
-   `BREAKING CHANGE:` footer to the body that says what operators must do; the
-   release notes publish that text, and a release that changes the API or the
-   install without one is refused (see
-   [releases](docs/contributing/releases.md#versioning-and-compatibility)).
-5. **Open the pull request** with the template: what changed, which gates ran,
+4. **Write commit messages as sentences** saying what changed, for example
+   "Bound the audit fields a sandbox controls".
+5. **Give the pull request a conventional title**, `type(scope): summary`, for
+   example `fix(gateway): refuse an unsigned request`, with a `!` before the
+   colon for a breaking change. The title becomes the merge commit's subject,
+   from which release-please picks the version and writes the release notes.
+   When the change touches `api/`, `config/` or `examples/`, put either
+   `BREAKING CHANGE: <what operators must do>` or `Breaking-Change: none` on a
+   line of its own in the description. CI checks both (see
+   [releases](docs/contributing/releases.md#title-every-pull-request)).
+6. **Open the pull request** with the template: what changed, which gates ran,
    which docs and ADRs changed. CI runs the tests, lint, `verify-deps` and the
    Kind e2e.
 
@@ -52,7 +62,7 @@ issues that are deferred or declined, with the reason for each.
   write nor fetch arbitrary URLs, then check your policy against the server
   with `python3 hack/mcp-tools.py URL --policy DIR/agentpolicy.yaml` and run
   `make verify-mcp`. The example is for review only: an installation registers
-  a server in its `sproozi-mcp-servers` ConfigMap, and a local Codex or Copilot session in
+  a server in its `sproozi-mcp-servers` ConfigMap, and a local session in
   `config.json`'s `gateway.mcpRegistryFile` and `gateway.mcpPolicy`.
   [Configured MCP](docs/reference/configured-mcp.md) explains each file. A
   review-only example needs no other doc change.

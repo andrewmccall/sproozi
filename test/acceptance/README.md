@@ -112,9 +112,9 @@ calls and capability/budget denials through the deployed gateway.
 Persistent Hermes tests must cover native chat and scheduled task submission,
 exact-request retries, UID-bound status and cancellation, retained answers, PVC
 restart and direct-network restrictions. Multiple jobs must run concurrently,
-or queue under a concurrency cap, without the coordinator counting as an active
+or queue under a concurrency cap, without the persistent assistant counting as an active
 run. Worker budgets must remain separate from
-coordinator inference.
+persistent assistant inference.
 
 Provider-authentication changes need callback and identity validation, private
 storage, refresh serialization, persistence retry and stale-writer rejection.
@@ -137,6 +137,13 @@ after a lost reply must not create another session or transfer. Resume must keep
 the native conversation ID while creating a new execution, allocation, deadline
 and current grant. Earlier usage records must remain unchanged. Delayed stop,
 move and cancel requests must not affect a later execution.
+
+An execution its owner starts without a deadline (`--max-duration none`, or a
+home without `maxDuration`) must run, attach, move, quiesce and stop like any
+other and never count as expired; an agent that crashes must not be recorded as
+a deadline stop. A remote executor with `maxDuration`, or a policy with
+`maxExecutionDuration`, must deny it. A set deadline must stop work at the same
+instant everywhere.
 
 Project tests must cover membership, filtering, capability narrowing and separate
 local approval tied to the source installation. Imported Project labels cannot

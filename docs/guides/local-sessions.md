@@ -87,15 +87,23 @@ its own copy.
 
 `run` prints the session ID and opens the agent's terminal. Press Ctrl-] to
 detach; Ctrl-C reaches the agent. Detaching prints the session ID and the next
-commands, and leaves the agent running until its deadline: 30 minutes by
-default, set by `maxDuration` in `~/.sproozi/config.json`. `run -d` starts
+commands, and leaves the agent running until you stop it. A session has no
+deadline unless you give it one: `run --max-duration 8h` for this session, or
+`maxDuration` in `~/.sproozi/config.json` for every session that does not
+choose. The session keeps its choice when resumed; `resume --max-duration`
+changes it, and `--max-duration none` removes it. A deadline is wall-clock
+time, so time the computer spends asleep counts. At the deadline the agent
+stops and the session is `retained`; `sproozi resume` continues it with a
+new deadline, from the last checkpoint. Codex and Copilot keep a turn they
+completed. Claude Code keeps only what a `sproozi stop` before the deadline
+saved, so stop it yourself to keep its latest conversation. `run -d` starts
 without opening the terminal.
 
 ```sh
 sproozi ls            # list sessions
 sproozi attach 3f2b   # open its terminal again: the start of the ID is enough
 sproozi stop 3f2b     # stop after the current turn; ls then shows it as retained
-sproozi resume 3f2b   # carry on later and reconnect (-d skips that), with a new deadline
+sproozi resume 3f2b   # carry on later and reconnect (-d skips that); a deadline starts again
 sproozi rm 3f2b       # delete a stopped session and its saved work
 ```
 
@@ -172,12 +180,15 @@ outside Sproozi:
 - **Codex:** choose to sign in with ChatGPT using a device code, open the page
   it shows and enter the code. The browser sign-in that returns to
   `localhost` can't reach the container.
-- **Copilot:** type `/login` and follow GitHub's device-code steps.
+- **Copilot:** type `/login` and choose **Sign in with a device code**. The
+  browser flow returns to `127.0.0.1` inside the container, which your host
+  browser cannot reach. If you selected it, cancel and choose device code.
 
 The agent keeps its sign-in in a [login store](../../GLOSSARY.md#login-store),
 a Docker volume named after your installation, the agent and the login. Every
-session of that login shares it: a sign-in, refresh or sign-out in one session
-reaches the others within about a second. Sproozi never copies a sign-in from
+session of that login shares it: a sign-in or refresh in one session reaches
+the others within about two seconds, and a sign-out within about four.
+Sproozi never copies a sign-in from
 your own machine.
 The gateway forwards the sign-in to the provider, still counts every model
 call against the session's budget, and refuses ChatGPT's own plugins and
@@ -221,7 +232,8 @@ the profile and reports files no agent reads.
 ## Check and maintain the installation
 
 `sproozi doctor` checks the installation without changing it and names the next
-step for anything that fails.
+step for anything that fails. It reports every setting that would stop
+`sproozi service run`, for each harness.
 
 | Task | Command |
 | --- | --- |
@@ -232,11 +244,13 @@ step for anything that fails.
 | Stop or start the service | `sproozi service stop`, `sproozi service start` |
 | See certificate expiry and renewal | `sproozi certificates status` |
 
+`credentials set` checks a new key with the provider before storing it, unless
+`--skip-credential-check` is given; a key the provider refuses is not saved.
 The gateway reads keys only when it starts. `credentials set` restarts the
 service when no session is running; otherwise it says it keeps the previous key
 until the sessions stop. `service stop` refuses while sessions run; stop or
 cancel them first, or use `--leave-running` to let them run on until their
-deadlines.
+deadlines, or until stopped when they have none.
 
 The service renews its certificate and rotates its certificate authority by
 itself. `sproozi certificates replace-ca` is only for a lost or compromised
@@ -254,7 +268,7 @@ has the details.
 | `network: no host address is reachable from the worker network` | A firewall may block the gateway port; choose another with `--port`. |
 | `registry: pull failed` | Check registry access, or build the image with `--build SOURCE_DIRECTORY` from a release source bundle or checkout. |
 | `image: … does not provide helper contract` | The image belongs to another Sproozi release. Use the release image or rebuild. |
-| `provider: the provider rejected the credential` | Replace the key with `sproozi credentials set`. |
+| `provider: the provider rejected the credential` | From `init` or `credentials set`, the new key was not saved and the stored one is unchanged: check the key and run the command again. From `doctor --check-provider`, replace the stored key with `sproozi credentials set`. |
 | `Not logged in · Please run /login` in Claude Code | Type `/login` in the session; see [The agent's own sign-in](#the-agents-own-sign-in). |
 | `the harness sent no provider credential; sign the harness in to its model provider` | The agent has no sign-in yet. Sign in inside the session. |
 | `workspace: the repository has no commits` | Make a first commit, then `sproozi run` again. |
@@ -276,9 +290,11 @@ has the details.
   not isolation between untrusted users or agents.
 - The background service controls Docker. Anyone who controls your account or
   Docker engine controls Sproozi too.
-- Token allowances are accounting limits, not a guarantee against provider
-  spend. The monetary allowance is unbounded unless you configure pricing and a
-  bound.
+- Sessions have no model token limit by default: the gateway counts usage but
+  stops nothing, and the provider bills you directly. Set one in
+  `allowances.model.inference` ([defaults](../reference/local-installation.md#defaults)).
+  A limit is an accounting limit, not a guarantee against provider spend. The
+  monetary allowance is unbounded unless you configure pricing and a bound.
 
 ## Remove the installation
 

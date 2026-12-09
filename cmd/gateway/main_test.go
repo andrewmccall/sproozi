@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -29,9 +31,12 @@ import (
 	"github.com/andrewmccall/sproozi/internal/endpoints/destination"
 	mcpgateway "github.com/andrewmccall/sproozi/internal/endpoints/mcp"
 	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	modelauthkube "github.com/andrewmccall/sproozi/internal/modelauth/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -52,7 +57,7 @@ func validGatewayEnvironment(t *testing.T) {
 	t.Helper()
 	t.Setenv("MCP_SERVERS_PATH", "")
 	t.Setenv("ANTHROPIC_API_KEY", "")
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
 	// A matching certificate/key pair is sufficient for tls.LoadX509KeyPair;
 	// certificate contents need not be trusted during configuration loading.
@@ -312,25 +317,25 @@ func TestLoadStartupConfigFailsClosedBeforeListener(t *testing.T) {
 		"GitHub app id":     func(t *testing.T) { t.Setenv("GITHUB_APP_ID", "not-an-id") },
 		"GitHub app material": func(t *testing.T) {
 			t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH",
-				filepath.Join(t.TempDir(),
+				filepath.Join(testutil.PrivateDir(t),
 					"missing"))
 		},
 
-		"egress profiles": func(t *testing.T) { t.Setenv("EGRESS_PROFILES_PATH", filepath.Join(t.TempDir(), "missing")) },
+		"egress profiles": func(t *testing.T) { t.Setenv("EGRESS_PROFILES_PATH", missingFile(t)) },
 		"TLS certificate": func(t *testing.T) {
 			t.Setenv("SPROOZI_GATEWAY_CERT_FILE",
-				filepath.Join(t.TempDir(),
+				filepath.Join(testutil.PrivateDir(t),
 					"missing"))
 		},
 
 		"TLS key": func(t *testing.T) {
 			t.Setenv("SPROOZI_GATEWAY_KEY_FILE",
-				filepath.Join(t.TempDir(),
+				filepath.Join(testutil.PrivateDir(t),
 					"missing"))
 		},
 
 		"inspection host": func(t *testing.T) { t.Setenv("SPROOZI_ENABLED_CAPABILITIES", "unknown") },
-		"model pricing":   func(t *testing.T) { t.Setenv("MODEL_PRICING_PATH", filepath.Join(t.TempDir(), "missing")) },
+		"model pricing":   func(t *testing.T) { t.Setenv("MODEL_PRICING_PATH", missingFile(t)) },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -363,17 +368,17 @@ func TestStartupCredentialErrorsNameTheirSource(t *testing.T) {
 		"GitHub installation id": {func(t *testing.T) { t.Setenv("GITHUB_APP_INSTALLATION_ID", "") },
 			[]string{githubAppSource, "installation-id"}},
 		"GitHub private key": {func(t *testing.T) {
-			t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", filepath.Join(t.TempDir(), "missing"))
+			t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", missingFile(t))
 		}, []string{githubAppSource, "private-key.pem"}},
 		"GitHub app id missing": {func(t *testing.T) { t.Setenv("GITHUB_APP_ID", "") },
 			[]string{"GITHUB_APP_ID is missing", githubAppSource, "app-id"}},
 		"GitHub private key missing": {func(t *testing.T) { t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", "") },
 			[]string{"private key is missing", githubAppSource, "private-key.pem"}},
-		"MCP registry": {func(t *testing.T) { t.Setenv("MCP_SERVERS_PATH", filepath.Join(t.TempDir(), "missing")) },
+		"MCP registry": {func(t *testing.T) { t.Setenv("MCP_SERVERS_PATH", missingFile(t)) },
 			[]string{"ConfigMap sproozi-system/sproozi-mcp-servers", "servers.json"}},
-		"egress profiles": {func(t *testing.T) { t.Setenv("EGRESS_PROFILES_PATH", filepath.Join(t.TempDir(), "missing")) },
+		"egress profiles": {func(t *testing.T) { t.Setenv("EGRESS_PROFILES_PATH", missingFile(t)) },
 			[]string{"ConfigMap sproozi-system/sproozi-egress-gateway-profiles", "profiles.json"}},
-		"model pricing": {func(t *testing.T) { t.Setenv("MODEL_PRICING_PATH", filepath.Join(t.TempDir(), "missing")) },
+		"model pricing": {func(t *testing.T) { t.Setenv("MODEL_PRICING_PATH", missingFile(t)) },
 			[]string{"ConfigMap sproozi-system/sproozi-model-gateway-pricing", "pricing.json"}},
 		"OpenAI key with newline": {func(t *testing.T) { t.Setenv("OPENAI_API_KEY", "model-secret\nsecond-line") },
 			[]string{"OPENAI_API_KEY is invalid", modelCredentialsSource, openAIKeyName, "single line"}},
@@ -422,7 +427,7 @@ func TestChatGPTStartupDoesNotRequireAPIKeyAndPinsPublicUpstream(t *testing.T) {
 func TestDisabledModulesDoNotRequireProviderCredentials(t *testing.T) {
 	validGatewayEnvironment(t)
 	t.Setenv("SPROOZI_ENABLED_CAPABILITIES", "kubernetes.read")
-	for _, key := range []string{"OPENAI_API_KEY",
+	for _, key := range []string{openAIKeyEnv,
 		"GITHUB_APP_ID",
 		"GITHUB_APP_INSTALLATION_ID",
 		"GITHUB_APP_PRIVATE_KEY_PATH",
@@ -452,7 +457,8 @@ func TestConfiguredDestinationRoutesAndSemanticPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &startupConfig{enabled: map[api.CapabilityKind]bool{api.CapabilityNetworkEgress: true}, profiles: profiles}
+	cfg := &startupConfig{host: defaultHost,
+		enabled: map[api.CapabilityKind]bool{api.CapabilityNetworkEgress: true}, profiles: profiles}
 	routes := composeDispatcher(cfg,
 		map[api.CapabilityKind]http.Handler{api.CapabilityNetworkEgress: http.NotFoundHandler()}, nil, nil)
 	if !routes.Allows("registry.example:8443") || routes.Allows("registry.example:443") {
@@ -460,6 +466,80 @@ func TestConfiguredDestinationRoutesAndSemanticPrecedence(t *testing.T) {
 	}
 	if routes.Allows("api.github.com:443") {
 		t.Fatal("disabled semantic service fell back to weaker egress")
+	}
+}
+
+// More inspected hosts than the transport serves are refused while the
+// startup configuration loads, with a message naming the limit, the count and
+// the ConfigMap that lists the destinations, not later by the transport with
+// a message that names none of them.
+func TestEgressDestinationsBeyondTheInspectedHostLimitAreRefusedAtStartup(t *testing.T) {
+	validGatewayEnvironment(t)
+	dir := testutil.PrivateDir(t)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: bigOne, DNSNames: []string{
+		defaultHost, "kubernetes.default.svc", "api.openai.com", "github.com", "api.github.com",
+		"pypi.org", "files.pythonhosted.org", "*.egress.example"}},
+		&x509.Certificate{SerialNumber: bigOne}, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+	if err := os.WriteFile(certFile, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SPROOZI_GATEWAY_CERT_FILE", certFile)
+	t.Setenv("SPROOZI_GATEWAY_KEY_FILE", keyFile)
+	withDestinations := func(n int) {
+		var entries []string
+		for i := range n {
+			// Two ports on one host are one inspected host.
+			entries = append(entries, fmt.Sprintf(`{"scheme":"https","host":"h%d.egress.example","port":443}`, i),
+				fmt.Sprintf(`{"scheme":"https","host":"h%d.egress.example","port":8443}`, i))
+		}
+		profiles := filepath.Join(dir, fmt.Sprintf("profiles-%d.json", n))
+		if err := os.WriteFile(profiles, []byte(`{"internal":[`+strings.Join(entries, ",")+`]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("EGRESS_PROFILES_PATH", profiles)
+	}
+	withDestinations(0)
+	cfg, err := loadStartupConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := proxytransport.MaxInspectedHosts - len(cfg.certificates)
+
+	withDestinations(room)
+	cfg, err = loadStartupConfig()
+	if err != nil {
+		t.Fatalf("%d destination hosts fill the limit exactly and must load: %v", room, err)
+	}
+	if _, err := proxytransport.New(proxytransport.Config{Certificates: cfg.certificates,
+		Authenticate: func(context.Context, string) (*gateway.ExecutionGrant, error) { return nil, nil },
+		Revalidate:   func(context.Context, *gateway.ExecutionGrant) error { return nil },
+		Handler:      http.NotFoundHandler(), AllowedAuthority: func(string) bool { return true }}); err != nil {
+		t.Fatalf("the transport must serve the hosts startup accepted: %v", err)
+	}
+
+	withDestinations(room + 1)
+	_, err = loadStartupConfig()
+	want := fmt.Sprintf("the gateway inspects at most %d hosts, but this configuration needs %d, %d of them "+
+		"destination hosts in key profiles.json of %s: list at most %d destination hosts there",
+		proxytransport.MaxInspectedHosts, proxytransport.MaxInspectedHosts+1, room+1, egressProfilesSource, room)
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
 	}
 }
 
@@ -480,7 +560,7 @@ func TestAnthropicStartupAndReservedRoute(t *testing.T) {
 	if _, ok := cfg.certificates["api.openai.com"]; ok {
 		t.Fatal("inactive OpenAI authority requires inspection")
 	}
-	routes := composeDispatcher(cfg, nil, nil, http.NotFoundHandler())
+	routes := composeDispatcher(cfg, nil, nil, testModelRoutes(cfg))
 	if !routes.Allows("api.anthropic.com:443") || routes.Allows("api.openai.com:443") {
 		t.Fatal("provider activation incorrect")
 	}
@@ -498,6 +578,51 @@ func TestAnthropicStartupAndReservedRoute(t *testing.T) {
 	}
 }
 
+const anthropicHost, openAIHost = "api.anthropic.com", "api.openai.com"
+
+// testModelRoutes are the provider routes main composes for cfg.
+func testModelRoutes(cfg *startupConfig) []modelgateway.ServedRoute {
+	return modelRoutes(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil)
+}
+
+// A gateway-held Anthropic key with no Copilot sign-in must still inspect
+// github.com, Copilot's sign-in host, for pull requests: git clones and pushes
+// there.
+func TestModelPruningKeepsHostsOtherCapabilitiesRoute(t *testing.T) {
+	validGatewayEnvironment(t)
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "anthropic-fixture-key")
+	t.Setenv("SPROOZI_ENABLED_CAPABILITIES", "kubernetes.read,model.inference,github.pull_request")
+	cfg, err := loadStartupConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"github.com", "api.github.com", anthropicHost} {
+		if _, ok := cfg.certificates[host]; !ok {
+			t.Fatalf("%s is not inspected", host)
+		}
+	}
+	routes := composeDispatcher(cfg, map[api.CapabilityKind]http.Handler{
+		api.CapabilityGitHubPullRequest: http.NotFoundHandler()}, nil, testModelRoutes(cfg))
+	if !routes.Allows("github.com:443") || !routes.Allows("api.github.com:443") {
+		t.Fatal("pull-request authorities are not routed")
+	}
+	for _, host := range []string{openAIHost, "api.individual.githubcopilot.com"} {
+		if _, ok := cfg.certificates[host]; ok {
+			t.Fatalf("%s is inspected without a credential or sign-in", host)
+		}
+	}
+
+	t.Setenv("SPROOZI_ENABLED_CAPABILITIES", "kubernetes.read,model.inference")
+	cfg, err = loadStartupConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.certificates["github.com"]; ok {
+		t.Fatal("github.com is inspected without pull requests or a Copilot sign-in")
+	}
+}
+
 func TestWorkloadModeForwardsEachHarnessSignIn(t *testing.T) {
 	validGatewayEnvironment(t)
 	t.Setenv("MODEL_AUTH_MODE", "workload")
@@ -512,23 +637,24 @@ func TestWorkloadModeForwardsEachHarnessSignIn(t *testing.T) {
 			t.Fatalf("%s is not inspected in workload mode", host)
 		}
 	}
-	openAI, anthropic, signedIn := modelHandlers(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil)
-	if openAI == nil || anthropic == nil {
+	routes := composeDispatcher(cfg, nil, nil, testModelRoutes(cfg))
+	if routes[openAIHost+":443"].Handler == nil || routes[anthropicHost+":443"].Handler == nil {
 		t.Fatal("both provider routes are enabled in workload mode")
 	}
-	handlers := map[api.CapabilityKind]http.Handler{api.CapabilityModelInference: openAI}
-	routes := composeDispatcher(cfg, handlers, nil, anthropic, signedIn)
-	for _, authority := range []string{"api.openai.com:443", "api.anthropic.com:443", "chatgpt.com:443"} {
-		if !routes.Allows(authority) || !routes[authority].ProviderCredential {
-			t.Fatalf("%s does not forward the harness's own credential", authority)
+	// One provider's routes forward one sign-in, so they name one provider.
+	for authority, provider := range map[string]string{"api.openai.com:443": modelgateway.ProviderOpenAI,
+		"chatgpt.com:443": modelgateway.ProviderOpenAI, "api.anthropic.com:443": modelgateway.ProviderAnthropic} {
+		if !routes.Allows(authority) || routes[authority].ProviderCredential != provider {
+			t.Fatalf("%s does not forward %s's own credential: %q", authority, provider,
+				routes[authority].ProviderCredential)
 		}
 	}
 	for _, authority := range []string{"auth.openai.com:443", "platform.claude.com:443"} {
-		if !routes.Allows(authority) || routes[authority].ProviderCredential {
+		if !routes.Allows(authority) || routes[authority].ProviderCredential != "" {
 			t.Fatalf("%s is not a sign-in relay", authority)
 		}
 	}
-	if routes["api.github.com:443"].ProviderCredential {
+	if routes["api.github.com:443"].ProviderCredential != "" {
 		t.Fatal("a non-model route was marked as carrying a provider credential")
 	}
 	// A provider with a gateway key keeps it; the other forwards each
@@ -538,10 +664,10 @@ func TestWorkloadModeForwardsEachHarnessSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openAI, anthropic, signedIn = modelHandlers(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil)
-	handlers = map[api.CapabilityKind]http.Handler{api.CapabilityModelInference: openAI}
-	routes = composeDispatcher(cfg, handlers, nil, anthropic, signedIn)
-	if routes["api.openai.com:443"].ProviderCredential || !routes["api.anthropic.com:443"].ProviderCredential ||
+	routes = composeDispatcher(cfg, nil, nil, testModelRoutes(cfg))
+	openAI := routes[openAIHost+":443"].Handler
+	if routes["api.openai.com:443"].ProviderCredential != "" ||
+		routes["api.anthropic.com:443"].ProviderCredential != modelgateway.ProviderAnthropic ||
 		routes.Allows("chatgpt.com:443") || !routes.Allows("platform.claude.com:443") {
 		t.Fatal("a mixed gateway forwarded the wrong provider's credential")
 	}
@@ -574,7 +700,7 @@ func TestGitHubAppAcceptsPKCS8PrivateKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "pkcs8.pem")
+	path := filepath.Join(testutil.PrivateDir(t), "pkcs8.pem")
 	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -660,14 +786,8 @@ func TestHealthServerAnswersOnlyReadiness(t *testing.T) {
 func TestModelClientBoundsOnlyResponseHeaders(t *testing.T) {
 	model := newModelClient()
 	transport, ok := model.Transport.(*http.Transport)
-	if ok && transport.Proxy != nil {
-		t.Fatal("model client must not use an ambient proxy")
-	}
 	if model.Timeout != 0 || !ok || transport.ResponseHeaderTimeout != proxytransport.MaxRequestDuration {
 		t.Fatalf("model client timeout %v, header timeout %v", model.Timeout, transport.ResponseHeaderTimeout)
-	}
-	if upstreamCallTimeout+proxytransport.ResponseMargin > proxytransport.MaxSessionLifetime {
-		t.Fatalf("upstream call timeout %v does not fit the inspected connection", upstreamCallTimeout)
 	}
 }
 
@@ -750,16 +870,13 @@ func TestGatewaySweepsBudgetLedgers(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go sweepLedgers(ctx, c, "budgets", time.Hour)
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		state, err := ledger.State(t.Context(), "idle")
-		if err == nil && state.UnitsUsed == 40 && state.ReservedUnits == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("expired lease not swept: state=%+v err=%v", state, err)
-		}
-		time.Sleep(10 * time.Millisecond)
+	var state budget.State
+	var err error
+	if !testutil.Eventually(10*time.Second, func() bool {
+		state, err = ledger.State(t.Context(), "idle")
+		return err == nil && state.UnitsUsed == 40 && state.ReservedUnits == 0
+	}) {
+		t.Fatalf("expired lease not swept: state=%+v err=%v", state, err)
 	}
 }
 
@@ -846,14 +963,15 @@ func TestGatewayPrunesLedgersOfDeletedRuns(t *testing.T) {
 	}
 }
 
-// Upstream clients carry injected credentials, so they ignore ambient proxy
-// settings and never follow redirects.
-func TestUpstreamClientIgnoresProxyAndRedirects(t *testing.T) {
+// Upstream clients use the gateway's proxy variables (ADR 0075) and never
+// follow redirects, which could carry an injected credential elsewhere.
+func TestUpstreamClientUsesTheProxyAndRefusesRedirects(t *testing.T) {
+	clearProxyVariables(t)
 	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
 	c := newUpstreamClient(time.Second)
 	transport, ok := c.Transport.(*http.Transport)
-	if !ok || transport.Proxy != nil {
-		t.Fatalf("transport = %#v, want no proxy", c.Transport)
+	if !ok || proxyFor(t, transport, "https://api.github.com/") != "http://proxy.invalid:3128" {
+		t.Fatalf("transport = %#v, want the environment's proxy", c.Transport)
 	}
 	if c.CheckRedirect == nil || c.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
 		t.Fatal("upstream client follows redirects")
@@ -895,30 +1013,65 @@ func TestCopilotHostsServeAForwardedSignInOrAGatewayToken(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		openAI, anthropic, signedIn := modelHandlers(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil)
-		git := http.NotFoundHandler()
-		handlers := map[api.CapabilityKind]http.Handler{api.CapabilityModelInference: openAI,
-			api.CapabilityGitHubPullRequest: git}
-		routes := composeDispatcher(cfg, handlers, nil, anthropic, signedIn)
+		handlers := map[api.CapabilityKind]http.Handler{api.CapabilityGitHubPullRequest: http.NotFoundHandler()}
+		routes := composeDispatcher(cfg, handlers, nil, testModelRoutes(cfg))
 		// Copilot's own sign-in runs GitHub's device flow on github.com as a
 		// path route; the rest of github.com stays the GitHub capability's.
 		login, _, _ := routes.Select("github.com:443", "/login/device/code")
-		if (login.Handler != nil && login.Capability == string(api.CapabilityModelInference)) != tc.forwards {
+		if (login.Handler != nil && login.Capability == api.CapabilityModelInference) != tc.forwards {
 			t.Fatalf("%s mode: Copilot's sign-in route %+v", tc.mode, login)
 		}
 		repository, _, _ := routes.Select("github.com:443", "/owner/repo.git/info/refs")
-		if routes["github.com:443"].Handler != nil && repository.Capability == string(api.CapabilityModelInference) {
+		if routes["github.com:443"].Handler != nil && repository.Capability == api.CapabilityModelInference {
 			t.Fatalf("%s mode: Copilot's sign-in took github.com's Git route", tc.mode)
 		}
+		// Copilot's plan hosts and account routes forward one GitHub sign-in,
+		// so they name one provider.
+		forwards := ""
+		if tc.forwards {
+			forwards = modelgateway.ProviderCopilot
+		}
 		for _, authority := range []string{"api.individual.githubcopilot.com:443", "api.business.githubcopilot.com:443"} {
-			if !routes.Allows(authority) || routes[authority].ProviderCredential != tc.forwards {
-				t.Fatalf("%s mode: %s allowed=%v forwards=%v", tc.mode, authority, routes.Allows(authority),
+			if !routes.Allows(authority) || routes[authority].ProviderCredential != forwards {
+				t.Fatalf("%s mode: %s allowed=%v forwards=%q", tc.mode, authority, routes.Allows(authority),
 					routes[authority].ProviderCredential)
 			}
 		}
-		if account, _, _ := routes.Select("api.github.com:443", "/copilot_internal/user"); account.Handler == nil ||
-			account.ProviderCredential != tc.forwards {
-			t.Fatalf("%s mode: Copilot's account route %+v", tc.mode, account)
+		for _, path := range []string{"/copilot_internal/user", "/copilot/mcp_registry", "/copilot/future/account"} {
+			account, _, _ := routes.Select("api.github.com:443", path)
+			if account.Handler == nil || account.ProviderCredential != forwards ||
+				account.Capability != api.CapabilityModelInference {
+				t.Fatalf("%s mode: Copilot's account route %s: %+v", tc.mode, path, account)
+			}
+		}
+		const refusal = `{"message":"MCP is restricted by organization policy"}`
+		calls := 0
+		registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			credential := tc.token
+			if tc.forwards {
+				credential = "gho_client"
+			}
+			if r.Method != http.MethodGet || r.URL.RequestURI() != "/copilot/mcp_registry" ||
+				r.Header.Get("Authorization") != "Bearer "+credential {
+				t.Errorf("registry request changed: %s %s", r.Method, r.URL.RequestURI())
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, refusal)
+		}))
+		account, _, _ := routes.Select("api.github.com:443", "/copilot/mcp_registry")
+		relay, ok := account.Handler.(*modelgateway.Relay)
+		if !ok {
+			t.Fatalf("registry request selected a different handler: %+v", account)
+		}
+		relay.UpstreamURL, relay.HTTPClient = registry.URL, registry.Client()
+		request := httptest.NewRequest(http.MethodGet, "https://api.github.com/copilot/mcp_registry", nil)
+		request.Header.Set("Authorization", "Bearer gho_client")
+		response := httptest.NewRecorder()
+		account.Handler.ServeHTTP(response, request)
+		registry.Close()
+		if response.Code != http.StatusForbidden || response.Body.String() != refusal || calls != 1 {
+			t.Fatalf("registry policy refusal changed: status=%d body=%s calls=%d", response.Code, response.Body.String(), calls)
 		}
 	}
 	t.Setenv("MODEL_AUTH_MODE", "api_key")
@@ -927,10 +1080,79 @@ func TestCopilotHostsServeAForwardedSignInOrAGatewayToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openAI, anthropic, signedIn := modelHandlers(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil)
-	handlers := map[api.CapabilityKind]http.Handler{api.CapabilityModelInference: openAI}
-	routes := composeDispatcher(cfg, handlers, nil, anthropic, signedIn)
+	routes := composeDispatcher(cfg, nil, nil, testModelRoutes(cfg))
 	if routes.Allows("api.individual.githubcopilot.com:443") {
 		t.Fatal("Copilot's host opened without a credential")
 	}
+	account, _, _ := routes.Select("api.github.com:443", "/copilot/mcp_registry")
+	if account.Capability == api.CapabilityModelInference && account.Handler != nil {
+		t.Fatal("Copilot account route opened without a GitHub credential mechanism")
+	}
+}
+
+// The Kubernetes upstream client carries sandbox requests with the gateway's
+// own credentials and uses the gateway's proxy variables, by the upstream
+// package's rule rather than client-go's default, so a plain-HTTP request is
+// never sent through the proxy. The test unwraps the client's round-trippers
+// to the *http.Transport and calls its Proxy function.
+func TestKubernetesUpstreamClientUsesTheProxy(t *testing.T) {
+	clearProxyVariables(t)
+	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+	t.Setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+	c, host, err := newKubernetesUpstreamClient(&rest.Config{Host: "https://kubernetes.invalid:443", BearerToken: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host != "https://kubernetes.invalid:443" {
+		t.Fatalf("host = %q", host)
+	}
+	rt := c.Transport
+	for {
+		wrapper, ok := rt.(interface{ WrappedRoundTripper() http.RoundTripper })
+		if !ok {
+			break
+		}
+		rt = wrapper.WrappedRoundTripper()
+	}
+	transport, ok := rt.(*http.Transport)
+	if !ok || transport.Proxy == nil {
+		t.Fatalf("innermost transport = %#v, want an *http.Transport with a Proxy function", rt)
+	}
+	if got := proxyFor(t, transport, "https://kubernetes.invalid:443/api"); got != "http://proxy.invalid:3128" {
+		t.Fatalf("proxy for the API = %q, want the environment's", got)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://kubernetes.invalid/api", nil)
+	if _, err := transport.Proxy(req); !errors.Is(err, upstream.ErrPlainHTTPThroughProxy) {
+		t.Fatalf("a plain-HTTP API request through the proxy: %v", err)
+	}
+}
+
+// clearProxyVariables empties every proxy variable for this test.
+func clearProxyVariables(t *testing.T) {
+	t.Helper()
+	for _, name := range upstream.ProxyVariables {
+		t.Setenv(name, "")
+	}
+}
+
+// proxyFor is the proxy a transport chooses for target, or "".
+func proxyFor(t *testing.T, transport *http.Transport, target string) string {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := transport.Proxy(req)
+	if err != nil {
+		t.Fatalf("proxy for %s: %v", target, err)
+	}
+	if u == nil {
+		return ""
+	}
+	return u.String()
+}
+
+// missingFile is a path in a private directory that does not exist.
+func missingFile(t *testing.T) string {
+	return filepath.Join(testutil.PrivateDir(t), "missing")
 }

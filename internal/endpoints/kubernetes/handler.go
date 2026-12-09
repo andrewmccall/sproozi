@@ -12,10 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/andrewmccall/sproozi/internal/budget"
-
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 )
 
@@ -65,7 +64,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if errors.As(err, &bound) {
 			message += ": " + bound.reason
 		}
-		http.Error(w, message, http.StatusForbidden)
+		// authorizeAndForward recorded the request; a budget the gateway
+		// could not account is answered 503 budget_unavailable (ADR 0082).
+		refusal := gateway.UpstreamRefusal(sprooziv1alpha1.CapabilityKubernetesRead, err,
+			gateway.Refusal{Status: http.StatusForbidden, Message: message})
+		http.Error(w, refusal.Text(), refusal.Status)
 		return
 	}
 	defer func() { _ = response.Body.Close() }()
@@ -89,29 +92,38 @@ func (h *Handler) authorizeAndForward(ctx context.Context, identity *gateway.Exe
 			// Arbitrary upstream errors can contain URLs or data.
 			event.DenyReason = "kubernetes request denied or failed"
 		} else if requestErr == nil && response != nil {
-			event.Allowed = true
+			event.Allowed, event.Outcome = true, audit.Served
 			event.UpstreamStatus = response.StatusCode
 		}
-		h.Config.AuditLogger.Log(event)
+		if requestErr != nil && event.Outcome == "" {
+			event.Outcome = audit.UpstreamFailed
+		}
+		gateway.Record(ctx, h.Config.AuditLogger, event)
 	}()
 	op, err := ParseOperation(req)
 	if err != nil {
+		event.Outcome = audit.RefusedRequest
 		return nil, err
 	}
 	event.Operation = "kubernetes." + op.Verb
 	event.Resource = req.URL.Path
 	if !allowed(identity, op) {
-		event.DenyReason = "operation not permitted by policy"
+		event.DenyReason, event.Outcome = "operation not permitted by policy", audit.RefusedPolicy
 		return nil, fmt.Errorf("kubernetes: operation denied")
 	}
-	if h.Config.Upstream == nil {
+	// Both compositions set the upstream and its client; without either the
+	// route is not configured.
+	if h.Config.Upstream == nil || h.Config.Client == nil {
+		event.Outcome = audit.Unavailable
 		return nil, fmt.Errorf("kubernetes: upstream is not configured")
 	}
 	base := *h.Config.Upstream
 	base.Path = strings.TrimRight(base.Path, "/") + req.URL.Path
 	base.RawQuery = req.URL.RawQuery
-	forward, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), req.Body)
+	// A read sends no body, whatever the workload sent with it.
+	forward, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), http.NoBody)
 	if err != nil {
+		event.Outcome = audit.Unavailable
 		return nil, fmt.Errorf("kubernetes: build request: %w", err)
 	}
 	for k, values := range req.Header {
@@ -125,9 +137,6 @@ func (h *Handler) authorizeAndForward(ctx context.Context, identity *gateway.Exe
 	// in-cluster rest.Config transport. Never derive or forward a workload
 	// credential from the authenticated run identity.
 	client := h.Config.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
 	// Copy the caller-owned client: every composition must refuse redirects,
 	// including transports that inject credentials on each request.
 	upstreamClient := *client
@@ -156,7 +165,8 @@ func (h *Handler) authorizeAndForward(ctx context.Context, identity *gateway.Exe
 		// early; the deadline above bounds the watch instead.
 		upstreamClient.Timeout = 0
 	}
-	if err := budget.FromContext(ctx).SpendRequest(ctx); err != nil {
+	if err := gateway.Spend(ctx); err != nil {
+		event.Outcome = gateway.SpendOutcome(err)
 		cancel()
 		return nil, err
 	}
@@ -167,26 +177,9 @@ func (h *Handler) authorizeAndForward(ctx context.Context, identity *gateway.Exe
 	}
 	resp.Body = &responseBody{ReadCloser: resp.Body, cancel: cancel}
 	if h.Config.MaxResponseBytes > 0 && resp.Body != nil {
-		resp.Body = &boundedBody{ReadCloser: resp.Body, remaining: h.Config.MaxResponseBytes}
+		resp.Body = boundedio.NewReader(resp.Body, h.Config.MaxResponseBytes)
 	}
 	return resp, nil
-}
-
-type boundedBody struct {
-	io.ReadCloser
-	remaining int64
-}
-
-func (b *boundedBody) Read(p []byte) (int, error) {
-	if b.remaining <= 0 {
-		return 0, fmt.Errorf("kubernetes: response exceeds limit")
-	}
-	if int64(len(p)) > b.remaining {
-		p = p[:b.remaining]
-	}
-	n, err := b.ReadCloser.Read(p)
-	b.remaining -= int64(n)
-	return n, err
 }
 
 func allowed(id *gateway.ExecutionGrant, op Operation) bool {
