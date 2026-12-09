@@ -17,16 +17,31 @@ NOTES = ("## [0.3.0](https://github.com/andrewmccall/sproozi/compare/v0.2.6...v0
          "### ⚠ BREAKING CHANGES\n\n* **api:** rename spec.foo to spec.bar.\n")
 
 
+LEGACY = "## Breaking changes merged before this changelog\n\nIntro.\n\n- Rename\n\n  rename spec.foo"
+
+
 class Notes(unittest.TestCase):
     def test_release_please_notes_are_kept_and_install_appended(self):
-        body = publish.with_install("v0.3.0", NOTES)
+        body = publish.with_sections("v0.3.0", NOTES)
         self.assertTrue(body.startswith(NOTES.rstrip()))
         self.assertIn("## Install", body)
         self.assertIn("/blob/v0.3.0/docs/guides/install.md", body)
+        self.assertNotIn("merged before this changelog", body)
 
-    def test_install_is_appended_once(self):
-        once = publish.with_install("v0.3.0", NOTES)
-        self.assertEqual(publish.with_install("v0.3.0", once), once)
+    def test_older_breaking_changes_go_before_install(self):
+        body = publish.with_sections("v0.3.0", NOTES, LEGACY)
+        self.assertTrue(body.startswith(NOTES.rstrip()))
+        self.assertLess(body.index("### ⚠ BREAKING CHANGES"), body.index(LEGACY))
+        self.assertLess(body.index(LEGACY), body.index("## Install"))
+
+    def test_each_section_is_added_once(self):
+        once = publish.with_sections("v0.3.0", NOTES, LEGACY)
+        self.assertEqual(publish.with_sections("v0.3.0", once, LEGACY), once)
+
+    def test_a_resumed_draft_with_install_gets_the_older_section_before_it(self):
+        installed = publish.with_sections("v0.3.0", NOTES)
+        body = publish.with_sections("v0.3.0", installed, LEGACY)
+        self.assertEqual(body, publish.with_sections("v0.3.0", NOTES, LEGACY))
 
 
 class Result:
@@ -36,12 +51,15 @@ class Result:
 
 class Publish(unittest.TestCase):
     def setUp(self):
-        self.originals = (publish.gh, publish.breaking.require_records, publish.subprocess.check_output)
+        self.originals = (publish.gh, publish.breaking.require_records, publish.subprocess.check_output,
+                          publish.breaking.legacy_section)
+        publish.breaking.legacy_section = lambda tag: LEGACY
         self.calls, self.checked = [], []
         publish.subprocess.check_output = lambda *a, **k: "abc\n"
 
     def tearDown(self):
-        publish.gh, publish.breaking.require_records, publish.subprocess.check_output = self.originals
+        (publish.gh, publish.breaking.require_records, publish.subprocess.check_output,
+         publish.breaking.legacy_section) = self.originals
 
     def attempt(self, view, guard=None):
         def gh(*args, check=True):
@@ -76,11 +94,11 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.checked, [("v0.3.0", NOTES)])
         self.assertEqual([call[:2] for call in self.calls], [("release", "view")])
 
-    def test_the_draft_notes_are_edited_only_to_add_install(self):
+    def test_the_draft_notes_are_edited_only_to_add_the_older_breaks_and_install(self):
         with self.assertRaisesRegex(AssertionError, "release edit"):
             self.attempt(Result(0, json.dumps({"isDraft": True, "body": NOTES})))
         edit = self.calls[-1]
-        self.assertEqual(edit[:5], ("release", "edit", "v0.3.0", "--notes", publish.with_install("v0.3.0", NOTES)))
+        self.assertEqual(edit[:5], ("release", "edit", "v0.3.0", "--notes", publish.with_sections("v0.3.0", NOTES, LEGACY)))
 
     def test_assets_must_match_the_tag(self):
         publish.subprocess.check_output = lambda *a, **k: "other\n"

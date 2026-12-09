@@ -620,10 +620,13 @@ file. Records the code wrote before still load.
   `internal/pki/record_test.go`, `internal/pki/transitions_test.go`,
   `internal/pki/destroy_test.go`, `internal/pki/interrupt_test.go`,
   `internal/pki/outcomes_test.go`, `internal/certificates/outcomes_test.go`,
-  `internal/certificates/interrupt_test.go`
+  `internal/certificates/interrupt_test.go`,
+  `internal/testutil/lifecycletest/lifecycletest.go`,
+  `internal/testutil/lifecycletest/registered_test.go`
   (Corrected 2026-11-16: the home catalogue entry's files added; the
   supervisor's files added. 2026-11-17: the Kubernetes retained record's
-  files added; the certificate store's files added)
+  files added; the certificate store's files added. 2026-12-04: the shared
+  table check added)
 - Reference: [status and listing output](../reference/session-commands.md#status-and-listing-output)
 - Related: [ADR 0018](0018-coordinator-owns-every-visit.md),
   [ADR 0038](0038-exited-agents-and-one-recovery-path.md),
@@ -650,6 +653,53 @@ already active. A move of an idle execution after its deadline is refused
 before anything is recorded. One test now checks that every phase has an exit
 the deadline never refuses, and that every phase without cancellation intent
 can reach `idle` without cancelling.
+
+## Later correction (2026-12-04): one check for every table
+
+Each table had its own hand-written tests, and they checked different
+things: some only that every phase had a way on, some also the deadline
+exit, one a frozen copy of its own table. Nothing made a new table or a new
+phase take any of them.
+
+Every table is now checked by `lifecycletest.Check`
+(`internal/testutil/lifecycletest`), which a test in the table's own package
+calls with the table, its vocabulary, its initial and terminal states, the
+states it may rest in (`Settled`, such as the execution journal's `idle`), its
+deadline column and, where they run on a state alone, its `apply` and
+`admit`. It checks that:
+
+- every move starts in a known state and leads to one;
+- every state is reachable from an initial state;
+- exactly the terminal states have no move to another state;
+- every state reaches a terminal or settled state;
+- with a deadline column: exactly the events listed as starting work are
+  refused after the deadline, and every state but a terminal one has a way
+  out the deadline does not refuse and comes to rest through such moves
+  alone (ADR 0060). A table names the moves that do not count as a way out,
+  such as a cancellation;
+- `apply` makes every declared move and refuses every other, leaving the
+  state; `admit` refuses every undeclared move and, past the deadline, every
+  move that starts work.
+
+`TestEveryLifecycleTableIsChecked` reads the module's code and finds tables
+by their shape: a package-level `map[E]map[S]S`, or `map[E]R` whose struct
+`R` has a `map[S]S` field, where `S` and `E` are the package's own types. It
+fails naming any table no test passes to `Check`, and any constant of `S`
+or `E` that does not appear in its table. A new lifecycle record therefore
+declares its table in one of those shapes.
+
+The tables it finds: the execution journal, the Docker placement record,
+the Docker gateway grant, the Kubernetes session registration, the
+supervisor, the certificate rotation record, the ChatGPT refresh record and
+the model call (`internal/endpoints/model/end.go`). The home catalogue
+entry's `nextSteps` and the remote executor's driver decisions map a state
+to what may be done in it, not to a next state, and keep their own tests.
+
+The alternative this record rejected still stands: no production code is
+shared between the records, and each keeps its own table and `apply`. Only
+tests import the check. Tests that observe more than the table, such as an
+operation refused outside its phases or a recovery past the deadline, stay
+in their packages.
 
 ## Later correction (2026-12-05)
 

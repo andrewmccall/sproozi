@@ -66,6 +66,24 @@ class ReleasePullRequest(unittest.TestCase):
         self.run_main()
         self.assertEqual(self.posted[0]["state"], "success")
 
+    def test_older_footers_turn_it_green_and_are_named(self):
+        # The release #117 proposed: merges before the record, covered by a
+        # footer under a plain-English subject.
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Repository(directory)
+            repo.tag("v0.2.6")
+            repo.merge("api/x.go", "Merge pull request #90 from a/b\n\nRename",
+                       branch_message="Give each namespace its own sign-in stores\n\n"
+                                      "BREAKING CHANGE: rename the login claims.")
+            repo.adopt()
+            os.chdir(directory)
+            self.run_main()
+            state, description, explanation = release_pr.verdict()
+        self.assertEqual(self.posted[0]["state"], "success")
+        self.assertIn("1 older footer(s) go into the notes", self.posted[0]["description"])
+        self.assertLessEqual(len(self.posted[0]["description"]), 140)
+        self.assertIn("Give each namespace its own sign-in stores", explanation)
+
     def test_no_release_pr_posts_nothing(self):
         self.pulls = [OTHER_PR]
         self.run_main()

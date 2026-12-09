@@ -40,13 +40,20 @@ def verdict(head="HEAD"):
     if previous is None:
         return "success", "First release: nothing to compare against", ""
     missing = breaking.unrecorded_merges(previous, head)
+    footers = breaking.legacy_footers(previous, head)
+    carried = ("" if not footers else
+               f"Publishing adds the {len(footers)} breaking change(s) merged before the pull request record "
+               "to the notes: " + "; ".join(subject for subject, _ in footers) + ".")
     if not missing:
-        return "success", f"Every API or install change since {previous} has a record", ""
+        description = f"Every API or install change since {previous} has a record"
+        if footers:
+            description += f"; {len(footers)} older footer(s) go into the notes"
+        return "success", description, carried
     listed = "; ".join(change + " changed " + records.describe(paths) for change, paths in missing)
     return "failure", f"{len(missing)} API or install change(s) have no record; open Details", (
         f"No breaking-change record for: {listed}. After merging, add '{records.NONE_LINE}' "
-                       "or a 'BREAKING CHANGE:' line with operator steps to the draft release notes before "
-                       "approving Releases")
+        "or a 'BREAKING CHANGE:' line with operator steps to the draft release notes before "
+        "approving Releases. " + carried).strip()
 
 
 def post(repository, sha, state, description, url):
