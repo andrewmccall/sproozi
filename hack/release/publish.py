@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Upload verified assets to release-please's draft, check remote hashes, then publish once.
 
-release-please owns the tag and the notes; this adds the fixed install
-section, refuses a release whose API or install change has no breaking-change
-record, and publishes the draft only after its assets match the verified ones.
+release-please owns the tag and the notes. This adds the breaking changes
+merged before pull requests recorded them, which release-please cannot read,
+and the fixed install section. It refuses a release whose API or install
+change has no breaking-change record, and publishes the draft only after its
+assets match the verified ones.
 """
 
 import argparse
@@ -29,11 +31,24 @@ def install_section(tag):
             "/docs/contributing/releases.md#versioning-and-compatibility.")
 
 
-def with_install(tag, notes):
-    """release-please's notes, with the fixed install section appended once."""
-    if INSTALL_HEADING in notes.splitlines():
-        return notes
-    return notes.rstrip() + "\n\n" + install_section(tag)
+def with_sections(tag, notes, legacy=""):
+    """release-please's notes, with the footers from before the convention and the install section, each once.
+
+    legacy is breaking.legacy_section(tag): the breaking changes merged before
+    pull requests recorded them, which release-please cannot read. It goes
+    before the install section. A resumed draft that already has a section
+    keeps it.
+    """
+    lines = notes.rstrip().splitlines()
+    if legacy and legacy.splitlines()[0] not in lines:
+        if INSTALL_HEADING in lines:
+            at = lines.index(INSTALL_HEADING)
+            lines = lines[:at] + legacy.splitlines() + [""] + lines[at:]
+        else:
+            lines = lines + [""] + legacy.splitlines()
+    if INSTALL_HEADING not in lines:
+        lines = lines + [""] + install_section(tag).splitlines()
+    return "\n".join(lines).strip() + "\n"
 
 
 def publish(tag, directory):
@@ -58,7 +73,7 @@ def publish(tag, directory):
     # cannot publish without the record.
     notes = release.get("body") or ""
     breaking.require_records(tag, notes)
-    gh("release", "edit", tag, "--notes", with_install(tag, notes))
+    gh("release", "edit", tag, "--notes", with_sections(tag, notes, breaking.legacy_section(tag)))
     gh("release", "upload", tag, *map(str, assets), "--clobber")
     with tempfile.TemporaryDirectory(prefix="sproozi-published-") as temporary:
         gh("release", "download", tag, "--dir", temporary)
