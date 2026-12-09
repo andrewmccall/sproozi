@@ -1,6 +1,5 @@
 //go:build !windows
 
-//nolint:goconst // Keep independent literal behavior expectations.
 package main
 
 import (
@@ -91,7 +90,7 @@ func TestMissingSocketIsNamedWithoutChmod(t *testing.T) {
 
 // A --socket that cannot work names the flag.
 func TestUnusableSocketNamesTheFlag(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	file := filepath.Join(dir, "plain")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)

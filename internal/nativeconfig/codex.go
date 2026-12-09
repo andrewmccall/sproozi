@@ -4,15 +4,16 @@ package nativeconfig
 
 import (
 	"errors"
-	"strconv"
 	"strings"
 	"unicode"
 )
 
 // Validate accepts bounded administrator-selected Codex launch settings. Values
-// remain native TOML, interpreted by the native client; this is not a TOML parser.
-// Keys use a restricted dotted grammar so alternative spellings cannot replace
-// the separately owned developer instructions or startup update gate.
+// remain native TOML, interpreted by the native client. Keys are read as TOML
+// dotted keys, as a user's overrides are, so no spelling of a key can replace
+// the separately owned developer instructions, startup update gate or control
+// connection. Administrators are trusted with every other key, including
+// those a user may not set.
 func Validate(model string, options []string) error {
 	if len(model) > 128 || strings.ContainsAny(model, "\x00\r\n") || len(options) > 32 {
 		return errors.New("invalid managed native model or option count")
@@ -25,6 +26,11 @@ func Validate(model string, options []string) error {
 		if err != nil {
 			return err
 		}
+		// Reserved keys compare as DottedKey reads them, so a quoted, escaped
+		// or spaced spelling of one is refused too. A quoted part holding "."
+		// is split, as a user's override is compared, whatever the client's
+		// parser makes of it.
+		key = strings.Split(strings.Join(key, "."), ".")
 		switch {
 		case key[0] == "developer_instructions", key[0] == "check_for_update_on_startup",
 			// The Sproozi control connection follows these options; a whole-table
@@ -40,66 +46,21 @@ func Validate(model string, options []string) error {
 // it is defined here because this package cannot import the API.
 const ControlMCPServer = "sproozi"
 
+// assignmentKey reads option as a TOML dotted key, "=" and a value, the
+// grammar ValidateNativeArgs reads a user's override with. Each part must be
+// non-empty and hold no control character.
 func assignmentKey(option string) ([]string, error) {
-	var key []string
-	for offset := 0; ; {
-		name, end, err := segment(option, offset)
-		if err != nil {
-			return nil, err
-		}
-		key = append(key, name)
-		if end == len(option) {
-			return nil, errors.New("native option requires an assignment")
-		}
-		switch option[end] {
-		case '.':
-			offset = end + 1
-		case '=':
-			if strings.TrimSpace(option[end+1:]) == "" {
-				return nil, errors.New("native option requires a value")
-			}
-			return key, nil
-		default:
-			return nil, errors.New("native option key has unsupported syntax")
+	key, rest, ok := DottedKey(option)
+	if !ok || !strings.HasPrefix(rest, "=") {
+		return nil, errors.New(`native option must be a TOML key, "=" and a value`)
+	}
+	if strings.TrimSpace(rest[1:]) == "" {
+		return nil, errors.New("native option requires a value")
+	}
+	for _, part := range key {
+		if part == "" || strings.ContainsFunc(part, unicode.IsControl) {
+			return nil, errors.New("native option key has an empty part or a control character")
 		}
 	}
-}
-
-func segment(option string, start int) (string, int, error) {
-	if start >= len(option) {
-		return "", start, errors.New("native option key segment is empty")
-	}
-	if option[start] == '"' {
-		return quotedSegment(option, start)
-	}
-	end := start
-	for end < len(option) && bareCharacter(option[end]) {
-		end++
-	}
-	if start == end {
-		return "", end, errors.New("native option key requires a bare or double-quoted segment")
-	}
-	return option[start:end], end, nil
-}
-
-func bareCharacter(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
-}
-
-func quotedSegment(option string, start int) (string, int, error) {
-	for end := start + 1; end < len(option); end++ {
-		if option[end] == '\\' {
-			end++
-			continue
-		}
-		if option[end] != '"' {
-			continue
-		}
-		key, err := strconv.Unquote(option[start : end+1])
-		if err != nil || key == "" || strings.ContainsFunc(key, unicode.IsControl) {
-			return "", end, errors.New("native quoted key is invalid")
-		}
-		return key, end + 1, nil
-	}
-	return "", len(option), errors.New("native quoted key is incomplete")
+	return key, nil
 }

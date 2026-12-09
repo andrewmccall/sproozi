@@ -1,9 +1,11 @@
 // Package routetest checks what every composed gateway route promises
 // (ADR 0070): a valid admission, a refused and recorded request without its
 // capability, a served request that spends a one-unit budget unless the route
-// is free by a recorded decision, and model authorities served only from the
-// provider table. Both gateway compositions run it from their tests, with
-// handlers built on Client.
+// is free by a recorded decision, an answer of 503 budget_unavailable when
+// that budget's ledger is down and the route's refusal when a managed account
+// is absent (ADR 0082), and model authorities served only
+// from the provider table. Both gateway compositions run it from their tests,
+// with handlers built on Client and budgets on Tracker.
 package routetest
 
 import (
@@ -31,6 +33,7 @@ import (
 	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // MCPServer is the named MCP server MCPRegistry registers, with one tool.
@@ -145,7 +148,7 @@ func reply(w http.ResponseWriter, contentType, body string) {
 // MCPRegistry registers MCPServer at the endpoint Client serves.
 func MCPRegistry(t testing.TB) *mcpgateway.Registry {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	token := filepath.Join(dir, "docs.token")
 	if err := os.WriteFile(token, []byte("docs-credential"), 0o600); err != nil {
 		t.Fatal(err)
@@ -314,6 +317,17 @@ func Check(t *testing.T, routes gateway.Dispatcher, events *Recorder, selected *
 				}
 			}
 			spends(t, name, routes, authority, served, capability, uid, tracker, events)
+			if !canFail(tracker) {
+				t.Errorf("%s: its budget tracker cannot be taken down; compose it with routetest.Tracker so the "+
+					"route's ledger outage is checked", name)
+				return
+			}
+			for _, problem := range ledgerOutage(name, routes, authority, served, capability, uid, events) {
+				t.Error(problem)
+			}
+			for _, problem := range accountAbsent(name, routes, authority, served, capability, uid, events) {
+				t.Error(problem)
+			}
 		}
 		check(authority, "/", owner)
 		for _, p := range owner.Paths {

@@ -42,6 +42,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -99,7 +100,7 @@ func useResolvConf(t *testing.T, server *fakeDNS, options ...string) {
 	if len(options) > 0 {
 		content += "options " + strings.Join(options, " ") + "\n"
 	}
-	path := filepath.Join(t.TempDir(), "resolv.conf")
+	path := filepath.Join(testutil.PrivateDir(t), "resolv.conf")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}

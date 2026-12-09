@@ -31,12 +31,16 @@ jobs:
           echo "$GITHUB_WORKSPACE/hack/clients/copilot/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Verify GitHub account startup, MCP policy, capability denial and diagnose
         run: go run ./hack/verify/harness-process --harness copilot-github --output .local/verification/copilot-github.json
+      - name: Verify a sign-in restored from the login store's members alone
+        run: go run ./hack/verify/harness-process --harness copilot-github --login-store --output .local/verification/copilot-login-store.json
       - name: Retain Copilot account verification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: copilot-github-evidence
-          path: .local/verification/copilot-github.json
+          path: |
+            .local/verification/copilot-github.json
+            .local/verification/copilot-login-store.json
           include-hidden-files: true
           if-no-files-found: warn
 

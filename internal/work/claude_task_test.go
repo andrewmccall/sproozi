@@ -10,6 +10,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -52,7 +53,7 @@ func claudeTaskCheckpoint(t *testing.T, repository, prompt string) ([]byte, chec
 		claudeTaskRow("assistant", first, user, "msg_one", claudeTaskText("Let me look.")) +
 		claudeTaskRow("assistant", second, first, "msg_two", claudeTaskText("Fixed the repository.")) +
 		claudeTaskRow("assistant", third, second, "msg_two", claudeTaskText("Tests pass."))
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	state := harness.ClaudeState{ThreadID: claudeTaskThread, Workspace: repository, Path: path, Transcript: []byte(transcript)}
 	if err = harness.RestoreClaudeState(home, repository, state, testLimit); err != nil {
 		return nil, checkpoint.Metadata{}, err

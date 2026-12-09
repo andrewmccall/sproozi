@@ -169,7 +169,11 @@ func TestWriteConfigBacksUpTheExistingFile(t *testing.T) {
 
 func TestCredentialInputsStorePrivatelyAndRejectBadValues(t *testing.T) {
 	l, _ := testInstallation(t)
-	path, err := StoreCredential(l, "openai", CredentialInput{Stdin: strings.NewReader("sk-test-123\n")})
+	key, err := ReadCredential("openai", CredentialInput{Stdin: strings.NewReader("sk-test-123\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := StoreCredential(l, "openai", key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,20 +184,20 @@ func TestCredentialInputsStorePrivatelyAndRejectBadValues(t *testing.T) {
 	if string(data) != "sk-test-123\n" {
 		t.Fatalf("stored %q", data)
 	}
-	if _, err = StoreCredential(l, "openai", CredentialInput{Prompt: func(string) (string, error) { return "has space", nil }}); err == nil {
+	if _, err = ReadCredential("openai", CredentialInput{Prompt: func(string) (string, error) { return "has space", nil }}); err == nil {
 		t.Fatal("credential with whitespace accepted")
 	}
-	public := filepath.Join(t.TempDir(), "public-key")
+	public := filepath.Join(testutil.PrivateDir(t), "public-key")
 	if err = os.WriteFile(public, []byte("sk"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != goosWindows {
-		if _, err = StoreCredential(l, "openai", CredentialInput{File: public}); err == nil {
+		if _, err = ReadCredential("openai", CredentialInput{File: public}); err == nil {
 			t.Fatal("world-readable credential file accepted")
 		}
 	}
 	var failure *Failure
-	if _, err = StoreCredential(l, "anthropic", CredentialInput{}); !errors.As(err, &failure) || !strings.Contains(failure.Next, "credentials add anthropic") {
+	if _, err = ReadCredential("anthropic", CredentialInput{}); !errors.As(err, &failure) || !strings.Contains(failure.Next, "credentials set anthropic") {
 		t.Fatalf("missing input: %v", err)
 	}
 }
@@ -322,9 +326,6 @@ func TestRootDiscoveryPrefersFlagThenEnvironmentThenRecordedRoot(t *testing.T) {
 	if root, err = ResolveRoot(""); err != nil || root != custom {
 		t.Fatalf("recorded root %s %v", root, err)
 	}
-	if path, err := DefaultConfigPath(); err != nil || path != (Layout{Root: custom}).Config() {
-		t.Fatalf("config path %s %v", path, err)
-	}
 	environment := filepath.Join(homeDir, "from-env")
 	t.Setenv(RootEnvironment, environment)
 	if root, err = ResolveRoot(""); err != nil || root != environment {
@@ -445,7 +446,7 @@ func TestStoreProviderCACopiesAPrivateFile(t *testing.T) {
 		t.Skip("POSIX permission bits")
 	}
 	l, _ := testInstallation(t)
-	source := filepath.Join(t.TempDir(), "ca.pem")
+	source := filepath.Join(testutil.PrivateDir(t), "ca.pem")
 	if err := os.WriteFile(source, testCAPEM(t), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -497,12 +498,7 @@ func TestSetProviderCAReplacesTheStoredValue(t *testing.T) {
 func TestUntrustedProviderCertificateNamesTheCAFlag(t *testing.T) {
 	server := httptest.NewTLSServer(http.NotFoundHandler())
 	defer server.Close()
-	l, _ := testInstallation(t)
-	key, err := StoreCredential(l, "openai", CredentialInput{Stdin: strings.NewReader("sk-test")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = CheckCredential(t.Context(), harness.NativeCodex, server.URL, "", key)
+	err := CheckCredential(t.Context(), harness.NativeCodex, server.URL, "", "sk-test", "")
 	if err == nil || !strings.Contains(err.Error(), "certificate is not trusted") ||
 		!strings.Contains(err.Error(), "--provider-ca-file") {
 		t.Fatalf("untrusted certificate: %v", err)

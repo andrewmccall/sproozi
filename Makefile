@@ -148,10 +148,6 @@ verify-mcp: ## Race-test the MCP and gateway packages, check examples/*/servers.
 	python3 hack/verify/mcp-live-test.py
 	python3 hack/mcp_tools_test.py
 
-.PHONY: verify-mcp-client
-verify-mcp-client: ## Load generated MCP config in the installed stock Codex CLI; no model request.
-	python3 hack/verify/mcp-client.py
-
 .PHONY: verify-harness-clients
 verify-harness-clients: ## Load generated MCP config in installed Codex, Claude Code, OpenCode and Copilot; no model request.
 	python3 hack/verify/harness-clients.py
@@ -188,10 +184,18 @@ verify-workflow-fixtures: ## Run offline Python and shell regressions for fixtur
 	python3 hack/verify/quickstart_test.py
 	python3 hack/verify/docs_test.py
 	python3 hack/release/publish_test.py
+	python3 hack/release/breaking_test.py
+	python3 hack/release/pull_request_test.py
+	python3 hack/release/release_pr_test.py
+	python3 hack/release/release_as_test.py
+	python3 hack/release/checks_test.py
+	python3 hack/release/workflow_test.py
+	bash hack/release/install-goreleaser-test.sh
 	bash hack/verify/kind-test.sh
 	bash hack/demo/setup-test.sh
 	python3 hack/demo/render_test.py
 	bash hack/demo/run-test.sh
+	bash hack/demo/install-kubectl-test.sh
 
 .PHONY: verify-formal
 verify-formal: $(LOCALBIN) ## Model-check the managed-session stop protocol with the checksum-pinned TLC: current main passes, every replayed bug fails. CI.
@@ -215,7 +219,7 @@ verify-live: ## Run opt-in live acceptance on a provisioned cluster; creates a r
 	bash hack/verify/live.sh
 
 .PHONY: verify-release
-verify-release: ## Run the CI gates, Kind e2e, live acceptance and the release image build; no push.
+verify-release: ## Run the CI gates, Kind e2e, release install and local onboarding proofs, live acceptance and the release image build; no push.
 	bash hack/verify/release.sh
 
 .PHONY: verify-docs
@@ -282,23 +286,6 @@ docker-build: ## Build docker image with the manager.
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
 	$(CONTAINER_TOOL) push ${IMG}
-
-# PLATFORMS defines the target platforms for the manager image be built to provide support to multiple
-# architectures. (i.e. make docker-buildx IMG=myregistry/mypoperator:0.0.1). To use this option you need to:
-# - be able to use docker buildx. More info: https://docs.docker.com/build/buildx/
-# - have enabled BuildKit. More info: https://docs.docker.com/develop/develop-images/build_enhancements/
-# - be able to push the image to your registry (i.e. if you do not set a valid value via IMG=<myregistry/image:<tag>> then the export will fail)
-# To adequately provide solutions that are compatible with multiple platforms, you should consider using this option.
-PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
-.PHONY: docker-buildx
-docker-buildx: ## Build and push docker image for the manager for cross-platform support
-	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
-	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
-	- $(CONTAINER_TOOL) buildx create --name sproozi-builder
-	$(CONTAINER_TOOL) buildx use sproozi-builder
-	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross .
-	- $(CONTAINER_TOOL) buildx rm sproozi-builder
-	rm Dockerfile.cross
 
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.

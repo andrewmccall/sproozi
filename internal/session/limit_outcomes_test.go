@@ -27,7 +27,7 @@ func outcomeError(err error) string {
 // testdata/limit-outcomes.txt.
 func TestLimitOutcomesMatchTheRecordedTable(t *testing.T) {
 	t.Parallel()
-	lines := make([]string, 0, 256)
+	var lines []string
 	for _, l := range outcomeLimits {
 		lines = append(lines, fmt.Sprintf("Limit.Valid %+v -> %t", l, l.Valid()))
 	}

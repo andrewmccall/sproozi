@@ -51,6 +51,11 @@ type Provider struct {
 	AccountAuthority string
 	AccountPrefixes  []string
 	AccountRoutes    []RelayRoute
+	// HeldAccountRoutes replace AccountRoutes under a gateway-held credential,
+	// which is the administrator's: only the exact requests the harness is
+	// recorded making, and a response that could identify the administrator's
+	// account is answered from a projection (ADR 0086).
+	HeldAccountRoutes []RelayRoute
 }
 
 // Provider names, as harness model protocols spell them.
@@ -115,6 +120,15 @@ var providers = []Provider{
 			// The provider validates parameters and decides the account's policy.
 			{Method: http.MethodGet, Path: "/copilot_internal/", Prefix: true, Query: true},
 			{Method: http.MethodGet, Path: "/copilot/", Prefix: true, Query: true},
+		},
+		// The requests Copilot is recorded making on api.github.com (ADR
+		// 0048), which hack/verify/harness-process also answers. Its client
+		// identity and versions ride on the managed-settings query.
+		HeldAccountRoutes: []RelayRoute{
+			{Method: http.MethodGet, Path: "/copilot_internal/user", Project: projectCopilotUser},
+			{Method: http.MethodGet, Path: "/copilot_internal/managed_settings", Query: true},
+			{Method: http.MethodGet, Path: "/copilot_internal/team_customizations"},
+			{Method: http.MethodGet, Path: "/copilot/mcp_registry"},
 		}},
 }
 
@@ -167,7 +181,8 @@ func (p Provider) HasAPIAuthority() bool {
 // provider's API authority, or every model authority of a provider with no
 // API authority, such as Copilot, with its account requests. When auth
 // forwards the harness's own sign-in, every model authority and the account
-// requests forward it, and the sign-in relay serves its sign-in and refresh.
+// requests forward it, named for the provider so the leak guard treats them
+// as one sign-in, and the sign-in relay serves its sign-in and refresh.
 // No other authority is served: an authority outside the table has no route,
 // and a provider without a credential has none.
 func (p Provider) Routes(auth modelauth.Authenticator, c RouteConfig) []ServedRoute {
@@ -177,8 +192,11 @@ func (p Provider) Routes(auth modelauth.Authenticator, c RouteConfig) []ServedRo
 	forwards := auth.Mode() == modelauth.WorkloadMode
 	apiRoute := p.HasAPIAuthority()
 	route := func(handler http.Handler, credential bool) gateway.Route {
-		return gateway.Route{Capability: api.CapabilityModelInference, Tier: audit.TierSemantic, Handler: handler,
-			ProviderCredential: credential}
+		r := gateway.Route{Capability: api.CapabilityModelInference, Tier: audit.TierSemantic, Handler: handler}
+		if credential {
+			r.ProviderCredential = p.Name
+		}
+		return r
 	}
 	var served []ServedRoute
 	for _, m := range p.Models {
@@ -214,10 +232,15 @@ func (p Provider) SignInRelay(client *http.Client, logger audit.Writer) *Relay {
 		HTTPClient: client, AuditLogger: logger, Service: "sign-in"}
 }
 
-// AccountRelay serves the provider's account requests with auth: a
-// gateway-held credential, or the harness's own when auth forwards it.
+// AccountRelay serves the provider's account requests with auth: the
+// harness's own when auth forwards it, or a gateway-held credential, which
+// serves only HeldAccountRoutes.
 func (p Provider) AccountRelay(auth modelauth.Authenticator, client *http.Client, logger audit.Writer) *Relay {
-	return &Relay{UpstreamURL: "https://" + hostOf(p.AccountAuthority), Routes: p.AccountRoutes,
+	routes := p.AccountRoutes
+	if auth == nil || auth.Mode() != modelauth.WorkloadMode {
+		routes = p.HeldAccountRoutes
+	}
+	return &Relay{UpstreamURL: "https://" + hostOf(p.AccountAuthority), Routes: routes,
 		HTTPClient: client, AuditLogger: logger, Service: p.Name, Auth: auth}
 }
 

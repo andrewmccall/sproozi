@@ -56,6 +56,10 @@ created and then fails with `InvalidRunInput`.
 Queued -> Admitted -> Running -> Succeeded | Failed | TimedOut | Cancelled
 ```
 
+`status.phase` is a selectable field, so the API server can filter on it, for
+example `kubectl get agentruns -A --field-selector status.phase=Running`.
+Admission reads runs this way, so it never reads finished runs.
+
 While a run is `Queued`, `Admitted` or `Running`, each reconcile re-checks it
 against its live template, policy, runtime and session binding. A missing
 reference or a policy denial moves it to `Failed`. The runtime's own rules
@@ -91,6 +95,25 @@ doesn't hold back later runs under other policies. A run held by a cap stays
 finishes or is deleted, or a policy changes, the controller re-checks every
 queued run. See
 [Limit concurrent runs](../guides/install-from-checkout.md#limit-concurrent-runs).
+
+### Deleting a run
+
+A run carries the `sproozi.com/agentrun-cleanup` finalizer. When it is
+deleted, the controller deletes its sandbox Pod, waits until the Pod has
+stopped, removes its contract, NetworkPolicy and ServiceAccount from
+`sproozi-agents`, and then removes the finalizer.
+
+If the finalizer is removed by hand, or the run is gone while the controller
+is not running, the controller still releases the run's sandbox objects in the
+same order. It finds them by the run UID it labelled them with, when the run is
+deleted or, for a run deleted while it was down, when it starts. It releases
+them only once a live read shows the run is gone or was replaced by a new run
+of the same name. Until the Pod stops, it is outside AgentRun concurrency
+accounting: it counts against no cap, but still runs within its Pod limits and
+any ResourceQuota on `sproozi-agents`, and the gateway refuses its requests. A
+managed session's Pod keeps the remote executor's writer-fence finalizer until
+the executor releases it
+([ADR 0093](../adr/0093-the-controller-releases-sandbox-objects-of-deleted-runs.md)).
 
 ### Policy edits
 
@@ -153,7 +176,7 @@ minutes and shows the executor's `unavailable` problem until `recover`
 | `ExecutionSucceeded` | `Succeeded` | The `agent` container exited with code 0. | Review any proposed PR. |
 | `TemplateNotFound`, `PolicyNotFound`, `RuntimeNotFound` | `Failed` | A referenced `AgentTemplate`, `AgentPolicy` or `AgentRuntime` is missing from the namespace. Deleting an AgentPolicy fails every non-terminal run whose template currently references it, running ones included, with `PolicyNotFound`, and stops their sandboxes. | Create the named object, or fix the reference, then create a new run. |
 | `PolicyChanged` | `Failed` | The run's template was re-pointed to another policy after admission. The message is `AgentTemplate T now references AgentPolicy B, but this run was admitted under AgentPolicy A; submit a new run`. The gateway denies the run's new connections at once and closes its open ones within the [revocation bound](security-hardening.md#protect-transport-and-identities), under 16 seconds. A run admitted before `status.policyName` existed has no recorded policy, so it isn't failed: its new connections are checked against the policy the template now references. | Submit a new run, which is admitted under the policy the template now references. |
-| `RuntimeInvalid` | `Failed` | The `AgentRuntime` cannot launch a sandbox; the message names the problem. It is checked when the run is admitted and just before its Pod is built, never once the run has its Pod. The [runtime rules](agentruntime.md#container-validation-rules) apply to every run; a managed run's runtime must also pass the [managed rules](agentruntime.md#managed-native-sessions), unless its session stop has completed. | Fix the runtime. Then create a new ordinary run, or start a managed session again from the session command that created it. |
+| `RuntimeInvalid` | `Failed` | The `AgentRuntime` cannot launch a sandbox; the message names the problem. It is checked when the run is admitted and just before its Pod is built, never once the run has its Pod. The [runtime rules](agentruntime.md#container-validation-rules) apply to every run; a managed run's runtime must also pass the [managed rules](agentruntime.md#managed-native-sessions), unless its session stop has completed. It is also the reason when the API server refuses the sandbox Pod for what it asks for, by API validation or the Pod Security level of `sproozi-agents`; the message then carries the API server's own message, for example `the API server refused the sandbox Pod: pods "sproozi-…" is forbidden: violates PodSecurity "restricted:latest": hostPort …`. | Fix the runtime. Then create a new ordinary run, or start a managed session again from the session command that created it. |
 | `CapabilityNotAllowed`, `EgressProfileNotAllowed`, `ResourceLimitExceeded`, `PackageScopeInvalid`, `MCPScopeInvalid` | `Failed` | The policy denied the run, template or runtime; the message names the capability, profile or limit. | Request fewer capabilities, or have an administrator change the policy or runtime. |
 | `InvalidRunInput` | `Failed` | The run, its template and its runtime cannot form a valid [agent contract](agent-contract.md): for example a task or instructions containing a NUL character, or an event context whose JSON encoding is over 16 KiB. The API server already rejects an empty or oversized task or instructions and a repeated capability when the object is created. The controller checks this before admission, so the run never takes a place under a cap. | Fix the template or submit a corrected run. |
 | `SessionBindingRejected` | `Failed` | The run does not match the visit the remote executor registered for it, or that registration no longer exists. | Start the work again from the session command that created it. |

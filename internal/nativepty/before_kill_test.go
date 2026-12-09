@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -38,7 +39,7 @@ func TestBeforeKillRunsBeforeEveryKill(t *testing.T) {
 			var s *nativepty.Supervisor
 			var pid atomic.Int32
 			s, err := nativepty.Start(nativepty.Launch{Executable: "/bin/sh", Args: []string{"-c", "exec sleep 30"},
-				Env: []string{"PATH=/usr/bin:/bin", "TERM=xterm"}, Dir: t.TempDir(), Deadline: until,
+				Env: []string{"PATH=/usr/bin:/bin", "TERM=xterm"}, Dir: testutil.PrivateDir(t), Deadline: until,
 				Size: nativepty.Size{Rows: 24, Columns: 80}, BeforeKill: func() {
 					calls.Add(1)
 					if unix.Kill(int(pid.Load()), 0) == nil {

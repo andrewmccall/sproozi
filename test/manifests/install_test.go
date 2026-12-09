@@ -5,12 +5,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func TestCRDInstallUsesServerSideApply(t *testing.T) {
 	// Exercise the Makefile invocation, not just its text. Client-side apply
 	// cannot install the PodTemplate-bearing AgentRuntime CRD in a real cluster.
-	kubectl := filepath.Join(t.TempDir(), "kubectl")
+	kubectl := filepath.Join(testutil.PrivateDir(t), "kubectl")
 	script := `#!/usr/bin/env bash
 set -euo pipefail
 case " $* " in

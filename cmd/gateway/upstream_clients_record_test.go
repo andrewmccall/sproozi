@@ -14,6 +14,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/gateway/upstream/upstreamtest"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	"github.com/andrewmccall/sproozi/internal/pki"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // upstreamClientsRecord holds the settings of every outgoing client the
@@ -72,7 +73,7 @@ func TestUpstreamClientsAreRecorded(t *testing.T) {
 // IP host, the ServiceAccount token and its file, and the cluster CA file.
 func inClusterStyleConfig(t *testing.T) *rest.Config {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	ca, err := pki.NewCA("upstream record", time.Now(), time.Hour)
 	if err != nil {
 		t.Fatal(err)

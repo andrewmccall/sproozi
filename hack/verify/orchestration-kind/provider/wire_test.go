@@ -1,4 +1,3 @@
-//nolint:goconst // Keep literal JSON protocol and evidence fields reviewable.
 package main
 
 import (

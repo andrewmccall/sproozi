@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const fixtureThread = "01a126e8-288d-7350-9b52-627e16048343"
@@ -45,7 +46,7 @@ func write(t *testing.T, name, content string) {
 
 func source(t *testing.T) (string, string, []byte) {
 	t.Helper()
-	repository, home := t.TempDir(), t.TempDir()
+	repository, home := testutil.PrivateDir(t), testutil.PrivateDir(t)
 	git(t, repository, "init", "--quiet", "--template=", "-b", "main")
 	write(t, filepath.Join(repository, "note"), "committed\n")
 	write(t, filepath.Join(repository, ".gitignore"), "ignored\n")
@@ -79,7 +80,7 @@ func TestNativeAndUnfinishedWorkspaceRestoreTogether(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			target := filepath.Join(t.TempDir(), "inert")
+			target := filepath.Join(testutil.PrivateDir(t), "inert")
 			restored, err := Restore(context.Background(), data, target, checkpointLimit)
 			if err != nil || restored != meta || meta.ThreadID != fixtureThread || meta.TurnID != "fixture-turn" {
 				t.Fatalf("checkpoint restore metadata: %+v, %v", restored, err)
@@ -125,7 +126,7 @@ func TestNativeWorkspaceRestoreUnderSetgidVolumeCreatesPrivateDirectories(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := t.TempDir()
+	parent := testutil.PrivateDir(t)
 	if err = os.Chmod(parent, 0700|os.ModeSetgid|os.ModeSticky); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +167,7 @@ func TestFailedComponentNeverPublishesPlacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := t.TempDir()
+	parent := testutil.PrivateDir(t)
 	if _, err = Restore(context.Background(), corrupt, filepath.Join(parent, "placement"), checkpointLimit); err == nil {
 		t.Fatal("published a corrupt workspace")
 	}

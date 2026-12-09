@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // errStalled is a store write that never finished: the volume stalled, or
@@ -68,8 +70,9 @@ func (f *stallingStore) Sync() error {
 // session would take for a sign-out, and never a whole login that is
 // neither, as a longer login written part way over a shorter one could be.
 func TestStoreWriteNeverStopsInAStateAReaderActsOn(t *testing.T) {
-	copilotOld := "// Copilot settings\n{\"logged_in_users\":[\"a\"]}\n"
-	copilotNew := "// Copilot settings\n{\"logged_in_users\":[\"octocat\"],\"trustedFolders\":[\"/w\"]}\n"
+	// An earlier release's store, then the sign-in alone.
+	copilotOld := copilotHeader + `{"loggedInUsers":[{"login":"a"}],"trustedFolders":["/w"]}` + "\n"
+	copilotNew := `{"loggedInUsers":[{"login":"octocat"}]}`
 	for name, pair := range map[string][2]string{
 		"longer":        {`{"t":"aaaa"}`, `{"t":"bbbbbbbb"}`},
 		"shorter":       {`{"t":"bbbbbbbb"}`, `{"t":"aaaa"}`},
@@ -129,9 +132,9 @@ func TestUnfinishedStoreIsNeverCopiedIntoTheHarness(t *testing.T) {
 // A session that starts while the store is unfinished starts without a
 // login, rather than failing to start or taking the unfinished bytes.
 func TestStartWithAnUnfinishedStoreStartsWithoutALogin(t *testing.T) {
-	store := t.TempDir()
+	store := testutil.PrivateDir(t)
 	write(t, filepath.Join(store, "auth.json"), `{"refresh":"r`)
-	l := &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(t.TempDir(), "auth.json"),
+	l := &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(testutil.PrivateDir(t), "auth.json"),
 		quit: make(chan struct{}), stopped: make(chan struct{}), diagnostics: &lockedBuffer{}, wait: testSaveWait}
 	if err := l.begin(); err != nil {
 		t.Fatal(err)
@@ -148,7 +151,7 @@ func TestStartWithAnUnfinishedStoreStartsWithoutALogin(t *testing.T) {
 // Once a save's bound has passed nothing is written: not a free lock taken
 // late, and not a write begun after it.
 func TestNothingIsWrittenOnceTheSaveGaveUp(t *testing.T) {
-	stored := filepath.Join(t.TempDir(), "auth.json")
+	stored := filepath.Join(testutil.PrivateDir(t), "auth.json")
 	write(t, stored, refreshedR3)
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()

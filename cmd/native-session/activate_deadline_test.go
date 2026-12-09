@@ -7,6 +7,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // activatable makes activate launch the recorded harness in a temporary
@@ -25,7 +26,7 @@ func activatable(t *testing.T, prepare func()) *atomic.Bool {
 	previous := startTerminal
 	startTerminal = func(launch nativepty.Launch) (*nativepty.Supervisor, error) {
 		started.Store(true)
-		launch.Dir = t.TempDir()
+		launch.Dir = testutil.PrivateDir(t)
 		n, err := previous(launch)
 		if err == nil {
 			t.Cleanup(func() { _, _ = n.Stop(t.Context()) })

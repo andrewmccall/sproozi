@@ -13,6 +13,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	model "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 )
@@ -22,7 +23,19 @@ const anthropicSuccess = `{"type":"message","role":"assistant","id":"msg-fixture
 const testAnthropicSecret = "trusted-secret"
 
 func anthropicFixturePricing() *model.PricingTable {
-	return &model.PricingTable{Models: map[string]model.ModelPrice{"claude-fixture": {InputMicrosPerMillionTokens: 1000000, CachedInputMicrosPerMillionTokens: 1000000, OutputMicrosPerMillionTokens: 1000000}}}
+	return fixturePricing(anthropicFixtureRates())
+}
+
+// anthropicFixtureRates is the fixture model's rates: input, cached input and
+// output at one micro-dollar a token, and no cache-write rate.
+func anthropicFixtureRates() price.Rates {
+	return price.Rates{InputMicrosPerMillionTokens: 1000000, CachedInputMicrosPerMillionTokens: 1000000,
+		OutputMicrosPerMillionTokens: 1000000}
+}
+
+// fixturePricing prices the fixture model at rates.
+func fixturePricing(rates price.Rates) *model.PricingTable {
+	return &model.PricingTable{Models: map[string]price.Price{"claude-fixture": price.New(rates)}}
 }
 
 func TestAnthropicCappedNullableUsageSettlesActualConsumption(t *testing.T) {
@@ -145,7 +158,7 @@ func TestAnthropicResponseWithoutUsageChargesEstimateToSharedBudget(t *testing.T
 	}))
 	defer upstream.Close()
 	tracker := budget.NewTracker()
-	config := model.HandlerConfig{Pricing: &model.PricingTable{Models: map[string]model.ModelPrice{"claude-fixture": {InputMicrosPerMillionTokens: 1, CachedInputMicrosPerMillionTokens: 1, OutputMicrosPerMillionTokens: 1}}}, ProviderAuth: modelauth.AnthropicAPIKey{Key: testAnthropicSecret}, UpstreamURL: upstream.URL, HTTPClient: upstream.Client(), AuditLogger: audit.NewLogger(io.Discard), Now: fixedClock()}
+	config := model.HandlerConfig{Pricing: &model.PricingTable{Models: map[string]price.Price{"claude-fixture": price.New(price.Rates{InputMicrosPerMillionTokens: 1, CachedInputMicrosPerMillionTokens: 1, OutputMicrosPerMillionTokens: 1})}}, ProviderAuth: modelauth.AnthropicAPIKey{Key: testAnthropicSecret}, UpstreamURL: upstream.URL, HTTPClient: upstream.Client(), AuditLogger: audit.NewLogger(io.Discard), Now: fixedClock()}
 	h := model.NewAnthropicHandler(config)
 	openAI := &model.Handler{Config: config}
 	routes := gateway.Dispatcher{
@@ -185,5 +198,37 @@ func TestAnthropicDeniesUnpricedModelBeforeInference(t *testing.T) {
 	h.ServeHTTP(response, req)
 	if response.Code != 403 || calls.Load() != 0 {
 		t.Fatalf("status=%d calls=%d", response.Code, calls.Load())
+	}
+}
+
+// An output bound so large that its bounded reservation cannot be represented
+// is an invalid request: it is refused before anything is reserved, naming
+// the field, rather than answered as a budget refusal.
+func TestOutputBoundTooLargeToReserveIsInvalidRequest(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, anthropicSuccess)
+	}))
+	defer upstream.Close()
+	tracker := budget.NewTracker()
+	h := model.NewAnthropicHandler(model.HandlerConfig{ProviderAuth: modelauth.AnthropicAPIKey{Key: testAnthropicSecret},
+		UpstreamURL: upstream.URL, HTTPClient: upstream.Client(), AuditLogger: audit.NewLogger(io.Discard)})
+	routes := gateway.Dispatcher{model.AnthropicAuthority: {Capability: api.CapabilityModelInference, Handler: h, Budgets: tracker}}
+	req := httptest.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages",
+		strings.NewReader(`{"model":"claude-fixture","max_tokens":9223372036854775807,"messages":[{"role":"user","content":"hi"}]}`))
+	req = req.WithContext(gateway.WithIdentity(req.Context(), testExecutionGrant()))
+	w := httptest.NewRecorder()
+	routes.ServeHTTP(w, req)
+	var reply struct {
+		Error struct{ Message, Type string } `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &reply)
+	if w.Code != http.StatusBadRequest || reply.Error.Type != "invalid_request_error" ||
+		!strings.Contains(reply.Error.Message, "max_tokens") || calls.Load() != 0 {
+		t.Fatalf("status=%d upstream calls=%d body=%s", w.Code, calls.Load(), w.Body.String())
+	}
+	if state := observedState(t, tracker, testRunUID+"/model.inference"); state != (budget.State{}) {
+		t.Fatalf("budget state = %+v, want nothing reserved or charged", state)
 	}
 }

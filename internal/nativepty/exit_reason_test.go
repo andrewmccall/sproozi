@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -54,7 +55,7 @@ func TestNaturalExitIsNotRelabelledByALateStop(t *testing.T) {
 	// so try a few times for a stop that lands inside it.
 	for range 20 {
 		s, err := nativepty.Start(nativepty.Launch{Executable: self, Env: []string{helperRole + "=escape"},
-			Dir: t.TempDir(), Deadline: time.Now().Add(time.Minute), Size: nativepty.Size{Rows: 24, Columns: 80}})
+			Dir: testutil.PrivateDir(t), Deadline: time.Now().Add(time.Minute), Size: nativepty.Size{Rows: 24, Columns: 80}})
 		if err != nil {
 			t.Fatal(err)
 		}

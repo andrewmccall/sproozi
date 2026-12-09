@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -28,7 +29,7 @@ func TestRestoreClearsInheritedSetgidOnlyOnOwnedStaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := t.TempDir()
+	parent := testutil.PrivateDir(t)
 	parentMode := os.FileMode(0700) | os.ModeSetgid | os.ModeSticky
 	if err = os.Chmod(parent, parentMode); err != nil {
 		t.Fatal(err)
@@ -70,7 +71,7 @@ func TestExcludedIgnoredLayoutsDoNotBlockCheckpoint(t *testing.T) {
 	if err := os.Mkdir(ignored, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(t.TempDir(), "outside"), filepath.Join(ignored, "link")); err != nil {
+	if err := os.Symlink(filepath.Join(testutil.PrivateDir(t), "outside"), filepath.Join(ignored, "link")); err != nil {
 		t.Fatal(err)
 	}
 	if err := unix.Mkfifo(filepath.Join(ignored, "pipe"), 0600); err != nil {
@@ -86,7 +87,7 @@ func TestExcludedIgnoredLayoutsDoNotBlockCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("excluded ignored state blocked capture: %v", err)
 	}
-	target := filepath.Join(t.TempDir(), "restored")
+	target := filepath.Join(testutil.PrivateDir(t), "restored")
 	if err = Restore(context.Background(), data, target, testLimit); err != nil {
 		t.Fatal(err)
 	}

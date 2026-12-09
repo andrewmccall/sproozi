@@ -6,11 +6,12 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
 func TestFreshCodexProjectTrustCannotComeFromHistory(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	if err := installCodexProjectTrust(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +32,7 @@ func TestFreshCodexProjectTrustCannotComeFromHistory(t *testing.T) {
 }
 
 func TestFreshKubernetesClientUsesInspectedAuthorityAndPlaceholderCredential(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	c := config{ClientConfig: &harness.NativeClientConfig{Kubernetes: true}}
 	env, err := installNativeClients(c, dir)
 	if err != nil {

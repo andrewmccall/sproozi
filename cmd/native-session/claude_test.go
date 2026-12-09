@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func TestClaudeLifecycleWaitsForForegroundToolsAndFreshInput(t *testing.T) {
@@ -150,30 +151,34 @@ func TestClaudeHookReportsACompletePayloadWithoutEndOfInput(t *testing.T) {
 	raw := `{"session_id":"` + selected + `","hook_event_name":"Stop","stop_hook_active":false}` + "\n"
 	// Whole, and in two writes.
 	for _, parts := range [][]string{{raw}, {raw[:20], raw[20:]}} {
-		input, writer := io.Pipe()
-		go func() {
-			for _, part := range parts {
-				_, _ = io.WriteString(writer, part)
-			}
-		}()
-		read := make(chan error, 1)
-		go func() {
-			h, err := readClaudeHook(input)
-			if err == nil && h.Event != claudeStop {
-				err = errors.New("wrong event " + h.Event)
-			}
-			read <- err
-		}()
-		select {
-		case err := <-read:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("hook waited for the end of its input after a complete payload")
+		h, err := readClaudeHook(&openInput{t: t, parts: parts})
+		if err != nil {
+			t.Fatal(err)
 		}
-		_ = writer.Close()
+		if h.Event != claudeStop {
+			t.Fatalf("wrong event %q", h.Event)
+		}
 	}
+}
+
+// openInput is a hook's input that Claude Code has not closed: it serves
+// parts, one per read, and then has no end. A read past the last part would
+// wait for Claude Code to close the input, so it fails the test instead.
+type openInput struct {
+	t     *testing.T
+	parts []string
+}
+
+func (o *openInput) Read(p []byte) (int, error) {
+	if len(o.parts) == 0 {
+		o.t.Error("hook read past its payload: it would wait for the end of its input")
+		return 0, io.EOF
+	}
+	n := copy(p, o.parts[0])
+	if o.parts[0] = o.parts[0][n:]; o.parts[0] == "" {
+		o.parts = o.parts[1:]
+	}
+	return n, nil
 }
 
 // sizedHook is a Stop payload of exactly size bytes.
@@ -202,19 +207,11 @@ func TestClaudeHookBoundIsExact(t *testing.T) {
 		!strings.Contains(err.Error(), "incomplete") {
 		t.Errorf("incomplete payload: %v", err)
 	}
-	// One byte over, with input that never ends: refused at once.
-	input, writer := io.Pipe()
-	defer func() { _ = writer.Close() }()
-	go func() { _, _ = io.WriteString(writer, sizedHook(claudeHookMaxBytes+1)) }()
-	read := make(chan error, 1)
-	go func() { _, err := readClaudeHook(input); read <- err }()
-	select {
-	case err := <-read:
-		if err == nil || !strings.Contains(err.Error(), "exceeds limit") {
-			t.Fatalf("oversized open payload: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("oversized payload waited for the end of its input")
+	// One byte over, with input that never ends: refused without reading past
+	// the byte that crosses the limit.
+	_, err := readClaudeHook(&openInput{t: t, parts: []string{sizedHook(claudeHookMaxBytes + 1)}})
+	if err == nil || !strings.Contains(err.Error(), "exceeds limit") {
+		t.Fatalf("oversized open payload: %v", err)
 	}
 }
 
@@ -243,7 +240,7 @@ func TestExplicitHarnessContractAndClaudeOptionBoundary(t *testing.T) {
 	}
 }
 func TestClaudePrivateSettingsRetryIsExact(t *testing.T) {
-	path := t.TempDir() + "/settings.json"
+	path := testutil.PrivateDir(t) + "/settings.json"
 	value := map[string]any{claudeHooksKey: map[string]any{}}
 	if err := installClaudeJSON(path, value); err != nil {
 		t.Fatal(err)

@@ -21,7 +21,7 @@ func fillCatalogue(t *testing.T, s *Service) func() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := make([]string, 0, 512)
+	var names []string
 	for i := range 512 {
 		name := filepath.Join(dir, fmt.Sprintf("filler-%d.tmp", i))
 		if err = os.WriteFile(name, nil, 0600); err != nil {

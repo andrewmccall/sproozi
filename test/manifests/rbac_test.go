@@ -194,21 +194,23 @@ func managedSessionDocs(t *testing.T) []map[string]any {
 		claudeExampleDir(t),
 		filepath.Join(claudeExampleDir(t), "cli-access"),
 	}
-	docs := make([]map[string]any, 0, 256)
+	var docs []map[string]any
 	for _, path := range paths {
 		docs = append(docs, renderKustomization(t, path)...)
 	}
 	return docs
 }
 
-// No identity other than the controller can write the gateway's
-// configuration ConfigMaps in sproozi-system (ADR 0045). A writer there could
-// repoint an MCP registration and receive its bearer token after a restart.
-// A write limited to named ConfigMaps still counts.
-func TestOnlyTheControllerWritesSystemConfigMaps(t *testing.T) {
+// No identity Sproozi installs can write the gateway's configuration
+// ConfigMaps in sproozi-system (ADR 0045): only the administrator does. A
+// writer there could repoint an MCP registration and receive its bearer token
+// after a restart. The controller, which parses every AgentRun, is no
+// exception. A write limited to named ConfigMaps still counts.
+func TestNoInstalledIdentityWritesSystemConfigMaps(t *testing.T) {
 	docs := managedSessionDocs(t)
-	accounts := make([][2]string, 0, 1+2*len(executorNamespaces))
-	accounts = append(accounts, [2]string{systemNamespace, gatewayAccount})
+	accounts := make([][2]string, 0, 2+2*len(executorNamespaces))
+	accounts = append(accounts,
+		[2]string{systemNamespace, gatewayAccount}, [2]string{systemNamespace, controllerManagerName})
 	for _, ns := range executorNamespaces {
 		accounts = append(accounts, [2]string{ns, "sproozi-work"}, [2]string{ns, "sproozi-cli"})
 	}

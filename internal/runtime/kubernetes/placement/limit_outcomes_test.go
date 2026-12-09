@@ -55,7 +55,7 @@ func outcomeConfig(allowance session.Allowance) Config {
 // which launch allowances it admits under each fixed ceiling.
 func TestLimitOutcomesMatchTheRecordedTable(t *testing.T) {
 	t.Parallel()
-	lines := make([]string, 0, 256)
+	var lines []string
 	for _, l := range outcomeLimits {
 		units := session.Allowance{Units: l}
 		cost := session.Allowance{Units: session.Limit{Bounded: true, Value: 5}, CostMicros: l}

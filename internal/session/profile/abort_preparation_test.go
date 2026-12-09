@@ -11,6 +11,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -276,7 +277,7 @@ func TestCoordinatorCancelsPendingRemoteDestination(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			c, b, l, data := preparingFixture(t, test.wrap)
-			coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: c}, testMax)
+			coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: c}, testMax)
 			if err != nil {
 				t.Fatal(err)
 			}

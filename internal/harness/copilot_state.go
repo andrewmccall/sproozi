@@ -205,11 +205,6 @@ func CompletedCopilotTurn(state CopilotState, maxBytes int64) (string, error) {
 	return o.completed, nil
 }
 
-// CopilotPrompted reports that the journal records at least one prompt.
-func CopilotPrompted(state CopilotState) bool {
-	return bytes.Contains(state.Events, []byte(`"type":"user.message"`))
-}
-
 // CopilotTurnless reports a journal with no conversation to keep: no prompt
 // yet, or every prompt ended on an error or abort before any turn completed.
 // A failed journal is not a resumable checkpoint. A journal that doesn't

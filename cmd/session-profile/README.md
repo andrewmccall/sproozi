@@ -331,7 +331,10 @@ The executor owns the work it starts and drives each execution through an
 execution journal in the protected `directory/sessions`, the same one the local
 service keeps ([ADR 0057](../../docs/adr/0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md)).
 That journal keeps every launch, visit, source receipt and the committed
-native/Git checkpoint. The catalogue in `directory/work` keeps original request
+native/Git checkpoint. The placement protocol, which the same listener serves
+for the executions this machine's service owns, answers `conflict` for every
+execution in that journal
+([executions the executor owns](../../docs/reference/remote-executors.md#executions-the-executor-owns)). The catalogue in `directory/work` keeps original request
 identities, the Project, the untrusted final text and the pull. Run one
 remote executor per state directory, with durable storage. Restart with the same principal and directory;
 changing principals cannot reinterpret retained records. A task's phases are

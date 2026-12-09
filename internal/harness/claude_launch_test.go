@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -95,7 +96,7 @@ func newClaudeFixture(t *testing.T, scenario string, extra ...string) claudeFixt
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	files := map[string]string{"claude": "#!" + python + "\n" + fakeClaude, claudeLaunchScript: harness.ClaudeLaunch,
 		"input.json": `{"run":{"uid":"fixture-run-uid"}}`, "request.json": `{"task":"Untrusted task"}`,
 		"instructions.txt": "Trusted template", "sproozi-instructions.md": "Sproozi environment",

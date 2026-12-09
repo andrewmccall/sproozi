@@ -338,7 +338,10 @@ which runs it on a terminal. Follow the steps in order; after each, the
      completed (left unset, a stop needs the supervisor's acknowledgement, as
      Claude Code's does);
    - `KeyOptions` and `SignInOptions`, any native options a local installation
-     gives it; and `SignInFile` and `SignInProvider` when it signs in itself;
+     gives it; and `SignInFile` and `SignInProvider` when it signs in itself,
+     with `SignInFields` when that file holds more than the sign-in, as
+     Copilot's `config.json` does: only the named top-level members, each
+     strings in objects and arrays, reach the login store and other sessions;
    - `SignInChoices`, the answers the setup wizard offers for how it reaches
      its provider, most common first, each with its wording and its
      `SignInAnswer`: a key the gateway holds, a ChatGPT plan the gateway

@@ -552,3 +552,31 @@ func TestGatewayRevocationClosesActiveSession(t *testing.T) {
 		t.Fatal("session did not close after revocation")
 	}
 }
+
+// A header past the inspected server's limit is refused by Go's server before
+// any handler runs, so LeakGuard never stores a value larger than that limit.
+func TestOversizedHeaderNeverReachesTheHandler(t *testing.T) {
+	reached := false
+	g, err := New(Config{Certificates: map[string]tls.Certificate{testServiceHost: testCertificate(t)},
+		Authenticate:     func(context.Context, string) (*gateway.ExecutionGrant, error) { return testIdentity(), nil },
+		Revalidate:       func(context.Context, *gateway.ExecutionGrant) error { return nil },
+		Handler:          http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }),
+		AllowedAuthority: onlyTestService})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := startProxySession(t, g, testProxyAuthorization)
+	defer func() { _ = s.client.Close() }()
+	_ = s.client.SetDeadline(time.Now().Add(5 * time.Second))
+	go func() {
+		_, _ = io.WriteString(s.client, "POST /v1/messages HTTP/1.1\r\nHost: "+testServiceHost+
+			"\r\nX-Api-Key: "+strings.Repeat("k", 40<<10)+"\r\nContent-Length: 0\r\n\r\n")
+	}()
+	response, err := http.ReadResponse(bufio.NewReader(s.client), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusRequestHeaderFieldsTooLarge || reached {
+		t.Fatalf("status=%d handlerReached=%v", response.StatusCode, reached)
+	}
+}

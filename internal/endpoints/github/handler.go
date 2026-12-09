@@ -33,6 +33,7 @@ import (
 	"strings"
 	"time"
 
+	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 )
@@ -199,6 +200,8 @@ func (h *Handler) handleGit(w http.ResponseWriter, r *http.Request, e audit.Even
 			h.deny(r.Context(), w, e, http.StatusForbidden, "git discovery request is not permitted")
 			return
 		}
+		// Discovery is a read: it sends no body, whatever the workload sent.
+		r.Body, r.ContentLength = http.NoBody, 0
 	case uploadPackEndpoint, receivePackEndpoint:
 		if r.Method != http.MethodPost || r.URL.RawQuery != "" {
 			e.Outcome = audit.RefusedRequest
@@ -395,10 +398,12 @@ type upstreamPullRequest struct {
 }
 
 func (h *Handler) forwardPRCreate(w http.ResponseWriter, r *http.Request, e audit.Event, upstreamURL, token string, identity *gateway.ExecutionGrant, repo string) {
+	if !h.charge(w, r, e) {
+		return
+	}
 	response, err := h.doUpstream(r, upstreamURL, token)
 	if err != nil {
-		e.Outcome = gateway.FailureOutcome(err)
-		h.deny(r.Context(), w, e, http.StatusBadGateway, "upstream request failed")
+		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "upstream request failed")
 		return
 	}
 	defer func() { _ = response.Body.Close() }()
@@ -428,10 +433,7 @@ func (h *Handler) forwardPRCreate(w http.ResponseWriter, r *http.Request, e audi
 		if readback != nil {
 			_ = readback.Body.Close()
 		}
-		if err != nil {
-			e.Outcome = gateway.FailureOutcome(err)
-		}
-		h.deny(r.Context(), w, e, http.StatusBadGateway, "pull request read-back failed")
+		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "pull request read-back failed")
 		return
 	}
 	readbackBody, err := io.ReadAll(io.LimitReader(readback.Body, 1<<20))
@@ -484,10 +486,23 @@ func (h *Handler) doHTTP(request *http.Request) (*http.Response, error) {
 	}
 	client := *h.Config.HTTPClient
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
-	if err := gateway.Spend(request.Context()); err != nil {
-		return nil, err
-	}
 	return client.Do(request)
+}
+
+// charge spends the one unit a workload request costs, after every check that
+// can refuse it and before its first upstream request. The requests the
+// gateway makes for its own checks, a GraphQL create's repository resolve and
+// a pull request's read-back, are not charged, so nothing can fail for budget
+// after a write (ADR 0088). It reports whether the request may go upstream,
+// and refuses it otherwise.
+func (h *Handler) charge(w http.ResponseWriter, r *http.Request, e audit.Event) bool {
+	err := gateway.Spend(r.Context())
+	if err == nil {
+		return true
+	}
+	gateway.RefuseText(r.Context(), w, h.Config.AuditLogger, e, gateway.BudgetRefusal(api.CapabilityGitHubPullRequest, err,
+		gateway.Refusal{Status: http.StatusForbidden, Message: err.Error()}))
+	return false
 }
 
 func copySafeHeaders(dst, src http.Header) {
@@ -542,10 +557,12 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 		upstream.Header.Set("Authorization", "Bearer "+token)
 	}
 
+	if !h.charge(w, r, e) {
+		return
+	}
 	resp, err := h.doHTTP(upstream)
 	if err != nil {
-		e.Outcome = gateway.FailureOutcome(err)
-		h.deny(r.Context(), w, e, http.StatusBadGateway, "upstream request failed")
+		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "upstream request failed")
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -561,6 +578,19 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 	e.Allowed, e.Outcome = true, audit.Served
 	e.UpstreamStatus = resp.StatusCode
 	gateway.Record(r.Context(), h.Config.AuditLogger, e)
+}
+
+// denyFailure refuses a request whose upstream call failed with err, with
+// status and reason and the outcome gateway.FailureOutcome gives err, such as
+// cancelled for a workload that left. A nil err is a reply that failed its
+// checks, refused with status and reason.
+func (h *Handler) denyFailure(ctx context.Context, w http.ResponseWriter, e audit.Event, err error, status int, reason string) {
+	if err == nil {
+		h.deny(ctx, w, e, status, reason)
+		return
+	}
+	gateway.RefuseText(ctx, w, h.Config.AuditLogger, e, gateway.UpstreamRefusal(api.CapabilityGitHubPullRequest, err,
+		gateway.Refusal{Status: status, Message: reason}))
 }
 
 // deny writes a plain-text HTTP error and logs a denied audit event.

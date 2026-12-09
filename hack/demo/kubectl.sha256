@@ -1,0 +1,8 @@
+# The only copy of the expected kubectl SHA-256 for each release, OS and
+# architecture. hack/demo/install-kubectl.sh and hack/demo/codex.Dockerfile
+# read it. Copy each value from the release's dl.k8s.io .sha256 file, and
+# check it against the downloaded binary, when you raise the version.
+7721f265e18709862655affba5343e85e1980639395d5754473dafaadcaa69e3  v1.34.1/linux/amd64/kubectl
+420e6110e3ba7ee5a3927b5af868d18df17aae36b720529ffa4e9e945aa95450  v1.34.1/linux/arm64/kubectl
+bb211f2b31f2b3bc60562b44cc1e3b712a16a98e9072968ba255beb04cefcfdf  v1.34.1/darwin/amd64/kubectl
+d80e5fa36f2b14005e5bb35d3a72818acb1aea9a081af05340a000e5fbdb2f76  v1.34.1/darwin/arm64/kubectl

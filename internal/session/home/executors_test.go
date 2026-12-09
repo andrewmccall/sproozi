@@ -12,6 +12,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/remote"
+	"github.com/andrewmccall/sproozi/internal/work"
 	"github.com/google/uuid"
 )
 
@@ -125,5 +126,140 @@ func TestControlRequestsCarryASelectionOnlyForMoveAndPull(t *testing.T) {
 		if err := validateRequest(tc.q); (err == nil) != tc.ok {
 			t.Errorf("%s: %v", tc.name, err)
 		}
+	}
+}
+
+// forgottenPull is an unfinished pull from the executor testExecutorName,
+// which this service no longer records, as after its executors file was
+// moved aside. A context named for an executor reaches it, and the
+// executor's work catalogue is reached.
+func forgottenPull(t *testing.T, reached WorkSource, executors ...string) (*Service, *workSourceFixture) {
+	t.Helper()
+	s, _, source := importedFixture(t)
+	id, operation := source.export.ID, source.export.OperationID
+	s.SetWorkSources(map[string]WorkSource{testExecutorName: source})
+	source.refuseClaim = errUnansweredClaim
+	if _, err := s.Pull(t.Context(), id, operation, testExecutorName); err == nil {
+		t.Fatal("an unanswered claim finished the pull")
+	}
+	s.SetWorkSources(nil)
+	described := map[string]remote.Executor{}
+	for _, name := range executors {
+		described[name] = remote.Executor{Name: name, Harness: s.config.Local.Harness, MaxCheckpointBytes: testLimit}
+	}
+	s.discover = describing(described)
+	if reached == nil {
+		reached = source
+	}
+	s.workSourceOf = func(*remote.Client) WorkSource { return reached }
+	return s, source
+}
+
+// pullThrough is "sproozi pull ID --context NAME".
+func pullThrough(t *testing.T, s *Service, source *workSourceFixture, kubeContext string) Response {
+	t.Helper()
+	sel := testSelection(kubeContext)
+	return exchange(t, s, Request{Action: ActionPull, ID: source.export.ID, OperationID: source.export.OperationID,
+		Remote: &sel})
+}
+
+// A pull with a context that reaches the executor the pull began with,
+// which still holds the pull, records the executor again and finishes.
+func TestPullWithAContextReachesAForgottenExecutorAgain(t *testing.T) {
+	t.Parallel()
+	s, source := forgottenPull(t, nil, testExecutorName)
+	source.refuseClaim = nil
+	if reply := pullThrough(t, s, source, testExecutorName); reply.Error != "" {
+		t.Fatalf("pull --context replied %q", reply.Error)
+	}
+	status, err := s.Status(source.export.ID)
+	if err != nil || status.Phase != string(PhaseRetained) || status.Ownership != ownershipHome {
+		t.Fatalf("pull --context left %+v %v", status, err)
+	}
+	if _, err = os.Stat(filepath.Join(s.config.Directory, executorsFile)); err != nil {
+		t.Fatalf("the executor was not recorded: %v", err)
+	}
+}
+
+// Once the executor is recorded again, rm of the unfinished pull asks it,
+// and its refusal removes the copy.
+func TestRemoveOfAPullWhoseExecutorWasReachedAgain(t *testing.T) {
+	t.Parallel()
+	s, source := forgottenPull(t, nil, testExecutorName)
+	if reply := pullThrough(t, s, source, testExecutorName); reply.Error == "" || s.workSource(testExecutorName) == nil {
+		t.Fatalf("pull --context replied %+v, with the claim unanswered", reply)
+	}
+	source.refuseClaim = claimRefusals["removed"]
+	if reply := exchange(t, s, Request{Action: ActionRemove, ID: source.export.ID}); reply.Error != "" {
+		t.Fatalf("rm replied %q", reply.Error)
+	}
+	if _, err := s.readCatalog(source.export.ID); !os.IsNotExist(err) {
+		t.Fatalf("rm left the refused pull: %v", err)
+	}
+}
+
+// notThisPull is an executor's work catalogue that does not hold the pull:
+// it never answers a claim.
+type notThisPull struct {
+	t      *testing.T
+	export *work.Export
+}
+
+func (n notThisPull) BeginExport(context.Context, string, string) (work.Export, error) {
+	if n.export == nil {
+		return work.Export{}, claimRefusals["removed"]
+	}
+	return *n.export, nil
+}
+
+func (n notThisPull) Claim(context.Context, string, string, string) (work.Export, error) {
+	n.t.Error("claimed from an executor that does not hold the pull")
+	return work.Export{}, errors.New("not this pull")
+}
+
+// An executor that does not identify itself as the pull's source is refused,
+// and nothing is recorded: one of another name, or one of the same name that
+// does not hold the pull. The copy then still survives rm.
+func TestPullWithAContextRefusesAnotherExecutor(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		context, want string
+		export        func(work.Export) *work.Export
+	}{
+		"another name": {"other", `this context reaches the remote executor "other", but the pull of session ID ` +
+			`began with "` + testExecutorName + `"`, nil},
+		"no such session": {testExecutorName, "does not hold the pull of session ID", nil},
+		"another session": {testExecutorName, "does not hold the pull of session ID", func(e work.Export) *work.Export {
+			e.Stopped.ActualStopped = false
+			return &e
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reached := notThisPull{t: t}
+			s, source := forgottenPull(t, &reached, "other", testExecutorName)
+			id := source.export.ID
+			if tc.export != nil {
+				reached.export = tc.export(source.export)
+			}
+			reply := pullThrough(t, s, source, tc.context)
+			if !reply.Rejected || !strings.Contains(reply.Error, strings.ReplaceAll(tc.want, "ID", id)) {
+				t.Fatalf("pull --context replied %+v", reply)
+			}
+			if s.workSource(testExecutorName) != nil || s.workSource("other") != nil {
+				t.Fatal("an executor that does not hold the pull was recorded")
+			}
+			if _, err := os.Stat(filepath.Join(s.config.Directory, executorsFile)); !os.IsNotExist(err) {
+				t.Fatalf("the executors file was written: %v", err)
+			}
+			removed := exchange(t, s, Request{Action: ActionRemove, ID: id})
+			if !removed.Rejected || !strings.Contains(removed.Error, "is still being pulled") {
+				t.Fatalf("rm replied %+v", removed)
+			}
+			if status, err := s.Status(id); err != nil || status.Phase != string(PhaseImporting) ||
+				len(pulledCheckpoints(t, s)) != 1 {
+				t.Fatalf("the refused executor changed the pull: %+v %v", status, err)
+			}
+		})
 	}
 }

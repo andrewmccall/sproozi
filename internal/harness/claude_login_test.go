@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // signedInFixture is a Claude Code launch whose login store holds
@@ -136,7 +137,7 @@ func TestClaudeLaunchStoreWriteNeverStopsInAStateAReaderActsOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	script := filepath.Join(dir, "launch.py")
 	if err = os.WriteFile(script, []byte(harness.ClaudeLaunch), 0o600); err != nil {
 		t.Fatal(err)
@@ -217,7 +218,7 @@ func TestClaudeLaunchStopIsBoundedAndReadsTheWholeStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	script := filepath.Join(dir, "launch.py")
 	if err = os.WriteFile(script, []byte(harness.ClaudeLaunch), 0o600); err != nil {
 		t.Fatal(err)
@@ -257,6 +258,56 @@ pread = os.pread
 os.pread = lambda fd, n, offset: pread(fd, min(n, 4096), offset)
 descriptor = os.open(store, os.O_RDONLY)
 assert launch.whole_login(launch.read_all(descriptor))
+`
+	if output, err := exec.Command(python, "-I", "-c", check, script, dir).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+}
+
+// The helper starts Claude Code without a sign-in from a store grown past its
+// bound, rather than failing, and empties it at once; the next sign-in is
+// shared again, and a store exactly at the bound is a login like any other.
+func TestClaudeLaunchReclaimsAnOversizedStore(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := testutil.PrivateDir(t)
+	script := filepath.Join(dir, "launch.py")
+	if err = os.WriteFile(script, []byte(harness.ClaudeLaunch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const check = `
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+directory = sys.argv[2]
+
+store, native = directory + "/store", directory + "/native"
+with open(store, "wb") as handle:
+    handle.write(b'{"claudeAiOauth":{"refreshToken":"' + b"x" * launch.MAX_SIGN_IN_BYTES + b'"}}')
+sync = launch.LoginSync(store, native, 0.2)
+sync.start()
+sync.quit.set()
+assert not os.path.exists(native), "started with the oversized sign-in"
+assert os.path.getsize(store) <= 1, os.path.getsize(store)
+with open(native, "w") as handle:
+    handle.write('{"claudeAiOauth":{"refreshToken":"signed-in"}}')
+sync.sync()
+with open(store) as handle:
+    assert "signed-in" in handle.read()
+
+store, native = directory + "/bound-store", directory + "/bound-native"
+head, tail = b'{"claudeAiOauth":{"refreshToken":"', b'"}}'
+login = head + b"x" * (launch.MAX_SIGN_IN_BYTES - len(head) - len(tail)) + tail
+with open(store, "wb") as handle:
+    handle.write(login)
+sync = launch.LoginSync(store, native, 0.2)
+sync.start()
+sync.quit.set()
+with open(native, "rb") as handle:
+    assert handle.read() == login
 `
 	if output, err := exec.Command(python, "-I", "-c", check, script, dir).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, output)

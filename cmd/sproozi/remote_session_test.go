@@ -1,4 +1,3 @@
-//nolint:goconst // Keep independent literal behavior expectations.
 package main
 
 import (
@@ -164,7 +163,7 @@ func serveFakeExecutor(t *testing.T, view work.View) *fakeExecutor {
 	}
 	t.Cleanup(func() { resolveRemote = previous })
 	// Remote commands read no installation on this machine.
-	t.Setenv("SPROOZI_ROOT", filepath.Join(t.TempDir(), "absent"))
+	t.Setenv("SPROOZI_ROOT", filepath.Join(testutil.PrivateDir(t), "absent"))
 	return f
 }
 
@@ -188,7 +187,7 @@ func TestRemoteRunWithoutATaskIsInteractive(t *testing.T) {
 	if _, err = parse([]string{cmdResume, "abc", "--remote", "--max-duration", deadline.NoneArg, "-d"}); err != nil {
 		t.Fatalf("remote resume: %v", err)
 	}
-	t.Setenv("SPROOZI_ROOT", filepath.Join(t.TempDir(), "absent"))
+	t.Setenv("SPROOZI_ROOT", filepath.Join(testutil.PrivateDir(t), "absent"))
 	for want, args := range map[string][]string{
 		"a --remote run needs --repository NAME or --project ID": {"run", "--remote"},
 		"a --remote task works in the cluster's approved repository; leave out PATH": {
@@ -460,14 +459,38 @@ func TestRemoteResumeUsesANewOperation(t *testing.T) {
 	}
 }
 
+// A cancel the cluster refused has a known outcome, so it gets no retry hint;
+// an unknown outcome's hint checks the same cluster, not this machine.
+func TestRemoteCancelRetriesOnlyAnUnknownOutcomeOnTheSameCluster(t *testing.T) {
+	for _, refusal := range []struct {
+		status int
+		body   string
+	}{{http.StatusConflict, `{"error":"conflict"}`}, {http.StatusForbidden, `{"error":"denied"}`}} {
+		f := serveFakeExecutor(t, interactiveView(work.PhaseRetained))
+		f.reply("cancel", answerStatus(refusal.status, refusal.body))
+		code, _, errOut := runCLI("cancel", remoteTestID, "--remote")
+		if code != 1 || strings.Contains(errOut, "outcome is unknown") || strings.Contains(errOut, "--operation") {
+			t.Errorf("refused cancel (HTTP %d) exited %d: %s", refusal.status, code, errOut)
+		}
+	}
+	f := serveFakeExecutor(t, interactiveView(work.PhaseRetained))
+	f.reply("cancel", answerStatus(http.StatusServiceUnavailable, `{"error":"unavailable"}`))
+	op := uuid.NewString()
+	code, _, errOut := runCLI("cancel", remoteTestID, "--remote", "--operation", op)
+	if code != 1 || !strings.Contains(errOut, `check with "sproozi status `+remoteTestID+` --remote"`) ||
+		!strings.Contains(errOut, "repeat the command with --operation "+op) {
+		t.Errorf("lost cancel exited %d: %s", code, errOut)
+	}
+}
+
 // gitRepository makes a committed repository at a new directory, with Git
 // reading no configuration of the developer's.
 func gitRepository(t *testing.T, commit bool) string {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOME", testutil.PrivateDir(t))
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	run := func(args ...string) {
 		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com",
 			"-c", "commit.gpgsign=false"}, args...)...)
@@ -515,7 +538,7 @@ func TestRemoteRunUploadsTheLocalRepository(t *testing.T) {
 		submitted.MaxDuration != deadline.NoneArg || len(submitted.Workspace) == 0 || !work.CanonicalID(submitted.RequestID) {
 		t.Fatalf("submission %+v", submitted)
 	}
-	restored := filepath.Join(t.TempDir(), "restored")
+	restored := filepath.Join(testutil.PrivateDir(t), "restored")
 	if err := workspace.Restore(t.Context(), submitted.Workspace, restored, 1<<20); err != nil {
 		t.Fatalf("upload is not a valid capture: %v", err)
 	}
@@ -534,7 +557,7 @@ func TestRemoteRunRefusesAnUnsupportedRepository(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "the repository has no commits; make a first commit in "+dir) {
 		t.Fatalf("unborn repository: %d %s", code, errOut)
 	}
-	code, _, errOut = runCLI("run", "--remote", "--repository", "sproozi", t.TempDir())
+	code, _, errOut = runCLI("run", "--remote", "--repository", "sproozi", testutil.PrivateDir(t))
 	if code != 1 || !strings.Contains(errOut, "ordinary Git directory required") {
 		t.Fatalf("plain directory: %d %s", code, errOut)
 	}

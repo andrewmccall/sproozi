@@ -27,6 +27,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/budget"
 	remote "github.com/andrewmccall/sproozi/internal/endpoints/mcp"
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // The recorded executions' namespace, policy and template.
@@ -189,7 +190,7 @@ func recordedMCPUpstream(t *testing.T) (*remote.Registry, *http.Client) {
 	down := httptest.NewTLSServer(http.NotFoundHandler())
 	downURL := down.URL
 	down.Close()
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	token := filepath.Join(dir, "docs.token")
 	if err := os.WriteFile(token, []byte("docs-credential"), 0o600); err != nil {
 		t.Fatal(err)
@@ -303,6 +304,7 @@ func TestNamedMCPOutcomesAreRecorded(t *testing.T) {
 		{name: "tools/call served", method: http.MethodPost, target: docsURL, body: search("operations")},
 		{name: "tools/call arguments denied", method: http.MethodPost, target: docsURL, body: search("private")},
 		{name: "tools/call budget exhausted", method: http.MethodPost, target: docsURL, body: search("operations"), spent: 5},
+		{name: "tools/call ledger unavailable", method: http.MethodPost, target: docsURL, body: search("operations"), failing: true},
 		{name: "tools/call upstream tool failed", method: http.MethodPost, target: docsURL, body: call(3, "tools/call", `{"name":"fail","arguments":{}}`)},
 		{name: "tools/call without an Accept header", method: http.MethodPost, target: docsURL, body: search("operations"),
 			header: map[string]string{"Accept": ""}},
@@ -374,7 +376,7 @@ func abandonedDuringConnection(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry, err := remote.LoadRegistry(data, t.TempDir())
+	registry, err := remote.LoadRegistry(data, testutil.PrivateDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +426,7 @@ func abandonedToolCall(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry, err := remote.LoadRegistry(data, t.TempDir())
+	registry, err := remote.LoadRegistry(data, testutil.PrivateDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/diagnose"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -138,7 +139,7 @@ func TestStockCodexLoadsTheSprooziIntegration(t *testing.T) {
 	if err != nil {
 		t.Skip("stock Codex not installed")
 	}
-	root := t.TempDir()
+	root := testutil.PrivateDir(t)
 	home, repository := filepath.Join(root, "codex"), filepath.Join(root, "workspace")
 	for _, dir := range []string{home, repository} {
 		if err = os.MkdirAll(dir, 0700); err != nil {
@@ -198,7 +199,7 @@ func TestStockClaudeLoadsTheSprooziIntegration(t *testing.T) {
 	if err != nil {
 		t.Skip("stock Claude Code not installed")
 	}
-	root := t.TempDir()
+	root := testutil.PrivateDir(t)
 	plugin, profile := filepath.Join(root, "plugin"), filepath.Join(root, "profile")
 	repository := filepath.Join(root, "workspace")
 	settings := filepath.Join(root, "settings.json")

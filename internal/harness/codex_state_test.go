@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const nativeThread = "01a126e8-288d-7350-9b52-627e16048343"
@@ -22,7 +24,7 @@ func completedNativeState() CodexState {
 }
 
 func TestCodexConversationCaptureAndRestore(t *testing.T) {
-	source, destination := t.TempDir(), t.TempDir()
+	source, destination := testutil.PrivateDir(t), testutil.PrivateDir(t)
 	state := completedNativeState()
 	if err := RestoreCodexState(source, state, 8192); err != nil {
 		t.Fatal(err)
@@ -70,7 +72,7 @@ func TestCodexIncompleteAndIncompatibleStateRejected(t *testing.T) {
 		func(s *CodexState) { s.Workspace = "/different" },
 		func(s *CodexState) { s.ThreadID = "00000000-0000-0000-0000-000000000000" },
 	} {
-		state, home := completedNativeState(), t.TempDir()
+		state, home := completedNativeState(), testutil.PrivateDir(t)
 		change(&state)
 		if err := RestoreCodexState(home, state, 8192); err == nil {
 			t.Fatalf("accepted incompatible state: %+v", state)
@@ -87,7 +89,7 @@ func TestCodexIncompleteAndIncompatibleStateRejected(t *testing.T) {
 }
 
 func TestCodexRestoreRejectsSymlink(t *testing.T) {
-	home, outside := t.TempDir(), t.TempDir()
+	home, outside := testutil.PrivateDir(t), testutil.PrivateDir(t)
 	if err := os.Symlink(outside, filepath.Join(home, "sessions")); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +105,7 @@ func TestCodexRestoreRejectsSymlink(t *testing.T) {
 func TestCodexRestoreUsesStateContractNotClientVersion(t *testing.T) {
 	state := completedNativeState()
 	state.Rollout = []byte(strings.ReplaceAll(string(state.Rollout), "0.161.0", "upstream-default"))
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	if err := RestoreCodexState(home, state, 8192); err != nil {
 		t.Fatal(err)
 	}

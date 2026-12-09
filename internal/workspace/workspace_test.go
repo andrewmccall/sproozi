@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const fixtureStagedNote = "staged"
@@ -80,7 +82,7 @@ func newFixture(t *testing.T) string {
 		t.Fatal("fixture repository failed to build in another test")
 	}
 	src := filepath.Join(fixtureTemplate.root, "repository")
-	root := filepath.Join(t.TempDir(), "repository")
+	root := filepath.Join(testutil.PrivateDir(t), "repository")
 	if err := os.CopyFS(root, os.DirFS(src)); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +135,7 @@ func buildFixture(t *testing.T, root string) {
 
 func TestRestoreIncludesTheDestinationDefaultBranch(t *testing.T) {
 	t.Parallel()
-	probe := t.TempDir()
+	probe := testutil.PrivateDir(t)
 	fixtureGit(t, probe, "init", "--quiet", "--template=")
 	branch := fixtureGit(t, probe, "symbolic-ref", "--short", "HEAD")
 	source := newFixture(t)
@@ -142,7 +144,7 @@ func TestRestoreIncludesTheDestinationDefaultBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(t.TempDir(), "restored")
+	target := filepath.Join(testutil.PrivateDir(t), "restored")
 	if err = Restore(t.Context(), data, target, testLimit); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +201,7 @@ func TestRoundTripPreservesGitAndUnfinishedState(t *testing.T) {
 	root := newFixture(t)
 	head := fixtureGit(t, root, "rev-parse", "HEAD")
 	// Commands configured by an untrusted repository must never run at capture.
-	marker := filepath.Join(t.TempDir(), "unexpected-hook")
+	marker := filepath.Join(testutil.PrivateDir(t), "unexpected-hook")
 	fixtureGit(t, root, "config", "core.fsmonitor", "touch "+marker)
 	fixtureGit(t, root, "config", "filter.hostile.clean", "touch "+marker)
 	fixtureGit(t, root, "config", "filter.hostile.smudge", "touch "+marker)
@@ -221,7 +223,7 @@ func TestRoundTripPreservesGitAndUnfinishedState(t *testing.T) {
 	if _, err = os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("repository command executed")
 	}
-	dst := filepath.Join(t.TempDir(), "restored")
+	dst := filepath.Join(testutil.PrivateDir(t), "restored")
 	if err = Restore(context.Background(), data, dst, testLimit); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +281,7 @@ func TestIgnoredSelectionAndDetachedHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dst := filepath.Join(t.TempDir(), "restored")
+	dst := filepath.Join(testutil.PrivateDir(t), "restored")
 	if err = Restore(context.Background(), data, dst, testLimit); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +335,7 @@ func TestInvalidArchiveNeverPublishesDestination(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			parent := t.TempDir()
+			parent := testutil.PrivateDir(t)
 			dst := filepath.Join(parent, "target")
 			writeFixture(t, parent, "sentinel", []byte("unchanged"), 0600)
 			if err = Restore(context.Background(), bad, dst, testLimit); err == nil {
@@ -352,14 +354,14 @@ func TestInvalidArchiveNeverPublishesDestination(t *testing.T) {
 			}
 		})
 	}
-	dst := filepath.Join(t.TempDir(), "target")
+	dst := filepath.Join(testutil.PrivateDir(t), "target")
 	if err = Restore(context.Background(), data, dst, int64(len(data)-1)); err == nil {
 		t.Fatal("accepted oversized archive")
 	}
 	if _, err = os.Lstat(dst); !os.IsNotExist(err) {
 		t.Fatal("oversize published target")
 	}
-	existing := t.TempDir()
+	existing := testutil.PrivateDir(t)
 	writeFixture(t, existing, "sentinel", []byte("original"), 0600)
 	if err = Restore(context.Background(), data, existing, testLimit); err == nil {
 		t.Fatal("overwrote existing destination")
@@ -369,7 +371,7 @@ func TestInvalidArchiveNeverPublishesDestination(t *testing.T) {
 func TestUnsupportedSourceFailsExplicitly(t *testing.T) {
 	t.Parallel()
 	t.Run("unborn", func(t *testing.T) {
-		root := t.TempDir()
+		root := testutil.PrivateDir(t)
 		fixtureGit(t, root, "init", "--quiet", "--template=")
 		if _, err := Capture(context.Background(), root, nil, testLimit); err == nil {
 			t.Fatal("accepted unborn repository")
@@ -428,7 +430,7 @@ func TestUnsupportedSourceFailsExplicitly(t *testing.T) {
 		}
 	})
 	t.Run("not a repository", func(t *testing.T) {
-		if _, err := Capture(context.Background(), t.TempDir(), nil, testLimit); !errors.Is(err, ErrNotRepository) {
+		if _, err := Capture(context.Background(), testutil.PrivateDir(t), nil, testLimit); !errors.Is(err, ErrNotRepository) {
 			t.Fatalf("plain directory: %v", err)
 		}
 	})

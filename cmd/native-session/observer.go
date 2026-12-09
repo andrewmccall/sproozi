@@ -17,17 +17,12 @@ import (
 // yet: a writer is appending it, or a kill cut it short.
 var errJournalRowIncomplete = errors.New("native journal row is incomplete")
 
-// observeTurn reads a bounded native journal while input is gated. It is neither
-// capture nor a writer fence. The workload can modify this journal; a successful
-// observation only permits graceful quit before the runtime independently stops
-// and observes the entire container.
-func observeTurn(home, selected, instructionDigest string, maxBytes int64) (string, string, error) {
-	return observeTaskTurn(home, selected, instructionDigest, maxBytes, "")
-}
-
-// observeTaskTurn is observeTurn for a launch with a task, whose completed
-// turn must carry the task's prompt. A task launch never resumes a
-// conversation (NativeLaunch.Validate), so the turn is the task's own.
+// observeTaskTurn reads a bounded native journal while input is gated. It is
+// neither capture nor a writer fence. The workload can modify this journal; a
+// successful observation only permits graceful quit before the runtime
+// independently stops and observes the entire container. For a launch with a
+// task, the completed turn must carry the task's prompt. A task launch never
+// resumes a conversation (NativeLaunch.Validate), so the turn is the task's own.
 func observeTaskTurn(home, selected, instructionDigest string, maxBytes int64, task string) (string, string, error) {
 	var state harness.CodexState
 	err := filepath.WalkDir(filepath.Join(home, "sessions"), func(name string, entry fs.DirEntry, walkErr error) error {

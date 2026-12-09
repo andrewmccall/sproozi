@@ -15,6 +15,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/gateway/routetest"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 const (
@@ -34,7 +35,7 @@ func composeServing(t *testing.T, cfg *startupConfig,
 	t.Helper()
 	client := routetest.Client(t)
 	kubeURL, _ := url.Parse("https://kubernetes.default.svc")
-	budgets := budget.NewTracker()
+	budgets := routetest.Tracker()
 	routes, err := composeGateway(cfg, gatewayDeps{journal: diagnose.NewJournal(events, diagnose.Limits{}),
 		budgets: budgets, upstream: client, model: client, kubeURL: kubeURL, kube: client,
 		githubTokens: routetest.TokenProvider{}, chatGPT: routetest.ChatGPTStore{}, mcp: client})
@@ -67,7 +68,7 @@ var moduleSelections = []string{allModules, "kubernetes.read", "model.inference,
 
 func egressProfiles(t *testing.T) string {
 	t.Helper()
-	profiles := filepath.Join(t.TempDir(), "profiles.json")
+	profiles := filepath.Join(testutil.PrivateDir(t), "profiles.json")
 	if err := os.WriteFile(profiles, []byte(`{"`+routetest.EgressProfile+`":[{"scheme":"https","host":"`+
 		routetest.EgressHost+`","port":443}]}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -81,7 +82,7 @@ func egressProfiles(t *testing.T) string {
 func TestEveryComposedRouteKeepsTheRouteContract(t *testing.T) {
 	validGatewayEnvironment(t)
 	t.Setenv("EGRESS_PROFILES_PATH", egressProfiles(t))
-	registry := filepath.Join(t.TempDir(), "servers.json")
+	registry := filepath.Join(testutil.PrivateDir(t), "servers.json")
 	if err := os.WriteFile(registry, []byte(registryJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,7 @@ func TestEveryComposedRouteKeepsTheRouteContract(t *testing.T) {
 // and the provider table, without serving.
 func TestEveryStartupConfigurationDeclaresItsRoutes(t *testing.T) {
 	validGatewayEnvironment(t)
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	registry := filepath.Join(dir, "servers.json")
 	if err := os.WriteFile(registry, []byte(registryJSON), 0o600); err != nil {
 		t.Fatal(err)

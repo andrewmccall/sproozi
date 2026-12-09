@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // journalFormat is one harness's journal format: a complete journal, where
@@ -65,7 +67,7 @@ func journalFormats(t *testing.T) map[NativeKind]journalFormat {
 // left it.
 func writeJournal(t *testing.T, path string, journal []byte) string {
 	t.Helper()
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	name := filepath.Join(home, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
 		t.Fatal(err)

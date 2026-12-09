@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // Native TUI chain and metadata captured from the local fixture. Opaque context
@@ -29,7 +31,7 @@ func TestClaudeContextRecordsPreserveSelectedAssistantLeaf(t *testing.T) {
 	if err != nil || leaf != "4bbd9195-8dac-47c9-b201-fabb1d4f24bd" {
 		t.Fatalf("native context changed assistant leaf: %q %v", leaf, err)
 	}
-	home := t.TempDir()
+	home := testutil.PrivateDir(t)
 	if err = RestoreClaudeState(home, state.Workspace, state, 1<<20); err != nil {
 		t.Fatal(err)
 	}

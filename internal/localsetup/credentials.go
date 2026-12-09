@@ -81,9 +81,9 @@ type CredentialInput struct {
 	Label string
 }
 
-// StoreCredential reads the provider credential and publishes it atomically
-// under credentials/. The value is never printed or logged.
-func StoreCredential(l Layout, name string, in CredentialInput) (string, error) {
+// ReadCredential reads the provider credential and checks its form; it stores
+// nothing. The value is never printed or logged.
+func ReadCredential(name string, in CredentialInput) (string, error) {
 	var value string
 	switch {
 	case in.File != "":
@@ -108,7 +108,7 @@ func StoreCredential(l Layout, name string, in CredentialInput) (string, error) 
 			return "", err
 		}
 	default:
-		return "", fail("credential", fmt.Errorf("no %s credential supplied", name), fmt.Sprintf("sproozi credentials add %s", name))
+		return "", fail("credential", fmt.Errorf("no %s credential supplied", name), fmt.Sprintf("sproozi credentials set %s", name))
 	}
 	value = strings.TrimSpace(value)
 	if value == "" || strings.ContainsAny(value, " \r\n\t\x00") || len(value) > 8<<10 {
@@ -122,6 +122,13 @@ func StoreCredential(l Layout, name string, in CredentialInput) (string, error) 
 		}
 		return "", fail("credential", errors.New("the key is empty or contains whitespace"), next)
 	}
+	return value, nil
+}
+
+// StoreCredential publishes a credential ReadCredential read atomically under
+// credentials/ and returns its path. Check a new key before storing it, so a
+// key the provider rejects never replaces one it accepts.
+func StoreCredential(l Layout, name, value string) (string, error) {
 	if err := privatefs.EnsureDir(l.Credentials()); err != nil {
 		return "", err
 	}
@@ -173,23 +180,20 @@ func HasCredential(l Layout, name string) bool {
 	return err == nil
 }
 
-// CheckCredential asks the provider to list models with the stored key. It
-// makes no inference request. An authentication rejection is an error; an
-// unreachable provider is reported separately.
-func CheckCredential(ctx context.Context, kind harness.NativeKind, providerURL, caFile, credentialFile string) error {
-	key, err := privatefs.ReadFile(credentialFile, 16<<10)
-	if err != nil {
-		return err
-	}
+// CheckCredential asks the provider to list models with key. It makes no
+// inference request. An authentication rejection is an error whose next step
+// is replace, which says how to give another key; an unreachable provider is
+// reported separately.
+func CheckCredential(ctx context.Context, kind harness.NativeKind, providerURL, caFile, key, replace string) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(providerURL, "/")+"/v1/models", nil)
 	if err != nil {
 		return err
 	}
 	if h, err := harness.Managed(kind); err == nil && h.Protocol == harness.ProtocolAnthropic {
-		request.Header.Set("x-api-key", strings.TrimSpace(string(key)))
+		request.Header.Set("x-api-key", strings.TrimSpace(key))
 		request.Header.Set("anthropic-version", "2023-06-01")
 	} else {
-		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(key)))
+		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(key))
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 	if caFile != "" {
@@ -221,7 +225,7 @@ func CheckCredential(ctx context.Context, kind harness.NativeKind, providerURL, 
 	_ = response.Body.Close()
 	switch {
 	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
-		return fail("provider", fmt.Errorf("the provider rejected the credential (HTTP %d)", response.StatusCode), "replace it with sproozi credentials add")
+		return fail("provider", fmt.Errorf("the provider rejected the credential (HTTP %d)", response.StatusCode), replace)
 	case response.StatusCode >= 300:
 		return fail("provider", fmt.Errorf("credential check returned HTTP %d", response.StatusCode), "retry, or pass --skip-credential-check")
 	}

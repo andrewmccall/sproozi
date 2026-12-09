@@ -16,6 +16,7 @@ make verify-workflow-fixtures
 make verify-formal
 make test-e2e
 make verify-kubernetes-release
+make verify-local-onboarding
 make verify-live SPROOZI_DEMO_REPO="${SPROOZI_DEMO_REPO:-}"
 make verify-docs
 make verify-public-tree

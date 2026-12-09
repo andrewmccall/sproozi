@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 var updateOutcomes = flag.Bool("update-outcomes", false, "rewrite testdata/store-outcomes.txt from the current code")
@@ -66,7 +68,7 @@ func outcomeStore(t *testing.T, root string) *Store {
 // copyStore copies a store's regular files into a fresh root.
 func copyStore(t *testing.T, from string) string {
 	t.Helper()
-	root := t.TempDir()
+	root := testutil.PrivateDir(t)
 	s := outcomeStore(t, root)
 	entries, err := os.ReadDir(from)
 	if err != nil {
@@ -481,7 +483,7 @@ func recordOutcome(t *testing.T, base string, ev outcomeEvent) string {
 func outcomeLines(t *testing.T) []string {
 	t.Helper()
 	bases := buildStates(t)
-	lines := make([]string, 0, 1024)
+	var lines []string
 	for _, state := range outcomeStates() {
 		root := bases[state.name]
 		lines = append(lines, fmt.Sprintf("state %s | start | %s", state.name, describeStore(root, leafOf(root))))

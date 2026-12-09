@@ -7,6 +7,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -32,7 +33,7 @@ func TestCoordinatorRunsFirstKubernetesVisitFromWorkspace(t *testing.T) {
 			p, kube, e, l, data := setupKind(t, test.kind)
 			l = freshLaunch(t, e, l, data, "")
 			l.Epoch = 1
-			coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+			coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,7 +78,7 @@ func TestCoordinatorKeepsCheckpointOfExitedResumedClaudeVisit(t *testing.T) {
 	t.Parallel()
 	p, kube, e, l, data := setupKind(t, harness.NativeClaude)
 	l.Epoch = 1
-	coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+	coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,13 +104,13 @@ func TestCoordinatorKeepsCheckpointOfExitedResumedClaudeVisit(t *testing.T) {
 // A fresh Claude first visit whose stop bound its conversation and answered
 // that a turn is pending, and whose agent then exits by itself, finishes the
 // pending stop with nothing claimed from the stopped container: the session
-// keeps the workspace it started from and the visit keeps the exit (ADR 0062).
+// keeps the workspace it started from and the visit keeps the exit (ADR 0083).
 func TestCoordinatorFinishesTurnPendingClaudeFirstVisitThatExited(t *testing.T) {
 	t.Parallel()
 	p, kube, e, l, data := setupKind(t, harness.NativeClaude)
 	l = freshLaunch(t, e, l, data, "")
 	l.Epoch = 1
-	coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+	coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +148,7 @@ func TestCoordinatorStopsExitedFreshClaudeVisitTurnless(t *testing.T) {
 	p, kube, e, l, data := setupKind(t, harness.NativeClaude)
 	l = freshLaunch(t, e, l, data, "")
 	l.Epoch = 1
-	coordinator, err := session.Open(filepath.Join(t.TempDir(), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+	coordinator, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -275,16 +275,18 @@ func run(args []string) error {
 	// coordinator's locks, so shutdown drains them before the deferred
 	// closes run.
 	stops := &profile.Stops{}
-	handler, err := profile.NewHandler(profile.Config{
+	placementConfig := profile.Config{
 		Harness: fixed.Harness, Principal: fixed.Principal, Authorizer: home, Placement: fixed.PlacementName,
 		InstructionDigest: fixed.InstructionDigest, Allowances: fixed.Allowances,
 		MaxDuration: duration, MaxCheckpointBytes: fixed.MaxCheckpointBytes, Backend: backend, Profiles: backend,
 		Stops: stops,
-	})
-	if err != nil {
-		return err
 	}
-	if len(fixed.Repositories)+len(fixed.Projects) > 0 {
+	var handler http.Handler
+	if len(fixed.Repositories)+len(fixed.Projects) == 0 {
+		if handler, err = profile.NewHandler(placementConfig); err != nil {
+			return err
+		}
+	} else {
 		workDuration, _ := maxDuration(fixed.WorkTokenMaxDuration)
 		// The executor owns its sessions through the coordinator (ADR 0057),
 		// whose only placement is this executor's own. Deferred calls close
@@ -312,18 +314,11 @@ func run(args []string) error {
 		if readErr != nil {
 			return readErr
 		}
-		workHandler, handlerErr := work.NewHandler(owner, strings.TrimSpace(string(taskToken)), home)
-		if handlerErr != nil {
-			return handlerErr
+		// The placement protocol refuses the executions the owner's
+		// coordinator journals: only their owner takes a step on them.
+		if handler, err = work.NewExecutorHandler(owner, strings.TrimSpace(string(taskToken)), placementConfig); err != nil {
+			return err
 		}
-		profileHandler := handler
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/work/") {
-				workHandler.ServeHTTP(w, r)
-				return
-			}
-			profileHandler.ServeHTTP(w, r)
-		})
 	}
 	server := &http.Server{
 		Addr: fixed.Listen, Handler: handler, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13},

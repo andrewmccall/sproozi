@@ -9,6 +9,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/pki"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 func writeLeaf(t *testing.T, dir string, ca pki.Pair, names pki.Names) {
@@ -26,7 +27,7 @@ func writeLeaf(t *testing.T, dir string, ca pki.Pair, names pki.Names) {
 }
 
 func TestGatewayReloadsARenewedSecretAndRejectsNarrowerCertificates(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	ca, err := pki.NewCA("gateway test", time.Now(), 48*time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +59,7 @@ func TestGatewayReloadsARenewedSecretAndRejectsNarrowerCertificates(t *testing.T
 }
 
 func TestGatewayRejectsALeafOutsideThePublishedTrust(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	trusted, err := pki.NewCA("trusted", time.Now(), 48*time.Hour)
 	if err != nil {
 		t.Fatal(err)
