@@ -5,15 +5,16 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
 	"github.com/andrewmccall/sproozi/internal/session/home"
@@ -195,12 +196,25 @@ func TestAttachDiscardsPendingInput(t *testing.T) {
 	ptmx, tty, cooked := openTerminal(t)
 	_, err := attachOn(t, t.Context(), tty, false, writes(func() error {
 		// The terminal answers a query (focus and a device attributes reply)
-		// that nothing reads before the session detaches.
-		if _, err := ptmx.WriteString("\x1b[I\x1b[?62;22c"); err != nil {
+		// that nothing reads before the session detaches: the session
+		// detaches once the reply waits in the terminal's input queue.
+		reply := "\x1b[I\x1b[?62;22c"
+		if _, err := ptmx.WriteString(reply); err != nil {
 			return err
 		}
-		time.Sleep(100 * time.Millisecond)
-		return nil
+		// The raw terminal is readable once the reply, written at once, is
+		// in its input queue; nothing reads it.
+		ready := []unix.PollFd{{Fd: int32(tty.Fd()), Events: unix.POLLIN}}
+		for {
+			n, err := unix.Poll(ready, 30_000)
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			if err != nil || n != 1 {
+				return fmt.Errorf("the terminal's reply never reached its input queue: %d, %v", n, err)
+			}
+			return nil
+		}
 	}, "\x1b[?1004h\x1b[c"))
 	if err != nil {
 		t.Fatal(err)

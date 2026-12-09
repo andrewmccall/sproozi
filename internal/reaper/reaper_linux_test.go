@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // These tests run the reaper without a PID namespace: the test binary starts
@@ -52,10 +54,7 @@ func TestMain(m *testing.M) {
 			fmt.Println(err)
 			os.Exit(1)
 		}
-		end := time.Now().Add(settle)
-		for time.Now().Before(end) && (zombies(os.Getpid()) != 0 || len(children(os.Getpid())) != 0) {
-			time.Sleep(50 * time.Millisecond)
-		}
+		testutil.Eventually(settle, func() bool { return zombies(os.Getpid()) == 0 && len(children(os.Getpid())) == 0 })
 		fmt.Println("zombies", zombies(os.Getpid()), "children", len(children(os.Getpid())))
 		os.Exit(0)
 	}
@@ -76,8 +75,8 @@ func child(mode string) int {
 	case "exit":
 		return 7
 	case "killed":
+		// A SIGKILL a process sends itself ends it before kill returns.
 		_ = unix.Kill(os.Getpid(), unix.SIGKILL)
-		time.Sleep(time.Minute)
 		return 1
 	}
 	received := make(chan os.Signal, 1)
@@ -86,7 +85,6 @@ func child(mode string) int {
 		fmt.Println(err)
 		return 1
 	}
-	time.Sleep(200 * time.Millisecond)
 	fmt.Println("ready", os.Getpid())
 	fmt.Println("got", <-received)
 	return 3
@@ -182,16 +180,16 @@ func (s started) exit(t *testing.T) (int, string) {
 	return s.cmd.ProcessState.ExitCode(), strings.Join(rest, "\n")
 }
 
-// Every orphan re-parented to the init is reaped once it exits.
+// Every orphan re-parented to the init is reaped once it exits: the init is
+// left with its child alone.
 func TestInitReapsOrphans(t *testing.T) {
 	s := startInit(t, "wait")
-	s.ready(t)
-	end := time.Now().Add(settle)
-	for zombies(s.cmd.Process.Pid) != 0 && time.Now().Before(end) {
-		time.Sleep(50 * time.Millisecond)
-	}
-	if n := zombies(s.cmd.Process.Pid); n != 0 {
-		t.Errorf("%d of %d orphans are zombies under the init", n, orphans)
+	child := s.ready(t)
+	initPID := s.cmd.Process.Pid
+	alone := func() bool { c := children(initPID); _, ok := c[child]; return ok && len(c) == 1 }
+	if !testutil.Eventually(settle, alone) {
+		t.Errorf("the init still has %d processes besides its child, %d of them zombies, after its %d orphans exited",
+			len(children(initPID))-1, zombies(initPID), orphans)
 	}
 	_ = s.cmd.Process.Signal(syscall.SIGTERM)
 	if code, _ := s.exit(t); code != 3 {
@@ -228,16 +226,9 @@ func TestInitContinuesAStoppedChild(t *testing.T) {
 	if err := unix.Kill(pid, unix.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
-	end := time.Now().Add(settle)
-	for {
-		state, _ := stat(pid)
-		if state != "T" && state != "t" {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatal("the stopped child was never continued")
-		}
-		time.Sleep(20 * time.Millisecond)
+	continued := func() bool { state, _ := stat(pid); return state != "T" && state != "t" }
+	if !testutil.Eventually(settle, continued) {
+		t.Fatal("the stopped child was never continued")
 	}
 	_ = s.cmd.Process.Signal(syscall.SIGTERM)
 	if code, out := s.exit(t); code != 3 || out != "got terminated" {

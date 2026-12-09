@@ -18,6 +18,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -178,8 +179,15 @@ func TestPlacementProtocolCannotAbortOrPrepareAnExecutorOwnedExecution(t *testin
 	if after := placementCounts(p); after != before {
 		t.Fatalf("the placement took a step: %v, then %v", before, after)
 	}
-	// Give the exit sweep, every 5ms here, many rounds.
-	time.Sleep(100 * time.Millisecond)
+	// Let the exit sweep, every 5ms here, check the session many times.
+	checks := func() int {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.exitChecks
+	}
+	if from := checks(); !testutil.Eventually(30*time.Second, func() bool { return checks() >= from+20 }) {
+		t.Fatalf("the exit sweep checked the session %d times, want 20", checks()-from)
+	}
 	if after := sessionInfo(t, s, v.ID); after.Phase != phaseActive || after.Problem != "" {
 		t.Fatalf("the catalogue changed: %+v", after)
 	}
