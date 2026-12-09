@@ -977,7 +977,7 @@ func (p *Placement) recordExit(ctx context.Context, r *placementRecord, i sessio
 // stopped, that this placement's own quiesce stopped it and its reply was
 // lost: a harness whose state proves completion, a supervisor that exited 0
 // and output, read, that holds no exit report. The supervisor writes one for
-// every other ending (ADR 0038, ADR 0062). A Claude Code container never
+// every other ending (ADR 0038, ADR 0083). A Claude Code container never
 // proves its turn, so its ending is always an exit.
 func (p *Placement) endedGracefully(ctx context.Context, r placementRecord, state Observation) bool {
 	if !harness.ProvesCompletion(r.Launch.Harness) || state.ExitCode != 0 {
@@ -1009,7 +1009,7 @@ func (p *Placement) agentStops(ctx context.Context, agent Instance) bool {
 }
 
 // captureFailure maps a failed capture-stopped command onto the shared rule
-// (session.FallsBack, ADR 0062). The helper's checkpoint.ExitStateRefused is
+// (session.FallsBack, ADR 0083). The helper's checkpoint.ExitStateRefused is
 // a refusal of the fenced state, session.ErrUncapturable. Its
 // ExitCaptureFailed, a Docker or exec failure, a killed helper and any other
 // code fail the stop, and its retry captures again. Code 1 is what a helper

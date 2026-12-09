@@ -22,6 +22,7 @@ IMAGES = {"native": "sproozi-native", "control": "sproozi"}
 RECIPE = [
     "hack/release/docker-bake.hcl",
     "hack/demo/codex.Dockerfile",
+    "hack/demo/kubectl.sha256",
     "internal/runtime/docker/image/clients.Dockerfile",
     "internal/runtime/docker/image/Dockerfile",
     "Dockerfile",

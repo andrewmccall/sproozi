@@ -90,6 +90,17 @@ for operations in progress, so it never stalls the service behind a long stop.
 It keeps accounting and grant records and the Docker placement's record of
 each finished visit, which are small and are evidence for budgets and fencing.
 
+Corrected 2026-12-05: `rm` no longer refuses every session still being
+pulled. A pull whose cluster refused its claim for good, as when another
+machine pulled the session first, had no command that ended it: a repeated
+`pull` was refused the same way, and `rm` refused it. `rm` now asks the
+cluster again with the pull's own claim, which a cluster that recorded it
+replays, so a lost claim reply is still never mistaken for a refusal. A
+refusal deletes the copy and the checkpoint only it named; a granted claim
+finishes the pull, and `rm` deletes nothing and asks to be run again, since
+the session is now this machine's; any other answer refuses as before. The
+pull itself never deletes the copy, which may be the only one of the work.
+
 Correction (2026-11-15): `rm` no longer holds the coordinator exclusively.
 Every operation holds it shared for its whole run, including a stop waiting
 for a native turn, so `rm` was refused whenever any session was stopping.

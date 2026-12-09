@@ -63,7 +63,7 @@ func (o *Owner) readLegacy(id string, b []byte) (legacyRecord, error) {
 		return r, err
 	}
 	intent, _ := json.Marshal(r.Intent)
-	if r.Version != legacyVersion || o.sessionID(r.Intent.RequestID) != id || r.Launch.ExecutionID != id || r.IntentDigest != hash(intent) || r.Launch.Harness != o.config.Harness || r.Launch.Placement != o.config.Placement || r.Launch.InstructionDigest != o.config.InstructionDigest || !CanonicalID(r.Launch.OperationID) || !CanonicalID(r.Launch.AllocationID) {
+	if r.Version != legacyVersion || o.sessionID(r.Intent.RequestID) != id || r.Launch.ExecutionID != id || r.IntentDigest != hash(intent) || !CanonicalID(r.Launch.OperationID) || !CanonicalID(r.Launch.AllocationID) {
 		return r, errors.New("work: retained owner binding changed")
 	}
 	if err := o.checkAssociation(r.Association, r.Intent.Project); err != nil {

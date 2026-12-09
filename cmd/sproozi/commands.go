@@ -97,8 +97,8 @@ var commands = []command{
 			"PATH when given, which this command copies as it does here and uploads. Ctrl-] detaches\n" +
 			"and leaves it running; attach, stop, resume, status, cancel and rm with --remote reach it.\n" +
 			"With --task or --task-file, submit a task the cluster runs to completion instead.",
-		flags: []string{"harness", "login", "detach", "include-ignored", "max-duration", "remote", "context", "namespace",
-			"task", "task-file",
+		flags: []string{"harness", "login", "detach", "allow-clipboard", "include-ignored", "max-duration", "remote",
+			"context", "namespace", "task", "task-file",
 			"repository", "project", "json", "root"},
 		hiddenFlags: append([]string{"id", "operation", "workspace-from", "checkpoint-digest", "revision"},
 			locationFlags...)},
@@ -110,7 +110,7 @@ var commands = []command{
 		flags: []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
 	{name: cmdAttach, operands: "ID", group: groupSessions, session: true,
 		summary: "Connect your terminal to a running session; Ctrl-] detaches",
-		flags:   []string{"remote", "context", "namespace", "root"}, hiddenFlags: sessionPlumbing(false)},
+		flags:   []string{"allow-clipboard", "remote", "context", "namespace", "root"}, hiddenFlags: sessionPlumbing(false)},
 	{name: cmdStop, operands: "ID", group: groupSessions, session: true,
 		summary: "Stop a session after the agent's current turn and keep its work",
 		flags:   []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
@@ -119,7 +119,7 @@ var commands = []command{
 		about: "Continue a stopped session where it left off and connect your terminal to it (-d skips that).\n" +
 			"Arguments after -- go to the agent program unchanged; a session in a cluster takes none.\n\n" +
 			deadlineHelp,
-		flags:       []string{"detach", "max-duration", "remote", "context", "namespace", "json", "root"},
+		flags:       []string{"detach", "allow-clipboard", "max-duration", "remote", "context", "namespace", "json", "root"},
 		hiddenFlags: sessionPlumbing(true)},
 	{name: cmdCancel, operands: "ID", group: groupSessions, session: true,
 		summary: "Stop a session now, discarding the agent's current turn",
@@ -207,6 +207,7 @@ var flagSpecs = map[string]flagSpec{
 	"harness": {value: "NAME",
 		help: "agent to run: " + harness.ManagedKindList() + " (default: the first one set up)"},
 	"detach":          {short: "d", help: "start without connecting your terminal"},
+	"allow-clipboard": {help: "let the untrusted agent set your clipboard through the terminal; it can never read it"},
 	"include-ignored": {value: "PATH", help: "also copy this Git-ignored file into the session; repeatable"},
 	"max-duration": {value: "DURATION",
 		help: "how long this session may run, such as 8h, or none for no deadline (default: maxDuration in config.json)"},

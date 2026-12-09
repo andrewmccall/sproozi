@@ -90,7 +90,11 @@ if ! mkdir "$lock" 2>/dev/null; then
 fi
 locked=1
 echo "$$" >"$lock/pid"
-if "$kind_bin" get clusters | grep -Fxq "$cluster"; then
+clusters="$("$kind_bin" get clusters)" || {
+  echo "Could not list Kind clusters, so cluster $cluster may already exist; check that $kind_bin get clusters works" >&2
+  exit 1
+}
+if grep -Fxq "$cluster" <<<"$clusters"; then
   echo "Refusing to reuse existing cluster $cluster; choose another KIND_CLUSTER or delete it" >&2
   exit 1
 fi

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/endpoints/model"
 )
 
 func (f *fixture) model(w http.ResponseWriter, r *http.Request, selected string) {
@@ -244,6 +246,14 @@ func toolResults(value any) []string {
 func (f *fixture) copilotMetadata(w http.ResponseWriter, r *http.Request) bool {
 	var body any
 	switch {
+	case copilotAccountRequest(r.URL.Path) && !copilotRecordedAccountRequest(r):
+		// The gateway's own list of what Copilot is recorded requesting, which
+		// it serves under a gateway-held token, defines what is modelled here.
+		f.mu.Lock()
+		f.violations = append(f.violations, "unmodeled Copilot account request: "+r.Method+" "+r.URL.Path)
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNotFound)
+		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/models":
 		body = map[string]any{"object": "list", "data": []any{map[string]any{
 			"id": fixtureModel, "name": "Fixture", "object": "model", "vendor": "OpenAI", "version": fixtureModel,
@@ -279,16 +289,23 @@ func (f *fixture) copilotMetadata(w http.ResponseWriter, r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/copilot_internal/team_customizations":
 		w.WriteHeader(http.StatusNotFound)
 		return true
-	case strings.HasPrefix(r.URL.Path, "/copilot/") || strings.HasPrefix(r.URL.Path, "/copilot_internal/"):
-		f.mu.Lock()
-		f.violations = append(f.violations, "unmodeled Copilot account request: "+r.Method+" "+r.URL.Path)
-		f.mu.Unlock()
-		w.WriteHeader(http.StatusNotFound)
-		return true
 	default:
 		return false
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)
 	return true
+}
+
+func copilotAccountRequest(path string) bool {
+	return strings.HasPrefix(path, "/copilot/") || strings.HasPrefix(path, "/copilot_internal/")
+}
+
+// copilotRecordedAccountRequest reports whether r is one of the account
+// requests the gateway serves under a gateway-held GitHub token (ADR 0086).
+func copilotRecordedAccountRequest(r *http.Request) bool {
+	copilot, _ := model.ProviderFor(model.ProviderCopilot)
+	return slices.ContainsFunc(copilot.HeldAccountRoutes, func(route model.RelayRoute) bool {
+		return route.Method == r.Method && route.Path == r.URL.Path
+	})
 }

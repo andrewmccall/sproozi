@@ -67,7 +67,9 @@ func CaptureStopped(ctx context.Context, kind harness.NativeKind, home, reposito
 	if err != nil {
 		return nil, Metadata{}, RefuseState(err)
 	}
-	artifact.Workspace, err = workspace.Capture(ctx, repository, selectedIgnored, maxBytes-int64(native.Size()))
+	// The workspace keeps what it can: an entry capture refuses for its own
+	// content is left out and listed (Omitted), not a failed stop.
+	artifact.Workspace, err = workspace.CaptureStopped(ctx, repository, selectedIgnored, maxBytes-int64(native.Size()))
 	if errors.Is(err, workspace.ErrByteLimit) {
 		// The workspace with the conversation exceeds the bound.
 		return nil, Metadata{}, RefuseState(err)
@@ -98,6 +100,16 @@ func Workspace(data []byte, maxBytes int64) ([]byte, workspace.Metadata, error) 
 		return nil, workspace.Metadata{}, err
 	}
 	return artifact.Workspace, meta.Workspace, nil
+}
+
+// Omitted reads the working-tree entries the stop that captured a validated
+// checkpoint left out of its workspace.
+func Omitted(data []byte, maxBytes int64) (workspace.Omissions, error) {
+	_, artifact, err := inspect(data, maxBytes)
+	if err != nil {
+		return workspace.Omissions{}, err
+	}
+	return workspace.Omitted(artifact.Workspace, maxBytes)
 }
 
 // ValidateContinuity checks the explicit selected native adapter, then the

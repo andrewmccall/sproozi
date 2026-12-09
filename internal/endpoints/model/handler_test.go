@@ -29,11 +29,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/andrewmccall/sproozi/internal/budget"
-
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
+
 	"github.com/andrewmccall/sproozi/internal/audit"
+	"github.com/andrewmccall/sproozi/internal/budget"
 	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 )
 
@@ -312,12 +313,12 @@ func TestHandlerPositiveCostBudgetUsesAdministratorPricing(t *testing.T) {
 		Config: identityConfig{
 			Identity:      identity,
 			BudgetTracker: bt,
-			Pricing: &modelgateway.PricingTable{Models: map[string]modelgateway.ModelPrice{
-				"gpt-5.3-codex": {
+			Pricing: &modelgateway.PricingTable{Models: map[string]price.Price{
+				"gpt-5.3-codex": price.New(price.Rates{
 					InputMicrosPerMillionTokens:       1_750_000,
 					CachedInputMicrosPerMillionTokens: 175_000,
 					OutputMicrosPerMillionTokens:      14_000_000,
-				},
+				}),
 			}},
 			AuditLogger: audit.NewLogger(io.Discard),
 			UpstreamURL: testModelUpstream,
@@ -348,7 +349,7 @@ func TestHandlerUncappedCostBudgetDoesNotRequirePricingForEveryModel(t *testing.
 		Config: identityConfig{
 			Identity:      testExecutionGrant(),
 			BudgetTracker: budget.NewTracker(),
-			Pricing:       &modelgateway.PricingTable{Models: map[string]modelgateway.ModelPrice{}},
+			Pricing:       &modelgateway.PricingTable{Models: map[string]price.Price{}},
 			AuditLogger:   audit.NewLogger(io.Discard),
 			UpstreamURL:   testModelUpstream,
 			OpenAIKey:     testOpenAIKey,

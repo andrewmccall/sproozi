@@ -17,6 +17,17 @@ earlier. A repeated `Prepare` of a registered launch, `Activate` and `Attach`
 do not check the runtime rules
 ([ADR 0077](0077-runtime-rules-gate-the-building-of-a-pod.md)).
 
+Corrected 2026-12-05: the coordinator ends a start the same way when it
+refuses one itself because the execution's allowance is spent, which only a
+new execution's fresh allowance changes. A move of an idle execution whose
+allowance is spent is refused before it records anything. A move whose
+stop spent it ends, after that stop is recorded, idle with the stopped
+visit's checkpoint, before any placement is asked to prepare the
+destination. Before, the move stayed `preparing`, every `recover` refused
+it again, and with no deadline only `cancel` ended it. The error says
+`it can never start, because its allowance is spent`, and the home names
+`sproozi resume`.
+
 ## Problem and constraints
 
 The Kubernetes placement's `Prepare` creates the visit's

@@ -99,3 +99,5 @@ func TestValidateRuntimeTemplateRejectsAdditionalContainerClasses(t *testing.T) 
 		})
 	}
 }
+
+func boolPtr(v bool) *bool { return &v }

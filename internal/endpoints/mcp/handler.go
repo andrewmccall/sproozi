@@ -21,6 +21,7 @@ import (
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
@@ -62,7 +63,14 @@ func NewHandler(config HandlerConfig) *Handler {
 
 // ServeHTTP exposes only policy-approved tool calls. Upstream session IDs,
 // cookies, credentials and server-initiated authority never reach the workload.
+//
+// A tool call that finds the budget unavailable answers 503
+// budget_unavailable in place of the protocol's reply (ADR 0082).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	gateway.ServeRefusable(w, r, http.HandlerFunc(h.serve))
+}
+
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	identity, ok := gateway.IdentityFromContext(r.Context())
 	if !ok {
 		http.Error(w, "gateway identity required", http.StatusUnauthorized)
@@ -146,15 +154,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if limits.MaxCostMicros > 0 {
-		// A monetary cap on an endpoint without pricing refuses the request,
-		// as gateway.Spend does.
-		event.Outcome = audit.RefusedBudget
-		h.deny(r.Context(), w, event, http.StatusServiceUnavailable, "MCP budget accounting unavailable")
+		// A monetary cap on an endpoint without pricing refuses every tool
+		// call in gateway.Spend; refuse it before connecting upstream.
+		err := budget.ErrNoMonetaryPricing
+		gateway.RefuseText(r.Context(), w, h.config.AuditLogger, event, gateway.BudgetRefusal(capability, err,
+			gateway.Refusal{Status: http.StatusForbidden, Message: err.Error()}))
 		return
 	}
 	meter, err := identity.Meter(r.Context(), h.config.Budgets, capability)
 	if err != nil {
-		h.deny(r.Context(), w, event, http.StatusServiceUnavailable, "MCP budget accounting unavailable")
+		gateway.RefuseText(r.Context(), w, h.config.AuditLogger, event, gateway.BudgetRefusal(capability, err,
+			gateway.Refusal{Status: http.StatusForbidden, Message: "MCP allocation denied"}))
 		return
 	}
 	session, err := h.connect(ctx, registration)
@@ -270,8 +280,13 @@ func (h *Handler) prepare(ctx context.Context, remote *sdk.ClientSession,
 						return nil, fmt.Errorf("MCP authority or budget unavailable")
 					}
 					if err := gateway.Spend(budget.WithMeter(workCtx, meter)); err != nil {
-						callEvent.DenyReason, callEvent.Outcome = "MCP authority or budget unavailable", gateway.SpendOutcome(err)
-						return nil, fmt.Errorf("MCP authority or budget unavailable")
+						refusal := gateway.BudgetRefusal(api.CapabilityKind(event.Capability), err,
+							gateway.Refusal{Message: "MCP authority or budget unavailable"})
+						callEvent.DenyReason, callEvent.Outcome = refusal.Message, refusal.Outcome
+						if refusal.Code == gateway.BudgetUnavailableCode {
+							gateway.RefuseReply(ctx, refusal)
+						}
+						return nil, errors.New(refusal.Text())
 					}
 					// Use the parsed, validated value, never raw request headers or
 					// metadata. Disable transport retries to avoid duplicate work.
@@ -403,25 +418,8 @@ func (t credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	if err != nil {
 		return nil, fmt.Errorf("MCP upstream transport failed")
 	}
-	response.Body = &boundedBody{ReadCloser: response.Body, remaining: maxResponseBytes}
+	response.Body = boundedio.NewReader(response.Body, maxResponseBytes)
 	return response, nil
-}
-
-type boundedBody struct {
-	io.ReadCloser
-	remaining int
-}
-
-func (b *boundedBody) Read(p []byte) (int, error) {
-	if len(p) > b.remaining+1 {
-		p = p[:b.remaining+1]
-	}
-	n, err := b.ReadCloser.Read(p)
-	if n > b.remaining {
-		return 0, fmt.Errorf("MCP response exceeded bounds")
-	}
-	b.remaining -= n
-	return n, err
 }
 
 func (h *Handler) deny(ctx context.Context, w http.ResponseWriter, event audit.Event, status int, reason string) {

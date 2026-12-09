@@ -91,8 +91,9 @@ spec:
                       claims:
                         description: |-
                           Claims keeps each named login of the harness in its own
-                          PersistentVolumeClaim, sproozi-login-<harness>-<login>, which the
-                          controller creates in sproozi-agents on first use and never deletes.
+                          PersistentVolumeClaim, <namespace>.sproozi-login-<harness>-<login>,
+                          which the controller creates in sproozi-agents on first use and never
+                          deletes. Runtimes in other namespaces use other claims (ADR 0084).
                         properties:
                           accessMode:
                             default: ReadWriteOnce
@@ -122,8 +123,12 @@ spec:
                         pattern: ^[-._a-zA-Z0-9]+$
                         type: string
                       secretName:
+                        description: |-
+                          SecretName names a Secret in sproozi-agents. It must start with the
+                          runtime's namespace and a dot, such as team-a.claude-sign-in, so that
+                          no other namespace's runtime can mount it (ADR 0084).
                         maxLength: 253
-                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
                     type: object
                   trustBundleConfigMap:

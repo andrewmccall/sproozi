@@ -152,6 +152,10 @@ func e2eClient(t *testing.T, objs ...client.Object) client.Client {
 	t.Helper()
 	return fake.NewClientBuilder().
 		WithScheme(e2eScheme(t)).
+		// Like the API server, select AgentRuns by phase, as admission does.
+		WithIndex(&sprooziv1alpha1.AgentRun{}, controller.AgentRunPhaseField, func(obj client.Object) []string {
+			return []string{string(obj.(*sprooziv1alpha1.AgentRun).Status.Phase)}
+		}).
 		WithObjects(objs...).
 		WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
 		Build()

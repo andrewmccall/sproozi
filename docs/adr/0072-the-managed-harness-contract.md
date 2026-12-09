@@ -8,6 +8,10 @@ changes one sentence of its 15 November correction: that behaviour (completion
 observers, checkpoint formats and the parsing of Codex's `-c` overrides)
 stays in code.
 
+> Noted 2026-12-05: [ADR 0094](0094-the-agent-containers-pid-1-reaps-and-the-supervisor-is-its-child.md)
+> makes the agent container's PID 1 a reaper that runs the supervisor as its
+> only child. The supervisor adapter and the contracts here are unchanged.
+
 ## Problem and constraints
 
 ADR 0039 put every per-harness fact in one registry

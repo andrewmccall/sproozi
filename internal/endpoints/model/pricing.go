@@ -2,29 +2,20 @@ package model
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"strings"
+
+	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
 )
 
-const tokensPerMillion = 1_000_000
-
-// ModelPrice is administrator-owned pricing in millionths of a US dollar per
-// million tokens. Using the provider's published unit preserves fractional
-// micro-dollar per-token rates without floating-point arithmetic.
-type ModelPrice struct {
-	InputMicrosPerMillionTokens        int64 `json:"inputMicrosPerMillionTokens"`
-	CachedInputMicrosPerMillionTokens  int64 `json:"cachedInputMicrosPerMillionTokens"`
-	OutputMicrosPerMillionTokens       int64 `json:"outputMicrosPerMillionTokens"`
-	CacheWrite5mMicrosPerMillionTokens int64 `json:"cacheWrite5mMicrosPerMillionTokens,omitempty"`
-	CacheWrite1hMicrosPerMillionTokens int64 `json:"cacheWrite1hMicrosPerMillionTokens,omitempty"`
-}
-
 // PricingTable contains the exact model identifiers an administrator permits
-// the gateway to cost. A model absent from this table is denied.
+// the gateway to cost. A model absent from this table is denied. A model's
+// rates are read only through price.Price, which never reads an omitted rate
+// as 0.
 type PricingTable struct {
-	Models map[string]ModelPrice `json:"models"`
+	Models map[string]price.Price `json:"models"`
 }
 
 // LoadPricingTable decodes and validates one strict administrator-owned JSON
@@ -46,68 +37,63 @@ func LoadPricingTable(r io.Reader) (*PricingTable, error) {
 	if len(table.Models) == 0 {
 		return nil, fmt.Errorf("modelgateway: administrator pricing must contain at least one model")
 	}
-	for model, price := range table.Models {
+	for model, modelPrice := range table.Models {
 		if strings.TrimSpace(model) == "" {
 			return nil, fmt.Errorf("modelgateway: administrator pricing contains an empty model identifier")
 		}
-		if price.InputMicrosPerMillionTokens <= 0 || price.CachedInputMicrosPerMillionTokens <= 0 || price.OutputMicrosPerMillionTokens <= 0 {
+		switch err := modelPrice.Validate(); {
+		case errors.Is(err, price.ErrRequiredRate):
 			return nil, fmt.Errorf("modelgateway: administrator pricing for model %q must contain positive rates", model)
-		}
-		if price.CacheWrite5mMicrosPerMillionTokens < 0 || price.CacheWrite1hMicrosPerMillionTokens < 0 {
+		case errors.Is(err, price.ErrNegativeRate):
 			return nil, fmt.Errorf("modelgateway: administrator cache-write pricing for model %q must not be negative", model)
+		case err != nil:
+			return nil, fmt.Errorf("modelgateway: administrator pricing for model %q: %w", model, err)
 		}
 	}
 	return &table, nil
 }
 
+// Cost prices OpenAI usage: input other than cached input, cached input and
+// output. It fails for a model the table does not price and for usage the
+// model's price cannot price.
 func (p PricingTable) Cost(model string, input, cachedInput, output int64) (int64, error) {
-	price, ok := p.Models[model]
+	modelPrice, ok := p.Models[model]
 	if !ok {
 		return 0, fmt.Errorf("modelgateway: no administrator pricing for model %q", model)
 	}
 	if input < 0 || cachedInput < 0 || output < 0 || cachedInput > input {
 		return 0, fmt.Errorf("modelgateway: invalid trusted model usage")
 	}
-	numerator := new(big.Int)
-	numerator.Add(numerator, new(big.Int).Mul(big.NewInt(input-cachedInput), big.NewInt(price.InputMicrosPerMillionTokens)))
-	numerator.Add(numerator, new(big.Int).Mul(big.NewInt(cachedInput), big.NewInt(price.CachedInputMicrosPerMillionTokens)))
-	numerator.Add(numerator, new(big.Int).Mul(big.NewInt(output), big.NewInt(price.OutputMicrosPerMillionTokens)))
-	return roundedCost(numerator)
+	cost, err := modelPrice.Cost(price.Tokens{Category: price.Input, Count: input - cachedInput},
+		price.Tokens{Category: price.CachedInput, Count: cachedInput},
+		price.Tokens{Category: price.Output, Count: output})
+	if err != nil {
+		return 0, fmt.Errorf("modelgateway: invalid trusted model usage or missing administrator rate: %w", err)
+	}
+	return cost, nil
 }
 
 // costAnthropic prices disjoint usage categories. Optional cache-write rates
 // become required only when the provider reports consumption in that category.
 func (p PricingTable) costAnthropic(model string, usage anthropicUsage) (int64, error) {
-	price, ok := p.Models[model]
+	modelPrice, ok := p.Models[model]
 	if !ok {
 		return 0, fmt.Errorf("modelgateway: no administrator pricing for model %q", model)
 	}
-	numerator := new(big.Int)
-	for _, category := range []struct{ tokens, rate int64 }{
-		{usage.Input, price.InputMicrosPerMillionTokens},
-		{usage.CacheRead, price.CachedInputMicrosPerMillionTokens},
-		{usage.CacheWrite5m, price.CacheWrite5mMicrosPerMillionTokens},
-		{usage.CacheWrite1h, price.CacheWrite1hMicrosPerMillionTokens},
-		{usage.Output, price.OutputMicrosPerMillionTokens},
-	} {
-		if category.tokens < 0 || (category.tokens > 0 && category.rate <= 0) {
-			return 0, fmt.Errorf("modelgateway: invalid trusted model usage or missing administrator rate")
-		}
-		numerator.Add(numerator, new(big.Int).Mul(big.NewInt(category.tokens), big.NewInt(category.rate)))
+	cost, err := modelPrice.Cost(anthropicTokens(usage, usage.Output)...)
+	if err != nil {
+		return 0, fmt.Errorf("modelgateway: invalid trusted model usage or missing administrator rate: %w", err)
 	}
-	return roundedCost(numerator)
+	return cost, nil
 }
 
-func roundedCost(numerator *big.Int) (int64, error) {
-	// Round any fractional micro-dollar up so accounting never understates the
-	// cost charged against a policy's hard ceiling.
-	quotient, remainder := new(big.Int), new(big.Int)
-	quotient.QuoRem(numerator, big.NewInt(tokensPerMillion), remainder)
-	if remainder.Sign() > 0 {
-		quotient.Add(quotient, big.NewInt(1))
+// anthropicTokens is Anthropic usage by category, with the given output.
+func anthropicTokens(usage anthropicUsage, output int64) []price.Tokens {
+	return []price.Tokens{
+		{Category: price.Input, Count: usage.Input},
+		{Category: price.CachedInput, Count: usage.CacheRead},
+		{Category: price.CacheWrite5m, Count: usage.CacheWrite5m},
+		{Category: price.CacheWrite1h, Count: usage.CacheWrite1h},
+		{Category: price.Output, Count: output},
 	}
-	if !quotient.IsInt64() {
-		return 0, fmt.Errorf("modelgateway: trusted model usage cost overflow")
-	}
-	return quotient.Int64(), nil
 }

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/v17.6.0/schemas/config.json",
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "package-name": "sproozi",
+      "changelog-path": "CHANGELOG.md",
+      "include-component-in-tag": false,
+      "bump-minor-pre-major": true,
+      "draft": true,
+      "force-tag-creation": true,
+      "release-as": "0.3.0"
+    }
+  },
+  "commit-search-depth": 2000,
+  "last-release-sha": "4dd1a2e85273240a2c22a2e0e55c33f7a527e895"
+}

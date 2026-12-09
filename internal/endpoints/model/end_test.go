@@ -117,8 +117,6 @@ func rejection() *http.Response {
 		Body: io.NopCloser(strings.NewReader(`{"error":{"message":"slow down"}}`))}
 }
 
-const chatCompletionsPath = "/v1/chat/completions"
-
 // TestEndDerivesEachEndingFromItsPhase declares every (phase, ending) pair
 // end accepts, as ADR 0058 lays out for lifecycle records: the charge it
 // makes, the end reason and outcome it records, and what the workload is

@@ -71,6 +71,17 @@ maps each one to what it checks, whether CI runs it and what it needs.
 Run cluster tests only in a dedicated Kind cluster, never against a real dev or
 prod context.
 
+## Pull requests
+
+Title every pull request `type(scope): summary` (types `feat`, `fix`, `perf`,
+`revert`, `docs`, `style`, `refactor`, `test`, `build`, `ci`, `chore`; `!`
+before the colon for a breaking change). The title becomes the merge commit's
+subject, and release-please reads it for the version and the notes. Commit
+messages stay plain sentences. A change to `api/`, `config/` or `examples/`
+needs `BREAKING CHANGE: <what operators must do>` or `Breaking-Change: none` on
+a line of its own in the description. `hack/release/pull_request.py` checks
+both; see `docs/contributing/releases.md`.
+
 ## Documentation and decisions
 
 Documentation is part of done. Include affected docs and examples in the task's
