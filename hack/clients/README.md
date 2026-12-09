@@ -98,6 +98,11 @@ hand. To move the pins by hand:
    done
    ```
 
+   For Claude Code, also regenerate the transcript fixtures with the new
+   client ([`hack/verify/claude-transcripts`](../verify/claude-transcripts/README.md))
+   and run `go test ./internal/harness ./cmd/native-session`. A transcript
+   row the adapter doesn't know fails there in seconds; in the Kind proof it
+   shows up only as a stop that times out.
 5. Open a pull request. PR CI then runs `make test-e2e` with the new pins
    and verifies GitHub-authenticated Copilot through a local provider fixture.
    The registry-policy URL has a separate authenticated gateway probe, because

@@ -195,6 +195,8 @@ type claudeRecord struct {
 	Tools          []string        `json:"tools"`
 	ShapeHash      string          `json:"shapeHash"`
 	RequestID      string          `json:"id"`
+	Provider       string          `json:"provider"`
+	Credential     string          `json:"credential"`
 	Attachment     struct {
 		Type string `json:"type"`
 	} `json:"attachment"`
@@ -415,6 +417,12 @@ func (c *claudeChain) accept(line []byte, id string) error {
 	return nil
 }
 
+// The request routes a managed session's api-request-route rows may name.
+var (
+	claudeRouteProviders   = map[string]bool{"anthropic": true, "customEndpoint": true}
+	claudeRouteCredentials = map[string]bool{"login": true, "key": true}
+)
+
 // These native caches are outside the primary message chain. They neither
 // change its leaf nor supply destination configuration or completion evidence.
 func validateClaudeMetadata(row claudeRecord) (bool, error) {
@@ -439,6 +447,13 @@ func validateClaudeMetadata(row claudeRecord) (bool, error) {
 			(row.Message.Role == claudeUser || row.Message.Role == claudeAssistant || row.Message.Role == claudeSystem)
 	case "api-request":
 		valid = row.Version != "" && claudeSessionID.MatchString(row.RequestID) && claudeCacheHash.MatchString(row.ShapeHash)
+	case "api-request-route":
+		// Claude Code 2.1.337 records where its requests go and what signs
+		// them. A managed session reaches Anthropic's API through the
+		// gateway with its own sign-in or the placeholder key; the
+		// transcript capture's local provider is a custom endpoint. Cloud
+		// providers and other credentials stay unsupported.
+		valid = claudeRouteProviders[row.Provider] && claudeRouteCredentials[row.Credential]
 	case "tools-used":
 		// Claude Code 2.1.318 lists the tools a conversation has used so far.
 		// Each must be one the adapter supports.
