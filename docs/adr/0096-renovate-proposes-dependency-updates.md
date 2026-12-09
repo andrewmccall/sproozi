@@ -42,6 +42,9 @@ review and merge them; nothing merges itself. The configuration is
 - **Pins stay pins.** `helpers:pinGitHubActionDigests` keeps each action
   pinned by full SHA with its version as a comment. `docker:pinDigests` keeps
   each image pinned by digest.
+- **Tidy modules.** `postUpdateOptions: ["gomodTidy"]` runs `go mod tidy`
+  after each Go module update. Without it, `go.sum` keeps the old version's
+  lines and `make verify-deps` fails (2026-12-09, #119).
 - **Not Renovate's.** The Go toolchain pin (`go.mod`'s `toolchain` and `go`
   lines, `setup-go`'s `go-version` and the `golang` images) is written in
   about twenty places and moves by hand, all at once. Renovate never touches
