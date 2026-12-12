@@ -241,8 +241,22 @@ func toolResults(value any) []string {
 	return nil
 }
 
-// copilotMetadata answers the model list and automatic model choice a
-// GitHub-signed-in Copilot asks for before its model call.
+// copilotModels is the fixture's Copilot model list, in the shape GitHub's
+// /models serves and /meta nests under "models".
+var copilotModels = map[string]any{"object": "list", "data": []any{map[string]any{
+	"id": fixtureModel, "name": "Fixture", "object": "model", "vendor": "OpenAI", "version": fixtureModel,
+	"preview": false, "model_picker_enabled": true, "is_chat_default": true, "is_chat_fallback": true,
+	"supported_endpoints": []string{"/responses"},
+	"policy":              map[string]any{"state": "enabled", "terms": ""},
+	"capabilities": map[string]any{"family": "gpt-5", "object": "model_capabilities", "type": "chat",
+		"tokenizer": "o200k_base",
+		"limits": map[string]any{"max_context_window_tokens": 200000, "max_prompt_tokens": 128000,
+			"max_output_tokens": 8192, "max_non_streaming_output_tokens": 8192},
+		"supports": map[string]any{"streaming": true, "tool_calls": true, "parallel_tool_calls": true,
+			"structured_outputs": true, "vision": false}}}}}
+
+// copilotMetadata answers the model catalogue, automatic model choice and
+// account requests a GitHub-signed-in Copilot makes before its model call.
 func (f *fixture) copilotMetadata(w http.ResponseWriter, r *http.Request) bool {
 	var body any
 	switch {
@@ -254,18 +268,18 @@ func (f *fixture) copilotMetadata(w http.ResponseWriter, r *http.Request) bool {
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusNotFound)
 		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/meta":
+		// Copilot's model catalogue since 1.0.106, in the shape GitHub's
+		// api.individual.githubcopilot.com/meta served on 2026-12-09: the
+		// /models body, the Auto tiers and service notices.
+		body = map[string]any{"object": "meta", "models": copilotModels, "service_messages": []any{},
+			"auto": map[string]any{"default_tier": "balance", "tiers": []any{map[string]any{
+				"id": "balance", "display_name": "Standard", "description": "Fixture Auto tier.",
+				"tier_level": "standard", "type": "auto",
+				"status": map[string]any{"enabled": true, "tier_picker_enabled": true}}}}}
 	case r.Method == http.MethodGet && r.URL.Path == "/models":
-		body = map[string]any{"object": "list", "data": []any{map[string]any{
-			"id": fixtureModel, "name": "Fixture", "object": "model", "vendor": "OpenAI", "version": fixtureModel,
-			"preview": false, "model_picker_enabled": true, "is_chat_default": true, "is_chat_fallback": true,
-			"supported_endpoints": []string{"/responses"},
-			"policy":              map[string]any{"state": "enabled", "terms": ""},
-			"capabilities": map[string]any{"family": "gpt-5", "object": "model_capabilities", "type": "chat",
-				"tokenizer": "o200k_base",
-				"limits": map[string]any{"max_context_window_tokens": 200000, "max_prompt_tokens": 128000,
-					"max_output_tokens": 8192, "max_non_streaming_output_tokens": 8192},
-				"supports": map[string]any{"streaming": true, "tool_calls": true, "parallel_tool_calls": true,
-					"structured_outputs": true, "vision": false}}}}}
+		// Copilot's model list before 1.0.106.
+		body = copilotModels
 	case r.Method == http.MethodPost && r.URL.Path == "/auto":
 		body = map[string]any{"model": fixtureModel}
 	case r.Method == http.MethodGet && r.URL.Path == "/copilot_internal/user":

@@ -76,6 +76,11 @@ Constraints:
    under a gateway-held token is a placeholder GitHub refuses. They now carry
    the gateway's token, as model calls do.
 
+   Corrected 2026-12-09: from Copilot 1.0.106 the model list is `GET /meta`
+   (ADR 0048), which also carries the plan's Auto tiers, with each tier's
+   eligibility, and GitHub's service notices. It is relayed unchanged under
+   the gateway's token, as `/models` is.
+
 What a workload can still read under a gateway-held token: the nine `/user`
 fields, among them the administrator's `login`, plan and SKU, and the
 Copilot hosts, which name the plan; and the three policy bodies of their

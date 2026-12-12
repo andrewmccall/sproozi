@@ -26,8 +26,9 @@ var copilotRoutes = map[string]string{
 
 // copilot serves one Copilot model API host. Model calls pass through the
 // OpenAI or Anthropic model handler, which inspects and counts them; the model
-// list and automatic model choice pass through a Relay; everything else,
-// including GitHub's built-in MCP server, agents and telemetry, is refused.
+// catalogue (/meta from Copilot 1.0.106, /models before it) and automatic
+// model choice pass through a Relay unchanged; everything else, including
+// GitHub's built-in MCP server, agents and telemetry, is refused.
 type copilot struct {
 	openai, anthropic *Handler
 	relay             *Relay
@@ -49,7 +50,8 @@ func NewCopilotHandler(config HandlerConfig) http.Handler {
 	anthropic.Config.KeepClientHeaders = true
 	return &copilot{openai: openai, anthropic: anthropic, relay: &Relay{UpstreamURL: config.UpstreamURL,
 		HTTPClient: config.HTTPClient, AuditLogger: config.AuditLogger, Service: ProviderCopilot, Auth: config.ProviderAuth,
-		Routes: []RelayRoute{{Method: http.MethodGet, Path: "/models"}, {Method: http.MethodPost, Path: "/auto"}}}}
+		Routes: []RelayRoute{{Method: http.MethodGet, Path: "/meta"}, {Method: http.MethodGet, Path: "/models"},
+			{Method: http.MethodPost, Path: "/auto"}}}}
 }
 
 func (c *copilot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
