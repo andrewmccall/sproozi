@@ -270,7 +270,8 @@ the gateway's `copilot-sign-in-token` (for a managed session, set
 `nativeSession.signInToken`). Its own `/login` in a managed session runs
 GitHub's device flow through a `/login/` path route on `github.com`, beside the
 GitHub capability's Git route. The gateway then serves Copilot's model
-API (`/responses`, `/v1/messages`, `/chat/completions`, `/models` and `/auto`)
+API (`/responses`, `/v1/messages`, `/chat/completions`, the model catalogue
+`/meta`, or `/models` before Copilot 1.0.106, and `/auto`)
 and its account requests on `api.github.com`, and refuses GitHub's built-in
 MCP server, agents, experiments and telemetry. With Copilot's own sign-in the
 account requests are every `GET` under `/copilot_internal/` and `/copilot/`.

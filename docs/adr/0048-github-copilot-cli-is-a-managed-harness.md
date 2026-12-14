@@ -282,6 +282,15 @@ Corrected 2026-11-24: that recording saw only `copilot_internal/` paths on
 `api.github.com`. Copilot also reads `/copilot/` there, as "Account
 namespaces and policy verification" above records.
 
+Corrected 2026-12-09: from 1.0.106, Copilot reads its model catalogue from
+`GET /meta` on its plan host instead of `/models`. GitHub's answer nests the
+`/models` body under `models`, beside the Auto tiers (`auto`) and service
+notices (`service_messages`). The gateway refused `/meta`. A signed-in
+Copilot 1.0.106 or later then stopped at startup with "Access denied by
+policy settings", before any model call. The gateway now relays `GET /meta`
+unchanged, as it relays `/models`, and keeps `/models` for older clients.
+`make verify-harness-process` serves both, with 1.0.121 pinned.
+
 ## Alternatives
 
 - **Keep Copilot an AgentRun harness.** No local sessions or movement, which

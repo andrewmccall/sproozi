@@ -151,7 +151,8 @@ func TestCopilotModelHostRelayUsesTheGatewayToken(t *testing.T) {
 	defer upstream.Close()
 	h := model.NewCopilotHandler(model.HandlerConfig{ProviderAuth: modelauth.Token{Value: copilotAdministratorToken},
 		UpstreamURL: upstream.URL, HTTPClient: upstream.Client(), AuditLogger: audit.NewLogger(io.Discard)})
-	for _, c := range []struct{ method, path string }{{http.MethodGet, "/models"}, {http.MethodPost, "/auto"}} {
+	for _, c := range []struct{ method, path string }{{http.MethodGet, "/meta"}, {http.MethodGet, "/models"},
+		{http.MethodPost, "/auto"}} {
 		r := signInRequest(c.method, "https://api.individual.githubcopilot.com"+c.path, "{}")
 		r.Header.Set("Authorization", "Bearer gho_sprooziworkerplaceholder0000000000")
 		w := httptest.NewRecorder()

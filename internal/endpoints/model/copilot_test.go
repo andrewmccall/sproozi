@@ -59,6 +59,7 @@ func TestCopilotCountsEveryModelProtocolAndRefusesItsSideChannels(t *testing.T) 
 		{http.MethodPost, "/responses", `{"model":"gpt-fixture","stream":true}`},
 		{http.MethodPost, "/v1/messages", `{"model":"claude-fixture","max_tokens":2,"messages":[{"role":"user","content":"hi"}]}`},
 		{http.MethodPost, "/chat/completions", `{"model":"gemini-fixture","messages":[{"role":"user","content":"hi"}]}`},
+		{http.MethodGet, "/meta", ""},
 		{http.MethodGet, "/models", ""},
 		{http.MethodPost, "/auto", "{}"},
 	} {
