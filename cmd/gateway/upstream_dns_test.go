@@ -8,7 +8,7 @@
 // through the net package's internals, which the linker refuses without a
 // flag. They therefore run only on request (make verify-dns-stall):
 //
-//	GOTOOLCHAIN=go1.26.11 go test -tags dnsstall -ldflags=-checklinkname=0 \
+//	GOTOOLCHAIN=go1.26.12 go test -tags dnsstall -ldflags=-checklinkname=0 \
 //	  -run '^TestDNS' -count=1 -v ./cmd/gateway/
 //
 // How a lookup reaches the fake server: the test writes the fake's loopback

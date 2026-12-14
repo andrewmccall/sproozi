@@ -26,13 +26,13 @@ with the toolchain `go.mod` pins (a newer Go fails with "package without
 types"):
 
 ```sh
-(cd hack/lint && GOTOOLCHAIN=go1.26.11 go build -o /tmp/sproozilint ./cmd/sproozilint)
-GOTOOLCHAIN=go1.26.11 /tmp/sproozilint ./...
+(cd hack/lint && GOTOOLCHAIN=go1.26.12 go build -o /tmp/sproozilint ./cmd/sproozilint)
+GOTOOLCHAIN=go1.26.12 /tmp/sproozilint ./...
 ```
 
 `make lint` builds no build tags, so files behind `live`, `e2e` or `dnsstall`
 are not linted there; check them with, for example,
-`GOTOOLCHAIN=go1.26.11 /tmp/sproozilint -tags live,dnsstall ./test/acceptance/ ./cmd/gateway/`.
+`GOTOOLCHAIN=go1.26.12 /tmp/sproozilint -tags live,dnsstall ./test/acceptance/ ./cmd/gateway/`.
 
 `golang.org/x/tools` stays at the version `GOLANGCI_LINT_VERSION` requires; see
 `go.mod`.
