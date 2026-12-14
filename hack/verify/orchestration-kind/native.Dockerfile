@@ -2,7 +2,7 @@
 # helper and remote executor over the pinned stock Codex client. It mirrors
 # internal/runtime/docker/image/Dockerfile but builds its own client layer, so
 # a builder that cannot see local images (the CI buildx cache) can build it.
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS builder
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS builder
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /workspace
