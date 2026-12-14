@@ -3,10 +3,10 @@
 # Its default names the clients-image-required stage, which fails the build
 # with instructions, so a build without the argument stops with a clear error.
 ARG CLIENTS_IMAGE=clients-image-required
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS clients-image-required
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS clients-image-required
 RUN echo "Set --build-arg CLIENTS_IMAGE to the client image built with clients.Dockerfile: a local tag, or repository@sha256:digest for shared or Kubernetes builds" >&2 && exit 1
 
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS builder
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS builder
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /workspace

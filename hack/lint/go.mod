@@ -2,7 +2,7 @@ module github.com/andrewmccall/sproozi/hack/lint
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 // golang.org/x/tools stays at the version golangci-lint (GOLANGCI_LINT_VERSION)
 // requires: the plugin build resolves one module graph, so a newer version here
