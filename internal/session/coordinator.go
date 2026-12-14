@@ -247,8 +247,7 @@ func (c *Coordinator) drive(ctx context.Context, r Record, index int) (Record, e
 	if errors.Is(err, errExpired) {
 		return c.abandon(ctx, r, index, nil)
 	}
-	var refused *StartRefused
-	if errors.As(err, &refused) {
+	if refused, ok := errors.AsType[*StartRefused](err); ok {
 		// Repeating Prepare meets the same refusal: the start ends now,
 		// deadline or none (ADR 0067).
 		return c.abandon(ctx, r, index, refused)

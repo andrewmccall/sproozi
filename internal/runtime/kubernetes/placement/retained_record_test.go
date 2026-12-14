@@ -70,12 +70,10 @@ func describeRetained(r retained) string {
 }
 
 func describeRecordError(err error) string {
-	var contradicted *contradiction
-	if errors.As(err, &contradicted) {
+	if contradicted, ok := errors.AsType[*contradiction](err); ok {
 		return "contradicts (" + strings.Join(contradicted.reasons, "; ") + ")"
 	}
-	var rejection *profile.Rejection
-	if errors.As(err, &rejection) {
+	if rejection, ok := errors.AsType[*profile.Rejection](err); ok {
 		return string(rejection.Code)
 	}
 	return "error: " + err.Error()
@@ -195,8 +193,7 @@ func recordedOutcome(t *testing.T, p *Placement, l session.Launch, facts retaine
 	}
 	loaded, loadErr := p.load(l)
 	load := "ok " + describeRetained(loaded)
-	var contradicted *contradiction
-	if errors.As(loadErr, &contradicted) {
+	if _, ok := errors.AsType[*contradiction](loadErr); ok {
 		load = describeRecordError(loadErr) + " keeps " + describeRetained(loaded)
 	} else if loadErr != nil {
 		load = describeRecordError(loadErr)
@@ -237,8 +234,7 @@ func registrationOf(t *testing.T, p *Placement, r retained) *registry.Record {
 func settleCase(t *testing.T, p *Placement, l session.Launch, valid bool, strict retained, strictRecord registry.Record) {
 	t.Helper()
 	local, r, err := p.observing(context.Background(), l)
-	var contradicted *contradiction
-	if errors.As(err, &contradicted) {
+	if _, ok := errors.AsType[*contradiction](err); ok {
 		t.Errorf("%s: observing read a contradiction: %v", l.AllocationID, err)
 	}
 	if err != nil {

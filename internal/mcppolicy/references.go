@@ -95,7 +95,7 @@ func schemaChildren(s *jsonschema.Schema) map[string]*jsonschema.Schema {
 	target := reflect.TypeFor[*jsonschema.Schema]()
 	for i := range v.NumField() {
 		field := v.Field(i)
-		name := strings.Split(v.Type().Field(i).Tag.Get("json"), ",")[0]
+		name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("json"), ",")
 		escape := func(key string) string { return strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1") }
 		switch {
 		case field.Type() == target:

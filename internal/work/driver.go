@@ -71,8 +71,7 @@ func (o *Owner) forgetUnproven(id string) {
 // unprovenCause is the cause, stated alone, that keeps err's end unproven
 // when only an administrator can settle it, or "".
 func unprovenCause(err error) string {
-	var unproven session.UnprovenEnd
-	if errors.As(err, &unproven) {
+	if unproven, ok := errors.AsType[session.UnprovenEnd](err); ok {
 		return unproven.UnprovenEnd()
 	}
 	return ""

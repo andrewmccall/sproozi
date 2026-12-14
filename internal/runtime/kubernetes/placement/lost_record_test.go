@@ -44,12 +44,11 @@ func TestAStoppedVisitWhoseRecordWasLostSettlesFromItsReceipt(t *testing.T) {
 			if _, err = p.Prepare(t.Context(), l, data); !errors.Is(err, session.ErrRecordContradicted) && !isConflict(err) {
 				t.Fatalf("replayed Prepare of a stopped visit: %v", err)
 			}
-			var contradicted *contradiction
 			o, inspectErr := p.Inspect(t.Context(), l)
 			s, stopErr := p.Stop(t.Context(), l, i)
 			a, abortErr := p.Abort(t.Context(), l, i)
 			for name, err := range map[string]error{"inspect": inspectErr, opStop: stopErr, "abort": abortErr} {
-				if errors.As(err, &contradicted) {
+				if _, ok := errors.AsType[*contradiction](err); ok {
 					t.Errorf("%s reported the contradiction: %v", name, err)
 				}
 			}
