@@ -36,8 +36,7 @@ func (r *Report) add(component string, err error, detail string) {
 	c := Check{Component: component, OK: err == nil, Detail: detail}
 	if err != nil {
 		c.Detail = err.Error()
-		var f *Failure
-		if errors.As(err, &f) {
+		if f, ok := errors.AsType[*Failure](err); ok {
 			c.Detail, c.Next = f.Err.Error(), f.Next
 		}
 	}

@@ -18,12 +18,10 @@ func decodeInput(b []byte, v any) error {
 // OutcomeCode maps an owner error to its public code. Only semantic rejections
 // keep their own code; everything else is unavailable.
 func OutcomeCode(err error) profile.Code {
-	var rejection *profile.Rejection
-	if errors.As(err, &rejection) {
+	if rejection, ok := errors.AsType[*profile.Rejection](err); ok {
 		return rejection.Code
 	}
-	var remote *profile.RemoteError
-	if errors.As(err, &remote) {
+	if remote, ok := errors.AsType[*profile.RemoteError](err); ok {
 		return remote.Code
 	}
 	// Filesystem, transport and backend errors carry private details and do not

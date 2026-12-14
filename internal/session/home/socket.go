@@ -446,8 +446,7 @@ func needsRecovery(err error, id, continueWith string) error {
 // (ADRs 0060 and 0067).
 func unprovenProblem(id string, err error) error {
 	why, unproven := fmt.Sprintf("session %s reached its deadline before it started", id), err.Error()
-	var refused *session.StartRefused
-	if errors.As(err, &refused) {
+	if refused, ok := errors.AsType[*session.StartRefused](err); ok {
 		// The refusal leads the reply; what is unproven follows once.
 		why = fmt.Sprintf("session %s can never start at its destination: %s", id, refusalReason(err))
 		unproven = strings.TrimSuffix(unproven, ": "+refused.Error())

@@ -122,8 +122,7 @@ var requestURL = regexp.MustCompile(`"?(?i:https?|wss?)://[^\s"]*"?|[^\s"]*(?i:c
 // in the text is replaced as well.
 func execCause(err error) string {
 	text := err.Error()
-	var request *url.Error
-	if errors.As(err, &request) {
+	if request, ok := errors.AsType[*url.Error](err); ok {
 		text = request.Op + " request: " + request.Err.Error()
 	}
 	text = requestURL.ReplaceAllString(text, "request")

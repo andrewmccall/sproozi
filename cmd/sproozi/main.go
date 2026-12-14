@@ -40,8 +40,7 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	code := 1
-	var usage *usageError
-	if errors.As(err, &usage) {
+	if _, ok := errors.AsType[*usageError](err); ok {
 		code = 2
 	}
 	if wantsJSON(args) {

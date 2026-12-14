@@ -349,8 +349,7 @@ func (c *cluster) apiProblem(action string, err error) error {
 
 // describeProblem explains a failed first request to the executor.
 func (c *cluster) describeProblem(err error) error {
-	var remote *profile.RemoteError
-	if errors.As(err, &remote) {
+	if remote, ok := errors.AsType[*profile.RemoteError](err); ok {
 		switch {
 		case remote.Status == http.StatusUnauthorized:
 			return fmt.Errorf("the remote executor in namespace %q could not authenticate the %s token minted "+
