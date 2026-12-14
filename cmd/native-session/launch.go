@@ -201,7 +201,10 @@ func codexArguments(c config, id string) []string {
 	encoded, _ := json.Marshal(c.Instructions)
 	args := []string{"--no-daemon", "--no-alt-screen", "--sandbox", "danger-full-access",
 		"--ask-for-approval", "never", "--cd", workspace, "-c", "developer_instructions=" + string(encoded),
-		"-c", "check_for_update_on_startup=false"}
+		"-c", "check_for_update_on_startup=false",
+		// From 0.176 Codex lists skills to the model by name only. Keep each
+		// description, which says when to use sproozi-access or a profile skill.
+		"-c", "features.omit_skill_descriptions=false"}
 	for _, option := range c.Options {
 		args = append(args, "-c", option)
 	}

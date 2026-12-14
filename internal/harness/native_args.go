@@ -94,7 +94,7 @@ var codexConfigOverride = ConfigOverride{
 		"developer_instructions", "instructions", "model_instructions_file", "experimental_instructions_file",
 		"model_provider", "model_providers", "mcp_servers", "projects", "sandbox_mode",
 		"sandbox_workspace_write", "approval_policy", "approvals_reviewer", "check_for_update_on_startup",
-		"profile", "profiles", "notice",
+		"profile", "profiles", "notice", "features.omit_skill_descriptions",
 	},
 	ModelKey: modelName,
 }

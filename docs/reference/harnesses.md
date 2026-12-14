@@ -178,7 +178,10 @@ appended to its system prompt and a `profile` plugin, because its isolated
 settings sources exclude user memory, and Copilot in
 `$COPILOT_HOME/copilot-instructions.md` after the approved instructions and in
 `$COPILOT_HOME/skills`. The profile stays outside the checkpoint
-and never replaces the approved developer instructions.
+and never replaces the approved developer instructions. From 0.176, Codex
+lists skills to the model by name and path only; the managed launch sets
+`features.omit_skill_descriptions=false`, so the model also sees each skill's
+description, which says when to use it.
 Managed Codex MCP connections and placeholder Kubernetes configuration are
 regenerated for each launch; portable history cannot select upstream credentials
 or server registrations. Managed Claude Code loads the same connections as
