@@ -610,7 +610,7 @@ request=$(python3 -c 'import json; d=json.load(open("/etc/sproozi/contract/input
 """
     codex = (
         prefix
-        + 'exec codex exec --model gpt-6.1-sol --json --sandbox danger-full-access --skip-git-repo-check --cd /workspace -c \'model_provider="fixture"\' -c \'model_providers.fixture.name="OpenAI"\' -c \'model_providers.fixture.base_url="https://api.openai.com/v1"\' -c \'model_providers.fixture.env_key="OPENAI_API_KEY"\' -c \'model_providers.fixture.wire_api="responses"\' -c \'model_providers.fixture.supports_websockets=false\' -c "$developer" "$request"'
+        + 'exec codex exec --model gpt-6.1-sol --json --sandbox danger-full-access --skip-git-repo-check --cd /workspace -c \'approval_policy="never"\' -c \'model_provider="fixture"\' -c \'model_providers.fixture.name="OpenAI"\' -c \'model_providers.fixture.base_url="https://api.openai.com/v1"\' -c \'model_providers.fixture.env_key="OPENAI_API_KEY"\' -c \'model_providers.fixture.wire_api="responses"\' -c \'model_providers.fixture.supports_websockets=false\' -c "$developer" "$request"'
     )
     apply(
         runtime("kind-codex", images["clients"]["image"], "codex", codex, "gpt-6.1-sol")

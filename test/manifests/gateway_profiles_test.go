@@ -2,6 +2,8 @@ package manifests_test
 
 import (
 	"encoding/json"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,6 +37,42 @@ func TestSREDemoUsesInspectableResponsesHTTPTransport(t *testing.T) {
 		if !strings.Contains(command, required) {
 			t.Fatalf("stock Codex demo is missing %q", required)
 		}
+	}
+}
+
+// From Codex 0.174, `codex exec` uses the configured approval policy, whose
+// default asks a person, and cancels any tool call that asks: nobody can answer
+// in exec. Every stock `codex exec` launch the repository ships or runs must
+// turn approval prompts off, as the managed launch does with
+// --ask-for-approval never; the AgentPolicy decides at the gateway.
+func TestStockCodexExecLaunchesDisableApprovalPrompts(t *testing.T) {
+	root := repoRoot(t)
+	files := []string{filepath.Join(root, "hack", "verify", "orchestration-kind", "verify.py")}
+	err := filepath.WalkDir(filepath.Join(root, "examples"), func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".yaml") {
+			files = append(files, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	launches := 0
+	for _, path := range files {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		n := strings.Count(text, "exec codex exec")
+		launches += n
+		if got := strings.Count(text, `approval_policy="never"`); got < n {
+			t.Errorf("%s: %d `codex exec` launches but %d set -c 'approval_policy=\"never\"'; "+
+				"without it Codex 0.174 and later cancel every tool call that asks for approval", path, n, got)
+		}
+	}
+	if launches == 0 {
+		t.Fatal("found no stock `codex exec` launch; update this test's file list")
 	}
 }
 

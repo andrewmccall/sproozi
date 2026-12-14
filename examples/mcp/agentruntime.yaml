@@ -34,9 +34,13 @@ spec:
           cp /etc/sproozi/contract/codex-mcp.toml "$HOME/.codex/config.toml"
           cp /etc/sproozi/contract/sproozi-instructions.md "$HOME/.codex/AGENTS.md"
           cp /etc/sproozi/contract/sproozi-access.md "$HOME/.codex/skills/sproozi-access/SKILL.md"
+          # codex exec cannot answer approval prompts, and from Codex 0.174 it
+          # refuses tool calls that ask for one. The AgentPolicy decides what
+          # reaches the gateway; the container is the sandbox.
           # HTTP Responses streaming is inspected by the gateway. The pinned
           # CLI's WebSocket client cannot use an HTTPS forward proxy.
           exec codex exec --model gpt-6.1-sol --color never --sandbox danger-full-access --skip-git-repo-check --cd /workspace \
+            -c 'approval_policy="never"' \
             -c 'model_provider="sproozi-mcp"' \
             -c 'model_providers.sproozi-mcp.name="OpenAI"' \
             -c 'model_providers.sproozi-mcp.base_url="https://api.openai.com/v1"' \

@@ -46,11 +46,16 @@ command, after configuring the ordinary proxy and trust environment, pass:
 
 ```sh
 codex exec \
+  -c 'approval_policy="never"' \
   -c 'mcp_servers.sproozi-kubernetes.url="https://kubernetes.default.svc/mcp"' \
   -c 'mcp_servers.sproozi-kubernetes.enabled_tools=["kubernetes_list_pods"]' \
   -c 'mcp_servers.sproozi-kubernetes.required=true' \
   ...
 ```
+
+`codex exec` can't ask anyone to approve a tool call. From Codex 0.174 it
+refuses a call that needs approval, so the launch turns approval prompts off;
+the AgentPolicy decides what the gateway allows.
 
 The demo renderer used by [Manual AgentRun to pull request](../guides/manual-pr-demo.md) has an opt-in variant:
 
