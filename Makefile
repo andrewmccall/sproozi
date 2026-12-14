@@ -342,11 +342,11 @@ GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.1
-CONTROLLER_TOOLS_VERSION ?= v0.21.0
+CONTROLLER_TOOLS_VERSION ?= v0.23.0
 
 # ENVTEST_VERSION is maintained independently because setup-envtest is a
 # standalone module with its own release cadence.
-ENVTEST_VERSION ?= v0.24.1
+ENVTEST_VERSION ?= v0.25.3
 
 #ENVTEST_K8S_VERSION is the version of Kubernetes to use for setting up ENVTEST binaries (i.e. 1.31)
 ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
