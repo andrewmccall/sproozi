@@ -60,8 +60,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	response, err := h.authorizeAndForward(req.Context(), identity, req)
 	if err != nil {
 		message := "kubernetes request denied"
-		var bound *requestError
-		if errors.As(err, &bound) {
+		if bound, ok := errors.AsType[*requestError](err); ok {
 			message += ": " + bound.reason
 		}
 		// authorizeAndForward recorded the request; a budget the gateway

@@ -465,8 +465,7 @@ func (q *options) submitRemote(ctx context.Context) error {
 // unknown names the operation that repeats it.
 func (q *options) submitError(err error, target remoteTarget, kind harness.NativeKind, interactive bool) error {
 	cluster := target.Name
-	var remote *profile.RemoteError
-	if errors.As(err, &remote) {
+	if remote, ok := errors.AsType[*profile.RemoteError](err); ok {
 		switch {
 		case profile.OwnerFull(remote.Code):
 			// Refused, and the message names the remedy: nothing to repeat.

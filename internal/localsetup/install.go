@@ -550,8 +550,7 @@ func (i *installer) serve(ctx context.Context) (Result, error) {
 	}
 	if i.changed || i.credential {
 		restarted, err := RestartIdle(ctx, l, i.config, i.o.Executable)
-		var active *SessionsActiveError
-		if errors.As(err, &active) {
+		if _, ok := errors.AsType[*SessionsActiveError](err); ok {
 			// Setup is saved; the running service adopts it after a restart,
 			// so the readiness probes would test the previous settings.
 			result.Service, result.Warning = ServiceState(ctx, l, i.config), err.Error()

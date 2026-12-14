@@ -129,8 +129,7 @@ func readPrivate(path string, max int64) ([]byte, error) {
 // privatefs error so the CLI can add the platform's fix.
 func readSetting(key, path string, max int64) ([]byte, error) {
 	data, err := readPrivate(path, max)
-	var unsafe *privatefs.UnsafePathError
-	if errors.As(err, &unsafe) {
+	if _, ok := errors.AsType[*privatefs.UnsafePathError](err); ok {
 		return nil, &settingFileError{key: key, path: path, err: err}
 	}
 	return data, err
@@ -194,8 +193,7 @@ func ReadConfig(path string) (Config, error) {
 func parseConfig(b []byte) (Config, error) {
 	var c Config
 	if err := decode(b, &c); err != nil {
-		var trailing *trailingJSONError
-		if errors.As(err, &trailing) {
+		if trailing, ok := errors.AsType[*trailingJSONError](err); ok {
 			return c, fmt.Errorf("unexpected content after the closing \"}\" that ends at byte %d; "+
 				"the file must hold exactly one JSON object", trailing.offset)
 		}

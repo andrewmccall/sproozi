@@ -82,9 +82,8 @@ func TestAuthorityCacheServesAuthorityObjectsAndReadsMovesLive(t *testing.T) {
 	if err := cached.Get(ctx, client.ObjectKeyFromObject(registration), &corev1.ConfigMap{}); err != nil {
 		t.Fatalf("registration read was not live: %v", err)
 	}
-	var missing *cache.ErrResourceNotCached
 	err = cached.Get(ctx, client.ObjectKey{Namespace: other, Name: "any"}, &corev1.Secret{})
-	if !errors.As(err, &missing) {
+	if _, ok := errors.AsType[*cache.ErrResourceNotCached](err); !ok {
 		t.Fatalf("uncached type read = %v, want ErrResourceNotCached", err)
 	}
 }
