@@ -41,9 +41,13 @@ spec:
           export GIT_CONFIG_KEY_3=protocol.file.allow GIT_CONFIG_VALUE_3=never
           export GIT_AUTHOR_NAME='Sproozi SRE' GIT_COMMITTER_NAME='Sproozi SRE'
           export GIT_AUTHOR_EMAIL='sproozi-sre@users.noreply.github.com' GIT_COMMITTER_EMAIL='sproozi-sre@users.noreply.github.com'
+          # codex exec cannot answer approval prompts, and from Codex 0.174 it
+          # refuses tool calls that ask for one. The AgentPolicy decides what
+          # reaches the gateway; the container is the sandbox.
           # HTTP Responses streaming is inspected by the gateway. The pinned
           # CLI's WebSocket client cannot use an HTTPS forward proxy.
           exec codex exec --model gpt-6.1-sol --color never --sandbox danger-full-access --skip-git-repo-check --cd /workspace \
+            -c 'approval_policy="never"' \
             -c 'model_provider="sproozi-demo"' \
             -c 'model_providers.sproozi-demo.name="OpenAI"' \
             -c 'model_providers.sproozi-demo.base_url="https://api.openai.com/v1"' \

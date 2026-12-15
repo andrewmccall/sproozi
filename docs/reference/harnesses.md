@@ -178,7 +178,10 @@ appended to its system prompt and a `profile` plugin, because its isolated
 settings sources exclude user memory, and Copilot in
 `$COPILOT_HOME/copilot-instructions.md` after the approved instructions and in
 `$COPILOT_HOME/skills`. The profile stays outside the checkpoint
-and never replaces the approved developer instructions.
+and never replaces the approved developer instructions. From 0.176, Codex
+lists skills to the model by name and path only; the managed launch sets
+`features.omit_skill_descriptions=false`, so the model also sees each skill's
+description, which says when to use it.
 Managed Codex MCP connections and placeholder Kubernetes configuration are
 regenerated for each launch; portable history cannot select upstream credentials
 or server registrations. Managed Claude Code loads the same connections as
@@ -203,7 +206,7 @@ It uses the installed
 client without an exact-version check. The
 [recorded round trips](../../test/acceptance/reports/verified-session-mobility.md)
 used Codex 0.161.0 and Claude Code 2.1.27; movement hasn't been re-recorded with
-the currently pinned Codex 0.166.0 and Claude Code 2.1.337. The selected state and workspace are
+the currently pinned Codex 0.177.1 and Claude Code 2.1.337. The selected state and workspace are
 published together under `/workspace/session`; personal homes, caches, provider
 credentials and previous launch settings are excluded. Every visit supplies
 fresh trusted configuration, gateway access and the same approved instructions.
@@ -223,7 +226,10 @@ cancellation revokes first. See [ADR
 0011](../adr/0011-native-session-compatibility-and-completion.md).
 
 The managed Codex launch uses `--sandbox danger-full-access` to run tools within the outer container boundary. The restricted sandbox
-kernel does not support the inner bubblewrap sandbox. Claude uses fixed `bypassPermissions`, with the client's confirmation of it
+kernel does not support the inner bubblewrap sandbox. It also passes `--ask-for-approval never`. An administrator-owned
+`codex exec` launch, such as the [MCP example](../../examples/mcp/agentruntime.yaml), needs `-c 'approval_policy="never"'`:
+from Codex 0.174, `codex exec` refuses any tool call that asks for approval, such as an MCP tool call.
+Claude uses fixed `bypassPermissions`, with the client's confirmation of it
 already accepted in the launch's settings so a task starts unattended, foreground Bash, the tools of its MCP connections (`mcp__<server>__<tool>`, such as `mcp__sproozi__diagnose`) and the `Skill` tool for the profile's skills and `sproozi:sproozi-access`.
 Copilot uses `--allow-all` with its built-in GitHub MCP server disabled. All
 rely on the outer non-root, read-only, capability-restricted container and

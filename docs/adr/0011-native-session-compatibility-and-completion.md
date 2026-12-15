@@ -333,6 +333,32 @@ Ordinary Claude Code AgentRuns (ADR 0054) run `--print` with
 `--dangerously-skip-permissions`, which shows no confirmation:
 `make verify-harness-process` completes in a fresh home with both versions.
 
+Corrected 2026-12-14: before Codex 0.174, `codex exec` ignored the configured
+approval policy and never asked for approval. From 0.174 it uses that policy,
+whose default asks a person. Nobody can answer in `exec`, so
+it cancels the call ("interactive approval is unavailable in exec mode"). An
+ordinary Codex AgentRun's MCP tool call failed this way, and the run exited 1.
+The managed launch above already passes `--ask-for-approval never`, so it
+doesn't depend on the default. Administrator-owned `codex exec` launches now pass
+`-c 'approval_policy="never"'`: the MCP and SRE examples, the Kubernetes MCP
+reference and the Kind fixture. `codex exec` doesn't accept
+`--ask-for-approval`. This restores the earlier behaviour. It grants no new
+gateway route or credential: the AgentPolicy still decides each request at
+the gateway, and the outer container is still the confinement. A stock
+`codex exec` against the Kind fixture provider failed its MCP call on 0.174.0
+and 0.177.1 and passed on 0.173.0. With the setting, 0.177.1 passed.
+
+Also corrected 2026-12-14: from 0.176, Codex omits each skill's description
+from the skill list it sends the model, keeping only the name and path. The
+description is what tells the model when to use `sproozi-access` or a profile
+skill. The managed launch now passes
+`-c features.omit_skill_descriptions=false`, which restores the earlier list,
+and a user's `-c` may not override it. `TestStockCodexLoadsTheSprooziIntegration`
+failed on 0.176.0, 0.177.0 and 0.177.1 without it and passes on 0.167.0,
+0.173.0 and 0.177.1 with it; older clients ignore the key. The descriptions
+come from the profile and Sproozi's own skill, which the sandbox already
+holds, so nothing new leaves it.
+
 We considered keeping MCP out of managed Claude sessions, which would break the
 control connection's `diagnose` and every granted server, removing `Skill`
 from the launch's tools, which would hide the profile's skills and
