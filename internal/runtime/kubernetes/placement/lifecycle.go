@@ -66,8 +66,7 @@ func (p *Placement) observing(ctx context.Context, l session.Launch) (retained, 
 // corrected (ADR 0066).
 func (p *Placement) settling(ctx context.Context, l session.Launch) (retained, registry.Record, error) {
 	local, r, err := p.retainedRecord(ctx, l, false)
-	var contradicted *contradiction
-	if errors.As(err, &contradicted) {
+	if _, ok := errors.AsType[*contradiction](err); ok {
 		return local, r, p.save(local, &r)
 	}
 	return local, r, err
@@ -76,8 +75,7 @@ func (p *Placement) settling(ctx context.Context, l session.Launch) (retained, r
 // forgiven is err unless it is only a contradiction, which an operation
 // that ends or observes the visit continues past.
 func forgiven(err error) error {
-	var contradicted *contradiction
-	if errors.As(err, &contradicted) {
+	if _, ok := errors.AsType[*contradiction](err); ok {
 		return nil
 	}
 	return err

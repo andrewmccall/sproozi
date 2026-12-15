@@ -407,9 +407,8 @@ func (h *handler) abort(ctx context.Context, input request) (session.Observation
 func (h *handler) fail(w http.ResponseWriter, action string, err error) {
 	if errors.Is(err, harness.ErrNativeTurnPending) {
 		// Still waiting is not unavailable: the client keeps the stop pending.
-		var pending *harness.NativeTurnPending
 		waiting := ""
-		if errors.As(err, &pending) {
+		if pending, ok := errors.AsType[*harness.NativeTurnPending](err); ok {
 			waiting = pending.Waiting
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -425,8 +424,7 @@ func (h *handler) fail(w http.ResponseWriter, action string, err error) {
 			Reason: session.RefusalReason(refused.Reason)})
 		return
 	}
-	var refusal *Rejection
-	if errors.As(err, &refusal) {
+	if refusal, ok := errors.AsType[*Rejection](err); ok {
 		switch refusal.Code {
 		case CodeInvalid:
 			writeError(w, http.StatusBadRequest, refusal.Code)

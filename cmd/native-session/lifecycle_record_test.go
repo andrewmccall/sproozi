@@ -954,11 +954,15 @@ func TestRecordedHarnessEndsByAKillThatReachesItsReaderFirst(t *testing.T) {
 	}
 	reader := 0
 	for reader == 0 {
-		// The reader is the shell's only child once it is ready.
-		out, _ := exec.Command("/usr/bin/pgrep", "-P", fmt.Sprint(native.PID())).Output()
-		if fields := strings.Fields(string(out)); len(fields) == 1 && strings.Contains(string(native.Tail(64)), "ready") {
-			reader, _ = strconv.Atoi(fields[0])
-			break
+		// The reader is the shell's only child once it is ready. Read "ready"
+		// before listing the children: the shell prints it only after reaping
+		// stty, so a list taken earlier can name stty, which then has gone.
+		if strings.Contains(string(native.Tail(64)), "ready") {
+			out, _ := exec.Command("/usr/bin/pgrep", "-P", fmt.Sprint(native.PID())).Output()
+			if fields := strings.Fields(string(out)); len(fields) == 1 {
+				reader, _ = strconv.Atoi(fields[0])
+				break
+			}
 		}
 		poll("the recorded harness did not start its reader")
 	}

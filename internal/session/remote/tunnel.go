@@ -12,11 +12,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
+	"k8s.io/streaming/pkg/httpstream"
 )
 
 // portForwarder opens one Kubernetes port-forward stream per connection, as
@@ -30,9 +30,9 @@ func portForwarder(config *rest.Config, kube kubernetes.Interface, namespace str
 		if err != nil {
 			return nil, err
 		}
-		dialer := spdy.NewDialer(upgrader, &http.Client{Transport: roundTripper}, http.MethodPost, u)
-		if websocket, wsErr := portforward.NewSPDYOverWebsocketDialer(u, config); wsErr == nil {
-			dialer = portforward.NewFallbackDialer(websocket, dialer, func(err error) bool {
+		dialer := spdy.NewDialerForStreaming(upgrader, &http.Client{Transport: roundTripper}, http.MethodPost, u)
+		if websocket, wsErr := portforward.NewSPDYOverWebsocketDialerForStreaming(u, config); wsErr == nil {
+			dialer = portforward.NewFallbackDialerForStreaming(websocket, dialer, func(err error) bool {
 				return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
 			})
 		}

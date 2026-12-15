@@ -262,8 +262,7 @@ func endingCase(t *testing.T, v reachedVisit, phase endingPhase, change func(*re
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	err := op.call(ctx, p, l, i)
-	var contradicted *contradiction
-	if errors.As(err, &contradicted) {
+	if _, ok := errors.AsType[*contradiction](err); ok {
 		t.Fatalf("%s reported the contradiction: %v", op.name, err)
 	}
 	settled := phase.phase == registry.Stopped || phase.phase == registry.Cancelled
