@@ -6,7 +6,7 @@ toolchain go1.26.12
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
-	github.com/coreos/go-oidc/v3 v3.14.1
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/creack/pty v1.1.24
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/google/jsonschema-go v0.4.4
