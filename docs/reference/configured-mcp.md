@@ -314,8 +314,9 @@ and 256 tools; policy selects
 at most 128 tools per server and the registry holds at most 32 servers. Session
 DELETE is attempted on close with the bounded HTTP timeout; provider-side
 cleanup still depends on the remote server honouring deletion. Cancellation cannot
-undo work already committed by a provider. The gateway uses MCP SDK v1.7.0. It sends bounded cancellation notifications
-before closing a call and keeps the session reader active during revocation.
+undo work already committed by a provider. The gateway uses MCP SDK v1.9.1. It waits up to
+five seconds for the upstream server to answer a cancellation notification before
+closing the session, and keeps the session reader active during revocation.
 
 A configured budget spends one unit before each approved tool invocation, keyed
 by Run UID and capability. Failed upstream attempts remain charged. Reconnecting

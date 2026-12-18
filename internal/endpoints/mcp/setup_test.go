@@ -66,7 +66,7 @@ func TestConnectDeadlineCoversDiscoveryAndLegacyInitialization(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		session, err := h.connect(ctx, registration{endpoint: upstreamURL})
+		session, err := h.connect(ctx, registration{endpoint: upstreamURL}, newToolCall())
 		done <- outcome{session, err}
 	}()
 	select {
