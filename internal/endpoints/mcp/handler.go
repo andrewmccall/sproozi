@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -31,6 +30,7 @@ import (
 const maxResponseBytes = 8 << 20
 const discoverMethod = "server/discover"
 const toolsCallMethod = "tools/call"
+const cancelledMethod = "notifications/cancelled"
 
 // toolsCallOperation is the audit operation of a named MCP tool call.
 const toolsCallOperation = "mcp.tools.call"
@@ -167,14 +167,14 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 			gateway.Refusal{Status: http.StatusForbidden, Message: "MCP allocation denied"}))
 		return
 	}
-	session, err := h.connect(ctx, registration)
+	call := newToolCall()
+	session, err := h.connect(ctx, registration, call)
 	if err != nil {
 		h.deny(r.Context(), w, event, http.StatusBadGateway, "MCP upstream connection failed")
 		return
 	}
 	defer func() { _ = session.Close() }()
-	called := &atomic.Bool{}
-	server, err := h.prepare(ctx, session, rules, event, meter, called)
+	server, err := h.prepare(ctx, session, rules, event, meter, call)
 	if err != nil {
 		// prepare's errors are fixed text or upstream tool names, quoted and
 		// bounded, so they can name the fix without echoing upstream content.
@@ -184,7 +184,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 64 << 10, DisableLocalhostProtection: true,
 	}).ServeHTTP(w, r.WithContext(ctx))
-	if request.Method == toolsCallMethod && !called.Load() {
+	// The protocol handler returns as soon as the workload leaves. Let the call
+	// end, and its cancellation reach the upstream server, before closing the
+	// session.
+	if called := call.finish(); request.Method == toolsCallMethod && !called {
 		h.recordProtocolRefusal(r, event, params.Name)
 	}
 }
@@ -208,7 +211,7 @@ func supportedRequest(request *jsonrpc.Request) bool {
 	switch request.Method {
 	case discoverMethod, "initialize", "tools/list", toolsCallMethod, "ping":
 		return request.IsCall()
-	case "notifications/initialized", "notifications/cancelled":
+	case "notifications/initialized", cancelledMethod:
 		return !request.IsCall()
 	default:
 		return false
@@ -217,7 +220,7 @@ func supportedRequest(request *jsonrpc.Request) bool {
 
 func (h *Handler) prepare(ctx context.Context, remote *sdk.ClientSession,
 	rules map[string]*mcppolicy.Constraint, event audit.Event, meter *budget.Meter,
-	called *atomic.Bool,
+	call *toolCall,
 ) (*sdk.Server, error) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	server := sdk.NewServer(&sdk.Implementation{Name: "sproozi-mcp", Version: "v0.1.0"}, &sdk.ServerOptions{
@@ -254,7 +257,10 @@ func (h *Handler) prepare(ctx context.Context, remote *sdk.ClientSession,
 			}
 			server.AddTool(&sdk.Tool{Name: name, Description: description, InputSchema: schema},
 				func(callCtx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-					called.Store(true)
+					if !call.begin() {
+						return nil, fmt.Errorf("MCP request has ended")
+					}
+					defer call.end()
 					workCtx, cancel := context.WithCancel(ctx)
 					stop := context.AfterFunc(callCtx, cancel)
 					defer stop()
@@ -297,6 +303,9 @@ func (h *Handler) prepare(ctx context.Context, remote *sdk.ClientSession,
 							// The workload left while the tool ran; the parent
 							// may know before the call's own context does.
 							callEvent.Outcome = audit.Cancelled
+						}
+						if workCtx.Err() != nil && errors.Is(err, workCtx.Err()) {
+							call.awaitCancelNotice()
 						}
 						return nil, fmt.Errorf("MCP upstream call failed")
 					}
@@ -385,8 +394,8 @@ func compileInput(input any) (*jsonschema.Schema, *jsonschema.Resolved, error) {
 	return &remote, resolved, nil
 }
 
-func (h *Handler) connect(ctx context.Context, registration registration) (*sdk.ClientSession, error) {
-	client := upstream.NewClient(credentialTransport{base: h.transport, registration: registration},
+func (h *Handler) connect(ctx context.Context, registration registration, call *toolCall) (*sdk.ClientSession, error) {
+	client := upstream.NewClient(credentialTransport{base: h.transport, registration: registration, call: call},
 		upstream.ClientOptions{Timeout: 30 * time.Second})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	// Connect and discovery share the overall request deadline, so negotiation
@@ -401,6 +410,7 @@ func (h *Handler) connect(ctx context.Context, registration registration) (*sdk.
 type credentialTransport struct {
 	base         http.RoundTripper
 	registration registration
+	call         *toolCall
 }
 
 func (t credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -413,6 +423,9 @@ func (t credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	r.Header.Del("Cookie")
 	if t.registration.token != "" {
 		r.Header.Set("Authorization", "Bearer "+t.registration.token)
+	}
+	if isCancelNotice(r) {
+		defer t.call.cancelNoticeSent()
 	}
 	response, err := t.base.RoundTrip(r)
 	if err != nil {
