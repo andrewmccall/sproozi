@@ -25,6 +25,9 @@ import (
 	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
+// captureFilesCommand is the helper's command that captures the workspace alone.
+const captureFilesCommand = "capture-files"
+
 const (
 	harnessFlag       = "--harness"
 	exitedStatus      = "exited"
@@ -364,7 +367,7 @@ func (e *Engine) CaptureFiles(ctx context.Context, i Instance, includeIgnored []
 	if maxBytes <= 0 || maxBytes > 1<<30 {
 		return nil, errors.New("invalid workspace capture bound")
 	}
-	args := []string{checkpointCommandPath, "capture-files", "--workspace", "/workspace/session/workspace", maxBytesFlag, strconv.FormatInt(maxBytes, 10)}
+	args := []string{checkpointCommandPath, captureFilesCommand, "--workspace", "/workspace/session/workspace", maxBytesFlag, strconv.FormatInt(maxBytes, 10)}
 	for _, name := range includeIgnored {
 		args = append(args, "--include-ignored", name)
 	}

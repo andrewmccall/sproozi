@@ -211,7 +211,8 @@ func savedText(e *session.Exit, c *checkpoint.Metadata) string {
 	case e.Lost == session.LostAll:
 		return "\nLost       its work since the last save, which could not be saved"
 	case c != nil && c.Interrupted:
-		return "\nUnfinished its last turn, which was still running when the agent ended; its files and conversation are saved"
+		return "\nUnfinished its last turn, which was still running when the agent ended; " +
+			"its files and conversation are saved"
 	}
 	return ""
 }

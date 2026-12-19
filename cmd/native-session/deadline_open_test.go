@@ -109,7 +109,8 @@ func TestAnUnreadableHomeIsNotNoConversation(t *testing.T) {
 					s.config, s.threadID = config{Harness: kind, RolloutMaxBytes: 8 << 20}, ""
 					reports := ended(t, s, func() { end(s) })
 					if len(reports) != 1 || reports[0].Cause != cause || reports[0].Thread != "" ||
-						(reports[0].Open == harness.NativeOpenUnknown) != hidden || (reports[0].Open == harness.NativeOpenNone) == hidden {
+						(reports[0].Open == harness.NativeOpenUnknown) != hidden ||
+						(reports[0].Open == harness.NativeOpenNone) == hidden {
 						t.Errorf("reports %+v", reports)
 					}
 				})
@@ -204,7 +205,8 @@ func TestTheAgentCannotPutOffItsDeadline(t *testing.T) {
 		if ran := time.Since(start); ran > noteWait+bound {
 			t.Errorf("took %s", ran)
 		}
-		if len(reports) != 1 || reports[0].Cause != harness.NativeExitDeadline || reports[0].Thread != "" || reports[0].Open != harness.NativeOpenUnknown {
+		if len(reports) != 1 || reports[0].Cause != harness.NativeExitDeadline ||
+			reports[0].Thread != "" || reports[0].Open != harness.NativeOpenUnknown {
 			t.Errorf("reports %+v", reports)
 		}
 	})

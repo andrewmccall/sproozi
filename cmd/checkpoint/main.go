@@ -239,7 +239,8 @@ func (c command) check(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	fit, err := checkpoint.Check(ctx, checkpoint.Selection{Harness: c.kind, Home: c.home, Workspace: c.repository,
-		Thread: c.thread, Unended: c.unended, IncludeIgnored: c.ignored, InstructionDigest: c.instructions, Scratch: scratch}, c.limit, c.most)
+		Thread: c.thread, Unended: c.unended, IncludeIgnored: c.ignored, InstructionDigest: c.instructions,
+		Scratch: scratch}, c.limit, c.most)
 	if err != nil {
 		return err
 	}

@@ -366,7 +366,7 @@ func (f *fakeDocker) fit(args []string) checkpoint.Fit {
 // helperCommand answers a checkpoint helper's command.
 func (f *fakeDocker) helperCommand(ctx context.Context, c *fakeContainer, args []string, input []byte) ([]byte, error) {
 	capture := strings.HasPrefix(args[0], "capture-")
-	if capture && args[0] != "capture-files" && f.fit(args) != checkpoint.FitSaves {
+	if capture && args[0] != captureFilesCommand && f.fit(args) != checkpoint.FitSaves {
 		return nil, exitCoded(checkpoint.ExitStateRefused)
 	}
 	if capture && f.helper != nil {
@@ -388,7 +388,7 @@ func (f *fakeDocker) helperCommand(ctx context.Context, c *fakeContainer, args [
 			return nil, exitCoded(f.captureExit)
 		}
 		return f.capture, nil
-	case "capture-files":
+	case captureFilesCommand:
 		// This fake has no files; helper answers with real ones.
 		return nil, exitCoded(checkpoint.ExitStateRefused)
 	case "finish":
