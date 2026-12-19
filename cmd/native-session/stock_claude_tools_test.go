@@ -375,7 +375,6 @@ func TestStockClaudeStartsNothingInTheBackground(t *testing.T) {
 	}{
 		"asked for": {call: agentCall(map[string]any{"run_in_background": true})},
 		"fork":      {call: agentCall(map[string]any{"subagent_type": "fork"})},
-		"remote":    {call: agentCall(map[string]any{"isolation": "remote"})},
 		"Ctrl+B":    {call: agentCall(nil), keys: "\x02"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -723,27 +722,32 @@ func TestStockClaudeCompletesATaskFromASubdirectory(t *testing.T) {
 }
 
 // A subagent's own worktree would be left out of the checkpoint, so it is
-// refused with the reason, and the subagent then works in the workspace.
+// refused with the reason, and the subagent then works in the workspace. The
+// client also makes a worktree for a remote subagent.
 func TestStockClaudeRefusesASubagentsWorktree(t *testing.T) {
-	m := newToolModel(t, map[string][]claudeCall{stockFirstPrompt: {
-		agentCall(map[string]any{"isolation": "worktree"}), agentCall(nil)}}, shell("echo made > made.txt"))
-	close(m.held)
-	_, client := toolSession(t, m, "", "")
-	client.task = stockFirstPrompt
-	binary, _ := exec.LookPath("claude")
-	v := client.visit(t, binary, &stockModel{Server: m.Server}, testutil.PrivateDir(t), "")
-	awaitTurnEnd(t, v)
-	if !strings.Contains(m.request(stockFirstPrompt), "without isolation") {
-		t.Error("the model was not told why")
-	}
-	if data, err := os.ReadFile(workspace + "/made.txt"); err != nil || string(data) != "made\n" {
-		t.Errorf("the subagent's file in the workspace: %q, %v", data, err)
-	}
-	if names, _ := filepath.Glob(workspace + "/.claude/worktrees/*"); len(names) != 0 {
-		t.Errorf("worktrees %q", names)
-	}
-	if r := v.s.quiesce(); r.State != harness.NativeStopped || r.Error != "" {
-		t.Fatalf("stop: %+v", r)
+	for _, isolation := range []string{"worktree", "remote"} {
+		t.Run(isolation, func(t *testing.T) {
+			m := newToolModel(t, map[string][]claudeCall{stockFirstPrompt: {
+				agentCall(map[string]any{"isolation": isolation}), agentCall(nil)}}, shell("echo made >> made.txt"))
+			close(m.held)
+			_, client := toolSession(t, m, "", "")
+			client.task = stockFirstPrompt
+			binary, _ := exec.LookPath("claude")
+			v := client.visit(t, binary, &stockModel{Server: m.Server}, testutil.PrivateDir(t), "")
+			awaitTurnEnd(t, v)
+			if !strings.Contains(m.request(stockFirstPrompt), "without isolation") {
+				t.Error("the model was not told why")
+			}
+			if data, err := os.ReadFile(workspace + "/made.txt"); err != nil || string(data) != "made\n" {
+				t.Errorf("the second subagent's file in the workspace: %q, %v", data, err)
+			}
+			if names, _ := filepath.Glob(workspace + "/.claude/worktrees/*"); len(names) != 0 {
+				t.Errorf("worktrees %q", names)
+			}
+			if r := v.s.quiesce(); r.State != harness.NativeStopped || r.Error != "" {
+				t.Fatalf("stop: %+v", r)
+			}
+		})
 	}
 }
 

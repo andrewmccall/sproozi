@@ -38,7 +38,8 @@ end the main agent's turn, and can be reported after the `Agent` call ended.
 **No worktree of a subagent's own.** A checkpoint leaves out a repository nested
 in the workspace, so a subagent's files there would be lost at a stop. A
 `WorktreeCreate` hook refuses it, and the agent reads why and how to go on: the
-subagent then works in the workspace.
+subagent then works in the workspace. Claude Code also makes a worktree for
+`isolation: "remote"`, so that is refused too.
 
 **Nothing in the background.** `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` stays set.
 With it the client runs a subagent in the foreground whatever the model asks
