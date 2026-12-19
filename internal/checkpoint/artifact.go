@@ -180,13 +180,13 @@ func (a nativeArtifact) state() (harness.ConversationState, error) {
 	return states[0], nil
 }
 
-// native returns the artifact's state and its completed turn.
+// native returns the artifact's state and its final turn.
 func (a nativeArtifact) native(maxBytes int64) (harness.ConversationState, string, error) {
 	state, err := a.state()
 	if err != nil {
 		return nil, "", err
 	}
-	turn, err := state.CompletedTurn(maxBytes)
+	turn, err := state.FinalTurn(maxBytes)
 	return state, turn, err
 }
 

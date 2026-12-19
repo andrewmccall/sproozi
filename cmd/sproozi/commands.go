@@ -122,7 +122,7 @@ var commands = []command{
 		flags:       []string{"detach", "allow-clipboard", "max-duration", "remote", "context", "namespace", "json", "root"},
 		hiddenFlags: sessionPlumbing(true)},
 	{name: cmdCancel, operands: "ID", group: groupSessions, session: true,
-		summary: "Stop a session now, discarding the agent's current turn",
+		summary: "Stop a session now and discard it: it cannot be resumed",
 		flags:   []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
 	{name: cmdRemove, operands: "ID", group: groupSessions, session: true,
 		summary: "Delete a stopped or cancelled session and its saved work",

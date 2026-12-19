@@ -94,8 +94,9 @@ choose. The session keeps its choice when resumed; `resume --max-duration`
 changes it, and `--max-duration none` removes it. A deadline is wall-clock
 time, so time the computer spends asleep counts. At the deadline the agent
 stops and the session is `retained`; `sproozi resume` continues it with a
-new deadline, from the last checkpoint. Codex and Copilot keep a turn they
-completed. Claude Code keeps only what a `sproozi stop` before the deadline
+new deadline, from the last checkpoint. Codex and Copilot keep a conversation
+whose last turn completed; Codex also one whose last turn failed or was
+interrupted. Claude Code keeps only what a `sproozi stop` before the deadline
 saved, so stop it yourself to keep its latest conversation. `run -d` starts
 without opening the terminal.
 
@@ -107,7 +108,12 @@ sproozi resume 3f2b   # carry on later and reconnect (-d skips that); a deadline
 sproozi rm 3f2b       # delete a stopped session and its saved work; asks first
 ```
 
-`cancel` stops a session at once, discarding the agent's current turn. The
+`cancel` stops a session at once and discards it: it can't be resumed, so you
+lose the turns it completed too. Use `stop` to keep them, also after a Codex
+turn that failed, that you interrupted, or that spent the allowance; `resume`
+then continues with a new one. With Claude Code or Copilot, let a turn complete
+after a failed or interrupted one before you stop
+([why](../reference/session-commands.md#stopping-removing-and-recovering)). The
 background service only needs to run while you use sessions. These commands
 start it if it is stopped; `ls` does not, and says how to start it. In `ls`,
 `PLACEMENT` is where a session runs: `local` is Docker on this computer, and

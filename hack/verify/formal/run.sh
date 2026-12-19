@@ -24,6 +24,8 @@ checks=(
   "stop-protocol/current|pass|current main, with forced stops and a lost reply: safety, liveness, one outcome"
   "stop-protocol/current-acked|pass|current main, no forced stop: an acknowledged stop is kept"
   "stop-protocol/finding-forced-conclude|AckedStopIsKept|OPEN FINDING: a forced stop concludes before an acknowledged Claude Code or Copilot reply is read"
+  "stop-protocol/finding-ended-turn|StopEnds|OPEN FINDING: Claude Code or Copilot whose last turn ended without completing never stops"
+  "stop-protocol/pre-fa1fc8ab|StopEnds|fa1fc8ab^: a Codex session whose last turn ended without completing never stopped"
   "stop-protocol/pre-3d1241eb|AckedStopIsKept|3d1241eb^: a stopped quiesce concluded without waiting for its client"
   "stop-protocol/pre-ea67ac41|UnknownStopOnlyWhenUnproven|ea67ac41^: a remote turn_pending answered as unavailable"
   "stop-protocol/pre-1d924314|KilledTurnAcknowledged|1d924314^ (3a0eb0d5): every overtaken stop replied stopping"
@@ -59,7 +61,11 @@ for check in "${checks[@]}"; do
       echo "ok   $name: passes ($states) - $about"
       continue
     fi
-  elif grep -q "Invariant $expected is violated" "$out"; then
+  # TLC does not name the temporal property it found violated, so a
+  # configuration expected to fail one checks only that one.
+  elif grep -q "Invariant $expected is violated" "$out" ||
+    { grep -q 'Temporal properties were violated' "$out" &&
+      [[ "$(grep -E '^PROPERT(Y|IES) ' "$here/$name.cfg")" =~ ^PROPERT(Y|IES)\ $expected$ ]]; }; then
     steps="$(grep -Eo '^State [0-9]+: <[A-Za-z]+' "$out" | sed 's/.*<//' | tr '\n' ' ')"
     echo "ok   $name: fails $expected as expected - $about"
     echo "     trace: $steps"

@@ -30,6 +30,14 @@ CONSTANTS
     \* every overtaken stop replies stopping with an error. "ignored"
     \* replays 3a0eb0d5^: every overtaken stop replies stopped.
     Overtaken,
+    \* The harnesses whose stop accepts a turn that ended without completing:
+    \* a provider error, or the user interrupted it. {"codex"} is current
+    \* main (fa1fc8ab); {} replays fa1fc8ab^, where no stop did.
+    EndedTurnStops,
+    \* Environment: the harnesses whose turn may end without completing.
+    \* Claude Code's and Copilot's stop still waits for the next completed
+    \* turn (finding-ended-turn), so current holds only without theirs.
+    EndedTurns,
     \* Environment: the deadline or SIGTERM may force a stop while the
     \* owner's stop runs (main.go stop, deadline.go expire).
     AllowForced,
@@ -38,12 +46,13 @@ CONSTANTS
 
 ASSUME ReplyGrace \in BOOLEAN /\ TurnPendingCode \in BOOLEAN
 ASSUME Overtaken \in {"quitting", "all", "ignored"}
+ASSUME EndedTurnStops \subseteq {"codex"} /\ EndedTurns \subseteq {"codex", "copilot", "claude"}
 ASSUME AllowForced \in BOOLEAN /\ AllowNetDrop \in BOOLEAN
 
 VARIABLES
     kind,       \* "codex" quits, proves completion; "copilot" is killed, proves it; "claude" is killed, never proves it
     remote,     \* the home reaches the placement through a remote executor
-    turn,       \* the harness's turn: "running" or "complete"
+    turn,       \* the harness's turn: "running", "complete", or "ended" without completing
     hAlive,     \* the harness process runs
     hEnd,       \* what ended it: "none", "self", "stop" (quiesce's finish), "forced"
     sup,        \* supervisor lifecycle phase (lifecycle.go phases)
@@ -86,7 +95,7 @@ Phases == {"active", "gated", "finishing", "forcing", "ended"}
 
 TypeOK ==
     /\ kind \in Kinds /\ remote \in BOOLEAN
-    /\ turn \in {"running", "complete"} /\ hAlive \in BOOLEAN
+    /\ turn \in {"running", "complete", "ended"} /\ hAlive \in BOOLEAN
     /\ hEnd \in {"none", "self", "stop", "forced"}
     /\ sup \in Phases /\ cause \in {"none", "self", "quiesced", "forced"}
     /\ watched \in BOOLEAN /\ done \in BOOLEAN /\ proc \in {"running", "exited"}
@@ -103,10 +112,12 @@ TypeOK ==
     /\ outcome \in {"none", "retained", "exited"}
 
 \* The owner has asked to stop an active visit: coordinator evFinalize,
-\* active -> stopping. The harness runs, its turn running or complete.
+\* active -> stopping. The harness runs, its turn running, complete or
+\* ended. An ended turn follows an earlier completed one for Claude Code
+\* and Copilot: without one the visit is turnless, which is not modelled.
 Init ==
     /\ kind \in Kinds /\ remote \in BOOLEAN
-    /\ turn \in {"running", "complete"}
+    /\ turn \in {"running", "complete"} \cup (IF kind \in EndedTurns THEN {"ended"} ELSE {})
     /\ hAlive = TRUE /\ hEnd = "none"
     /\ sup = "active" /\ cause = "none" /\ watched = FALSE /\ done = FALSE
     /\ proc = "running" /\ fpc = "idle" /\ hq = "idle"
@@ -127,11 +138,25 @@ HarnessCompletesTurn ==
     /\ turn' = "complete"
     /\ UNCHANGED <<kind, remote, hAlive, hEnd, supVars, proc, fpc, hq, reply, req, hconn, wire, wval, netDropped, plVars>>
 
+\* The running turn ends without completing: a provider error, a rejected
+\* key, a spent budget or an interruption (Codex's journal records a
+\* task_complete with an error, or turn_aborted). Input is gated, so no
+\* later turn starts.
+HarnessEndsTurn ==
+    /\ hAlive /\ turn = "running" /\ kind \in EndedTurns
+    /\ turn' = "ended"
+    /\ UNCHANGED <<kind, remote, hAlive, hEnd, supVars, proc, fpc, hq, reply, req, hconn, wire, wval, netDropped, plVars>>
+
 \* The harness exits by itself (the user quit it, or it crashed).
 HarnessExitsItself ==
     /\ hAlive
     /\ hAlive' = FALSE /\ hEnd' = "self"
     /\ UNCHANGED <<kind, remote, turn, supVars, proc, fpc, hq, reply, req, hconn, wire, wval, netDropped, plVars>>
+
+\* The turn a stop may end at: nativeAdapter.observe (observeCodexTurn,
+\* observeClaudeTurn, observeCopilotTurn). Codex's also waits three seconds
+\* for a prompt queued behind the turn (inputSettle), a delay not modelled.
+StopBoundary == turn = "complete" \/ (turn = "ended" /\ kind \in EndedTurnStops)
 
 (***************************************************************************)
 (* Supervisor: cmd/native-session                                         *)
@@ -190,17 +215,17 @@ QAccept ==
     /\ UNCHANGED <<kind, remote, turn, hAlive, hEnd, cause, watched, done, settled, acked, proc, fpc, wire, wval, netDropped, plVars>>
 
 \* quiesce's loop: observeNativeTurn reads the harness's state and breaks
-\* on a completed turn; otherwise n.Done ends it with an error.
+\* on a turn the stop may end at; otherwise n.Done ends it with an error.
 QObserve ==
     /\ Running /\ hq = "observe"
-    /\ \/ turn = "complete" /\ hq' = "finishing" /\ UNCHANGED reply
-       \/ turn = "running" /\ ~hAlive /\ reply' = "error" /\ hq' = "reply"
+    /\ \/ StopBoundary /\ hq' = "finishing" /\ UNCHANGED reply
+       \/ ~StopBoundary /\ ~hAlive /\ reply' = "error" /\ hq' = "reply"
     /\ UNCHANGED <<kind, remote, turn, hAlive, hEnd, supVars, proc, fpc, req, hconn, wire, wval, netDropped, plVars>>
 
-\* quiesce's bound (quiesceWait) passes with the turn running: reply
+\* quiesce's bound (quiesceWait) passes with no turn to end at: reply
 \* stopping with Waiting, leaving the harness running with input gated.
 QBound ==
-    /\ Running /\ hq = "observe" /\ turn = "running" /\ hAlive
+    /\ Running /\ hq = "observe" /\ ~StopBoundary /\ hAlive
     /\ reply' = "pending" /\ hq' = "reply"
     /\ UNCHANGED <<kind, remote, turn, hAlive, hEnd, supVars, proc, fpc, req, hconn, wire, wval, netDropped, plVars>>
 
@@ -359,10 +384,10 @@ System ==
 
 Environment == HarnessExitsItself \/ ForceBegin \/ NetDrop
 
-Next == System \/ HarnessCompletesTurn \/ Environment \/ (Finished /\ UNCHANGED vars)
+Next == System \/ HarnessCompletesTurn \/ HarnessEndsTurn \/ Environment \/ (Finished /\ UNCHANGED vars)
 
 \* Every step of the code and the transport is eventually taken while it
-\* stays possible, the running turn eventually completes, and the owner
+\* stays possible, the running turn eventually completes or ends, and the owner
 \* repeats a stop that has no outcome. Exits, forced stops and network loss
 \* are not assumed.
 Fairness ==
@@ -372,7 +397,7 @@ Fairness ==
     /\ WF_vars(QConclude) /\ WF_vars(SupervisorExits) /\ WF_vars(Deliver)
     /\ WF_vars(PlStop) /\ WF_vars(PlReceive) /\ WF_vars(PlLostEnded) /\ WF_vars(PlLostTimeout)
     /\ WF_vars(PlFence)
-    /\ WF_vars(HarnessCompletesTurn)
+    /\ WF_vars(HarnessCompletesTurn \/ HarnessEndsTurn)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 

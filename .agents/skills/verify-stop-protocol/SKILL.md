@@ -22,13 +22,14 @@ live Kind runs did (see `3d1241eb`).
 ## Does the change touch the model?
 
 Coverage, confirmed against the code at the sync commit
-**`620eff57def84e28ce7504872afbc572c9d92bdf`**:
+**`fa1fc8ab`**:
 
 | Code | Model action or definition |
 | --- | --- |
 | `cmd/native-session/lifecycle.go`: `transitions`, `forcedFrom`, `lifecycle.apply` (evGate, evFinish, evFinished, evExited, forced events) | `sup` and `cause` in every supervisor action |
 | `cmd/native-session/main.go`: `handle` (quiesce case, `quiesceReplyGrace` wait, `conclude`) | `QReply`, `QGrace`, `QConclude` |
 | `main.go`: `quiesce` (gateInput, the observe loop, `n.Done`, the `quiesceWait` bound, `finishing`, the overtaken reply) | `QAccept`, `QObserve`, `QBound`, `QFinishing`, `QSettle` |
+| `nativeAdapter.observe` (`codex.go` `observeCodexTurn`, `claude.go` `observeClaudeTurn`, `copilot.go` `observeCopilotTurn`) and what ends a turn (`internal/harness/codex_state.go` `EndedCodexTurn`) | `StopBoundary`, `EndedTurnStops`, `HarnessCompletesTurn`, `HarnessEndsTurn` |
 | `main.go`: `finishTurn`, `nativeAdapter.finish` / `quits` | `QFinish`, `Quits` |
 | `main.go`: `endGracefully`, `exitCause.forced` | `QSettle` |
 | `main.go`: `watch`, `stop`, `conclude`, `serve` (the `s.done` exit) | `Watch`, `ForceBegin`/`ForceKill`/`ForceSettle`, `SupervisorExits` |
@@ -39,7 +40,7 @@ Coverage, confirmed against the code at the sync commit
 | `internal/session/profile/server.go`: `handler.fail` (turn_pending) | `Refused` |
 | `internal/session/coordinator.go`: `stopSource`; `internal/session/phase.go`: evTurnPending, evStopUnproven, evStopped | `Refused`, `PlFence`, `coord` |
 
-Run `git diff 620eff57def84e28ce7504872afbc572c9d92bdf -- <the files above>`. If it
+Run `git diff fa1fc8ab -- <the files above>`. If it
 is empty, the model still describes the code: run the check. If not, read each
 hunk against the row it falls in and decide whether the model's action still says
 what the code does, step for step.
@@ -61,6 +62,8 @@ script fails when any result differs:
 | `current` | pass | Current main with a forced stop (deadline or SIGTERM), one lost reply and a self-exit allowed. Safety, liveness (`StopEnds`) and `OutcomeRecordedOnce` |
 | `current-acked` | pass | Current main without a forced stop, adding `AckedStopIsKept` |
 | `finding-forced-conclude` | fails `AckedStopIsKept` | Open finding, below |
+| `finding-ended-turn` | fails `StopEnds` | Open finding, below |
+| `pre-fa1fc8ab` | fails `StopEnds` | `EndedTurnStops = {}`: no stop accepted a Codex turn that ended on an error or an interruption, so every repeated stop waited out its bound for ever |
 | `pre-3d1241eb` | fails `AckedStopIsKept` | `ReplyGrace = FALSE`: a stopped quiesce concluded at once, so PID 1 exited before the exec stream delivered the reply |
 | `pre-ea67ac41` | fails `UnknownStopOnlyWhenUnproven` | `TurnPendingCode = FALSE`: the executor answered a turn still pending as unavailable |
 | `pre-1d924314` | fails `KilledTurnAcknowledged` | `Overtaken = "all"` (3a0eb0d5): a Claude Code or Copilot completed turn was not acknowledged when a forced kill landed first |
@@ -70,7 +73,7 @@ A failing variant prints its trace as action names. Read every TLC result,
 pass or fail, with the `/statechart` skill: it tells a violation as its
 shortest path in plain words and draws the state chart of a pass.
 
-## Open finding
+## Open findings
 
 `finding-forced-conclude`: Claude Code or Copilot; the stop's kill ends the harness; the
 deadline (or SIGTERM) then runs `stop(e)`, and phase finishing becomes forcing.
@@ -83,6 +86,15 @@ phase, never wait for an acknowledged reply in flight. When the code is fixed,
 this configuration passes and `run.sh` fails. Then add `AckedStopIsKept` to
 `current.cfg`, delete `finding-forced-conclude.cfg` and its row in `run.sh`, and
 update this section.
+
+`finding-ended-turn`: Claude Code or Copilot completes a turn, and a later one
+fails on a provider error or is interrupted. The visit is not turnless, so the
+stop waits for a completed turn while input is gated, and none can come: each
+repeated stop waits out its bound again, and only `cancel` ends the session.
+Codex had the same trap until fa1fc8ab. `current` allows ended turns for Codex
+alone (`EndedTurns`). When a stop accepts them for another harness, add it to
+`EndedTurnStops` and `EndedTurns` in every configuration; once both are in,
+delete `finding-ended-turn.cfg` and its row in `run.sh`.
 
 ## Real bug or modelling error?
 
@@ -120,7 +132,8 @@ proves it. At most one forced stop and at most one network
 loss, and only of a reply already written. The grace period (10 s) is assumed
 to outlast delivery on a live stream. Not modelled: the Docker placement and
 its lost-reply retry (bf4e682f), turnless first visits and thread binding
-(64c3ba29, `isTurnless`, `observeNativeThread`), `finishTurn`'s quit timeout,
+(64c3ba29, `isTurnless`, `observeNativeThread`), the three seconds a stop waits
+for a prompt queued behind an ended turn (`inputSettle`), `finishTurn`'s quit timeout,
 the forced kill after `quitWait` and `evFail`, checkpoint capture and
 `finishReplyGrace`, usage sealing (unknown-usage), fencing failures, cancel and
 abandon, revocation, and the exit cause decided in `internal/nativepty`

@@ -270,8 +270,8 @@ sproozi stop 3f2b8c1e --remote
 
 If the turn is still running, `stop` says it is waiting and keeps asking with
 the same operation until the session stops. Run `sproozi cancel 3f2b8c1e
---remote` in another terminal to stop it at once instead, discarding that
-turn. If the agent exits by itself, the executor notices within about 15
+--remote` in another terminal to stop it at once instead. That discards the
+session: it can't be resumed. If the agent exits by itself, the executor notices within about 15
 seconds and stops the session; `status --remote` then shows its exit.
 
 Continue it later in the cluster, with a new deadline and allowance:

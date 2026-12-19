@@ -1,17 +1,40 @@
 package main
 
-import "github.com/andrewmccall/sproozi/internal/harness"
+import (
+	"errors"
+	"time"
+
+	"github.com/andrewmccall/sproozi/internal/harness"
+)
 
 // Codex's supervisor adapter functions that read its native home. Its launch
-// is prepareCodexLaunch (launch.go) and its journal observer observeTaskTurn
-// (observer.go).
+// is prepareCodexLaunch (launch.go) and its journal reader is observer.go.
 
+// errCodexUnsettled reports a journal that shows no running turn but may be
+// about to: a turn ended, or input arrived, less than inputSettle ago.
+var errCodexUnsettled = errors.New("codex journal has not settled after its final turn")
+
+// observeCodexTurn reports the conversation's final turn once it ended. For
+// a gated stop it must also have settled: Codex starts a prompt queued during
+// a turn just after that turn ends, without recording the queue, and a prompt
+// typed just before the stop may not have reached the journal. Quitting Codex
+// then would interrupt that turn.
 func (s *server) observeCodexTurn() (string, string, error) {
 	s.mu.Lock()
 	c := s.config
 	id := s.threadID
+	gated := s.life.phase == phaseGated
+	typed := s.inputGeneration != 0 && !s.inputSettled()
 	s.mu.Unlock()
-	return observeTaskTurn(codexHome, id, c.InstructionDigest, c.RolloutMaxBytes, c.Task)
+	state, written, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes)
+	if err != nil {
+		return "", "", err
+	}
+	thread, turn, err := endedCodexTurn(state, c.InstructionDigest, c.RolloutMaxBytes, c.Task)
+	if err == nil && gated && (typed || time.Since(written).Abs() < inputSettle) {
+		return "", "", errCodexUnsettled
+	}
+	return thread, turn, err
 }
 
 // codexTurnless reports a first visit with no Codex conversation to keep:
@@ -19,7 +42,21 @@ func (s *server) observeCodexTurn() (string, string, error) {
 func (s *server) codexTurnless() bool { return !codexJournalExists(codexHome) }
 
 // codexWaiting is what a graceful stop of Codex waits for: its first turn
-// until its journal exists, then the current one.
+// until its journal exists, then the current one. Once that turn ended, what
+// is left is a journal that has not settled or that the stop does not accept.
+// A task waits for its own turn to complete, so one that failed is still
+// waited for.
 func (s *server) codexWaiting() string {
+	s.mu.Lock()
+	c := s.config
+	id := s.threadID
+	s.mu.Unlock()
+	if c.Task == "" {
+		if state, _, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes); err == nil {
+			if _, _, err = harness.EndedCodexTurn(state, c.RolloutMaxBytes); err == nil {
+				return "Codex's session journal to settle"
+			}
+		}
+	}
 	return turnWaiting(harness.NativeCodex, codexJournalExists(codexHome))
 }

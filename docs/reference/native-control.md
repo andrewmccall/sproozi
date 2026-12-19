@@ -32,16 +32,22 @@ The first launch can report an empty ID until the client creates its conversatio
 Once recorded, that ID cannot change. Resume must use the checkpoint's exact ID.
 
 Both placements run the same graceful handoff. They gate new input, then record
-the genuine harness conversation ID (`threadId`) if the launch had none, then wait for the completed
-turn. The ID is recorded beside the launch; the launch itself never changes. Gateway access stays open until that point. Revoking access, confirming
+the genuine harness conversation ID (`threadId`) if the launch had none, then wait for the turn
+to end. The ID is recorded beside the launch; the launch itself never changes. Gateway access stays open until that point. Revoking access, confirming
 that the writer stopped and finalizing usage remain backend steps.
 
-`quiesce` waits at most two minutes for the completed turn; past that it
-replies `stopping` with `waiting`. Once the turn completed it asks the harness
+`quiesce` waits at most two minutes for the turn to end; past that it
+replies `stopping` with `waiting`. Claude Code and Copilot must complete the
+turn. For Codex, a turn its journal records as ended counts too: one that
+failed on a provider error, a rejected key or a spent budget, one the user
+interrupted, or a `!` shell command. A Codex task must complete its own turn.
+Codex's journal must also have been quiet for three seconds, so that a prompt
+queued behind the turn has started; until then `waiting` is `Codex's session
+journal to settle`. Once the turn ended it asks the harness
 to quit and waits at most 30 seconds, or until a set deadline if sooner, for
 it to exit. A Codex still running then, or whose full terminal input took no
 quit, is killed and waited for at most 3 more seconds, within the deadline.
-When the kill ends it and the same completed turn is observed again,
+When the kill ends it and the same ended turn is observed again,
 `quiesce` replies `stopped` with the conversation and turn and an `exit`
 whose reason is `forced-stop`, writes no exit report and exits 0, as after
 any graceful stop
@@ -96,7 +102,7 @@ sproozi-native-exit {"code":2,"cause":"exited","thread":"<id>","output":"<last l
 | --- | --- |
 | `code` | The harness's own exit code; `-1` when a signal ended it. |
 | `cause` | Why the harness ended, decided once by the supervisor (below). Required. |
-| `thread` | The conversation of a completed turn, when the supervisor observed one. Codex only; the placement still validates it. |
+| `thread` | The conversation of an ended turn, when the supervisor observed one; a task's must have completed. Codex only; the placement still validates it. |
 | `output` | At most the last 20 terminal lines as plain text, at most 2,048 bytes. |
 
 | `cause` | Decided when | Session after the stop |
@@ -156,7 +162,7 @@ way. The helper's exit codes
 
 | Code | Meaning | Docker | Kubernetes |
 | --- | --- | --- | --- |
-| 65 | The stopped state was refused: no completed turn, as when the agent left its turn unfinished; another conversation; a conversation file the agent deleted, made unreadable or replaced, or a native directory that fails the safety checks; a failed continuity check; a state over the checkpoint bound. | Refused | Refused |
+| 65 | The stopped state was refused: no completed turn, or for Codex no ended one, as when the agent left its turn unfinished; another conversation; a conversation file the agent deleted, made unreadable or replaced, or a native directory that fails the safety checks; a failed continuity check; a state over the checkpoint bound. | Refused | Refused |
 | 74 | The capture could not be carried out, such as a file it could not read. | The stop fails | The stop fails |
 | 1 | Any failure of a helper image older than these codes. Docker counts it only when the failure carries the helper's line `Checkpoint operation failed:`; the docker CLI's own code 1 fails the stop. | Refused, as before them | The stop fails, as before them |
 

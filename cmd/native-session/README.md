@@ -125,10 +125,13 @@ The caller implements authenticated transport, terminal probe handling and
 backpressure. A stalled attachment cannot block PTY output draining.
 
 `quiesce` blocks new input immediately. For Codex, it polls the selected native
-journal for a completed final turn, matching initial approved instructions and
+journal for a final turn that ended, matching initial approved instructions and
 resolved function/custom-tool and native exec/MCP/patch activity. Partial rows,
 unknown tool calls, unresolved calls, incompatible metadata or instruction
-mismatch fail closed. The first new session requires exactly one native journal.
+mismatch fail closed. `task_complete`, with or without an `error`, and a
+`turn_aborted` that names the turn end it; a task's turn must have completed.
+The journal and the terminal input must then have been quiet for three seconds,
+because Codex starts a queued prompt just after a turn ends. The first new session requires exactly one native journal.
 For Claude, it requires a matching native `Stop`, no pending foreground Bash,
 MCP (`mcp__<server>__<tool>`) or `Skill` calls (a `Skill` call loads a profile
 skill or `sproozi:sproozi-access`), and a settled selected primary transcript.
@@ -154,7 +157,7 @@ and independently stop/inspect the Docker container or observe the exact
 Kubernetes agent-container termination before capture. PTY process-group stop
 does not include tools that escape into other groups or sessions.
 
-Once Codex's observed turn completes, the supervisor sends native `/quit` and
+Once Codex's observed turn has ended, the supervisor sends native `/quit` and
 requires normal exit. Claude instead uses controlled process-group shutdown
 after its completed-turn gate; the `/quit` input was not a reliable native
 shutdown operation. The supervisor returns the selected UUID/turn and exit,

@@ -215,10 +215,12 @@ history and do not establish approved instructions or permissions. Codex's retai
 approved digest. The destination still requires fresh admission.
 
 A move blocks new input and waits for the current turn and its tools to finish.
+A Codex turn that failed or was interrupted has finished; Claude Code and
+Copilot must complete one ([commands](session-commands.md#stopping-removing-and-recovering)).
 It then revokes access and confirms that the container stopped before capturing
 the checkpoint.
 Claude Code and Copilot use controlled native process shutdown after their
-completion observation; Codex uses native quit after its completed-turn
+completion observation; Codex uses native quit after its ended-turn
 observation. Hooks and journals run
 inside the sandbox, so they are only hints. They can't grant gateway permission,
 record finalized usage or prove that the container stopped. Forced

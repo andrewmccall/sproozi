@@ -60,8 +60,8 @@ func (s CopilotState) Thread() string { return s.ThreadID }
 // Size is the journal's length.
 func (s CopilotState) Size() int { return len(s.Events) }
 
-// CompletedTurn is CompletedCopilotTurn.
-func (s CopilotState) CompletedTurn(maxBytes int64) (string, error) {
+// FinalTurn is CompletedCopilotTurn.
+func (s CopilotState) FinalTurn(maxBytes int64) (string, error) {
 	return CompletedCopilotTurn(s, maxBytes)
 }
 
