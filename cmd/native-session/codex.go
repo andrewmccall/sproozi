@@ -63,7 +63,7 @@ func (s *server) codexOpen() string {
 			continue
 		}
 		turn, running, turnErr := harness.CodexLastTurn(codexHome, rollout, maxBytes)
-		if err = cmp.Or(err, turnErr); err == nil && turn.IsZero() && !running {
+		if err = cmp.Or(err, turnErr); err == nil && turn.IsZero() && (!running || rollout.Superseded) {
 			// It had no turn, unless it is damaged.
 			if _, err = harness.ReadCodexState(codexHome, rollout.ThreadID, maxBytes); err == nil {
 				continue

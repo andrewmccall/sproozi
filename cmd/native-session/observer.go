@@ -99,6 +99,9 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 		if err != nil {
 			return none, time.Time{}, err
 		}
+		// The person went back in this thread, which goes on in another rollout.
+		// What they prompted here still says when they last used it.
+		inTurn = inTurn && !rollout.Superseded
 		switch {
 		case kind == harness.CodexSubagent:
 			if inTurn {
