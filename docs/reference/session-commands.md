@@ -24,6 +24,7 @@ usage, a short description and one line per flag. An unknown help topic fails.
 | Sessions | `sessions`, `ls` | List sessions on this machine and in the cluster. Never starts the service. |
 | Sessions | `status ID` | Show one session. |
 | Sessions | `attach ID` | Connect the terminal to a running session; `Ctrl-]` detaches. With `--cluster`, a session in a cluster. |
+| Sessions | `remote [ID]` | Switch on a running session's [remote control](#remote-control), and print the link and QR code that open it on a phone or in a browser. `--off` switches it off. With `--cluster`, a session in a cluster. |
 | Sessions | `stop ID` | Stop after the agent's current turn and keep the work. With `--cluster`, a session in a cluster. |
 | Sessions | `resume ID [-- AGENT ARGS]` | Continue a stopped session where it left off, with a new deadline and allowance. With `--cluster`, a session in a cluster, which takes no agent arguments. |
 | Sessions | `cancel ID` | Stop now and discard the session: it cannot be resumed, so the turns it completed are lost too. Cancelling a cancelled session succeeds. |
@@ -44,7 +45,7 @@ Help does not list `service run`, which runs the service in the foreground;
 
 ## Conventions
 
-- **Session IDs.** Every command that takes `ID` accepts the full UUID or any
+- **Session IDs.** Every command that takes `ID` needs it, except `remote`, and accepts the full UUID or any
   unique start of it, as `sproozi ls` shows it (8 characters). A prefix that
   matches several sessions fails and lists them.
 - **Output.** Commands print text. `--json` prints one indented JSON document
@@ -73,7 +74,7 @@ Help does not list `service run`, which runs the service in the foreground;
   `resume` stops the resumed session.
 - **The service.** The service only needs to run while you use sessions, and
   it may not be running: that is normal, not a problem. `status`, `attach`,
-  `stop`, `resume`, `cancel`, `rm`, `move`, `pull` and `run` start it if it is
+  `remote`, `stop`, `resume`, `cancel`, `rm`, `move`, `pull` and `run` start it if it is
   stopped, and say so. `sessions` never does: a listing has no side effects,
   and this machine's sessions live in records only the service reads safely.
   It fails with `the Sproozi service is not running, so this machine's
@@ -94,12 +95,13 @@ anything is read or sent. `-d` is short for `--detach`.
 
 | Command | Flags |
 | --- | --- |
-| `run` | `--harness`, `--login`, `--detach`, `--allow-clipboard`, `--include-ignored`, `--max-duration`, `--cluster`, `--context`, `--namespace`, `--task`, `--task-file`, `--repository`, `--project`, `--json`, `--root` |
+| `run` | `--harness`, `--login`, `--detach`, `--remote`, `--allow-clipboard`, `--include-ignored`, `--max-duration`, `--cluster`, `--context`, `--namespace`, `--task`, `--task-file`, `--repository`, `--project`, `--json`, `--root` |
 | `sessions` | `--cluster`, `--context`, `--namespace`, `--project`, `--json`, `--root` |
 | `status` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `attach` | `--allow-clipboard`, `--cluster`, `--context`, `--namespace`, `--root` |
+| `remote` | `--off`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `stop` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
-| `resume` | `--detach`, `--allow-clipboard`, `--max-duration`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
+| `resume` | `--detach`, `--remote`, `--allow-clipboard`, `--max-duration`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `cancel` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `rm` | `--yes`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `move` | `--local`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
@@ -118,10 +120,12 @@ anything is read or sent. `-d` is short for `--detach`.
 | `--root PATH` | Installation directory. Without it: `$SPROOZI_ROOT`, else the root `init --root` recorded, else `~/.sproozi`. |
 | `--harness NAME` | `codex`, `claude-code` or `copilot`. For `run`, defaults to the first agent set up; for `init`, the agent to add, default `codex`. |
 | `-d`, `--detach` | Start or resume without connecting the terminal. Without a terminal on standard input, `run` and `resume` start the session and say they did not attach. A cluster task always runs detached and refuses it. |
+| `--remote` | Start or resume with [remote control](#remote-control) on: wait for the link, print it and return without connecting the terminal. Refused for a task and with `--json`. |
+| `--off` | Make `remote` switch remote control off. |
 | `--allow-clipboard` | Let the agent set this machine's clipboard through the terminal while attached. Off by default, because the agent is untrusted and text it puts on the clipboard runs when you paste it into a shell. Clipboard reads are dropped even with it: a read would send your clipboard to the agent. Refused with `--detach` and for a task, which attach no terminal. See [Attaching](#attaching). |
 | `--include-ignored PATH` | Also copy this Git-ignored file into the session, on every visit. Repeatable. With `--cluster`, only for a `run` that uploads its `PATH`, and only into that upload. |
 | `--max-duration DURATION\|none` | How long this run or resume may last, such as `8h`, or `none` for no deadline. Without it, a session uses its own earlier choice, else `maxDuration` in `config.json`, else no deadline. A session keeps the choice for later resumes. For `run --cluster`, the cluster's `maxDuration` caps it and refuses `none`; without it the cluster's `maxDuration` applies, or no deadline when the cluster sets none. A service or cluster executor older than this flag refuses it and starts nothing. |
-| `--cluster` | Work in a cluster: `run --cluster` starts an [interactive session](#interactive-sessions-in-a-cluster) there, or with `--task` or `--task-file` submits a task (a task takes no `PATH` or `--detach`); either needs `--repository` or `--project` and takes no `--login` or agent arguments. `move --cluster` sends the session there; `sessions`, `status`, `attach`, `stop`, `resume`, `cancel` and `recover` with `--cluster` read or act on the cluster's sessions only. Implied by `--context` or `--namespace`. |
+| `--cluster` | Work in a cluster: `run --cluster` starts an [interactive session](#interactive-sessions-in-a-cluster) there, or with `--task` or `--task-file` submits a task (a task takes no `PATH` or `--detach`); either needs `--repository` or `--project` and takes no `--login` or agent arguments. `move --cluster` sends the session there; `sessions`, `status`, `attach`, `remote`, `stop`, `resume`, `cancel` and `recover` with `--cluster` read or act on the cluster's sessions only. Implied by `--context` or `--namespace`. |
 | `--context NAME` | The cluster, as a kubeconfig context name or a kubeconfig file. Default: the context named `sproozi`. See [Cluster commands](#cluster-commands). |
 | `--namespace NS` | Namespace of the cluster executor, such as `sproozi-sessions`, not the `sproozi-system` namespace Sproozi is installed in. Default: the context's namespace, else `default`. |
 | `--task TEXT`, `--task-file FILE` | Task for a cluster run to complete, inline or from a UTF-8 file of at most 16 KiB. Choose one. Without either, a cluster run is interactive. |
@@ -243,6 +247,46 @@ cursor and text attributes. It leaves the alternate screen only when the
 agent's output left the terminal on it. It then starts a new line, clears
 below it, and discards terminal input not yet read, such as the terminal's
 reply to the agent's last query, so none of it reaches your shell.
+
+## Remote control
+
+`remote`, and `run` and `resume` with `--remote`, switch on a session's
+[remote control](../../GLOSSARY.md#remote-control): the agent's vendor then
+lets you follow and prompt the session from its phone or web app. The
+[guide](../guides/remote-control.md) shows it in use, and
+[ADR 0098](../adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)
+records the design.
+
+- The command waits up to a minute for the agent to connect, prints the link,
+  and in a terminal a QR code, and returns. It doesn't open the agent's
+  terminal; `sproozi attach` does.
+- When the agent isn't signed in, the command opens its terminal so that you can
+  sign in. Remote control then comes on by itself. Without a terminal on
+  standard input, or with `-d`, it says what to run and exits 1.
+- `remote` without `ID` takes the only running session on this machine, or in
+  the cluster with `--cluster`. With several it asks; without a terminal it
+  lists them and exits 1.
+- `remote` again while it is on prints the link again.
+- `remote --off` switches it off. A stop does too. A session that resumes or
+  moves starts with it off.
+- `remote --json` prints `id`, `harness`, `state`, and `reason` or `link` when
+  there is one. `state` is `on`, `off`, `connecting`, `sign-in`, `failed` or
+  `unavailable`. Unless the state is the one you asked for, it exits 1.
+
+No failure ends the session.
+
+| Error | `reason` | What to do |
+| --- | --- | --- |
+| `session ID is running, but AGENT isn't signed in in it, ...` | None; `state` is `sign-in` | `sproozi attach ID` and sign in, then `sproozi remote ID` for the link. |
+| `... hasn't connected remote control yet ...` | None; `state` is `connecting` | Look at the agent's terminal: it may wait for an answer. Then try again. |
+| `session ID runs AGENT, which sproozi can't control remotely; ...` | `harness` | Use `sproozi attach ID`. |
+| `session ID uses a key or token the gateway holds, ...` | `credential` | Set the agent up with `sproozi init --sign-in`, or ask the cluster's administrator, then start a new session. |
+| `this cluster doesn't offer remote control; ...` | `not-offered` | Ask the administrator to [offer it](cluster-executors.md#remote-control). |
+| `session ID started without remote control; ...` | `launch` | `stop`, then `resume` the session: it started before this release, or before the cluster offered it. |
+| `session ID is a task, ...` | `task` | Start an interactive session. |
+| `... its terminal wasn't at AGENT's prompt, ...` | `terminal` | `sproozi attach ID`, close the open dialog, then try again. |
+| `... AGENT couldn't connect remote control. ...` | `refused` | Check that your account includes it and your organisation allows it. The agent's terminal may say more. |
+| `... didn't connect remote control in time; ...` | `timeout` | Try again. |
 
 ## Stopping, removing and recovering
 

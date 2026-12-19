@@ -31,6 +31,8 @@ import (
 )
 
 const (
+	// vendorUser is the type and role of a prompt from the phone.
+	vendorUser    = "user"
 	vendorSession = "01StockRemoteFixture"
 	vendorLink    = "https://claude.ai/code/session_" + vendorSession
 	// vendorToken is an invented sign-in; it reaches only vendorFixture.
@@ -81,10 +83,10 @@ func (v *vendorFixture) asked(prompt string) int {
 // takes it for another session's message and asks before it reads it.
 func (v *vendorFixture) phone(text string) {
 	id := fmt.Sprintf("11111111-1111-4111-8111-%012d", time.Now().UnixNano()%1e12)
-	data, _ := json.Marshal(map[string]any{"event_id": id, "event_type": "user", "sequence_num": time.Now().UnixNano(),
+	data, _ := json.Marshal(map[string]any{"event_id": id, "event_type": vendorUser, "sequence_num": time.Now().UnixNano(),
 		"source": "client", "client_platform": "ios", "created_at": "2026-12-19T00:00:00Z",
-		"payload": map[string]any{"type": "user", "uuid": id, "session_id": "cse_" + vendorSession,
-			"client_platform": "ios", "parent_tool_use_id": nil, stockMessage: map[string]any{"role": "user", "content": text}}})
+		"payload": map[string]any{"type": vendorUser, "uuid": id, "session_id": "cse_" + vendorSession,
+			"client_platform": "ios", "parent_tool_use_id": nil, stockMessage: map[string]any{"role": vendorUser, "content": text}}})
 	v.events <- "event: client_event\nid: 1\ndata: " + string(data) + "\n\n"
 }
 
@@ -405,6 +407,34 @@ func completedTurns(home string) int {
 	return strings.Count(stockClient{journal: "projects/*/*.jsonl"}.read(home), `"subtype":"turn_duration"`)
 }
 
+// startRemote starts a visit that could be switched on.
+func startRemote(t *testing.T, signedIn bool) (*vendorFixture, stockVisit) {
+	t.Helper()
+	v := &vendorFixture{events: make(chan string, 4), release: make(chan struct{})}
+	// A placement switches the gateway on only once the session runs.
+	visit := remoteVisit(t, v, testutil.PrivateDir(t), "", signedIn)
+	waitQuiet(t, visit.s.native)
+	v.on.Store(true)
+	return v, visit
+}
+
+// stoppedRemote stops a visit and returns the conversation it keeps.
+func stoppedRemote(t *testing.T, visit stockVisit) harness.ConversationState {
+	t.Helper()
+	r := visit.s.quiesce()
+	if r.State != harness.NativeStopped || r.Error != "" || r.ThreadID == "" {
+		t.Fatalf("stop: %+v", r)
+	}
+	state, err := harness.CaptureClaudeState(visit.home, workspace, r.ThreadID, 8<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn, err := state.FinalTurn(8 << 20); err != nil || turn != r.TurnID {
+		t.Fatalf("captured turn %q, %v; the stop reported %q", turn, err, r.TurnID)
+	}
+	return state
+}
+
 // The installed Claude Code connects remote control when the supervisor
 // switches it on, without submitting a person's draft or answering a dialog;
 // its prompts are ordinary turns, and a stop keeps the conversation.
@@ -413,33 +443,8 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 	if _, err := os.Stat("/usr/local/bin/native-session"); err != nil {
 		t.Skip("no native-session for the launch's hooks: run in the agent image")
 	}
-	start := func(t *testing.T, signedIn bool) (*vendorFixture, stockVisit) {
-		t.Helper()
-		v := &vendorFixture{events: make(chan string, 4), release: make(chan struct{})}
-		// A placement switches the gateway on only once the session runs.
-		visit := remoteVisit(t, v, testutil.PrivateDir(t), "", signedIn)
-		waitQuiet(t, visit.s.native)
-		v.on.Store(true)
-		return v, visit
-	}
-	stopped := func(t *testing.T, visit stockVisit) harness.ConversationState {
-		t.Helper()
-		r := visit.s.quiesce()
-		if r.State != harness.NativeStopped || r.Error != "" || r.ThreadID == "" {
-			t.Fatalf("stop: %+v", r)
-		}
-		state, err := harness.CaptureClaudeState(visit.home, workspace, r.ThreadID, 8<<20)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if turn, err := state.FinalTurn(8 << 20); err != nil || turn != r.TurnID {
-			t.Fatalf("captured turn %q, %v; the stop reported %q", turn, err, r.TurnID)
-		}
-		return state
-	}
-
 	t.Run("a draft, the phone, off, on and a resume", func(t *testing.T) {
-		v, visit := start(t, true)
+		v, visit := startRemote(t, true)
 		visit.press(draftPrompt)
 		if status := visit.awaitRemote(t, harness.RemoteOn); status.Link != vendorLink {
 			t.Fatalf("link %q", status.Link)
@@ -477,7 +482,7 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 
 		// As a placement stops: the gateway refuses first, then the stop waits.
 		v.on.Store(false)
-		state := stopped(t, visit)
+		state := stoppedRemote(t, visit)
 		next := testutil.PrivateDir(t)
 		if err := state.Restore(next, workspace, 8<<20); err != nil {
 			t.Fatal(err)
@@ -487,22 +492,23 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 		v.on.Store(true)
 		resumed.awaitRemote(t, harness.RemoteOn)
 		v.on.Store(false)
-		stopped(t, resumed)
+		stoppedRemote(t, resumed)
 	})
 
 	t.Run("a dialog is left alone", func(t *testing.T) {
-		v, visit := start(t, true)
+		v, visit := startRemote(t, true)
 		visit.press("/config")
 		waitQuiet(t, visit.s.native)
 		visit.press("\r")
 		waitQuiet(t, visit.s.native)
 		visit.s.remoteOn()
-		time.Sleep(3 * remoteKeyWait)
+		if testutil.Eventually(3*remoteKeyWait, func() bool {
+			return strings.Contains(shownText(visit.s.native.Tail(64<<10)), claudeRemoteCommand)
+		}) {
+			t.Fatal("the command was typed into the dialog")
+		}
 		if status := visit.s.remoteOn().Remote; status.State != harness.RemoteConnecting || len(v.titles) != 0 {
 			t.Fatalf("behind a dialog: %+v", status)
-		}
-		if strings.Contains(shownText(visit.s.native.Tail(64<<10)), claudeRemoteCommand) {
-			t.Fatal("the command was typed into the dialog")
 		}
 		// The first Esc leaves the dialog's search, the second the dialog.
 		visit.press("\x1b")
@@ -519,7 +525,7 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 	})
 
 	t.Run("a sign-in inside the session", func(t *testing.T) {
-		v, visit := start(t, false)
+		v, visit := startRemote(t, false)
 		visit.awaitRemote(t, harness.RemoteSignIn)
 		for _, keys := range []string{"/login", "\r", "\r"} {
 			visit.press(keys)
@@ -543,7 +549,7 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 
 	t.Run("a stop while the phone's prompt runs", func(t *testing.T) {
 		boundQuiesce(t, 6*time.Second)
-		v, visit := start(t, true)
+		v, visit := startRemote(t, true)
 		visit.awaitRemote(t, harness.RemoteOn)
 		eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
 		v.phone(slowPrompt)
@@ -554,11 +560,11 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 		}
 		close(v.release)
 		eventually(t, "the phone's turn", func() bool { return completedTurns(visit.home) == 1 })
-		stopped(t, visit)
+		stoppedRemote(t, visit)
 	})
 
 	t.Run("a vendor that refuses", func(t *testing.T) {
-		v, visit := start(t, true)
+		v, visit := startRemote(t, true)
 		v.refuse.Store(true)
 		if status := visit.awaitRemote(t, harness.RemoteFailed); status.Reason != harness.RemoteReasonRefused {
 			t.Fatalf("refused: %+v", status)
@@ -569,7 +575,7 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 	})
 
 	t.Run("switched off in the gateway", func(t *testing.T) {
-		v, visit := start(t, true)
+		v, visit := startRemote(t, true)
 		v.on.Store(false)
 		visit.awaitRemote(t, harness.RemoteFailed)
 		if len(v.titles) != 0 {

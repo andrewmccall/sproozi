@@ -552,6 +552,30 @@ own provider credential, where a gateway-held key never enters the sandbox.
   you do not trust a gateway-held credential instead of their own sign-in.
 - Whether a provider's terms allow a mechanism is the administrator's call.
 
+## Remote control lets others prompt the agent
+
+[Remote control](session-commands.md#remote-control) is off until a person
+switches it on for a session, and a cluster [offers
+it](cluster-executors.md#remote-control) only when its administrator says so.
+While it is on:
+
+- The conversation, with tool calls and their output, goes to the vendor's
+  remote-control service.
+- Anyone who is signed in to the same vendor account can prompt the agent. The
+  session's policy, network rules and allowance still apply. Protect that
+  account as you protect access to the session.
+- The agent can make the same requests itself, because it holds the sign-in.
+  The gateway serves only the recorded methods and paths, and never adds a
+  credential that it holds.
+- Claude Code writes the session's link into commit messages and pull requests.
+
+In a session that could have it, the agent can always read the profile and
+roles of its own account, such as the email address and the organisation's
+name. Claude Code needs them when it starts.
+
+`--off`, a stop and the end of the session make the gateway refuse these
+requests, whatever the agent does. An open stream is cut within about a second.
+
 ## The attached terminal is a path out of the sandbox
 
 While you are attached, the agent's terminal output reaches your terminal

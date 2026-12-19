@@ -103,8 +103,8 @@ var commands = []command{
 			"PATH when given, which this command copies as it does here and uploads. Ctrl-] detaches\n" +
 			"and leaves it running; attach, stop, resume, status, cancel and rm with --cluster reach it.\n" +
 			"With --task or --task-file, submit a task the cluster runs to completion instead.",
-		flags: []string{"harness", "login", "detach", "remote", "allow-clipboard", "include-ignored", "max-duration", "cluster",
-			"context", "namespace", "task", "task-file",
+		flags: []string{"harness", "login", "detach", "remote", "allow-clipboard", "include-ignored", "max-duration",
+			"cluster", "context", "namespace", "task", "task-file",
 			"repository", "project", "json", "root"},
 		hiddenFlags: append([]string{"id", "operation", "workspace-from", "checkpoint-digest", "revision"},
 			locationFlags...)},
@@ -135,7 +135,8 @@ var commands = []command{
 		about: "Continue a stopped session where it left off and connect your terminal to it (-d skips that).\n" +
 			"Arguments after -- go to the agent program unchanged; a session in a cluster takes none.\n\n" +
 			deadlineHelp,
-		flags:       []string{"detach", "remote", "allow-clipboard", "max-duration", "cluster", "context", "namespace", "json", "root"},
+		flags: []string{"detach", "remote", "allow-clipboard", "max-duration", "cluster", "context", "namespace",
+			"json", "root"},
 		hiddenFlags: sessionPlumbing(true)},
 	{name: cmdCancel, operands: "ID", group: groupSessions, session: true,
 		summary: "Stop a session now and discard it: it cannot be resumed",

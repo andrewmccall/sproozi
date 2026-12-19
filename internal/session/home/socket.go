@@ -313,6 +313,27 @@ func readLine(reader *bufio.Reader, max int) ([]byte, error) {
 		}
 	}
 }
+
+// handleAttach answers an attach request, then carries the terminal over conn.
+func (s *Service) handleAttach(ctx context.Context, q Request, encoder *json.Encoder, reader io.Reader, conn net.Conn) {
+	if unknown, ok := s.unknownSession(q, nil); ok {
+		_ = encoder.Encode(unknown)
+		return
+	}
+	if problem := s.attachProblem(ctx, q.ID); problem != nil {
+		_ = encoder.Encode(Response{Error: problem.Error(), Rejected: errors.Is(problem, ErrRejected)})
+		return
+	}
+	if err := encoder.Encode(Response{}); err != nil {
+		return
+	}
+	if err := s.Attach(ctx, q.ID, reader, conn); err != nil {
+		_ = encoder.Encode(struct {
+			Error string `json:"error"`
+		}{Error: "home: native attachment unavailable: " + err.Error()})
+	}
+}
+
 func (s *Service) handle(ctx context.Context, conn net.Conn) {
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	reader := bufio.NewReader(conn)
@@ -331,22 +352,7 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 		return
 	}
 	if q.Action == ActionAttach {
-		if unknown, ok := s.unknownSession(q, nil); ok {
-			_ = encoder.Encode(unknown)
-			return
-		}
-		if problem := s.attachProblem(ctx, q.ID); problem != nil {
-			_ = encoder.Encode(Response{Error: problem.Error(), Rejected: errors.Is(problem, ErrRejected)})
-			return
-		}
-		if err = encoder.Encode(Response{}); err != nil {
-			return
-		}
-		if err = s.Attach(ctx, q.ID, reader, conn); err != nil {
-			_ = encoder.Encode(struct {
-				Error string `json:"error"`
-			}{Error: "home: native attachment unavailable: " + err.Error()})
-		}
+		s.handleAttach(ctx, q, encoder, reader, conn)
 		return
 	}
 	// Named before the command runs, which may retire the execution it names.

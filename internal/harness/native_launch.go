@@ -201,6 +201,12 @@ func installNativeTrust(data []byte) error {
 	return errors.Join(err, f.Close())
 }
 
+// validRemote reports that the launch has no remote control, or may have it.
+func (c NativeLaunch) validRemote() bool {
+	return c.RemoteName == "" || ValidRemoteName(c.RemoteName) &&
+		UnofferedRemote(c.Harness, c.SignInDirectory != "", c.Task, c.RemoteName) == ""
+}
+
 // Validate checks the trusted launch at the native process boundary.
 func (c NativeLaunch) Validate(now time.Time) error {
 	if err := c.Harness.Validate(); err != nil {
@@ -218,8 +224,7 @@ func (c NativeLaunch) Validate(now time.Time) error {
 		c.Task != "" && (strings.TrimSpace(c.Task) == "" || !c.Harness.TakesTask()) {
 		return fmt.Errorf("native task requires bounded nonempty %s input", TaskKindList())
 	}
-	if c.RemoteName != "" && (!ValidRemoteName(c.RemoteName) ||
-		UnofferedRemote(c.Harness, c.SignInDirectory != "", c.Task, c.RemoteName) != "") {
+	if !c.validRemote() {
 		return errors.New("remote control requires an interactive launch of a harness that signs in itself")
 	}
 	if c.Task != "" && c.ThreadID != "" {

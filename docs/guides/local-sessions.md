@@ -136,6 +136,9 @@ in a real terminal, F2 shows the warning.
 [Sproozi integration](../reference/sproozi-integration.md) explains how the
 agent can ask why a request was refused.
 
+To follow and prompt a session from your phone or a browser, see
+[remote control](remote-control.md).
+
 ## Copy a session's work into your repository
 
 The agent works on its own copy, and the gateway lets it push nowhere unless

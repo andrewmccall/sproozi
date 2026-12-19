@@ -1,0 +1,133 @@
+# 0098: Remote control is switched on per session and served by the gateway
+
+Status: accepted
+Date: 2026-12-19
+
+## Problem and constraints
+
+Agent vendors let a person follow and prompt a running session from a phone or
+a browser. The harness connects out to its vendor, which relays the person's
+prompts. People want this for sessions that Sproozi runs.
+
+[ADR 0097](0097-cluster-says-where-remote-says-who-controls.md) reserved the
+word remote for it. The constraints are:
+
+- The gateway refuses every request that it doesn't know, and these are new
+  ones. They also let someone outside the sandbox give the agent work.
+- Vendors accept only the harness's own sign-in, not a key or a setup token.
+- The sandbox is untrusted. It can ask the gateway for anything at any time.
+- A person may have typed half a prompt, or a dialog may be open, when remote
+  control is switched on.
+- Detach, stop, checkpoint, resume and move must keep working.
+
+## Decision
+
+- **The person switches it on for each session.** `sproozi run --remote`,
+  `sproozi resume --remote` and `sproozi remote [ID]` do. They wait until the
+  harness has connected, print the vendor's link and return. `--off` switches
+  it off. A task never has it, because nobody watches a task.
+- **An administrator decides for a cluster.** The cluster executor's
+  `remoteControl` setting is off by default. The local service offers it,
+  because the person who runs it is its administrator.
+- **The switch is one value in trusted state.** Docker's grant record and
+  Kubernetes' registration each hold it for one visit. The gateway reads it on
+  each request and once a second while a stream is open, and an unreadable
+  state means off. Nothing in the sandbox can set it. It can be set only while
+  the visit is active.
+- **The gateway serves only recorded requests.** Each provider lists the exact
+  methods and paths that the pinned client makes. The gateway forwards the
+  harness's own sign-in, or the token that the vendor issued for the remote
+  session, and never a credential that the gateway holds. It logs the method,
+  path and status. These requests use no model budget.
+- **Two reads are served before the switch.** Claude Code reads its account's
+  profile and roles when it starts, and has no remote-control command without
+  them. The gateway serves these reads to every session that could be switched
+  on. Otherwise switching on would need a restart.
+- **The supervisor operates the harness's own command.** It types the command
+  into the harness's terminal, as a person would. It waits until nobody has
+  typed for two seconds, holds attached keys back while it types, puts a draft
+  aside and restores it, checks what the terminal shows before it presses
+  Enter, and types nothing while a dialog is open. When the harness isn't
+  signed in, the supervisor waits for the sign-in and then connects.
+- **A stop switches it off first.** The switch goes off before the stop waits
+  for the turn, so no new prompt can arrive. A prompt from the phone that
+  already runs is an ordinary turn, and the stop waits for it. If that stop
+  times out, remote control stays off.
+- **A resumed or moved session starts with it off.** The new visit is a new
+  grant, perhaps on a machine whose administrator doesn't offer it. `resume
+  --remote` or `sproozi remote ID` switches it on again.
+- **Links are checked.** The sandbox reports the link, so each registry entry
+  has the exact form of its vendor's address. The placement and the command
+  refuse any other. A failure is one of a fixed list of reasons, which the
+  command words itself. No text from the sandbox is printed.
+- **The vendor's list shows a recognisable name**: the repository and the
+  first eight characters of the session's ID. It is fixed at launch, and a
+  session launched without one can't be switched on.
+
+A harness adds remote control with three things: a `Remote` fact in the
+harness registry, a route list for its provider, and a `remoteAdapter` in the
+supervisor. Guard tests require all three together.
+
+## Alternatives
+
+- **Claude Code's `--remote-control` startup flag.** It needs no typing. But it
+  connects only when the sign-in is already stored, and it can't serve a
+  session that already runs. One way that covers every case is simpler than
+  two.
+- **Restart the harness to switch it on.** The harness would start with the
+  right settings and no reads would be served early. But it ends the turn that
+  runs and loses the draft, and a person asks for remote control most often in
+  the middle of work.
+- **Ask the harness to disconnect, without a gateway switch.** Less state. But
+  the sandbox would decide whether `--off` works.
+- **Allow the vendor's remote-control paths to every session.** No switch at
+  all. But any misled agent could then open itself to prompts from outside.
+- **Keep it on across resume and move.** One command less. But it would open a
+  session again without the person asking, and a destination cluster might not
+  offer it.
+- **Open the harness's sign-in link on the person's machine.** The sandbox
+  chooses that address, so each vendor's forms would have to be checked. The
+  terminal already shows the link. Left out.
+
+## Tradeoffs and consequences
+
+- While it is on, the conversation goes to the vendor's remote-control service
+  as well as its model API. Anyone who is signed in to the same account can
+  prompt the agent, within the session's policy.
+- The agent's code can read the profile and roles of the account it is signed
+  in to, which hold the email address and the organisation's name. It could
+  already use that account's sign-in for model calls.
+- A sandbox can make the recorded requests itself while the switch is on, and
+  so talk to the remote-control service in its own words. The sign-in already
+  gives it a channel to the same vendor through the model API.
+- The supervisor depends on words in the harness's terminal, such as Claude
+  Code's menu. A new client version can change them. Then switching on fails
+  with a reason and the session keeps running. `TestStockClaudeRemoteControl`
+  runs the pinned client against a fake service and fails first.
+- Claude Code adds the session's link to commit messages and pull request
+  texts that it writes while remote control is on.
+- A person who attaches while the supervisor types waits for up to a few
+  seconds for their keys.
+- A local service with this change can't move a session to an older executor,
+  because the launch has a new field. Update the executor first.
+
+## Revisit conditions
+
+- A vendor offers a supported interface for switching remote control on, which
+  would replace the typing.
+- A pinned client makes other requests for it, or needs none at its start.
+- People ask for it to stay on across a resume.
+- A vendor accepts a credential that the gateway can hold.
+
+## Links
+
+- [Remote control guide](../guides/remote-control.md),
+  [session commands](../reference/session-commands.md#remote-control),
+  [cluster executors](../reference/cluster-executors.md#remote-control) and
+  [security hardening](../reference/security-hardening.md#remote-control-lets-others-prompt-the-agent)
+- `internal/harness/remote_control.go`,
+  `internal/endpoints/model/remote_control.go`,
+  `cmd/native-session/remote.go`, `cmd/sproozi/remote_control.go`
+- Builds on [ADR 0047](0047-harnesses-sign-in-to-their-own-model-providers.md),
+  [ADR 0035](0035-bounded-graceful-stops-and-settled-input.md) and
+  [ADR 0097](0097-cluster-says-where-remote-says-who-controls.md)

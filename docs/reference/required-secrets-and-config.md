@@ -132,6 +132,11 @@ it. Each refresh step is bounded at 30 seconds, and no model request waits
 past its own deadline.
 See [ChatGPT sign-in failures](../guides/model-provider-auth.md#chatgpt-sign-in-failures).
 
+Remote control needs no Secret and no gateway setting. A cluster offers it when
+its executor's configuration sets
+[`remoteControl`](cluster-executors.md#remote-control), which is off by
+default, and the harness uses its own sign-in.
+
 ## Gateway environment
 
 The gateway has no flags. Every setting is an environment variable, and this

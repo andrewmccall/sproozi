@@ -404,6 +404,13 @@ which runs it on a terminal. Follow the steps in order; after each, the
    - Add a case for it to `recordedLaunch` in
      `cmd/native-session/launch_args_record_test.go` that renders its launch
      arguments through its `prepare`.
+   - If its vendor can control a running session from a phone or browser, add
+     all three parts of it ([ADR 0098](../adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)):
+     the entry's `Remote` fact, its provider's `RemoteAuthority` and `Remote`
+     routes in [`internal/endpoints/model/providers.go`](../../internal/endpoints/model/providers.go),
+     recorded from the pinned client, and the adapter's `remote` functions.
+     `TestEveryRemoteControlledHarnessHasAnAdapterAndRoutes` fails on a
+     missing part.
    If the client reports turns through hooks that run a `native-session`
    command, as Claude Code's `observe-claude` does, that command must report
    once its payload is whole, not wait for the end of its input: the client

@@ -353,6 +353,17 @@ func (q *options) validatePlace(str func(string) string) error {
 	return nil
 }
 
+// interactiveOnly refuses a flag that a task can't use.
+func (q *options) interactiveOnly() error {
+	switch {
+	case q.allowClipboard:
+		return usagef("--allow-clipboard applies to an interactive session's terminal; a task runs without one")
+	case q.remote:
+		return usagef("--remote applies to an interactive --cluster run; a task runs unattended")
+	}
+	return usagef("--detach applies to an interactive --cluster run; a task runs without a terminal")
+}
+
 // validateRun checks that a run is either on this machine or in a cluster, not a mix.
 func (q *options) validateRun(str func(string) string) error {
 	taskFile := str("task-file")
@@ -384,12 +395,8 @@ func (q *options) validateRun(str func(string) string) error {
 	case !interactive && q.path != "":
 		return usagef("a --cluster task works in the cluster's approved repository; leave out PATH, or leave out " +
 			"--task to start an interactive session from PATH")
-	case !interactive && q.allowClipboard:
-		return usagef("--allow-clipboard applies to an interactive session's terminal; a task runs without one")
-	case !interactive && q.remote:
-		return usagef("--remote applies to an interactive --cluster run; a task runs unattended")
-	case !interactive && q.detach:
-		return usagef("--detach applies to an interactive --cluster run; a task runs without a terminal")
+	case !interactive && (q.allowClipboard || q.remote || q.detach):
+		return q.interactiveOnly()
 	case len(q.includeIgnored) > 0 && q.path == "":
 		return usagef("--include-ignored applies only to a PATH this command uploads; give the repository's PATH")
 	case q.path != "" && source != "":

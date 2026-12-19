@@ -654,9 +654,16 @@ this machine. Also seen as: remote.
 ### Remote
 
 Controlling a session from a phone or a browser, as agent vendors use the word.
-It doesn't say where the session runs; that is [cluster](#cluster). Sproozi has
-no such control of its own yet
+It doesn't say where the session runs; that is [cluster](#cluster)
 ([ADR 0097](docs/adr/0097-cluster-says-where-remote-says-who-controls.md)).
+
+### Remote control
+
+A harness's own connection to its vendor, through which a person follows and
+prompts a running session from the vendor's phone or web app. The person
+switches it on for one session with `sproozi remote` or `--remote`, and the
+gateway then serves the harness's requests for it, for that visit only
+([ADR 0098](docs/adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)).
 
 ### Visit
 

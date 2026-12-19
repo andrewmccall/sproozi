@@ -226,6 +226,9 @@ task: set, a launch needs a deadline within it, and a task without
 `--max-duration` gets it; omitted, launches and tasks may have any deadline or
 none. Set it, or the policy's `maxExecutionDuration`, on an executor that runs
 work for someone else, such as Hermes tasks.
+`remoteControl`, optional and `false` by default, offers
+[remote control](../../docs/reference/cluster-executors.md#remote-control) for
+interactive sessions.
 `budgetNamespace` defaults to `sproozi-system`, where the installed gateway
 keeps its BudgetLedger resources. `gatewayUser`, optional,
 is the shared gateway's ServiceAccount user name,

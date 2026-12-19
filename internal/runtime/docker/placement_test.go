@@ -311,6 +311,32 @@ func (f *fakeDocker) finish(c *fakeContainer) error {
 	return nil
 }
 
+// quiesce ends container c as the supervisor's graceful stop does.
+func (f *fakeDocker) quiesce(ctx context.Context, c *fakeContainer, op string) ([]byte, error) {
+	if f.turnless {
+		c.State.Running, c.State.Status, c.State.Pid = false, exitedStatus, 0
+		return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, "turnless": true})
+	}
+	if f.quiesceStarted != nil {
+		close(f.quiesceStarted)
+		select {
+		case <-f.completeTurn:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if f.quiesceAcknowledgesOnly {
+		return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: fixtureThread})
+	}
+	c.State.Running = false
+	c.State.Status = exitedStatus
+	c.State.Pid = 0
+	if f.lostQuiesceAck {
+		return nil, errors.New("lost quiesce acknowledgement")
+	}
+	return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: fixtureThread})
+}
+
 func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byte) ([]byte, error) {
 	c := f.containers[args[2]]
 	if c == nil || !c.State.Running {
@@ -372,28 +398,7 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		}
 		return json.Marshal(map[string]any{"op": op, stateField: c.nativeState, threadField: fixtureThread})
 	case string(harness.NativeQuiesce):
-		if f.turnless {
-			c.State.Running, c.State.Status, c.State.Pid = false, exitedStatus, 0
-			return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, "turnless": true})
-		}
-		if f.quiesceStarted != nil {
-			close(f.quiesceStarted)
-			select {
-			case <-f.completeTurn:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		if f.quiesceAcknowledgesOnly {
-			return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: fixtureThread})
-		}
-		c.State.Running = false
-		c.State.Status = exitedStatus
-		c.State.Pid = 0
-		if f.lostQuiesceAck {
-			return nil, errors.New("lost quiesce acknowledgement")
-		}
-		return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: fixtureThread})
+		return f.quiesce(ctx, c, op)
 	}
 	var launch harness.NativeLaunch
 	if err := json.Unmarshal(c.configured, &launch); err != nil {

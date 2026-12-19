@@ -158,10 +158,11 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.AuditLogger != nil {
 		gateway.Record(r.Context(), h.AuditLogger, e)
 	}
-	for _, name := range []string{"Content-Type", "Retry-After"} {
-		if value := resp.Header.Get(name); value != "" {
-			w.Header().Set(name, value)
-		}
+	if contentType := resp.Header.Get("Content-Type"); contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	if after := resp.Header.Get("Retry-After"); after != "" {
+		w.Header().Set("Retry-After", after)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(resp.StatusCode)

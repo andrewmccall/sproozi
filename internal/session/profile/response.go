@@ -6,9 +6,17 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session"
 )
 
+// validRemote reports that r carries a remote control status exactly when
+// action asks for one, and that it is valid for the harness.
+func validRemote(action string, input request, r response) bool {
+	if action != ActionRemoteOn && action != ActionRemoteOff {
+		return r.Remote == nil
+	}
+	return r.Remote != nil && r.Remote.Validate(input.Launch.Harness) == nil
+}
+
 func validateResponse(action string, input request, r response, max int64) error {
-	remote := action == ActionRemoteOn || action == ActionRemoteOff
-	if (r.Remote != nil) != remote || remote && r.Remote.Validate(input.Launch.Harness) != nil {
+	if !validRemote(action, input, r) {
 		return errors.New("profile: invalid remote control response")
 	}
 	if r.Version != protocolVersion || r.Error != "" || r.Waiting != "" || r.Reason != "" || r.Executor != nil || r.Exited && action != actionExited {

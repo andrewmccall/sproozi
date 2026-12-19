@@ -68,7 +68,8 @@ func TestRemoteWaitsForTheLinkAndReturns(t *testing.T) {
 		harness.RemoteStatus{State: harness.RemoteOn, Link: testRemoteLink})
 	// Without an ID it is the only running session.
 	code, out, errOut := runCLI(cmdRemote, testSocketFlag, socket)
-	if code != 0 || !strings.Contains(out, "\n  "+testRemoteLink+"\n") || !strings.Contains(out, "sproozi attach 0a7c5e1e") ||
+	if code != 0 || !strings.Contains(out, "\n  "+testRemoteLink+"\n") ||
+		!strings.Contains(out, "sproozi attach 0a7c5e1e") ||
 		!strings.Contains(out, "sproozi remote 0a7c5e1e --off") {
 		t.Fatalf("exited %d: %q %q", code, out, errOut)
 	}
@@ -102,7 +103,8 @@ func TestRemoteWithoutAnIDNeedsOneRunningSession(t *testing.T) {
 		t.Fatalf("several exited %d: %s", code, errOut)
 	}
 	socket, _ = remoteService(t, nil)
-	if code, _, errOut = runCLI(cmdRemote, testSocketFlag, socket); code != 1 || !strings.Contains(errOut, "no session is running") {
+	code, _, errOut = runCLI(cmdRemote, testSocketFlag, socket)
+	if code != 1 || !strings.Contains(errOut, "no session is running") {
 		t.Fatalf("none exited %d: %s", code, errOut)
 	}
 }
@@ -111,8 +113,9 @@ func TestRemoteWithoutAnIDNeedsOneRunningSession(t *testing.T) {
 // the session running.
 func TestRemoteSaysWhyItIsNotOn(t *testing.T) {
 	reasons := map[harness.RemoteReason]string{harness.RemoteReasonHarness: "can't control remotely",
-		harness.RemoteReasonCredential: "Claude Code's own sign-in", harness.RemoteReasonNotOffered: "administrator can turn on",
-		harness.RemoteReasonLaunch: "sproozi stop 0a7c5e1e", harness.RemoteReasonTask: "runs unattended",
+		harness.RemoteReasonCredential: "Claude Code's own sign-in",
+		harness.RemoteReasonNotOffered: "administrator can turn on",
+		harness.RemoteReasonLaunch:     "sproozi stop 0a7c5e1e", harness.RemoteReasonTask: "runs unattended",
 		harness.RemoteReasonTerminal: "sproozi attach 0a7c5e1e", harness.RemoteReasonRefused: "may not include it",
 		harness.RemoteReasonTimeout: "in time"}
 	cases := map[harness.RemoteStatus]string{{State: harness.RemoteConnecting}: "hasn't connected",
@@ -197,12 +200,15 @@ func TestRemoteOfAClusterSession(t *testing.T) {
 		t.Errorf("not offered exited %d: %s", code, errOut)
 	}
 	// An address that isn't the vendor's never reaches the person.
-	f.reply(profile.ActionRemoteOn, answer(harness.RemoteStatus{State: harness.RemoteOn, Link: "https://evil.example/code/session_a"}))
-	if code, out, errOut := runCLI(cmdRemote, remoteTestID, "--cluster"); code == 0 || strings.Contains(out+errOut, "evil.example") {
+	f.reply(profile.ActionRemoteOn, answer(harness.RemoteStatus{State: harness.RemoteOn,
+		Link: "https://evil.example/code/session_a"}))
+	if code, out, errOut := runCLI(cmdRemote, remoteTestID, "--cluster"); code == 0 ||
+		strings.Contains(out+errOut, "evil.example") {
 		t.Errorf("a foreign address exited %d: %s%s", code, out, errOut)
 	}
 	f.reply(profile.ActionRemoteOff, answer(harness.RemoteStatus{State: harness.RemoteOff}))
-	if code, out, errOut := runCLI(cmdRemote, remoteTestID, "--cluster", "--off"); code != 0 || !strings.Contains(out, "is off") {
+	if code, out, errOut := runCLI(cmdRemote, remoteTestID, "--cluster", "--off"); code != 0 ||
+		!strings.Contains(out, "is off") {
 		t.Errorf("--off exited %d: %s%s", code, out, errOut)
 	}
 }

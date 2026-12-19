@@ -507,6 +507,24 @@ var (
 	claudeRouteCredentials = map[string]bool{"login": true, "key": true}
 )
 
+// namesSession reports a row that names the conversation, its account or its
+// remote-control session as valid.
+func (row claudeRecord) namesSession() bool {
+	switch row.Type {
+	case "custom-title":
+		// The name a launch gave the conversation (--name).
+		return row.CustomTitle != ""
+	case "agent-name":
+		return row.AgentName != ""
+	case "session-owner":
+		// The account that signed in, once Claude Code knows it.
+		return claudeSessionID.MatchString(row.Owner)
+	}
+	// The vendor's session while remote control is on, and none once it is
+	// off (ADR 0098).
+	return row.Bridge == "" || claudeBridgeID.MatchString(row.Bridge)
+}
+
 // These native caches are outside the primary message chain. They neither
 // change its leaf nor supply destination configuration or completion evidence.
 func validateClaudeMetadata(row claudeRecord) (bool, error) {
@@ -538,18 +556,8 @@ func validateClaudeMetadata(row claudeRecord) (bool, error) {
 		// transcript capture's local provider is a custom endpoint. Cloud
 		// providers and other credentials stay unsupported.
 		valid = claudeRouteProviders[row.Provider] && claudeRouteCredentials[row.Credential]
-	case "custom-title":
-		// The name a launch gave the conversation (--name).
-		valid = row.CustomTitle != ""
-	case "agent-name":
-		valid = row.AgentName != ""
-	case "session-owner":
-		// The account that signed in, once Claude Code knows it.
-		valid = claudeSessionID.MatchString(row.Owner)
-	case "bridge-session":
-		// The vendor's session while remote control is on, and none once it
-		// is off (ADR 0098).
-		valid = row.Bridge == "" || claudeBridgeID.MatchString(row.Bridge)
+	case "custom-title", "agent-name", "session-owner", "bridge-session":
+		valid = row.namesSession()
 	case "tools-used":
 		// Claude Code 2.1.318 lists the tools a conversation has used so far.
 		// Each must be one the adapter supports.
