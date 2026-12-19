@@ -173,7 +173,11 @@ func (s *Service) readCatalog(id string) (localSession, error) {
 	return r, nil
 }
 
-func (s *Service) saveCatalog(r localSession) error {
+func (s *Service) saveCatalog(r localSession) error { return s.saveStopped(r, nil, "") }
+
+// saveStopped saves r and, before it, the checkpoint with this digest that r now
+// names, if any, so that nothing finds the checkpoint without the entry.
+func (s *Service) saveStopped(r localSession, artifact []byte, digest string) error {
 	dir, err := s.catalogDir()
 	if err != nil {
 		return err
@@ -184,6 +188,11 @@ func (s *Service) saveCatalog(r localSession) error {
 	}
 	s.storageMu.Lock()
 	defer s.storageMu.Unlock()
+	if digest != "" {
+		if err = s.retainCatalogArtifact(dir, artifact, digest); err != nil {
+			return err
+		}
+	}
 	return s.writeCatalog(dir, r.ID+".json", data)
 }
 
@@ -252,16 +261,12 @@ func validDigest(digest string) bool {
 	return err == nil && len(data) == sha256.Size && strings.ToLower(digest) == digest
 }
 
-func (s *Service) retainCatalogArtifact(data []byte, digest string) error {
+// retainCatalogArtifact stores a checkpoint. The caller holds storageMu until it
+// has saved the entry that names it, or reclaim could delete it.
+func (s *Service) retainCatalogArtifact(dir string, data []byte, digest string) error {
 	if fmt.Sprintf("%x", sha256.Sum256(data)) != digest || int64(len(data)) > MaxCheckpointBytes {
 		return errors.New("home: imported checkpoint digest or size is invalid")
 	}
-	dir, err := s.catalogDir()
-	if err != nil {
-		return err
-	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
 	path := filepath.Join(dir, digest+".checkpoint")
 	existing, err := readPrivate(path, MaxCheckpointBytes)
 	if err == nil {
@@ -366,11 +371,8 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 		if err = s.validateExport(e, id, operation); err != nil {
 			return Status{}, err
 		}
-		if err = s.retainCatalogArtifact(e.Checkpoint, e.Stopped.CheckpointDigest); err != nil {
-			return Status{}, err
-		}
 		r = localSession{Version: 1, ID: id, Source: sourceName, Operation: operation, Original: e, Committed: e.Stopped}
-		if err = s.saveCatalog(r); err != nil {
+		if err = s.saveStopped(r, e.Checkpoint, e.Stopped.CheckpointDigest); err != nil {
 			return Status{}, err
 		}
 	}
@@ -410,6 +412,7 @@ func (s *Service) admitPull(ctx context.Context, source WorkSource, id string) e
 				float64(limit)/(1<<20), float64(home)/(1<<20), raiseLimit) + unchanged)
 		}
 	}
+	s.reclaim()
 	if problem := s.catalogProblem(size); problem != "" {
 		return rejectedError(problem + unchanged)
 	}
@@ -881,6 +884,7 @@ func (s *Service) Move(ctx context.Context, id, operation, destination string) (
 		return Status{}, err
 	}
 	defer unlock()
+	s.reclaim()
 	if err = s.bindSessionOperation(sessionID, operation, ActionMove, execution, destination); err != nil {
 		return Status{}, err
 	}

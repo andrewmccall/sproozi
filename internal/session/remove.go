@@ -70,7 +70,49 @@ func (c *Coordinator) Remove(ids []string, release func() ([]string, error)) err
 	if err != nil {
 		return err
 	}
-	return c.collect(references)
+	return c.collect(references, nil)
+}
+
+// Collect deletes the retained content that nothing needs any more while its
+// execution stays. An execution that stopped and settled needs the checkpoint it
+// kept, or with none the workspace it starts again from, and one that superseded
+// reports needs neither. What any other journal or operation in progress names
+// stays, and so does all that a journal that can't be read names.
+func (c *Coordinator) Collect(superseded func(Record) bool) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if err := c.ready(); err != nil {
+		return err
+	}
+	return c.collect(nil, func(id string) (string, bool) {
+		r, err := c.load(id)
+		switch {
+		case err != nil || !r.Phase.Settled():
+			return "", false
+		case superseded(r):
+			return "", true
+		case r.hasCheckpoint():
+			return r.Checkpoint.Metadata.SHA256, true
+		}
+		return r.Workspace, true
+	})
+}
+
+// VisitClosed reports whether the execution's journal is done with l's visit: the
+// operation that made it ended, and the visit is not the active one, so what its
+// stop kept is stored here and no operation asks its placement again. A missing
+// journal is os.ErrNotExist.
+func (c *Coordinator) VisitClosed(l Launch) (bool, error) {
+	r, err := c.Inspect(l.ExecutionID)
+	if err != nil {
+		return false, err
+	}
+	for _, op := range r.Operations {
+		if op.ID == l.OperationID && op.Launch != nil && SameLaunch(*op.Launch, l) {
+			return op.done() && (r.Active == nil || r.Active.Launch.OperationID != l.OperationID), nil
+		}
+	}
+	return false, errors.New("session: the execution's journal doesn't name this visit")
 }
 
 // removeJournals deletes the journals of executions whose locks the caller
@@ -104,8 +146,9 @@ func (c *Coordinator) removeJournals(ids []string, release func() ([]string, err
 
 // collect deletes retained content that no journal, no reference and no
 // operation in progress names. It holds the content lock, so no operation
-// writes content or forgets what it wrote while the journals are read.
-func (c *Coordinator) collect(references []string) error {
+// writes content or forgets what it wrote while the journals are read. needs,
+// when set, may answer for an execution with all it needs in place of its journal.
+func (c *Coordinator) collect(references []string, needs func(id string) (string, bool)) error {
 	c.content.Lock()
 	defer c.content.Unlock()
 	entries, err := os.ReadDir(c.dir)
@@ -114,6 +157,12 @@ func (c *Coordinator) collect(references []string) error {
 	}
 	for _, entry := range entries {
 		if id, ok := strings.CutSuffix(entry.Name(), ".json"); ok && validUUID(id) {
+			if needs != nil {
+				if needed, ok := needs(id); ok {
+					references = append(references, needed)
+					continue
+				}
+			}
 			data, err := readFile(filepath.Join(c.dir, entry.Name()), maxJournalBytes)
 			if os.IsNotExist(err) {
 				// Removed beside this clean-up.

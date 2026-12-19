@@ -179,6 +179,7 @@ func atomicWrite(directory, name string, data []byte) error {
 func (s *Service) createExecution(first session.Launch, owner string, input func() ([]byte, error)) (session.Record, error) {
 	s.retentionMu.Lock()
 	defer s.retentionMu.Unlock()
+	s.reclaim()
 	executions, size, err := s.coordinator.Retained()
 	if err != nil {
 		return session.Record{}, err
@@ -196,6 +197,14 @@ func (s *Service) createExecution(first session.Launch, owner string, input func
 	data, err := input()
 	if err != nil {
 		return session.Record{}, err
+	}
+	if p, ok := s.placement(first.Placement).(roomKeeper); ok {
+		var refused *session.StartRefused
+		if err = p.RoomFor(int64(len(data))); errors.As(err, &refused) {
+			return session.Record{}, rejectedError("home: " + refused.Reason)
+		} else if err != nil {
+			return session.Record{}, err
+		}
 	}
 	return s.coordinator.Create(first, data, owner)
 }
@@ -350,14 +359,9 @@ func (s *Service) catalogStartedLocked(r session.Record, maxDuration string) err
 		if c.Committed, err = s.settledStop(c, r); err != nil {
 			return err
 		}
-		if c.Committed.CheckpointDigest != "" {
-			if err = s.retainCatalogArtifact(c.Committed.Checkpoint, c.Committed.CheckpointDigest); err != nil {
-				return err
-			}
-		}
 		c.Current = ""
 	}
-	return s.saveCatalog(c)
+	return s.saveStopped(c, c.Committed.Checkpoint, c.Committed.CheckpointDigest)
 }
 
 func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID, path string, local runtimedocker.PlacementConfig, includeIgnored, harnessArgs []string, login string, until time.Time) (session.Record, error) {

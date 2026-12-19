@@ -91,14 +91,13 @@ func (s *Service) retire(r *localSession, execution session.Record) error {
 		return err
 	}
 	// A stop the session already kept has its artifact retained.
-	if stopped.CheckpointDigest != "" && stopped.CheckpointDigest != r.Committed.CheckpointDigest {
-		if err = s.retainCatalogArtifact(stopped.Checkpoint, stopped.CheckpointDigest); err != nil {
-			return err
-		}
+	digest := stopped.CheckpointDigest
+	if digest == r.Committed.CheckpointDigest {
+		digest = ""
 	}
 	r.Committed = stopped
 	r.Current = ""
-	return s.saveCatalog(*r)
+	return s.saveStopped(*r, stopped.Checkpoint, digest)
 }
 
 // retireSettled retires the session's current execution if it is idle and

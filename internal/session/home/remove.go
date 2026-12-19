@@ -18,9 +18,9 @@ import (
 // operation in progress or unsettled usage (nextSteps), and removes an
 // unfinished pull only once its source refuses the claim
 // (removeUnfinishedPull).
-// Accounting and grant records, and the placement's evidence of each
-// finished visit, are kept. Executions of the session that its entry never
-// recorded are released first (releaseOrphans), so none outlives the session.
+// Accounting and grant records are kept. Executions of the session that its
+// entry never recorded are released first (releaseOrphans), so none outlives
+// the session.
 func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 	unlock, err := s.lockSession(id)
 	if err != nil {
@@ -41,7 +41,8 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 		if err = s.removeUnfinishedPull(ctx, &r); err != nil {
 			return Status{}, err
 		}
-		return status, s.collectCatalogArtifacts()
+		s.reclaim()
+		return status, nil
 	case err == nil:
 		st, _, stateErr := s.sessionState(r)
 		if stateErr != nil {
@@ -111,7 +112,8 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	return status, s.collectCatalogArtifacts()
+	s.reclaim()
+	return status, nil
 }
 
 // removeUnfinishedPull removes the entry of a pull its source refused for
@@ -196,32 +198,4 @@ func (s *Service) catalogTexts() ([]string, error) {
 		}
 	}
 	return texts, nil
-}
-
-// collectCatalogArtifacts deletes imported checkpoints no catalogue entry names.
-func (s *Service) collectCatalogArtifacts() error {
-	texts, err := s.catalogTexts()
-	if err != nil {
-		return err
-	}
-	dir, err := s.catalogDir()
-	if err != nil {
-		return err
-	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		digest, ok := strings.CutSuffix(entry.Name(), ".checkpoint")
-		if !ok || !validDigest(digest) || slices.ContainsFunc(texts, func(t string) bool { return strings.Contains(t, digest) }) {
-			continue
-		}
-		if err = os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
-	return nil
 }

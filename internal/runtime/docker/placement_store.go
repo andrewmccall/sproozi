@@ -25,6 +25,9 @@ import (
 const recordVersion = 2
 const maxRecordBytes = int64(1 << 20)
 
+// recordSuffix ends the name of a visit's record, after its operation key.
+const recordSuffix = ".json"
+
 type placementRecord struct {
 	Version      int            `json:"version"`
 	ConfigDigest string         `json:"configDigest"`
@@ -200,8 +203,7 @@ func (p *Placement) adopt(existing, encoded []byte) error {
 
 // reconfigure accepts changed settings only while no live execution record
 // exists. Every record carries the digest of the settings it was prepared
-// under and is never deleted, so changing them would strand a live execution.
-// A removed one has no containers or workspace left to strand.
+// under, so changing them would strand a live execution. A removed one has no containers or workspace left to strand.
 func (p *Placement) reconfigure(existing, encoded []byte) error {
 	changed := changedSettings(existing, encoded)
 	records, err := LiveRecords(p.dir)
@@ -240,7 +242,7 @@ func LiveRecords(dir string) (int, error) {
 	}
 	records := 0
 	for _, entry := range entries {
-		if filepath.Ext(entry.Name()) != ".json" || entry.Name() == placementConfigFile {
+		if filepath.Ext(entry.Name()) != recordSuffix || entry.Name() == placementConfigFile {
 			continue
 		}
 		var peek struct {
@@ -341,7 +343,7 @@ func (p *Placement) writeUnlocked(name string, data []byte) error {
 }
 func (p *Placement) load(l session.Launch) (placementRecord, error) {
 	var r placementRecord
-	data, err := p.read(operationKey(l)+".json", maxRecordBytes)
+	data, err := p.read(operationKey(l)+recordSuffix, maxRecordBytes)
 	if err != nil {
 		return r, err
 	}
@@ -371,7 +373,7 @@ func (p *Placement) save(r placementRecord) error {
 	if int64(len(data)) > maxRecordBytes {
 		return errors.New("docker placement record exceeds limit")
 	}
-	return p.write(operationKey(r.Launch)+".json", data)
+	return p.write(operationKey(r.Launch)+recordSuffix, data)
 }
 
 // name is that of the container with this role in the execution.
@@ -399,12 +401,35 @@ func (p *Placement) retain(name string, data []byte, stopped bool) error {
 	if !os.IsNotExist(err) {
 		return err
 	}
+	if !stopped {
+		if err = p.room(int64(len(data))); err != nil {
+			return err
+		}
+	}
+	return p.writeUnlocked(name, data)
+}
+
+// RoomFor refuses, as a *session.StartRefused, a visit whose input has size
+// bytes when the placement keeps too much to prepare it, so its owner can ask
+// before it creates anything. Prepare asks again.
+func (p *Placement) RoomFor(size int64) error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if err := p.ready(); err != nil {
+		return err
+	}
+	p.storageMu.Lock()
+	defer p.storageMu.Unlock()
+	return p.room(size)
+}
+
+// room is RoomFor for a caller that holds storageMu.
+func (p *Placement) room(size int64) error {
 	entries, err := os.ReadDir(p.dir)
 	if err != nil {
 		return err
 	}
-	var total int64
-	var records int
+	total, records := size, 0
 	for _, entry := range entries {
 		info, err := entry.Info()
 		if err != nil {
@@ -414,19 +439,19 @@ func (p *Placement) retain(name string, data []byte, stopped bool) error {
 			return errors.New("unexpected Docker placement storage entry")
 		}
 		total += info.Size()
-		if filepath.Ext(entry.Name()) == ".json" {
+		if filepath.Ext(entry.Name()) == recordSuffix {
 			records++
 		}
 	}
-	if total += int64(len(data)); !stopped && total > p.config.RetainedBytes {
+	if total > p.config.RetainedBytes {
 		return &session.StartRefused{Reason: fmt.Sprintf("the sessions kept on this machine would take %.1f MiB, but "+
 			"local.retainedBytes is %.1f MiB; remove sessions you no longer need with \"sproozi rm\", or raise it in "+
 			"config.json, then run sproozi service stop --leave-running and sproozi service start",
 			float64(total)/(1<<20), float64(p.config.RetainedBytes)/(1<<20))}
 	}
-	if !stopped && records > 1000 {
+	if records > 1000 {
 		return &session.StartRefused{Reason: "this machine keeps as many visits as it can; remove sessions you no " +
 			"longer need with \"sproozi rm\""}
 	}
-	return p.writeUnlocked(name, data)
+	return nil
 }
