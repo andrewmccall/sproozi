@@ -244,7 +244,8 @@ func (q *options) chooseRunning(ctx context.Context, where string, running []can
 	}
 	var list strings.Builder
 	for i, c := range running {
-		_, _ = fmt.Fprintln(&list, strings.TrimRight(fmt.Sprintf("  %d) %s  %s  %s", i+1, shortID(c.id), c.kind, c.repository), " "))
+		row := fmt.Sprintf("  %d) %s  %s  %s", i+1, shortID(c.id), c.kind, c.repository)
+		_, _ = fmt.Fprintln(&list, strings.TrimRight(row, " "))
 	}
 	if q.json || !q.interactive() {
 		return fmt.Errorf("%d sessions are running %s; give the ID of one:\n%s", len(running), where,
