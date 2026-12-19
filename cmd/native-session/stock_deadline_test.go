@@ -61,12 +61,15 @@ func TestStockClientsAreSavedAtTheirDeadline(t *testing.T) {
 			second respond
 			typed  string
 			cut    bool
+			shell  string
 		}{
 			"idle":   {},
 			"dialog": {typed: dialog},
 			"text":   {second: respond{hold: true}, cut: true},
 			"silent": {second: respond{silent: true}, cut: true},
 			"tool":   {second: respond{tool: &stockTool{"touch " + started + "; sleep 600"}}, cut: true},
+			// Claude Code records a person's "!" command only once it ended.
+			"command": {shell: "touch " + started + "; sleep 600", cut: name != "claude"},
 		} {
 			t.Run(name+"/"+during, func(t *testing.T) {
 				_ = os.Remove(started)
@@ -77,7 +80,18 @@ func TestStockClientsAreSavedAtTheirDeadline(t *testing.T) {
 				if tc.typed != "" {
 					v.enter(t, tc.typed)
 				}
-				if tc.cut {
+				if tc.shell != "" {
+					for _, part := range []string{"!", pasted(tc.shell), "\r"} {
+						waitQuiet(t, v.s.native)
+						v.press(part)
+					}
+					if !testutil.Eventually(60*time.Second, func() bool {
+						_, err := os.Stat(started)
+						return err == nil && (name != "copilot" || c.wrote(v, started))
+					}) {
+						t.Fatal("the command did not start")
+					}
+				} else if tc.cut {
 					v.submit(t, stockSecondPrompt)
 					if !testutil.Eventually(60*time.Second, func() bool {
 						_, err := os.Stat(started)
@@ -118,7 +132,7 @@ func TestStockClientsAreSavedAtTheirDeadline(t *testing.T) {
 				v = resumeStock(t, c, homes[2], thread)
 				c.turnOver(t, v, stockResumedPrompt)
 				request := c.resumed()
-				for text, want := range map[string]bool{stockFirstPrompt: true, "STOCK_ANSWER": true, stockSecondPrompt: tc.cut} {
+				for text, want := range map[string]bool{stockFirstPrompt: true, "STOCK_ANSWER": true, stockSecondPrompt: tc.cut && tc.shell == ""} {
 					if strings.Contains(request, text) != want {
 						t.Errorf("the resumed model request has %q: %v, want %v", text, !want, want)
 					}
