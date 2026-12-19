@@ -33,6 +33,7 @@ import (
 // administrator. Artifact contents and private socket arguments cannot claim a
 // session; activation requires the source's separately acknowledged ownership.
 type WorkSource interface {
+	Info(context.Context, string) (work.View, error)
 	BeginExport(context.Context, string, string) (work.Export, error)
 	Claim(context.Context, string, string, string) (work.Export, error)
 }
@@ -230,7 +231,7 @@ func validDigest(digest string) bool {
 }
 
 func (s *Service) retainCatalogArtifact(data []byte, digest string) error {
-	if fmt.Sprintf("%x", sha256.Sum256(data)) != digest || int64(len(data)) > s.config.Local.MaxCheckpointBytes {
+	if fmt.Sprintf("%x", sha256.Sum256(data)) != digest || int64(len(data)) > MaxCheckpointBytes {
 		return errors.New("home: imported checkpoint digest or size is invalid")
 	}
 	dir, err := s.catalogDir()
@@ -240,7 +241,7 @@ func (s *Service) retainCatalogArtifact(data []byte, digest string) error {
 	s.storageMu.Lock()
 	defer s.storageMu.Unlock()
 	path := filepath.Join(dir, digest+".checkpoint")
-	existing, err := readPrivate(path, s.config.Local.MaxCheckpointBytes)
+	existing, err := readPrivate(path, MaxCheckpointBytes)
 	if err == nil {
 		if !slices.Equal(existing, data) {
 			return errors.New("home: retained checkpoint changed")
@@ -261,7 +262,7 @@ func (s *Service) catalogArtifact(digest string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := readPrivate(filepath.Join(dir, digest+".checkpoint"), s.config.Local.MaxCheckpointBytes)
+	data, err := readPrivate(filepath.Join(dir, digest+".checkpoint"), MaxCheckpointBytes)
 	if err == nil && fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
 		return nil, errors.New("home: retained checkpoint changed")
 	}
@@ -271,7 +272,7 @@ func (s *Service) catalogArtifact(digest string) ([]byte, error) {
 // validateExport checks the source's stop, accounting and checkpoint evidence,
 // then that the export belongs to this request and this home's native binding.
 func (s *Service) validateExport(e work.Export, id, operation string) error {
-	if err := work.ValidateExport(e, s.config.Local.MaxCheckpointBytes); err != nil {
+	if err := work.ValidateExport(e, MaxCheckpointBytes); err != nil {
 		return fmt.Errorf("home: exported stop, accounting or checkpoint is invalid: %w", err)
 	}
 	launch := e.Stopped.Launch
@@ -330,6 +331,14 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 				return Status{}, err
 			}
 		}
+		// Before the pull begins, because a session with one can't go on in the
+		// cluster. An older executor's answer names no size, and one that fails
+		// leaves the question to the export.
+		if v, infoErr := source.Info(ctx, id); infoErr == nil && v.CheckpointInfo != nil {
+			if problem := s.sizeProblem(id, int64(v.CheckpointInfo.Bytes)); problem != "" {
+				return Status{}, rejectedError(problem + "; it is unchanged in the cluster")
+			}
+		}
 		e, exportErr := source.BeginExport(ctx, id, operation)
 		if claimRefused(exportErr) {
 			return Status{}, beginRefused(id, exportErr)
@@ -339,6 +348,9 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 		}
 		if err = s.validateExport(e, id, operation); err != nil {
 			return Status{}, err
+		}
+		if problem := s.sizeProblem(id, int64(len(e.Checkpoint))); problem != "" {
+			return Status{}, rejectedError(problem + " and pull again; its work is kept in the cluster")
 		}
 		if err = s.retainCatalogArtifact(e.Checkpoint, e.Stopped.CheckpointDigest); err != nil {
 			return Status{}, err
@@ -605,6 +617,18 @@ func notResumable(id string, execution session.Record) error {
 		"its session", id))
 }
 
+// sizeProblem says that session id, whose checkpoint has size bytes, can't run on
+// this machine, and what lets it, or is "".
+func (s *Service) sizeProblem(id string, size int64) string {
+	limit := s.config.Local.MaxCheckpointBytes
+	if size <= limit {
+		return ""
+	}
+	return fmt.Sprintf("home: session %s holds %.1f MiB, but local.maxCheckpointBytes lets this machine run at most "+
+		"%.1f MiB; raise it in config.json, up to %d MiB, with local.retainedBytes at least twice it, then run sproozi "+
+		"service stop --leave-running and sproozi service start", id, float64(size)/(1<<20), float64(limit)/(1<<20), MaxCheckpointBytes>>20)
+}
+
 // resumeInput is what a resumed execution restores: the session's last
 // checkpoint, or, for a session stopped with no conversation, the workspace
 // its last execution started from.
@@ -618,6 +642,9 @@ func (s *Service) resumeInput(r localSession, local runtimedocker.PlacementConfi
 	data, err := s.catalogArtifact(r.Committed.CheckpointDigest)
 	if err != nil {
 		return nil, err
+	}
+	if problem := s.sizeProblem(r.ID, int64(len(data))); problem != "" {
+		return nil, rejectedError(problem)
 	}
 	return data, checkpoint.ValidateContinuity(data, local.Harness, local.InstructionDigest, local.MaxCheckpointBytes)
 }
@@ -639,18 +666,15 @@ func (s *Service) checkpointInfo(stopped session.Stopped) (*checkpoint.Metadata,
 	data := stopped.Checkpoint
 	if data == nil {
 		var err error
-		if data, err = s.catalogArtifact(stopped.CheckpointDigest); errors.Is(err, privatefs.ErrTooLarge) {
-			return nil, nil, fmt.Errorf("a saved session is larger than local.maxCheckpointBytes, %d bytes; "+
-				"set it back to the earlier value: %w", s.config.Local.MaxCheckpointBytes, err)
-		} else if err != nil {
+		if data, err = s.catalogArtifact(stopped.CheckpointDigest); err != nil {
 			return nil, nil, err
 		}
 	}
-	meta, err := checkpoint.Inspect(data, s.config.Local.MaxCheckpointBytes)
+	meta, err := checkpoint.Inspect(data, MaxCheckpointBytes)
 	if err != nil {
 		return nil, nil, err
 	}
-	omitted, err := checkpoint.Omitted(data, s.config.Local.MaxCheckpointBytes)
+	omitted, err := checkpoint.Omitted(data, MaxCheckpointBytes)
 	if err != nil {
 		return &meta, nil, err
 	}

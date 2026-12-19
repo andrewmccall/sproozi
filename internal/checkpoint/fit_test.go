@@ -3,6 +3,8 @@ package checkpoint
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 // The check agrees with the capture on both sides of the limit, for a large
@@ -129,4 +132,18 @@ func selection(t *testing.T, kind harness.NativeKind, conversation bool) Selecti
 				`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"one"}}`+"\n")
 	}
 	return s
+}
+
+// Every capture of a fenced visit, of its files alone too, refuses files that
+// exceed the bound or that there is no room to copy: a repeat finds the same.
+func TestFilesThatCannotBeSavedAreRefused(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{workspace.ErrByteLimit, workspace.ErrNoRoom} {
+		if code := CaptureExitCode(refuseFiles(fmt.Errorf("capture: %w", err))); code != ExitStateRefused {
+			t.Errorf("%v: code %d", err, code)
+		}
+	}
+	if code := CaptureExitCode(refuseFiles(errors.New("input/output error"))); code != ExitCaptureFailed {
+		t.Errorf("a failure: code %d", code)
+	}
 }

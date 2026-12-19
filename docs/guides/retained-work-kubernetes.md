@@ -125,12 +125,13 @@ the approved repository/ref, principal, duration, byte limit and allowances:
 }
 ```
 
-`maxCheckpointBytes` must be no higher than `local.maxCheckpointBytes` in each
-developer's `config.json`: 64 MiB for a new `sproozi init` installation, 32 MiB
-for one created before 0.4.0. Clients before 0.4.0 need the two to be equal, so
-keep 32 MiB here until everyone has upgraded. A session larger than this limit is
-refused when it is sent, and stays on the developer's machine. The checkpoint
-container needs 512 MiB of memory for limits above 32 MiB.
+A session larger than `local.maxCheckpointBytes` in a developer's `config.json`
+runs in the cluster but can't be pulled until they raise it. That value is 64
+MiB for a new `sproozi init` installation, 32 MiB for one created before 0.4.0.
+Clients before 0.4.0 need the two to be equal, so keep 32 MiB here until
+everyone has upgraded. A session larger than the executor's limit is refused
+when it is sent, and stays on the developer's machine. The checkpoint container
+needs 512 MiB of memory for limits above 32 MiB.
 
 `workTokenMaxDuration`, required with `workTokenFile`, caps each task Hermes
 submits with the work token: a task without a `maxDuration` gets it, and a

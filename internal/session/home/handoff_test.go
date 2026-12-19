@@ -49,9 +49,15 @@ type cluster struct {
 func newCluster(t *testing.T) *cluster {
 	t.Helper()
 	repo, data, digest := testWorkspace(t)
+	return newClusterOf(t, testLimit, repo, data, digest)
+}
+
+// newClusterOf has the checkpoint limit given, and stops its session with data.
+func newClusterOf(t *testing.T, limit int64, repo string, data []byte, digest string) *cluster {
+	t.Helper()
 	p := &placementFixture{rows: map[string]session.Observation{}, artifact: data, digest: digest, charge: 3}
 	root := testutil.PrivateDir(t)
-	coordinator, err := session.Open(filepath.Join(root, "sessions"), map[string]session.Placement{testRemote: p}, testLimit)
+	coordinator, err := session.Open(filepath.Join(root, "sessions"), map[string]session.Placement{testRemote: p}, limit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +65,7 @@ func newCluster(t *testing.T) *cluster {
 	s, _, _, _ := testService(t)
 	o, err := work.Open(work.Config{Directory: filepath.Join(root, "work"), Principal: "owner", Harness: harness.NativeCodex,
 		Placement: testRemote, InstructionDigest: s.config.Local.InstructionDigest, Allowances: s.config.Allowances,
-		WorkTokenMaxDuration: time.Hour, MaxCheckpointBytes: testLimit, Coordinator: coordinator,
+		WorkTokenMaxDuration: time.Hour, MaxCheckpointBytes: limit, Coordinator: coordinator,
 		Repositories: map[string]work.Repository{"fixture": {Snapshot: repo}}, Profiles: terminalOf{p}, Terminal: terminalOf{p}, Log: t.Output()})
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +82,7 @@ func newCluster(t *testing.T) *cluster {
 	t.Cleanup(server.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	transport, err := profile.Connect(profile.Connection{Origin: server.URL, Token: token, Roots: roots, MaxCheckpointBytes: testLimit})
+	transport, err := profile.Connect(profile.Connection{Origin: server.URL, Token: token, Roots: roots, MaxCheckpointBytes: limit})
 	if err != nil {
 		t.Fatal(err)
 	}

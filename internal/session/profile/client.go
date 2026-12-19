@@ -101,9 +101,6 @@ func Connect(config Connection) (*Client, error) {
 	return &Client{base: strings.TrimSuffix(u.String(), "/"), token: token, http: client, long: long, maxCheckpoint: config.MaxCheckpointBytes, maxBody: maxBody}, nil
 }
 
-// MaxCheckpointBytes is the largest checkpoint that this client exchanges.
-func (c *Client) MaxCheckpointBytes() int64 { return c.maxCheckpoint }
-
 // Close releases idle transport connections; it does not revoke an allocation.
 func (c *Client) Close() {
 	c.http.CloseIdleConnections()

@@ -486,6 +486,9 @@ func (o *Owner) view(r record, rec *session.Record) View {
 		v.AllocationID, v.Placement = launch.AllocationID, launch.Placement
 	}
 	v.Incarnation = incarnation
+	if v.CheckpointInfo == nil && rec.Checkpoint.Path != "" {
+		v.CheckpointInfo = &rec.Checkpoint.Metadata
+	}
 	if rec.Phase == session.PhaseIdle {
 		v.Exit = lastExit(*rec)
 		if v.Exit != nil && v.CheckpointInfo == nil && v.CheckpointDigest != "" {

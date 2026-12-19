@@ -80,16 +80,14 @@ func TestReachExecutorRecordsAndReopensIt(t *testing.T) {
 	}
 }
 
-func TestReachExecutorRefusesWhatCannotMoveBothWays(t *testing.T) {
+func TestReachExecutorRefusesANameThatIsTaken(t *testing.T) {
 	t.Parallel()
 	s, _, _, _ := testService(t)
 	s.discover = describing(map[string]remote.Executor{
-		"large":  {Name: testExecutorName, Harness: harness.NativeCodex, MaxCheckpointBytes: testLimit * 2},
 		"shadow": {Name: testLocal, Harness: harness.NativeCodex, MaxCheckpointBytes: testLimit},
 		"alias":  {Name: LocalAlias, Harness: harness.NativeCodex, MaxCheckpointBytes: testLimit},
 	})
 	for name, want := range map[string]string{
-		"large":   "too large to come back",
 		"shadow":  "this machine's own name",
 		"alias":   "this machine's own name",
 		"missing": "no cluster executor",
@@ -204,6 +202,8 @@ type notThisPull struct {
 	t      *testing.T
 	export *work.Export
 }
+
+func (n notThisPull) Info(context.Context, string) (work.View, error) { return work.View{}, nil }
 
 func (n notThisPull) BeginExport(context.Context, string, string) (work.Export, error) {
 	if n.export == nil {
