@@ -3,6 +3,7 @@ package packages
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -59,6 +60,10 @@ func (h *Handler) handlePackage(w http.ResponseWriter, r *http.Request, e audit.
 		h.deny(r.Context(), w, e, http.StatusInternalServerError, "failed to build package request")
 		return
 	}
+	if decision.Artifact == nil {
+		// The index also comes as JSON (PEP 691); LockedIndexPage reads HTML.
+		upstreamReq.Header.Set("Accept", "text/html")
+	}
 	// Never let the generic client follow a registry redirect. Each redirect
 	// target must be parsed and authorized against the package lock before a new
 	// request is made; this handler intentionally has no such implicit path.
@@ -98,16 +103,29 @@ func (h *Handler) handlePackage(w http.ResponseWriter, r *http.Request, e audit.
 		h.auditAllowed(r.Context(), e, resp.StatusCode)
 		return
 	}
-	// Metadata is bounded and every advertised wheel link must be in the
-	// administrator's lock. pip may request the resulting artifact separately,
-	// where VerifyArtifact performs the byte-level digest check.
-	body, verifyErr := packagepolicy.VerifyMetadata(identity.Policy.Spec.PackagesInstall, resp.Body)
-	if verifyErr != nil {
+	// The registry's page lists every file of the project. The sandbox gets a
+	// page built here instead, with only the locked wheels on it. pip requests
+	// each wheel separately, where VerifyArtifact checks its bytes.
+	page, err := packagepolicy.LockedIndexPage(identity.Policy.Spec.PackagesInstall, resp.Body)
+	switch {
+	case errors.Is(err, packagepolicy.ErrNoLockedFile):
+		// 404, which clients do not retry: the registry has nothing to serve.
+		e.Outcome = audit.UpstreamFailed
+		h.deny(r.Context(), w, e, http.StatusNotFound, "package index lists no locked file")
+		return
+	case errors.Is(err, packagepolicy.ErrIndexUnread):
+		h.deny(r.Context(), w, e, http.StatusBadGateway, "package upstream response failed")
+		return
+	case err != nil:
 		e.Outcome = audit.RefusedPolicy
-		h.deny(r.Context(), w, e, http.StatusBadGateway, "package metadata is invalid")
+		h.deny(r.Context(), w, e, http.StatusBadGateway, "package index refused: "+err.Error())
 		return
 	}
-	h.copyResponse(w, resp, body)
+	// The registry's headers (its ETag, encoding and cache lifetime) describe
+	// the registry's page, so none is relayed.
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(page)))
+	_, _ = w.Write(page)
 	h.auditAllowed(r.Context(), e, resp.StatusCode)
 }
 

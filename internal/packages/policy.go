@@ -7,6 +7,7 @@ package packages
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -14,6 +15,9 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 )
@@ -28,7 +32,6 @@ const (
 )
 
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-var metadataHrefPattern = regexp.MustCompile(`(?is)<a\s[^>]*href\s*=\s*["']([^"']+)["']`)
 
 // Request is the small, parsed portion of a PyPI request that policy can trust.
 type Request struct {
@@ -115,14 +118,11 @@ func AuthorizePath(scope sprooziv1alpha1.PackagesInstallScope, req Request) Deci
 		}
 		return Decision{Allowed: true}
 	}
-	for i := range scope.Artifacts {
-		a := &scope.Artifacts[i]
-		if a.Filename != "" && strings.HasSuffix(req.Path, "/"+a.Filename) {
-			if !validArtifact(a) {
-				return Decision{Reason: "artifact_policy_invalid"}
-			}
-			return Decision{Allowed: true, Artifact: a}
+	if a := lockedArtifact(scope, req.Path); a != nil {
+		if !validArtifact(a) {
+			return Decision{Reason: "artifact_policy_invalid"}
 		}
+		return Decision{Allowed: true, Artifact: a}
 	}
 	return Decision{Reason: "artifact_not_allowlisted"}
 }
@@ -148,43 +148,109 @@ func VerifyArtifact(scope sprooziv1alpha1.PackagesInstallScope, artifact *sprooz
 	return b, nil
 }
 
-// VerifyMetadata bounds and validates a PyPI simple-index response. Every
-// wheel link must resolve to an exact artifact in the lock; unlisted wheels,
-// source distributions, credentials, query parameters, and unexpected hosts
-// are rejected before metadata reaches pip.
-func VerifyMetadata(scope sprooziv1alpha1.PackagesInstallScope, r io.Reader) ([]byte, error) {
+// ErrIndexUnread means the registry's page could not be read to its end.
+var ErrIndexUnread = errors.New("registry page could not be read")
+
+// ErrNoLockedFile means the registry's page lists none of the locked wheels.
+var ErrNoLockedFile = errors.New("registry page lists no locked file")
+
+// LockedIndexPage reads a PyPI simple-index page (PEP 503) and returns a new
+// page that links only the locked wheels found on it. A registry page lists
+// every file of every release, so a link to anything else is left out, however
+// odd it is. A link to a locked wheel must be one the gateway would serve, and
+// its digest, when it has one, must be the lock's; otherwise there is no page.
+func LockedIndexPage(scope sprooziv1alpha1.PackagesInstallScope, r io.Reader) ([]byte, error) {
 	if scope.MaxDownloadBytes <= 0 {
 		return nil, fmt.Errorf("package scope is invalid")
 	}
-	body, err := io.ReadAll(io.LimitReader(r, scope.MaxDownloadBytes+1))
-	if err != nil || int64(len(body)) > scope.MaxDownloadBytes {
-		return nil, fmt.Errorf("metadata exceeds download limit")
-	}
-	matches := metadataHrefPattern.FindAllSubmatch(body, -1)
-	if len(matches) == 0 {
-		return nil, fmt.Errorf("metadata contains no artifact links")
-	}
-	for _, match := range matches {
-		raw := string(match[1])
-		u, parseErr := url.Parse(raw)
-		if parseErr != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || (u.Host != pypiHost && u.Host != pythonFilesHost) {
-			return nil, fmt.Errorf("metadata link is outside the approved registry")
+	limited := &io.LimitedReader{R: r, N: scope.MaxDownloadBytes + 1}
+	tokens := html.NewTokenizer(limited)
+	var links strings.Builder
+	for {
+		kind := tokens.Next()
+		if kind == html.ErrorToken {
+			break
 		}
-		filename := ""
-		for _, artifact := range scope.Artifacts {
-			if artifact.Filename != "" && strings.HasSuffix(u.Path, "/"+artifact.Filename) {
-				filename = artifact.Filename
-				if u.Fragment != "" && u.Fragment != "sha256="+artifact.SHA256 {
-					return nil, fmt.Errorf("metadata digest fragment does not match artifact")
-				}
-				break
+		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
+			continue
+		}
+		if token := tokens.Token(); token.DataAtom == atom.A {
+			link, err := lockedLink(scope, token.Attr)
+			if err != nil {
+				return nil, err
 			}
-		}
-		if filename == "" {
-			return nil, fmt.Errorf("metadata contains an unlisted artifact")
+			links.WriteString(link)
 		}
 	}
-	return body, nil
+	if limited.N <= 0 {
+		return nil, fmt.Errorf("registry page exceeds the download limit")
+	}
+	if !errors.Is(tokens.Err(), io.EOF) {
+		return nil, fmt.Errorf("%w: %w", ErrIndexUnread, tokens.Err())
+	}
+	if links.Len() == 0 {
+		return nil, ErrNoLockedFile
+	}
+	return []byte(indexPageStart + links.String() + indexPageEnd), nil
+}
+
+const (
+	indexPageStart = `<!DOCTYPE html>
+<html>
+<head><meta name="pypi:repository-version" content="1.0"><title>Locked files</title></head>
+<body>
+`
+	indexPageEnd = "</body>\n</html>\n"
+)
+
+// lockedLink writes the link to serve for one registry link, or nothing when
+// it is not to a locked wheel. It keeps the Python requirement and the yanked
+// mark (PEP 592). It drops the rest: the metadata attributes (PEP 658 and 714)
+// make pip ask for a .metadata file, which the policy does not serve.
+func lockedLink(scope sprooziv1alpha1.PackagesInstallScope, attributes []html.Attribute) (string, error) {
+	var href, kept string
+	for _, attribute := range attributes {
+		switch attribute.Key {
+		case "href":
+			href = attribute.Val
+		case "data-requires-python", "data-yanked":
+			kept += fmt.Sprintf(` %s="%s"`, attribute.Key, html.EscapeString(attribute.Val))
+		}
+	}
+	u, err := url.Parse(href)
+	if err != nil {
+		if slices.ContainsFunc(scope.Artifacts, func(a sprooziv1alpha1.PackageArtifact) bool {
+			return a.Filename != "" && strings.Contains(href, a.Filename)
+		}) {
+			return "", fmt.Errorf("link to a locked file is malformed")
+		}
+		return "", nil
+	}
+	artifact := lockedArtifact(scope, u.Path)
+	if artifact == nil {
+		return "", nil
+	}
+	if u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
+		!AuthorizePath(scope, Request{Method: methodGet, Host: u.Host, Path: u.Path}).Allowed {
+		return "", fmt.Errorf("link to a locked file is outside the approved registry")
+	}
+	digest := "sha256=" + artifact.SHA256
+	if u.Fragment != "" && u.Fragment != digest {
+		return "", fmt.Errorf("digest of a locked file does not match the lock")
+	}
+	u.Fragment, u.RawFragment = digest, ""
+	return fmt.Sprintf("<a href=\"%s\"%s>%s</a><br>\n",
+		html.EscapeString(u.String()), kept, html.EscapeString(artifact.Filename)), nil
+}
+
+// lockedArtifact returns the locked wheel that path names, or nil.
+func lockedArtifact(scope sprooziv1alpha1.PackagesInstallScope, path string) *sprooziv1alpha1.PackageArtifact {
+	for i := range scope.Artifacts {
+		if a := &scope.Artifacts[i]; a.Filename != "" && strings.HasSuffix(path, "/"+a.Filename) {
+			return a
+		}
+	}
+	return nil
 }
 
 func validArtifact(a *sprooziv1alpha1.PackageArtifact) bool {
