@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -169,29 +170,53 @@ func (q *options) serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fixed, err := readConfig(path)
-	if err != nil {
-		return err
-	}
-	if err = serveReady(path, fixed); err != nil {
-		return err
-	}
-	// Open saves the local placement settings, so check Docker first: a failed
-	// check must not record settings the operator is about to correct.
-	if err = home.CheckDocker(ctx, fixed); err != nil {
-		return err
-	}
-	// A port in use would otherwise fail only after Open had created a new
-	// state directory. A service already serving it is named as such.
-	if err = home.CheckListen(ctx, fixed); err != nil {
-		return err
-	}
-	service, err := home.Open(fixed, plainStderr())
+	service, err := openCurrent(path, func(fixed home.Config) (*home.Service, error) {
+		if err := serveReady(path, fixed); err != nil {
+			return nil, err
+		}
+		// Open saves the local placement settings, so check Docker first: a failed
+		// check must not record settings the operator is about to correct.
+		if err := home.CheckDocker(ctx, fixed); err != nil {
+			return nil, err
+		}
+		// A port in use would otherwise fail only after Open had created a new
+		// state directory. A service already serving it is named as such.
+		if err := home.CheckListen(ctx, fixed); err != nil {
+			return nil, err
+		}
+		return home.Open(fixed, plainStderr())
+	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = service.Close() }()
 	return service.Serve(ctx)
+}
+
+// openCurrent opens the service on the configuration at path. Setup changes
+// the agent image only while it holds the state directory, which an open
+// service does, so a configuration that changed between reading it and
+// opening is opened again instead of serving the earlier image.
+func openCurrent[S io.Closer](path string, open func(home.Config) (S, error)) (S, error) {
+	var none S
+	fixed, err := readConfig(path)
+	if err != nil {
+		return none, err
+	}
+	for {
+		service, err := open(fixed)
+		if err != nil {
+			return none, err
+		}
+		saved, err := readConfig(path)
+		if err == nil && reflect.DeepEqual(saved, fixed) {
+			return service, nil
+		}
+		if err = errors.Join(err, service.Close()); err != nil {
+			return none, err
+		}
+		fixed = saved
+	}
 }
 
 // errNoTerminal explains why attach cannot run: the agent's terminal needs an

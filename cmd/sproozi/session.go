@@ -49,6 +49,7 @@ func (q *options) session(ctx context.Context) error {
 		if err := q.prepareRun(); err != nil {
 			return err
 		}
+		q.releaseImageNotice()
 	}
 	if slices.Contains(mutations, q.action()) && q.action() != cmdPull && q.operation == "" {
 		q.operation = uuid.NewString()

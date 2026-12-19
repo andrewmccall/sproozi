@@ -64,6 +64,8 @@ func init() {
 		os.Exit(1)
 	}
 	heldLock = lock // kept open: the lock is released when this copy exits
+	// Remove a socket that a stopped copy left; the lock says none serves it.
+	_ = os.Remove(socket)
 	l, err := net.Listen("unix", socket)
 	if err != nil || os.Chmod(socket, 0o600) != nil {
 		os.Exit(1)

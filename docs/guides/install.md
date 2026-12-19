@@ -30,12 +30,8 @@ brew install --build-from-source andrewmccall/tap/sproozi
 ```
 
 A source installation needs Go, which Homebrew supplies as a build dependency.
-Platforms without a compatible bottle also build from source. To update:
-
-```sh
-brew update
-brew upgrade sproozi
-```
+Platforms without a compatible bottle also build from source. To update, follow
+[Upgrade](#upgrade).
 
 ## Download a binary
 
@@ -64,6 +60,50 @@ Replace `VERSION` with the release number. Put the extracted executable in a
 directory on your `PATH`. Standalone binaries are unsigned. `checksums.txt` comes from the same
 release, so it catches a damaged download, not a tampered release. Homebrew is the
 recommended macOS installation path.
+
+## Upgrade
+
+Upgrading the CLI replaces only the `sproozi` program. An installation made by
+`sproozi init` keeps two things from the earlier release until you change them:
+its agent image, which holds the coding agents and the programs that run them
+in the container, and the background service, if it is running.
+
+1. Finish with your sessions. `sproozi ls` lists them. A session stopped on this
+   machine, or not finished, keeps the agent image, because its conversation was
+   written by the agent in it. Save what you need, then delete each one with
+   `sproozi rm ID`, which deletes its saved work. End an unfinished one with
+   `sproozi cancel ID`. A cancelled session, and one stopped in a cluster, can
+   stay.
+2. Stop the service and upgrade the CLI:
+
+   ```sh
+   sproozi service stop
+   brew update
+   brew upgrade sproozi
+   ```
+
+   If you downloaded the binary, replace it with the new release's instead.
+3. Change the agent image to the new release's, then check the installation:
+
+   ```sh
+   sproozi images prepare
+   sproozi doctor
+   ```
+
+The next session command starts the service from the new release. If you left it
+running, `sproozi images prepare` restarts it when it changes the image.
+
+To upgrade without giving up your sessions, skip the first step. The new CLI
+keeps running them, and new ones, in the earlier image. `sproozi images prepare`
+then changes nothing: it names the sessions that keep the image and the command
+that frees it from each. Until you change the image, `sproozi run` reminds you
+that the release has another one.
+
+An image you chose with `--image` or `--build` is yours to change: `sproozi run`
+does not mention the release's, and `sproozi images prepare` without options
+replaces yours with it. The
+[reference](../reference/local-installation.md#change-the-agent-image) has the
+exact rules.
 
 ## Choose the next step
 

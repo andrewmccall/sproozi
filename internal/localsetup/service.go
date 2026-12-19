@@ -16,6 +16,13 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session/home"
 )
 
+// startTimeout and stopTimeout bound how long setup waits for the service to
+// answer after a start, and to go after a stop.
+const (
+	startTimeout = 2 * time.Minute
+	stopTimeout  = time.Minute
+)
+
 // ServiceStatus describes the service for one local installation.
 type ServiceStatus struct {
 	Running bool     `json:"running"`
@@ -31,6 +38,8 @@ type ServiceStatus struct {
 	// Proxy is the running service's outgoing proxy, by scheme, host and
 	// port only, from the environment of the command that started it.
 	Proxy string `json:"proxy,omitempty"`
+	// sessions is the running service's session listing.
+	sessions []home.Status
 }
 
 // ServiceState asks the control socket for its session list; an answer means
@@ -55,6 +64,7 @@ func ServiceState(ctx context.Context, l Layout, c home.Config) ServiceStatus {
 	status.PID = cmp.Or(response.PID, readPID(l))
 	status.Proxy = response.OutgoingProxy
 	status.RestartPending = PendingRestart(l)
+	status.sessions = response.Sessions
 	for _, s := range response.Sessions {
 		if s.Ownership == "home" && running(s.Phase) {
 			status.Active = append(status.Active, s.ID)
@@ -216,10 +226,10 @@ func RestartIdle(ctx context.Context, l Layout, c home.Config, executable string
 		}
 		return false, active
 	}
-	if _, err := StopService(ctx, l, c, false, time.Minute); err != nil {
+	if _, err := StopService(ctx, l, c, false, stopTimeout); err != nil {
 		return false, err
 	}
-	if _, err := StartService(ctx, l, c, executable, 2*time.Minute); err != nil {
+	if _, err := StartService(ctx, l, c, executable, startTimeout); err != nil {
 		return false, err
 	}
 	return true, nil
