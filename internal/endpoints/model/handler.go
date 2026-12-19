@@ -49,7 +49,6 @@ const (
 	contentTypeHeader = "Content-Type"
 )
 
-const maxModelBodyBytes = 1 << 20
 const (
 	responsesPath       = "/v1/responses"
 	chatCompletionsPath = "/v1/chat/completions"
@@ -106,6 +105,9 @@ type HandlerConfig struct {
 
 	// Drain, when set, lets a stopping gateway end and settle model calls.
 	Drain *Drain
+
+	// bodies replaces largeBodies in a test.
+	bodies *bodyPool
 }
 
 // Handler is the HTTP handler for the model gateway.
@@ -208,10 +210,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Responses and Messages SSE are relayed as they arrive. Other streaming
 	// protocols are denied before reserving capacity.
-	bodyBytes, ok := h.readBody(w, r, e)
+	body, checked, ok := h.readBody(w, r, e)
 	if !ok {
 		return
 	}
+	defer body.release()
+	defer checked()
+	bodyBytes := body.data
 	var err error
 	if len(bodyBytes) != 0 {
 		if err := unambiguousJSON(bodyBytes); err != nil {
@@ -283,6 +288,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.deny(r.Context(), w, e, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_field")
 		return
 	}
+	checked()
 	// A stopping gateway refuses new calls and settles the ones in flight.
 	leave, open := h.Config.Drain.enter()
 	if !open {
@@ -766,10 +772,20 @@ func modelField(body []byte) string {
 }
 
 // readBody reads and decodes the request body, refusing an unsupported or
-// corrupt encoding, a body past the gateway limit and one the leak guard
-// stopped.
-func (h *Handler) readBody(w http.ResponseWriter, r *http.Request, e audit.Event) ([]byte, bool) {
-	body, err := decodedBody(r)
+// corrupt encoding, a body past the gateway limit, one the leak guard stopped
+// and a large one that the gateway has no room for now. The caller ends the
+// checks of the body with what it returns, and releases the body.
+func (h *Handler) readBody(w http.ResponseWriter, r *http.Request, e audit.Event) (*modelBody, func(), bool) {
+	limit := bodyLimit(h.Config.ProviderAuth)
+	body, err := readModelBody(r, limit, h.bodies())
+	if err == nil {
+		var checked func()
+		if checked, err = body.check(r.Context()); err == nil {
+			return body, checked, true
+		}
+		body.release()
+	}
+	_, _ = io.CopyN(io.Discard, r.Body, maxDiscarded)
 	switch {
 	case errors.Is(err, errUnsupportedEncoding):
 		h.deny(r.Context(), w, e, http.StatusUnsupportedMediaType,
@@ -778,13 +794,23 @@ func (h *Handler) readBody(w http.ResponseWriter, r *http.Request, e audit.Event
 		h.deny(r.Context(), w, e, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_encoding")
 	case errors.Is(err, gateway.ErrCredentialLeak):
 		h.deny(r.Context(), w, e, http.StatusForbidden, err.Error(), "permission_error", "credential_leak_denied")
-	case err != nil:
-		h.deny(r.Context(), w, e, http.StatusRequestEntityTooLarge,
-			"request body exceeds gateway limit", "invalid_request_error", "request_too_large")
+	case errors.Is(err, errBodiesHeld):
+		w.Header().Set("Retry-After", "5")
+		h.deny(r.Context(), w, e, http.StatusServiceUnavailable,
+			"Sproozi is sending as many large requests as it can. Try again in a moment.", "server_error", "gateway_busy")
+	case errors.Is(err, errBodyTooLarge), errors.Is(err, errDecodedTooLarge):
+		h.deny(r.Context(), w, e, http.StatusRequestEntityTooLarge, tooLargeMessage(limit), "invalid_request_error", "request_too_large")
 	default:
-		return body, true
+		h.deny(r.Context(), w, e, http.StatusBadRequest, "request body could not be read", "invalid_request_error", "unreadable_body")
 	}
-	return nil, false
+	return nil, nil, false
+}
+
+func (h *Handler) bodies() *bodyPool {
+	if h.Config.bodies != nil {
+		return h.Config.bodies
+	}
+	return largeBodies
 }
 
 // upstreamTarget is the provider's path and query for an accepted request.

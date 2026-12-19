@@ -166,7 +166,9 @@ func codexMetaOf(data []byte) codexThreadMeta {
 type CodexThreadKind int
 
 const (
-	// CodexPerson: a conversation a person opened in Codex's terminal.
+	// CodexPerson: a conversation a person opened, in Codex's terminal or
+	// through its app server, as with remote control. The app server marks
+	// those of its clients "vscode".
 	CodexPerson CodexThreadKind = iota
 	// CodexSubagent: a thread Codex itself started for another one.
 	CodexSubagent
@@ -179,7 +181,7 @@ func (m codexThreadMeta) kind() CodexThreadKind {
 	switch {
 	case len(m.Source) != 0 && json.Unmarshal(m.Source, &source) != nil, m.ThreadSource == "subagent":
 		return CodexSubagent
-	case (source == "" || source == "cli") && (m.ThreadSource == "" || m.ThreadSource == "user"):
+	case (source == "" || source == "cli" || source == "vscode") && (m.ThreadSource == "" || m.ThreadSource == "user"):
 		return CodexPerson
 	}
 	return CodexOther

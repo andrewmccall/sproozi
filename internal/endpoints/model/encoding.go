@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
-	"net/http"
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
@@ -22,15 +21,11 @@ var (
 // window.
 const maxZstdWindow = 32 << 20
 
-// decodedBody reads a model request body, decoding a gzip or zstd
-// Content-Encoding such as Codex sends to the ChatGPT backend, so the gateway
-// inspects and forwards plain JSON. The decoded body is bounded like any other.
-func decodedBody(r *http.Request) ([]byte, error) {
-	encoded, err := readBounded(r.Body, maxModelBodyBytes)
-	if err != nil {
-		return nil, err
-	}
-	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))) {
+// decodeBody decodes a request body with a gzip or zstd Content-Encoding, such
+// as Codex sends to the ChatGPT backend, so the gateway inspects and forwards
+// plain JSON. The decoded body may have at most limit bytes.
+func decodeBody(encoding string, encoded []byte, limit int64) ([]byte, error) {
+	switch strings.ToLower(strings.TrimSpace(encoding)) {
 	case "", "identity":
 		return encoded, nil
 	case "gzip":
@@ -39,9 +34,9 @@ func decodedBody(r *http.Request) ([]byte, error) {
 			return nil, errUndecodableBody
 		}
 		defer func() { _ = reader.Close() }()
-		return readDecoded(reader, maxModelBodyBytes)
+		return readDecoded(reader, limit)
 	case "zstd":
-		return decodeZstd(encoded)
+		return decodeZstd(encoded, limit)
 	}
 	return nil, errUnsupportedEncoding
 }
@@ -59,18 +54,18 @@ func readDecoded(reader io.Reader, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-// decodeZstd decodes into one buffer of maxModelBodyBytes. A streaming decoder
+// decodeZstd decodes into one buffer of limit bytes. A streaming decoder
 // instead allocates the window the frame declares, so a body of a few bytes
 // could take maxZstdWindow. The buffer's capacity bounds the body because the
 // library's own memory limit would also refuse windows larger than it.
-func decodeZstd(encoded []byte) ([]byte, error) {
+func decodeZstd(encoded []byte, limit int64) ([]byte, error) {
 	decoder, err := zstd.NewReader(nil, zstd.WithDecoderMaxWindow(maxZstdWindow), zstd.WithDecodeAllCapLimit(true),
 		zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
 	if err != nil {
 		return nil, errUndecodableBody
 	}
 	defer decoder.Close()
-	data, err := decoder.DecodeAll(encoded, make([]byte, 0, maxModelBodyBytes))
+	data, err := decoder.DecodeAll(encoded, make([]byte, 0, limit))
 	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
 		return nil, errDecodedTooLarge
 	}

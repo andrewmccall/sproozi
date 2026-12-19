@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,7 +23,9 @@ import (
 	"testing"
 	"time"
 
+	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
+	"github.com/andrewmccall/sproozi/internal/budget"
 	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -51,9 +57,12 @@ type codexVendor struct {
 	// control are the remote-control requests; installations and names are
 	// what the host enrolled with.
 	control, installations, names []string
-	prompts                       []string
-	phone                         *codexPhone
-	release                       chan struct{}
+	// images is how many photos the last model call had, and largest the
+	// size of the largest call.
+	images, largest int
+	prompts         []string
+	phone           *codexPhone
+	release         chan struct{}
 }
 
 func newCodexVendor() *codexVendor { return &codexVendor{release: make(chan struct{})} }
@@ -111,6 +120,7 @@ func (v *codexVendor) model(w http.ResponseWriter, r *http.Request) {
 	prompt := lastPrompt(body)
 	v.mu.Lock()
 	v.prompts = append(v.prompts, prompt)
+	v.images, v.largest = strings.Count(string(body), `"input_image"`), max(v.largest, len(body))
 	v.mu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
 	_ = http.NewResponseController(w).Flush()
@@ -125,7 +135,7 @@ func (v *codexVendor) model(w http.ResponseWriter, r *http.Request) {
 		`"content":[{"type":"output_text","text":"` + codexAnswer + `","annotations":[]}]}`
 	for _, event := range []string{`{"type":"response.created","response":{"id":"resp_1"}}`,
 		`{"type":"response.output_item.done","output_index":0,"item":` + item + `}`,
-		`{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":3,"input_tokens_details":null,` +
+		`{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":3,"input_tokens_details":null,` +
 			`"output_tokens":3,"output_tokens_details":null,"total_tokens":6}}}`} {
 		kind, _, _ := strings.Cut(strings.TrimPrefix(event, `{"type":"`), `"`)
 		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, event)
@@ -246,7 +256,7 @@ func (p *codexPhone) call(method string, params map[string]any) (json.RawMessage
 }
 
 // prompt sends text from the phone to the newest conversation, and returns it.
-func (v *codexVendor) prompt(t *testing.T, text string) string {
+func (v *codexVendor) prompt(t *testing.T, text string, more ...any) string {
 	t.Helper()
 	var p *codexPhone
 	testutil.Eventually(20*time.Second, func() bool {
@@ -270,7 +280,7 @@ func (v *codexVendor) prompt(t *testing.T, text string) string {
 	id := list.Data[0].ID
 	if _, err = p.call("thread/resume", map[string]any{codexThreadID: id}); err == nil {
 		_, err = p.call("turn/start", map[string]any{codexThreadID: id,
-			"input": []any{map[string]any{"type": "text", "text": text}}})
+			"input": append([]any{map[string]any{"type": "text", "text": text}}, more...)})
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -291,17 +301,18 @@ func codexGateway(t *testing.T, v *codexVendor) (string, []byte) {
 	codex, _ := harness.Managed(harness.NativeCodex)
 	provider, _ := modelgateway.ProviderFor(codex.Provider(true))
 	logs := audit.NewLogger(io.Discard)
-	routes := map[string]gateway.Route{}
+	routes := gateway.Dispatcher{}
 	for _, served := range provider.Routes(modelauth.Workload{}, modelgateway.RouteConfig{
 		Handler:   modelgateway.HandlerConfig{HTTPClient: http.DefaultClient, AuditLogger: logs},
 		Upstreams: map[string]string{modelgateway.ChatGPTBackendAuthority: upstream.URL},
+		Account:   func(context.Context, *gateway.ExecutionGrant) bool { return true },
 		Remote: func(context.Context, *gateway.ExecutionGrant) modelgateway.RemoteAccess {
 			if v.on.Load() {
 				return modelgateway.RemoteOn
 			}
 			return modelgateway.RemoteOffered
 		}}) {
-		routes[served.Authority] = served.Route
+		routes[served.Authority] = modelRoute(served.Route, logs)
 	}
 	now := time.Now()
 	ca, err := pki.NewCA("fixture", now, 24*time.Hour)
@@ -320,12 +331,9 @@ func codexGateway(t *testing.T, v *codexVendor) (string, []byte) {
 	for _, host := range provider.Hosts(true) {
 		certificates[host] = certificate
 	}
-	grant := &gateway.ExecutionGrant{
-		Execution: gateway.Reference{Backend: gateway.BackendDocker, UID: "stock-codex-remote"},
-		// The container's host name is this one's (harness.RemoteHostname).
-		RemoteName: "fixture-repo 0a7c5e1e",
-		Policy:     gateway.PolicySnapshot{Name: "fixture"},
-		Template:   gateway.TemplateSnapshot{Name: "fixture"}}
+	grant := modelGrant("stock-codex-remote")
+	// The container's host name is this one's (harness.RemoteHostname).
+	grant.RemoteName = "fixture-repo 0a7c5e1e"
 	transport, err := proxytransport.New(proxytransport.Config{Certificates: certificates,
 		Authenticate: func(_ context.Context, token string) (*gateway.ExecutionGrant, error) {
 			if token != codexProxyPass {
@@ -337,14 +345,7 @@ func codexGateway(t *testing.T, v *codexVendor) (string, []byte) {
 		AllowedAuthority:   func(authority string) bool { return routes[authority].Handler != nil },
 		ProviderCredential: func(string, string) bool { return true },
 		Upgrade:            func(authority, path string) bool { return routes[authority].UpgradePath == path },
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/codex/responses") && r.Method == http.MethodPost {
-				// The fixture's model call needs no budget or pricing.
-				v.model(w, r)
-				return
-			}
-			routes[r.URL.Host].Handler.ServeHTTP(w, r)
-		})})
+		Handler:            routes})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,6 +358,22 @@ func codexGateway(t *testing.T, v *codexVendor) (string, []byte) {
 	}
 	t.Cleanup(func() { proxy.CloseClientConnections(); proxy.Close() })
 	return strings.Replace(proxy.URL, "://", "://sproozi:"+codexProxyPass+"@", 1), ca.Certificate
+}
+
+// modelRoute is route as a gateway serves it, with an allowance and a log.
+func modelRoute(route gateway.Route, logs audit.Writer) gateway.Route {
+	route.Budgets, route.AuditLogger = budget.NewTracker(), logs
+	return route
+}
+
+// modelGrant lets execution make model calls.
+func modelGrant(execution string) *gateway.ExecutionGrant {
+	capabilities := []api.CapabilityKind{api.CapabilityModelInference}
+	return &gateway.ExecutionGrant{Capabilities: capabilities,
+		Execution: gateway.Reference{Backend: gateway.BackendDocker, Name: execution, UID: execution},
+		Policy: gateway.PolicySnapshot{Name: "fixture", Spec: api.AgentPolicySpec{AllowedCapabilities: capabilities,
+			Budgets: map[api.CapabilityKind]api.EndpointBudget{api.CapabilityModelInference: {MaxUnits: 1 << 40}}}},
+		Template: gateway.TemplateSnapshot{Name: "fixture"}}
 }
 
 // codexSignInFile is an invented ChatGPT sign-in.
@@ -636,4 +653,67 @@ func TestStockCodexRemoteControlWaitsForTheSignIn(t *testing.T) {
 	}
 	write(t, filepath.Join(store, "auth.json"), codexSignInFile())
 	expectPairing(t, switchOn(t, visit.s))
+}
+
+// A photo that the person sends from the phone reaches the model, also one of
+// a phone camera's size.
+func TestStockCodexTakesPhotosFromAPhone(t *testing.T) {
+	v, store := newCodexVendor(), testutil.PrivateDir(t)
+	write(t, filepath.Join(store, "auth.json"), codexSignInFile())
+	v.on.Store(true)
+	visit := codexRemoteVisit(t, v, store, nil, true)
+	expectPairing(t, switchOn(t, visit.s))
+	visit.submit(t, "TERMINAL_ONE")
+	visit.awaitTurns(t, "completed")
+	ends, thread := "completed", ""
+	for i, side := range []int{300, 2000} {
+		photo := codexPhoto(t, side)
+		t.Logf("a photo of %d bytes as a data URL", len(photo))
+		thread = v.prompt(t, fmt.Sprint("PHONE_PHOTO_", i), map[string]any{"type": "image", "url": photo})
+		ends += " completed"
+		visit.awaitTurns(t, ends)
+		v.mu.Lock()
+		images, largest := v.images, v.largest
+		v.mu.Unlock()
+		t.Logf("the model got %d photos in %d bytes", images, largest)
+		if images != i+1 {
+			t.Errorf("photo %d: the model got %d photos", i+1, images)
+		}
+	}
+	big := map[string]any{"type": "image", "url": codexPhoto(t, 2000)}
+	p := v.phone
+	ended := func() int { return len(turnEnds(visit.home)) }
+	ask := func(text string, more ...any) {
+		n := ended()
+		_, err := p.call("turn/start", map[string]any{codexThreadID: thread, "input": append([]any{map[string]any{"type": "text", "text": text}}, more...)})
+		testutil.Eventually(30*time.Second, func() bool { return ended() > n })
+		v.mu.Lock()
+		t.Logf("ASK %s err %v: turns %q; prompts %q; images %d", text, err, turnEnds(visit.home), v.prompts, v.images)
+		v.mu.Unlock()
+		t.Logf("SHOWN %s", harness.NativeExitOutput(visit.s.native.Tail(6<<10), 30))
+	}
+	ask("SEVEN", big, big, big, big, big, big, big)
+	ask("AFTER")
+	r, err := p.call("thread/compact/start", map[string]any{codexThreadID: thread})
+	t.Logf("compact %s %v", r, err)
+	testutil.Eventually(30*time.Second, func() bool { return ended() > 9 })
+	ask("AFTER_COMPACT")
+	r, err = p.call("thread/rollback", map[string]any{codexThreadID: thread, "numTurns": 4})
+	t.Logf("rollback %.300s %v", r, err)
+	ask("AFTER_ROLLBACK")
+}
+
+// codexPhoto is a data URL of a noisy JPEG of side by side pixels.
+func codexPhoto(t *testing.T, side int) string {
+	t.Helper()
+	picture := image.NewRGBA(image.Rect(0, 0, side, side))
+	random := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // a picture.
+	for i := range picture.Pix {
+		picture.Pix[i] = byte(random.Uint32())
+	}
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, picture, &jpeg.Options{Quality: 60}); err != nil {
+		t.Fatal(err)
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(data.Bytes())
 }

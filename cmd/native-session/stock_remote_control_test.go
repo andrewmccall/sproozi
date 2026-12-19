@@ -90,6 +90,8 @@ type vendorFixture struct {
 	linked atomic.Int32
 	// login is the next visit's login sync; nil starts it without a store.
 	login *loginSync
+	// sizes are the sizes of the model calls.
+	sizes []int
 	// profile, when set, holds back who is signed in until it closes.
 	profile chan struct{}
 }
@@ -296,6 +298,9 @@ func (v *vendorFixture) model(w http.ResponseWriter, r *http.Request, body []byt
 			}
 		}
 		v.note(&v.prompts, last)
+		v.mu.Lock()
+		v.sizes = append(v.sizes, len(body))
+		v.mu.Unlock()
 		if strings.Contains(last, slowPrompt) {
 			select {
 			case <-v.release:
@@ -318,9 +323,9 @@ func vendorGateway(t *testing.T, v *vendorFixture) (string, string) {
 	upstream := httptest.NewServer(v)
 	t.Cleanup(func() { upstream.CloseClientConnections(); upstream.Close() })
 	provider, _ := modelgateway.ProviderFor(modelgateway.ProviderAnthropic)
-	grant := &gateway.ExecutionGrant{Execution: gateway.Reference{UID: "stock-remote"}}
+	grant := modelGrant("stock-remote")
 	logs := audit.NewLogger(io.Discard)
-	routes := map[string]http.Handler{}
+	routes := gateway.Dispatcher{}
 	relay := provider.SignInRelay(http.DefaultClient, logs)
 	relay.UpstreamURL = upstream.URL
 	for _, served := range provider.Routes(modelauth.Workload{}, modelgateway.RouteConfig{
@@ -332,7 +337,7 @@ func vendorGateway(t *testing.T, v *vendorFixture) (string, string) {
 			}
 			return modelgateway.RemoteOffered
 		}}) {
-		routes[served.Authority] = served.Route.Handler
+		routes[served.Authority] = modelRoute(served.Route, logs)
 	}
 	now := time.Now()
 	ca, err := pki.NewCA("fixture", now, 24*time.Hour)
@@ -351,23 +356,19 @@ func vendorGateway(t *testing.T, v *vendorFixture) (string, string) {
 	if err = os.WriteFile(file, ca.Certificate, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	inspect := func(conn net.Conn, authority string, handler http.Handler) {
+	inspect := func(conn net.Conn, authority string) {
 		defer func() { _ = conn.Close() }()
 		// One connection is served at a time, each request in turn.
 		server := &http.Server{ReadHeaderTimeout: time.Minute, Handler: http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				recorder := &statusWriter{ResponseWriter: w}
-				if authority == modelgateway.AnthropicAuthority && r.URL.Path == "/v1/messages" {
-					// The fixture's model call needs no budget or pricing.
-					v.ServeHTTP(w, r)
-					return
-				}
+				r.Host = authority
 				if v.changed.Load() && r.URL.Path == "/v1/code/sessions" {
 					body, _ := io.ReadAll(r.Body)
 					body = append([]byte(`{"environment_id":"env_01Other",`), body[1:]...)
 					r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 				}
-				handler.ServeHTTP(recorder, r.WithContext(gateway.WithIdentity(r.Context(), grant)))
+				routes.ServeHTTP(recorder, r.WithContext(gateway.WithIdentity(r.Context(), grant)))
 				if recorder.status >= 400 {
 					v.note(&v.other, fmt.Sprintf("%s %s: %d", r.Method, r.URL.Path, recorder.status))
 				}
@@ -383,8 +384,7 @@ func vendorGateway(t *testing.T, v *vendorFixture) (string, string) {
 		<-ended
 	}
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler := routes[r.Host]
-		if r.Method != http.MethodConnect || handler == nil {
+		if r.Method != http.MethodConnect || routes[r.Host].Handler == nil {
 			v.note(&v.other, r.Method+" "+r.Host)
 			http.Error(w, "no route", http.StatusForbidden)
 			return
@@ -394,7 +394,7 @@ func vendorGateway(t *testing.T, v *vendorFixture) (string, string) {
 			return
 		}
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\n\r\n")
-		inspect(&bufferedConnection{Conn: conn, reader: buffered.Reader}, r.Host, handler)
+		inspect(&bufferedConnection{Conn: conn, reader: buffered.Reader}, r.Host)
 	}))
 	t.Cleanup(proxy.Close)
 	return proxy.URL, file
@@ -1064,4 +1064,51 @@ func halfTypedCommandComesBack(t *testing.T) {
 		t.Fatalf("the model was asked %q", v.prompts)
 	}
 	v.on.Store(false)
+}
+
+// EXPLORE
+func TestStockClaudeTakesPhotosFromAPhone(t *testing.T) {
+	stockClients(t)
+	if _, err := os.Stat("/usr/local/bin/native-session"); err != nil {
+		t.Skip("no native-session for the launch's hooks: run in the agent image")
+	}
+	v, visit := startRemote(t, true)
+	visit.awaitRemote(t, harness.RemoteOn)
+	eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
+	_, data, _ := strings.Cut(codexPhoto(t, 2000), ",")
+	photo := map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/jpeg", "data": data}}
+	told := func() []string {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		var results []string
+		for _, event := range v.told {
+			if strings.Contains(event, `"type":"result"`) {
+				results = append(results, event)
+			}
+		}
+		return results
+	}
+	ask := func(text string, n int) {
+		content := []any{map[string]any{"type": "text", "text": text}}
+		for range n {
+			content = append(content, photo)
+		}
+		before := len(told())
+		v.phoneSends(content, nil)
+		testutil.Eventually(40*time.Second, func() bool { return len(told()) > before && v.processed() })
+		waitQuiet(t, visit.s.native)
+		v.mu.Lock()
+		images := []int{}
+		for _, p := range v.prompts {
+			images = append(images, strings.Count(p, `"type":"image"`))
+		}
+		t.Logf("ASK %s: turns %d; images %v last %.300s; calls %v; refused %q", text, completedTurns(visit.home), images, v.prompts[max(0, len(v.prompts)-1)], v.sizes, v.other)
+		v.mu.Unlock()
+		t.Logf("SHOWN %s", harness.NativeExitOutput(visit.s.native.Tail(6<<10), 30))
+	}
+	ask("ONE", 1)
+	ask("SEVEN", 7)
+	ask("SEVEN_MORE", 7)
+	ask("AFTER", 0)
+	ask("AFTER_2", 0)
 }
