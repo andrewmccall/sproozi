@@ -313,6 +313,6 @@ func detachedLine(id, flags string) string {
 	if flags != "" {
 		short += " " + flags
 	}
-	return fmt.Sprintf("Left session %s. Back to it: sproozi attach %s   Stop it: sproozi stop %s   List: sproozi ls",
-		id, short, short)
+	return fmt.Sprintf("Left session %s. Back to it: sproozi attach %s   Stop it: sproozi stop %s   List: %s",
+		id, short, short, strings.TrimSpace("sproozi ls "+flags))
 }

@@ -155,7 +155,7 @@ submit it; without `--context`, the `sproozi` context is used:
 
 ```sh
 sproozi run --remote --harness codex --repository sproozi --task-file task.txt
-sproozi sessions
+sproozi sessions --remote
 sproozi status ID --remote
 ```
 
@@ -175,7 +175,8 @@ pulled or silently interpreted as stopped; the executor retries them by itself,
 and `recover` retries at once. The [command reference](../reference/session-commands.md#status-and-listing-output)
 lists every remote phase.
 
-`sessions --json` returns one labelled catalogue. Check `executors` for
+`sessions` without `--remote` lists this machine's sessions as well, and needs
+an installation here. `sessions --json` returns one labelled catalogue. Check `executors` for
 unavailable owners and `truncated` for omitted results; a stopped local service
 does not hide the cluster's rows. The [command reference](../reference/session-commands.md)
 explains owner selection, JSON fields and safe error categories.
@@ -257,7 +258,7 @@ with the same context:
 
 ```sh
 sproozi attach 3f2b8c1e --remote
-sproozi sessions
+sproozi sessions --remote
 ```
 
 Stop it after the agent's current turn; the executor keeps the conversation
@@ -359,7 +360,9 @@ Resume opens the real native TUI with the same harness conversation ID (`threadI
 Git history, index, staged/unstaged changes and selected files. Its new deadline,
 allowances and gateway identity come from current home approval. Earlier receipts
 remain unchanged. `--detach` starts without attaching; `sproozi attach ID`
-reconnects, and Ctrl-] detaches without stopping work.
+reconnects, and Ctrl-] detaches without stopping work. To bring the agent's
+commits and files into your own repository, [copy them
+out](local-sessions.md#copy-a-sessions-work-into-your-repository).
 
 After reviewing and changing the work, use
 `sproozi stop ID --config FILE` to wait for the current

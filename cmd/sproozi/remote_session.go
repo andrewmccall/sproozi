@@ -339,6 +339,9 @@ func (q *options) resumeRemote(ctx context.Context, target remoteTarget) error {
 // pullFinishedHere checked this machine's service: once removed, the cluster
 // can no longer answer a claim the service repeats.
 func (q *options) removeRemote(ctx context.Context, target remoteTarget) error {
+	if err := q.confirmRemoteRemoval(ctx, target); err != nil {
+		return err
+	}
 	removal, err := target.Client.Remove(ctx, q.id, false)
 	var remote *profile.RemoteError
 	if errors.As(err, &remote) && remote.Code == profile.CodeConflict {

@@ -57,6 +57,9 @@ Corrected 2026-11-16: the surface has grown. `run` takes `--login NAME` (ADR
 which starts an interactive session (ADR 0057; `cmd/sproozi/commands.go`,
 `cmd/sproozi/remote_session.go`).
 
+Corrected 2026-12-19: help lists `recover` under Sessions. Guides use it, so a
+reader looked for it there. `service run` stays unlisted.
+
 ### Conventions
 
 - **IDs.** Any unique prefix of a session ID works; lists show 8 characters.
@@ -110,6 +113,18 @@ runs under a separate content lock, which operations hold only while they
 write content and while they release an execution
 ([ADR 0057](0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md),
 section 12).
+
+Amended 2026-12-19: in a terminal, `rm` asks before it deletes a `retained` or
+`failed` session whose stop kept a checkpoint, here or with `--remote`. The
+question says the work may exist nowhere else and links the way to copy it
+out; the default answer is no. No command returns work to the user, so `rm`
+deleted the only copy with nothing said. Sproozi cannot tell whether the work
+was copied out, so it asks each time. It does not ask for a cancelled session,
+which nothing can resume, one whose stop kept nothing, or a cluster's record
+of a pulled session. `--yes`, `--json` and a missing terminal skip the
+question, so scripts behave as before. Rejected: a line after the deletion,
+which comes too late; a refusal without `--yes`, which breaks every script;
+and a warning on standard error in scripts, which nobody reads in time.
 
 ### Remote seam
 

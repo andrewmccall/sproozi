@@ -27,7 +27,8 @@ usage, a short description and one line per flag. An unknown help topic fails.
 | Sessions | `stop ID` | Stop after the agent's current turn and keep the work. With `--remote`, a session in a cluster. |
 | Sessions | `resume ID [-- AGENT ARGS]` | Continue a stopped session where it left off, with a new deadline and allowance. With `--remote`, a session in a cluster, which takes no agent arguments. |
 | Sessions | `cancel ID` | Stop now, discarding the agent's current turn. Cancelling a cancelled session succeeds. |
-| Sessions | `rm ID` | Delete a stopped or cancelled session and its saved work. With `--remote`, a session in a cluster, also a pulled one. |
+| Sessions | `rm ID` | Delete a stopped or cancelled session and its saved work, after a question in a terminal. With `--remote`, a session in a cluster, also a pulled one. |
+| Sessions | `recover ID` | Finish a start, stop, move or cancel that was interrupted; error messages name it when it applies. With `--remote`, a session in a cluster. |
 | Remote | `move ID --local\|--remote` | Move a running session after its current turn: `--local` brings it to this machine, `--remote` sends it to a cluster. |
 | Remote | `pull ID` | Bring a stopped session from a cluster to this machine; `resume` then continues it. |
 | Setup | `init` | Set up this machine: image, network, certificates, provider key and service. Run again to add an agent with `--harness` or to repair. |
@@ -38,9 +39,8 @@ usage, a short description and one line per flag. An unknown help topic fails.
 | Setup | `certificates status\|renew\|rotate-ca\|replace-ca` | Show or maintain this machine's certificate authority. |
 | Setup | `version`, `-v`, `--version` | Show the version and the release's agent image. |
 
-Two commands are not listed in help: `recover ID` finishes an operation that
-was interrupted (error messages name it when it applies), and `service run`
-runs the service in the foreground, which `service start` does for you.
+Help does not list `service run`, which runs the service in the foreground;
+`service start` does that for you.
 
 ## Conventions
 
@@ -101,7 +101,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `stop` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
 | `resume` | `--detach`, `--allow-clipboard`, `--max-duration`, `--remote`, `--context`, `--namespace`, `--json`, `--root` |
 | `cancel` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
-| `rm` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
+| `rm` | `--yes`, `--remote`, `--context`, `--namespace`, `--json`, `--root` |
 | `move` | `--local`, `--remote`, `--context`, `--namespace`, `--json`, `--root` |
 | `pull` | `--context`, `--namespace`, `--json`, `--root` |
 | `recover` | `--remote`, `--context`, `--namespace`, `--json`, `--root` |
@@ -123,7 +123,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `--max-duration DURATION\|none` | How long this run or resume may last, such as `8h`, or `none` for no deadline. Without it, a session uses its own earlier choice, else `maxDuration` in `config.json`, else no deadline. A session keeps the choice for later resumes. For `run --remote`, the cluster's `maxDuration` caps it and refuses `none`; without it the cluster's `maxDuration` applies, or no deadline when the cluster sets none. A service or remote executor older than this flag refuses it and starts nothing. |
 | `--remote` | Work in a cluster: `run --remote` starts an [interactive session](#interactive-sessions-in-a-cluster) there, or with `--task` or `--task-file` submits a task (a task takes no `PATH` or `--detach`); either needs `--repository` or `--project` and takes no `--login` or agent arguments. `move --remote` sends the session there; `sessions`, `status`, `attach`, `stop`, `resume`, `cancel` and `recover` with `--remote` read or act on the cluster's sessions only. Implied by `--context` or `--namespace`. |
 | `--context NAME` | The cluster, as a kubeconfig context name or a kubeconfig file. Default: the context named `sproozi`. See [Remote commands](#remote-commands). |
-| `--namespace NS` | Namespace of the remote executor. Default: the context's namespace, else `default`. |
+| `--namespace NS` | Namespace of the remote executor, such as `sproozi-sessions`, not the `sproozi-system` namespace Sproozi is installed in. Default: the context's namespace, else `default`. |
 | `--task TEXT`, `--task-file FILE` | Task for a remote run to complete, inline or from a UTF-8 file of at most 16 KiB. Choose one. Without either, a remote run is interactive. |
 | `--repository NAME`, `--project ID` | Approved repository and [project](projects-and-revisions.md) for a remote run; one is required. They set what the session belongs to and its allowances, and the workspace it starts from unless `run` uploads `PATH`. `sessions --project` lists only that project's sessions. |
 | `--local` | Move the session to this machine. `move` needs `--local` or `--remote`. |
@@ -142,6 +142,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `--timeout DURATION` | Limit for `init`; default 30 minutes. |
 | `--check-provider` | Make `doctor` ask each provider to check its key (lists models only). |
 | `--leave-running` | Stop the service even while sessions run; they keep running until their deadline, or until stopped when they have none. |
+| `--yes` | Make `rm` delete without asking. |
 | `--json` | Print JSON instead of text. |
 
 Scripts and hand-written administrator setups may also use flags that help
@@ -425,7 +426,18 @@ know nothing runs from it.
 `rm ID` deletes a `retained`, `failed` or `cancelled` session: its record, its executions'
 journals, and the saved workspaces, checkpoints and profiles no other session
 uses. It keeps the accounting and grant records, and the service's record of
-each finished container. Besides the replies in the table above, it refuses:
+each finished container.
+
+In a terminal, `rm` of a `retained` or `failed` session whose stop kept a
+checkpoint, here or with `--remote`, first prints `The commits and files of
+session ID may exist nowhere else, and deleting them cannot be undone.`, links
+[the way to copy them out](../guides/local-sessions.md#copy-a-sessions-work-into-your-repository)
+and asks `Delete session ID? [y/N]`. Any answer but `y` or `yes` deletes
+nothing, prints `error: session ID was not deleted` and exits 1. Sproozi can't
+tell whether you copied the work, so it asks either way. `--yes`, `--json`, or
+standard input or standard error that is not a terminal skips the question.
+
+Besides the replies in the table above, `rm` refuses:
 
 | Reply | Cause | Run |
 | --- | --- | --- |
@@ -541,6 +553,11 @@ session, no command removes the `importing` copy: it stays until you
 [discard every local session](local-installation.md#refused-placement-records)
 by deleting `state/`.
 
+On a machine with the `sproozi` context and no installation, a command about
+existing sessions given without `--remote` fails with `no Sproozi installation
+at DIR; add --remote for the sessions of the cluster your "sproozi" context
+reaches, ...`. Remote commands need no installation.
+
 `sessions` without `--remote` lists this machine and, when the `sproozi`
 context exists, its cluster; an unreachable cluster is reported by its context
 on standard error. A remote `status` prints the session's phase, problem and its untrusted final text;
@@ -585,7 +602,7 @@ While the session starts, `run` and `attach` print `Waiting for session ID to
 start in cluster NAME; Ctrl-C stops waiting and leaves it starting`, then
 attach. `Ctrl-]` detaches and leaves the session running; the CLI prints
 `Left session ID. Back to it: sproozi attach ID --remote   Stop it: sproozi
-stop ID --remote   List: sproozi ls`. The suggested commands repeat
+stop ID --remote   List: sproozi ls --remote`. The suggested commands repeat
 `--context` and `--namespace` when you gave them. The terminal behaves as on
 this machine: raw mode, resizing and output replay after reconnecting, within
 the executor's per-attachment bounds of 8 MiB of input and 64 MiB of output.

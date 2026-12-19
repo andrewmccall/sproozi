@@ -65,6 +65,7 @@ type options struct {
 	json               bool
 	leaveRunning       bool
 	checkProvider      bool
+	yes                bool
 	detach, remote     bool
 	allowClipboard     bool
 	local              bool
@@ -145,7 +146,7 @@ func parse(args []string) (options, error) {
 	q.signIn, q.token, q.chatgpt = boolean("sign-in"), boolean("token"), boolean("chatgpt")
 	q.noService, q.json, q.leaveRunning = boolean("no-service"), boolean("json"), boolean("leave-running")
 	q.checkProvider, q.detach = boolean("check-provider"), boolean("detach")
-	q.allowClipboard = boolean("allow-clipboard")
+	q.allowClipboard, q.yes = boolean("allow-clipboard"), boolean("yes")
 	q.remote = boolean("remote") || q.context != "" || q.namespace != ""
 	if err = q.takePositionals(positionals); err != nil {
 		return options{}, err
@@ -240,7 +241,7 @@ func (q *options) takePositionals(positionals []string) error {
 		return usagef("%s: unexpected argument %q; usage: %s", c.name, positionals[0], c.usageLine())
 	}
 	if c.session && q.id == "" {
-		return usagef("%s needs a session ID; usage: %s (\"sproozi ls\" lists them)", c.name, c.usageLine())
+		return usagef("%s needs a session ID; usage: %s (\"%s\" lists them)", c.name, c.usageLine(), q.listCommand())
 	}
 	return nil
 }
@@ -248,7 +249,8 @@ func (q *options) takePositionals(positionals []string) error {
 // validate checks flag values and combinations before anything is read or sent.
 func (q *options) validate(str func(string) string) error {
 	if q.id != "" && !validIDPrefix(q.id) {
-		return usagef("%q is not a session ID; give the ID, or its first characters, as \"sproozi ls\" shows it", q.id)
+		return usagef("%q is not a session ID; give the ID, or its first characters, as \"%s\" shows it", q.id,
+			q.listCommand())
 	}
 	if q.operation != "" && !work.CanonicalID(q.operation) {
 		return usagef("--operation %q is not a UUID", q.operation)

@@ -6,8 +6,15 @@ Status: deferred
 
 `sproozi run` copies a repository into a managed workspace, and the agent
 works on that copy. Your own directory is never changed. There is no command
-that shows what the agent changed or brings those changes back, so today you
-have to ask the agent to push them somewhere.
+that shows what the agent changed or brings those changes back. Asking the
+agent to push them fails in a default local installation, whose gateway
+allows model calls only.
+
+Today you [copy the work out by hand](../../guides/local-sessions.md#copy-a-sessions-work-into-your-repository):
+a Git bundle made in the running session's container, fetched into your
+repository as remote-tracking branches. It needs a running session on this
+machine, and several commands. `sproozi rm` asks before it deletes work that
+was never copied out, because it cannot tell whether it was.
 
 ## Desired behaviour
 
