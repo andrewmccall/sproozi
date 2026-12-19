@@ -1,9 +1,10 @@
 package model
 
 import (
-	"encoding/json"
+	"bytes"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -30,12 +31,11 @@ func (h *Handler) prepareOpenAI(r *http.Request, body []byte, limits api.Endpoin
 	if r.URL.Path == modelsPath || limits.MaxCostMicros == 0 {
 		return body, nil
 	}
-	var request map[string]json.RawMessage
-	if json.Unmarshal(body, &request) != nil || request == nil {
+	if !isObject(body) {
 		return nil, fmt.Errorf("invalid OpenAI request")
 	}
-	var model string
-	if json.Unmarshal(request["model"], &model) != nil || strings.TrimSpace(model) == "" {
+	model := modelField(body)
+	if strings.TrimSpace(model) == "" {
 		return nil, fmt.Errorf("OpenAI model is required for cost-capped inference")
 	}
 	if h.Config.Pricing == nil {
@@ -50,14 +50,23 @@ func (h *Handler) prepareOpenAI(r *http.Request, body []byte, limits api.Endpoin
 			return nil, errPricingUnavailable
 		}
 	}
-	if raw, present := request["service_tier"]; present {
-		var tier string
-		if json.Unmarshal(raw, &tier) != nil || tier != "default" {
+	if raw, present := member(body, serviceTierField); present {
+		if tier, _ := text(raw); tier != "default" {
 			return nil, fmt.Errorf("OpenAI cost-capped inference requires the default service tier")
 		}
 	}
 	// Omission defaults to the project's configured tier upstream. The retained
 	// table supplies standard token prices, so select the standard tier explicitly.
-	request["service_tier"] = json.RawMessage(`"default"`)
-	return json.Marshal(request)
+	return withServiceTier(body, "default"), nil
+}
+
+// withServiceTier states tier in a request that omits service_tier. A
+// request that carries the field is returned as it is: the caller has
+// checked that it names the same tier.
+func withServiceTier(body []byte, tier string) []byte {
+	if _, present := member(body, serviceTierField); present {
+		return body
+	}
+	members := bytes.IndexByte(body, '{') + 1
+	return slices.Concat(body[:members], []byte(`"`+serviceTierField+`":"`+tier+`",`), body[members:])
 }

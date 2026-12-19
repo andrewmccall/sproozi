@@ -559,6 +559,12 @@ func gzipped(text string) string {
 	return b.String()
 }
 
+// ownSignIn and forwardSignIn run a case with the harness's own provider
+// sign-in, under which the provider's answers are relayed as read.
+var ownSignIn = map[string]string{"Authorization": "Bearer harness-fixture-token"}
+
+func forwardSignIn(_ *caseRun, c *model.HandlerConfig) { c.ProviderAuth = modelauth.Workload{} }
+
 const (
 	chatPath       = testChatCompletionsPath
 	chatBody       = `{"model":"test","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`
@@ -925,8 +931,10 @@ func TestModelOutcomesAreRecorded(t *testing.T) {
 		{name: "row 17/anthropic first flush failed", anthropic: true, body: messagesBody, failFlush: true},
 		{name: "row 18/anthropic JSON relay write failed after the whole body", anthropic: true, body: messagesBody, failWrite: true},
 		{name: "row 18/openai JSON relay write failed before the whole body (estimate)", path: chatPath, body: chatBody,
+			header: ownSignIn, config: forwardSignIn,
 			failAfter: 1, client: respond(http.StatusOK, "application/json", largeJSON[:40<<10])},
 		{name: "row 18/openai JSON relay write failed past the parse bound (reservation)", path: chatPath, body: chatBody,
+			header: ownSignIn, config: forwardSignIn,
 			failAfter: 8 << 20, client: respond(http.StatusOK, "application/json", largeJSON)},
 		{name: "row 19/openai stream relay write failed", path: testResponsesPath, body: responsesStreamRequest,
 			failWrite: true, client: respond(http.StatusOK, eventStream, responsesStream)},
@@ -965,6 +973,7 @@ func TestModelOutcomesAreRecorded(t *testing.T) {
 			body: responsesStreamRequest, failAfter: len(responsesStream),
 			client: respond(http.StatusOK, eventStream, responsesStream+padding)},
 		{name: "row 23/openai write after the terminal event failed, later read", path: testResponsesPath,
+			header: ownSignIn, config: forwardSignIn,
 			body: responsesStreamRequest, failAfter: 32 << 10,
 			client: respond(http.StatusOK, eventStream, responsesStream+padding)},
 		{name: "row 23/openai responses failed", path: testResponsesPath, body: responsesStreamRequest,
@@ -1018,7 +1027,9 @@ func TestModelOutcomesAreRecorded(t *testing.T) {
 				run.writer.waitFor(t, `"end_turn"`)
 				run.cancel()
 			}},
+		// With the harness's own sign-in a JSON answer is relayed as read.
 		{name: "row 26/openai partial JSON, workload left (estimate)", path: chatPath, body: chatBody,
+			header: ownSignIn, config: forwardSignIn,
 			client: pipeClient("application/json", &pipe),
 			drive: func(run *caseRun) {
 				send(run, `{"id":"chatcmpl-1",`)

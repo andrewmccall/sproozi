@@ -39,7 +39,7 @@ func (p providerProtocol) newStream(path, contentType string) (eventStream, erro
 // eventStream reads one protocol's streamed response a frame at a time, so
 // the gateway can relay each frame as it arrives. It is all of a streamed
 // call that differs by protocol: framing, the terminal event, its usage,
-// the usage reported before it, and the error event the gateway writes.
+// the usage reported before it, and the error events the gateway writes.
 // Each protocol keeps its own usage shape: OpenAI's cached tokens are a
 // subset of its input, Anthropic's categories are disjoint.
 type eventStream interface {
@@ -59,6 +59,10 @@ type eventStream interface {
 	reported() (usage anthropicUsage, input, finalOutput bool)
 	// cutEvent is the error event that ends a stream cut at its reservation.
 	cutEvent() string
+	// errorEvent is the error event a workload receives in place of the
+	// provider's under a gateway-held credential, or in place of one the
+	// gateway cannot read, which is nil.
+	errorEvent(provider []byte) []byte
 }
 
 func (s *anthropicStream) visibleBytes() int64 { return s.visible }

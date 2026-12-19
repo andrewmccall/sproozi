@@ -1,7 +1,6 @@
 package model
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 )
@@ -19,21 +18,20 @@ func validateChatGPTRequest(r *http.Request, body []byte, maxCostMicros int64) e
 	if r.URL.Path != responsesPath || r.Method != http.MethodPost {
 		return errors.New("ChatGPT plan usage supports only Responses inference and model discovery")
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil {
+	if !isObject(body) {
 		return errors.New("invalid ChatGPT Responses request")
 	}
-	if string(fields["store"]) != "false" || string(fields["stream"]) != "true" {
+	store, _ := member(body, "store")
+	if stream, _ := member(body, "stream"); string(store) != "false" || string(stream) != "true" {
 		return errors.New("ChatGPT Responses requires store:false and stream:true")
 	}
-	var input []json.RawMessage
-	if json.Unmarshal(fields["input"], &input) != nil || input == nil {
+	if input, _ := member(body, "input"); len(input) == 0 || input[0] != '[' {
 		return errors.New("ChatGPT Responses requires an input array")
 	}
 	for _, key := range []string{"background", "conversation", "max_output_tokens", "max_tool_calls",
 		"metadata", "moderation", "multi_agent", promptField, "prompt_cache_retention", "safety_identifier",
 		"temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id"} {
-		if _, ok := fields[key]; ok {
+		if _, ok := member(body, key); ok {
 			return errors.New("ChatGPT Responses request contains an unsupported field")
 		}
 	}

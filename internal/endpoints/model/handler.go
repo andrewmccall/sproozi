@@ -41,9 +41,11 @@ import (
 )
 
 const (
-	modelsPath     = "/v1/models"
-	errorEventType = "error"
-	jsonMediaType  = "application/json"
+	modelsPath       = "/v1/models"
+	errorEventType   = "error"
+	serviceTierField = "service_tier"
+	errorField       = "error"
+	jsonMediaType    = "application/json"
 )
 
 const maxModelBodyBytes = 1 << 20
@@ -470,7 +472,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 
 // relayWhole answers with a provider error or model discovery, which are
 // small and carry no model output, so they are read and relayed whole. An
-// Anthropic provider's error is replaced, not relayed.
+// Anthropic provider's error is replaced, not relayed, and under a
+// gateway-held credential an OpenAI provider's keeps only the fields a client
+// acts on (provider_error.go).
 func (h *Handler) relayWhole(w http.ResponseWriter, r *http.Request, e audit.Event, resp *http.Response,
 	diagnostic *ResponseDiagnostic, credential string, limits sprooziv1alpha1.EndpointBudget,
 ) {
@@ -494,6 +498,11 @@ func (h *Handler) relayWhole(w http.ResponseWriter, r *http.Request, e audit.Eve
 		return
 	}
 	h.copyResponseHeaders(w.Header(), resp.Header)
+	if h.withholds() && (resp.StatusCode < 200 || resp.StatusCode > 299) {
+		body = withholdAnswer(body)
+		w.Header().Set("Content-Type", jsonMediaType)
+		w.Header().Del("Content-Encoding")
+	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(body)
 	h.auditModelSuccess(r.Context(), e, resp.StatusCode, 0, budget.FromContext(r.Context()), limits)
@@ -515,13 +524,16 @@ var deniedResponseHeaders = map[string]bool{
 
 // copyResponseHeaders relays the provider's response headers to the sandbox:
 // only Content-Type and Request-Id on the Messages protocol, and all but
-// deniedResponseHeaders on the OpenAI protocol.
+// deniedResponseHeaders on the OpenAI protocol. Under a gateway-held
+// credential it also drops X-Error-Json, which repeats the provider's error,
+// and Content-Length, which a replaced error would make wrong.
 func (h *Handler) copyResponseHeaders(target, source http.Header) {
 	for k, vv := range source {
 		if h.protocol == anthropicProtocol && !strings.EqualFold(k, "Content-Type") && !strings.EqualFold(k, "Request-ID") {
 			continue
 		}
-		if deniedResponseHeaders[http.CanonicalHeaderKey(k)] {
+		name := http.CanonicalHeaderKey(k)
+		if deniedResponseHeaders[name] || h.withholds() && (name == "X-Error-Json" || name == "Content-Length") {
 			continue
 		}
 		for _, v := range vv {
@@ -546,13 +558,12 @@ func invalidTokenUsage(
 // cannot read as an integer bounds nothing, so the call reserves all
 // remaining capacity.
 func requestTokenEstimate(body []byte, fields []string) (estimate int64, field string) {
-	var request map[string]json.RawMessage
-	if err := json.Unmarshal(body, &request); err != nil {
+	if !isObject(body) {
 		return 0, ""
 	}
 	for _, name := range fields {
-		raw, present := request[name]
-		if !present || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		raw, _ := member(body, name)
+		if absent(raw) {
 			continue
 		}
 		var bound int64
@@ -589,8 +600,7 @@ func unambiguousJSON(body []byte) error {
 	if !json.Valid(body) {
 		return errInvalidJSON
 	}
-	var object map[string]json.RawMessage
-	if json.Unmarshal(body, &object) != nil || object == nil {
+	if !isObject(body) {
 		return errNotObject
 	}
 	return nil
@@ -612,9 +622,9 @@ const (
 // array elements, that the checks decode from it.
 var inspectedChildren = map[inspectedObject]map[string]inspectedObject{
 	inspectedRequest: {messagesField: inspectedMessage, systemField: inspectedBlock, "tools": inspectedBlock,
-		"cache_control": inspectedCacheControl},
+		cacheControlField: inspectedCacheControl},
 	inspectedMessage: {contentField: inspectedBlock},
-	inspectedBlock:   {"cache_control": inspectedCacheControl, "content": inspectedBlock},
+	inspectedBlock:   {cacheControlField: inspectedCacheControl, "content": inspectedBlock},
 }
 
 func inspectJSONValue(decoder *json.Decoder, kind inspectedObject, depth int) error {
@@ -636,7 +646,7 @@ func inspectJSONValue(decoder *json.Decoder, kind inspectedObject, depth int) er
 	if !ok {
 		return nil
 	}
-	keys, folded := map[string]bool{}, map[string]bool{}
+	keys := map[string]struct{}{}
 	for decoder.More() {
 		child := kind // array elements share the array's kind
 		if delimiter == '{' {
@@ -646,10 +656,13 @@ func inspectJSONValue(decoder *json.Decoder, kind inspectedObject, depth int) er
 			}
 			key := token.(string)
 			fold := strings.ToLower(strings.ToUpper(key))
-			if keys[key] || kind != opaqueContent && folded[fold] {
+			if kind != opaqueContent {
+				key = fold // equal keys fold alike, so this refuses them too
+			}
+			if _, duplicate := keys[key]; duplicate {
 				return errDuplicateKey
 			}
-			keys[key], folded[fold] = true, true
+			keys[key] = struct{}{}
 			// Struct decoding selects the field regardless of case.
 			child = inspectedChildren[kind][fold]
 		}
@@ -718,7 +731,7 @@ func (h *Handler) writeError(w http.ResponseWriter, status int, message, errType
 	w.Header().Set("Content-Type", jsonMediaType)
 	w.WriteHeader(status)
 	if h.protocol == anthropicProtocol {
-		_ = json.NewEncoder(w).Encode(map[string]any{typeField: errorEventType, "error": map[string]string{typeField: errType, "message": message}})
+		_ = json.NewEncoder(w).Encode(map[string]any{typeField: errorEventType, errorField: map[string]string{typeField: errType, "message": message}})
 		return
 	}
 	_ = json.NewEncoder(w).Encode(openAIErrorBody{
@@ -733,27 +746,29 @@ func (h *Handler) prepareAnthropic(r *http.Request, body []byte, limits sprooziv
 	if limits.MaxCostMicros == 0 {
 		return body, nil
 	}
-	var request map[string]json.RawMessage
-	_ = json.Unmarshal(body, &request)
-	var model string
-	_ = json.Unmarshal(request["model"], &model)
 	if h.Config.Pricing == nil {
 		return nil, errPricingUnavailable
 	}
-	if _, priced := h.Config.Pricing.Models[model]; !priced {
+	if _, priced := h.Config.Pricing.Models[modelField(body)]; !priced {
 		return nil, errPricingUnavailable
 	}
 	// Omitted service_tier defaults to auto upstream. Capped admission uses
 	// only the administrator's standard pricing, never Priority Tier capacity.
-	request["service_tier"] = json.RawMessage(`"standard_only"`)
-	return json.Marshal(request)
+	return withServiceTier(body, "standard_only"), nil
+}
+
+// modelField is the model a request names, or "" when it names none.
+func modelField(body []byte) string {
+	raw, _ := member(body, "model")
+	model, _ := text(raw)
+	return model
 }
 
 // readBody reads and decodes the request body, refusing an unsupported or
 // corrupt encoding, a body past the gateway limit and one the leak guard
 // stopped.
 func (h *Handler) readBody(w http.ResponseWriter, r *http.Request, e audit.Event) ([]byte, bool) {
-	body, err := decodedBody(r, maxModelBodyBytes)
+	body, err := decodedBody(r)
 	switch {
 	case errors.Is(err, errUnsupportedEncoding):
 		h.deny(r.Context(), w, e, http.StatusUnsupportedMediaType,

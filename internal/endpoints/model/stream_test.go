@@ -329,7 +329,8 @@ func TestAnthropicStreamCutBeforeMessageStartChargesRequestBytes(t *testing.T) {
 	}
 }
 
-// The provider's error event still reaches the harness; the call is charged
+// The provider's error event still reaches the harness with its type, and
+// under this gateway-held key with the gateway's message; the call is charged
 // the estimate.
 func TestAnthropicStreamErrorEventRelaysAndChargesEstimate(t *testing.T) {
 	events := fixtureEvents(t, "anthropic-thinking-tool-use.sse")
@@ -343,7 +344,9 @@ func TestAnthropicStreamErrorEventRelaysAndChargesEstimate(t *testing.T) {
 	recorder, cancel, done := g.start("/v1/messages", anthropicStreamRequest)
 	defer cancel()
 	finished(t, done)
-	if !strings.HasSuffix(recorder.String(), failure) {
+	relayed := recorder.String()
+	if last := relayed[strings.LastIndex(relayed, "event: "):]; !strings.HasPrefix(last, "event: error\n") ||
+		!strings.Contains(last, `"type":"overloaded_error"`) || strings.Contains(last, "Overloaded") {
 		t.Fatalf("provider error event was not relayed: %q", recorder.String())
 	}
 	g.settled(t, "estimated", "upstream_error", 160+int64(len("I'll list it.")))
