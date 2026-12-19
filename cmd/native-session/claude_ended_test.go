@@ -19,7 +19,6 @@ const (
 	waitsForClaudeTool  = "a running Claude Code tool to finish"
 	waitsForClaudeInput = "terminal input sent after the last Claude Code turn to settle"
 	waitsForTranscript  = "Claude Code's transcript to settle"
-	claudeStatusBusy    = "busy"
 	// claudeEndedFixtures are transcripts the pinned client wrote.
 	claudeEndedFixtures = "../../internal/harness/testdata/claude-2.1.348-ended/"
 )

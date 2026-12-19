@@ -53,7 +53,10 @@ word remote for it. The constraints are:
   typed for two seconds, holds attached keys back while it types, puts a draft
   aside and waits until it is back, and types nothing while a dialog is open.
   It looks for a dialog again, and for the command in the harness's own menu,
-  immediately before it presses Enter. When the harness isn't
+  immediately before it presses Enter. Claude Code lists its commands as it
+  starts, without remote control when its account's profile comes later. The
+  supervisor waits for the profile and then, between turns, types
+  `/reload-skills` once, which lists them again. When the harness isn't
   signed in, the supervisor waits for the sign-in and then connects.
 - **A stop switches it off first.** The switch goes off before the stop waits
   for the turn, so no new prompt can arrive. A prompt from the phone that

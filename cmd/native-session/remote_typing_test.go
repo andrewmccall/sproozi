@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,8 @@ const (
 	fakeText = "text"
 	// fakeDialog opens a dialog as soon as the menu shows.
 	fakeDialog = "dialog"
+	// fakeLate lists the remote-control command only once it looked again.
+	fakeLate = "late"
 )
 
 // fakeClaude draws what Claude Code 2.1.348 does, as the stock-client test
@@ -33,7 +36,7 @@ func fakeClaude(mode string) {
 	if _, err := term.MakeRaw(int(os.Stdin.Fd())); err != nil {
 		panic(err)
 	}
-	draft, stash, menu, dialog := "", "", false, false
+	draft, stash, menu, dialog, late := "", "", false, false, mode == fakeLate
 	prompt := func() { fmt.Printf("PROMPT<%s>", draft) }
 	keys := make(chan string)
 	go func() {
@@ -78,17 +81,21 @@ func fakeClaude(mode string) {
 					fmt.Print("ANSWERED")
 				case key == "\r":
 					fmt.Printf("SUBMITTED<%s>", draft)
+					if draft == claudeReloadCommand {
+						late = false
+						fmt.Print("Reloaded skills: 18 skills available")
+					}
 					draft, menu = "", false
 					restore = time.After(400 * time.Millisecond)
 				case key == keyStash && (draft != "" || stash != ""):
 					draft, stash = stash, draft
 					prompt()
 				case key == keyBackspace && draft != "":
-					draft = draft[:len(draft)-1]
+					draft, menu = draft[:len(draft)-1], false
 				case len(key) == 1 && key >= " " && key != keyBackspace:
 					draft += key
 				}
-				if draft != claudeRemoteCommand || menu {
+				if menu || fakeOtherMenu(draft, late) {
 					continue
 				}
 				menu = true
@@ -104,6 +111,20 @@ func fakeClaude(mode string) {
 			}
 		}
 	}
+}
+
+// fakeOtherMenu draws the menu for draft, unless that is an offered
+// remote-control command.
+func fakeOtherMenu(draft string, late bool) bool {
+	switch {
+	case draft == claudeReloadCommand:
+		fmt.Printf("❯ %s     Pick up skills added or changed on disk\r\n❯ %s", draft, draft)
+	case draft == claudeRemoteCommand && late:
+		fmt.Printf("No commands match %q\r\n❯ %s", draft, draft)
+	case draft == claudeRemoteCommand:
+		return false
+	}
+	return true
 }
 
 func writeFakeStatus(pid int, status string) {
@@ -181,6 +202,35 @@ func TestConnectingKeepsTheDraftAndTheNextKeys(t *testing.T) {
 			}
 			if !strings.Contains(shown(), "SUBMITTED<"+claudeRemoteCommand+">") {
 				t.Errorf("the command was not submitted: %q", shown())
+			}
+		})
+	}
+}
+
+// A client that learnt too late who is signed in has no remote-control
+// command. It is made to look again, and the draft survives that too.
+func TestConnectingMakesTheClientLookAgain(t *testing.T) {
+	for _, draft := range []string{"", "half a prompt"} {
+		t.Run(draft, func(t *testing.T) {
+			n, press, shown := startFakeClaude(t, fakeLate)
+			if draft != "" {
+				press(draft)
+			}
+			connect := func() error {
+				return n.Compose(func(typist *nativepty.Typist) error { return claudeConnect(t.Context(), typist) })
+			}
+			if err := connect(); !errors.Is(err, errNotOffered) {
+				t.Fatalf("%v: %q", err, shown())
+			}
+			if err := connect(); err != nil {
+				t.Fatalf("the second try: %v: %q", err, shown())
+			}
+			press(" and more\r")
+			for _, want := range []string{"SUBMITTED<" + claudeReloadCommand + ">", "SUBMITTED<" + claudeRemoteCommand + ">",
+				"SUBMITTED<" + draft + " and more>"} {
+				if !testutil.Eventually(5*time.Second, func() bool { return strings.Contains(shown(), want) }) {
+					t.Errorf("want %s: %q", want, shown())
+				}
 			}
 		})
 	}
