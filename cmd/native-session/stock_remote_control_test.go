@@ -75,6 +75,8 @@ type vendorFixture struct {
 	silent atomic.Bool
 	// login is the next visit's login sync; nil starts it without a store.
 	login *loginSync
+	// profile, when set, holds back who is signed in until it closes.
+	profile chan struct{}
 }
 
 func (v *vendorFixture) note(list *[]string, text string) {
@@ -132,6 +134,9 @@ func (v *vendorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/oauth/profile" && v.silent.Load():
 		<-r.Context().Done()
 	case path == "/api/oauth/profile":
+		if v.profile != nil {
+			<-v.profile
+		}
 		answer(200, map[string]any{
 			"account": map[string]any{"uuid": account, "email": "fixture@example.invalid", "full_name": "Fixture",
 				"display_name": "Fixture", "has_claude_max": true, "created_at": "2025-01-01T00:00:00Z"},
@@ -764,6 +769,73 @@ func TestStockClaudeRemoteControlWithAStoredLogin(t *testing.T) {
 func stockFile(name string) string {
 	data, _ := os.ReadFile(name)
 	return string(data)
+}
+
+// Claude Code lists its commands as it starts. When its vendor says only
+// later who is signed in, remote control still connects, without a prompt to
+// the model or a stop of the running turn.
+func TestStockClaudeRemoteControlWithASlowVendor(t *testing.T) {
+	stockClients(t)
+	if _, err := os.Stat("/usr/local/bin/native-session"); err != nil {
+		t.Skip("no native-session for the launch's hooks: run in the agent image")
+	}
+
+	t.Run("a vendor that is slow to say who is signed in", func(t *testing.T) {
+		wait := remoteAccountWait
+		remoteAccountWait = 5 * time.Second
+		t.Cleanup(func() { remoteAccountWait = wait })
+		v := &vendorFixture{events: make(chan string, 4), release: make(chan struct{}), profile: make(chan struct{})}
+		v.on.Store(true)
+		visit := remoteVisit(t, v, testutil.PrivateDir(t), "", true)
+		if status := visit.awaitRemote(t, harness.RemoteFailed); status.Reason != harness.RemoteReasonTimeout {
+			t.Errorf("before it said so: %+v", status)
+		}
+		visit.press(draftPrompt)
+		close(v.profile)
+		visit.awaitRemote(t, harness.RemoteOn)
+		if !shows(claudeReloaded)(visit.s.native.Tail(64 << 10)) {
+			t.Error("the client had the command without looking again: this no longer covers a slow vendor")
+		}
+		if len(v.prompts) != 0 {
+			t.Fatalf("the model was asked %q", v.prompts)
+		}
+		visit.press("\r")
+		eventually(t, "the draft's turn", func() bool { return completedTurns(visit.home) == 1 })
+		if v.asked("") != 1 || v.asked(draftPrompt) != 1 {
+			t.Fatalf("the model was asked %q", v.prompts)
+		}
+		v.on.Store(false)
+		stoppedRemote(t, visit)
+	})
+
+	t.Run("a slow vendor while a turn runs", func(t *testing.T) {
+		v := &vendorFixture{events: make(chan string, 4), release: make(chan struct{}), profile: make(chan struct{})}
+		v.on.Store(true)
+		visit := remoteVisit(t, v, testutil.PrivateDir(t), "", true)
+		waitQuiet(t, visit.s.native)
+		visit.press(slowPrompt)
+		waitQuiet(t, visit.s.native)
+		visit.press("\r")
+		eventually(t, "the turn", func() bool { return v.asked(slowPrompt) == 1 })
+		close(v.profile)
+		visit.press(draftPrompt)
+		eventually(t, "the command's absence", func() bool {
+			visit.s.remoteOn()
+			return shows(claudeRemoteUnknown)(visit.s.native.Tail(64 << 10))
+		})
+		queued := func() bool { return shows(claudeReloadCommand)(visit.s.native.Tail(64 << 10)) }
+		if testutil.Eventually(5*time.Second, queued) || completedTurns(visit.home) != 0 {
+			t.Error("the running turn was interrupted or a command queued behind it")
+		}
+		close(v.release)
+		eventually(t, "the turn's end", func() bool { return completedTurns(visit.home) == 1 })
+		visit.awaitRemote(t, harness.RemoteOn)
+		if v.asked("") != 1 || v.asked(draftPrompt) != 0 {
+			t.Fatalf("the model was asked %q", v.prompts)
+		}
+		v.on.Store(false)
+		stoppedRemote(t, visit)
+	})
 }
 
 func halfTypedCommandComesBack(t *testing.T) {

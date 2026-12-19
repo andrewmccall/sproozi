@@ -320,6 +320,7 @@ type claudeStatusRecord struct {
 
 const (
 	claudeStatusIdle    = "idle"
+	claudeStatusBusy    = "busy"
 	claudeStatusWaiting = "waiting"
 )
 

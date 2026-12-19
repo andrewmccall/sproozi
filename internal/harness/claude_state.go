@@ -224,7 +224,10 @@ type claudeRecord struct {
 	// SourceToolUseID names the tool call it belongs to.
 	IsMeta          *bool  `json:"isMeta"`
 	SourceToolUseID string `json:"sourceToolUseID"`
-	Data            struct {
+	// RowSource is who wrote a user row: "harness" for Claude Code itself and
+	// "local" for a command it ran itself.
+	RowSource string `json:"rowSource"`
+	Data      struct {
 		Type    string `json:"type"`
 		Event   string `json:"hookEvent"`
 		Name    string `json:"hookName"`
@@ -390,9 +393,12 @@ type claudeChain struct {
 	// Skill call whose result arrived and whose instructions row has not;
 	// that call stays pending until the row arrives. permissions allows the
 	// one command_permissions attachment that follows those instructions.
-	skills         map[string]string
-	loading        string
-	permissions    bool
+	skills      map[string]string
+	loading     string
+	permissions bool
+	// commanding is set between the caveat row and the row of the local
+	// command it announces.
+	commanding     bool
 	stops, seen    map[string]bool
 	previous, leaf string
 	// last is the last message row; answer is the leaf of the last turn that
@@ -598,6 +604,9 @@ func (c *claudeChain) message(row claudeRecord) error {
 	if err != nil {
 		return err
 	}
+	if local, err := c.localCommand(row, blocks); local || err != nil {
+		return err
+	}
 	c.leaf, c.permissions, c.last = "", false, row.UUID
 	if (row.IsMeta != nil && *row.IsMeta) || row.SourceToolUseID != "" || c.loading != "" {
 		return c.skillContent(row, blocks)
@@ -613,6 +622,31 @@ func (c *claudeChain) message(row claudeRecord) error {
 		}
 	}
 	return nil
+}
+
+// localCommand accepts the two rows that a command the client runs itself,
+// such as /reload-skills, leaves where others leave a system row: a caveat for
+// the model and the command. Like those, they reach the model with the next
+// prompt, and neither end a turn nor continue one.
+func (c *claudeChain) localCommand(row claudeRecord, blocks []claudeBlock) (bool, error) {
+	meta := row.IsMeta != nil && *row.IsMeta
+	starts := func(source, prefix string) bool {
+		return row.Type == claudeUser && row.RowSource == source && row.SourceToolUseID == "" && row.SourceTool == "" &&
+			len(blocks) == 1 && blocks[0].Type == claudeText && strings.HasPrefix(blocks[0].Text, prefix)
+	}
+	commanding := c.commanding
+	c.commanding = false
+	switch {
+	case commanding:
+		if meta || !starts("local", "<command-name>/") {
+			return true, errors.New("unsupported Claude local command")
+		}
+		return true, nil
+	case meta && c.loading == "" && starts("harness", "<local-command-caveat>"):
+		c.commanding = true
+		return true, nil
+	}
+	return false, nil
 }
 
 func validateClaudeRecord(row claudeRecord, previous string, seen map[string]bool) error {
