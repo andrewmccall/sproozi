@@ -24,6 +24,7 @@ package github
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -464,7 +465,6 @@ type graphQLMutationResponse struct {
 			} `json:"pullRequest"`
 		} `json:"createPullRequest"`
 	} `json:"data"`
-	Errors json.RawMessage `json:"errors"`
 }
 
 func (h *Handler) handleGraphQLPRCreate(w http.ResponseWriter, r *http.Request, e audit.Event, identity *gateway.ExecutionGrant, envelope graphQLEnvelope, token string) {
@@ -498,14 +498,12 @@ func (h *Handler) handleGraphQLPRCreate(w http.ResponseWriter, r *http.Request, 
 
 	forwarded := r.Clone(r.Context())
 	forwarded.Body = io.NopCloser(bytes.NewReader(payload))
-	response, err := h.doUpstream(forwarded, upstream, token)
-	if err != nil {
+	response, body, err := h.sendCreate(forwarded, upstream, token)
+	if response == nil {
 		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "upstream request failed")
 		return
 	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxGraphQLBody+1))
-	if err != nil || len(body) > maxGraphQLBody {
+	if err != nil {
 		h.deny(r.Context(), w, e, http.StatusBadGateway, "upstream GraphQL response was invalid")
 		return
 	}
@@ -514,19 +512,29 @@ func (h *Handler) handleGraphQLPRCreate(w http.ResponseWriter, r *http.Request, 
 		h.auditAllowed(r.Context(), e, response.StatusCode)
 		return
 	}
+	// GitHub answers a refused mutation 200 too; only a pull request URL says
+	// that it created one.
 	var created graphQLMutationResponse
-	if json.Unmarshal(body, &created) != nil || len(created.Errors) != 0 || created.Data.CreatePullRequest.PullRequest.URL == "" {
+	if json.Unmarshal(body, &created) != nil || created.Data.CreatePullRequest.PullRequest.URL == "" {
 		h.deny(r.Context(), w, e, http.StatusBadGateway, "upstream GraphQL mutation response was invalid")
 		return
 	}
-	repoFromURL, number, err := parseGitHubPRURL(created.Data.CreatePullRequest.PullRequest.URL)
+	// From here the record allows the request, and says when the gateway
+	// could not verify what was created.
+	e.UpstreamStatus = response.StatusCode
+	artifact := created.Data.CreatePullRequest.PullRequest.URL
+	repoFromURL, number, err := parseGitHubPRURL(artifact)
 	if err != nil || repoFromURL != repo {
-		h.deny(r.Context(), w, e, http.StatusBadGateway, "upstream pull request identity was invalid")
+		h.withholdCreated(r.Context(), w, e, http.StatusBadGateway, artifact, "upstream pull request identity was invalid")
 		return
 	}
-	verified, err := h.readBackGraphQLPR(r, token, repo, number)
-	if err != nil || verified.Repository != repo || verified.Number != number || verified.URL != created.Data.CreatePullRequest.PullRequest.URL || !runOwnedBranch(verified.HeadRef, identity.Execution.UID) || !policyBranch(verified.BaseRef, identity.Policy.Spec.GitHubPullRequest.AllowedBaseBranches) || !graphqlHexSHA.MatchString(verified.HeadOID) {
-		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "pull request read-back was invalid")
+	verified, err := h.readBackGraphQLPR(r.Context(), token, repo, number)
+	if err != nil {
+		h.relayUnverified(r.Context(), w, e, response, body, artifact)
+		return
+	}
+	if verified.Repository != repo || verified.Number != number || verified.URL != artifact || !runOwnedBranch(verified.HeadRef, identity.Execution.UID) || !policyBranch(verified.BaseRef, identity.Policy.Spec.GitHubPullRequest.AllowedBaseBranches) || !graphqlHexSHA.MatchString(verified.HeadOID) {
+		h.withholdCreated(r.Context(), w, e, http.StatusBadGateway, artifact, "pull request read-back was invalid")
 		return
 	}
 	e.ArtifactURL = verified.URL
@@ -591,11 +599,15 @@ func parseGitHubPRURL(value string) (string, int64, error) {
 	return parts[0] + "/" + parts[1], number, nil
 }
 
-func (h *Handler) readBackGraphQLPR(r *http.Request, token, repository string, number int64) (verifiedGraphQLPR, error) {
+// readBackGraphQLPR reads back a pull request a GraphQL create made, as
+// readBackPR does for REST.
+func (h *Handler) readBackGraphQLPR(ctx context.Context, token, repository string, number int64) (verifiedGraphQLPR, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readBackTimeout)
+	defer cancel()
 	parts := strings.Split(repository, "/")
 	query := `query PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $pr_number) { number url headRefName headRefOid baseRefName repository { nameWithOwner } } } }`
 	payload, _ := json.Marshal(map[string]any{graphqlQuery: query, variablesField: map[string]any{ownerVariable: parts[0], repoVariable: parts[1], prNumberVariable: number}})
-	request, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, h.Config.APIBaseURL+"/graphql", bytes.NewReader(payload))
+	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, h.Config.APIBaseURL+"/graphql", bytes.NewReader(payload))
 	request.Header.Set("Content-Type", "application/json")
 	response, err := h.doUpstream(request, request.URL.String(), token)
 	if err != nil {

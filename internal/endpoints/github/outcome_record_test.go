@@ -383,6 +383,8 @@ type recordedCase struct {
 	tokenErr             bool
 	units, spent         int64
 	failingLedger        bool
+	// ctx is the workload's connection; nil is one that stays open.
+	ctx context.Context
 }
 
 // recordedServe is what serving a recordedCase did: the reply, the ledger
@@ -425,6 +427,9 @@ func serveRecorded(t *testing.T, tc recordedCase) recordedServe {
 		body = strings.NewReader(tc.body)
 	}
 	req := httptest.NewRequest(tc.method, tc.target, body)
+	if tc.ctx != nil {
+		req = req.WithContext(tc.ctx)
+	}
 	req.Header.Set("Authorization", "Bearer projected-run-token")
 	response := httptest.NewRecorder()
 	routes.ServeHTTP(response, req.WithContext(gateway.WithIdentity(req.Context(), recordedGrant(tc.units))))
