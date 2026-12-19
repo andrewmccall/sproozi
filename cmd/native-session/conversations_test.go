@@ -517,6 +517,10 @@ func TestCopilotStopKeepsTheSessionPromptedLast(t *testing.T) {
 	}
 	tool := `{"type":"tool.execution_start","data":{"toolCallId":"call"},"id":"tool"}` + "\n" +
 		`{"type":"tool.execution_complete","data":{"toolCallId":"call"},"id":"tool-end"}` + "\n"
+	// by is a turn whose prompt has these members besides.
+	by := func(hour, members string) string {
+		return strings.Replace(copilotTurn(hour, false), `"data":{`, `"data":{`+members+`,`, 1)
+	}
 	old := start(first, "08") + copilotTurn("09", false)
 	answered := start(laterThread, "10") + copilotTurn("11", false)
 	for name, tc := range map[string]struct {
@@ -528,6 +532,17 @@ func TestCopilotStopKeepsTheSessionPromptedLast(t *testing.T) {
 			start(laterThread, "10") + copilotTurn("09", false) + copilotTurn("11", false), laterThread},
 		"a fork with no prompt":     {old + tool, start(laterThread, "10") + copilotTurn("09", false), first},
 		"back in the first":         {old + copilotTurn("12", false), answered, first},
+		"a command in the first":    {old + by("12", `"source":"command-7"`), answered, first},
+		"an objective in the first": {old + by("12", `"source":"autopilot-objective"`), answered, first},
+		"a queue in the first":      {old + by("12", `"source":"user","delivery":"queued"`), answered, first},
+		"Autopilot in the first": {
+			old + by("12", `"source":"autopilot","isAutopilotContinuation":true`), answered, laterThread},
+		"a schedule in the first": {old + by("12", `"source":"schedule-1"`), answered, laterThread},
+		"an agent's message in the first": {
+			old + by("12", `"source":"agent-0a7c","agentAuthored":true`), answered, laterThread},
+		"a source not known in the first": {old + by("12", `"source":"later"`), answered, laterThread},
+		"Autopilot alone in a fork": {old + tool, start(laterThread, "10") + copilotTurn("09", false) +
+			by("11", `"source":"autopilot","isAutopilotContinuation":true`), first},
 		"a new one refused at once": {old + tool, start(laterThread, "10") + copilotTurn("11", true), first},
 	} {
 		for _, exited := range []bool{false, true} {

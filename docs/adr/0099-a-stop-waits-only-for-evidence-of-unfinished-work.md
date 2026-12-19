@@ -67,7 +67,12 @@ none of its own.
   person's latest prompt. A fork or `/new` leaves two open. What ran in the
   older one goes on, so it must be idle too, and it can be written last.
   Corrected 2026-12-19: this first said the one written last, which lost the
-  newer conversation when older work ended after its answer. A session with no
+  newer conversation when older work ended after its answer. Corrected again
+  2026-12-19: Copilot writes prompts of its own as the same `user.message` rows,
+  such as Autopilot's, which went on in the older session and lost the newer
+  one. A person's prompt is one whose `source` is absent, `user`, a command's or
+  an Autopilot objective's; any other source, known or not, is Copilot's, a
+  schedule's, an automation's or an agent's. A session with no
   prompt of its own, or only refused ones, has nothing to keep: after `/new` or
   a fork without a prompt, the one before it is kept. A fork copies the rows of the session it continues, dated before its
   own start; a turn or tool still open in those belongs to that session. The
@@ -173,6 +178,11 @@ always blaming the current turn.
 - After a `/resume` inside Copilot, as inside Codex, the stop keeps the
   conversation prompted last until the person prompts in the one they went back
   to.
+- Copilot dates a prompt queued during a turn when it delivers it. One queued in
+  a conversation the person then left can make a stop keep that conversation
+  instead of the newer one. The journal looks the same if the person went back
+  and queued it there, when keeping that one is right. This is a known limit of
+  0.4.0.
 - If Copilot exits by itself, a session that a `copilot` run by the agent left
   behind during the last turn can be taken for the person's: its marks are gone,
   and it has the later prompt.
@@ -188,6 +198,12 @@ always blaming the current turn.
 
 Revisit if a client offers a supported way to ask which conversation is open and
 whether it is idle, or if people need more than the last conversation kept.
+
+After 0.4.0, revisit the assumption itself. Choosing the current conversation
+from the journals has gone wrong three times: a turn that ended late, Copilot's
+own prompts and a queued prompt. A stop should keep every conversation that was
+open in the visit, so a wrong guess decides only which one opens first and
+nothing is lost. That reverses the alternative rejected above.
 
 Evidence: `TestStockClientsStopAfterAnyCommand` types each command into the
 installed clients of the agent image, with and without another prompt, stops,
