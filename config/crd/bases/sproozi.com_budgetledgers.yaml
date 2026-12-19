@@ -38,7 +38,7 @@ spec:
       openAPIV3Schema:
         description: |-
           BudgetLedger is one run account's durable usage, written by the gateway and,
-          for managed sessions, the remote executor. It is a separate resource so that
+          for managed sessions, the cluster executor. It is a separate resource so that
           write access to ledgers grants no write access to ConfigMaps, which hold the
           gateway's own configuration.
         properties:
@@ -92,7 +92,7 @@ spec:
               state:
                 description: |-
                   State is the ledger's encoded counters, reservations, leases and seal.
-                  Only the gateway and the remote executor interpret it.
+                  Only the gateway and the cluster executor interpret it.
                 maxLength: 1048576
                 minLength: 1
                 type: string
