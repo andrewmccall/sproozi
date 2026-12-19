@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -30,20 +29,20 @@ const (
 	maxBytes = 8 << 20
 )
 
-// journals holds each managed kind's conversation: a completed turn, then one
-// with a running tool.
-var journals = map[harness.NativeKind]func(dir, instructions string) (path, rows string){
-	harness.NativeCodex: func(_, instructions string) (string, string) {
+// journals holds each managed kind's conversation: the rows of a completed
+// turn, and those of one with a running tool.
+var journals = map[harness.NativeKind]func(dir, instructions string) (path, first, second string){
+	harness.NativeCodex: func(_, instructions string) (string, string, string) {
 		return "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + Thread + ".jsonl",
 			`{"type":"session_meta","payload":{"id":"` + Thread + `","cli_version":"0.178.0","cwd":"/workspace/session/workspace"}}
 {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"` + instructions + `"}]}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"first"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"first","last_agent_message":"` + Answer + `"}}
-{"type":"event_msg","payload":{"type":"task_started","turn_id":"second"}}
+`, `{"type":"event_msg","payload":{"type":"task_started","turn_id":"second"}}
 {"type":"response_item","payload":{"type":"function_call","call_id":"running"}}
 `
 	},
-	harness.NativeClaude: func(dir, _ string) (string, string) {
+	harness.NativeClaude: func(dir, _ string) (string, string, string) {
 		path, err := harness.ClaudeProjectPath(dir, Thread)
 		if err != nil {
 			panic(err)
@@ -53,19 +52,19 @@ var journals = map[harness.NativeKind]func(dir, instructions string) (path, rows
 				id + `","role":"` + kind + `","content":` + content + `}}` + "\n"
 		}
 		return path, row("00000001", "user", `"first"`) +
-			row("00000002", "assistant", `[{"type":"text","text":"`+Answer+`"}]`) +
-			`{"type":"system","subtype":"turn_duration"}` + "\n" +
+				row("00000002", "assistant", `[{"type":"text","text":"`+Answer+`"}]`) +
+				`{"type":"system","subtype":"turn_duration"}` + "\n",
 			row("00000003", "user", `"second"`) +
-			row("00000004", "assistant", `[{"type":"tool_use","id":"running"}]`)
+				row("00000004", "assistant", `[{"type":"tool_use","id":"running"}]`)
 	},
-	harness.NativeCopilot: func(string, string) (string, string) {
+	harness.NativeCopilot: func(string, string) (string, string, string) {
 		return "session-state/" + Thread + "/events.jsonl",
 			`{"type":"session.start","id":"1","data":{"sessionId":"` + Thread + `"}}
 {"type":"user.message","id":"2","data":{"content":"first"}}
 {"type":"assistant.turn_start","id":"3","data":{"turnId":"0"}}
 {"type":"assistant.message","id":"4","data":{"content":"` + Answer + `","toolRequests":[]}}
 {"type":"assistant.turn_end","id":"5","data":{"turnId":"0"}}
-{"type":"user.message","id":"6","data":{"content":"second"}}
+`, `{"type":"user.message","id":"6","data":{"content":"second"}}
 {"type":"assistant.turn_start","id":"7","data":{"turnId":"1"}}
 {"type":"assistant.message","id":"8","data":{"content":"","toolRequests":[{"toolCallId":"running"}]}}
 {"type":"tool.execution_start","id":"9","data":{"toolCallId":"running"}}
@@ -101,26 +100,19 @@ func New(t *testing.T, kind harness.NativeKind, instructions string) *Sandbox {
 	s.Write(t, "before")
 	s.git(t, "add", ".")
 	s.git(t, "commit", "--quiet", "-m", "Fixture")
-	path, rows := build(s.Workspace, instructions)
+	path, first, second := build(s.Workspace, instructions)
 	s.Journal = filepath.Join(s.Home, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(s.Journal), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	s.Rewrite(t, s.firstTurn(rows))
+	s.Rewrite(t, first)
 	var err error
 	if s.Start, _, err = checkpoint.CaptureStopped(t.Context(), kind, s.Home, s.Workspace, Thread, nil, maxBytes); err != nil {
 		t.Fatalf("first turn: %v", err)
 	}
-	s.Rewrite(t, rows)
+	s.Rewrite(t, first+second)
 	s.Write(t, "after")
 	return s
-}
-
-// firstTurn is the part of rows before the interrupted turn.
-func (s *Sandbox) firstTurn(rows string) string {
-	cut := map[harness.NativeKind]string{harness.NativeCodex: `{"type":"event_msg","payload":{"type":"task_started","turn_id":"second"`,
-		harness.NativeClaude: `{"type":"user","sessionId":"` + Thread + `","uuid":"00000003`, harness.NativeCopilot: `{"type":"user.message","id":"6"`}
-	return rows[:strings.Index(rows, cut[s.Kind])]
 }
 
 // Rewrite replaces the conversation's file.

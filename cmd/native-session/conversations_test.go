@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +86,7 @@ func TestCodexStopKeepsTheConversationUsedLast(t *testing.T) {
 			s := quitting(t, harness.NativeCodex)
 			s.threadID, s.config.ThreadID = selected, selected
 			s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 1<<20
-			r := s.quiesce()
+			r := stopAsked(s)
 			if tc.want == "" && (r.State != harness.NativeStopping || r.Waiting != tc.waiting) ||
 				tc.want != "" && (r.State != harness.NativeStopped || r.ThreadID != tc.want) {
 				t.Fatalf("stop: %+v", r)
@@ -105,7 +107,7 @@ func TestCodexResumedConversationWinsATie(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if state, _, err := readCodexJournal(home, selected, 1<<20); err != nil || state.ThreadID != selected {
+	if state, _, err := readCodexJournal(home, selected, 1<<20, time.Time{}); err != nil || state.ThreadID != selected {
 		t.Fatalf("%s, %v", state.ThreadID, err)
 	}
 }
@@ -146,13 +148,14 @@ func TestCopilotStopKeepsTheOpenSession(t *testing.T) {
 			boundQuiesce(t, 10*time.Second)
 			_, _, home := recordedHomes(t)
 			s := quitting(t, harness.NativeCopilot)
+			client := copilotClient(t, s)
 			s.config.RolloutMaxBytes, s.launchID = 1<<20, fixtureSession
 			write := func(id string, v session) {
 				dir := filepath.Join(home, "session-state", id)
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				for pid, open := range map[int]bool{s.native.PID(): v.open, 7: v.elsewhere} {
+				for pid, open := range map[int]bool{client: v.open, client + 2: v.elsewhere} {
 					if open {
 						if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("inuse.%d.lock", pid)), nil, 0o600); err != nil {
 							t.Fatal(err)
@@ -170,9 +173,233 @@ func TestCopilotStopKeepsTheOpenSession(t *testing.T) {
 			}
 			write(fixtureSession, session{whole, !tc.left, false, time.Minute})
 			write(laterThread, tc.later)
-			if r := s.quiesce(); r.State != harness.NativeStopped || r.ThreadID != tc.want {
+			if r := stopAsked(s); r.State != harness.NativeStopped || r.ThreadID != tc.want {
 				t.Fatalf("stop: %+v, want %s", r, tc.want)
 			}
 		})
 	}
+}
+
+// Copilot goes on with what runs in a session the person left with /new. A stop
+// waits for it whichever session is kept, but not for work a fork only copied
+// from the session it continues.
+func TestCopilotStopWaitsForTheSessionLeftRunning(t *testing.T) {
+	const first = "0a7c5e1e-3b2d-4c4f-9a8b-1f2e3d4c5b6a"
+	data, err := os.ReadFile("../../internal/harness/testdata/copilot/turn.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := string(data)
+	row := func(kind, id, at string) string {
+		return `{"type":"` + kind + `","data":{"toolCallId":"` + id + `"},"id":"` + id + `-` + kind +
+			`","timestamp":"` + at + `"}` + "\n"
+	}
+	const during, later = "2026-10-24T09:00:00.000Z", "2026-10-24T10:00:00.000Z"
+	tool, shell := row("tool.execution_start", "call", during), row("tool.user_requested", "call", during)
+	done := row("tool.execution_complete", "call", later)
+	// A fork starts after the rows it copied.
+	start, rest, _ := strings.Cut(whole, "\n")
+	at := strings.LastIndex(start, `"timestamp":"`) + len(`"timestamp":"`)
+	forked := start[:at] + "2026-10-24T09:30:00.000Z" + start[at+len(during):] + "\n" + rest
+	answered := strings.ReplaceAll(rest, "2026-10-24T08", "2026-10-24T11")
+	const elsewhere = "the Copilot session left running to finish its turn or command"
+	for name, tc := range map[string]struct {
+		// rows of the session left, which the process still has open if left,
+		// and of the one opened later.
+		rows    string
+		open    bool
+		opened  string
+		waiting string
+	}{
+		"a tool":                             {whole + tool, true, whole, elsewhere},
+		"a shell command":                    {whole + shell, true, whole, elsewhere},
+		"a half-written row":                 {whole + tool[:20], true, whole, elsewhere},
+		"a tool that ended":                  {whole + tool + done, true, whole, ""},
+		"a session let go":                   {whole + tool, false, whole, ""},
+		"a fork of a running tool":           {whole + tool, true, forked + tool, elsewhere},
+		"a fork of a tool that ended":        {whole + tool + done, true, forked + tool, ""},
+		"a fork of a shell command, used on": {whole + shell + done, true, forked + shell + answered, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bound := 10 * time.Second
+			if tc.waiting != "" {
+				bound = 300 * time.Millisecond
+			}
+			boundQuiesce(t, bound)
+			_, _, home := recordedHomes(t)
+			s := quitting(t, harness.NativeCopilot)
+			client := copilotClient(t, s)
+			s.config.RolloutMaxBytes, s.launchID = 1<<20, first
+			write := func(id, rows string, open bool, ago time.Duration) {
+				dir := filepath.Join(home, "session-state", id)
+				events, at := filepath.Join(dir, "events.jsonl"), time.Now().Add(-ago)
+				err := errors.Join(os.MkdirAll(dir, 0o700),
+					os.WriteFile(events, []byte(strings.ReplaceAll(rows, first, id)), 0o600), os.Chtimes(events, at, at))
+				if open && err == nil {
+					err = os.WriteFile(filepath.Join(dir, fmt.Sprintf("inuse.%d.lock", client)), nil, 0o600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(first, tc.rows, tc.open, time.Minute)
+			write(laterThread, tc.opened, true, 30*time.Second)
+			r := stopAsked(s)
+			if tc.waiting != "" && (r.State != harness.NativeStopping || r.Waiting != tc.waiting) ||
+				tc.waiting == "" && (r.State != harness.NativeStopped || r.ThreadID != laterThread) {
+				t.Fatalf("stop: %+v", r)
+			}
+		})
+	}
+}
+
+// A "!" command that runs before any prompt leaves no conversation to keep, but
+// it is still running.
+func TestCopilotShellCommandBeforeAPromptIsNotTurnless(t *testing.T) {
+	boundQuiesce(t, 300*time.Millisecond)
+	data, err := os.ReadFile("../../internal/harness/testdata/copilot/turn.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _, _ := strings.Cut(string(data), "\n")
+	shell := `{"type":"tool.user_requested","data":{"toolCallId":"one"},"id":"one"}`
+	s, _ := copilotVisit(t, start+"\n"+shell+"\n", time.Minute)
+	s.gate()
+	s.mu.Lock()
+	s.life.gatedAt = time.Now().Add(-turnlessSettle)
+	s.mu.Unlock()
+	if r := s.quiesce(); r.State != harness.NativeStopping || r.Turnless {
+		t.Fatalf("stop during a shell command: %+v", r)
+	}
+}
+
+// Once a status reply named a conversation, the placement binds it, so a stop
+// keeps it even when the turnless rule would discard it a moment later.
+func TestStopKeepsTheConversationItNamed(t *testing.T) {
+	boundQuiesce(t, time.Second)
+	s, _ := copilotVisit(t, copilotEndedJournal(t, "interrupted-first-turn"), time.Minute)
+	s.gate()
+	named := s.status()
+	s.mu.Lock()
+	s.life.gatedAt = time.Now().Add(-turnlessSettle)
+	s.mu.Unlock()
+	if r := s.quiesce(); named.ThreadID == "" || r.State != harness.NativeStopped || r.Turnless ||
+		r.ThreadID != named.ThreadID {
+		t.Fatalf("named %+v, then stopped %+v", named, r)
+	}
+}
+
+// A v0.3.2 executor checks that a gate and a quiesce of a resumed visit name the
+// conversation it resumed, and asks for no status.
+func TestStopRepliesSuitTheV032Executor(t *testing.T) {
+	boundQuiesce(t, 10*time.Second)
+	s, _ := codexVisit(t, journal(""), time.Minute)
+	s.threadID, s.config.ThreadID = selected, selected
+	for op, stop := range map[harness.NativeOp]struct {
+		reply func() response
+		state harness.NativeState
+	}{harness.NativeGate: {s.gate, harness.NativeStopping}} {
+		data, err := json.Marshal(stop.reply())
+		if err == nil {
+			_, err = harness.DecodeInitialNativeReply(data, op, stop.state, selected)
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", op, err)
+		}
+	}
+	data, err := json.Marshal(s.quiesce())
+	if err == nil {
+		_, err = harness.DecodeNativeReply(data, harness.NativeQuiesce, harness.NativeStopped, selected)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// That executor can't keep a conversation the person moved to, so its stop must
+// not end the harness before finding that out.
+func TestV032ExecutorDoesNotLoseAConversationMovedTo(t *testing.T) {
+	boundQuiesce(t, 5*time.Second)
+	home, _, _ := recordedHomes(t)
+	writeThread(t, home, selected, "", journal(""), time.Minute)
+	writeThread(t, home, laterThread, "", journal(""), 30*time.Second)
+	s := quitting(t, harness.NativeCodex)
+	s.threadID, s.config.ThreadID = selected, selected
+	s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 1<<20
+	if r := s.gate(); r.ThreadID != selected {
+		t.Fatalf("gate: %+v", r)
+	}
+	if r := s.quiesce(); r.State != harness.NativeStopping || r.Waiting == "" {
+		t.Fatalf("stop: %+v", r)
+	}
+	if r := s.status(); r.ThreadID != laterThread {
+		t.Fatalf("status: %+v", r)
+	}
+	if r := s.quiesce(); r.State != harness.NativeStopped || r.ThreadID != laterThread {
+		t.Fatalf("stop once named: %+v", r)
+	}
+}
+
+// A stop reads only the rollouts that bear on it. Older ones, which may be many,
+// and files that are no rollout cost it nothing and can't hold it.
+func TestCodexStopReadsOnlyTheRolloutsItNeeds(t *testing.T) {
+	boundQuiesce(t, 10*time.Second)
+	home, _, _ := recordedHomes(t)
+	writeThread(t, home, selected, "", journal(""), time.Minute)
+	writeThread(t, home, laterThread, "", "", time.Hour)
+	old, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "*"+laterThread+".jsonl"))
+	stray := filepath.Join(filepath.Dir(old[0]), "notes.jsonl")
+	if err := errors.Join(os.Chmod(old[0], 0), os.WriteFile(stray, []byte("{}\n"), 0)); err != nil {
+		t.Fatal(err)
+	}
+	s := quitting(t, harness.NativeCodex)
+	s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 1<<20
+	s.launchedAt = time.Now().Add(-10 * time.Minute)
+	if r := s.quiesce(); r.State != harness.NativeStopped || r.ThreadID != selected {
+		t.Fatalf("stop: %+v", r)
+	}
+}
+
+// stopAsked stops as an executor does: it gates input and asks which
+// conversation the stop keeps before it quiesces.
+func stopAsked(s *server) response {
+	s.gate()
+	s.status()
+	return s.quiesce()
+}
+
+// A home with more threads than a stop can check holds it, and says so.
+func TestCodexStopSaysWhenThreadsCannotBeChecked(t *testing.T) {
+	boundQuiesce(t, 300*time.Millisecond)
+	previous := codexMetaBudget
+	codexMetaBudget = 100
+	t.Cleanup(func() { codexMetaBudget = previous })
+	home, _, _ := recordedHomes(t)
+	writeThread(t, home, selected, "", journal(""), time.Minute)
+	writeThread(t, home, laterThread, "", journal(""), 30*time.Second)
+	s := quitting(t, harness.NativeCodex)
+	s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 1<<20
+	if r := s.quiesce(); r.State != harness.NativeStopping || !strings.Contains(r.Waiting, "more threads") {
+		t.Fatalf("stop: %+v", r)
+	}
+}
+
+// copilotClient stands in for the processes of the installed Copilot: the
+// supervisor starts a launcher, whose child is the client and marks the
+// sessions it has open. A copilot the agent runs, client+2, is the child of the
+// client's shell.
+func copilotClient(t *testing.T, s *server) int {
+	t.Helper()
+	const client = 5000000
+	previous := procDir
+	t.Cleanup(func() { procDir = previous })
+	procDir = testutil.PrivateDir(t)
+	for pid, parent := range map[int]int{client: s.native.PID(), client + 1: client, client + 2: client + 1} {
+		dir := filepath.Join(procDir, strconv.Itoa(pid))
+		if err := errors.Join(os.Mkdir(dir, 0o700), os.WriteFile(filepath.Join(dir, "status"),
+			fmt.Appendf(nil, "Name:\tcopilot\nPid:\t%d\nPPid:\t%d\n", pid, parent), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return client
 }

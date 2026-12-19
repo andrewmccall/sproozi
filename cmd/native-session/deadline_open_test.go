@@ -61,3 +61,27 @@ func TestEveryAdapterNamesTheOpenConversationAtADeadline(t *testing.T) {
 		})
 	}
 }
+
+// The open conversation is looked up while the harness runs, before the
+// deadline kills it: Copilot's sessions name the client's process, which can't
+// be matched to the supervised one once it is gone.
+func TestTheDeadlineLooksUpTheOpenConversationBeforeItKills(t *testing.T) {
+	native := startIdleNative(t)
+	var running []bool
+	withAdapter(t, harness.NativeCopilot, func(a *nativeAdapter) {
+		a.open = func(*server) string {
+			select {
+			case <-native.Done():
+				running = append(running, false)
+			default:
+				running = append(running, true)
+			}
+			return ""
+		}
+	})
+	s := &server{native: native, life: lifecycle{phase: phaseActive}, done: make(chan struct{}),
+		config: config{Harness: harness.NativeCopilot}}
+	if !s.expire() || len(running) == 0 || !running[0] {
+		t.Fatalf("looked up while running: %v", running)
+	}
+}

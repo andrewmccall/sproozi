@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -222,13 +223,14 @@ func TestClaudeStopIgnoresAnotherProcessesStatusRecord(t *testing.T) {
 
 // When Claude Code's status record doesn't say whether a turn runs, because a
 // dialog is open, it can't be read or it holds a word this version doesn't
-// know, a turn that is recorded as ended still stops, and any other waits with
-// a reason that names the record.
+// know, a turn that is recorded as ended stops only if nothing was typed since
+// its prompt. A "!" command or a compaction runs without a hook or a row, so
+// with anything typed the stop waits, with a reason that names the record.
 func TestClaudeStopWhenItsStatusRecordDoesNotSay(t *testing.T) {
 	inactive := false
 	finished := []claudeHook{{Event: claudeStop, StopActive: &inactive}}
 	const (
-		dialog  = "Claude Code, which has a dialog open and has not recorded that its last turn ended"
+		dialog  = "Claude Code, whose open dialog hides whether a command still runs"
 		unclear = "Claude Code's own status record, which does not show whether a turn is running"
 	)
 	queue := func(operation string) string {
@@ -244,6 +246,11 @@ func TestClaudeStopWhenItsStatusRecordDoesNotSay(t *testing.T) {
 		"new word after a finished turn":   {"interrupted-then-completed", "napping", "", finished, ""},
 		"unreadable after a finished turn": {"interrupted-then-completed", "", "", finished, ""},
 		"dialog after a refused turn":      {"provider-error", claudeStatusWaiting, "", []claudeHook{claudeTurnRefused}, ""},
+		"typed, dialog":                    {"interrupted-then-completed", claudeStatusWaiting, "", finished, dialog},
+		"typed, new word":                  {"interrupted-then-completed", "napping", "", finished, unclear},
+		"typed, unreadable":                {"interrupted-then-completed", "", "", finished, unclear},
+		"typed, dialog after a refused turn": {"provider-error", claudeStatusWaiting, "",
+			[]claudeHook{claudeTurnRefused}, dialog},
 		"dialog with a prompt queued": {"interrupted-then-completed", claudeStatusWaiting, queue("enqueue"), finished,
 			dialog},
 		"dialog over a queued turn": {"interrupted-then-completed", claudeStatusWaiting, queue("enqueue") + queue("dequeue"),
@@ -268,7 +275,10 @@ func TestClaudeStopWhenItsStatusRecordDoesNotSay(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			s.lastInputAt = s.claude.lastHook
+			s.lastInputAt = s.claude.lastPrompt
+			if strings.HasPrefix(name, "typed") {
+				s.lastInputAt = s.lastInputAt.Add(10 * time.Second)
+			}
 			appendClaudeRows(t, s.claude.id, tc.extra)
 			r := s.quiesce()
 			if tc.waiting == "" && (r.State != harness.NativeStopped || r.ThreadID != s.claude.id) ||
@@ -424,5 +434,33 @@ func TestClaudeTaskNeedsACompletedTurn(t *testing.T) {
 				t.Fatalf("stop of a task whose turn did not complete: %+v", r)
 			}
 		})
+	}
+}
+
+// A "!" command typed before any prompt reports nothing, and a dialog over it
+// hides it, so such a first visit isn't stopped as one with nothing to keep. A
+// dialog nobody typed under hides nothing.
+func TestClaudeDialogBeforeAPromptIsNotTurnless(t *testing.T) {
+	boundQuiesce(t, 300*time.Millisecond)
+	for _, typed := range []bool{true, false} {
+		_, home, _ := recordedHomes(t)
+		s := quitting(t, harness.NativeClaude)
+		s.threadID, s.config.ThreadID, s.config.RolloutMaxBytes = "", "", 1<<20
+		record := filepath.Join(home, "sessions", fmt.Sprintf("%d.json", s.native.PID()))
+		err := errors.Join(os.MkdirAll(filepath.Dir(record), 0o700), os.WriteFile(record,
+			[]byte(`{"sessionId":"`+laterThread+`","status":"waiting","statusUpdatedAt":1}`), 0o600))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if typed {
+			s.inputGeneration, s.lastInputAt = 1, time.Now().Add(-time.Minute)
+		}
+		s.gate()
+		s.mu.Lock()
+		s.life.gatedAt = time.Now().Add(-turnlessSettle)
+		s.mu.Unlock()
+		if r := s.quiesce(); r.Turnless == typed || typed && !strings.Contains(r.Waiting, "dialog") {
+			t.Errorf("typed %v: %+v", typed, r)
+		}
 	}
 }

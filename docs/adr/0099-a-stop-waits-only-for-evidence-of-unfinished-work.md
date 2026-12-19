@@ -49,20 +49,35 @@ What still holds a stop, as evidence of unfinished work:
 **Claude Code's status record must be its own.** The supervisor reads
 `sessions/<pid>.json` for the process it started, as a bounded regular file,
 following no link. A `claude` that the agent runs writes another file, which
-says nothing about the session. When the record is missing, unreadable, says a
-dialog is open or holds an unknown word, a turn whose `Stop` hook came and
-whose transcript records its end still stops. Any other stop waits, and says
-that the record does not show whether a turn runs.
+says nothing about the session. When there is no record, a turn whose `Stop`
+hook came and whose transcript records its end still stops. When the record is
+unreadable, says a dialog is open or holds an unknown word, that is enough only
+if nothing was typed since the last prompt. Any other stop waits, and says what
+hides the answer. Corrected 2026-12-19: this first said that such a turn stops
+whatever was typed. A `!` command or a compaction reports no hook and leaves no
+row until it ends, and a dialog opened over it replaces `busy` with `waiting`,
+so that stop killed it. The processes don't settle it either: a compaction has
+none of its own.
 
 **A stop keeps the conversation the person is in.**
 
 - Claude Code: the one its status record names, which follows `/clear`,
   `/resume` and `/branch` at once.
 - Copilot: the session its process has marked in use, the one written last when
-  a fork leaves two.
-- Codex: the rollout written last of those a person opened at the terminal. Its
+  a fork or `/new` leaves two. What ran in the others goes on, so each must be
+  idle too. A fork copies the rows of the session it continues, dated before its
+  own start; a turn or tool still open in those belongs to that session. The
+  process is the client, a child of the launcher that the supervisor starts.
+- Codex: the rollout written last of those a person opened, at the terminal or
+  through the app server, whose clients' threads have source `vscode`. Its
   first row says who started a thread, so a subagent's, a review's or a
   `codex exec`'s is never chosen. Write time only orders the person's own.
+
+A stop reads the Codex rollouts written since the visit began, any of which may
+be a running subagent's, and older ones only until it finds the conversation. It
+lists at most 20,000 files and reads at most 64 MiB of first rows, about 3,000
+threads of one visit. Beyond that it waits and says so, rather than miss one
+that runs.
 
 A conversation with no turn yet, as straight after `/clear`, has nothing to
 keep, so the one used before it is kept. Otherwise the checkpoint holds only the
@@ -75,7 +90,10 @@ supervisor names the conversation once nothing runs in it and input is gated.
 The placement records that ID beside the launch, which never changes, before it
 asks the harness to quit, and takes only a checkpoint of that conversation. The
 coordinator makes it the execution's, and the next visit resumes it. No other
-message changes it, and each visit's stop must still prove its own launch,
+message changes it. Once named, the stop keeps that conversation or finishes
+nothing: it is never then treated as having none. A resumed visit's stop also
+waits if an executor that doesn't ask for the name, v0.3.2 or before, would lose
+a conversation the person moved to. Each visit's stop must still prove its own launch,
 incarnation, writer fence and receipt. The ID selects one file in a home the
 agent could already write, so it grants nothing.
 
@@ -108,9 +126,9 @@ always blaming the current turn.
   Update the executor, checkpoint helper and agent image together.
 - Codex records nothing when `/resume` reopens an earlier conversation. Until
   the next prompt there, a stop keeps the one prompted last.
-- A Claude Code turn interrupted before any output and followed by a dialog
-  left open can't be told from a running one. The stop waits and names the
-  dialog.
+- A Claude Code dialog left open after a command, such as `/model`, can't be
+  told from one over a running `!` command. The stop waits and names the dialog.
+  Input is paused by then, so the person can only keep waiting or cancel.
 - A process left running in the background by a turn that ended is not waited
   for and ends with its container, as before. Claude Code's own background tasks
   stay disabled.

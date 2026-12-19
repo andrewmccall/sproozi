@@ -79,9 +79,14 @@ type server struct {
 	// visit's deadline cut it short. Its journal records no end of it, and
 	// nothing can be running it.
 	interrupted string
+	// named is the conversation a status reply named for a gated stop. The
+	// placement binds it, so the stop keeps that one or none is kept at all.
+	named string
 	// launchID is the conversation a new visit's supervisor named itself,
 	// for a harness that takes its ID at launch (Copilot).
 	launchID string
+	// copilotPID is the client that Copilot's launcher runs, once seen.
+	copilotPID int
 	// login keeps the harness's sign-in in step with its login store.
 	login    *loginSync
 	done     chan struct{}
@@ -94,6 +99,8 @@ type server struct {
 	inputGeneration uint64
 	// lastInputAt is when the last terminal write was accepted.
 	lastInputAt time.Time
+	// launchedAt is when the harness was started.
+	launchedAt time.Time
 }
 
 // quiesceReplyGrace bounds how long a stopped quiesce waits for its client
@@ -469,6 +476,7 @@ func (s *server) activate() response {
 		r.Error = launchPastDeadline
 		return r
 	}
+	s.launchedAt = time.Now()
 	n, err := startTerminal(terminalLaunch(adapter.executable, args, env, login))
 	if err != nil {
 		login.stop()
@@ -563,6 +571,13 @@ func (s *server) status() response {
 	if p == phaseGated || id == "" && p.running() {
 		// An error leaves id empty.
 		id, _, _ = s.observeNativeTurn()
+		s.mu.Lock()
+		if s.life.turnless {
+			id = ""
+		} else if p == phaseGated && id != "" {
+			s.named = id
+		}
+		s.mu.Unlock()
 	}
 	r := response{Op: harness.NativeStatus, State: p.wire(), ThreadID: id}
 	if id == "" && p.stopping() {
@@ -579,6 +594,10 @@ func (s *server) status() response {
 	}
 	return r
 }
+
+// gate stops new terminal input. Its reply names the conversation known so far:
+// an executor of v0.3.2 or before refuses the stop of a resumed visit without
+// it. A later one asks status.
 func (s *server) gate() response {
 	s.action.Lock()
 	defer s.action.Unlock()
@@ -589,9 +608,10 @@ func (s *server) gate() response {
 		s.mu.Unlock()
 		return r
 	}
+	thread := cmp.Or(s.named, s.threadID)
 	s.mu.Unlock()
 	n.GateInput()
-	return response{Op: harness.NativeGate, State: harness.NativeStopping}
+	return response{Op: harness.NativeGate, State: harness.NativeStopping, ThreadID: thread}
 }
 func (s *server) quiesce() response {
 	s.action.Lock()
@@ -635,6 +655,15 @@ func (s *server) quiesce() response {
 			return response{Op: harness.NativeQuiesce, State: harness.NativeStopping, Waiting: s.waitingFor()}
 		case <-timer.C:
 		}
+	}
+	s.mu.Lock()
+	expected := cmp.Or(s.named, s.config.ThreadID)
+	s.mu.Unlock()
+	if expected != "" && id != expected {
+		// An executor of v0.3.2 or before doesn't ask which conversation to
+		// keep. It would refuse this one once the harness had ended.
+		return response{Op: harness.NativeQuiesce, State: harness.NativeStopping,
+			Waiting: "a newer sproozi, which can keep the conversation opened inside the agent"}
 	}
 	adapter, err := adapterFor(s.config.Harness)
 	if err != nil {
@@ -828,7 +857,7 @@ func (s *server) gateInput() bool {
 func (s *server) isTurnless() bool {
 	s.mu.Lock()
 	latched := s.life.turnless
-	eligible := s.life.phase.stopping() && s.config.ThreadID == "" && s.threadID == "" &&
+	eligible := s.life.phase.stopping() && s.config.ThreadID == "" && s.threadID == "" && s.named == "" &&
 		s.config.Task == "" && !s.life.gatedAt.IsZero() && time.Since(s.life.gatedAt) >= turnlessSettle
 	kind := s.config.Harness
 	s.mu.Unlock()
@@ -841,7 +870,7 @@ func (s *server) isTurnless() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.threadID != "" {
+	if s.threadID != "" || s.named != "" {
 		return false
 	}
 	return s.apply(change{event: evTurnless})

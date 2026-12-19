@@ -2,12 +2,14 @@ package harness
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 )
 
 var copilotSessionID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -183,6 +185,10 @@ var ErrCopilotTurnIncomplete = errors.New("copilot session has no ended turn")
 // Every tool execution must have finished, or been aborted, including a "!"
 // command's. The journal must start this session. Every other event, and how
 // events are linked, is opaque history.
+//
+// A fork's journal begins with the events of the session it continues, dated
+// before its own start. What was still running there runs on in that session
+// only, so it counts as cut short here.
 func EndedCopilotTurn(state CopilotState, maxBytes int64) (turn string, completed bool, err error) {
 	o, err := readCopilotJournal(state, maxBytes)
 	if err != nil {
@@ -221,7 +227,15 @@ func readCopilotJournal(state CopilotState, maxBytes int64) (*copilotObserver, e
 			return nil, err
 		}
 	}
+	o.endCopied()
 	return o, nil
+}
+
+// CopilotIdle reports that nothing runs in a session: no turn, tool or "!"
+// command. It may have no prompt yet.
+func CopilotIdle(state CopilotState, maxBytes int64) bool {
+	o, err := readCopilotJournal(state, maxBytes)
+	return err == nil && o.idle()
 }
 
 // CopilotTurnless reports a journal with no conversation to keep: no prompt
@@ -237,7 +251,8 @@ func CopilotTurnless(state CopilotState, maxBytes int64) bool {
 			return false
 		}
 	}
-	return !o.prompted || !o.everCompleted && o.ended() && o.failed != ""
+	o.endCopied()
+	return !o.prompted && o.idle() || !o.everCompleted && o.ended() && o.failed != ""
 }
 
 // The journal events that end a main turn. The last two follow the first when
@@ -273,6 +288,11 @@ type copilotObserver struct {
 	// answer is the main agent's last message that requested no tools, and
 	// text the one that completed the last completed turn.
 	answer, text string
+	// began is when the session started. copied is the last event of a fork's
+	// copied ones while they go on.
+	began    time.Time
+	copying  bool
+	copiedID string
 }
 
 func newCopilotObserver() *copilotObserver {
@@ -281,7 +301,25 @@ func newCopilotObserver() *copilotObserver {
 
 // ended: the last prompt's turn is over, completed or not.
 func (o *copilotObserver) ended() bool {
-	return o.prompted && !o.open && len(o.tools) == 0 && (o.completed != "" || o.failed != "")
+	return o.prompted && o.idle()
+}
+
+// idle: nothing runs, whether or not there was a prompt.
+func (o *copilotObserver) idle() bool {
+	return !o.open && len(o.tools) == 0 && (!o.prompted || o.completed != "" || o.failed != "")
+}
+
+// endCopied ends the events a fork copied: a turn or tool still open in them
+// belongs to the session they came from.
+func (o *copilotObserver) endCopied() {
+	if !o.copying {
+		return
+	}
+	o.copying = false
+	clear(o.tools)
+	if !o.idle() {
+		o.open, o.answered, o.completed, o.failed = false, false, "", o.copiedID
+	}
 }
 
 func (o *copilotObserver) accept(line []byte, threadID string) error {
@@ -294,8 +332,16 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 		if kind != "session.start" || data.text("sessionId") != threadID {
 			return errors.New("copilot journal does not start its session")
 		}
-		o.started = true
+		at, err := time.Parse(time.RFC3339, row.text("timestamp"))
+		o.started, o.began, o.copying, o.copiedID = true, at, err == nil, row.text("id")
 		return nil
+	}
+	if o.copying {
+		if at, err := time.Parse(time.RFC3339, row.text("timestamp")); err == nil && at.Before(o.began) {
+			o.copiedID = cmp.Or(row.text("id"), o.copiedID)
+		} else {
+			o.endCopied()
+		}
 	}
 	switch kind {
 	case copilotToolStart, copilotUserTool:

@@ -162,7 +162,7 @@ func (s *server) claudeWaiting() string {
 		return "the current Claude Code turn to finish"
 	case claudeUnclear:
 		if record, found, err := s.claudeStatus(); err == nil && found && record.Status == claudeStatusWaiting {
-			return "Claude Code, which has a dialog open and has not recorded that its last turn ended"
+			return "Claude Code, whose open dialog hides whether a command still runs"
 		}
 		return "Claude Code's own status record, which does not show whether a turn is running"
 	case "settled":
@@ -272,13 +272,17 @@ func validClaudeTool(h claudeHook) bool {
 // API error before any turn completed. A failed transcript is not a
 // resumable checkpoint, so it is left behind.
 func (s *server) claudeTurnless() bool {
-	if record, found, err := s.claudeStatus(); err == nil && found && record.Status == claudeStatusBusy {
-		// Something runs that reported no prompt, such as a "!" command.
-		return false
-	}
+	record, found, err := s.claudeStatus()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.claude
+	busy := found && record.Status == claudeStatusBusy
+	unclear := err != nil || found && record.Status != claudeStatusIdle
+	if busy || unclear && s.lastInputAt.After(c.lastPrompt) {
+		// Something runs, or may run, that reported no prompt, such as a "!"
+		// command.
+		return false
+	}
 	if c.turn == turnIdle {
 		return c.id == ""
 	}
@@ -373,9 +377,11 @@ var errClaudeUnanswered = errors.New("claude transcript has no settled final ans
 //     conversation and no prompt followed. A record that says busy, or
 //     doesn't say, overrules them.
 //   - When the record doesn't say, because a dialog is open, it can't be read
-//     or it holds a word this version doesn't know: the hooks show no turn
-//     or tool, and the transcript records that its last turn ended, with no
-//     prompt queued, and has been still for turnlessSettle.
+//     or it holds a word this version doesn't know: nothing was typed since
+//     the last prompt, the hooks show no turn or tool, and the transcript
+//     records that its last turn ended, with no prompt queued, and has been
+//     still for turnlessSettle. A "!" command or a compaction takes typing to
+//     start, and shows in neither the hooks nor the transcript while it runs.
 //
 // A task's stop is its completion, so only its own turn's Stop counts.
 func (s *server) observeClaudeTurn() (string, string, error) {
@@ -404,9 +410,9 @@ type claudeView struct {
 	conversations       claudeConversations
 	// same: the hooks speak for the open conversation.
 	same bool
-	// settled: no terminal input is on its way; untouched: none ever came;
-	// moved: some came since the turn the hooks saw complete.
-	settled, untouched, moved bool
+	// settled: no terminal input is on its way; typed: some came since the
+	// last prompt; moved: some came since the turn the hooks saw complete.
+	settled, typed, moved bool
 	// ready: the hooks saw the turn complete; restored: nothing ran since the
 	// conversation was restored.
 	ready, restored bool
@@ -423,7 +429,7 @@ func (s *server) claudeView() claudeView {
 		idle: found && record.Status == claudeStatusIdle, busy: found && record.Status == claudeStatusBusy,
 		conversations: claudeConversations{current: hooked, kept: cmp.Or(c.kept, s.config.ThreadID), last: c.id,
 			interrupted: s.interrupted, maxBytes: s.config.RolloutMaxBytes},
-		settled: s.inputSettled(), untouched: s.inputGeneration == 0, moved: s.inputGeneration != c.input,
+		settled: s.inputSettled(), typed: s.lastInputAt.After(c.lastPrompt), moved: s.inputGeneration != c.input,
 		ready: s.claudeTurnReady(), restored: s.claudeRestoredUnchanged()}
 	v.unclear = err != nil || found && !v.idle && !v.busy
 	if found {
@@ -446,7 +452,7 @@ func (v claudeView) recordedEnd() (id, row string, ended bool, err error) {
 		id, turn, _, err := v.conversations.turn()
 		return id, turn.Row, true, err
 	}
-	if v.lifecycle.turn == turnRunning || len(v.lifecycle.pending) != 0 {
+	if v.lifecycle.turn == turnRunning || len(v.lifecycle.pending) != 0 || v.unclear && v.typed {
 		return "", "", false, nil
 	}
 	id, turn, written, err := v.conversations.turn()
@@ -468,7 +474,7 @@ func (v claudeView) unfinished() string {
 		return claudeUnidentified
 	case c.turn == turnCompleted && v.task && !c.taskTurn:
 		return taskPromptUnobserved
-	case v.unclear && c.turn != turnRunning && !v.untouched:
+	case v.unclear && c.turn != turnRunning && (v.typed || !v.restored && !v.task):
 		return claudeUnclear
 	case !v.ready && !v.restored || !v.same:
 		return claudeIncomplete

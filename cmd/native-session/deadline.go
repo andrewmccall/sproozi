@@ -40,6 +40,14 @@ func (s *server) expire() bool {
 		if s.endedByItself() {
 			return
 		}
+		s.mu.Lock()
+		running := s.native != nil && s.config.Task == ""
+		s.mu.Unlock()
+		if adapter, err := adapterFor(s.config.Harness); err == nil && running {
+			// Only a running Copilot shows which sessions are its own; the exit
+			// report asks again once the journals are final.
+			adapter.open(s)
+		}
 		s.stop(evDeadline)
 		s.deadlineRaised = true
 	})
