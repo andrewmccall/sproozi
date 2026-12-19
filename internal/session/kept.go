@@ -203,20 +203,20 @@ func (e *Exit) AtDeadline(l Launch, now time.Time) bool {
 	return e != nil && e.Deadline && l.Task == "" && deadline.At(l.Deadline).Passed(now.Add(deadlineSkew))
 }
 
-// Kept records on the exit of l's visit what its session lost, when the exit
-// says its deadline ended it, also when the placement's clock did not confirm
-// that and so kept less. none: the visit is known to have had no conversation,
-// so its files are all there was. The caller saves it with what it kept.
+// Kept records on the exit of l's visit, an interactive session's, what the
+// session lost, however the visit ended. none: the visit is known to have had no
+// conversation, so there was none to lose, nor work of an agent's. The caller
+// saves it with what it kept. An Unsaved exit says so already.
 func (e *Exit) Kept(l Launch, k Kept, none bool) {
-	if e == nil || !e.Deadline || l.Task != "" {
+	if e == nil || l.Task != "" || e.Output == unsavedText {
 		return
 	}
-	switch k {
-	case KeptFiles:
-		if !none {
-			e.Lost = LostConversation
-		}
-	case KeptInput, KeptWorkspace:
+	e.Lost = ""
+	switch {
+	case none:
+	case k == KeptFiles:
+		e.Lost = LostConversation
+	case k == KeptInput || k == KeptWorkspace:
 		e.Lost = LostAll
 	}
 }

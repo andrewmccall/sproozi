@@ -5,17 +5,19 @@ package interrupted
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
-	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 const (
@@ -81,10 +83,23 @@ type Sandbox struct {
 	// Start is the checkpoint of the visit's first turn, with the workspace as
 	// it was then.
 	Start []byte
+	// path is the journal's place in Home; completed and cut are the rows of
+	// its two turns.
+	path, completed, cut string
+	// captures holds what each command returned: the sandbox is stopped, so a
+	// repeated one finds the same. texts is what File holds in each workspace.
+	mu       sync.Mutex
+	captures map[string]captured
+	texts    map[[sha256.Size]byte]string
 	// Older: the helper predates the interrupted and files-only captures.
 	Older bool
 	// Operations are the captures asked for.
 	Operations []string
+}
+
+type captured struct {
+	data []byte
+	err  error
 }
 
 // New builds the sandbox of kind, whose instructions were approved.
@@ -95,7 +110,8 @@ func New(t *testing.T, kind harness.NativeKind, instructions string) *Sandbox {
 		t.Fatalf("managed harness %q has no interrupted conversation; a session of every managed harness keeps its work "+
 			"at its deadline, so add one to journals in internal/testutil/interrupted", kind)
 	}
-	s := &Sandbox{Kind: kind, Home: testutil.PrivateDir(t), Workspace: testutil.PrivateDir(t)}
+	s := &Sandbox{Kind: kind, Home: testutil.PrivateDir(t), Workspace: testutil.PrivateDir(t),
+		captures: map[string]captured{}, texts: map[[sha256.Size]byte]string{}}
 	s.git(t, "init", "--quiet", "--template=", "-b", "main")
 	s.Write(t, "before")
 	s.git(t, "add", ".")
@@ -105,6 +121,7 @@ func New(t *testing.T, kind harness.NativeKind, instructions string) *Sandbox {
 	if err := os.MkdirAll(filepath.Dir(s.Journal), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	s.path, s.completed, s.cut = path, first, second
 	s.Rewrite(t, first)
 	var err error
 	if s.Start, _, err = checkpoint.CaptureStopped(t.Context(), kind, s.Home, s.Workspace, Thread, nil, maxBytes); err != nil {
@@ -118,6 +135,7 @@ func New(t *testing.T, kind harness.NativeKind, instructions string) *Sandbox {
 // Rewrite replaces the conversation's file.
 func (s *Sandbox) Rewrite(t *testing.T, rows string) {
 	t.Helper()
+	clear(s.captures)
 	if err := os.WriteFile(s.Journal, []byte(rows), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +144,7 @@ func (s *Sandbox) Rewrite(t *testing.T, rows string) {
 // Write changes File.
 func (s *Sandbox) Write(t *testing.T, text string) {
 	t.Helper()
+	clear(s.captures)
 	if err := os.WriteFile(filepath.Join(s.Workspace, File), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +167,19 @@ var ErrOlder = errors.New("unsupported checkpoint operation")
 // Capture answers the helper's capture command args, which start with its
 // name, over the sandbox as it is.
 func (s *Sandbox) Capture(ctx context.Context, args []string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.Operations = append(s.Operations, args[0])
+	key := strings.Join(args, "\n")
+	found, ok := s.captures[key]
+	if !ok {
+		found.data, found.err = s.capture(ctx, args)
+		s.captures[key] = found
+	}
+	return found.data, found.err
+}
+
+func (s *Sandbox) capture(ctx context.Context, args []string) ([]byte, error) {
 	flag := func(name string) string {
 		if i := slices.Index(args, name); i >= 0 {
 			return args[i+1]
@@ -169,15 +200,11 @@ func (s *Sandbox) Capture(ctx context.Context, args []string) ([]byte, error) {
 	return data, err
 }
 
-// CheckFile checks that a captured workspace holds File as text.
-func CheckFile(t *testing.T, files []byte, text string) {
+// CheckFile checks that a captured workspace holds want in File.
+func CheckFile(t *testing.T, files []byte, want string) {
 	t.Helper()
-	target := filepath.Join(testutil.PrivateDir(t), "workspace")
-	if err := workspace.Restore(t.Context(), files, target, maxBytes); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := os.ReadFile(filepath.Join(target, File)); err != nil || string(got) != text {
-		t.Fatalf("%s = %q, want %q: %v", File, got, text, err)
+	if got := text(t, files); got != want {
+		t.Fatalf("%s = %q, want %q", File, got, want)
 	}
 }
 

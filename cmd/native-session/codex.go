@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"errors"
+	"io/fs"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -41,25 +42,32 @@ func (s *server) observeCodexTurn() (string, string, error) {
 
 // codexOpen is the conversation whose last turn began last, as a stop keeps
 // (readCodexJournal), though that turn may have no end.
-func (s *server) codexOpen() string {
+func (s *server) codexOpen() (thread string, known bool) {
 	s.mu.Lock()
 	id, maxBytes, since := s.threadID, s.config.RolloutMaxBytes, s.launchedAt
 	s.mu.Unlock()
 	rollouts, err := harness.CodexRollouts(codexHome)
 	if err != nil {
-		return id
+		// Codex makes the directory with its first turn.
+		return id, errors.Is(err, fs.ErrNotExist)
 	}
 	sortCodexRollouts(rollouts, id)
 	var kept string
+	unread := false
 	var began time.Time
-	for budget := codexMetaBudget; len(rollouts) != 0 && budget > 0; rollouts = rollouts[1:] {
+	for budget := codexMetaBudget; len(rollouts) != 0; rollouts = rollouts[1:] {
+		if budget <= 0 {
+			unread = true
+			break
+		}
 		rollout := rollouts[0]
 		if kept != "" && rollout.Written.Before(since) {
 			break
 		}
-		kind, known, read, err := harness.ReadCodexThreadKind(codexHome, rollout)
+		kind, complete, read, err := harness.ReadCodexThreadKind(codexHome, rollout)
 		budget -= read
-		if err == nil && (kind != harness.CodexPerson || !known) {
+		if err == nil && (kind != harness.CodexPerson || !complete) {
+			unread = unread || !complete
 			continue
 		}
 		turn, running, turnErr := harness.CodexLastTurn(codexHome, rollout, maxBytes)
@@ -72,12 +80,12 @@ func (s *server) codexOpen() string {
 		switch {
 		case err != nil && kept == "":
 			// It may be the one in use, whose capture then says what is lost.
-			return rollout.ThreadID
+			return rollout.ThreadID, true
 		case err == nil && (kept == "" || turn.After(began)):
 			kept, began = rollout.ThreadID, turn
 		}
 	}
-	return cmp.Or(kept, id)
+	return cmp.Or(kept, id), kept != "" || !unread
 }
 
 // codexTurnless reports a first visit with no Codex conversation to keep:
@@ -104,6 +112,13 @@ func (s *server) codexWaiting() string {
 		}
 		if errors.Is(err, harness.ErrCodexThreads) {
 			return "Codex, whose home holds more threads than a stop can check"
+		}
+		if errors.Is(err, harness.ErrCodexTooLarge) {
+			return "Codex, whose conversation is larger than a stop can save"
+		}
+		// Before the first turn there are no files.
+		if errors.Is(err, harness.ErrStateRefused) && !errors.Is(err, fs.ErrNotExist) {
+			return "Codex, whose conversation files are damaged"
 		}
 		if err == nil {
 			state.InterruptedTurn = s.interrupted

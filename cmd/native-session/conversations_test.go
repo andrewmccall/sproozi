@@ -389,6 +389,83 @@ func TestCodexStopSaysWhenThreadsCannotBeChecked(t *testing.T) {
 	if r := s.quiesce(); r.State != harness.NativeStopping || !strings.Contains(r.Waiting, "more threads") {
 		t.Fatalf("stop: %+v", r)
 	}
+	// Once Codex ends by itself, its latest conversation is still saved.
+	s.reports = nil
+	out := captureStdout(t, func() { s.reportExit(s.native, harness.NativeExitSelf, 0) })
+	if report, ok := harness.ParseNativeExitReport([]byte(out)); !ok || report.Thread != laterThread {
+		t.Fatalf("exit: %+v", report)
+	}
+}
+
+// A person can go back any number of times. A stop keeps the conversation.
+func TestCodexStopAfterGoingBackManyTimes(t *testing.T) {
+	boundQuiesce(t, 10*time.Second)
+	home, _, _ := recordedHomes(t)
+	writeBacks(t, home, 100)
+	s := quitting(t, harness.NativeCodex)
+	s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 1<<20
+	if r := stopAsked(s); r.State != harness.NativeStopped || r.ThreadID != selected || r.TurnID != "turn-100" {
+		t.Fatalf("stop: %+v", r)
+	}
+}
+
+// writeBacks writes a conversation in which the person went back n times.
+func writeBacks(t *testing.T, home string, n int) {
+	t.Helper()
+	writeThread(t, home, selected, "", journal(""), time.Hour)
+	before, end := selected, len(journal(""))
+	for i := 1; i <= n; i++ {
+		id := fmt.Sprintf("%08x-0000-4000-8000-000000000000", i)
+		rows := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cli_version":"0.178.0","cwd":"/workspace",`+
+			`"source":"cli","history_base":{"thread_id":%q,"end_byte_offset":%d}}}`+"\n"+
+			`{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-%d"}}`+"\n"+
+			`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-%d"}}`+"\n", selected, before, end, i, i)
+		made := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Second)
+		name := filepath.Join(home, "sessions", "2026", "12", "19",
+			"rollout-"+made.Format("2006-01-02T15-04-05")+"-"+selected+"_"+id+".jsonl")
+		write(t, name, rows)
+		written := time.Now().Add(-time.Hour + time.Duration(i)*time.Second)
+		if err := os.Chtimes(name, written, written); err != nil {
+			t.Fatal(err)
+		}
+		before, end = id, len(rows)
+	}
+}
+
+// A conversation that can't be saved holds a stop with its own reason, not as
+// a running turn. Once Codex ends by itself, the exit names that conversation,
+// so the placement tries to save it and says that it is lost.
+func TestCodexConversationThatCannotBeSaved(t *testing.T) {
+	boundQuiesce(t, 300*time.Millisecond)
+	for name, tc := range map[string]struct {
+		change  func(home string) error
+		max     int64
+		waiting string
+	}{
+		"too large": {func(string) error { return nil }, 1000, "Codex, whose conversation is larger than a stop can save"},
+		"damaged": {func(home string) error {
+			names, _ := filepath.Glob(filepath.Join(home, "sessions/2026/12/19/*"+selected+".jsonl"))
+			return os.Remove(names[0])
+		}, 1 << 20, "Codex, whose conversation files are damaged"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, _, _ := recordedHomes(t)
+			writeBacks(t, home, 3)
+			if err := tc.change(home); err != nil {
+				t.Fatal(err)
+			}
+			s := quitting(t, harness.NativeCodex)
+			s.threadID, s.config.InstructionDigest, s.config.RolloutMaxBytes = "", digest(), tc.max
+			if r := stopAsked(s); r.State != harness.NativeStopping || r.Waiting != tc.waiting {
+				t.Fatalf("stop: %+v", r)
+			}
+			s.reports = nil
+			out := captureStdout(t, func() { s.reportExit(s.native, harness.NativeExitSelf, 0) })
+			if report, ok := harness.ParseNativeExitReport([]byte(out)); !ok || report.Thread != selected {
+				t.Fatalf("exit: %+v", report)
+			}
+		})
+	}
 }
 
 // copilotClient stands in for the processes of the installed Copilot: the
@@ -565,7 +642,7 @@ func TestCodexStopKeepsTheConversationPromptedLast(t *testing.T) {
 			s.threadID, s.config.ThreadID = "", ""
 			s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 1<<20
 			// The deadline waits for none of them and keeps the same one.
-			if got := s.codexOpen(); got != tc.want {
+			if got, known := s.codexOpen(); !known || got != tc.want {
 				t.Errorf("a deadline keeps %q, want %q", got, tc.want)
 			}
 			r := stopAsked(s)
@@ -619,7 +696,7 @@ func TestCodexStopKeepsTheConversationGoneBackIn(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := &server{threadID: selected, config: config{RolloutMaxBytes: 1 << 20}}
-			if got := s.codexOpen(); got != tc.thread {
+			if got, known := s.codexOpen(); !known || got != tc.thread {
 				t.Errorf("a deadline keeps %s, want %s", got, tc.thread)
 			}
 			state, _, err := readCodexJournal(home, selected, 1<<20, time.Time{})

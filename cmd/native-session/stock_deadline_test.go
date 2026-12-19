@@ -192,7 +192,11 @@ func openConversation(t *testing.T, s *server) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return adapter.open(s)
+	thread, known := adapter.open(s)
+	if !known {
+		t.Error("the open conversation is unknown")
+	}
+	return thread
 }
 
 // saveAtDeadline kills the visit as its deadline does, captures the

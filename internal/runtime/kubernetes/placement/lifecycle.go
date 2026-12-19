@@ -839,7 +839,7 @@ func (p *Placement) recordExit(ctx context.Context, local retained, r registry.R
 			return local, r, err
 		}
 	}
-	local.Exited = exit
+	local.Exited, local.NoConversation = exit, report.None
 	return local, r, p.save(local, &r)
 }
 
@@ -949,14 +949,12 @@ func (p *Placement) captureFiles(ctx context.Context, local retained, r registry
 	if err != nil {
 		return local, captureFailure(err)
 	}
-	// What is lost is saved with what is kept, so a crash between cannot hide it.
-	local.Exited.Kept(l, session.KeptFiles, local.thread(r) == "" && local.Exited.Cause == harness.NativeExitDeadline)
 	if local.fresh() {
 		if err = p.atomic(p.artifactPath(l.AllocationID, "files"), files); err != nil {
 			return local, err
 		}
 		local.FilesDigest = fmt.Sprintf("%x", sha256.Sum256(files))
-		return local, p.save(local, &r)
+		return p.retain(local, r, session.KeptFiles, "")
 	}
 	input, err := p.readArtifact(l.AllocationID, "input")
 	if err != nil {
@@ -969,7 +967,19 @@ func (p *Placement) captureFiles(ctx context.Context, local retained, r registry
 	if err = p.atomic(p.artifactPath(l.AllocationID, "output"), data); err != nil {
 		return local, err
 	}
-	local.Thread, local.OutputDigest = "", meta.SHA256
+	return p.retain(local, r, session.KeptFiles, meta.SHA256)
+}
+
+// retain records what the stop kept, and is the only place that does: the
+// checkpoint, the conversation it holds and what was lost are saved together, so
+// they always agree. Only a capture holds the conversation the visit ended in;
+// anything else has the one it started from.
+func (p *Placement) retain(local retained, r registry.Record, k session.Kept, digest string) (retained, error) {
+	local.Exited.Kept(local.Launch, k, local.NoConversation && local.thread(r) == "")
+	if k != session.KeptCapture {
+		local.Thread = ""
+	}
+	local.OutputDigest = digest
 	return local, p.save(local, &r)
 }
 
@@ -1013,8 +1023,7 @@ func (p *Placement) capture(ctx context.Context, local retained, r registry.Reco
 	if err = p.atomic(p.artifactPath(l.AllocationID, "output"), data); err != nil {
 		return local, err
 	}
-	local.OutputDigest = meta.SHA256
-	return local, p.save(local, &r)
+	return p.retain(local, r, session.KeptCapture, meta.SHA256)
 }
 
 // captureFailure maps a failed capture-stopped command onto the shared rule
@@ -1063,14 +1072,11 @@ func (p *Placement) keep(ctx context.Context, local retained, r registry.Record,
 	if err != nil {
 		return local, err
 	}
-	if kept == session.KeptInput || kept == session.KeptWorkspace {
-		local.Exited.Kept(local.Launch, kept, false)
-		if err = p.save(local, &r); err != nil {
-			return local, err
-		}
-	}
-	if kept == session.KeptInput {
+	switch kept {
+	case session.KeptInput:
 		return p.keepInput(local, r)
+	case session.KeptWorkspace:
+		return p.retain(local, r, kept, "")
 	}
 	return local, nil
 }
@@ -1085,7 +1091,7 @@ func (p *Placement) keepWithoutHelper(local retained, r registry.Record) (retain
 	}
 	local.Exited = local.Exited.Unsaved()
 	if local.fresh() {
-		return local, p.save(local, &r)
+		return p.retain(local, r, session.KeptWorkspace, "")
 	}
 	return p.keepInput(local, r)
 }
@@ -1109,8 +1115,7 @@ func (p *Placement) keepInput(local retained, r registry.Record) (retained, erro
 	if err = p.atomic(p.artifactPath(l.AllocationID, "output"), data); err != nil {
 		return local, err
 	}
-	local.OutputDigest = meta.SHA256
-	return local, p.save(local, &r)
+	return p.retain(local, r, session.KeptInput, meta.SHA256)
 }
 
 func (p *Placement) stopped(local retained, r registry.Record) (session.Stopped, error) {

@@ -32,7 +32,12 @@ type deadlineVisit struct {
 
 func newDeadlineVisit(t *testing.T, kind harness.NativeKind, first bool, report string) deadlineVisit {
 	t.Helper()
-	v := deadlineVisit{f: newFakeDocker(), s: interrupted.New(t, kind, fixtureInstructions), log: &bytes.Buffer{}}
+	return newDeadlineVisitIn(t, interrupted.New(t, kind, fixtureInstructions), first, report)
+}
+
+func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report string) deadlineVisit {
+	t.Helper()
+	v, kind := deadlineVisit{f: newFakeDocker(), s: s, log: &bytes.Buffer{}}, s.Kind
 	v.f.helper = func(ctx context.Context, args []string) ([]byte, error) {
 		data, err := v.s.Capture(ctx, args)
 		if errors.Is(err, interrupted.ErrOlder) {
@@ -66,6 +71,10 @@ func newDeadlineVisit(t *testing.T, kind harness.NativeKind, first bool, report 
 	c := v.f.containers[v.i.ResourceUID]
 	c.State.Running, c.State.Pid, c.State.Status = false, 0, exitedStatus
 	c.logs = []byte(harness.NativeExitReportPrefix + report + "\n")
+	if report == "" {
+		// The supervisor was killed too.
+		c.logs, c.State.ExitCode = nil, 137
+	}
 	return v
 }
 
@@ -120,32 +129,23 @@ func TestOnlyAPassedDeadlineSavesARunningTurn(t *testing.T) {
 			v := newDeadlineVisit(t, harness.NativeCodex, false, report)
 			v.p.now = func() time.Time { return v.l.Deadline.Add(-10 * time.Minute) }
 			if stopped := v.stop(t); stopped.CheckpointDigest != "" || slices.Contains(v.s.Operations, "capture-interrupted") ||
-				slices.Contains(v.s.Operations, "capture-files") || stopped.Exit.Deadline != (stopped.Exit.Lost == session.LostAll) {
+				slices.Contains(v.s.Operations, "capture-files") || stopped.Exit.Lost != session.LostAll {
 				t.Fatalf("kept %q with %v, exit %+v", stopped.CheckpointDigest, v.s.Operations, stopped.Exit)
 			}
 		})
 	}
 }
 
-// With the sandbox's clock behind, the host stops it with a signal that the
-// supervisor does not know for the deadline. The session keeps the conversation
-// it names, and without a name it is lost, never taken for none.
-func TestASignalAtTheDeadlineSavesTheConversation(t *testing.T) {
+// However an interactive visit ended, its stop finishes, what it kept agrees
+// with itself, and the session says what it lost.
+func TestEveryEndingIsToldAsItIs(t *testing.T) {
 	t.Parallel()
-	for thread, lost := range map[string]session.Lost{interrupted.Thread: "", "": session.LostConversation} {
-		for _, kind := range harness.ManagedKinds() {
-			t.Run(fmt.Sprintf("%s/%q", kind, thread), func(t *testing.T) {
-				t.Parallel()
-				v := newDeadlineVisit(t, kind, true, `{"code":-1,"cause":"terminated","thread":"`+thread+`"}`)
-				v.past()
-				stopped := v.stop(t)
-				if !stopped.Exit.Deadline || stopped.Exit.Lost != lost || stopped.ThreadID != thread ||
-					(len(stopped.Checkpoint) != 0) != (thread != "") || (len(stopped.Workspace) != 0) != (thread == "") {
-					t.Fatalf("stopped in %q, exit %+v", stopped.ThreadID, stopped.Exit)
-				}
-			})
-		}
-	}
+	interrupted.CheckEndings(t, fixtureInstructions, []time.Duration{-10 * time.Minute, -10 * time.Second, 0, 10 * time.Second},
+		func(t *testing.T, s *interrupted.Sandbox, e interrupted.Ending) session.Stopped {
+			v := newDeadlineVisitIn(t, s, e.First, e.Report())
+			v.p.now = func() time.Time { return v.l.Deadline.Add(e.Past) }
+			return v.stop(t)
+		})
 }
 
 // A conversation that cannot be read does not take the files with it, and an
@@ -154,7 +154,7 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 	t.Parallel()
 	damaged := func(t *testing.T, s *interrupted.Sandbox) { s.Rewrite(t, "{damaged}\n{}\n") }
 	older := func(_ *testing.T, s *interrupted.Sandbox) { s.Older = true }
-	noThread := `{"code":-1,"cause":"deadline"}`
+	noThread := `{"code":-1,"cause":"deadline","none":true}`
 	for _, test := range []struct {
 		name   string
 		first  bool
@@ -170,7 +170,7 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 		{"damaged conversation of a first visit", true, deadlineReport, damaged, session.LostConversation, true, "after"},
 		{"first visit that never had a turn", true, noThread, nil, "", true, "after"},
 		{"older helper", false, deadlineReport, older, session.LostAll, false, ""},
-		{"older helper, first visit", true, noThread, older, session.LostAll, false, ""},
+		{"older helper, first visit", true, deadlineReport, older, session.LostAll, false, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

@@ -93,18 +93,26 @@ func (s *server) noteOpen() {
 	}
 }
 
-// openWait bounds the lookup of the open conversation after the kill. A process
-// that left the harness's group runs until the supervisor exits.
+// openWait bounds the lookup of the open conversation after the harness ended.
+// A process that left its group runs until the supervisor exits.
 var openWait = 10 * time.Second
 
-// openAtKill is the conversation that was open when the supervisor killed the
-// harness, or none if there was nothing to save. ok says that it is known.
-func (s *server) openAtKill() (thread string, ok bool) {
+// openAtEnd is the conversation that was open when the harness ended, or none if
+// there was nothing to save. known is false when that can't be told.
+func (s *server) openAtEnd() (thread string, known bool) {
 	adapter, err := adapterFor(s.config.Harness)
 	if err != nil {
 		return "", false
 	}
-	return within(openWait, func() string { return adapter.open(s) })
+	type conversation struct {
+		thread string
+		known  bool
+	}
+	found, ok := within(openWait, func() conversation {
+		thread, known := adapter.open(s)
+		return conversation{thread, known}
+	})
+	return found.thread, ok && found.known
 }
 
 // within is what find returns, if it does in that time. One that takes longer

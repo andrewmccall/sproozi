@@ -43,7 +43,10 @@ type placementRecord struct {
 	// native conversation to keep; its stop captures no checkpoint.
 	Turnless bool `json:"turnless,omitempty"`
 	// Exited records a harness that exited on its own before the stop.
-	Exited           *session.Exit    `json:"exited,omitempty"`
+	Exited *session.Exit `json:"exited,omitempty"`
+	// NoConversation: the supervisor reported, with the exit, that there was no
+	// conversation. Without it, one that the exit did not name counts as lost.
+	NoConversation   bool             `json:"noConversation,omitempty"`
 	Receipt          *session.Receipt `json:"receipt,omitempty"`
 	CheckpointDigest string           `json:"checkpointDigest,omitempty"`
 	// FilesDigest names the workspace a first visit with no conversation to

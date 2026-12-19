@@ -139,7 +139,7 @@ type Stopped struct {
 	Workspace []byte `json:"-"`
 }
 
-// Lost is what an exit at the deadline could not save.
+// Lost is what an exit could not save.
 type Lost string
 
 const (
@@ -162,8 +162,8 @@ type Exit struct {
 	// Cause is why the supervisor reports the harness ended. Empty means no
 	// report was read, and the code alone describes the exit.
 	Cause harness.NativeExitCause `json:"cause,omitempty"`
-	// Lost is set, for an exit at the deadline, when not all of the visit's
-	// work was saved. Executors older than it never set it.
+	// Lost is set when an interactive visit's work was not all saved, or may not
+	// have been. Executors older than it never set it.
 	Lost Lost `json:"lost,omitempty"`
 }
 

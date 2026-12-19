@@ -319,7 +319,10 @@ type NativeExitReport struct {
 	Code   int             `json:"code"`
 	Cause  NativeExitCause `json:"cause"`
 	Thread string          `json:"thread,omitempty"`
-	Output string          `json:"output,omitempty"`
+	// None: the visit is known to have had no conversation. Without a thread
+	// or None, whether it had one is unknown.
+	None   bool   `json:"none,omitempty"`
+	Output string `json:"output,omitempty"`
 }
 
 // NativeExitReportPrefix starts the supervisor's exit report line.

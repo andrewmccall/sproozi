@@ -42,8 +42,9 @@ stop and did not exit by itself: its exit report says `deadline`, or says
 `terminated` or is missing, as when the host stopped a late container, and the
 clock alone decides. With the sandbox's clock behind the host's, its supervisor
 takes the host's signal for an ordinary one, so it reports the open conversation
-for `terminated` too. Only a report that says `deadline` and names no
-conversation means that there was none; any other counts as lost. Any other stop uses `capture-stopped`, which refuses a turn
+for `terminated` too, and for an agent that exited in a turn. Only a report that
+says so (`none`) means that there was no conversation; any other without a name
+counts as lost. Any other stop uses `capture-stopped`, which refuses a turn
 without an end. The report alone never allows the capture, because the sandbox
 could write it: with the placement's clock more than a minute behind, the visit
 keeps what any exit keeps, and `lost` says so.
@@ -57,8 +58,10 @@ the checkpoint it started from; any other running turn still holds the stop.
 **What cannot be saved does not take the rest with it.** If the conversation
 does not validate, the checkpoint has the new files and the conversation as last
 saved. A visit that never had a turn keeps its files as the session's workspace.
-The exit's `lost` field says `conversation` or `all`, and `status` says so. It is
-recorded with the files, so a crash between cannot hide it.
+The exit's `lost` field says `conversation` or `all`, and `status` says so, also
+for an ordinary exit or signal that keeps only what the visit started from. Each
+placement records the checkpoint, the conversation it holds and `lost` in one
+write, so they always agree and a crash cannot hide a loss.
 
 **Docker holds the checkpoint helper for the same 5 minutes.** The helper ends
 itself at `session.SaveGrace` after the deadline, as on a cluster. The service's
@@ -98,8 +101,11 @@ fail for a managed harness without either.
 - A task's deadline still ends it with nothing to resume.
 - An older helper does not know the new commands. The placement falls back to
   `capture-stopped`, which saves a conversation whose last turn ended. A cut
-  turn, or a first visit without a conversation, loses its work and `status`
-  says so; no session stays `active`.
+  turn loses the visit's work and `status` says so; no session stays `active`.
+- When a visit that resumed a conversation ends without any exit report, as when
+  the supervisor itself is killed, nothing says whether the person had moved to
+  another conversation. The stop then captures the resumed one, and can't say
+  that another was lost.
 - An older `sproozi` refuses a checkpoint with an interrupted turn, and an exit
   with `lost`. Upgrade home and the cluster together
   ([ADR 0036](0036-remote-executors-through-kubeconfig-contexts.md)).
@@ -113,8 +119,9 @@ both placements; `TestEveryManagedKindKeepsAnInterruptedTurn` for the format;
 and `TestStockClientsAreSavedAtTheirDeadline`, which kills the installed clients
 while idle, in a dialog, streaming, waiting, running a tool and running a "!"
 command, and resumes them.
-`TestTheAgentCannotPutOffItsDeadline` fills a home with journals, and
-`TestASignalAtTheDeadlineSavesTheConversation` has a clock behind the host's.
+`TestEveryEndingIsToldAsItIs` runs every cause, conversation, state and clock over
+both placements, and `TestAnUnreadableHomeIsNotNoConversation` a home that hides
+its conversation. `TestTheAgentCannotPutOffItsDeadline` fills a home with journals.
 `TestAVisitWhoseHelperEndedUnsavedEndsHonestly` covers the helper's end and
 `TestAFailedSaveAtTheDeadlineIsRepeated` the repeated save.
 `make verify-session-deadline` runs the stock clients past real deadlines on

@@ -63,8 +63,12 @@ type CodexBase struct {
 	Rollout  []byte
 }
 
-// codexMaxBases bounds how many rollouts a conversation may chain.
-const codexMaxBases = 64
+// codexMaxBases bounds the files that a restore writes and syncs one by one,
+// so that a home of tiny rollouts can't hold one for long. Each time the person
+// goes back adds a rollout. Codex starts each with its instructions, about
+// 28 KiB, so the byte limit ends an ordinary conversation long before. Tests
+// replace it.
+var codexMaxBases = 4096
 
 // CaptureCodexState selects one native conversation after the supervisor has
 // stopped every native writer. An ended-turn marker alone does not prove process stop.
@@ -109,6 +113,10 @@ func ReadCodexState(home, threadID string, maxBytes int64) (CodexState, error) {
 		return CodexState{}, err
 	}
 	state.Path, state.Rollout = current.Path, data
+	byID := make(map[string][]CodexRollout, len(rollouts))
+	for _, rollout := range rollouts {
+		byID[rollout.ID] = append(byID[rollout.ID], rollout)
+	}
 	seen := map[string]bool{current.ID: true}
 	for left := maxBytes - int64(len(data)); ; left -= int64(len(data)) {
 		next := codexMetaOf(data).Base.ThreadID
@@ -120,14 +128,9 @@ func ReadCodexState(home, threadID string, maxBytes int64) (CodexState, error) {
 		}
 		seen[next] = true
 		if len(state.Bases) == codexMaxBases {
-			return CodexState{}, refusedState(fmt.Errorf("native conversation has too many forks"))
+			return CodexState{}, refusedState(ErrCodexTooLarge)
 		}
-		var base []CodexRollout
-		for _, rollout := range rollouts {
-			if rollout.ID == next {
-				base = append(base, rollout)
-			}
-		}
+		base := byID[next]
 		if len(base) > 1 {
 			return CodexState{}, refusedState(errCodexAmbiguous)
 		}
@@ -145,6 +148,9 @@ var (
 	errCodexAmbiguous   = errors.New("ambiguous native thread state")
 	errCodexUnavailable = errors.New("native thread state is unavailable")
 )
+
+// ErrCodexTooLarge reports a conversation larger than a checkpoint may hold.
+var ErrCodexTooLarge = errors.New("native state exceeds checkpoint limit")
 
 // currentCodexRollout reads the rollout that a thread goes on in. That is the
 // newest, as Codex chooses it. Once the person went back to the start and
@@ -175,6 +181,7 @@ func currentCodexRollout(home string, rollouts []CodexRollout, threadID string, 
 		if i == len(own)-1 || codexMetaOf(data).Base.ThreadID != "" || bytes.Contains(data, []byte(`"`+codexTurnStarted+`"`)) {
 			return rollout, data, nil
 		}
+		maxBytes -= int64(len(data))
 	}
 	return CodexRollout{}, nil, refusedState(errCodexUnavailable)
 }
@@ -186,8 +193,11 @@ func readCodexRollout(home string, rollout CodexRollout, maxBytes int64) ([]byte
 	if err != nil {
 		return nil, stateFileError(err)
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxBytes {
-		return nil, refusedState(fmt.Errorf("native state exceeds checkpoint limit"))
+	if !info.Mode().IsRegular() {
+		return nil, refusedState(fmt.Errorf("native session is not a regular file"))
+	}
+	if info.Size() > maxBytes {
+		return nil, refusedState(ErrCodexTooLarge)
 	}
 	file, err := os.Open(name)
 	if err != nil {
@@ -199,7 +209,7 @@ func readCodexRollout(home string, rollout CodexRollout, maxBytes int64) ([]byte
 		return nil, stateFileError(err)
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, refusedState(fmt.Errorf("native state exceeds checkpoint limit"))
+		return nil, refusedState(ErrCodexTooLarge)
 	}
 	return data, nil
 }
@@ -293,7 +303,7 @@ func CodexRollouts(home string) ([]CodexRollout, error) {
 			return stateFileError(walkErr)
 		}
 		if files++; files > codexMaxRollouts {
-			return ErrCodexThreads
+			return refusedState(ErrCodexThreads)
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return refusedState(fmt.Errorf("native session symlinks are unsupported"))

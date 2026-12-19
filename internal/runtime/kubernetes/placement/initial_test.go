@@ -2,10 +2,12 @@ package placement
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -27,8 +29,16 @@ const (
 	fixtureRemote      = "remote"
 )
 
+// initialWorkspaces holds the workspace of each checkpoint, by its digest: many
+// visits start from the same one.
+var initialWorkspaces sync.Map
+
 func initialWorkspace(t *testing.T, data []byte) []byte {
 	t.Helper()
+	key := sha256.Sum256(data)
+	if found, ok := initialWorkspaces.Load(key); ok {
+		return slices.Clone(found.([]byte))
+	}
 	pair := filepath.Join(testutil.PrivateDir(t), "pair")
 	if _, err := checkpoint.Restore(t.Context(), data, pair, fixtureMax); err != nil {
 		t.Fatal(err)
@@ -37,6 +47,7 @@ func initialWorkspace(t *testing.T, data []byte) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
+	initialWorkspaces.Store(key, slices.Clone(artifact))
 	return artifact
 }
 

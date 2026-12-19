@@ -958,6 +958,7 @@ func (p *Placement) recordExit(ctx context.Context, r *placementRecord, i sessio
 		report = harness.NativeExitReport{Code: state.ExitCode}
 	}
 	r.Exited = &session.Exit{Code: report.Code, Output: report.Output, Cause: report.Cause}
+	r.NoConversation = report.None
 	switch report.Cause {
 	case harness.NativeExitDeadline:
 		r.Exited.Deadline = true
@@ -1075,7 +1076,19 @@ func (p *Placement) keep(ctx context.Context, r *placementRecord) error {
 	if err != nil || kept != session.KeptInput && kept != session.KeptWorkspace {
 		return err
 	}
-	r.Exited.Kept(r.Launch, kept, false)
+	return p.retainKept(r, kept, "")
+}
+
+// retainKept records what the stop kept, and is the only place that does: the
+// checkpoint, the conversation it holds and what was lost are saved together, so
+// they always agree. Only a capture holds the conversation the visit ended in;
+// anything else has the one it started from.
+func (p *Placement) retainKept(r *placementRecord, k session.Kept, digest string) error {
+	r.Exited.Kept(r.Launch, k, r.NoConversation && r.thread() == "")
+	if k != session.KeptCapture && !r.fresh() {
+		r.Thread = ""
+	}
+	r.CheckpointDigest = digest
 	return p.save(*r)
 }
 
@@ -1089,7 +1102,11 @@ func (p *Placement) keepWithoutHelper(r *placementRecord) error {
 		return nil
 	}
 	r.Exited = r.Exited.Unsaved()
-	return p.save(*r)
+	kept := session.KeptInput
+	if r.fresh() {
+		kept = session.KeptWorkspace
+	}
+	return p.retainKept(r, kept, "")
 }
 
 // input is what the visit was prepared from.
@@ -1128,15 +1145,13 @@ func (p *Placement) captureFiles(ctx context.Context, r *placementRecord) error 
 	if err != nil {
 		return captureFailure(err)
 	}
-	// What is lost is saved with what is kept, so a crash between cannot hide it.
-	r.Exited.Kept(r.Launch, session.KeptFiles, r.thread() == "" && r.Exited.Cause == harness.NativeExitDeadline)
 	if r.fresh() {
 		digest := fmt.Sprintf("%x", sha256.Sum256(files))
 		if err = p.retain("out-"+digest+".workspace", files); err != nil {
 			return err
 		}
 		r.FilesDigest = digest
-		return p.save(*r)
+		return p.retainKept(r, session.KeptFiles, "")
 	}
 	input, err := p.input(*r)
 	if err != nil {
@@ -1149,8 +1164,7 @@ func (p *Placement) captureFiles(ctx context.Context, r *placementRecord) error 
 	if err = p.retain("out-"+meta.SHA256+".checkpoint", data); err != nil {
 		return err
 	}
-	r.Thread, r.CheckpointDigest = "", meta.SHA256
-	return p.save(*r)
+	return p.retainKept(r, session.KeptFiles, meta.SHA256)
 }
 
 // capture retains the stopped visit's checkpoint.
@@ -1184,8 +1198,7 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord, atDeadline 
 	if err = p.retain("out-"+meta.SHA256+".checkpoint", data); err != nil {
 		return err
 	}
-	r.CheckpointDigest = meta.SHA256
-	return p.save(*r)
+	return p.retainKept(r, session.KeptCapture, meta.SHA256)
 }
 
 // supervisorGrace is how long after the deadline the host leaves the agent to

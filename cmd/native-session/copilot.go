@@ -422,13 +422,22 @@ func (s *server) copilotWaiting() string {
 	return turnWaiting(harness.NativeCopilot, !errors.Is(err, os.ErrNotExist))
 }
 
-// copilotOpenSession is the open session, or none when it has no journal.
-func (s *server) copilotOpenSession() string {
+// copilotOpenSession is the open session, or none when no session has a journal.
+func (s *server) copilotOpenSession() (thread string, known bool) {
 	id := s.copilotSession()
-	if _, err := copilotJournalWritten(id); err != nil {
-		return ""
+	if _, err := copilotJournalWritten(id); err == nil {
+		return id, true
 	}
-	return id
+	entries, err := os.ReadDir(filepath.Join(copilotHome, "session-state"))
+	if err != nil {
+		return "", errors.Is(err, os.ErrNotExist)
+	}
+	for _, entry := range entries {
+		if _, err = copilotJournalWritten(entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+	}
+	return "", true
 }
 
 // copilotTurnless reports a first visit with no Copilot conversation to keep.

@@ -12,6 +12,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
+	"golang.org/x/sys/unix"
 )
 
 // At its deadline every managed harness's supervisor names the open
@@ -26,8 +27,8 @@ func TestEveryAdapterNamesTheOpenConversationAtADeadline(t *testing.T) {
 			*adapter.home = testutil.PrivateDir(t)
 			c := config{Harness: kind, RolloutMaxBytes: 8 << 20}
 			s := &server{config: c, launchID: interrupted.Thread}
-			if got := adapter.open(s); got != "" {
-				t.Errorf("a visit with no turn names %q", got)
+			if got, known := adapter.open(s); got != "" || !known {
+				t.Errorf("a visit with no turn names %q, known %v", got, known)
 			}
 			if turn := interruptedTurn(adapter, c, interrupted.Thread); turn != "" {
 				t.Errorf("an empty home has interrupted turn %q", turn)
@@ -56,13 +57,63 @@ func TestEveryAdapterNamesTheOpenConversationAtADeadline(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.config.ThreadID, s.threadID = interrupted.Thread, interrupted.Thread
-			if got := adapter.open(s); got != interrupted.Thread {
+			if got, _ := adapter.open(s); got != interrupted.Thread {
 				t.Errorf("names %q", got)
 			}
 			if interruptedTurn(adapter, c, interrupted.Thread) == "" {
 				t.Error("the resumed visit does not know its interrupted turn")
 			}
 		})
+	}
+}
+
+// A first visit whose home doesn't show its conversation never reports that
+// there was none, whether its deadline or the harness itself ended it. One whose
+// home is empty does.
+func TestAnUnreadableHomeIsNotNoConversation(t *testing.T) {
+	hide := map[harness.NativeKind]func(home string) error{
+		harness.NativeCodex: func(home string) error {
+			sessions := filepath.Join(home, "sessions")
+			return errors.Join(os.Mkdir(sessions, 0o700), os.Symlink(home, filepath.Join(sessions, "2026")))
+		},
+		// A transcript that no hook named.
+		harness.NativeClaude: func(home string) error {
+			path, err := harness.ClaudeProjectPath(workspace, interrupted.Thread)
+			path = filepath.Join(home, path)
+			return errors.Join(err, os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte("{damaged}\n{}\n"), 0o600))
+		},
+		harness.NativeCopilot: func(home string) error {
+			sessions := filepath.Join(home, "session-state")
+			return errors.Join(os.Mkdir(sessions, 0o700), os.Symlink("loop", filepath.Join(sessions, "loop")),
+				os.Symlink("loop", filepath.Join(sessions, interrupted.Thread)))
+		},
+	}
+	ends := map[harness.NativeExitCause]func(*server){
+		harness.NativeExitDeadline: func(s *server) { s.expire() },
+		harness.NativeExitSelf:     func(s *server) { _ = unix.Kill(-s.native.PID(), unix.SIGKILL) },
+	}
+	for _, kind := range harness.ManagedKinds() {
+		for cause, end := range ends {
+			for _, hidden := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%s/hidden=%v", kind, cause, hidden), func(t *testing.T) {
+					adapter := nativeAdapters[kind]
+					previous := *adapter.home
+					t.Cleanup(func() { *adapter.home = previous })
+					*adapter.home = testutil.PrivateDir(t)
+					if hidden {
+						if err := hide[kind](*adapter.home); err != nil {
+							t.Fatal(err)
+						}
+					}
+					s := watched(t, startIdleNative(t))
+					s.config, s.threadID = config{Harness: kind, RolloutMaxBytes: 8 << 20}, ""
+					reports := ended(t, s, func() { end(s) })
+					if len(reports) != 1 || reports[0].Cause != cause || reports[0].Thread != "" || reports[0].None == hidden {
+						t.Errorf("reports %+v", reports)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -84,12 +135,12 @@ func TestJournalsAreReadAfterTheKill(t *testing.T) {
 			var seen []string
 			withAdapter(t, harness.NativeCopilot, func(a *nativeAdapter) {
 				a.note = func(int) map[string]bool { seen = append(seen, "note "+runs()); return map[string]bool{"mine": true} }
-				a.open = func(s *server) string {
+				a.open = func(s *server) (string, bool) {
 					seen = append(seen, "open "+runs())
 					if !s.copilotOpen["mine"] {
 						t.Error("the note is not there for the lookup")
 					}
-					return interrupted.Thread
+					return interrupted.Thread, true
 				}
 			})
 			s := watched(t, native)
@@ -142,7 +193,7 @@ func TestTheAgentCannotPutOffItsDeadline(t *testing.T) {
 		t.Cleanup(func() { close(endless) })
 		withAdapter(t, harness.NativeCopilot, func(a *nativeAdapter) {
 			a.note = func(int) map[string]bool { <-endless; return nil }
-			a.open = func(*server) string { <-endless; return "" }
+			a.open = func(*server) (string, bool) { <-endless; return "", true }
 		})
 		s := watched(t, startIdleNative(t))
 		s.config, s.threadID = config{Harness: harness.NativeCopilot}, ""
@@ -152,7 +203,7 @@ func TestTheAgentCannotPutOffItsDeadline(t *testing.T) {
 		if ran := time.Since(start); ran > noteWait+bound {
 			t.Errorf("took %s", ran)
 		}
-		if len(reports) != 1 || reports[0].Cause != harness.NativeExitTerminated || reports[0].Thread != "" {
+		if len(reports) != 1 || reports[0].Cause != harness.NativeExitDeadline || reports[0].Thread != "" || reports[0].None {
 			t.Errorf("reports %+v", reports)
 		}
 	})

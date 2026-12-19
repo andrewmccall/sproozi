@@ -62,9 +62,10 @@ type fakeContainer struct {
 		RW                      bool
 	}
 	State struct {
-		Running bool
-		Status  string
-		Pid     int
+		Running  bool
+		Status   string
+		Pid      int
+		ExitCode int
 	}
 	nativeState harness.NativeState
 	configured  []byte

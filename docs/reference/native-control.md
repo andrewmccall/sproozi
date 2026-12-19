@@ -114,7 +114,8 @@ sproozi-native-exit {"code":2,"cause":"exited","thread":"<id>","output":"<last l
 | --- | --- |
 | `code` | The harness's own exit code; `-1` when a signal ended it. |
 | `cause` | Why the harness ended, decided once by the supervisor (below). Required. |
-| `thread` | The conversation of an ended turn, when the supervisor observed one; a task's must have completed. At the deadline, or for `terminated` in an interactive session with a deadline, the conversation the person had open, whatever its last turn's state. A `deadline` report without it says that there was none; if finding it takes more than 10 seconds, the cause is `terminated` instead. The placement still validates it. |
+| `thread` | The conversation of an ended turn, when the supervisor observed one; a task's must have completed. In an interactive session that had none, or that the supervisor killed, the conversation the person had open, whatever its last turn's state. The placement still validates it. |
+| `none` | `true` when the visit is known to have had no conversation. A report with neither `thread` nor `none` doesn't know, as when the conversation files can't be listed or finding it takes more than 10 seconds; a first visit's conversation then counts as lost. |
 | `output` | At most the last 20 terminal lines as plain text, at most 2,048 bytes. |
 
 | `cause` | Decided when | Session after the stop |

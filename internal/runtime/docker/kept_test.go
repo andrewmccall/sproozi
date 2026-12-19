@@ -85,7 +85,7 @@ func TestExitedDockerVisitWhoseHelperFailsCapturesOnRetry(t *testing.T) {
 	}
 	f.failCapture = false
 	stopped, err := p.Stop(t.Context(), l, i)
-	if err != nil || !bytes.Equal(stopped.Checkpoint, data) || stopped.Exit == nil {
+	if err != nil || !bytes.Equal(stopped.Checkpoint, data) || stopped.Exit == nil || stopped.Exit.Lost != "" {
 		t.Fatalf("retry: digest %q, exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
 	}
 }
@@ -99,14 +99,16 @@ func TestExitedDockerVisitWhoseStateIsInvalidKeepsWhatItStartedFrom(t *testing.T
 	p.SetLog(&log)
 	f.capture = []byte(`{"version":2,"harness":"codex"}`)
 	stopped, err := p.Stop(t.Context(), l, i)
-	if err != nil || stopped.CheckpointDigest != "" || len(stopped.Checkpoint) != 0 || stopped.Exit == nil {
+	if err != nil || stopped.CheckpointDigest != "" || len(stopped.Checkpoint) != 0 || stopped.Exit == nil ||
+		stopped.Exit.Lost != session.LostAll {
 		t.Fatalf("invalid state: digest %q, exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
 	}
 	if !strings.Contains(log.String(), "Discarded the captured state of stopped visit "+l.AllocationID) ||
 		!strings.Contains(log.String(), "kept the checkpoint it started from") {
 		t.Fatalf("the discard was not logged: %q", log.String())
 	}
-	if again, err := p.Stop(t.Context(), l, i); err != nil || again.CheckpointDigest != "" {
+	if again, err := p.Stop(t.Context(), l, i); err != nil || again.CheckpointDigest != "" ||
+		again.Exit.Lost != session.LostAll {
 		t.Fatalf("stop replay: digest %q: %v", again.CheckpointDigest, err)
 	}
 }

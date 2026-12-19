@@ -41,7 +41,10 @@ type retained struct {
 	// supervisor's exit report or the container's exit code. It is a
 	// workload diagnostic, never a writer fence or accounting fact.
 	Exited *session.Exit `json:"exited,omitempty"`
-	Thread string        `json:"thread,omitempty"`
+	// NoConversation: the supervisor reported, with the exit, that there was no
+	// conversation. Without it, one that the exit did not name counts as lost.
+	NoConversation bool   `json:"noConversation,omitempty"`
+	Thread         string `json:"thread,omitempty"`
 	// PreparationAborted records that AbortPreparation fenced this launch:
 	// Prepare refuses it and nothing creates its registration again.
 	PreparationAborted bool `json:"preparationAborted,omitempty"`
@@ -224,7 +227,7 @@ func (r retained) stopRecorded() bool {
 }
 
 func forgetStop(r *retained, _ *registry.Record) {
-	r.NativeQuiet, r.Turnless, r.Exited, r.WriterFenced, r.OutputDigest, r.FilesDigest, r.Thread = false, false, nil, false, "", "", ""
+	r.NativeQuiet, r.Turnless, r.Exited, r.NoConversation, r.WriterFenced, r.OutputDigest, r.FilesDigest, r.Thread = false, false, nil, false, false, "", "", ""
 }
 
 // contradiction is a retained record whose facts contradict each other or

@@ -531,34 +531,40 @@ func terminalLaunch(executable string, args, env []string, login *loginSync) nat
 		Size: nativepty.Size{Rows: 40, Columns: 140}, BeforeKill: login.forced}
 }
 
+// errTurnKilled: the supervisor ended the harness without waiting for its turn.
+var errTurnKilled = errors.New("the harness was killed")
+
 // reportExit writes, for a harness that ended without a graceful stop, why it
 // ended, its exit code, the last lines of its terminal and the thread of a
 // completed turn, so the placement can explain the exit and keep a finished
-// conversation. At the deadline it is the open conversation, finished or not.
+// conversation. Without such a turn it is the open conversation.
 func (s *server) reportExit(n *nativepty.Supervisor, cause harness.NativeExitCause, code int) {
 	report := harness.NativeExitReport{Code: code, Cause: cause,
 		Output: harness.NativeExitOutput(n.Tail(16<<10), 20)}
 	s.mu.Lock()
 	report.Thread = s.threadID
+	task := s.config.Task != ""
 	s.mu.Unlock()
-	// The person may have moved to another conversation before the exit. The
-	// host's clock may be ahead of this one and stop a session at its deadline
-	// with a signal, so that looks up the open conversation too (ADR 0101).
-	killed := cause == harness.NativeExitDeadline ||
-		cause == harness.NativeExitTerminated && s.until().Set() && s.config.Task == ""
-	if killed {
-		if thread, ok := s.openAtKill(); ok {
-			report.Thread = cmp.Or(thread, report.Thread)
-		} else {
-			// Only a deadline's report without a thread says that there was none.
-			report.Cause = harness.NativeExitTerminated
-			s.diagnose("Did not find the open conversation within %s", openWait)
-		}
-	} else if id, _, err := s.observeNativeTurn(); err == nil {
-		report.Thread = id
+	// The person may have moved to another conversation before the exit. One the
+	// supervisor killed may be in a turn, so it is not asked for an ended one:
+	// with the host's clock ahead, a signal is the deadline's too (ADR 0101).
+	killed := !task && (cause == harness.NativeExitDeadline || cause == harness.NativeExitTerminated)
+	id, err := "", errTurnKilled
+	if !killed {
+		id, _, err = s.observeNativeTurn()
 	}
-	data, err := json.Marshal(report)
 	if err == nil {
+		report.Thread = id
+	} else if !task {
+		// The placement saves the open conversation, or says that it is lost.
+		if thread, known := s.openAtEnd(); known {
+			report.Thread = cmp.Or(thread, report.Thread)
+			report.None = report.Thread == ""
+		} else {
+			s.diagnose("Did not find the open conversation")
+		}
+	}
+	if data, err := json.Marshal(report); err == nil {
 		out := s.reports
 		if out == nil {
 			out = os.Stdout

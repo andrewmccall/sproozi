@@ -19,7 +19,17 @@ import (
 // The stop follows the deadline only when expired.
 func stopAtDeadline(t *testing.T, s *interrupted.Sandbox, first, expired bool, report string) session.Stopped {
 	t.Helper()
-	p, _, l, i := reachDeadline(t, s, first, expired, report)
+	past := -30 * time.Minute
+	if expired {
+		past = time.Second
+	}
+	return stopAt(t, s, first, past, report)
+}
+
+// stopAt stops it that long after its deadline, or before.
+func stopAt(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration, report string) session.Stopped {
+	t.Helper()
+	p, _, l, i := reachDeadline(t, s, first, past, report)
 	stopped, err := p.Stop(t.Context(), l, i)
 	if err != nil || stopped.Exit == nil {
 		t.Fatalf("stop: exit %+v: %v", stopped.Exit, err)
@@ -31,8 +41,9 @@ func stopAtDeadline(t *testing.T, s *interrupted.Sandbox, first, expired bool, r
 	return stopped
 }
 
-// reachDeadline is the visit stopAtDeadline stops.
-func reachDeadline(t *testing.T, s *interrupted.Sandbox, first, expired bool, report string) (p *Placement, e *protocolExecutor, l session.Launch, i session.Incarnation) {
+// reachDeadline is the visit stopAt stops. Past its deadline, how far is the
+// machine's speed.
+func reachDeadline(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration, report string) (p *Placement, e *protocolExecutor, l session.Launch, i session.Incarnation) {
 	t.Helper()
 	var kube *admissionClient
 	setUp := func(ahead time.Duration) (time.Time, error) {
@@ -53,9 +64,9 @@ func reachDeadline(t *testing.T, s *interrupted.Sandbox, first, expired bool, re
 		}
 		return l.Deadline, p.Activate(t.Context(), l, i)
 	}
-	if expired {
+	if past >= 0 {
 		passDeadline(t, time.Second, setUp)
-	} else if _, err := setUp(30 * time.Minute); err != nil {
+	} else if _, err := setUp(-past); err != nil {
 		t.Fatal(err)
 	}
 	e.helperCaptures = func(ctx context.Context, args []string) ([]byte, error) {
@@ -69,7 +80,9 @@ func reachDeadline(t *testing.T, s *interrupted.Sandbox, first, expired bool, re
 		return data, nil
 	}
 	endNative(t, p, kube, l, 137)
-	e.logs = []byte(harness.NativeExitReportPrefix + report + "\n")
+	if report != "" {
+		e.logs = []byte(harness.NativeExitReportPrefix + report + "\n")
+	}
 	return p, e, l, i
 }
 
@@ -105,31 +118,23 @@ func TestOnlyAPassedDeadlineSavesARunningTurn(t *testing.T) {
 	interrupted.CheckCheckpoint(t, stopped.Checkpoint, "before", false)
 }
 
-// With the sandbox's clock behind, what stops it at its deadline is a signal
-// that the supervisor does not know for the deadline. The session keeps the
-// conversation it names, and without a name it is lost, never taken for none.
-func TestASignalAtTheDeadlineSavesTheConversation(t *testing.T) {
+// However an interactive visit ended, its stop finishes, what it kept agrees
+// with itself, and the session says what it lost. The clock here is the
+// machine's: past the deadline, before it within the skew allowed, and well
+// before it.
+func TestEveryEndingIsToldAsItIs(t *testing.T) {
 	t.Parallel()
-	for thread, lost := range map[string]session.Lost{interrupted.Thread: "", "": session.LostConversation} {
-		for _, kind := range harness.ManagedKinds() {
-			t.Run(fmt.Sprintf("%s/%q", kind, thread), func(t *testing.T) {
-				t.Parallel()
-				stopped := stopAtDeadline(t, interrupted.New(t, kind, fixtureInstruction), true, true,
-					`{"code":-1,"cause":"terminated","thread":"`+thread+`"}`)
-				if !stopped.Exit.Deadline || stopped.Exit.Lost != lost || stopped.ThreadID != thread ||
-					(len(stopped.Checkpoint) != 0) != (thread != "") || (len(stopped.Workspace) != 0) != (thread == "") {
-					t.Fatalf("stopped in %q, exit %+v", stopped.ThreadID, stopped.Exit)
-				}
-			})
-		}
-	}
+	interrupted.CheckEndings(t, fixtureInstruction, []time.Duration{-30 * time.Minute, -50 * time.Second, time.Second},
+		func(t *testing.T, s *interrupted.Sandbox, e interrupted.Ending) session.Stopped {
+			return stopAt(t, s, e.First, e.Past, e.Report())
+		})
 }
 
 // A conversation that cannot be read does not take the files with it, and an
 // older helper keeps what it kept before.
 func TestADeadlineKeepsWhatItCan(t *testing.T) {
 	t.Parallel()
-	const noThread = `{"code":-1,"cause":"deadline"}`
+	const noThread = `{"code":-1,"cause":"deadline","none":true}`
 	for _, test := range []struct {
 		name           string
 		first          bool
@@ -143,7 +148,7 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 		{"damaged conversation of a first visit", true, deadlineReport, true, false, session.LostConversation, "after", ""},
 		{"first visit that never had a turn", true, noThread, false, false, "", "after", ""},
 		{"older helper", false, deadlineReport, false, true, session.LostAll, "", "before"},
-		{"older helper, first visit", true, noThread, false, true, session.LostAll, "", ""},
+		{"older helper, first visit", true, deadlineReport, false, true, session.LostAll, "", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -173,7 +178,7 @@ func TestWhatADeadlineLostSurvivesACrash(t *testing.T) {
 	t.Parallel()
 	s := interrupted.New(t, harness.NativeClaude, fixtureInstruction)
 	s.Rewrite(t, "{damaged}\n{}\n")
-	p, e, l, i := reachDeadline(t, s, false, true, deadlineReport)
+	p, e, l, i := reachDeadline(t, s, false, time.Second, deadlineReport)
 	capture := e.helperCaptures
 	e.helperCaptures = func(context.Context, []string) ([]byte, error) { return nil, exitStatus(137) }
 	if _, err := p.Stop(t.Context(), l, i); err == nil {

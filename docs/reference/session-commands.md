@@ -324,8 +324,9 @@ N; see "sproozi status ID", then "sproozi resume ID" to continue it or
 "sproozi rm ID" to remove it`. Code 0 leaves it `retained`. Codex keeps the
 conversation of a completed turn it reported before exiting; otherwise, or
 when the capture helper refuses it, as for a turn it left unfinished, the
-session keeps its previous checkpoint, or the workspace it started from, and
-the service logs `Discarded the captured state of stopped visit …`. A capture
+session keeps its previous checkpoint, or the workspace it started from. Then
+`stop` and `status` print `Lost       its work since the last save`, the JSON
+`exit` has `lost` set to `all`, and after a refusal the service logs `Discarded the captured state of stopped visit …`. A capture
 that fails for any other reason fails the stop; `sproozi stop ID` tries
 again, and `sproozi cancel ID` ends a stop that cannot finish
 ([what a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps)).
@@ -353,8 +354,8 @@ adds a line when something was cut short or lost:
 | Line | Meaning | In JSON |
 | --- | --- | --- |
 | `Unfinished its last turn` | The deadline stopped the agent in the middle of a turn. The conversation is saved up to there, without any reply text the agent had not yet written down. | `checkpointInfo.interrupted` |
-| `Lost       its conversation since the last save` | The conversation could not be read. The files are saved, with the conversation as last saved. | `exit.lost` is `conversation` |
-| `Lost       its work since the last save` | Nothing could be saved, as with a sandbox image from an earlier Sproozi. | `exit.lost` is `all` |
+| `Lost       its conversation since the last save` | The conversation could not be read, or is too large to save. The files are saved, with the conversation as last saved. | `exit.lost` is `conversation` |
+| `Lost       its work since the last save` | Nothing could be saved, as with a sandbox image from an earlier Sproozi. Also printed when the agent ended otherwise and only what the visit started from is kept. | `exit.lost` is `all` |
 
 The agent ends at the deadline, and the service on this machine, or the cluster
 executor, then has 5 minutes to save the work. If it can't, the session is

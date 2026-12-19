@@ -35,10 +35,11 @@ type nativeAdapter struct {
 	// turnless reports that a gated first visit has no native conversation
 	// to keep: none started, or its only turn ended without completing.
 	turnless func(s *server) bool
-	// open names the conversation the person had open when the deadline ended
-	// the harness, whatever its last turn's state, or none when there is
-	// nothing to save. Only the exit report asks, after the kill (ADR 0101).
-	open func(s *server) string
+	// open names the conversation the person had open when the harness ended,
+	// whatever its last turn's state, or none when there is nothing to save.
+	// known is false when its files don't tell. Only the exit report asks,
+	// once the harness ended (ADR 0101).
+	open func(s *server) (thread string, known bool)
 	// note, optional, reads which sessions the running harness, launched as
 	// that process, has open, for an open that can't tell once it is gone.
 	note func(launched int) map[string]bool

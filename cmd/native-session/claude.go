@@ -15,6 +15,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/google/uuid"
 )
 
 const (
@@ -519,17 +520,36 @@ func (c claudeConversations) turn() (id string, turn harness.ClaudeTurn, written
 
 // claudeOpen is the open conversation, or the one before it when that has no
 // message yet.
-func (s *server) claudeOpen() string {
+func (s *server) claudeOpen() (thread string, known bool) {
 	c := s.claudeView().conversations
 	for _, id := range []string{c.current, c.kept, c.last} {
 		if id == "" {
 			continue
 		}
 		if _, _, err := c.read(id); !errors.Is(err, harness.ErrClaudeNoMessage) && !errors.Is(err, os.ErrNotExist) {
-			return id
+			return id, true
 		}
 	}
-	return ""
+	// None is certain only when no transcript says otherwise: the hooks name
+	// the conversations, and may have failed.
+	project, err := harness.ClaudeProjectPath(workspace, uuid.Nil.String())
+	if err != nil {
+		return "", false
+	}
+	entries, err := os.ReadDir(filepath.Dir(filepath.Join(claudeHome, project)))
+	if err != nil {
+		return "", errors.Is(err, os.ErrNotExist)
+	}
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
+		if _, err = harness.ClaudeProjectPath(workspace, id); !ok || err != nil {
+			continue
+		}
+		if _, _, err = c.read(id); !errors.Is(err, harness.ErrClaudeNoMessage) && !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+	}
+	return "", true
 }
 
 func (c claudeConversations) read(id string) (harness.ClaudeTurn, time.Time, error) {

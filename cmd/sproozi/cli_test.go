@@ -340,6 +340,30 @@ func TestStatusTextNamesASupervisorStop(t *testing.T) {
 	}
 }
 
+// A session whose agent quit and whose conversation could not be saved says so,
+// the same on this machine and on a cluster.
+func TestStatusTextSaysWhatAnExitLost(t *testing.T) {
+	const want = "Lost       its work since the last save, which could not be saved"
+	for _, exit := range []*session.Exit{{Cause: harness.NativeExitSelf}, {Code: 1, Cause: harness.NativeExitSelf},
+		{Code: 1, Deadline: true}, {Code: 137, Cause: harness.NativeExitFailed}} {
+		for _, lost := range []session.Lost{"", session.LostAll} {
+			exit.Lost = lost
+			s := home.Status{ID: uuid.NewString(), Harness: "codex", Phase: "retained", Placement: localName, Exit: exit}
+			var cluster bytes.Buffer
+			if err := (&options{out: &cluster}).printView("dev", work.View{ID: s.ID, Mode: work.ModeInteractive,
+				Harness: harness.NativeCodex, Phase: work.PhaseRetained, Exit: exit}); err != nil {
+				t.Fatal(err)
+			}
+			for name, text := range map[string]string{cmdStatus: statusText(cmdStatus, s, false),
+				cmdStop: statusText(cmdStop, s, false), "cluster": cluster.String()} {
+				if strings.Contains(text, want) != (lost != "") || lost != "" && strings.Contains(text, "its work is kept") {
+					t.Errorf("%+v, %s: %q", exit, name, text)
+				}
+			}
+		}
+	}
+}
+
 // sessions prints a table, or one JSON document, naming this machine local.
 func TestSessionsListsThisMachineAsLocal(t *testing.T) {
 	id := uuid.NewString()
