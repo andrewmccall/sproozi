@@ -200,7 +200,7 @@ func TestCopilotUnfinishedToolKeepsTheTurnRunning(t *testing.T) {
 	}
 	started := ""
 	for line := range bytes.SplitSeq(state.Events, []byte{'\n'}) {
-		if json.Unmarshal(line, &call) == nil && call.Type == "tool.execution_start" {
+		if json.Unmarshal(line, &call) == nil && call.Type == copilotToolStart {
 			started = call.Data.ToolCallID
 		}
 	}
