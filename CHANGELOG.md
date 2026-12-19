@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.3.2](https://github.com/andrewmccall/sproozi/compare/v0.3.1...v0.3.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **budget:** wake waiting calls when a reservation fails ([f822ac2](https://github.com/andrewmccall/sproozi/commit/f822ac28d09a494db7d4d119d36a376eea39feff))
+* **cli:** escape DEL and C1 controls in JSON output ([6e9c644](https://github.com/andrewmccall/sproozi/commit/6e9c644368bfd3c22033005c5e32109ec375fd9b))
+* **cli:** keep sandbox text from acting on the user's terminal ([86b5c40](https://github.com/andrewmccall/sproozi/commit/86b5c40e43eb382be2bdc8725bd84a349d230cec))
+* **controller:** say why a run has no sandbox Pod, and fail one that can never get it ([c89b5c1](https://github.com/andrewmccall/sproozi/commit/c89b5c1beac110805c8ac8d06cede767acfccf86))
+* correct accounting, packages, terminal output, run status and session handoff ([#176](https://github.com/andrewmccall/sproozi/issues/176)) ([00fe1df](https://github.com/andrewmccall/sproozi/commit/00fe1dfb5660d73f1551ba46884bae10f382d8d1))
+* **deps:** update dependency @anthropic-ai/claude-code to v2.1.347 ([#155](https://github.com/andrewmccall/sproozi/issues/155)) ([ad9549c](https://github.com/andrewmccall/sproozi/commit/ad9549c95a3561ba1e92efb1467f6dcecd570fa7))
+* **deps:** update dependency @anthropic-ai/claude-code to v2.1.348 ([#161](https://github.com/andrewmccall/sproozi/issues/161)) ([c9c7b1e](https://github.com/andrewmccall/sproozi/commit/c9c7b1edfebca84fa03a6ffedf38e2c49ab847c1))
+* **deps:** update dependency @github/copilot to v1.0.126 ([#156](https://github.com/andrewmccall/sproozi/issues/156)) ([1a3adb5](https://github.com/andrewmccall/sproozi/commit/1a3adb5511cd5ca684a006eba4db79e365cb3d54))
+* **deps:** update dependency @github/copilot to v1.0.127 ([#162](https://github.com/andrewmccall/sproozi/issues/162)) ([f830617](https://github.com/andrewmccall/sproozi/commit/f830617120b2382bf9a0c5184d7f697040976b23))
+* **deps:** update dependency @openai/codex to v0.178.0 ([#159](https://github.com/andrewmccall/sproozi/issues/159)) ([a8f8cc7](https://github.com/andrewmccall/sproozi/commit/a8f8cc78233ab015f7de779c950590b84678a062))
+* **deps:** update module github.com/coreos/go-oidc/v3 to v3.22.0 ([#142](https://github.com/andrewmccall/sproozi/issues/142)) ([4a289ff](https://github.com/andrewmccall/sproozi/commit/4a289ff573000c2da23eb9ccc70c6d411bf34763))
+* **deps:** update module github.com/klauspost/compress to v1.21.0 ([#151](https://github.com/andrewmccall/sproozi/issues/151)) ([870d459](https://github.com/andrewmccall/sproozi/commit/870d4594cbff295c404b4d5e6b90f55b5e8815f8))
+* **deps:** update module github.com/onsi/ginkgo/v2 to v2.38.0 ([#148](https://github.com/andrewmccall/sproozi/issues/148)) ([20ecac9](https://github.com/andrewmccall/sproozi/commit/20ecac9eeeeeb53173f42da874246720f6e528b8))
+* **deps:** update module github.com/onsi/ginkgo/v2 to v2.39.0 ([#166](https://github.com/andrewmccall/sproozi/issues/166)) ([116e1fb](https://github.com/andrewmccall/sproozi/commit/116e1fb432cddaa2a23feb752f8379969a887647))
+* **deps:** update module github.com/onsi/gomega to v1.46.0 ([#149](https://github.com/andrewmccall/sproozi/issues/149)) ([b984730](https://github.com/andrewmccall/sproozi/commit/b984730754f639ead751bedf4389f210ae753bac))
+* **deps:** update module github.com/onsi/gomega to v1.47.0 ([#167](https://github.com/andrewmccall/sproozi/issues/167)) ([aaced30](https://github.com/andrewmccall/sproozi/commit/aaced303b192cf7b5a0e120396b8ef70564c8b5e))
+* **deps:** update module golang.org/x/oauth2 to v0.38.0 ([#165](https://github.com/andrewmccall/sproozi/issues/165)) ([63dc1fa](https://github.com/andrewmccall/sproozi/commit/63dc1fad660103ce19473c9ca482b40eb8e0a5a2))
+* **deps:** update module k8s.io/streaming to v0.38.0 ([6b2b208](https://github.com/andrewmccall/sproozi/commit/6b2b2089842b46d5455e5cfbc1910f80c12e10b6))
+* **deps:** update module k8s.io/streaming to v0.38.0 ([#169](https://github.com/andrewmccall/sproozi/issues/169)) ([d830248](https://github.com/andrewmccall/sproozi/commit/d830248ae1a89a6ec8717e1bf433dbb20780004c))
+* **deps:** update node.js to v22.24.0 ([702bdf1](https://github.com/andrewmccall/sproozi/commit/702bdf156ee96b2f0f1bf8937378ecb73c7572d2))
+* **deps:** update node.js to v22.24.0 ([#170](https://github.com/andrewmccall/sproozi/issues/170)) ([9ac4cef](https://github.com/andrewmccall/sproozi/commit/9ac4cef28289375cee1fcf6035f69150a328851e))
+* **deps:** update the MCP SDK to 1.9.1 and keep cancelling revoked tool calls ([c41e646](https://github.com/andrewmccall/sproozi/commit/c41e6464200ee53fe8b579a991f0da5408ca1e17))
+* **gateway:** charge every Anthropic model pass and run continued threads alone ([18974cf](https://github.com/andrewmccall/sproozi/commit/18974cf87126a84b0983eae76c089665003e6a8e))
+* **packages:** serve a locked project's index page with only its locked wheels ([c61b86e](https://github.com/andrewmccall/sproozi/commit/c61b86e50d3ae55a29547716a68a7cff002b7049))
+* **sessions:** refuse a second machine a session another machine pulled ([2046d45](https://github.com/andrewmccall/sproozi/commit/2046d451540c28cddbed34b7cbe0cb18759dbe0e))
+
 ## [0.3.1](https://github.com/andrewmccall/sproozi/compare/v0.3.0...v0.3.1) (2026-12-15)
 
 
