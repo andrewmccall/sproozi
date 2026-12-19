@@ -146,7 +146,7 @@ func parse(args []string) (options, error) {
 	q.signIn, q.token, q.chatgpt = boolean("sign-in"), boolean("token"), boolean("chatgpt")
 	q.noService, q.json, q.leaveRunning = boolean("no-service"), boolean("json"), boolean("leave-running")
 	q.checkProvider, q.detach = boolean("check-provider"), boolean("detach")
-	q.allowClipboard, q.yes = boolean("allow-clipboard"), boolean("yes")
+	q.allowClipboard, q.yes = boolean("allow-clipboard"), boolean(yesFlag)
 	q.remote = boolean("remote") || q.context != "" || q.namespace != ""
 	if err = q.takePositionals(positionals); err != nil {
 		return options{}, err

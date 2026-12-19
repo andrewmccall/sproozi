@@ -21,8 +21,9 @@ type choice struct {
 	apply func(*options)
 }
 
-// interactive reports a person at the terminal who can answer a question: standard input and standard error are terminals and no JSON
-// result was asked for.
+// interactive reports a person at the terminal who can answer a question:
+// standard input and standard error are terminals and no JSON result was
+// asked for.
 func (q *options) interactive() bool {
 	return !q.json && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd()))
 }

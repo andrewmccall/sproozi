@@ -130,7 +130,7 @@ var commands = []command{
 			"The session's commits and files may exist nowhere else. In a terminal, rm says so, names\n" +
 			"the way to copy them out, and asks first; --yes skips that. With --json, or without a\n" +
 			"terminal, it deletes without asking.",
-		flags: []string{"yes", "remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
+		flags: []string{yesFlag, "remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
 	{name: cmdRecover, operands: "ID", group: groupSessions, session: true,
 		summary: "Finish a start, stop, move or cancel that was interrupted",
 		flags:   []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
@@ -224,7 +224,7 @@ var flagSpecs = map[string]flagSpec{
 	"repository":            {value: "NAME", help: "approved repository for a --remote run"},
 	"project":               {value: "ID", help: "approved project for a --remote run"},
 	"json":                  {help: "print JSON instead of text"},
-	"yes":                   {help: "delete without asking"},
+	yesFlag:                 {help: "delete without asking"},
 	"root":                  {value: "PATH", help: "installation directory (default: $SPROOZI_ROOT or ~/.sproozi)"},
 	"local":                 {help: "move it to this machine"},
 	"model":                 {value: "MODEL", help: "model the agent requests (default: the agent's own default)"},

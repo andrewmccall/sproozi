@@ -97,7 +97,8 @@ func TestRemoveAsksBeforeDeletingKeptWork(t *testing.T) {
 // Without a terminal rm deletes as before, with the same output.
 func TestRemoveWithoutATerminalDoesNotAsk(t *testing.T) {
 	socket, requests := fakeService(t, func(home.Request) home.Response {
-		return home.Response{Status: &home.Status{ID: remoteTestID, Phase: "retained", CheckpointInfo: &checkpoint.Metadata{}}}
+		return home.Response{Status: &home.Status{ID: remoteTestID, Phase: "retained",
+			CheckpointInfo: &checkpoint.Metadata{}}}
 	})
 	null, err := os.Open(os.DevNull)
 	if err != nil {

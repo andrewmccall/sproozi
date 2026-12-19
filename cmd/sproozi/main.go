@@ -75,13 +75,16 @@ func commandFirst(args []string) []string {
 
 func versionRequested(arg string) bool { return arg == "-v" || arg == "--version" }
 
+// jsonFlag asks for JSON instead of text.
+const jsonFlag = "--json"
+
 // wantsJSON reports --json among Sproozi's own arguments.
 func wantsJSON(args []string) bool {
 	for _, arg := range args {
 		if arg == "--" {
 			return false
 		}
-		if arg == "--json" || arg == "-json" {
+		if arg == jsonFlag || arg == "-json" {
 			return true
 		}
 	}

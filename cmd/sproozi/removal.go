@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
 )
+
+// yesFlag is rm's flag that skips its question, and the answer to it.
+const yesFlag = "yes"
 
 // copyOutDoc shows how to copy a session's commits and files into the user's
 // own repository.
@@ -75,8 +79,7 @@ func (q *options) confirmRemoval(ctx context.Context, first string) error {
 		// End the question's line, which Ctrl-C or Ctrl-D left open.
 		_, _ = fmt.Fprintln(plainStderr())
 	}
-	switch strings.ToLower(strings.TrimSpace(answer)) {
-	case "y", "yes":
+	if slices.Contains([]string{"y", yesFlag}, strings.ToLower(strings.TrimSpace(answer))) {
 		return nil
 	}
 	return errors.New("session " + q.id + " was not deleted")

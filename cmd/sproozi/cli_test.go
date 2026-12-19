@@ -240,7 +240,8 @@ func TestMatchIDFindsOneSession(t *testing.T) {
 	if _, err := (&options{id: "3f2b"}).matchID(ids); err == nil || !strings.Contains(err.Error(), "matches 2 sessions") {
 		t.Fatalf("ambiguous prefix: %v", err)
 	}
-	if _, err := (&options{id: "ab"}).matchID(ids); err == nil || !strings.Contains(err.Error(), "no session ID starts with ab") {
+	if _, err := (&options{id: "ab"}).matchID(ids); err == nil ||
+		!strings.Contains(err.Error(), "no session ID starts with ab") {
 		t.Fatalf("unknown prefix: %v", err)
 	}
 }
