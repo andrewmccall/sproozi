@@ -192,7 +192,7 @@ don't accept Copilot tasks yet.
 
 | Managed selector | Selected native state | Completed-turn observation |
 | --- | --- | --- |
-| `codex` | The rollout of the conversation in use, and of those it was forked from | The last turn's recorded end, its tool calls settled, no subagent in a turn, and the initial developer instruction digest |
+| `codex` | The rollout of the conversation in use, and those it continues after a fork or after going back | The last turn's recorded end, its tool calls settled, no subagent in a turn, and the initial developer instruction digest |
 | `claude-code` | One primary project transcript, of the conversation in use | Its status record `idle`, or its prompt, tool and Stop hooks, plus a settled transcript whose last reply has a result for every tool call |
 | `copilot` | One `session-state/<id>/events.jsonl` journal, of the session in use; the supervisor chooses the first one's ID with `--session-id` | The main agent's last `assistant.turn_end` after an answer with no tool requests, every tool and `!` command finished and no error or abort after it, once terminal input has settled ([ADR 0048](../adr/0048-github-copilot-cli-is-a-managed-harness.md)) |
 

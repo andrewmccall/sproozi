@@ -277,3 +277,108 @@ func TestCodexAppServerConversationIsAPersons(t *testing.T) {
 		t.Fatalf("ended %q, %v, %v", turn, completed, err)
 	}
 }
+
+// codexBackPath is the path of the rollout that thread goes on in after a
+// person went back in it, at second.
+func codexBackPath(thread, id string, second int) string {
+	return fmt.Sprintf("sessions/2026/12/19/rollout-2026-12-19T12-00-%02d-%s_%s.jsonl", second, thread, id)
+}
+
+// After a person went back, a conversation goes on in the thread's newest
+// rollout, whichever was written last. The rollouts that it continues are kept
+// with it, and what the person took back is not.
+func TestCodexConversationAfterGoingBack(t *testing.T) {
+	const once, twice = "0badc0de-0000-4000-8000-00000000000a", "0badc0de-0000-4000-8000-00000000000b"
+	first := codexJournal(codexCompleted)
+	all := append(bytes.Clone(first.Rollout), codexSecondStarted+codexErrored...)
+	turn := func(id string) string {
+		return strings.ReplaceAll(codexForkedTurn+codexForkedReply, "turn-fork", id)
+	}
+	meta := func(base string, end int, rows string) []byte {
+		return codexForkOf(nativeThread, base, end, rows)
+	}
+	afterOnce := meta(nativeThread, len(first.Rollout), turn("turn-once"))
+	start := strings.Replace(string(codexForkOf(nativeThread, "", 0)), `,"history_base":{"thread_id":"","end_byte_offset":0}`, "", 1)
+	for name, tc := range map[string]struct {
+		// second and third are what the thread's later rollouts hold.
+		second, third []byte
+		// turn is the conversation's last one, and continues what it continues.
+		turn      string
+		continues []string
+	}{
+		"once":                     {afterOnce, nil, "turn-once", []string{nativeThread}},
+		"once, with no prompt":     {meta(nativeThread, len(first.Rollout), ""), nil, "turn-one", []string{nativeThread}},
+		"twice, into the second":   {afterOnce, meta(once, len(afterOnce), turn("turn-twice")), "turn-twice", []string{once, nativeThread}},
+		"twice, into the first":    {afterOnce, meta(nativeThread, len(first.Rollout), turn("turn-twice")), "turn-twice", []string{nativeThread}},
+		"to the start":             {[]byte(start + turn("turn-new")), nil, "turn-new", nil},
+		"to the start, no prompt":  {[]byte(start), nil, "turn-two", nil},
+		"its first row unfinished": {[]byte(start[:30]), nil, "turn-two", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := testutil.PrivateDir(t)
+			if tc.third != nil {
+				writeRollout(t, home, codexBackPath(nativeThread, twice, 2), tc.third)
+			}
+			writeRollout(t, home, codexBackPath(nativeThread, once, 1), tc.second)
+			writeRollout(t, home, first.Path, all)
+			state, err := CaptureCodexState(home, nativeThread, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var continues []string
+			for _, base := range state.Bases {
+				continues = append(continues, base.ThreadID)
+			}
+			ended, err := state.FinalTurn(1 << 20)
+			if err != nil || ended != tc.turn || !slices.Equal(continues, tc.continues) {
+				t.Fatalf("ends with %s, continues %v, %v", ended, continues, err)
+			}
+			next := testutil.PrivateDir(t)
+			if err = RestoreCodexState(next, state, 1<<20); err != nil {
+				t.Fatal(err)
+			}
+			again, err := CaptureCodexState(next, nativeThread, 1<<20)
+			if err != nil || !bytes.Equal(again.Rollout, state.Rollout) || again.Path != state.Path {
+				t.Fatalf("restored %s, %v", again.Path, err)
+			}
+		})
+	}
+}
+
+// Only a path whose thread and rollout are IDs is a rollout. Nothing else in
+// a home is read, and nothing else in a checkpoint is written.
+func TestCodexRolloutNamesAreIDs(t *testing.T) {
+	const other = "0badc0de-0000-4000-8000-00000000000a"
+	good := codexJournal(codexCompleted)
+	stem := strings.TrimSuffix(good.Path, ".jsonl")
+	for name, path := range map[string]string{
+		"no ID after the line":  stem + "_.jsonl",
+		"a short ID":            stem + "_0badc0de.jsonl",
+		"a long ID":             stem + "_" + other + "0.jsonl",
+		"two IDs":               stem + "_" + other + "_" + other + ".jsonl",
+		"capitals":              stem + "_" + strings.ToUpper(other) + ".jsonl",
+		"dots":                  stem + "_../../../x.jsonl",
+		"a directory":           stem + "_" + other + "/x.jsonl",
+		"a line break":          stem + "_" + other + ".jsonl\n",
+		"outside sessions":      "../" + good.Path,
+		"another kind of file":  stem + "_" + other + ".jsonl.zst",
+		"a thread that is none": strings.Replace(stem, nativeThread, "x"+nativeThread[1:], 1) + "_" + other + ".jsonl",
+	} {
+		state := good
+		state.Path = path
+		home := testutil.PrivateDir(t)
+		if err := RestoreCodexState(home, state, 1<<20); err == nil {
+			t.Errorf("%s: restored", name)
+		}
+		if files, err := os.ReadDir(home); err != nil || len(files) != 0 {
+			t.Errorf("%s: a refused restore wrote %v, %v", name, files, err)
+		}
+		if strings.Contains(name, "outside") || strings.Contains(name, "dots") {
+			continue
+		}
+		writeRollout(t, home, path, good.Rollout)
+		if rollouts, err := CodexRollouts(home); err != nil || len(rollouts) != 0 {
+			t.Errorf("%s: listed %+v, %v", name, rollouts, err)
+		}
+	}
+}

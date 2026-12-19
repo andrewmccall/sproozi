@@ -557,3 +557,55 @@ func TestCodexStopKeepsTheConversationPromptedLast(t *testing.T) {
 		})
 	}
 }
+
+// After a person went back in a conversation, a stop keeps what it goes on
+// with, also when the rollout it left shows no end of its last turn. They used
+// it last when they prompted it last, whichever rollout that prompt is in.
+func TestCodexStopKeepsTheConversationGoneBackIn(t *testing.T) {
+	const back = "0badc0de-0000-4000-8000-00000000000a"
+	whole := journal("")
+	first, _, _ := strings.Cut(whole, "\n")
+	based := strings.Replace(first, `"cwd":`, fmt.Sprintf(`"history_base":{"thread_id":%q,"end_byte_offset":%d},"cwd":`,
+		selected, len(whole)), 1) + "\n"
+	prompt := func(turn, at string) string {
+		return fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"task_started","turn_id":%q}}`+"\n",
+			at, turn)
+	}
+	const early, middle, late = "2026-12-19T12:00:01Z", "2026-12-19T12:00:02Z", "2026-12-19T12:00:03Z"
+	ended := func(at string) string {
+		return prompt("turn-new", at) + `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-new"}}` + "\n"
+	}
+	back1, back3 := prompt("turn-back", early), prompt("turn-back", late)
+	for name, tc := range map[string]struct {
+		// left are rows that the person took back, opened those of another
+		// conversation's last turn, and on those after they went back.
+		left, opened, on string
+		thread, turn     string
+	}{
+		"and prompted":                     {back1, "", ended(middle), selected, "turn-new"},
+		"and prompted nothing":             {back1, "", "", selected, "turn-one"},
+		"after another conversation":       {back3, ended(middle), "", selected, "turn-one"},
+		"before another was prompted":      {back1, ended(middle), "", laterThread, "turn-new"},
+		"before another, and prompted now": {back1, ended(middle), ended(late), selected, "turn-new"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, _, _ := recordedHomes(t)
+			writeThread(t, home, selected, "", whole+tc.left, time.Minute)
+			if tc.opened != "" {
+				writeThread(t, home, laterThread, "", whole+tc.opened, 30*time.Second)
+			}
+			path := filepath.Join(home, "sessions", "2026", "12", "19",
+				"rollout-2026-12-19T12-00-01-"+selected+"_"+back+".jsonl")
+			if err := os.WriteFile(path, []byte(based+tc.on), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			state, _, err := readCodexJournal(home, selected, 1<<20, time.Time{})
+			if err != nil || state.ThreadID != tc.thread {
+				t.Fatalf("keeps %s, %v", state.ThreadID, err)
+			}
+			if turn, _, err := harness.EndedCodexTurn(state, 1<<20); err != nil || turn != tc.turn {
+				t.Fatalf("ends with %s, %v", turn, err)
+			}
+		})
+	}
+}
