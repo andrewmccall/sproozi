@@ -141,6 +141,66 @@ func TestHalfSavedImageChangeIsRepaired(t *testing.T) {
 	}
 }
 
+// savedFiles is what the installation's journal and configuration hold.
+func savedFiles(t *testing.T, l Layout) string {
+	t.Helper()
+	var all []byte
+	for _, path := range []string{l.Installation(), l.Config()} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, data...)
+	}
+	return string(all)
+}
+
+// The service would refuse to start with another image while a visit that
+// ended still has containers or a workspace, so the change waits for their
+// removal and writes nothing before it.
+func TestImageChangeWaitsForEndedVisitsToBeRemoved(t *testing.T) {
+	l, inst := usedInstallation(t)
+	record := func(data string) {
+		if err := privatefs.Replace(filepath.Join(l.State(), "docker"), "spz-ended.json", []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(`{"removed":false}`)
+	before := savedFiles(t, l)
+	err := adoptImage(t.Context(), l, inst.ID, override(otherImage), "")
+	if err == nil || !strings.Contains(err.Error(), "1 ended execution(s) are not removed yet") {
+		t.Fatalf("change over an ended visit's containers: %v", err)
+	}
+	if savedFiles(t, l) != before {
+		t.Fatal("the refused change wrote a file")
+	}
+	wantImages(t, l, testImage, testImage)
+	record(`{"removed":true}`)
+	if err = adoptImage(t.Context(), l, inst.ID, override(otherImage), ""); err != nil {
+		t.Fatal(err)
+	}
+	wantImages(t, l, otherImage, otherImage)
+}
+
+// A setup that started over and stopped before its image step leaves a
+// journal without an image beside the earlier configuration. A session still
+// keeps that configuration's image, and the refusal writes nothing.
+func TestRetainedSessionKeepsTheImageOfAJournalWithoutOne(t *testing.T) {
+	l, inst := usedInstallation(t)
+	retain(t, l)
+	inst.Image = nil
+	if err := l.save(inst); err != nil {
+		t.Fatal(err)
+	}
+	before := savedFiles(t, l)
+	if _, ok := errors.AsType[*ImageInUseError](adoptImage(t.Context(), l, inst.ID, override(otherImage), "")); !ok {
+		t.Fatal("the image changed under a retained session")
+	}
+	if savedFiles(t, l) != before {
+		t.Fatal("the refused change wrote a file")
+	}
+}
+
 // No service can start between the check for sessions and the change, and a
 // service that holds the state directory refuses the change.
 func TestImageChangeHoldsTheStateDirectory(t *testing.T) {

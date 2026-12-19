@@ -164,7 +164,7 @@ func changeImage(ctx context.Context, l Layout, inst *Installation, image Image,
 		return restart, record(image)
 	}
 	defer func() {
-		if _, used := errors.AsType[*ImageInUseError](err); used && c.Local.NativeImageID != inst.Image.ID {
+		if _, used := errors.AsType[*ImageInUseError](err); used && inst.Image != nil && c.Local.NativeImageID != inst.Image.ID {
 			// The sessions hold the configured image, so that one stays the
 			// installation's. It keeps its source, so a later release still
 			// replaces it.
