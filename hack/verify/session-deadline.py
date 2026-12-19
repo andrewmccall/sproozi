@@ -10,15 +10,17 @@ Code and Copilot each, a session reaches its deadline:
   `resume` continues both;
 - in the middle of a turn that runs a tool: the same, and the saved
   conversation says that its last turn is unfinished;
+- idle, with its checkpoint helper paused so that the first save fails: the save
+  is repeated and the result is the same as idle;
 - with the service stopped, which starts again while the checkpoint helper is
   still held: the same as idle;
 - with the service stopped until the helper has ended: the session is stopped,
   says its work is lost and can be resumed from what it started from.
 
-No provider is called after a deadline. It takes about 15 minutes, most of them
-the 5 the helper is held for, and spends no provider credit. Pass --image with a
-local sha256 content ID to skip the image build, and --skip-lost to leave out the
-last case. The report is written to
+No provider is called after a deadline. It takes about 20 minutes, 5 of them
+the time the helper is held for, and spends no provider credit. Pass --image with
+a local sha256 content ID to skip the image build. With --harness or --skip-lost
+the result is "subset passed", never "passed". The report is written to
 .local/verification/session-deadline/report.json.
 """
 
@@ -48,6 +50,7 @@ FILE = "/workspace/session/workspace/deadline.txt"
 HELD = 300
 # How long each session may run: enough to start it and drive its turns.
 SECONDS = 150
+CASES = ("idle", "tool", "retry", "down", "lost")
 # A prompt names its session's case and its turn: FIXTURE-idle-ONE.
 PROMPT = re.compile(r"FIXTURE-[a-z]+-(?:ONE|TWO|TOOL)")
 
@@ -328,6 +331,19 @@ def checked(install, kind, case, session, stopped):
     return {"passed": all(facts.values()), "facts": facts, "exit": exit_, "phase": stopped["phase"]}
 
 
+def failed_once(install, sessions):
+    """Keeps each first save at the deadline from working: a paused helper runs nothing."""
+    helpers = {key: install.container(session["allocationId"], "helper")[0] for key, session in sessions.items()}
+    time.sleep(max(0, min(left(s) for s in sessions.values()) - 5))
+    subprocess.run(["docker", "pause", *helpers.values()], check=True, capture_output=True)
+    try:
+        for (kind, case), session in sessions.items():
+            until(f"a failed save of {kind} {case}", lambda: install.status(session["id"])["phase"] == "unknown-stop",
+                  max(left(session), 0) + 90)
+    finally:
+        subprocess.run(["docker", "unpause", *helpers.values()], check=True, capture_output=True)
+
+
 def prove(install, skip_lost):
     cases = {}
 
@@ -353,6 +369,9 @@ def prove(install, skip_lost):
     with ThreadPoolExecutor(max_workers=3) as pool:
         # The service runs: its exit sweep saves each session.
         finish(pool, together(pool, ["idle", "tool"], SECONDS), 120)
+        sessions = together(pool, ["retry"], SECONDS)
+        failed_once(install, sessions)
+        finish(pool, sessions, 120)
         sessions = away(pool, "down")
         install.sproozi("service", "start")
         finish(pool, sessions, 120)
@@ -379,7 +398,7 @@ def main():
     for name in ("home", "bin"):
         (work / name).mkdir(mode=0o700)
     report = {"revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-              "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip()), "passed": False}
+              "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip()), "result": "failed"}
     install = Installation(work, args.harness or list(PLACEMENTS))
     try:
         for target, name in [("./cmd/sproozi", "sproozi"), ("./hack/verify/native-pty", "native-pty")]:
@@ -399,17 +418,19 @@ def main():
         report["image"] = image
         install.provision(image, certificate)
         report["cases"] = prove(install, args.skip_lost)
-        report["passed"] = all(case["passed"] for case in report["cases"].values())
+        if all(case["passed"] for case in report["cases"].values()):
+            whole = {f"{kind}/{case}" for kind in PLACEMENTS for case in CASES}
+            report["result"] = "passed" if set(report["cases"]) == whole else "subset passed"
     finally:
         install.remove()
-        if not report["passed"]:
+        if report["result"] == "failed":
             for source in (install.terminals, install.root / "logs"):
                 if source.is_dir():
                     shutil.copytree(source, OUT / source.name)
         (OUT / "report.json").write_text(json.dumps(report, indent=2) + "\n")
         shutil.rmtree(work, ignore_errors=True)
-    print(json.dumps({"passed": report["passed"], "report": str(OUT / "report.json")}))
-    if not report["passed"]:
+    print(json.dumps({key: report[key] for key in ("result", "revision", "dirty")} | {"report": str(OUT / "report.json")}))
+    if report["result"] == "failed":
         raise SystemExit(1)
 
 
