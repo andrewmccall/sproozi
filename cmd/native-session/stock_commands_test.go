@@ -139,15 +139,15 @@ func (c stockSession) turnOver(t *testing.T, v stockVisit, prompt string) {
 	}
 }
 
-// enter types command as a person does, each key sequence once the client drew
-// the one before: an opened "!" changes how the rest is read.
+// enter submits command, each part once the terminal is quiet. "!" is a key of
+// its own, which changes how the rest is read.
 func (v stockVisit) enter(t *testing.T, command string) {
 	t.Helper()
-	parts := []string{command, "\r"}
+	parts := []string{pasted(command), "\r"}
 	if shell, ok := strings.CutPrefix(command, "!"); ok {
-		parts = []string{"!", shell, "\r"}
+		parts = []string{"!", pasted(shell), "\r"}
 	} else if command == "\r" {
-		parts = parts[:1]
+		parts = parts[1:]
 	}
 	for _, part := range parts {
 		waitQuiet(t, v.s.native)
