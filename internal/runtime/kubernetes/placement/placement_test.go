@@ -2,6 +2,7 @@ package placement
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -268,6 +269,9 @@ type protocolExecutor struct {
 	onCommand                  func(string) error
 	failQuiesce                bool
 	lostQuiesce                bool
+	// moved is the conversation the supervisor reports instead of the
+	// launch's, as after /clear.
+	moved string
 	// turnless makes the supervisor report a first visit with no native
 	// conversation once input is gated (ADR 0032).
 	turnless bool
@@ -426,7 +430,7 @@ func (e *protocolExecutor) supervisor(ctx context.Context, namespace, pod string
 		}
 		return json.NewEncoder(output).Encode(reply)
 	}
-	thread := fixtureThread
+	thread := cmp.Or(e.moved, fixtureThread)
 	if e.initial != nil && (e.state == harness.NativePrepared || args[1] == string(harness.NativeActivate)) {
 		thread = ""
 	}
@@ -517,9 +521,47 @@ func TestMoveStopWaitsForNativeTurnBeforeGatewayRevocationAndSeal(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "gate quiesce seal capture-stopped finish"
+	want := "gate status quiesce seal capture-stopped finish"
 	if strings.Join(events, " ") != want || s.Receipt.Usage["model.inference"].Units != 2 {
 		t.Fatalf("stop order/turn usage: %v %+v", events, s.Receipt)
+	}
+}
+
+// A person who moved to another conversation, as with /clear, is kept there:
+// the stop of a resumed visit names the thread its own supervisor reported,
+// and only a checkpoint of that thread is accepted.
+func TestStopOfAResumedVisitKeepsTheConversationItMovedTo(t *testing.T) {
+	t.Parallel()
+	const moved = "87654321-4321-4321-4321-cba987654321"
+	for name, thread := range map[string]string{"checkpoint of that conversation": moved, "checkpoint of the launch's": fixtureThread} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, _, e, l, data := setup(t)
+			i, err := p.Prepare(t.Context(), l, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = p.Activate(t.Context(), l, i); err != nil {
+				t.Fatal(err)
+			}
+			e.moved = moved
+			e.data, e.meta = buildFixtureArtifactKind(t, harness.NativeCodex, "moved", thread)
+			stopped, err := p.Stop(t.Context(), l, i)
+			if thread != moved {
+				if err == nil && len(stopped.Checkpoint) != 0 {
+					t.Fatalf("a checkpoint of another conversation was kept: %+v", stopped.ThreadID)
+				}
+				return
+			}
+			if err != nil || stopped.ThreadID != moved || stopped.CheckpointDigest != e.meta.SHA256 ||
+				!session.SameLaunch(stopped.Launch, l) {
+				t.Fatalf("stop: thread %s checkpoint %s, %v", stopped.ThreadID, stopped.CheckpointDigest, err)
+			}
+			replay, err := p.Stop(t.Context(), l, i)
+			if err != nil || replay.ThreadID != moved || replay.CheckpointDigest != stopped.CheckpointDigest {
+				t.Fatalf("replay: thread %s, %v", replay.ThreadID, err)
+			}
+		})
 	}
 }
 
@@ -657,7 +699,7 @@ func TestStoppingRetryReusesDurableQuietHandoffAfterCaptureFailure(t *testing.T)
 	if err != nil || !s.ActualStopped {
 		t.Fatalf("same stopped writer recovery: %+v %v", s, err)
 	}
-	want := "gate quiesce capture-stopped capture-stopped finish"
+	want := "gate status quiesce capture-stopped capture-stopped finish"
 	if strings.Join(commands, " ") != want {
 		t.Fatalf("retry reopened native execution: %v", commands)
 	}
@@ -697,7 +739,7 @@ func cachedFixtureArtifact(t *testing.T, kind harness.NativeKind, note string) (
 	value, _ := fixtureArtifacts.LoadOrStore(string(kind)+"/"+note, &builtArtifact{})
 	a := value.(*builtArtifact)
 	a.once.Do(func() {
-		a.data, a.meta = buildFixtureArtifactKind(t, kind, note)
+		a.data, a.meta = buildFixtureArtifactKind(t, kind, note, fixtureThread)
 		a.built = true
 	})
 	if !a.built {
@@ -706,7 +748,7 @@ func cachedFixtureArtifact(t *testing.T, kind harness.NativeKind, note string) (
 	return bytes.Clone(a.data), a.meta
 }
 
-func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note string) ([]byte, checkpoint.Metadata) {
+func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note, thread string) ([]byte, checkpoint.Metadata) {
 	t.Helper()
 	repo := testutil.PrivateDir(t)
 	git := func(args ...string) {
@@ -725,36 +767,36 @@ func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note string
 	git("add", ".")
 	git("commit", "--quiet", "-m", "Fixture")
 	home := testutil.PrivateDir(t)
-	rollout := `{"type":"session_meta","payload":{"id":"01a126e8-288d-7350-9b52-627e16048343","cli_version":"0.161.0","cwd":"/workspace"}}
+	rollout := `{"type":"session_meta","payload":{"id":"` + thread + `","cli_version":"0.161.0","cwd":"/workspace"}}
 {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Approved immutable instructions"}]}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture"}}
 `
 	if kind == harness.NativeCodex {
-		state := harness.CodexState{ThreadID: fixtureThread, Path: "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + fixtureThread + ".jsonl", Rollout: []byte(rollout)}
+		state := harness.CodexState{ThreadID: thread, Path: "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + thread + ".jsonl", Rollout: []byte(rollout)}
 		if err := harness.RestoreCodexState(home, state, fixtureMax); err != nil {
 			t.Fatal(err)
 		}
 	} else {
 		userID, assistantID := "12345678-1234-1234-1234-123456789abc", "22345678-1234-1234-1234-123456789abc"
-		user, _ := json.Marshal(map[string]any{fixtureTypeKey: "user", "sessionId": fixtureThread,
+		user, _ := json.Marshal(map[string]any{fixtureTypeKey: "user", "sessionId": thread,
 			"version": "2.1.27", "uuid": userID, "parentUuid": nil,
 			"isSidechain": false, "cwd": repo, "message": map[string]any{"role": "user", "content": "Fixture question"}})
-		assistant, _ := json.Marshal(map[string]any{fixtureTypeKey: "assistant", "sessionId": fixtureThread,
+		assistant, _ := json.Marshal(map[string]any{fixtureTypeKey: "assistant", "sessionId": thread,
 			"version": "2.1.27", "uuid": assistantID, "parentUuid": userID,
 			"isSidechain": false, "cwd": repo, "message": map[string]any{"role": "assistant",
 				"content": []map[string]any{{fixtureTypeKey: "text", "text": "Claude fixture complete"}}}})
-		path, err := harness.ClaudeProjectPath(repo, fixtureThread)
+		path, err := harness.ClaudeProjectPath(repo, thread)
 		if err != nil {
 			t.Fatal(err)
 		}
-		state := harness.ClaudeState{ThreadID: fixtureThread, Workspace: repo, Path: path,
+		state := harness.ClaudeState{ThreadID: thread, Workspace: repo, Path: path,
 			Transcript: append(append(append(user, '\n'), assistant...), '\n')}
 		if err := harness.RestoreClaudeState(home, repo, state, fixtureMax); err != nil {
 			t.Fatal(err)
 		}
 	}
-	data, meta, err := checkpoint.CaptureStopped(context.Background(), kind, home, repo, fixtureThread, nil, fixtureMax)
+	data, meta, err := checkpoint.CaptureStopped(context.Background(), kind, home, repo, thread, nil, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}

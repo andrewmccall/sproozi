@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
@@ -20,6 +22,11 @@ const (
 	pendingTools       = "pending_tools"
 	inputChanged       = "input_changed"
 	claudeIncomplete   = "lifecycle_incomplete"
+	claudeLeafOpen     = "journal_leaf_unsettled"
+	// claudeUnclear: Claude Code's status record doesn't say whether it runs
+	// a turn, as while a dialog is open.
+	claudeUnclear      = "status_unclear"
+	claudeUnidentified = "identity_unavailable"
 	claudePromptSubmit = "UserPromptSubmit"
 	claudePreTool      = "PreToolUse"
 	claudePostTool     = "PostToolUse"
@@ -74,10 +81,14 @@ const (
 )
 
 type claudeLifecycle struct {
+	// id is the conversation the last hook named. /clear, /resume and /branch
+	// each change it.
 	id   string
 	turn claudeTurn
-	// everCompleted records that some turn of this conversation completed.
+	// everCompleted records that some turn of this visit completed, and kept
+	// the conversation of the last one that did.
 	everCompleted bool
+	kept          string
 	// queued records a prompt submitted while a turn ran. It may start the
 	// next turn, so a failure of the running one is not the last.
 	queued bool
@@ -107,40 +118,34 @@ func (s *server) claudeCompletion() *claudeCompletion {
 	c := s.claude
 	d := &claudeCompletion{Started: c.turn != turnIdle, Completed: c.turn == turnCompleted, PendingTools: len(c.pending),
 		PromptGeneration: c.input, InputGeneration: s.inputGeneration,
-		LastEvent: c.lastEvent, Rejected: c.rejected, Observation: claudeIncomplete}
-	selected := s.config.ThreadID
-	settled := s.inputSettled()
-	restored := s.claudeRestoredUnchanged()
-	untasked := s.config.Task != "" && !c.taskTurn
+		LastEvent: c.lastEvent, Rejected: c.rejected}
 	s.mu.Unlock()
-	ended := s.claudeTurnEnded()
-	switch {
-	case ended:
-		d.Observation = s.claudeObservation()
-	case d.PendingTools != 0:
-		d.Observation = pendingTools
-	case d.PromptGeneration != d.InputGeneration && !settled:
-		d.Observation = inputChanged
-	case !restored && (c.id == "" || (selected != "" && c.id != selected)):
-		d.Observation = "identity_unavailable"
-	case d.Completed && untasked:
-		d.Observation = taskPromptUnobserved
-	case d.Completed || restored:
-		d.Observation = s.claudeObservation()
-	}
+	_, _, err := s.observeClaudeTurn()
+	d.Observation = claudeObservation(err)
 	return d
 }
 
-// claudeObservation is the transcript's part of the completion diagnostics.
-func (s *server) claudeObservation() string {
-	_, _, err := s.observeClaudeTurn()
+// claudeUnfinished is why observeClaudeTurn found no ended turn, as one of the
+// completion diagnostics' observations.
+type claudeUnfinished string
+
+func (e claudeUnfinished) Error() string { return "claude turn has not ended: " + string(e) }
+
+// claudeObservation is observeClaudeTurn's result for the diagnostics.
+// Unknown errors, such as an OS path, must not cross that boundary as native
+// payloads.
+func claudeObservation(err error) string {
+	var unfinished claudeUnfinished
 	switch {
-	case errors.Is(err, errClaudeNextTurn):
-		return claudeIncomplete
-	case err != nil:
-		return claudeJournalDiagnostic(err)
+	case err == nil:
+		return "settled"
+	case errors.As(err, &unfinished):
+		return string(unfinished)
+	case errors.Is(err, harness.ErrClaudeUnsettled), errors.Is(err, harness.ErrClaudeNoMessage),
+		errors.Is(err, errClaudeUnanswered):
+		return claudeLeafOpen
 	}
-	return "settled"
+	return journalUnavailable
 }
 
 // claudeWaiting is what a graceful stop of Claude Code waits for, from its
@@ -151,32 +156,19 @@ func (s *server) claudeWaiting() string {
 		return "a running Claude Code tool to finish"
 	case inputChanged:
 		return "terminal input sent after the last Claude Code turn to settle"
-	case "identity_unavailable":
+	case claudeUnidentified:
 		return "Claude Code to report its conversation"
 	case claudeIncomplete:
 		return "the current Claude Code turn to finish"
+	case claudeUnclear:
+		if record, found, err := s.claudeStatus(); err == nil && found && record.Status == claudeStatusWaiting {
+			return "Claude Code, whose open dialog hides whether a command still runs"
+		}
+		return "Claude Code's own status record, which does not show whether a turn is running"
 	case "settled":
 		return "Claude Code to stop"
 	}
 	return "Claude Code's transcript to settle"
-}
-
-func claudeJournalDiagnostic(err error) string {
-	// Match only fixed adapter errors. Unknown content-block names and OS path
-	// errors must not cross the diagnostic boundary as native payloads.
-	switch err.Error() {
-	case "unsupported Claude stop hook summary":
-		return "journal_stop_summary_invalid"
-	case "incompatible Claude primary transcript chain":
-		return "journal_primary_chain_invalid"
-	case "unsupported Claude progress record", "unmatched Claude stop hook progress",
-		"unmatched Claude pre-tool hook progress", "unmatched Claude post-tool hook progress":
-		return "journal_hook_progress_invalid"
-	case "claude transcript has no settled final row", errClaudeUnanswered.Error():
-		return "journal_leaf_unsettled"
-	default:
-		return journalUnavailable
-	}
 }
 
 func (s *server) claudeHook(h *claudeHook) response {
@@ -189,12 +181,15 @@ func (s *server) claudeHook(h *claudeHook) response {
 		return r
 	}
 	relative, err := harness.ClaudeProjectPath(workspace, h.SessionID)
-	if err != nil || h.Cwd != workspace || h.TranscriptPath != filepath.Join(claudeHome, relative) ||
-		(s.config.ThreadID != "" && h.SessionID != s.config.ThreadID) ||
-		(s.claude.id != "" && h.SessionID != s.claude.id) {
+	if err != nil || h.Cwd != workspace || h.TranscriptPath != filepath.Join(claudeHome, relative) {
 		r.Error = "Claude lifecycle identity conflicts with selected native state"
 		s.claude.rejected = "identity_conflict"
 		return r
+	}
+	if h.SessionID != s.claude.id {
+		// The person moved to another conversation, as with /clear, so no turn
+		// or tool of the one before still runs.
+		s.claude.turn, s.claude.queued, s.claude.pending, s.claude.taskTurn = turnIdle, false, nil, false
 	}
 	s.claude.id = h.SessionID
 	s.claude.lastHook = time.Now()
@@ -206,6 +201,9 @@ func (s *server) claudeHook(h *claudeHook) response {
 		s.claude.rejected = "invalid_lifecycle_transition"
 	} else {
 		s.claude.lastEvent, s.claude.rejected = h.Event, ""
+		if h.Event == claudeStop {
+			s.claude.kept = h.SessionID
+		}
 		if h.Event == claudePromptSubmit {
 			// Only the task's own turn can complete a task launch.
 			s.claude.taskTurn = s.config.Task != "" && h.Prompt == s.config.Task
@@ -240,6 +238,9 @@ func (c *claudeLifecycle) accept(h claudeHook, input uint64) error {
 		}
 		delete(c.pending, h.ToolID)
 	case claudeStop:
+		// The model also answers a "!" command's output. That reports no
+		// prompt, so its Stop is refused here and the client's status record
+		// shows its end.
 		if c.turn != turnRunning || len(c.pending) != 0 || h.StopActive == nil || *h.StopActive {
 			return errors.New("claude turn has no safe Stop observation")
 		}
@@ -271,9 +272,17 @@ func validClaudeTool(h claudeHook) bool {
 // API error before any turn completed. A failed transcript is not a
 // resumable checkpoint, so it is left behind.
 func (s *server) claudeTurnless() bool {
+	record, found, err := s.claudeStatus()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.claude
+	busy := found && record.Status == claudeStatusBusy
+	unclear := err != nil || found && record.Status != claudeStatusIdle
+	if busy || unclear && s.lastInputAt.After(c.lastPrompt) {
+		// Something runs, or may run, that reported no prompt, such as a "!"
+		// command.
+		return false
+	}
 	if c.turn == turnIdle {
 		return c.id == ""
 	}
@@ -302,151 +311,263 @@ func (s *server) claudeRestoredUnchanged() bool {
 		(s.inputGeneration == 0 || s.inputSettled())
 }
 
-// claudeStatusRecord is Claude Code's own record of the session a process
+// claudeStatusRecord is Claude Code's own record of the session its process
 // runs, sessions/<pid>.json in its home: "busy" from the start of a turn to
-// its end, through tools, automatic retries and prompts queued behind it, and
-// "idle" otherwise.
+// its end, through tools, automatic retries, prompts queued behind it, "!"
+// commands and compaction; "waiting" while a dialog is open, whatever runs
+// behind it; and "idle" otherwise.
 type claudeStatusRecord struct {
+	// SessionID is the conversation the person is looking at: it follows
+	// /clear, /resume and /branch at once.
 	SessionID string `json:"sessionId"`
 	Status    string `json:"status"`
 	// UpdatedAt is when Status last changed, in Unix milliseconds.
 	UpdatedAt int64 `json:"statusUpdatedAt"`
 }
 
-const claudeStatusIdle = "idle"
+const (
+	claudeStatusIdle    = "idle"
+	claudeStatusBusy    = "busy"
+	claudeStatusWaiting = "waiting"
+)
 
 // claudeStatusMaxBytes bounds a status record, which is below 1 KiB.
 const claudeStatusMaxBytes = 64 << 10
 
-// claudeStatus returns the status record of conversation id. found is false
-// when Claude Code has written none, and err reports one that cannot be read,
-// such as a record being written.
-func claudeStatus(home, id string) (record claudeStatusRecord, found bool, err error) {
-	directory := filepath.Join(home, "sessions")
-	entries, err := os.ReadDir(directory)
+// claudeStatus returns the status record of the supervised Claude Code. A
+// claude the agent itself runs with a tool writes a record of its own, under
+// its own process ID. found is false when there is none, and err reports one
+// that cannot be read, such as a record being written.
+func (s *server) claudeStatus() (record claudeStatusRecord, found bool, err error) {
+	s.mu.Lock()
+	native := s.native
+	s.mu.Unlock()
+	if native == nil {
+		return claudeStatusRecord{}, false, nil
+	}
+	data, _, err := readNativeFile(claudeHome, fmt.Sprintf("sessions/%d.json", native.PID()), claudeStatusMaxBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return claudeStatusRecord{}, false, nil
 	}
 	if err != nil {
 		return claudeStatusRecord{}, false, err
 	}
-	for _, entry := range entries {
-		if filepath.Ext(entry.Name()) != ".json" {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > claudeStatusMaxBytes {
-			return claudeStatusRecord{}, false, errors.New("unsafe Claude status record")
-		}
-		data, err := os.ReadFile(filepath.Join(directory, entry.Name()))
-		if err != nil {
-			return claudeStatusRecord{}, false, err
-		}
-		var next claudeStatusRecord
-		if err = json.Unmarshal(data, &next); err != nil {
-			return claudeStatusRecord{}, false, errors.New("claude status record is incomplete")
-		}
-		if next.SessionID != id {
-			continue
-		}
-		if found {
-			return claudeStatusRecord{}, false, errors.New("ambiguous Claude status record")
-		}
-		record, found = next, true
+	if err = json.Unmarshal(data, &record); err != nil {
+		return claudeStatusRecord{}, false, errors.New("claude status record is incomplete")
 	}
-	return record, found, nil
-}
-
-// claudeTurnEnded reports a turn that ended, on a provider error or the
-// user's interruption, without a Stop the lifecycle accepted. Claude Code
-// reports no hook when the user interrupts a turn, and writes no transcript
-// row when that comes before any output or during a retry, so its own status
-// record decides: idle since after the last prompt. The status changes up to
-// about 0.1 s before the turn's last rows reach the transcript, so it must
-// also have stood for turnlessSettle, and terminal input must have settled. A
-// task's stop is its completion, which this is not.
-func (s *server) claudeTurnEnded() bool {
-	s.mu.Lock()
-	c := s.claude
-	eligible := s.config.Task == "" && c.id != "" && !c.lastPrompt.IsZero() &&
-		(s.config.ThreadID == "" || s.config.ThreadID == c.id) && s.inputSettled()
-	s.mu.Unlock()
-	if !eligible {
-		return false
+	if _, err = harness.ClaudeProjectPath(workspace, record.SessionID); err != nil {
+		return claudeStatusRecord{}, false, err
 	}
-	record, found, err := claudeStatus(claudeHome, c.id)
-	if err != nil || !found || record.Status != claudeStatusIdle {
-		return false
-	}
-	since := time.UnixMilli(record.UpdatedAt)
-	return since.After(c.lastPrompt) && time.Since(since) >= turnlessSettle
-}
-
-// claudeBusy reports that Claude Code's status record shows a turn running,
-// or is being written. After a completed turn that is a prompt queued behind
-// it, which Claude Code starts with no further hook.
-func (s *server) claudeBusy(id string) bool {
-	record, found, err := claudeStatus(claudeHome, id)
-	return err != nil || found && record.Status != claudeStatusIdle
+	return record, true, nil
 }
 
 // errClaudeUnanswered reports a turn the lifecycle saw complete whose answer
 // has not reached the transcript.
 var errClaudeUnanswered = errors.New("claude transcript has no settled final answer")
 
-// errClaudeNextTurn reports a completed turn with another one running.
-var errClaudeNextTurn = errors.New("claude started another turn")
-
+// observeClaudeTurn reports the conversation a stop keeps and its last turn,
+// once nothing runs: no turn, tool, retry, queued prompt, "!" command or
+// compaction. It relies, in this order, on
+//
+//   - Claude Code's own status record: idle since after the last prompt, for
+//     turnlessSettle, with terminal input settled. The status changes up to
+//     about 0.1 s before a turn's last rows reach the transcript. This is the
+//     only evidence of a turn the user interrupted, which reports no hook.
+//   - The lifecycle hooks: the turn reported its Stop, or the visit resumed a
+//     conversation and no prompt followed. A record that says busy, or
+//     doesn't say, overrules them.
+//   - When the record doesn't say, because a dialog is open, it can't be read
+//     or it holds a word this version doesn't know: nothing was typed since
+//     the last prompt, the hooks show no turn or tool, and the transcript
+//     records that its last turn ended, with no prompt queued, and has been
+//     still for turnlessSettle. A "!" command or a compaction takes typing to
+//     start, and shows in neither the hooks nor the transcript while it runs.
+//
+// A task's stop is its completion, so only its own turn's Stop counts.
 func (s *server) observeClaudeTurn() (string, string, error) {
-	ended := s.claudeTurnEnded()
+	v := s.claudeView()
+	if id, turn, ended, err := v.recordedEnd(); ended {
+		return id, turn, err
+	}
+	if category := v.unfinished(); category != "" {
+		return "", "", claudeUnfinished(category)
+	}
+	current := v.conversations.current
+	turn, _, err := v.conversations.read(current)
+	if err == nil && !turn.Completed && !v.restored {
+		err = errClaudeUnanswered
+	}
+	return current, turn.Row, err
+}
+
+// claudeView is what the supervisor knows of Claude Code at one moment.
+type claudeView struct {
+	record claudeStatusRecord
+	// idle and busy are what the status record says; unclear: there is one,
+	// and it says neither.
+	idle, busy, unclear bool
+	lifecycle           claudeLifecycle
+	conversations       claudeConversations
+	// same: the hooks speak for the open conversation.
+	same bool
+	// settled: no terminal input is on its way; typed: some came since the
+	// last prompt; moved: some came since the turn the hooks saw complete.
+	settled, typed, moved bool
+	// ready: the hooks saw the turn complete; restored: nothing ran since the
+	// conversation was restored.
+	ready, restored bool
+	task            bool
+}
+
+func (s *server) claudeView() claudeView {
+	record, found, err := s.claudeStatus()
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	c := s.claude
-	selected, maxBytes := s.config.ThreadID, s.config.RolloutMaxBytes
-	ready := s.claudeTurnReady()
-	restored := s.claudeRestoredUnchanged()
-	if restored {
-		// No prompt in this visit: the restored conversation is unchanged.
-		c.id = selected
+	hooked := cmp.Or(c.id, s.config.ThreadID)
+	v := claudeView{record: record, lifecycle: c, task: s.config.Task != "",
+		idle: found && record.Status == claudeStatusIdle, busy: found && record.Status == claudeStatusBusy,
+		conversations: claudeConversations{current: hooked, kept: cmp.Or(c.kept, s.config.ThreadID), last: c.id,
+			maxBytes: s.config.RolloutMaxBytes},
+		settled: s.inputSettled(), typed: s.lastInputAt.After(c.lastPrompt), moved: s.inputGeneration != c.input,
+		ready: s.claudeTurnReady(), restored: s.claudeRestoredUnchanged()}
+	v.unclear = err != nil || found && !v.idle && !v.busy
+	if found {
+		v.conversations.current = record.SessionID
 	}
-	s.mu.Unlock()
-	if (!ready && !restored && !ended) || c.id == "" || (selected != "" && selected != c.id) {
-		return "", "", errors.New("claude completed turn is unavailable")
+	v.same = v.conversations.current == hooked
+	return v
+}
+
+// recordedEnd is the conversation and turn to keep, once Claude Code's own
+// records show that the turn ended.
+func (v claudeView) recordedEnd() (id, row string, ended bool, err error) {
+	if v.task || !v.settled || v.busy || v.conversations.current == "" {
+		return "", "", false, nil
 	}
-	if ready && !ended && s.claudeBusy(c.id) {
-		return "", "", errClaudeNextTurn
+	if since := time.UnixMilli(v.record.UpdatedAt); v.idle {
+		if !since.After(v.lifecycle.lastPrompt) || time.Since(since) < turnlessSettle {
+			return "", "", false, nil
+		}
+		id, turn, _, err := v.conversations.turn()
+		return id, turn.Row, true, err
 	}
-	path, err := harness.ClaudeProjectPath(workspace, c.id)
-	if err != nil {
-		return "", "", err
+	if v.lifecycle.turn == turnRunning || len(v.lifecycle.pending) != 0 || v.unclear && v.typed {
+		return "", "", false, nil
 	}
-	directories := []string{claudeHome, filepath.Join(claudeHome, "projects"),
-		filepath.Dir(filepath.Join(claudeHome, path))}
-	for _, directory := range directories {
-		info, err := os.Lstat(directory)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return "", "", errors.New("unsafe Claude native directory")
+	id, turn, written, err := v.conversations.turn()
+	return id, turn.Row, err == nil && turn.Recorded && time.Since(written) >= turnlessSettle, nil
+}
+
+// unfinished is the category of the work that may still run, empty when the
+// hooks saw the open conversation's turn complete.
+func (v claudeView) unfinished() string {
+	c := v.lifecycle
+	switch {
+	case len(c.pending) != 0:
+		return pendingTools
+	case !v.restored && v.moved && !v.settled:
+		return inputChanged
+	case v.busy:
+		return claudeIncomplete
+	case v.conversations.current == "":
+		return claudeUnidentified
+	case c.turn == turnCompleted && v.task && !c.taskTurn:
+		return taskPromptUnobserved
+	case v.unclear && c.turn != turnRunning && (v.typed || !v.restored && !v.task):
+		return claudeUnclear
+	case !v.ready && !v.restored || !v.same:
+		return claudeIncomplete
+	}
+	return ""
+}
+
+// claudeConversations chooses the conversation a stop keeps and a resume
+// opens: the one the person is looking at. One with no reply yet, as straight
+// after /clear, has nothing to keep, so the last one that had a completed
+// turn is kept instead.
+type claudeConversations struct {
+	// current is the open conversation, kept the last one with a completed
+	// turn, and last the last one that reported a hook.
+	current, kept, last string
+	maxBytes            int64
+}
+
+// turn is the last turn of the conversation to keep, and when its transcript
+// was last written.
+func (c claudeConversations) turn() (id string, turn harness.ClaudeTurn, written time.Time, err error) {
+	err = harness.ErrClaudeNoMessage
+	for _, next := range []string{c.current, c.kept, c.last} {
+		if next == "" || next == id {
+			continue
+		}
+		read, at, readErr := c.read(next)
+		if errors.Is(readErr, harness.ErrClaudeNoMessage) || errors.Is(readErr, os.ErrNotExist) {
+			continue
+		}
+		if readErr != nil || read.Replied {
+			return next, read, at, readErr
+		}
+		if id == "" {
+			id, turn, written, err = next, read, at, nil
 		}
 	}
-	name := filepath.Join(claudeHome, path)
-	info, err := os.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
-		return "", "", errors.New("claude selected transcript is unavailable")
-	}
-	f, err := os.Open(name)
+	return id, turn, written, err
+}
+
+func (c claudeConversations) read(id string) (harness.ClaudeTurn, time.Time, error) {
+	path, err := harness.ClaudeProjectPath(workspace, id)
 	if err != nil {
-		return "", "", err
+		return harness.ClaudeTurn{}, time.Time{}, err
 	}
-	data, readErr := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	closeErr := f.Close()
-	if readErr != nil || closeErr != nil {
-		return "", "", errors.Join(readErr, closeErr)
+	data, written, err := readNativeFile(claudeHome, path, c.maxBytes)
+	if err != nil {
+		return harness.ClaudeTurn{}, time.Time{}, err
 	}
-	state := harness.ClaudeState{ThreadID: c.id, Workspace: workspace, Path: path, Transcript: data}
-	row, completed, err := harness.EndedClaudeTurn(state, maxBytes)
-	if err == nil && !completed && !ended && !restored {
-		return "", "", errClaudeUnanswered
+	turn, err := harness.ReadClaudeTurn(harness.ClaudeState{ThreadID: id, Workspace: workspace, Path: path,
+		Transcript: data}, c.maxBytes)
+	return turn, written, err
+}
+
+// readNativeFile reads a bounded regular file of a harness's home, and when it
+// was last written. It follows no link and never blocks: the agent can write
+// there. The time is read after the content, so a later row is never missed
+// as quiet.
+func readNativeFile(home, relative string, maxBytes int64) ([]byte, time.Time, error) {
+	directory := home
+	for step := range strings.SplitSeq(filepath.Dir(relative), "/") {
+		info, err := os.Lstat(directory)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		if !info.IsDir() {
+			return nil, time.Time{}, errors.New("unsafe native directory")
+		}
+		directory = filepath.Join(directory, step)
 	}
-	return c.id, row, err
+	if info, err := os.Lstat(directory); err != nil || !info.IsDir() {
+		return nil, time.Time{}, cmp.Or(err, errors.New("unsafe native directory"))
+	}
+	f, err := os.OpenFile(filepath.Join(home, relative), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, time.Time{}, cmp.Or(err, errors.New("unsafe native file"))
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, time.Time{}, errors.New("native file exceeds its limit")
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return data, info.ModTime(), nil
 }
 
 // claudePreferences approves the gateway placeholder key when there is one.

@@ -29,11 +29,17 @@ The supervisor accepts `configure`, `activate`, `status`, `gate`, `quiesce` and
 
 Sproozi checks the operation, state and expected harness conversation ID together.
 The first launch can report an empty ID until the client creates its conversation.
-Once recorded, that ID cannot change. Resume must use the checkpoint's exact ID.
+Resume must use the checkpoint's exact ID. Only a stop can change it, to the
+conversation the person moved to inside the agent.
 
-Both placements run the same graceful handoff. They gate new input, then record
-the genuine harness conversation ID (`threadId`) if the launch had none, then wait for the turn
-to end. The ID is recorded beside the launch; the launch itself never changes. Gateway access stays open until that point. Revoking access, confirming
+Both placements run the same graceful handoff. They gate new input, then ask
+`status` until it names the harness conversation (`threadId`) the stop keeps,
+which it does once nothing runs in it, and record that ID when the launch named
+none or another. The ID is recorded beside the launch; the launch itself never
+changes. Only a checkpoint of that conversation is accepted. It is the one the
+person is in: after `/clear`, `/new`, `/resume`, `/fork` or `/branch` that is
+the one the command opened, once it has a turn
+([ADR 0099](../adr/0099-a-stop-waits-only-for-evidence-of-unfinished-work.md)). Gateway access stays open until that point. Revoking access, confirming
 that the writer stopped and finalizing usage remain backend steps.
 
 `quiesce` waits at most two minutes for the turn to end; past that it replies
@@ -43,7 +49,9 @@ or a spent budget, one the user interrupted, or a Codex `!` shell command. A
 model call the harness is still retrying has not ended its turn. A task must
 complete its own turn. The records are Codex's and Copilot's journals, and
 Claude Code's lifecycle hooks, transcript and status record
-(`sessions/<pid>.json`), which is `idle` only between turns. A prompt queued
+(`sessions/<pid>.json`, of the process the supervisor started), which is `idle`
+only between turns. A row these rules don't need, such as one a command or a
+newer client writes, never holds a stop and never ends a turn. A prompt queued
 behind the turn must have started and ended too: Codex's and Copilot's journals
 must have been quiet for three seconds, with `waiting` such as `Codex's session
 journal to settle` until then, and Claude Code's status record must be `idle`.
@@ -128,7 +136,7 @@ it stops a visit whose native container already ended. It reports the
 container as ended through `Exited` while the visit is still active, so the
 cluster executor's exit sweep, or home's exit watcher through the placement
 protocol's `exited` action, can stop it
-([cluster executors](cluster-executors.md#noticing-an-exit)). A first visit of a
+([cluster executors](cluster-executors.md#noticing-an-exit)). A visit of a
 harness whose state proves completion (Codex, Copilot) binds the thread a
 report names; the supervisor reports one only for Codex today. A Claude Code
 visit binds no thread from a report. The report is a workload diagnostic,

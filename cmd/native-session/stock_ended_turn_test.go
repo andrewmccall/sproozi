@@ -404,7 +404,7 @@ func (c stockClient) read(home string) string {
 // submit types prompt once the client is idle.
 func (v stockVisit) submit(t *testing.T, prompt string) {
 	t.Helper()
-	for _, part := range []string{"\x1b[200~" + prompt + "\x1b[201~", "\r"} {
+	for _, part := range []string{pasted(prompt), "\r"} {
 		waitQuiet(t, v.s.native)
 		v.press(part)
 	}

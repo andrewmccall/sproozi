@@ -314,7 +314,7 @@ func TestRemoteAttachWaitsForTheSessionToStart(t *testing.T) {
 func TestRemoteStopShowsTheWaitingNoticeAndRepeatsTheSameOperation(t *testing.T) {
 	f := serveFakeExecutor(t, interactiveView(phaseRunning))
 	waiting := interactiveView(phaseStopping)
-	waiting.Problem = "the stop is waiting for the agent's current turn"
+	waiting.Problem = "the stop waits for Claude Code to close its dialog"
 	f.reply("stop", f.answerView(waiting))
 	f.reply("stop", f.answerView(waiting))
 	f.reply("stop", f.answerView(interactiveView(work.PhaseRetained)))
@@ -328,10 +328,13 @@ func TestRemoteStopShowsTheWaitingNoticeAndRepeatsTheSameOperation(t *testing.T)
 		!strings.Contains(out, "sproozi resume 4215d7d1 --cluster") {
 		t.Fatalf("stop exited %d: %s %s", code, out, errOut)
 	}
-	if strings.Count(stderr, "Waiting for the agent's current turn in session 4215d7d1 to finish; "+
+	if strings.Count(stderr, "Waiting for the agent in session 4215d7d1 to finish its current turn or command; "+
 		"run \"sproozi cancel 4215d7d1 --cluster\" in another terminal to stop it now instead, "+
 		"which discards the session.") != 1 {
 		t.Fatalf("notice %q", stderr)
+	}
+	if strings.Count(stderr, "Session 4215d7d1 is still stopping: "+waiting.Problem+"\n") != 1 {
+		t.Fatalf("the reason is not given once: %q", stderr)
 	}
 	stops := f.recorded("stop")
 	operations := make([]string, 0, len(stops))
@@ -355,7 +358,7 @@ func TestRemoteStopShowsTheWaitingNoticeAndRepeatsTheSameOperation(t *testing.T)
 // says why it waits after stopNoticeAfter, as a local stop does, even while
 // its one request has not been answered yet.
 func TestRemoteStopShowsTheWaitingNoticeWhileItsRequestWaits(t *testing.T) {
-	const notice = "Waiting for the agent's current turn in session 4215d7d1 to finish;"
+	const notice = "Waiting for the agent in session 4215d7d1 to finish its current turn or command;"
 	f := serveFakeExecutor(t, interactiveView(phaseRunning))
 	answer := f.answerView(interactiveView(work.PhaseRetained))
 	// The executor answers only once the CLI has shown the notice.

@@ -22,11 +22,11 @@ var errCodexUnsettled = errors.New("codex journal has not settled after its fina
 func (s *server) observeCodexTurn() (string, string, error) {
 	s.mu.Lock()
 	c := s.config
-	id := s.threadID
+	id, since := s.threadID, s.launchedAt
 	gated := s.life.phase == phaseGated
 	typed := s.inputGeneration != 0 && !s.inputSettled()
 	s.mu.Unlock()
-	state, written, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes)
+	state, written, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes, since)
 	if err != nil {
 		return "", "", err
 	}
@@ -49,10 +49,20 @@ func (s *server) codexTurnless() bool { return !codexJournalExists(codexHome) }
 func (s *server) codexWaiting() string {
 	s.mu.Lock()
 	c := s.config
-	id := s.threadID
+	id, since := s.threadID, s.launchedAt
 	s.mu.Unlock()
 	if c.Task == "" {
-		if state, _, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes); err == nil {
+		state, _, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes, since)
+		if errors.Is(err, errCodexSubagent) {
+			return "a Codex subagent to finish its turn"
+		}
+		if errors.Is(err, errCodexElsewhere) {
+			return "another Codex conversation to finish its turn"
+		}
+		if errors.Is(err, harness.ErrCodexThreads) {
+			return "Codex, whose home holds more threads than a stop can check"
+		}
+		if err == nil {
 			if _, _, err = harness.EndedCodexTurn(state, c.RolloutMaxBytes); err == nil {
 				return "Codex's session journal to settle"
 			}

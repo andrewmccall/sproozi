@@ -211,7 +211,7 @@ configured > activate > gate > gate
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > status
-  reply {"op":"status","state":"stopping","pid":1,"threadId":"01234567-89ab-cdef-0123-456789abcdef"}
+  reply {"op":"status","state":"stopping","pid":1,"waiting":"Codex to start its first turn"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > input
@@ -668,7 +668,7 @@ configured > activate > gate > gate
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > status
-  reply {"op":"status","state":"stopping","pid":1,"threadId":"01234567-89ab-cdef-0123-456789abcdef"}
+  reply {"op":"status","state":"stopping","pid":1,"waiting":"Codex to start its first turn"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > input
@@ -2444,7 +2444,7 @@ configured > activate > gate > gate
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > status
-  reply {"op":"status","state":"stopping","pid":1,"threadId":"01234567-89ab-cdef-0123-456789abcdef","completion":{"started":false,"completed":false,"pendingTools":0,"promptGeneration":0,"inputGeneration":0,"observation":"journal_unavailable_or_invalid"}}
+  reply {"op":"status","state":"stopping","pid":1,"completion":{"started":false,"completed":false,"pendingTools":0,"promptGeneration":0,"inputGeneration":0,"observation":"journal_unavailable_or_invalid"},"waiting":"Claude Code's transcript to settle"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > input
@@ -3677,7 +3677,7 @@ configured > activate > gate > gate
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > status
-  reply {"op":"status","state":"stopping","pid":1,"threadId":"01234567-89ab-cdef-0123-456789abcdef"}
+  reply {"op":"status","state":"stopping","pid":1,"waiting":"Copilot to start its first turn"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > input
@@ -4740,7 +4740,7 @@ configured > activate > gate > gate
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > status
-  reply {"op":"status","state":"stopping","pid":1,"threadId":"01234567-89ab-cdef-0123-456789abcdef"}
+  reply {"op":"status","state":"stopping","pid":1,"waiting":"Codex to start its first turn"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > input

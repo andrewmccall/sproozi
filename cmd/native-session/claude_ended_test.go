@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,7 +22,6 @@ const (
 	waitsForClaudeTool  = "a running Claude Code tool to finish"
 	waitsForClaudeInput = "terminal input sent after the last Claude Code turn to settle"
 	waitsForTranscript  = "Claude Code's transcript to settle"
-	claudeStatusBusy    = "busy"
 	// claudeEndedFixtures are transcripts the pinned client wrote.
 	claudeEndedFixtures = "../../internal/harness/testdata/claude-2.1.348-ended/"
 )
@@ -66,12 +68,23 @@ func claudeVisit(t *testing.T, fixture string, hooks ...claudeHook) (
 	s.claude.lastPrompt = time.Now().Add(-time.Minute)
 	s.claude.lastHook = s.claude.lastPrompt
 	return s, func(status string, changed time.Duration) {
-		record := fmt.Sprintf(`{"pid":7,"sessionId":%q,"status":%q,"statusUpdatedAt":%d}`, row.SessionID, status,
-			time.Now().Add(-changed).UnixMilli())
-		if err := os.WriteFile(filepath.Join(home, "sessions", "7.json"), []byte(record), 0o600); err != nil {
-			t.Error(err)
-		}
+		writeClaudeStatus(t, s.native.PID(), row.SessionID, status, changed)
 	}
+}
+
+// writeClaudeStatus writes the status record of process pid, last changed
+// changed ago.
+func writeClaudeStatus(t *testing.T, pid int, id, status string, changed time.Duration) {
+	t.Helper()
+	record := fmt.Sprintf(`{"pid":%d,"sessionId":%q,"status":%q,"statusUpdatedAt":%d}`, pid, id, status,
+		time.Now().Add(-changed).UnixMilli())
+	if err := os.WriteFile(claudeStatusFile(pid), []byte(record), 0o600); err != nil {
+		t.Error(err)
+	}
+}
+
+func claudeStatusFile(pid int) string {
+	return filepath.Join(claudeHome, "sessions", fmt.Sprintf("%d.json", pid))
 }
 
 var (
@@ -148,28 +161,204 @@ func TestClaudeStopWaitsForARunningTurn(t *testing.T) {
 	}
 }
 
-// A status record caught while Claude Code rewrites it, or one of two for the
-// conversation, proves nothing.
+// Only a regular, bounded record of the supervised process that can be read
+// says that Claude Code is idle.
 func TestClaudeStopWaitsForAReadableStatusRecord(t *testing.T) {
 	boundQuiesce(t, 300*time.Millisecond)
-	for name, files := range map[string]map[string]string{
-		"being written": {"7.json": ""},
-		"ambiguous":     {"8.json": "same"},
+	for name, replace := range map[string]func(t *testing.T, s *server, path string){
+		"being written": func(t *testing.T, _ *server, path string) {
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"of a claude the agent ran": func(t *testing.T, _ *server, path string) {
+			if err := os.Rename(path, claudeStatusFile(7)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a link": func(t *testing.T, _ *server, path string) {
+			if err := os.Rename(path, path+".elsewhere"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(path+".elsewhere", path); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a pipe nobody writes": func(t *testing.T, _ *server, path string) {
+			if err := errors.Join(os.Remove(path), syscall.Mkfifo(path, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"oversized": func(t *testing.T, _ *server, path string) {
+			if err := os.Truncate(path, claudeStatusMaxBytes+1); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"of no conversation": func(t *testing.T, s *server, _ string) {
+			writeClaudeStatus(t, s.native.PID(), "../elsewhere", claudeStatusIdle, 30*time.Second)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, status := claudeVisit(t, "interrupted-reply")
 			status(claudeStatusIdle, 30*time.Second)
-			for file, content := range files {
-				if content != "" {
-					content = fmt.Sprintf(`{"sessionId":%q,"status":"idle","statusUpdatedAt":%d}`, s.claude.id,
-						time.Now().Add(-30*time.Second).UnixMilli())
-				}
-				if err := os.WriteFile(filepath.Join(claudeHome, "sessions", file), []byte(content), 0o600); err != nil {
+			replace(t, s, claudeStatusFile(s.native.PID()))
+			if r := s.quiesce(); r.State != harness.NativeStopping || r.Waiting != waitsForClaudeTurn {
+				t.Fatalf("stop: %+v", r)
+			}
+		})
+	}
+}
+
+// A claude the agent runs with a tool writes a record of its own in the same
+// home. It neither holds the stop nor chooses the conversation.
+func TestClaudeStopIgnoresAnotherProcessesStatusRecord(t *testing.T) {
+	boundQuiesce(t, 10*time.Second)
+	s, status := claudeVisit(t, "interrupted-reply")
+	status(claudeStatusIdle, 30*time.Second)
+	writeClaudeStatus(t, 7, "00000000-0000-4000-8000-000000000000", claudeStatusBusy, 0)
+	if r := s.quiesce(); r.State != harness.NativeStopped || r.ThreadID != s.claude.id {
+		t.Fatalf("stop: %+v", r)
+	}
+}
+
+// When Claude Code's status record doesn't say whether a turn runs, because a
+// dialog is open, it can't be read or it holds a word this version doesn't
+// know, a turn that is recorded as ended stops only if nothing was typed since
+// its prompt. A "!" command or a compaction runs without a hook or a row, so
+// with anything typed the stop waits, with a reason that names the record.
+func TestClaudeStopWhenItsStatusRecordDoesNotSay(t *testing.T) {
+	inactive := false
+	finished := []claudeHook{{Event: claudeStop, StopActive: &inactive}}
+	const (
+		dialog  = "Claude Code, whose open dialog hides whether a command still runs"
+		unclear = "Claude Code's own status record, which does not show whether a turn is running"
+	)
+	queue := func(operation string) string {
+		return `{"type":"queue-operation","operation":"` + operation + `"}` + "\n"
+	}
+	for name, tc := range map[string]struct {
+		fixture, status, extra string
+		hooks                  []claudeHook
+		// waiting is empty for a stop that finishes.
+		waiting string
+	}{
+		"dialog after a finished turn":     {"interrupted-then-completed", claudeStatusWaiting, "", finished, ""},
+		"new word after a finished turn":   {"interrupted-then-completed", "napping", "", finished, ""},
+		"unreadable after a finished turn": {"interrupted-then-completed", "", "", finished, ""},
+		"dialog after a refused turn":      {"provider-error", claudeStatusWaiting, "", []claudeHook{claudeTurnRefused}, ""},
+		"typed, dialog":                    {"interrupted-then-completed", claudeStatusWaiting, "", finished, dialog},
+		"typed, new word":                  {"interrupted-then-completed", "napping", "", finished, unclear},
+		"typed, unreadable":                {"interrupted-then-completed", "", "", finished, unclear},
+		"typed, dialog after a refused turn": {"provider-error", claudeStatusWaiting, "",
+			[]claudeHook{claudeTurnRefused}, dialog},
+		"dialog with a prompt queued": {"interrupted-then-completed", claudeStatusWaiting, queue("enqueue"), finished,
+			dialog},
+		"dialog over a queued turn": {"interrupted-then-completed", claudeStatusWaiting, queue("enqueue") + queue("dequeue"),
+			finished, dialog},
+		"new word over a queued turn": {"interrupted-then-completed", "napping", queue("enqueue") + queue("dequeue"),
+			finished, unclear},
+		"dialog over a running turn": {"interrupted-then-completed", claudeStatusWaiting, "", nil, waitsForClaudeTurn},
+		"dialog over a running tool": {"interrupted-then-completed", claudeStatusWaiting, "",
+			[]claudeHook{claudeBashStarted}, waitsForClaudeTool},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bound := 300 * time.Millisecond
+			if tc.waiting == "" {
+				bound = 10 * time.Second
+			}
+			boundQuiesce(t, bound)
+			s, status := claudeVisit(t, tc.fixture, tc.hooks...)
+			s.inputGeneration = 1
+			status(tc.status, 30*time.Second)
+			if tc.status == "" {
+				if err := os.Truncate(claudeStatusFile(s.native.PID()), 3); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if r := s.quiesce(); r.State != harness.NativeStopping || r.Waiting != waitsForClaudeTurn {
+			s.lastInputAt = s.claude.lastPrompt
+			if strings.HasPrefix(name, "typed") {
+				s.lastInputAt = s.lastInputAt.Add(10 * time.Second)
+			}
+			appendClaudeRows(t, s.claude.id, tc.extra)
+			r := s.quiesce()
+			if tc.waiting == "" && (r.State != harness.NativeStopped || r.ThreadID != s.claude.id) ||
+				tc.waiting != "" && (r.State != harness.NativeStopping || r.Waiting != tc.waiting) {
 				t.Fatalf("stop: %+v", r)
+			}
+			if harness.NativeWaiting(r.Waiting) != r.Waiting && r.Waiting != "" {
+				t.Fatalf("the reason does not reach the person: %q", r.Waiting)
+			}
+		})
+	}
+}
+
+// appendClaudeRows adds rows to a conversation's transcript, which was last
+// written a minute ago.
+func appendClaudeRows(t *testing.T, id, rows string) {
+	t.Helper()
+	path, err := harness.ClaudeProjectPath(workspace, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(claudeHome, path)
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Minute)
+	if err = errors.Join(os.WriteFile(path, append(data, rows...), 0o600), os.Chtimes(path, old, old)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A stop keeps the conversation the person is looking at. Straight after
+// /clear that one has nothing to keep, so the one before is kept.
+func TestClaudeStopKeepsTheOpenConversation(t *testing.T) {
+	const opened = "5bd0f1f2-6c5f-4c8e-9f0e-5d9f1a2b3c4d"
+	inactive := false
+	message := func(kind, rest string) string {
+		return `{"type":"` + kind + `","uuid":"` + opened + `","sessionId":"` + opened + `",` + rest + "}\n"
+	}
+	cleared := message("user",
+		`"rowSource":"local","message":{"role":"user","content":"<command-name>/clear</command-name>"}`)
+	prompt := message("user", `"message":{"role":"user","content":"next"}`)
+	answer := message("assistant", `"message":{"role":"assistant","id":"msg_one","content":[{"type":"text","text":"ok"}]}`)
+	running := message("assistant",
+		`"message":{"role":"assistant","id":"msg_one","content":[{"type":"tool_use","id":"one"}]}`)
+	for name, tc := range map[string]struct {
+		rows, status string
+		kept, waits  bool
+	}{
+		"not written yet":          {"", claudeStatusIdle, true, false},
+		"cleared":                  {cleared, claudeStatusIdle, true, false},
+		"cleared, dialog open":     {cleared, claudeStatusWaiting, true, false},
+		"prompt with no reply":     {cleared + prompt, claudeStatusIdle, true, false},
+		"answered":                 {cleared + prompt + answer, claudeStatusIdle, false, false},
+		"turn running":             {cleared + prompt, claudeStatusBusy, true, true},
+		"tool without a result":    {cleared + prompt + running, claudeStatusIdle, false, true},
+		"half-written last answer": {cleared + prompt + answer[:len(answer)-1], claudeStatusIdle, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bound := 10 * time.Second
+			if tc.waits {
+				bound = 300 * time.Millisecond
+			}
+			boundQuiesce(t, bound)
+			s, _ := claudeVisit(t, "interrupted-then-completed", claudeHook{Event: claudeStop, StopActive: &inactive})
+			s.claude.kept = s.claude.id
+			appendClaudeRows(t, s.claude.id, "")
+			if tc.rows != "" {
+				appendClaudeRows(t, opened, tc.rows)
+			}
+			writeClaudeStatus(t, s.native.PID(), opened, tc.status, 30*time.Second)
+			want := opened
+			if tc.kept {
+				want = s.claude.id
+			}
+			r := s.quiesce()
+			if tc.waits && (r.State != harness.NativeStopping || r.Waiting == "") ||
+				!tc.waits && (r.State != harness.NativeStopped || r.ThreadID != want) {
+				t.Fatalf("stop: %+v, want %s", r, want)
 			}
 		})
 	}
@@ -245,5 +434,33 @@ func TestClaudeTaskNeedsACompletedTurn(t *testing.T) {
 				t.Fatalf("stop of a task whose turn did not complete: %+v", r)
 			}
 		})
+	}
+}
+
+// A "!" command typed before any prompt reports nothing, and a dialog over it
+// hides it, so such a first visit isn't stopped as one with nothing to keep. A
+// dialog nobody typed under hides nothing.
+func TestClaudeDialogBeforeAPromptIsNotTurnless(t *testing.T) {
+	boundQuiesce(t, 300*time.Millisecond)
+	for _, typed := range []bool{true, false} {
+		_, home, _ := recordedHomes(t)
+		s := quitting(t, harness.NativeClaude)
+		s.threadID, s.config.ThreadID, s.config.RolloutMaxBytes = "", "", 1<<20
+		record := filepath.Join(home, "sessions", fmt.Sprintf("%d.json", s.native.PID()))
+		err := errors.Join(os.MkdirAll(filepath.Dir(record), 0o700), os.WriteFile(record,
+			[]byte(`{"sessionId":"`+laterThread+`","status":"waiting","statusUpdatedAt":1}`), 0o600))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if typed {
+			s.inputGeneration, s.lastInputAt = 1, time.Now().Add(-time.Minute)
+		}
+		s.gate()
+		s.mu.Lock()
+		s.life.gatedAt = time.Now().Add(-turnlessSettle)
+		s.mu.Unlock()
+		if r := s.quiesce(); r.Turnless == typed || typed && !strings.Contains(r.Waiting, "dialog") {
+			t.Errorf("typed %v: %+v", typed, r)
+		}
 	}
 }

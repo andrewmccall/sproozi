@@ -145,6 +145,41 @@ func TestFirstVisitFromWorkspaceBindsGenuineThreadAtFirstStop(t *testing.T) {
 	}
 }
 
+// A person who moved to another conversation, as with /clear, is kept there:
+// the stop's thread and checkpoint become the execution's, the sealed visits
+// keep their own launches, and the next visit resumes the new conversation. A
+// checkpoint of another thread than the stop names changes nothing.
+func TestStopMovesTheExecutionToTheConversationItKept(t *testing.T) {
+	t.Parallel()
+	const moved = "87654321-4321-4321-4321-cba987654321"
+	c, _, local, remote, start := setup(t)
+	id := start.Source.ExecutionID
+	if _, err := c.Move(t.Context(), id, uuid.NewString(), testRemote); err != nil {
+		t.Fatal(err)
+	}
+	remote.moved = moved
+	remote.data, remote.digest = buildArtifact(t, moved)
+	local.data, local.digest = remote.data, remote.digest
+	r, err := c.Move(t.Context(), id, uuid.NewString(), testLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := r.Visits[len(r.Visits)-1]
+	if r.ThreadID != moved || r.Active.Launch.ThreadID != moved || last.Launch.ThreadID != testThread {
+		t.Fatalf("execution %s, next visit %s, last visit %s", r.ThreadID, r.Active.Launch.ThreadID, last.Launch.ThreadID)
+	}
+	if err = validateRecord(r); err != nil {
+		t.Fatalf("the moved execution's record is refused: %v", err)
+	}
+	local.moved = "11111111-2222-4333-8444-555555555555"
+	if _, err = c.Finalize(t.Context(), id, uuid.NewString()); err == nil {
+		t.Fatal("a checkpoint of another conversation than the stop names was kept")
+	}
+	if r, err = c.Inspect(id); err != nil || r.ThreadID != moved {
+		t.Fatalf("the refused checkpoint changed the execution's conversation to %s, %v", r.ThreadID, err)
+	}
+}
+
 // A visit with no native conversation stops without a checkpoint; the
 // execution keeps its retained workspace, and the next visit starts again from
 // it with the same harness arguments until a later stop binds the thread.
@@ -260,8 +295,10 @@ func TestStopWaitingForTurnStaysStopping(t *testing.T) {
 }
 
 type fakePlacement struct {
-	data                                  []byte
-	digest                                string
+	data   []byte
+	digest string
+	// moved is the thread a stop reports instead of the launch's.
+	moved                                 string
 	records                               map[string]Observation
 	prepared, activated, stopped, aborted int
 	lostPrepare, lostActivate, lostStop   bool
@@ -395,7 +432,7 @@ func (p *fakePlacement) Stop(_ context.Context, l Launch, i Incarnation) (Stoppe
 	if p.missingUsage {
 		r = nil
 	}
-	stopped := Stopped{Launch: l, Incarnation: i, ActualStopped: true, ThreadID: cmp.Or(l.ThreadID, testThread), Receipt: r, Checkpoint: p.data, CheckpointDigest: p.digest}
+	stopped := Stopped{Launch: l, Incarnation: i, ActualStopped: true, ThreadID: cmp.Or(p.moved, l.ThreadID, testThread), Receipt: r, Checkpoint: p.data, CheckpointDigest: p.digest}
 	if p.turnless && l.ThreadID == "" {
 		stopped.ThreadID, stopped.Checkpoint, stopped.CheckpointDigest = "", nil, ""
 	}
@@ -439,7 +476,7 @@ var fixtureArtifact struct {
 func artifact(t *testing.T) ([]byte, string) {
 	t.Helper()
 	fixtureArtifact.once.Do(func() {
-		fixtureArtifact.data, fixtureArtifact.digest = buildArtifact(t)
+		fixtureArtifact.data, fixtureArtifact.digest = buildArtifact(t, testThread)
 		fixtureArtifact.built = true
 	})
 	if !fixtureArtifact.built {
@@ -448,7 +485,7 @@ func artifact(t *testing.T) ([]byte, string) {
 	return bytes.Clone(fixtureArtifact.data), fixtureArtifact.digest
 }
 
-func buildArtifact(t *testing.T) ([]byte, string) {
+func buildArtifact(t *testing.T, thread string) ([]byte, string) {
 	t.Helper()
 	repo, home := testutil.PrivateDir(t), testutil.PrivateDir(t)
 	run := func(args ...string) {
@@ -466,14 +503,14 @@ func buildArtifact(t *testing.T) ([]byte, string) {
 	}
 	run("add", ".")
 	run("commit", "--quiet", "-m", "Fixture")
-	state := harness.CodexState{ThreadID: testThread, Path: "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + testThread + ".jsonl", Rollout: []byte(`{"type":"session_meta","payload":{"id":"01a126e8-288d-7350-9b52-627e16048343","cli_version":"0.161.0","cwd":"/workspace"}}
+	state := harness.CodexState{ThreadID: thread, Path: "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + thread + ".jsonl", Rollout: []byte(`{"type":"session_meta","payload":{"id":"` + thread + `","cli_version":"0.161.0","cwd":"/workspace"}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture-turn"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture-turn"}}
 `)}
 	if err := harness.RestoreCodexState(home, state, testMaxCheckpoint); err != nil {
 		t.Fatal(err)
 	}
-	data, meta, err := checkpoint.CaptureStopped(context.Background(), harness.NativeCodex, home, repo, testThread, nil, testMaxCheckpoint)
+	data, meta, err := checkpoint.CaptureStopped(context.Background(), harness.NativeCodex, home, repo, thread, nil, testMaxCheckpoint)
 	if err != nil {
 		t.Fatal(err)
 	}

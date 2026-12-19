@@ -210,8 +210,8 @@ func (s *remoteStream) Close() error {
 }
 
 // stopRemote stops a cluster's interactive session after the agent's
-// current turn. While the turn runs it says what it waits for, and asks
-// again with the same operation.
+// current turn. While it waits it says what for, each time the executor
+// reports another reason, and asks again with the same operation.
 func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 	if q.operation == "" {
 		q.operation = uuid.NewString()
@@ -219,13 +219,11 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 	// The executor answers a stop when it ends or after about two minutes of
 	// waiting for the turn, so say why it waits after stopNoticeAfter, as a
 	// local stop does (ADR 0035).
-	n := &stopNotice{out: plainStderr(), text: fmt.Sprintf("Waiting for the agent's current turn in session %s to "+
-		"finish; run \"%s\" in another terminal to stop it now instead, which discards the session.\n",
-		shortID(q.id), q.remoteCommand(cmdCancel, q.id))}
+	n := &stopNotice{out: plainStderr(), text: stopNoticeText(shortID(q.id), q.remoteCommand(cmdCancel, q.id))}
 	notify, finish := n.notify, n.finish
 	timer := time.AfterFunc(stopNoticeAfter, notify)
 	defer timer.Stop()
-	dropped := 0
+	dropped, reason := 0, ""
 	for {
 		v, err := target.Client.Stop(ctx, q.id, q.operation)
 		// A dropped connection, such as a broken port-forward, leaves the
@@ -247,6 +245,10 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 			return q.printStopped(target.Name, v)
 		}
 		notify()
+		if err == nil && v.Problem != "" && v.Problem != reason {
+			reason = v.Problem
+			_, _ = fmt.Fprintf(n.out, "Session %s is still stopping: %s\n", shortID(q.id), reason)
+		}
 		select {
 		case <-ctx.Done():
 			return &retryError{err: errors.New("interrupted while the stop waited for the agent's current turn"),

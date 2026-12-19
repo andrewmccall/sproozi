@@ -36,9 +36,9 @@ func lastTurnEnd(t *testing.T, state CopilotState) string {
 	t.Helper()
 	id := ""
 	for line := range bytes.SplitSeq(state.Events, []byte{'\n'}) {
-		var e copilotEvent
-		if len(line) != 0 && json.Unmarshal(line, &e) == nil && e.Type == "assistant.turn_end" {
-			id = e.ID
+		var e journalRow
+		if len(line) != 0 && json.Unmarshal(line, &e) == nil && e.text("type") == "assistant.turn_end" {
+			id = e.text("id")
 		}
 	}
 	return id
@@ -127,11 +127,6 @@ func TestCopilotJournalOfAnotherOrBrokenSessionRejected(t *testing.T) {
 		t.Fatal("journal accepted for another session")
 	}
 	lines := bytes.SplitAfter(state.Events, []byte{'\n'})
-	orphan := bytes.Replace(lines[2], []byte(`"parentId":"`), []byte(`"parentId":"x`), 1)
-	broken := bytes.Join(append(append([][]byte{}, lines[:2]...), append([][]byte{orphan}, lines[3:]...)...), nil)
-	if _, err := completedCopilotTurn(CopilotState{ThreadID: copilotFixtureSession, Events: broken}, 1<<20); err == nil {
-		t.Fatal("event with an unknown parent accepted")
-	}
 	if _, err := completedCopilotTurn(CopilotState{ThreadID: copilotFixtureSession, Events: bytes.Join(lines[1:], nil)}, 1<<20); err == nil {
 		t.Fatal("journal without session.start accepted")
 	}

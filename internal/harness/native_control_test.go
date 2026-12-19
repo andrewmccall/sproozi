@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -89,9 +90,13 @@ func TestQuiesceNativeSeparatesLostReplyFromRejectedTurn(t *testing.T) {
 	const thread = "12345678-1234-1234-1234-123456789abc"
 	gate := []byte(`{"op":"gate","state":"stopping","threadId":"` + thread + `"}`)
 	noBind := func(context.Context, string) error { return errors.New("a bound thread must not be rebound") }
+	status := []byte(`{"op":"status","state":"stopping","threadId":"` + thread + `"}`)
 	lost := func(_ context.Context, op NativeOp) ([]byte, error) {
-		if op == NativeGate {
+		switch op {
+		case NativeGate:
 			return gate, nil
+		case NativeStatus:
+			return status, nil
 		}
 		return nil, errors.New("connection reset")
 	}
@@ -99,8 +104,11 @@ func TestQuiesceNativeSeparatesLostReplyFromRejectedTurn(t *testing.T) {
 		t.Fatalf("lost quiesce reply: %v", err)
 	}
 	rejected := func(_ context.Context, op NativeOp) ([]byte, error) {
-		if op == NativeGate {
+		switch op {
+		case NativeGate:
 			return gate, nil
+		case NativeStatus:
+			return status, nil
 		}
 		return []byte(`{"op":"quiesce","state":"stopping","error":"no completed turn"}`), nil
 	}
@@ -136,6 +144,64 @@ func TestQuiesceNativeStopsTurnlessFirstVisitWithoutBinding(t *testing.T) {
 	}
 }
 
+// A stop keeps the conversation the supervisor names once nothing runs in it,
+// which a command such as /clear can have changed since the visit resumed
+// another. It is bound before the quiesce, whose reply can't change it again.
+func TestQuiesceNativeKeepsTheConversationTheVisitMovedTo(t *testing.T) {
+	const resumed, moved = "12345678-1234-1234-1234-123456789abc", "87654321-4321-4321-4321-cba987654321"
+	status, quiesced := `"threadId":"`+moved+`"`, moved
+	control := func(_ context.Context, op NativeOp) ([]byte, error) {
+		switch op {
+		case NativeGate:
+			return []byte(`{"op":"gate","state":"stopping"}`), nil
+		case NativeStatus:
+			return []byte(`{"op":"status","state":"stopping",` + status + `}`), nil
+		case NativeQuiesce:
+			return []byte(`{"op":"quiesce","state":"stopped","threadId":"` + quiesced + `"}`), nil
+		}
+		return nil, errors.New("unexpected operation")
+	}
+	bound := ""
+	bind := func(_ context.Context, observed string) error { bound = observed; return nil }
+	got, err := QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind)
+	if err != nil || got != moved || bound != moved {
+		t.Fatalf("thread=%q bound=%q error=%v", got, bound, err)
+	}
+	quiesced = resumed
+	if _, err = QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind); err == nil {
+		t.Fatal("quiesce reported another conversation than the one bound")
+	}
+	status = `"turnless":true`
+	if _, err = QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind); err == nil {
+		t.Fatal("a resumed visit was stopped without its conversation")
+	}
+	status = `"threadId":"../elsewhere"`
+	if _, err = QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind); err == nil {
+		t.Fatal("a thread that is no UUID was accepted")
+	}
+}
+
+// An agent image of v0.3.2 names a resumed visit's conversation in every reply,
+// at once, and only its quiesce waits for the turn. Nothing new is bound.
+func TestQuiesceNativeStopsAV032Image(t *testing.T) {
+	const thread = "12345678-1234-1234-1234-123456789abc"
+	quiesced := `{"op":"quiesce","state":"stopping","waiting":"the current Codex turn to complete"}`
+	control := func(_ context.Context, op NativeOp) ([]byte, error) {
+		if op == NativeQuiesce {
+			return []byte(quiesced), nil
+		}
+		return fmt.Appendf(nil, `{"op":%q,"state":"stopping","threadId":%q}`, op, thread), nil
+	}
+	bind := func(context.Context, string) error { return errors.New("bound again") }
+	if _, err := QuiesceNative(t.Context(), control, thread, time.Now().Add(time.Minute), bind); !errors.Is(err, ErrNativeTurnPending) {
+		t.Fatalf("during a turn: %v", err)
+	}
+	quiesced = `{"op":"quiesce","state":"stopped","threadId":"` + thread + `","turnId":"turn"}`
+	if got, err := QuiesceNative(t.Context(), control, thread, time.Now().Add(time.Minute), bind); err != nil || got != thread {
+		t.Fatalf("after it: %q, %v", got, err)
+	}
+}
+
 // A quiesce reply that is still waiting becomes ErrNativeTurnPending naming
 // what it waits for, not an unknown stop.
 func TestQuiesceNativeReportsPendingTurn(t *testing.T) {
@@ -143,7 +209,9 @@ func TestQuiesceNativeReportsPendingTurn(t *testing.T) {
 	control := func(_ context.Context, op NativeOp) ([]byte, error) {
 		switch op {
 		case NativeGate:
-			return []byte(`{"op":"gate","state":"stopping","threadId":"` + thread + `"}`), nil
+			return []byte(`{"op":"gate","state":"stopping"}`), nil
+		case NativeStatus:
+			return []byte(`{"op":"status","state":"stopping","threadId":"` + thread + `"}`), nil
 		case NativeQuiesce:
 			return []byte(`{"op":"quiesce","state":"stopping","waiting":"the current Codex turn to complete"}`), nil
 		}
@@ -170,7 +238,7 @@ func TestQuiesceNativeBoundsWhatItWaitsFor(t *testing.T) {
 		"at limit":  {strings.Repeat("a", nativeWaitingMax), strings.Repeat("a", nativeWaitingMax)},
 	} {
 		control := func(_ context.Context, op NativeOp) ([]byte, error) {
-			if op == NativeGate {
+			if op != NativeQuiesce {
 				return json.Marshal(NativeReply{Op: op, State: NativeStopping, ThreadID: thread})
 			}
 			return json.Marshal(NativeReply{Op: op, State: NativeStopping, Waiting: test.in})
