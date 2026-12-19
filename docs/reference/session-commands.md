@@ -325,6 +325,13 @@ its JSON `exit` has `"deadline": true`. The deadline is wall-clock time. If the
 computer slept past it, the service stops the agent within about five seconds
 of waking.
 
+On a cluster the agent and its gateway access end at the deadline, and the
+executor then has 5 minutes to save the work. If it can't, for example because
+it was down, or if the sandbox Pod was evicted or deleted first, the session is
+`failed`, its message says the work since the last save is lost, and `resume`
+continues from that save
+([ADR 0100](../adr/0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md)).
+
 A deadline can also pass before the session starts at its destination: a
 `run` or `resume` interrupted before its agent started and retried later, or
 a `move` that begins after the deadline, such as `sproozi move ID --local` of

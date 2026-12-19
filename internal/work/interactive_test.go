@@ -222,6 +222,31 @@ func TestExitSweepStopsAnInteractiveSessionWhoseHarnessEnded(t *testing.T) {
 	}
 }
 
+// Sessions that reach their deadline together each have minutes to be saved:
+// one whose stop takes long holds up no other's.
+func TestExitSweepStopsSessionsBesideOneWhoseStopIsSlow(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	c.exitInterval = 5 * time.Millisecond
+	o := openOwner(t, c)
+	slow, other := startInteractive(t, o, interactiveRequest()), startInteractive(t, o, interactiveRequest())
+	release := make(chan struct{})
+	p.mu.Lock()
+	p.exit = &session.Exit{Code: 137, Cause: harness.NativeExitDeadline, Deadline: true}
+	p.heldStop, p.stopStarted = release, make(chan struct{}, 1)
+	started := p.stopStarted
+	p.exited = map[string]bool{slow.AllocationID: true}
+	p.mu.Unlock()
+	<-started
+	p.mu.Lock()
+	p.heldStop, p.stopStarted = nil, nil
+	p.exited[other.AllocationID] = true
+	p.mu.Unlock()
+	waitPhase(t, o, other.ID, PhaseRetained)
+	close(release)
+	waitPhase(t, o, slow.ID, PhaseRetained)
+}
+
 // An interactive session the coordinator could not settle waits for
 // "recover"; the executor never retries it by itself.
 func TestInteractiveSessionIsNotRecoveredAutomatically(t *testing.T) {

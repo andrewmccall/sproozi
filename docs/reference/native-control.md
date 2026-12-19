@@ -157,6 +157,7 @@ no checkpoint: the session keeps the workspace the visit started from.
 | Harness exited, its state proves completion (Codex, Copilot) and it has a conversation | A new checkpoint | What it started from; the stop finishes | The stop fails |
 | Harness exited, and its state does not prove completion (Claude Code) | What it started from, even when the visit bound a conversation before it exited | Nothing is captured | Nothing is captured |
 | Harness exited before any conversation | What it started from | Nothing is captured | Nothing is captured |
+| Kubernetes sandbox ended, checkpoint helper included, before a capture | What it started from; the session is `failed` and says the work is lost | Nothing is captured | Nothing is captured |
 
 The stopped state is refused when the checkpoint helper's `capture-stopped`
 exits 65, or when what it returned does not validate in the placement's own

@@ -17,13 +17,14 @@ and `bytes`; it describes continuity, not authority or finalized usage.
 The trusted runtime starts this command as the helper container's PID 1:
 
 ```sh
-/usr/local/bin/checkpoint hold --deadline ORIGINAL_RFC3339NANO_DEADLINE
+/usr/local/bin/checkpoint hold --deadline RFC3339NANO_DEADLINE
 ```
 
 It retains the bounded workspace mount after the agent stops. The helper's
 `/tmp/sproozi-checkpoint` directory, control socket and restore receipt are private
-to that container, not shared with the native worker. The original deadline also
-ends the helper. The placement supplies a managed checkpoint on stdin while the
+to that container, not shared with the native worker. The deadline also
+ends the helper: the execution's for a task, and 5 minutes after it for an
+interactive session, whose work is saved in that time. The placement supplies a managed checkpoint on stdin while the
 agent remains inert:
 
 ```sh

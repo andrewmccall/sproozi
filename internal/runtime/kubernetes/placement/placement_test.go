@@ -31,6 +31,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -219,6 +220,7 @@ func admittedPod(run *api.AgentRun) *corev1.Pod {
 			UID:        types.UID(uuid.NewString()),
 			Finalizers: []string{runtimekube.ManagedWriterFenceFinalizer},
 			Labels: map[string]string{
+				runtimekube.ManagedByLabel:    runtimekube.ManagedByValue,
 				runtimekube.RunUIDLabel:       string(run.UID),
 				runtimekube.RunNamespaceLabel: run.Namespace,
 			},
@@ -254,6 +256,7 @@ func (c *admissionClient) Delete(ctx context.Context, obj client.Object, options
 	for index := range current.Status.ContainerStatuses {
 		current.Status.ContainerStatuses[index].State = fixtureTermination(current.Status.ContainerStatuses[index].ContainerID, 137)
 	}
+	current.Status.Phase = corev1.PodFailed
 	return c.Client.Status().Update(ctx, &current)
 }
 
@@ -770,6 +773,9 @@ func setupKind(t *testing.T, kind harness.NativeKind) (*Placement, *admissionCli
 		t.Fatal(err)
 	}
 	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := networkingv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	template := &api.AgentTemplate{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: fixtureTemplate, Annotations: map[string]string{registry.ManagedTemplateAnnotation: "true"}}, Spec: api.AgentTemplateSpec{Instructions: fixtureInstruction, PolicyRef: api.AgentPolicyReference{Name: fixturePolicy}, RuntimeRef: api.AgentRuntimeReference{Name: fixtureRuntimeName}}}

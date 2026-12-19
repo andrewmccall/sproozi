@@ -238,6 +238,7 @@ Earlier records keep `--remote` and "remote executor" where they were written.
 | [0095](0095-releases-come-from-release-please-and-conventional-pull-request-titles.md) | Replaces ADR 0089, whose release gate it keeps. release-please owns the version, the `v*` tag, `CHANGELOG.md` and the notes, from conventional pull request titles that become merge commit subjects; merging its release pull request drafts the release and dispatches **Releases** on the tag, and no tag push starts it. `release-checks` waits up to 90 minutes for the tagged commit's own runs. GoReleaser only builds; `publish.py` uploads into the draft. Every merge that changes `api/`, `config/` or `examples/` records `BREAKING CHANGE:` or `Breaking-Change: none` in its description, checked on the pull request, on the release pull request and at publish; the draft notes take the record when a merge lacks one. |
 | [0096](0096-renovate-proposes-dependency-updates.md) | Partly replaces ADR 0021, whose pins and code-owner review stand. The Renovate app proposes dependency updates as pull requests, configured in `renovate.json`. Minor and patch updates of Go modules and agent clients merge themselves once seven days old and green, and security fixes skip the wait; a person merges the rest. Titles are conventional: `fix(deps)` for what a release ships (root Go modules, the `hack/clients` pins and the native image's base), `ci(deps)` for actions and `chore(deps)` otherwise. Actions stay pinned by SHA and images by digest. The Go toolchain pin moves by hand. Renovate never touches `api/`, `config/` or `examples/`. npm releases wait seven days. |
 | [0097](0097-cluster-says-where-remote-says-who-controls.md) | Amends ADRs 0036 and 0037. "Cluster" is where a session runs and "remote" is controlling it from a phone or browser: `--cluster` replaces `--remote` with no alias, a remote executor is called a cluster executor, and the label, JSON fields, stored records and Go names are unchanged. |
+| [0100](0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md) | Amends ADRs 0056 and 0060 for interactive sessions on Kubernetes. The deadline ends the agent and its gateway access; the controller then keeps the sandbox up to 5 minutes, counted from the registration's deadline, so the executor can save the work, and ends it at once if the agent is not proven stopped within 30 seconds or can no longer be captured. The checkpoint helper shares the bound. A session whose sandbox ended unsaved ends `failed`, says so and resumes from its last checkpoint. Tasks are unchanged. |
 
 ## Reserved numbers
 
@@ -247,6 +248,8 @@ These numbers belong to records that are not on `main` yet. Do not use them.
 | --- | --- |
 | 0055 | Release Please, proposed on an unmerged branch; superseded by ADR 0095, which chose merge commits and pull request titles over its squash merges. |
 | 0059 | Renovate proposes pin updates, proposed on an unmerged branch; superseded by ADR 0096, which starts from Renovate's recommended preset with conventional titles. |
+| 0098 | Remote control per session, on the branch `feat/sproozi-remote`. |
+| 0099 | What a stop waits for, on the branch `fix/stop-after-session-commands`. |
 
 ## Removed
 

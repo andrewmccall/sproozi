@@ -210,6 +210,26 @@ func (p *Placement) podOf(ctx context.Context, r registry.Record, run *api.Agent
 	}
 	return &pod, nil
 }
+
+// endingPod reads the exact Pod of a visit that is ending. Once the controller
+// has released the visit's run, the run names no sandbox, but the writer-fence
+// finalizer still keeps the Pod, whose status is the proof that its agent
+// ended.
+func (p *Placement) endingPod(ctx context.Context, r registry.Record) (*corev1.Pod, error) {
+	pod, err := p.pod(ctx, r)
+	if r.PodUID != "" && (errors.Is(err, errRunUnavailable) || apierrors.IsNotFound(err)) {
+		return p.exactPod(ctx, r)
+	}
+	return pod, err
+}
+
+// abandonedPod reports a Pod whose deletion is overdue while its agent has not
+// been seen to end, as on a lost node: nothing in it can still be asked to stop.
+func abandonedPod(pod *corev1.Pod) bool {
+	return !pod.DeletionTimestamp.IsZero() && time.Since(pod.DeletionTimestamp.Time) > podStopWait &&
+		!sandboxpod.Observe(pod).Agent.Ended()
+}
+
 func (p *Placement) activePod(ctx context.Context, r registry.Record) (*corev1.Pod, error) {
 	var run api.AgentRun
 	if err := p.config.Kube.Get(ctx, client.ObjectKey{Namespace: p.config.Namespace, Name: r.IntendedRunName}, &run); err != nil {
@@ -245,6 +265,9 @@ func (p *Placement) waitPod(ctx context.Context, r registry.Record, wantRunning 
 		err := runErr
 		if err == nil {
 			pod, err = p.podOf(ctx, r, run)
+		}
+		if !wantRunning && errors.Is(err, errRunUnavailable) && r.PodUID != "" {
+			pod, err = p.exactPod(ctx, r)
 		}
 		if err == nil {
 			seen := sandboxpod.Observe(pod)
@@ -592,9 +615,12 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		}
 		return p.stopped(local, r)
 	}
-	pod, err := p.pod(ctx, r)
+	pod, err := p.endingPod(ctx, r)
 	if err != nil {
 		return session.Stopped{}, err
+	}
+	if abandonedPod(pod) {
+		return session.Stopped{}, errWriterFenceUnknown
 	}
 	local, r, err = p.quietSource(ctx, local, r, pod)
 	if err != nil {
@@ -624,10 +650,17 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		}
 		seals[name] = seal
 	}
-	if seen := sandboxpod.Observe(pod); !seen.Agent.Ended() || !seen.Capture.Running {
+	seen := sandboxpod.Observe(pod)
+	if !seen.Agent.Ended() || !seen.Capture.Running && !seen.Capture.Ended() {
 		return session.Stopped{}, errors.New("placement: exact stopped writer and capture helper unavailable")
 	}
-	if local, err = p.keep(ctx, local, r, pod); err != nil {
+	helperEnded := seen.Capture.Ended()
+	if helperEnded {
+		local, err = p.keepWithoutHelper(local, r)
+	} else {
+		local, err = p.keep(ctx, local, r, pod)
+	}
+	if err != nil {
 		return session.Stopped{}, err
 	}
 	r, err = p.registry.CompleteStop(ctx, r.Reference, local.OutputDigest, seals)
@@ -638,8 +671,10 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 	if err != nil {
 		return s, err
 	}
-	if err = p.finish(ctx, local, r, pod); err != nil {
-		return session.Stopped{}, err
+	if !helperEnded {
+		if err = p.finish(ctx, local, r, pod); err != nil {
+			return session.Stopped{}, err
+		}
 	}
 	if err = p.releaseWriterFence(ctx, local, r); err != nil {
 		return session.Stopped{}, err
@@ -766,7 +801,7 @@ func (p *Placement) endsWithin(ctx context.Context, r registry.Record, wait time
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if pod, err := p.pod(ctx, r); err == nil && sandboxpod.Observe(pod).Agent.Ended() {
+		if pod, err := p.endingPod(ctx, r); err == nil && sandboxpod.Observe(pod).Agent.Ended() {
 			return pod, true
 		}
 		select {
@@ -812,7 +847,9 @@ func (p *Placement) recordExit(ctx context.Context, local retained, r registry.R
 
 // Exited reports whether an active visit's native container ended without a
 // stop being requested: its harness exited on its own or at its deadline.
-// Stopping the visit then reports the exit. A visit another operation holds,
+// Stopping the visit then reports the exit. A Pod that is gone, or whose
+// deletion never finished, is reported too: its stop cannot be proven, and
+// failing to prove it is what its owner must see, not an active session. A visit another operation holds,
 // such as a stop in progress, is being acted on: Exited reports no exit
 // rather than wait for it.
 func (p *Placement) Exited(ctx context.Context, l session.Launch, i session.Incarnation) (bool, error) {
@@ -831,11 +868,14 @@ func (p *Placement) Exited(ctx context.Context, l session.Launch, i session.Inca
 	if r.Phase != registry.Active || local.NativeQuiet {
 		return false, nil
 	}
-	pod, err := p.pod(ctx, r)
+	pod, err := p.endingPod(ctx, r)
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	return sandboxpod.Observe(pod).Agent.Ended(), nil
+	return sandboxpod.Observe(pod).Agent.Ended() || abandonedPod(pod), nil
 }
 
 // native runs fixed supervisor operations on the exact admitted native container.
@@ -926,6 +966,31 @@ func (p *Placement) keep(ctx context.Context, local retained, r registry.Record,
 		return p.keepInput(local, r)
 	}
 	return local, nil
+}
+
+// lostWork tells the person what a visit whose sandbox ended before its work
+// was saved leaves them.
+const lostWork = "The sandbox ended before its work was saved. Work since the session's last save is lost; " +
+	"resume continues from that save."
+
+// keepWithoutHelper retains what a fenced visit keeps once its checkpoint
+// helper has ended, which nothing restarts. Output an earlier attempt captured
+// stands. Otherwise the visit keeps what it started from and, unless it had
+// nothing else to keep, reports a failed exit that says so: an exit with no
+// cause, which older executors and homes read too.
+func (p *Placement) keepWithoutHelper(local retained, r registry.Record) (retained, error) {
+	if local.OutputDigest != "" || local.Turnless {
+		return local, nil
+	}
+	lost := session.Exit{Code: 1, Output: lostWork}
+	if local.Exited != nil && local.Exited.Code != 0 {
+		lost.Code = local.Exited.Code
+	}
+	local.Exited = &lost
+	if local.fresh() {
+		return local, p.save(local, &r)
+	}
+	return p.keepInput(local, r)
 }
 
 // keepInput makes the checkpoint a resumed visit started from its output:

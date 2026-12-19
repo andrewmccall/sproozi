@@ -213,11 +213,15 @@ func (p *fixturePlacement) Stop(ctx context.Context, l session.Launch, i session
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.stops++
-	if p.heldStop != nil {
+	if held := p.heldStop; held != nil {
 		close(p.stopStarted)
+		p.mu.Unlock()
 		select {
-		case <-p.heldStop:
+		case <-held:
 		case <-ctx.Done():
+		}
+		p.mu.Lock()
+		if ctx.Err() != nil {
 			return session.Stopped{}, ctx.Err()
 		}
 	}

@@ -21,6 +21,27 @@ import (
 // A Run annotation cannot opt an execution out of required registration.
 const ManagedTemplateAnnotation = "sessions.sproozi.com/managed"
 
+// SaveGrace is how long after its deadline an interactive session's sandbox is
+// kept so the executor can save its work (ADR 0100). The controller, which
+// deletes the Pod, and the checkpoint helper's own lifetime both use it. It is
+// counted from the registration's deadline, so nothing restarts or extends it.
+const SaveGrace = 5 * time.Minute
+
+// AgentStopGrace is how long after the deadline the agent container may take to
+// be seen ended. Its supervisor ends it at the deadline; one that has not ended
+// by then loses the rest of SaveGrace.
+const AgentStopGrace = 30 * time.Second
+
+// HelperDeadline is when a visit's checkpoint helper ends by itself: none
+// without a deadline, SaveGrace after an interactive session's, and a task's
+// own deadline.
+func (r Registration) HelperDeadline() deadline.Deadline {
+	if r.OriginalDeadline.IsZero() || r.Task != "" {
+		return deadline.At(r.OriginalDeadline)
+	}
+	return deadline.At(r.OriginalDeadline.Add(SaveGrace))
+}
+
 var ErrBindingPending = errors.New("session registration awaits exact Run binding")
 
 func InstructionsDigest(instructions string) string {
@@ -32,6 +53,7 @@ func InstructionsDigest(instructions string) string {
 // means an ordinary template, never a missing managed record. The service alone
 // writes records in the Run namespace; checkpoints and Run metadata cannot grant
 // this binding. Fresh policy evaluation remains the controller's responsibility.
+// ErrExpired and ErrSessionStopped come with the record, which grants nothing.
 func ResolveRun(ctx context.Context, kube client.Client, run *api.AgentRun, template *api.AgentTemplate) (*Record, error) {
 	managed := template.Annotations[ManagedTemplateAnnotation]
 	if managed == "" {
@@ -60,7 +82,7 @@ func ResolveRun(ctx context.Context, kube client.Client, run *api.AgentRun, temp
 	// rather than timed out. Every caller still refuses ErrSessionStopped.
 	stopped := record.Phase == Stopped && record.RunUID == string(run.UID)
 	if !stopped && deadline.At(record.OriginalDeadline).Passed(time.Now()) {
-		return nil, ErrExpired
+		return &record, ErrExpired
 	}
 	if record.Phase == Creating && record.RunUID == "" {
 		return nil, ErrBindingPending
