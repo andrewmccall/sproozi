@@ -147,9 +147,9 @@ bundle=$(mktemp)
 docker exec -i "$agent" sh -e > "$bundle" <<'EOF'
 cd /workspace/session/workspace
 index=$(git rev-parse --git-path index)
-copy=$(mktemp)
-cp "$index" "$copy"
-export GIT_INDEX_FILE="$copy"
+copy=$(mktemp -d)
+if [ -e "$index" ]; then cp "$index" "$copy/index"; fi
+export GIT_INDEX_FILE="$copy/index"
 git add -A
 work=$(git rev-parse HEAD)
 if ! git diff --cached --quiet HEAD; then
@@ -159,7 +159,7 @@ fi
 git update-ref refs/sproozi/workspace "$work"
 git bundle create - --branches refs/sproozi/workspace
 git update-ref -d refs/sproozi/workspace
-rm "$copy"
+rm -r "$copy"
 EOF
 git -c fetch.fsckObjects=true fetch --no-tags "$bundle" \
   "+refs/heads/*:refs/remotes/sproozi-$session/*" \
