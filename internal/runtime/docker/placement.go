@@ -591,6 +591,8 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 			p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s it started from: %v",
 				r.Launch.AllocationID, r.Launch.ExecutionID, map[session.Kept]string{session.KeptInput: "checkpoint",
 					session.KeptWorkspace: "workspace"}[onFailure], err)
+			// Only an exited visit falls back.
+			r.Exited.Lost = session.LostAll
 		}
 	}
 	if err = p.commit(&r, evStopped); err != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -85,6 +86,124 @@ func TestStockCodexStopsAfterGoingBack(t *testing.T) {
 				t.Error("the second resume lacks what followed going back, or has what was taken back")
 			}
 		})
+	}
+}
+
+// Each time the person goes back adds a rollout to those that the conversation
+// continues. However many there are, a stop keeps it and Codex resumes it.
+func TestStockCodexStopsAfterGoingBackManyTimes(t *testing.T) {
+	binary, err := exec.LookPath("codex")
+	if err != nil {
+		t.Skip("stock Codex not installed")
+	}
+	const times = 66
+	c := stockSessionOf(t, "codex", binary)
+	root := testutil.PrivateDir(t)
+	homes := make([]string, 3)
+	for i := range homes {
+		homes[i] = filepath.Join(root, fmt.Sprint(i), "home")
+		if err := os.MkdirAll(homes[i], 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := c.visit(t, homes[0], "")
+	c.turnOver(t, first, stockWord("ONE"))
+	thread := c.movesTo(t, first, homes[1])
+	goBackOften(t, binary, first.s.config.Options, homes[1], thread, times)
+
+	second := c.visit(t, homes[1], thread)
+	c.turnOver(t, second, stockWord("TWO"))
+	if kept := c.movesTo(t, second, homes[2]); kept != thread {
+		t.Fatalf("kept %s, want %s", kept, thread)
+	}
+	state, err := harness.CaptureCodexState(homes[2], thread, 8<<20)
+	if err != nil || len(state.Bases) != times {
+		t.Fatalf("the conversation continues %d rollouts, want %d: %v", len(state.Bases), times, err)
+	}
+	c.turnOver(t, c.visit(t, homes[2], thread), stockResumedPrompt)
+	request := c.resumed()
+	for _, word := range []string{"ONE", "KEPT1", fmt.Sprint("KEPT", times), "TWO"} {
+		if !strings.Contains(request, stockWord(word)) {
+			t.Errorf("the resumed model request lacks %s", word)
+		}
+	}
+	if strings.Contains(request, "heron-GONE") {
+		t.Error("the resumed model request has what was taken back")
+	}
+}
+
+// goBackOften takes back a prompt times over in thread and prompts again, as a
+// client of Codex's app server.
+func goBackOften(t *testing.T, binary string, options []string, home, thread string, times int) {
+	t.Helper()
+	args := []string{"app-server"}
+	for _, option := range options {
+		args = append(args, "-c", option)
+	}
+	cmd := exec.CommandContext(t.Context(), binary, args...)
+	cmd.Dir = workspace
+	cmd.Env = []string{"CODEX_HOME=" + home, "HOME=" + filepath.Dir(home), "FIXTURE_KEY=fixture",
+		"PATH=" + os.Getenv("PATH")}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	stuck := time.AfterFunc(3*time.Minute, func() { _ = cmd.Process.Kill() })
+	defer stuck.Stop()
+	write, read, id := json.NewEncoder(in), json.NewDecoder(out), 0
+	// call returns the ID of the turn that its answer names, once method's
+	// answer and, if set, the notification until arrived.
+	call := func(method, until string, params map[string]any) string {
+		t.Helper()
+		id++
+		if err := write.Encode(map[string]any{"id": id, "method": method, "params": params}); err != nil {
+			t.Fatal(err)
+		}
+		var turn string
+		for answered := false; !answered || until != ""; {
+			var m struct {
+				ID     int             `json:"id"`
+				Method string          `json:"method"`
+				Error  json.RawMessage `json:"error"`
+				Result struct {
+					Turn struct {
+						ID string `json:"id"`
+					} `json:"turn"`
+				} `json:"result"`
+			}
+			if err := read.Decode(&m); err != nil || m.ID == id && m.Error != nil {
+				t.Fatalf("%s: %s %v", method, m.Error, err)
+			}
+			if m.Method == until {
+				until = ""
+			}
+			if m.Method == "" && m.ID == id {
+				answered, turn = true, m.Result.Turn.ID
+			}
+		}
+		return turn
+	}
+	call("initialize", "", map[string]any{"clientInfo": map[string]any{stockName: "fixture", "version": "1"},
+		"capabilities": map[string]any{"experimentalApi": true}})
+	if err = write.Encode(map[string]any{"method": "initialized"}); err != nil {
+		t.Fatal(err)
+	}
+	call("thread/resume", "", map[string]any{"threadId": thread})
+	prompt := func(word string) string {
+		return call("turn/start", "turn/completed", map[string]any{"threadId": thread,
+			"input": []any{map[string]any{"type": "text", "text": stockWord(word)}}})
+	}
+	for i := 1; i <= times; i++ {
+		call("thread/revert", "", map[string]any{"threadId": thread, "beforeTurnId": prompt(fmt.Sprint("GONE", i))})
+		prompt(fmt.Sprint("KEPT", i))
 	}
 }
 

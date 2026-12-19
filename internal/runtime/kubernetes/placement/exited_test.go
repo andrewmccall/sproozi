@@ -195,8 +195,8 @@ func TestExitedResumedVisitWhoseStateIsInvalidKeepsItsInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("an invalid captured state after an exit failed the stop: %v", err)
 	}
-	if stopped.Exit == nil || stopped.ThreadID != fixtureThread || stopped.CheckpointDigest != l.CheckpointDigest ||
-		stopped.Receipt == nil || e.captures != 1 {
+	if stopped.Exit == nil || stopped.Exit.Lost != session.LostAll || stopped.ThreadID != fixtureThread ||
+		stopped.CheckpointDigest != l.CheckpointDigest || stopped.Receipt == nil || e.captures != 1 {
 		t.Fatalf("an exited visit whose state is invalid did not keep its input: thread %q, digest %q, exit %+v, %d captures",
 			stopped.ThreadID, stopped.CheckpointDigest, stopped.Exit, e.captures)
 	}

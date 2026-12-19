@@ -139,6 +139,7 @@ func statusText(action string, s home.Status, detached bool) string {
 	left := omittedText(s.Omitted)
 	switch action {
 	case cmdStop:
+		left = lostText(s.Exit) + left
 		if s.Exit != nil && s.Exit.Deadline {
 			return fmt.Sprintf("Session %s had already stopped at its deadline.%s\n"+
 				"Continue it with: sproozi resume %s", id, left, short)
@@ -148,7 +149,11 @@ func statusText(action string, s home.Status, detached bool) string {
 				"Continue it with: sproozi resume %s    Delete it with: sproozi rm %s",
 				id, s.Exit.Code, exitOutput(s.Exit), left, short, short)
 		}
-		return fmt.Sprintf("Stopped session %s; its work is kept.%s\nContinue it with: sproozi resume %s", id, left, short)
+		kept := "; its work is kept"
+		if lostText(s.Exit) != "" {
+			kept = ""
+		}
+		return fmt.Sprintf("Stopped session %s%s.%s\nContinue it with: sproozi resume %s", id, kept, left, short)
 	case cmdCancel:
 		return fmt.Sprintf("Cancelled session %s.\nDelete it with: sproozi rm %s", id, short)
 	case cmdRemove:
@@ -168,7 +173,7 @@ func statusText(action string, s home.Status, detached bool) string {
 		}
 		return line
 	}
-	text := describe(id, string(s.Harness), s.Phase, s.Placement, s.Deadline) + left
+	text := describe(id, string(s.Harness), s.Phase, s.Placement, s.Deadline) + left + lostText(s.Exit)
 	switch {
 	case session.Phase(s.Phase).Starting() && deadline.At(s.Deadline).Passed(time.Now()):
 		// resume ends the start or move and continues the session (ADR 0060).
@@ -192,6 +197,14 @@ func statusText(action string, s home.Status, detached bool) string {
 		text += "\nExited     code 0: the agent quit by itself"
 	}
 	return text
+}
+
+// lostText says what an exited agent's session could not keep.
+func lostText(e *session.Exit) string {
+	if e == nil || e.Lost == "" {
+		return ""
+	}
+	return "\nLost       its work since it last started: the conversation could not be saved"
 }
 
 // exitOutput indents the last lines an exited agent printed.
@@ -259,6 +272,7 @@ func (q *options) printView(cluster string, v work.View) error {
 	if v.Problem != "" {
 		text += "\nProblem    " + v.Problem
 	}
+	text += lostText(v.Exit)
 	if v.Exit.Failed() {
 		text += fmt.Sprintf("\nExited     code %d%s", v.Exit.Code, exitOutput(v.Exit))
 	}

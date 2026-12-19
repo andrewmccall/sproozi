@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
@@ -380,5 +381,75 @@ func TestCodexRolloutNamesAreIDs(t *testing.T) {
 		if rollouts, err := CodexRollouts(home); err != nil || len(rollouts) != 0 {
 			t.Errorf("%s: listed %+v, %v", name, rollouts, err)
 		}
+	}
+}
+
+// codexChain writes a conversation in which the person went back n times, each
+// into another rollout that continues the one before, and returns its size.
+func codexChain(t *testing.T, home string, n int) int64 {
+	t.Helper()
+	base := codexJournal(codexCompleted)
+	writeRollout(t, home, base.Path, base.Rollout)
+	size, end, before := int64(len(base.Rollout)), len(base.Rollout), nativeThread
+	for i := range n {
+		id := fmt.Sprintf("%08x-0000-4000-8000-000000000000", i+1)
+		rows := fmt.Appendf(nil, `{"type":"session_meta","payload":{"id":%q,"cli_version":"0.178.0","cwd":"/workspace",`+
+			`"source":"cli","history_base":{"thread_id":%q,"end_byte_offset":%d}}}`+"\n%s%s",
+			nativeThread, before, end, codexForkedTurn, codexForkedReply)
+		at := time.Date(2026, 12, 19, 12, 0, 1, 0, time.UTC).Add(time.Duration(i) * time.Second)
+		writeRollout(t, home, "sessions/2026/12/19/rollout-"+at.Format("2006-01-02T15-04-05")+
+			"-"+nativeThread+"_"+id+".jsonl", rows)
+		size, end, before = size+int64(len(rows)), len(rows), id
+	}
+	return size
+}
+
+// However often the person goes back, only the conversation's size bounds what
+// a stop keeps and a resume restores.
+func TestCodexKeepsALongChainOfRollouts(t *testing.T) {
+	home, next := testutil.PrivateDir(t), testutil.PrivateDir(t)
+	size := codexChain(t, home, 300)
+	state, err := CaptureCodexState(home, nativeThread, size)
+	if err != nil || len(state.Bases) != 300 {
+		t.Fatalf("captured %d rollouts, %v", len(state.Bases), err)
+	}
+	if err = RestoreCodexState(next, state, size); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := CaptureCodexState(next, nativeThread, size); err != nil || len(again.Bases) != 300 {
+		t.Fatalf("restored %d rollouts, %v", len(again.Bases), err)
+	}
+	previous := codexMaxBases
+	t.Cleanup(func() { codexMaxBases = previous })
+	for _, limit := range []struct {
+		bases int
+		bytes int64
+	}{{previous, size - 1}, {299, size}} {
+		codexMaxBases = limit.bases
+		if _, err = CaptureCodexState(home, nativeThread, limit.bytes); !errors.Is(err, ErrCodexTooLarge) ||
+			!errors.Is(err, ErrStateRefused) {
+			t.Fatalf("over %+v: %v", limit, err)
+		}
+		if err = RestoreCodexState(testutil.PrivateDir(t), state, limit.bytes); err == nil {
+			t.Fatalf("restored over %+v", limit)
+		}
+	}
+}
+
+// Rollouts that a thread skips, because nothing was prompted in them, count
+// towards the limit, so reading them can't take long.
+func TestCodexSkippedRolloutsCountTowardsTheLimit(t *testing.T) {
+	home := testutil.PrivateDir(t)
+	base := codexJournal(codexCompleted)
+	writeRollout(t, home, base.Path, base.Rollout)
+	for i := range 4 {
+		writeRollout(t, home, fmt.Sprintf("sessions/2026/12/19/rollout-2026-12-19T13-00-0%d-%s_%08x-0000-4000-8000-000000000000.jsonl",
+			i, nativeThread, i+1), bytes.Repeat([]byte("\n"), 1000))
+	}
+	if _, err := ReadCodexState(home, nativeThread, int64(len(base.Rollout))+4000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadCodexState(home, nativeThread, int64(len(base.Rollout))+3999); !errors.Is(err, ErrCodexTooLarge) {
+		t.Fatalf("over the limit: %v", err)
 	}
 }

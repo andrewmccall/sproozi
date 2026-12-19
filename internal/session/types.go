@@ -134,6 +134,12 @@ type Stopped struct {
 	CheckpointDigest string      `json:"checkpointDigest"`
 }
 
+// Lost is what an exit could not save.
+type Lost string
+
+// LostAll: nothing the visit did was saved.
+const LostAll Lost = "all"
+
 // Exit describes a harness that ended without a graceful stop: its exit code,
 // the last lines of its terminal, a bounded diagnostic from the workload, and
 // why it ended.
@@ -146,6 +152,9 @@ type Exit struct {
 	// Cause is why the supervisor reports the harness ended. Empty means no
 	// report was read, and the code alone describes the exit.
 	Cause harness.NativeExitCause `json:"cause,omitempty"`
+	// Lost is set when the visit had a conversation and the state it left was
+	// refused. Executors older than it never set it.
+	Lost Lost `json:"lost,omitempty"`
 }
 
 // Failed reports an exit that is the agent's own failure: a nonzero code

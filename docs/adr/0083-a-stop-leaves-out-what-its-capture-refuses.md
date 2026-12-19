@@ -84,6 +84,10 @@ that applies to (rule 2).
 | Exited, state does not prove completion | What it started from | No capture | No capture |
 | Exited, no conversation | What it started from | No capture | No capture |
 
+When a refused state falls back, the exit records that the visit's work is lost
+(`exit.lost`), and `stop` and `status` say so. Added 2026-12-19: before, only the
+service's log did.
+
 A stop that fails is retried and captures again. "What it started from" is
 the checkpoint a resumed visit started from, or, for a first visit, no
 checkpoint, so the session keeps its starting workspace. The Docker placement
