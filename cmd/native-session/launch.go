@@ -53,6 +53,12 @@ type nativeAdapter struct {
 	// Code's hook command (opClaudeHook, read by claudeHook), which the
 	// supervisor refuses for every other kind.
 	observesHooks bool
+	// companion, optional, starts the second process that a launch's terminal
+	// with args needs, and returns nil for a launch that needs none.
+	companion func(c config, args, env []string, login *loginSync) (*companion, error)
+	// abandoned, optional, ends what still runs in the companion once the
+	// terminal ended by itself.
+	abandoned func(s *server)
 	// remote, when set, switches the harness's remote control on and off; a
 	// kind whose registry entry offers it needs one.
 	remote *remoteAdapter
@@ -65,6 +71,9 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 		observe:    (*server).observeCodexTurn,
 		turnless:   (*server).codexTurnless,
 		waiting:    (*server).codexWaiting,
+		companion:  startCodexServer,
+		abandoned:  (*server).interruptCodex,
+		remote:     codexRemote,
 		// Codex quits itself after the ended turn and must exit cleanly.
 		finish: (*nativepty.Supervisor).QuitAfterCompletedTurn,
 		quits:  true,
@@ -203,11 +212,15 @@ var modelSlug = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 func codexArguments(c config, id string) []string {
 	encoded, _ := json.Marshal(c.Instructions)
 	args := []string{"--no-daemon", "--no-alt-screen", "--sandbox", "danger-full-access",
-		"--ask-for-approval", "never", "--cd", workspace, "-c", "developer_instructions=" + string(encoded),
+		"--ask-for-approval", "never", "--cd", workspace}
+	if c.RemoteName != "" {
+		args = []string{"--remote", "unix://" + codexSocket(), "--no-alt-screen", "--cd", workspace}
+	}
+	args = append(args, "-c", "developer_instructions="+string(encoded),
 		"-c", "check_for_update_on_startup=false",
 		// From 0.176 Codex lists skills to the model by name only. Keep each
 		// description, which says when to use sproozi-access or a profile skill.
-		"-c", "features.omit_skill_descriptions=false"}
+		"-c", "features.omit_skill_descriptions=false")
 	for _, option := range c.Options {
 		args = append(args, "-c", option)
 	}

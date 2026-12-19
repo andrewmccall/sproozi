@@ -33,6 +33,11 @@ type remoteAdapter struct {
 	// link is the vendor's address of the session that process pid has
 	// connected, or empty.
 	link func(pid int) string
+	// attach and detach replace all of the above for a harness that a
+	// companion process switches without its terminal. attach returns where
+	// its attempt ended, with a new pairing code when it is on.
+	attach func(context.Context, *server) harness.RemoteStatus
+	detach func(context.Context)
 }
 
 // errNotAtPrompt reports a terminal that shows something else than the
@@ -45,6 +50,8 @@ type remoteControl struct {
 	// used: it was switched on in this execution, so a stop lets input from
 	// the vendor's app settle as it does a person's.
 	used bool
+	// attached: the attempt is the adapter's attach.
+	attached bool
 	// cancel and ended belong to the attempt in progress, if any.
 	cancel context.CancelFunc
 	ended  chan struct{}
@@ -100,29 +107,51 @@ func (s *server) remoteStatus() harness.RemoteStatus {
 	if err != nil || adapter.remote == nil {
 		return harness.RemoteUnoffered(harness.RemoteReasonHarness)
 	}
-	if link := adapter.remote.link(s.native.PID()); link != "" {
-		return harness.RemoteStatus{State: harness.RemoteOn, Link: link}
+	attempt, state := adapter.remote.attach, harness.RemoteSignIn
+	if attempt == nil {
+		if link := adapter.remote.link(s.native.PID()); link != "" {
+			return harness.RemoteStatus{State: harness.RemoteOn, Link: link}
+		}
+		attempt = func(ctx context.Context, s *server) harness.RemoteStatus {
+			return s.connectRemote(ctx, adapter.remote, s.native)
+		}
+		if adapter.remote.signedIn() {
+			state = harness.RemoteConnecting
+		}
 	}
-	if s.remote.cancel != nil ||
-		s.remote.status.State == harness.RemoteFailed && time.Since(s.remote.at) < remoteFailureKept {
-		return s.remote.status
-	}
-	state := harness.RemoteSignIn
-	if adapter.remote.signedIn() {
-		state = harness.RemoteConnecting
+	if status, stands := s.remoteAttempt(); stands {
+		return status
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ended := make(chan struct{})
-	s.remote = remoteControl{used: true, cancel: cancel, ended: ended, status: harness.RemoteStatus{State: state}}
+	s.remote = remoteControl{used: true, attached: adapter.remote.attach != nil, cancel: cancel, ended: ended,
+		status: harness.RemoteStatus{State: state}}
 	go func() {
 		defer close(ended)
 		defer cancel()
-		status := s.connectRemote(ctx, adapter.remote, s.native)
+		status := attempt(ctx, s)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.remote.cancel, s.remote.status, s.remote.at = nil, status, time.Now()
 	}()
 	return s.remote.status
+}
+
+// remoteAttempt is where the attempt in progress stands, or how the last one
+// ended a moment ago. A status with a pairing code is given out once: the next
+// request makes another. The caller holds s.mu.
+func (s *server) remoteAttempt() (harness.RemoteStatus, bool) {
+	status, recent := s.remote.status, time.Since(s.remote.at) < remoteFailureKept
+	switch {
+	case s.remote.cancel != nil:
+		return status, true
+	case status.State == harness.RemoteOn:
+		s.remote.status = harness.RemoteStatus{}
+		return status, recent && s.remote.attached
+	case status.State == harness.RemoteFailed, status.State == harness.RemoteUnavailable:
+		return status, recent
+	}
+	return status, false
 }
 
 // connectRemote waits for the sign-in, then for the harness's prompt, asks
@@ -131,16 +160,7 @@ func (s *server) connectRemote(ctx context.Context, r *remoteAdapter, n *nativep
 	failed := func(reason harness.RemoteReason) harness.RemoteStatus {
 		return harness.RemoteStatus{State: harness.RemoteFailed, Reason: reason}
 	}
-	pause := func() bool {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-n.Done():
-			return false
-		case <-time.After(remotePoll):
-			return true
-		}
-	}
+	pause := func() bool { return s.remotePause(ctx) }
 	// A person signs in at their own pace, so this has no bound of its own.
 	for !r.signedIn() {
 		if !pause() {
@@ -185,6 +205,19 @@ func (s *server) connectRemote(ctx context.Context, r *remoteAdapter, n *nativep
 	return failed(harness.RemoteReasonTimeout)
 }
 
+// remotePause waits before an attempt looks again, and reports false once the
+// attempt or the harness ended.
+func (s *server) remotePause(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-s.native.Done():
+		return false
+	case <-time.After(remotePoll):
+		return true
+	}
+}
+
 // quietFor reports that nobody typed into the terminal for d.
 func (s *server) quietFor(d time.Duration) bool {
 	s.mu.Lock()
@@ -218,6 +251,10 @@ func (s *server) remoteOff() response {
 	}
 	ctx, stop := context.WithTimeout(context.Background(), remoteOffWait)
 	defer stop()
+	if adapter.remote.detach != nil {
+		adapter.remote.detach(ctx)
+		return r
+	}
 	for asked := false; ctx.Err() == nil && adapter.remote.link(n.PID()) != ""; {
 		if !asked && !adapter.remote.dialog(n.PID()) {
 			err = n.Compose(func(t *nativepty.Typist) error { return adapter.remote.disconnect(ctx, t) })

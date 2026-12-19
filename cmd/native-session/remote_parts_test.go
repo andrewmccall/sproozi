@@ -27,7 +27,7 @@ func TestEveryRemoteControlledHarnessHasAnAdapterAndRoutes(t *testing.T) {
 			}
 			continue
 		}
-		if fact.App == "" || fact.SignIn == "" || fact.Link == nil {
+		if fact.App == "" || fact.SignIn == "" || (fact.Link == nil) == (fact.Pairing == nil) {
 			t.Errorf("%s leaves part of its Remote fact empty", kind)
 		}
 		h, err := harness.Managed(kind)
