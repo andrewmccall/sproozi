@@ -156,6 +156,9 @@ type Submit struct {
 	// does; "none" asks for no deadline, which a cap denies; otherwise a
 	// positive Go duration within that cap.
 	MaxDuration string `json:"maxDuration,omitempty"`
+	// RemoteControl launches an interactive session's harness for remote
+	// control, where that needs a launch of its own (ADR 0098).
+	RemoteControl bool `json:"remoteControl,omitempty"`
 	// Profile is the caller's profile archive. The owner replaces it with
 	// ProfileDigest before retaining or comparing the submission; callers never
 	// set ProfileDigest themselves.
@@ -419,13 +422,19 @@ func (o *Owner) SubmitAs(ctx context.Context, caller Caller, q Submit) (View, er
 			AllocationID: uuid.NewString(), Epoch: 1, Placement: q.Executor, InstructionDigest: o.config.InstructionDigest,
 			Deadline: until.Time().UTC(), Allowances: allowances, Task: task, ProfileDigest: q.ProfileDigest}}
 	if interactive {
-		r.First.RemoteName = harness.RemoteName(q.Harness, path.Base(cmp.Or(q.Repository, string(q.Project))), id)
+		r.First.RemoteName = r.remoteName(q.RemoteControl)
 	}
 	if err = o.save(r); err != nil {
 		return View{}, err
 	}
 	o.dispatch(id)
 	return o.view(r, nil), nil
+}
+
+// remoteName is the name an execution of the session has in its vendor's list
+// (harness.RemoteName). asked: the person asked for remote control.
+func (r record) remoteName(asked bool) string {
+	return harness.RemoteName(r.Intent.Harness, path.Base(cmp.Or(r.Intent.Repository, string(r.Intent.Project))), r.ID, asked)
 }
 
 // checkMode checks a submission's mode, task and upload for caller. It
@@ -441,6 +450,9 @@ func (o *Owner) checkMode(caller Caller, q *Submit) ([]byte, error) {
 	}
 	if interactive && caller != CallerHome {
 		return nil, &profile.Rejection{Code: profile.CodeDenied}
+	}
+	if !interactive && q.RemoteControl {
+		return nil, &profile.Rejection{Code: profile.CodeInvalid}
 	}
 	if interactive && q.Task != "" || !interactive && (strings.TrimSpace(q.Task) == "" || len(q.Task) > 16<<10 ||
 		!utf8.ValidString(q.Task) || strings.ContainsRune(q.Task, '\x00')) {

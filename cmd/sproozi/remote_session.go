@@ -339,7 +339,7 @@ func (q *options) resumeRemote(ctx context.Context, target remoteTarget) error {
 			return err
 		}
 	}
-	v, err := target.Client.Resume(ctx, q.id, q.operation, q.maxDuration)
+	v, err := target.Client.Resume(ctx, q.id, q.operation, q.maxDuration, q.remote)
 	if err != nil {
 		return q.remoteActionError(ctx, target, q.id, cmdResume, err)
 	}

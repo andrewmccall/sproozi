@@ -161,6 +161,13 @@ func (o *Owner) setProblem(id, problem string) {
 // replay, also after a restart, returns it and never starts another. A
 // session that is running, cancelled, being pulled or pulled is refused.
 func (o *Owner) Resume(ctx context.Context, id, operation, maxDuration string) (View, error) {
+	return o.ResumeRemote(ctx, id, operation, maxDuration, false)
+}
+
+// ResumeRemote is Resume, which with remote launches the harness for remote
+// control, where that needs a launch of its own (harness.LaunchesRemote). It
+// holds for this execution only.
+func (o *Owner) ResumeRemote(ctx context.Context, id, operation, maxDuration string, remote bool) (View, error) {
 	if !CanonicalID(operation) {
 		return View{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
@@ -200,7 +207,7 @@ func (o *Owner) Resume(ctx context.Context, id, operation, maxDuration string) (
 	if len(r.Operations) >= maxOperations {
 		return View{}, &profile.Rejection{Code: profile.CodeOperationsFull}
 	}
-	execution, err := o.resumedExecution(r, *rec, operation, cmp.Or(maxDuration, r.DeadlineChoice))
+	execution, err := o.resumedExecution(r, *rec, operation, cmp.Or(maxDuration, r.DeadlineChoice), remote)
 	if err != nil {
 		return View{}, err
 	}
@@ -221,7 +228,7 @@ func (o *Owner) Resume(ctx context.Context, id, operation, maxDuration string) (
 // resumedExecution gives the coordinator the new execution of resume
 // operation. Its ID is derived from the session and operation, so a resume
 // interrupted after Create adopts the execution it created.
-func (o *Owner) resumedExecution(r record, last session.Record, operation, choice string) (session.Record, error) {
+func (o *Owner) resumedExecution(r record, last session.Record, operation, choice string, remote bool) (session.Record, error) {
 	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(r.ID+"/resume/"+operation)).String()
 	if existing, err := o.config.Coordinator.Inspect(id); err == nil {
 		if existing.Session != r.ID || existing.Operations[0].ID != operation {
@@ -250,7 +257,7 @@ func (o *Owner) resumedExecution(r record, last session.Record, operation, choic
 	first := session.Launch{Harness: r.First.Harness, ExecutionID: id, OperationID: operation,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: o.config.Placement,
 		InstructionDigest: o.config.InstructionDigest, Login: r.First.Login, Deadline: until.Time().UTC(),
-		Allowances: allowances, ProfileDigest: r.First.ProfileDigest, RemoteName: r.First.RemoteName}
+		Allowances: allowances, ProfileDigest: r.First.ProfileDigest, RemoteName: r.remoteName(remote)}
 	var input []byte
 	if last.Checkpoint.Path != "" {
 		if input, err = o.config.Coordinator.Checkpoint(last.ID); err != nil {

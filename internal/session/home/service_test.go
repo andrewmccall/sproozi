@@ -365,7 +365,7 @@ func startSetup(t *testing.T, s *Service, id, operationID, repo string) {
 	first := session.Launch{Harness: local.Harness, ExecutionID: id, OperationID: operationID,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
 		InstructionDigest: local.InstructionDigest, Deadline: until, Allowances: maps.Clone(s.config.Allowances),
-		RemoteName: harness.RemoteName(local.Harness, filepath.Base(repo), id)}
+		RemoteName: harness.RemoteName(local.Harness, filepath.Base(repo), id, false)}
 	if _, err = s.createExecution(first, "", func() ([]byte, error) { return bytes.Clone(template.captured), nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -974,8 +974,8 @@ func TestStartSetupLaunchMatchesStart(t *testing.T) {
 		t.Fatalf("deadlines differ: Start %v, startSetup %v", want.Deadline, got.Deadline)
 	}
 	// The remote-control name ends with the session's ID.
-	if want.RemoteName != harness.RemoteName(want.Harness, filepath.Base(repo), direct) ||
-		got.RemoteName != harness.RemoteName(want.Harness, filepath.Base(repo), viaSetup) {
+	if want.RemoteName != harness.RemoteName(want.Harness, filepath.Base(repo), direct, false) ||
+		got.RemoteName != harness.RemoteName(want.Harness, filepath.Base(repo), viaSetup, false) {
 		t.Fatalf("remote names: Start %q, startSetup %q", want.RemoteName, got.RemoteName)
 	}
 	for _, name := range []string{"ExecutionID", "OperationID", "AllocationID", "Deadline", "RemoteName"} {

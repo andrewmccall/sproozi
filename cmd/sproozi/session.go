@@ -130,7 +130,7 @@ func (q *options) callError(ctx context.Context, err error) error {
 func (q *options) request(ctx context.Context) (home.Request, bool, error) {
 	request := home.Request{Action: homeActions[q.action()], ID: q.id, OperationID: q.operation,
 		IncludeIgnored: q.includeIgnored, Harness: harness.NativeKind(q.harness), HarnessArgs: q.harnessArgs, Login: q.login,
-		MaxDuration: q.maxDuration}
+		MaxDuration: q.maxDuration, RemoteControl: q.remote}
 	switch q.action() {
 	case cmdRun:
 		request.Workspace = q.path
@@ -495,7 +495,7 @@ func (q *options) submitRemote(ctx context.Context) error {
 	}
 	submission := work.Submit{RequestID: q.operation, Repository: q.repository, Harness: kind,
 		Executor: target.Name, Task: q.task, Project: q.project, WorkspaceFrom: q.workspaceFrom,
-		MaxDuration: q.maxDuration}
+		MaxDuration: q.maxDuration, RemoteControl: q.remote}
 	interactive := q.task == ""
 	if interactive {
 		submission.Mode = work.ModeInteractive

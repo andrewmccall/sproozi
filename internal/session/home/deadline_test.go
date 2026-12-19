@@ -24,7 +24,7 @@ func TestSessionKeepsItsChoiceOfDeadline(t *testing.T) {
 	t.Parallel()
 	s, _, _, repo := testService(t)
 	id := uuid.NewString()
-	started, err := s.StartWithMaxDuration(t.Context(), id, uuid.NewString(), repo, "", nil, nil, "", "none")
+	started, err := s.StartWithMaxDuration(t.Context(), id, uuid.NewString(), repo, "", nil, nil, "", "none", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestSessionKeepsItsChoiceOfDeadline(t *testing.T) {
 	if _, err = s.Stop(t.Context(), id, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
-	resumed, err = s.ResumeWithMaxDuration(t.Context(), id, uuid.NewString(), nil, "2h")
+	resumed, err = s.ResumeWithMaxDuration(t.Context(), id, uuid.NewString(), nil, "2h", false)
 	if err != nil {
 		t.Fatal(err)
 	}

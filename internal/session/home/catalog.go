@@ -57,14 +57,22 @@ type localSession struct {
 	// MaxDuration is the session's own choice of deadline for each execution:
 	// "none" or a Go duration. Empty follows the home's maxDuration (ADR 0056).
 	MaxDuration string `json:"maxDuration,omitempty"`
+	// Repository is the name of the directory a session started here began
+	// in. It only names the session in its vendor's list.
+	Repository string `json:"repository,omitempty"`
 }
 
 // remoteName is the name a new execution of the session has in its harness
-// vendor's list (ADR 0098): the one its earlier executions had, or one from
-// its ID for a session that had none, such as a pulled task. A harness without
-// remote control has none.
-func (r localSession) remoteName() string {
-	return cmp.Or(r.Committed.Launch.RemoteName, harness.RemoteName(r.Committed.Launch.Harness, "", r.ID))
+// vendor's list (ADR 0098): the one its last execution had, or one from its
+// repository and ID for a session that had none, such as a pulled task. An
+// execution that can't have remote control, because its harness has none or
+// needs it asked for, has none.
+func (r localSession) remoteName(asked bool) string {
+	kind := r.Committed.Launch.Harness
+	if !harness.LaunchesRemote(kind, asked) {
+		return ""
+	}
+	return cmp.Or(r.Committed.Launch.RemoteName, harness.RemoteName(kind, r.Repository, r.ID, asked))
 }
 
 type catalogOperation struct {
@@ -422,14 +430,15 @@ func sameExportSource(a, b work.Export) bool {
 // harnessArgs are the user's own arguments for the stock harness, kept with
 // the new execution only.
 func (s *Service) Resume(ctx context.Context, id, operation string, harnessArgs []string) (Status, error) {
-	return s.ResumeWithMaxDuration(ctx, id, operation, harnessArgs, "")
+	return s.ResumeWithMaxDuration(ctx, id, operation, harnessArgs, "", false)
 }
 
 // ResumeWithMaxDuration is Resume with a new choice of deadline for the session:
 // "none", a positive Go duration, or empty to keep the session's own choice,
 // or the home's maxDuration when it made none. A choice is kept for later
-// resumes.
-func (s *Service) ResumeWithMaxDuration(ctx context.Context, id, operation string, harnessArgs []string, maxDuration string) (Status, error) {
+// resumes. remote is as StartWithMaxDuration takes it, for this execution only.
+func (s *Service) ResumeWithMaxDuration(ctx context.Context, id, operation string, harnessArgs []string, maxDuration string,
+	remote bool) (Status, error) {
 	unlock, err := s.lockSession(id)
 	if err != nil {
 		return Status{}, err
@@ -445,7 +454,7 @@ func (s *Service) ResumeWithMaxDuration(ctx context.Context, id, operation strin
 			if execution.Session != "" || execution.Operations[0].Launch.CheckpointDigest != "" {
 				return Status{}, notResumable(id, execution)
 			}
-			if err = s.catalogStartedLocked(execution, startedChoice(execution)); err == nil {
+			if err = s.catalogStartedLocked(execution, startedChoice(execution), ""); err == nil {
 				r, err = s.readCatalog(id)
 			}
 		}
@@ -499,7 +508,7 @@ func (s *Service) ResumeWithMaxDuration(ctx context.Context, id, operation strin
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
 		ThreadID: cmp.Or(r.Committed.ThreadID, r.Committed.Launch.ThreadID), InstructionDigest: local.InstructionDigest,
 		IncludeIgnored: slices.Clone(r.Committed.Launch.IncludeIgnored), HarnessArgs: slices.Clone(harnessArgs),
-		Login: r.Committed.Launch.Login, RemoteName: r.remoteName(),
+		Login: r.Committed.Launch.Login, RemoteName: r.remoteName(remote),
 		Deadline: until, Allowances: allowances, CheckpointDigest: r.Committed.CheckpointDigest}
 	if first.CheckpointDigest == "" {
 		// Stopped with no conversation: start one again from its workspace.

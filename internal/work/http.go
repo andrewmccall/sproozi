@@ -30,11 +30,14 @@ type reference struct {
 }
 
 // resumption asks for a new execution of an interactive session: its
-// operation, and a deadline choice, empty to keep the submission's.
+// operation, a deadline choice, empty to keep the submission's, and whether
+// to launch it for remote control.
 type resumption struct {
 	ID          string `json:"id"`
 	OperationID string `json:"operationId"`
 	MaxDuration string `json:"maxDuration,omitempty"`
+	// RemoteControl launches the execution for remote control.
+	RemoteControl bool `json:"remoteControl,omitempty"`
 }
 
 // attachment is an attachment's envelope: the session only. The executor
@@ -295,7 +298,7 @@ func (h *ownerHandler) serveJSON(w http.ResponseWriter, r *http.Request, action 
 		var q resumption
 		e = decodeInput(b, &q)
 		if e == nil {
-			out, e = h.owner.Resume(r.Context(), q.ID, q.OperationID, q.MaxDuration)
+			out, e = h.owner.ResumeRemote(r.Context(), q.ID, q.OperationID, q.MaxDuration, q.RemoteControl)
 		}
 	case actionRemove:
 		var q removal
@@ -412,8 +415,8 @@ func (c *Client) Stop(ctx context.Context, id, op string) (v View, e error) {
 	e = c.transport.CallOwner(ctx, "stop", reference{ID: id, OperationID: op}, &v)
 	return
 }
-func (c *Client) Resume(ctx context.Context, id, op, maxDuration string) (v View, e error) {
-	e = c.transport.CallOwner(ctx, "resume", resumption{ID: id, OperationID: op, MaxDuration: maxDuration}, &v)
+func (c *Client) Resume(ctx context.Context, id, op, maxDuration string, remote bool) (v View, e error) {
+	e = c.transport.CallOwner(ctx, "resume", resumption{ID: id, OperationID: op, MaxDuration: maxDuration, RemoteControl: remote}, &v)
 	return
 }
 

@@ -3,6 +3,8 @@ package harness
 import (
 	"context"
 	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -18,12 +20,18 @@ func TestRemoteNameIsRecognisableAndSafe(t *testing.T) {
 		if repository == "\x1b[31m\u00e9" {
 			want = "31m- 0a7c5e1e"
 		}
-		if got := RemoteName(NativeClaude, repository, id); got != want || !ValidRemoteName(got) {
+		if got := RemoteName(NativeClaude, repository, id, false); got != want || !ValidRemoteName(got) {
 			t.Errorf("%q: %q, want %q (valid %v)", repository, got, want, ValidRemoteName(got))
 		}
 	}
-	if got := RemoteName(NativeCodex, "sproozi", id); (got != "") != (RemoteControlled(NativeCodex) != nil) {
-		t.Errorf("a harness without remote control is named %q", got)
+	for _, kind := range ManagedKinds() {
+		remote := RemoteControlled(kind)
+		for _, asked := range []bool{false, true} {
+			want := remote != nil && (asked || !remote.AtLaunch)
+			if got := RemoteName(kind, "sproozi", id, asked); (got != "") != want {
+				t.Errorf("%s, asked %v, is named %q", kind, asked, got)
+			}
+		}
 	}
 	for _, name := range []string{"", "x", "a\nb 0a7c5e1e", "-x 0a7c5e1e"} {
 		if ValidRemoteName(name) {
@@ -53,6 +61,73 @@ func TestRemoteStatusAcceptsOnlyTheVendorsAddress(t *testing.T) {
 		if status.Validate(NativeClaude) == nil {
 			t.Errorf("%+v is accepted", status)
 		}
+	}
+}
+
+// The code is typed into the vendor's app, so only its exact form is shown,
+// and it pairs a phone, so no log line holds it.
+func TestRemoteStatusAcceptsOnlyTheVendorsPairingCode(t *testing.T) {
+	expires := time.Now().Add(time.Minute)
+	with := func(code string, expires time.Time) RemoteStatus {
+		return RemoteStatus{State: RemoteOn, Pairing: &RemotePairing{Code: code, Expires: expires}}
+	}
+	valid := with("N2FD-6VRU", expires)
+	scanned := with("N2FD-6VRU", expires)
+	scanned.Pairing.Scan = "0410241130-_aZ"
+	form := RemoteControlled(NativeCodex).Pairing
+	if got := form.ScanAddress(scanned.Pairing); got != "https://chatgpt.com/codex/pair?pairing_code=0410241130-_aZ" {
+		t.Errorf("a phone scans %q", got)
+	}
+	for _, scan := range []string{"https://evil.test/", "1&x=2", "1#", "1\n", "a%20", strings.Repeat("1", 257)} {
+		status := with("N2FD-6VRU", expires)
+		status.Pairing.Scan = scan
+		if status.Validate(NativeCodex) == nil || form.ScanAddress(status.Pairing) != "" {
+			t.Errorf("%q is accepted to scan", scan)
+		}
+	}
+	for _, status := range []RemoteStatus{valid, scanned, {State: RemoteOn}} {
+		if err := status.Validate(NativeCodex); err != nil {
+			t.Errorf("%+v: %v", status, err)
+		}
+	}
+	for _, code := range []string{"", "n2fd-6vru", "N2FD-6VRU\n", "N2FD6VRU", "N2FD-6VRU-X", "\x1b[2JAAAA-BBBB", "AAAA BBBB"} {
+		if with(code, expires).Validate(NativeCodex) == nil {
+			t.Errorf("%q is accepted", code)
+		}
+	}
+	linked, connecting := valid, valid
+	linked.Link, connecting.State = "https://claude.ai/code/session_a1B2", RemoteConnecting
+	for name, status := range map[string]RemoteStatus{"no expiry": with("N2FD-6VRU", time.Time{}), "a link": linked,
+		"not on": connecting} {
+		if status.Validate(NativeCodex) == nil {
+			t.Errorf("a code with %s is accepted", name)
+		}
+	}
+	if valid.Validate(NativeClaude) == nil {
+		t.Error("a code for a harness that opens a link is accepted")
+	}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		if text := fmt.Sprintf(verb, *valid.Pairing) + fmt.Sprintf(verb, valid); strings.Contains(text, "6VRU") {
+			t.Errorf("%s prints the code: %s", verb, text)
+		}
+	}
+}
+
+func TestRemoteHostnameIsAnAddressLabelForALaunchedHarness(t *testing.T) {
+	label := regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	for repository, want := range map[string]string{"sproozi": "sproozi-0a7c5e1e", "My_Repo.git": "my-repo-git-0a7c5e1e",
+		"": "sproozi-0a7c5e1e", strings.Repeat("a", 90): strings.Repeat("a", 31) + "-0a7c5e1e",
+		strings.Repeat("a", 30) + "-b": strings.Repeat("a", 30) + "-0a7c5e1e"} {
+		name := RemoteName(NativeCodex, repository, "0a7c5e1e-3b2d-4c4f-9a8b-1f2e3d4c5b6a", true)
+		if got := RemoteHostname(NativeCodex, name); got != want || !label.MatchString(got) {
+			t.Errorf("%q: %q, want %q", repository, got, want)
+		}
+		if got := RemoteHostname(NativeClaude, name); got != "" {
+			t.Errorf("a harness that takes its name at launch changes the host name to %q", got)
+		}
+	}
+	if got := RemoteHostname(NativeCodex, ""); got != "" {
+		t.Errorf("a launch without remote control has host name %q", got)
 	}
 }
 

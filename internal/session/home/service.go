@@ -205,7 +205,7 @@ func (s *Service) Start(ctx context.Context, id, operationID, path string, kind 
 // itself; empty uses harness.DefaultLogin (ADR 0049).
 func (s *Service) StartWithLogin(ctx context.Context, id, operationID, path string, kind harness.NativeKind,
 	includeIgnored, harnessArgs []string, login string) (Status, error) {
-	return s.StartWithMaxDuration(ctx, id, operationID, path, kind, includeIgnored, harnessArgs, login, "")
+	return s.StartWithMaxDuration(ctx, id, operationID, path, kind, includeIgnored, harnessArgs, login, "", false)
 }
 
 // executionDeadline is the deadline of an execution starting now. choice is
@@ -225,9 +225,10 @@ func (s *Service) executionDeadline(choice string) (time.Time, error) {
 // StartWithMaxDuration is StartWithLogin with the session's choice of
 // deadline (ADR 0056): "none" for no deadline, a positive Go duration, or
 // empty for the home's maxDuration. The session keeps the choice for later
-// resumes.
+// resumes. remote launches the harness for remote control, where that needs a
+// launch of its own (harness.LaunchesRemote).
 func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, path string, kind harness.NativeKind,
-	includeIgnored, harnessArgs []string, login, maxDuration string) (Status, error) {
+	includeIgnored, harnessArgs []string, login, maxDuration string, remote bool) (Status, error) {
 	until, err := s.executionDeadline(maxDuration)
 	if err != nil {
 		return Status{}, err
@@ -262,7 +263,8 @@ func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, pat
 	}
 	r, err := s.coordinator.Inspect(id)
 	if os.IsNotExist(err) {
-		r, err = s.createWorkspaceExecution(ctx, id, operationID, path, local, includeIgnored, harnessArgs, login, until)
+		r, err = s.createWorkspaceExecution(ctx, id, operationID, path, local, includeIgnored, harnessArgs, login,
+			harness.RemoteName(local.Harness, filepath.Base(path), id, remote), until)
 	}
 	if err != nil {
 		return Status{}, err
@@ -285,7 +287,7 @@ func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, pat
 	}
 	// Catalogue the session before its first visit starts, so stop, cancel
 	// and resume address it like any other home session.
-	if err = s.catalogStarted(r, maxDuration); err != nil {
+	if err = s.catalogStarted(r, maxDuration, filepath.Base(path)); err != nil {
 		return Status{}, err
 	}
 	status, err := s.startFirstVisit(ctx, r)
@@ -307,18 +309,19 @@ func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, pat
 // once. Its first execution shares the session UUID. A started execution that
 // is already idle (catalogued late, after an interruption, or ended by its
 // deadline before it started) is recorded as stopped, ready to resume.
-func (s *Service) catalogStarted(r session.Record, maxDuration string) error {
+func (s *Service) catalogStarted(r session.Record, maxDuration, repository string) error {
 	unlock, err := s.lockSession(r.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return s.catalogStartedLocked(r, maxDuration)
+	return s.catalogStartedLocked(r, maxDuration, repository)
 }
 
 // catalogStartedLocked is catalogStarted for a caller holding the session lock.
-// maxDuration is the session's own choice of deadline, kept for resumes.
-func (s *Service) catalogStartedLocked(r session.Record, maxDuration string) error {
+// maxDuration is the session's own choice of deadline, kept for resumes, and
+// repository the name of its repository's directory, when known.
+func (s *Service) catalogStartedLocked(r session.Record, maxDuration, repository string) error {
 	existing, err := s.readCatalog(r.ID)
 	if err == nil {
 		if existing.Source != ReservedHome {
@@ -332,7 +335,8 @@ func (s *Service) catalogStartedLocked(r session.Record, maxDuration string) err
 	first := r.Operations[0].Launch
 	c := localSession{Version: 1, ID: r.ID, Source: ReservedHome, Operation: first.OperationID, Claimed: true,
 		Original: work.Export{ID: r.ID, Harness: r.Harness, OperationID: first.OperationID, Claimed: true},
-		Current:  r.ID, Executions: []string{r.ID}, MaxDuration: maxDuration}
+		Current:  r.ID, Executions: []string{r.ID}, MaxDuration: maxDuration,
+		Repository: repository}
 	if derive(nil, &r, s.coordinator.PastDeadline).stopped() {
 		if c.Committed, err = s.settledStop(c, r); err != nil {
 			return err
@@ -347,13 +351,12 @@ func (s *Service) catalogStartedLocked(r session.Record, maxDuration string) err
 	return s.saveCatalog(c)
 }
 
-func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID, path string, local runtimedocker.PlacementConfig, includeIgnored, harnessArgs []string, login string, until time.Time) (session.Record, error) {
+func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID, path string, local runtimedocker.PlacementConfig, includeIgnored, harnessArgs []string, login, remoteName string, until time.Time) (session.Record, error) {
 	first := session.Launch{Harness: local.Harness, ExecutionID: id, OperationID: operationID,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
 		InstructionDigest: local.InstructionDigest, IncludeIgnored: slices.Clone(includeIgnored),
 		HarnessArgs: slices.Clone(harnessArgs), Login: login,
-		RemoteName: harness.RemoteName(local.Harness, filepath.Base(path), id),
-		Deadline:   until, Allowances: maps.Clone(s.config.Allowances)}
+		RemoteName: remoteName, Deadline: until, Allowances: maps.Clone(s.config.Allowances)}
 	return s.createExecution(first, "", func() ([]byte, error) {
 		limit := s.config.Local.MaxCheckpointBytes
 		data, err := workspace.CaptureLocal(ctx, path, includeIgnored, limit)

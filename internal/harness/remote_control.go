@@ -19,10 +19,50 @@ type RemoteControl struct {
 	App string
 	// SignIn is what the person does in the harness's terminal to sign in.
 	SignIn string
-	// Link is the exact form of the vendor's address for a session. The
-	// sandbox reports the address, so one of any other form is refused.
+	// Link is the exact form of the vendor's address for a session, for a
+	// vendor that opens a session by its address. The sandbox reports the
+	// address, so one of any other form is refused.
 	Link *regexp.Regexp
+	// Pairing is how the person's phone is paired, for a vendor that pairs
+	// devices instead. A harness has a Link or a Pairing.
+	Pairing *RemotePairingForm
+	// AtLaunch: the harness can be controlled only when it was launched for
+	// it, so a person asks for it as they start or resume the session.
+	AtLaunch bool
 }
+
+// RemotePairingForm is how a vendor pairs a phone with a session by a code.
+type RemotePairingForm struct {
+	// Code is the exact form of the code a person types. The sandbox reports
+	// it, so one of any other form is refused.
+	Code *regexp.Regexp
+	// Scan is the exact form of the code a phone scans.
+	Scan *regexp.Regexp
+	// Address is the vendor's address that Scan's code ends, as the vendor's
+	// own QR code holds it. The sandbox reports only the code.
+	Address string
+	// Steps is where the person enters or scans the code, such as "in the
+	// ChatGPT app, open Codex, then Settings".
+	Steps string
+}
+
+// ScanAddress is the address a phone scans to pair, or empty without a code.
+func (f *RemotePairingForm) ScanAddress(p *RemotePairing) string {
+	if p == nil || !f.Scan.MatchString(p.Scan) {
+		return ""
+	}
+	return f.Address + p.Scan
+}
+
+// codexPairingCode is the form of the manual code Codex 0.178.0 was recorded
+// receiving, such as N2FD-6VRU.
+var codexPairingCode = regexp.MustCompile(`^[A-Z0-9]{4}-[A-Z0-9]{4}$`)
+
+// codexPairingScan is the form of the long code it receives beside it, which
+// the ChatGPT desktop app 26.1106 draws at the end of codexPairingAddress.
+var codexPairingScan = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
+
+const codexPairingAddress = "https://chatgpt.com/codex/pair?pairing_code="
 
 // claudeRemoteLink is claude.ai's address of a remote-control session.
 var claudeRemoteLink = regexp.MustCompile(`^https://claude\.ai/code/session_[A-Za-z0-9]{1,64}$`)
@@ -83,14 +123,34 @@ type RemoteStatus struct {
 	State  RemoteState  `json:"state"`
 	Reason RemoteReason `json:"reason,omitempty"`
 	Link   string       `json:"link,omitempty"`
+	// Pairing pairs another phone while on. It is a short-lived secret:
+	// nothing logs, stores or audits a status that has one.
+	Pairing *RemotePairing `json:"pairing,omitempty"`
 }
+
+// RemotePairing is a code that pairs one phone until it expires.
+type RemotePairing struct {
+	// Code is the short form a person types.
+	Code string `json:"code"`
+	// Scan, when the vendor gave one, is the long form a phone scans
+	// (RemotePairingForm.ScanAddress).
+	Scan    string    `json:"scan,omitempty"`
+	Expires time.Time `json:"expires"`
+}
+
+// String hides the code from a log line.
+func (RemotePairing) String() string { return "pairing code withheld" }
+
+// GoString hides the code from a log line.
+func (p RemotePairing) GoString() string { return p.String() }
 
 // Settled reports a status that no longer changes by waiting.
 func (s RemoteStatus) Settled() bool { return s.State != RemoteConnecting }
 
 // Validate checks a status for kind that came from a less trusted place: a
-// known state and reason, and a link only while on and only in the exact form
-// of the vendor's address.
+// known state and reason, and a link or pairing code only while on and only in
+// the vendor's exact form. A session that is on may have no code, when the
+// vendor gave none.
 func (s RemoteStatus) Validate(kind NativeKind) error {
 	invalid := errors.New("invalid remote control status")
 	switch s.Reason {
@@ -106,18 +166,34 @@ func (s RemoteStatus) Validate(kind NativeKind) error {
 			return invalid
 		}
 	case RemoteOn:
-		remote := RemoteControlled(kind)
-		if remote == nil || !remote.Link.MatchString(s.Link) {
+		if remote := RemoteControlled(kind); remote == nil || !remote.takes(s) {
 			return invalid
 		}
 		return nil
 	default:
 		return invalid
 	}
-	if s.Link != "" {
+	if s.Link != "" || s.Pairing != nil {
 		return invalid
 	}
 	return nil
+}
+
+// takes reports that the link and the pairing code of s, which is on, have
+// the vendor's form.
+func (r *RemoteControl) takes(s RemoteStatus) bool {
+	if r.Link == nil {
+		if s.Link != "" {
+			return false
+		}
+	} else if !r.Link.MatchString(s.Link) {
+		return false
+	}
+	if s.Pairing == nil {
+		return true
+	}
+	return r.Pairing != nil && r.Pairing.Code.MatchString(s.Pairing.Code) && !s.Pairing.Expires.IsZero() &&
+		(s.Pairing.Scan == "" || r.Pairing.Scan.MatchString(s.Pairing.Scan))
 }
 
 // RemoteOp is the supervisor operation that switches remote control on or off.
@@ -169,12 +245,20 @@ var remoteNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63} [0-
 // ValidRemoteName reports a name RemoteName makes.
 func ValidRemoteName(name string) bool { return remoteNamePattern.MatchString(name) }
 
+// LaunchesRemote reports that an interactive launch of kind can have remote
+// control switched on while it runs. asked: the person asked for it as they
+// started or resumed the session.
+func LaunchesRemote(kind NativeKind, asked bool) bool {
+	remote := RemoteControlled(kind)
+	return remote != nil && (asked || !remote.AtLaunch)
+}
+
 // RemoteName is the name a session of kind has in its vendor's list: its
-// repository and the first eight characters of its ID. It is empty for a kind
-// without remote control, so an executor older than the launch's field still
-// takes its sessions.
-func RemoteName(kind NativeKind, repository, sessionID string) string {
-	if RemoteControlled(kind) == nil {
+// repository and the first eight characters of its ID. It is empty for a
+// launch that can't have remote control (LaunchesRemote), so an executor older
+// than the launch's field still takes its sessions.
+func RemoteName(kind NativeKind, repository, sessionID string, asked bool) string {
+	if !LaunchesRemote(kind, asked) {
 		return ""
 	}
 	kept := strings.Map(func(r rune) rune {
@@ -189,6 +273,23 @@ func RemoteName(kind NativeKind, repository, sessionID string) string {
 		kept = "sproozi"
 	}
 	return kept + " " + sessionID[:min(len(sessionID), 8)]
+}
+
+// remoteHostLimit bounds RemoteHostname, well within a host name's 63 bytes.
+const remoteHostLimit = 40
+
+// RemoteHostname is the host name of a sandbox whose harness gives its vendor
+// the host name as the session's name: name as RemoteName makes it, in the form
+// of a DNS label, such as repository-0a7c5e1e. It is empty for every other
+// launch, whose sandbox keeps its host name.
+func RemoteHostname(kind NativeKind, name string) string {
+	if remote := RemoteControlled(kind); remote == nil || !remote.AtLaunch || !ValidRemoteName(name) {
+		return ""
+	}
+	repository, id, _ := strings.Cut(strings.ToLower(name), " ")
+	repository = strings.NewReplacer(".", "-", "_", "-").Replace(repository)
+	repository = strings.Trim(repository[:min(len(repository), remoteHostLimit-len(id)-1)], "-")
+	return repository + "-" + id
 }
 
 // Bounds of switching off. The harness may tell its vendor that the session

@@ -37,7 +37,7 @@ func remoteService(t *testing.T, ids []string, states ...harness.RemoteStatus) (
 			var all []home.Status
 			for _, id := range ids {
 				all = append(all, home.Status{ID: id, Phase: phaseRunning, Harness: harness.NativeClaude,
-					RemoteName: harness.RemoteName(harness.NativeClaude, "fixture", id)})
+					RemoteName: harness.RemoteName(harness.NativeClaude, "fixture", id, false)})
 			}
 			return home.Response{Sessions: append(all, home.Status{ID: remoteTestID, Phase: "retained"})}
 		case home.ActionRemoteOn:
@@ -116,7 +116,7 @@ func TestRemoteSaysWhyItIsNotOn(t *testing.T) {
 	reasons := map[harness.RemoteReason]string{harness.RemoteReasonHarness: "can't control remotely",
 		harness.RemoteReasonCredential: "Claude Code's own sign-in",
 		harness.RemoteReasonNotOffered: "administrator can turn on",
-		harness.RemoteReasonLaunch:     "sproozi stop 0a7c5e1e",
+		harness.RemoteReasonLaunch:     "\"sproozi resume 0a7c5e1e --remote\"",
 		harness.RemoteReasonTerminal:   "sproozi attach 0a7c5e1e", harness.RemoteReasonRefused: "may not include it",
 		harness.RemoteReasonTimeout: "in time"}
 	cases := map[harness.RemoteStatus]string{{State: harness.RemoteConnecting}: "hasn't connected",
@@ -211,6 +211,46 @@ func TestRemoteOfAClusterSession(t *testing.T) {
 	if code, out, errOut := runCLI(cmdRemote, remoteTestID, "--cluster", "--off"); code != 0 ||
 		!strings.Contains(out, "is off") {
 		t.Errorf("--off exited %d: %s%s", code, out, errOut)
+	}
+}
+
+// A harness that pairs phones is launched for remote control, and each command
+// shows the code it was just given, with where to enter it.
+func TestRemoteOfAHarnessThatPairsPhones(t *testing.T) {
+	quickRemoteControl(t)
+	codes := []string{"AAAA-1111", "BBBB-2222", "CCCC-3333"}
+	given := 0
+	socket, requests := fakeService(t, func(q home.Request) home.Response {
+		if q.Action == home.ActionRemoteOn {
+			given++
+			return home.Response{RemoteControl: &harness.RemoteStatus{State: harness.RemoteOn, Pairing: &harness.RemotePairing{
+				Code: codes[given-1], Scan: "0410", Expires: time.Now().Add(10 * time.Minute)}}}
+		}
+		return home.Response{Status: &home.Status{ID: q.ID, Phase: phaseRunning, Harness: harness.NativeCodex}}
+	})
+	for i, args := range [][]string{{cmdRun, testutil.PrivateDir(t), "--remote"}, {cmdResume, firstRunning, "--remote"},
+		{cmdRemote, firstRunning}} {
+		code, out, errOut := runCLI(append(args, testSocketFlag, socket)...)
+		if code != 0 || !strings.Contains(out, "\n  "+codes[i]+"\n") || !strings.Contains(out, "Pair new device") ||
+			!strings.Contains(out, "A paired phone shows it") || !strings.Contains(out, "expires at ") {
+			t.Errorf("%v exited %d: %q %q", args, code, out, errOut)
+		}
+	}
+	for _, r := range *requests {
+		if launch := r.Action == home.ActionStart || r.Action == home.ActionResume; r.RemoteControl != launch {
+			t.Errorf("%s asks for remote control: %v", r.Action, r.RemoteControl)
+		}
+	}
+	c := controlled{id: firstRunning, kind: harness.NativeCodex, command: func(name string) string { return name }}
+	on := harness.RemoteStatus{State: harness.RemoteOn}
+	if text, scan := remoteOpens(c, on, time.Now()); scan != "" || !strings.Contains(text, "No pairing code came") {
+		t.Errorf("without a code: %q %q", text, scan)
+	}
+	now := time.Now()
+	on.Pairing = &harness.RemotePairing{Code: "AAAA-1111", Scan: "0410", Expires: now}
+	if text, scan := remoteOpens(c, on, now); scan != "https://chatgpt.com/codex/pair?pairing_code=0410" ||
+		!strings.Contains(text, "has expired") {
+		t.Errorf("an expired code: %q %q", text, scan)
 	}
 }
 

@@ -2,6 +2,8 @@ package home
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -51,17 +53,22 @@ func TestRemoteControlOfARunningSession(t *testing.T) {
 	}
 }
 
-// Only a harness with remote control is launched with the name that its
-// vendor lists: an older cluster executor refuses a launch that has one.
+// Only an execution that can have remote control is launched with the name
+// that its vendor lists: one of a harness with remote control, and, where that
+// needs its own launch, only when the person asked for it.
 func TestOnlyARemoteControlledLaunchIsNamed(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []harness.NativeKind{harness.NativeCodex, harness.NativeClaude} {
-		t.Run(string(kind), func(t *testing.T) {
+	for _, tc := range []struct {
+		kind  harness.NativeKind
+		asked bool
+	}{{harness.NativeCodex, false}, {harness.NativeCodex, true}, {harness.NativeClaude, false}, {harness.NativeClaude, true}} {
+		kind := tc.kind
+		t.Run(fmt.Sprintf("%s asked %v", kind, tc.asked), func(t *testing.T) {
 			t.Parallel()
 			s, _, _, repo := testService(t)
 			s.config.Local.Harness, s.stacks[0].config.Harness = kind, kind
 			id := uuid.NewString()
-			if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
+			if _, err := s.StartWithMaxDuration(t.Context(), id, uuid.NewString(), repo, "", nil, nil, "", "", tc.asked); err != nil {
 				t.Fatal(err)
 			}
 			r, err := s.coordinator.Inspect(id)
@@ -70,11 +77,19 @@ func TestOnlyARemoteControlledLaunchIsNamed(t *testing.T) {
 			}
 			l := *r.Operations[0].Launch
 			named := strings.HasSuffix(l.RemoteName, " "+id[:8]) && harness.ValidRemoteName(l.RemoteName)
-			if l.Harness != kind || named != (harness.RemoteControlled(kind) != nil) || !named && l.RemoteName != "" {
+			if l.Harness != kind || named != harness.LaunchesRemote(kind, tc.asked) || !named && l.RemoteName != "" {
 				t.Fatalf("%s is named %q", l.Harness, l.RemoteName)
 			}
-			if name := (localSession{ID: id, Committed: session.Stopped{Launch: l}}).remoteName(); name != l.RemoteName {
-				t.Fatalf("its resume is named %q", name)
+			// A resume is asked again, and keeps the repository in the name.
+			c, err := s.readCatalog(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Committed = session.Stopped{Launch: l}
+			for _, asked := range []bool{false, true} {
+				if name := c.remoteName(asked); name != harness.RemoteName(kind, filepath.Base(repo), id, asked) {
+					t.Fatalf("its resume, asked %v, is named %q", asked, name)
+				}
 			}
 			if listed, err := s.Sessions(work.SessionQuery{}); err != nil || len(listed) != 1 || listed[0].RemoteName != l.RemoteName {
 				t.Fatalf("listed as %+v, %v", listed, err)

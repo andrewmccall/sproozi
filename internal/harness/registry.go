@@ -260,6 +260,9 @@ var registry = []Harness{
 		KeyEnv: nativeOpenAIKey, RunKeyEnv: nativeOpenAIKey, RefusedFlags: codexControlled, ReservedEnv: []string{"CODEX_HOME"},
 		ModelFlag: codexModelFlag, ConfigOverride: codexConfigOverride,
 		RemoteExecutor: true, TakesTask: true, Default: true, KeyOptions: codexKeyOptions, SignInOptions: []string{codexTrust},
+		Remote: &RemoteControl{App: "the ChatGPT app", SignIn: "choose \"Sign in with Device Code\" and follow its steps",
+			AtLaunch: true, Pairing: &RemotePairingForm{Code: codexPairingCode, Scan: codexPairingScan,
+				Address: codexPairingAddress, Steps: "in the ChatGPT app, open Codex, then Settings, then Pair new device"}},
 		CaptureState: captureCodex,
 		SignInChoices: []SignInChoice{
 			{Label: "An OpenAI API key, held by the gateway", Answer: AnswerKey},

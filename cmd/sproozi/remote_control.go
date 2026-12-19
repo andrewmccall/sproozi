@@ -103,7 +103,7 @@ func (q *options) controlRemotely(ctx context.Context, c controlled) error {
 	}
 	if status.State == harness.RemoteSignIn && !q.json && !q.detach && q.interactive() {
 		_, _ = fmt.Fprintf(plainStderr(), "%s isn't signed in in this session yet. Opening its terminal: %s. "+
-			"Remote control comes on by itself after that. Then press Ctrl-] to leave the terminal and see the link; "+
+			"Remote control comes on by itself after that. Then press Ctrl-] to leave the terminal and see how to open it; "+
 			"the session keeps running.\n", harness.NativeDisplayName(c.kind), harness.RemoteControlled(c.kind).SignIn)
 		if err = c.attach(ctx); err != nil {
 			return err
@@ -123,18 +123,44 @@ func (q *options) controlRemotely(ctx context.Context, c controlled) error {
 	if q.json {
 		return nil
 	}
-	if _, err = fmt.Fprintf(q.plain(), "Remote control is on for session %s. Open it in %s:\n  %s\n", c.id,
-		harness.RemoteControlled(c.kind).App, status.Link); err != nil {
+	text, scan := remoteOpens(c, status, time.Now())
+	if _, err = fmt.Fprint(q.plain(), text); err != nil {
 		return err
 	}
-	if out, ok := q.out.(*os.File); ok && term.IsTerminal(int(out.Fd())) {
-		if err = printQR(out, status.Link); err != nil {
+	if out, ok := q.out.(*os.File); ok && scan != "" && term.IsTerminal(int(out.Fd())) {
+		if err = printQR(out, scan); err != nil {
 			return err
 		}
 	}
 	_, err = fmt.Fprintf(q.plain(), "Open its terminal with: %s    Switch remote control off with: %s --off\n",
 		c.command(cmdAttach), c.command(cmdRemote))
 	return err
+}
+
+// remoteOpens says how the person opens c, which is on, from their phone, and
+// returns the address that a QR code holds, if any.
+func remoteOpens(c controlled, status harness.RemoteStatus, now time.Time) (text, scan string) {
+	remote := harness.RemoteControlled(c.kind)
+	text = fmt.Sprintf("Remote control is on for session %s. ", c.id)
+	if status.Link != "" {
+		return text + fmt.Sprintf("Open it in %s:\n  %s\n", remote.App, status.Link), status.Link
+	}
+	text += fmt.Sprintf("A paired phone shows it in %s.\n", remote.App)
+	if status.Pairing == nil {
+		return text + fmt.Sprintf("No pairing code came for another phone; for one, try again with \"%s\".\n",
+			c.command(cmdRemote)), ""
+	}
+	expires := "has expired"
+	if left := status.Pairing.Expires.Sub(now); left > 0 {
+		expires = fmt.Sprintf("expires at %s", status.Pairing.Expires.Local().Format("15:04"))
+	}
+	scan = remote.Pairing.ScanAddress(status.Pairing)
+	enter := "enter this code"
+	if scan != "" {
+		enter = "scan the QR code or enter this code"
+	}
+	return text + fmt.Sprintf("To pair another phone, %s, and %s, which %s:\n  %s\n", remote.Pairing.Steps, enter, expires,
+		status.Pairing.Code), scan
 }
 
 // refuseRemote refuses run and resume --remote before anything starts for an
@@ -190,7 +216,7 @@ func remoteProblem(c controlled, status harness.RemoteStatus) string {
 		return ""
 	case harness.RemoteSignIn:
 		return fmt.Sprintf("session %s is running, but %s isn't signed in in it, so remote control isn't on yet; "+
-			"run \"%s\" in a terminal and %s: remote control comes on by itself, and \"%s\" shows the link", c.id, name,
+			"run \"%s\" in a terminal and %s: remote control comes on by itself, and \"%s\" shows how to open it", c.id, name,
 			c.command(cmdAttach), harness.RemoteControlled(c.kind).SignIn, c.command(cmdRemote))
 	case harness.RemoteConnecting:
 		return fmt.Sprintf("session %s is running, but %s hasn't connected remote control yet. It may be waiting for "+
@@ -209,7 +235,7 @@ func remoteProblem(c controlled, status harness.RemoteStatus) string {
 			"executor's configuration (docs/reference/cluster-executors.md)"
 	case harness.RemoteReasonLaunch:
 		return fmt.Sprintf("session %s started without remote control; stop it with \"%s\" and continue it with "+
-			"\"%s\", then %s", c.id, c.command(cmdStop), c.command(cmdResume), retry)
+			"\"%s --remote\"", c.id, c.command(cmdStop), c.command(cmdResume))
 	case harness.RemoteReasonTerminal:
 		return fmt.Sprintf("session %s is running, but its terminal wasn't at %s's prompt, so remote control isn't "+
 			"on; %s", c.id, name, look)

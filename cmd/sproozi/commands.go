@@ -95,8 +95,8 @@ var commands = []command{
 		about: "Start an agent on a copy of the Git repository at PATH, in an isolated container, and connect\n" +
 			"your terminal to it. PATH defaults to the current directory. Arguments after -- go to the\n" +
 			"agent program unchanged, for example: sproozi run -- --model gpt-5.\n\n" +
-			"With --remote, switch on remote control once the agent runs, print its link and leave the\n" +
-			"session running; \"sproozi help remote\" explains it.\n\n" +
+			"With --remote, switch on remote control once the agent runs, show how to open it and leave\n" +
+			"the session running; \"sproozi help remote\" explains it.\n\n" +
 			deadlineHelp + "\n\n" +
 			"With --cluster, start the session in a Kubernetes cluster instead and connect to it. It\n" +
 			"belongs to --repository or --project and starts from that approved repository, or from\n" +
@@ -119,9 +119,11 @@ var commands = []command{
 		flags:   []string{"allow-clipboard", "cluster", "context", "namespace", "root"}, hiddenFlags: sessionPlumbing(false)},
 	{name: cmdRemote, operands: "[ID]", group: groupSessions, session: true, optionalID: true,
 		summary: "Control a running session from your phone or browser",
-		about: "Switch on a running session's remote control, and print the link and QR code that open it in\n" +
-			"its vendor's own app. Run it again to see the link. Without ID it takes the only running\n" +
-			"session, or asks which. The session and its terminal keep running; \"sproozi attach\" opens it.\n\n" +
+		about: "Switch on a running session's remote control, and print the link, or the code that pairs a\n" +
+			"phone, and the QR code that open it in its vendor's own app. Run it again to see them. Without\n" +
+			"ID it takes the only running session, or asks which. The session and its terminal keep running;\n" +
+			"\"sproozi attach\" opens it. Some agents must be started for it, with \"sproozi run --remote\" or\n" +
+			"\"sproozi resume ID --remote\"; this command says so.\n\n" +
 			"The conversation then also goes to the vendor's remote-control service, and anyone signed in\n" +
 			"to the same account can prompt the agent. It needs an agent that signs in to its own\n" +
 			"account, and stays on until --off or until the session stops. A resumed or moved session\n" +
@@ -230,7 +232,7 @@ var flagSpecs = map[string]flagSpec{
 	"harness": {value: "NAME",
 		help: "agent to run: " + harness.ManagedKindList() + " (default: the first one set up)"},
 	"detach":          {short: "d", help: "start without connecting your terminal"},
-	"remote":          {help: "switch on remote control, print its link and leave the session running"},
+	"remote":          {help: "switch on remote control, show how to open it and leave the session running"},
 	"off":             {help: "switch remote control off; the session keeps running"},
 	"allow-clipboard": {help: "let the untrusted agent set your clipboard through the terminal; it can never read it"},
 	"include-ignored": {value: "PATH", help: "also copy this Git-ignored file into the session; repeatable"},
