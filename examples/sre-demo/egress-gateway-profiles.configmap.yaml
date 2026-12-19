@@ -1,9 +1,10 @@
 # Optional example, not listed in kustomization.yaml. The install creates an
 # empty sproozi-egress-gateway-profiles ConfigMap; applying this file replaces
-# it with two named profiles. Restart the gateway afterwards
+# it with one named profile. Restart the gateway afterwards
 # (kubectl rollout restart deployment/sproozi-gateway -n sproozi-system), and
 # list a profile in both the AgentPolicy and the AgentTemplate egressProfiles
-# before a run can use it.
+# before a run can use it. Python packages need the packages.install capability,
+# not a profile: the gateway reserves pypi.org and files.pythonhosted.org for it.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,9 +16,5 @@ data:
       "go-modules": [
         { "scheme": "https", "host": "proxy.golang.org", "port": 443 },
         { "scheme": "https", "host": "sum.golang.org", "port": 443 }
-      ],
-      "pypi": [
-        { "scheme": "https", "host": "pypi.org", "port": 443 },
-        { "scheme": "https", "host": "files.pythonhosted.org", "port": 443 }
       ]
     }

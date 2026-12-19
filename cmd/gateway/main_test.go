@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -9,11 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -43,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/yaml"
 )
 
 func TestGatewaySchemeSupportsRunIdentityAndBudgetObjects(t *testing.T) {
@@ -466,6 +471,78 @@ func TestConfiguredDestinationRoutesAndSemanticPrecedence(t *testing.T) {
 	}
 	if routes.Allows("api.github.com:443") {
 		t.Fatal("disabled semantic service fell back to weaker egress")
+	}
+}
+
+// A profile destination that a built-in service or a registered MCP server
+// owns creates no route. An installation that has one keeps starting, as it
+// did before, and its log names the destination, the profile and what to grant
+// instead.
+func TestProfileDestinationsWithoutARouteAreLoggedAtStartup(t *testing.T) {
+	validGatewayEnvironment(t)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	cfg, err := loadStartupConfig()
+	if err != nil {
+		t.Fatalf("a profile that creates no route stopped the gateway: %v", err)
+	}
+	for _, want := range []string{"pypi.org:443", `"pypi"`, "packages.install"} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("startup log %q does not name %s", logged.String(), want)
+		}
+	}
+	cfg.mcpRegistry, err = mcpgateway.LoadRegistry([]byte(`{"servers":{"docs":{"url":"https://mcp.example/mcp"}}}`), testutil.PrivateDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.profiles, err = destination.LoadProfileStore([]byte(`{
+  "b": [{"scheme":"https","host":"api.github.com","port":443},{"scheme":"https","host":"registry.example","port":443}],
+  "a": [{"scheme":"https","host":"api.github.com","port":443},{"scheme":"https","host":"mcp.example","port":443}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Join(unroutedDestinations(cfg), "\n")
+	for _, want := range []string{`api.github.com:443 in egress profile "a", "b"`, "github.pull_request",
+		`mcp.example:443 in egress profile "a"`, "mcp.<name>"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("%q does not name %s", lines, want)
+		}
+	}
+	if strings.Contains(lines, "registry.example") {
+		t.Errorf("%q names a destination that has a route", lines)
+	}
+	cfg.enabled = map[api.CapabilityKind]bool{api.CapabilityGitHubPullRequest: true}
+	if lines := unroutedDestinations(cfg); len(lines) != 0 {
+		t.Errorf("without network.egress no profile creates a route, yet logged %q", lines)
+	}
+}
+
+// Every destination of the shipped example profiles creates a route.
+func TestExampleEgressProfilesCreateTheirRoutes(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "sre-demo", "egress-gateway-profiles.configmap.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var configMap corev1.ConfigMap
+	if err := yaml.Unmarshal(raw, &configMap); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := destination.LoadProfileStore([]byte(configMap.Data["profiles.json"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profiles.Destinations()) == 0 {
+		t.Fatal("the example has no destinations")
+	}
+	cfg := &startupConfig{host: defaultHost,
+		enabled: map[api.CapabilityKind]bool{api.CapabilityNetworkEgress: true}, profiles: profiles}
+	routes := composeDispatcher(cfg,
+		map[api.CapabilityKind]http.Handler{api.CapabilityNetworkEgress: http.NotFoundHandler()}, nil, nil)
+	for _, dest := range profiles.Destinations() {
+		if authority := net.JoinHostPort(dest.Host, strconv.Itoa(dest.Port)); !routes.Allows(authority) {
+			t.Errorf("example destination %s has no route", authority)
+		}
 	}
 }
 
