@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -177,6 +178,27 @@ func TestQuiesceNativeKeepsTheConversationTheVisitMovedTo(t *testing.T) {
 	status = `"threadId":"../elsewhere"`
 	if _, err = QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind); err == nil {
 		t.Fatal("a thread that is no UUID was accepted")
+	}
+}
+
+// An agent image of v0.3.2 names a resumed visit's conversation in every reply,
+// at once, and only its quiesce waits for the turn. Nothing new is bound.
+func TestQuiesceNativeStopsAV032Image(t *testing.T) {
+	const thread = "12345678-1234-1234-1234-123456789abc"
+	quiesced := `{"op":"quiesce","state":"stopping","waiting":"the current Codex turn to complete"}`
+	control := func(_ context.Context, op NativeOp) ([]byte, error) {
+		if op == NativeQuiesce {
+			return []byte(quiesced), nil
+		}
+		return fmt.Appendf(nil, `{"op":%q,"state":"stopping","threadId":%q}`, op, thread), nil
+	}
+	bind := func(context.Context, string) error { return errors.New("bound again") }
+	if _, err := QuiesceNative(t.Context(), control, thread, time.Now().Add(time.Minute), bind); !errors.Is(err, ErrNativeTurnPending) {
+		t.Fatalf("during a turn: %v", err)
+	}
+	quiesced = `{"op":"quiesce","state":"stopped","threadId":"` + thread + `","turnId":"turn"}`
+	if got, err := QuiesceNative(t.Context(), control, thread, time.Now().Add(time.Minute), bind); err != nil || got != thread {
+		t.Fatalf("after it: %q, %v", got, err)
 	}
 }
 

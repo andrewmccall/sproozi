@@ -125,7 +125,7 @@ configured > activate > activate
   then state active, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, harness running, input open, login running, store unchanged
 
 configured > activate > gate
-  reply {"op":"gate","state":"stopping"}
+  reply {"op":"gate","state":"stopping","threadId":"01234567-89ab-cdef-0123-456789abcdef"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > status
@@ -207,7 +207,7 @@ configured > activate > gate > activate
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > gate
-  reply {"op":"gate","state":"stopping"}
+  reply {"op":"gate","state":"stopping","threadId":"01234567-89ab-cdef-0123-456789abcdef"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > status
@@ -551,7 +551,7 @@ configured > activate > activate
   then state active, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, harness running, input open, login running, store unchanged
 
 configured > activate > gate
-  reply {"op":"gate","state":"stopping"}
+  reply {"op":"gate","state":"stopping","threadId":"01234567-89ab-cdef-0123-456789abcdef"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > status
@@ -664,7 +664,7 @@ configured > activate > gate > activate
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > gate
-  reply {"op":"gate","state":"stopping"}
+  reply {"op":"gate","state":"stopping","threadId":"01234567-89ab-cdef-0123-456789abcdef"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > status
@@ -2326,7 +2326,7 @@ configured > activate > activate
   then state active, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, harness running, input open, login running, store unchanged
 
 configured > activate > gate
-  reply {"op":"gate","state":"stopping"}
+  reply {"op":"gate","state":"stopping","threadId":"01234567-89ab-cdef-0123-456789abcdef"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > status
@@ -2440,7 +2440,7 @@ configured > activate > gate > activate
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > gate
-  reply {"op":"gate","state":"stopping"}
+  reply {"op":"gate","state":"stopping","threadId":"01234567-89ab-cdef-0123-456789abcdef"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > status
@@ -3559,7 +3559,7 @@ configured > activate > activate
   then state active, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, harness running, input open, login running, store unchanged
 
 configured > activate > gate
-  reply {"op":"gate","state":"stopping"}
+  reply {"op":"gate","state":"stopping","threadId":"01234567-89ab-cdef-0123-456789abcdef"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > status
@@ -3673,7 +3673,7 @@ configured > activate > gate > activate
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > gate
-  reply {"op":"gate","state":"stopping"}
+  reply {"op":"gate","state":"stopping","threadId":"01234567-89ab-cdef-0123-456789abcdef"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > status
@@ -4706,7 +4706,7 @@ configured > activate > activate
   then state active, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, harness running, input open, login running, store unchanged
 
 configured > activate > gate
-  reply {"op":"gate","state":"stopping"}
+  reply {"op":"gate","state":"stopping","threadId":"01234567-89ab-cdef-0123-456789abcdef"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > status
@@ -4736,7 +4736,7 @@ configured > activate > gate > activate
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > gate
-  reply {"op":"gate","state":"stopping"}
+  reply {"op":"gate","state":"stopping","threadId":"01234567-89ab-cdef-0123-456789abcdef"}
   then state stopping, thread 01234567-89ab-cdef-0123-456789abcdef, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > gate > status

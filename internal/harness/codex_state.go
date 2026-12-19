@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -72,8 +73,12 @@ func ReadCodexState(home, threadID string, maxBytes int64) (CodexState, error) {
 	if err != nil {
 		return CodexState{}, err
 	}
-	state := CodexState{ThreadID: threadID}
+	state, seen := CodexState{ThreadID: threadID}, map[string]bool{}
 	for next, left := threadID, maxBytes; next != ""; {
+		if seen[next] {
+			return CodexState{}, refusedState(fmt.Errorf("native conversation repeats a thread it continues"))
+		}
+		seen[next] = true
 		if len(state.Bases) == codexMaxBases {
 			return CodexState{}, refusedState(fmt.Errorf("native conversation has too many forks"))
 		}
@@ -96,7 +101,7 @@ func ReadCodexState(home, threadID string, maxBytes int64) (CodexState, error) {
 func readCodexRollout(home string, rollouts []CodexRollout, threadID string, maxBytes int64) (string, []byte, error) {
 	var found string
 	for _, rollout := range rollouts {
-		if !strings.HasSuffix(rollout.Path, "-"+threadID+".jsonl") {
+		if rollout.ThreadID != threadID {
 			continue
 		}
 		if found != "" {
@@ -166,7 +171,9 @@ func codexMetaOf(data []byte) codexThreadMeta {
 type CodexThreadKind int
 
 const (
-	// CodexPerson: a conversation a person opened in Codex's terminal.
+	// CodexPerson: a conversation a person opened, in Codex's terminal or
+	// through its app server, as with remote control. The app server marks
+	// those of its clients "vscode".
 	CodexPerson CodexThreadKind = iota
 	// CodexSubagent: a thread Codex itself started for another one.
 	CodexSubagent
@@ -179,7 +186,7 @@ func (m codexThreadMeta) kind() CodexThreadKind {
 	switch {
 	case len(m.Source) != 0 && json.Unmarshal(m.Source, &source) != nil, m.ThreadSource == "subagent":
 		return CodexSubagent
-	case (source == "" || source == "cli") && (m.ThreadSource == "" || m.ThreadSource == "user"):
+	case (source == "" || source == "cli" || source == "vscode") && (m.ThreadSource == "" || m.ThreadSource == "user"):
 		return CodexPerson
 	}
 	return CodexOther
@@ -190,26 +197,40 @@ type CodexRollout struct {
 	ThreadID string
 	// Path is relative to the home, with slashes.
 	Path    string
-	Kind    CodexThreadKind
 	Written time.Time
 }
 
-// codexMetaMaxBytes bounds a rollout's first row, which holds the base
-// instructions.
-const codexMetaMaxBytes = 4 << 20
+// ErrCodexThreads reports a Codex home with more threads than a stop checks.
+var ErrCodexThreads = errors.New("codex home holds more threads than can be checked")
 
-// CodexRollouts lists the rollouts of a Codex home. One whose first row is
-// not there yet has no ThreadID.
+// codexMaxRollouts bounds how many files of a Codex home are listed; tests
+// replace it. The home starts each visit with one conversation, so people
+// don't come near it.
+var codexMaxRollouts = 20000
+
+// CodexRollouts lists the rollouts of a Codex home by their names, the one
+// written last first, without reading them. It leaves out any other file.
 func CodexRollouts(home string) ([]CodexRollout, error) {
 	var rollouts []CodexRollout
+	files := 0
 	err := filepath.WalkDir(filepath.Join(home, "sessions"), func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return stateFileError(walkErr)
 		}
+		if files++; files > codexMaxRollouts {
+			return ErrCodexThreads
+		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return refusedState(fmt.Errorf("native session symlinks are unsupported"))
 		}
-		if entry.IsDir() || filepath.Ext(name) != ".jsonl" {
+		relative, err := filepath.Rel(home, name)
+		if err != nil {
+			return err
+		}
+		relative = filepath.ToSlash(relative)
+		stem := strings.TrimSuffix(path.Base(relative), ".jsonl")
+		thread := stem[max(0, len(stem)-codexThreadIDLength):]
+		if entry.IsDir() || !codexRolloutPath.MatchString(relative) || !codexThreadID.MatchString(thread) {
 			return nil
 		}
 		if !entry.Type().IsRegular() {
@@ -219,22 +240,94 @@ func CodexRollouts(home string) ([]CodexRollout, error) {
 		if err != nil {
 			return stateFileError(err)
 		}
-		relative, err := filepath.Rel(home, name)
-		if err != nil {
-			return err
-		}
-		file, err := os.Open(name)
-		if err != nil {
-			return stateFileError(err)
-		}
-		line, _ := bufio.NewReader(io.LimitReader(file, codexMetaMaxBytes)).ReadBytes('\n')
-		_ = file.Close()
-		meta := codexMetaOf(line)
-		rollouts = append(rollouts, CodexRollout{ThreadID: meta.ID, Path: filepath.ToSlash(relative),
-			Kind: meta.kind(), Written: info.ModTime()})
+		rollouts = append(rollouts, CodexRollout{ThreadID: thread, Path: relative, Written: info.ModTime()})
 		return nil
 	})
+	slices.SortStableFunc(rollouts, func(a, b CodexRollout) int { return b.Written.Compare(a.Written) })
 	return rollouts, err
+}
+
+const codexThreadIDLength = len("00000000-0000-0000-0000-000000000000")
+
+// codexMetaMaxBytes bounds a rollout's first row, which holds the base
+// instructions: about 22 KiB.
+const codexMetaMaxBytes = 1 << 20
+
+// ReadCodexThreadKind reads who started a rollout's thread from its first row,
+// and how many bytes that took. known is false while that row is incomplete.
+func ReadCodexThreadKind(home string, rollout CodexRollout) (kind CodexThreadKind, known bool, read int, err error) {
+	file, err := os.Open(filepath.Join(home, filepath.FromSlash(rollout.Path)))
+	if err != nil {
+		return 0, false, 0, stateFileError(err)
+	}
+	defer func() { _ = file.Close() }()
+	line, err := bufio.NewReader(io.LimitReader(file, codexMetaMaxBytes)).ReadBytes('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, false, 0, stateFileError(err)
+	}
+	if err != nil {
+		return 0, false, len(line), nil
+	}
+	meta := codexMetaOf(line)
+	if meta.ID != rollout.ThreadID {
+		return CodexOther, true, len(line), nil
+	}
+	return meta.kind(), true, len(line), nil
+}
+
+// codexTailBytes is how much of a rollout's end shows how its last turn went:
+// the row that ends a turn is the last or close to it.
+const codexTailBytes = 64 << 10
+
+// CodexThreadInTurn reports that a thread's last turn has not ended, or that
+// its rollout doesn't show it has.
+func CodexThreadInTurn(home string, rollout CodexRollout, maxBytes int64) (bool, error) {
+	file, err := os.Open(filepath.Join(home, filepath.FromSlash(rollout.Path)))
+	if err != nil {
+		return false, stateFileError(err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return false, stateFileError(err)
+	}
+	for _, size := range []int64{codexTailBytes, maxBytes} {
+		from := max(0, info.Size()-size)
+		data, err := io.ReadAll(io.NewSectionReader(file, from, size))
+		if err != nil {
+			return false, stateFileError(err)
+		}
+		if from > 0 {
+			_, data, _ = bytes.Cut(data, []byte{'\n'})
+		}
+		if seen, running := codexTailInTurn(data); seen || from == 0 {
+			return running, nil
+		}
+	}
+	return true, nil
+}
+
+// codexTailInTurn reports whether rows, the end of a rollout, start or end a
+// turn, and whether the last turn is still running after them.
+func codexTailInTurn(rows []byte) (seen, running bool) {
+	for line := range bytes.SplitSeq(rows, []byte{'\n'}) {
+		var row struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Type string `json:"type"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(line, &row) != nil || row.Type != codexEvent {
+			continue
+		}
+		switch row.Payload.Type {
+		case codexTurnStarted:
+			seen, running = true, true
+		case codexTurnComplete, codexTurnAborted:
+			seen, running = true, false
+		}
+	}
+	return seen, running
 }
 
 // captureCodex is Codex's Harness.CaptureState; Codex finds its rollout by
@@ -298,8 +391,14 @@ func (s CodexState) ValidateContinuity(instructionDigest string, maxBytes int64)
 	return ValidateCodexContinuity(s, instructionDigest, maxBytes)
 }
 
-// codexEvent is the rollout row type of Codex's events.
-const codexEvent = "event_msg"
+// codexEvent is the rollout row type of Codex's events, and the others are the
+// events that start and end a turn.
+const (
+	codexEvent        = "event_msg"
+	codexTurnStarted  = "task_started"
+	codexTurnComplete = "task_complete"
+	codexTurnAborted  = "turn_aborted"
+)
 
 // FinalText is the last last_agent_message a task_complete event without an
 // error carries: a turn that failed gave no answer, nor did a compaction or a
@@ -322,7 +421,7 @@ func (s CodexState) FinalText(maxBytes int64) (string, error) {
 				Error json.RawMessage `json:"error"`
 			} `json:"payload"`
 		}
-		if json.Unmarshal(line, &row) == nil && row.Type == codexEvent && row.Payload.Type == "task_complete" &&
+		if json.Unmarshal(line, &row) == nil && row.Type == codexEvent && row.Payload.Type == codexTurnComplete &&
 			!codexTurnFailed(row.Payload.Error) {
 			text = cmp.Or(row.Payload.Last, text)
 		}
@@ -413,13 +512,13 @@ func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string
 		}
 		// An end that doesn't name the running turn proves no end of it.
 		switch value.Type {
-		case "task_started":
+		case codexTurnStarted:
 			turn, ended, completed = value.Turn, false, false
-		case "task_complete":
+		case codexTurnComplete:
 			if turn != "" && value.Turn == turn {
 				ended, completed = true, !codexTurnFailed(value.Error)
 			}
-		case "turn_aborted":
+		case codexTurnAborted:
 			if turn != "" && value.Turn == turn {
 				ended, completed = true, false
 			}
