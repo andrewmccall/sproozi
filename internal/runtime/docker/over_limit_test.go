@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -151,4 +153,59 @@ func TestPrepareRefusesACheckpointOverTheLimitByName(t *testing.T) {
 	if !errors.Is(err, session.ErrStartRefused) || !strings.Contains(err.Error(), "local.maxCheckpointBytes") {
 		t.Fatalf("prepare: %v", err)
 	}
+}
+
+// A stop saves the work although the placement is full, because its agent has
+// ended. The next visit is refused, naming the setting.
+func TestAFullPlacementKeepsNoVisitFromStopping(t *testing.T) {
+	t.Parallel()
+	data, dir := fixtureArtifact(t), testutil.PrivateDir(t)
+	f := newFakeDocker()
+	f.capture = data
+	p := openFixture(t, dir, f, &fakeAuthority{engine: f})
+	l := fixtureLaunch(t, data)
+	i, err := p.Prepare(t.Context(), l, data)
+	if err == nil {
+		err = p.Activate(t.Context(), l, i)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = testutil.WriteFile(filepath.Join(dir, "padding"), make([]byte, fixtureConfig().RetainedBytes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := p.Stop(t.Context(), l, i)
+	if err != nil || !bytes.Equal(stopped.Checkpoint, data) {
+		t.Fatalf("stop: digest %q: %v", stopped.CheckpointDigest, err)
+	}
+	next := fixtureLaunch(t, data)
+	next.OperationID, next.AllocationID, next.Epoch = "20000000-0000-4000-8000-00000000000a",
+		"30000000-0000-4000-8000-00000000000a", l.Epoch+1
+	if _, err = p.Prepare(t.Context(), next, data); !errors.Is(err, session.ErrStartRefused) ||
+		!strings.Contains(err.Error(), "local.retainedBytes") {
+		t.Fatalf("prepare: %v", err)
+	}
+}
+
+func TestADamagedStorageLimitsFileIsNamed(t *testing.T) {
+	t.Parallel()
+	dir, f := testutil.PrivateDir(t), newFakeDocker()
+	a := &fakeAuthority{engine: f}
+	if err := openFixture(t, dir, f, a).Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, storageLimitsFile)
+	if err := testutil.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raised := fixtureConfig()
+	raised.MaxCheckpointBytes = 4 << 20
+	if _, err := OpenPlacement(dir, &Engine{execute: f.run}, raised, a); err == nil || !strings.Contains(err.Error(), path) ||
+		!strings.Contains(err.Error(), "local.maxCheckpointBytes") {
+		t.Fatalf("open: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	openFixtureWith(t, dir, f, a, raised)
 }

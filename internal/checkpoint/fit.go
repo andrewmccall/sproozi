@@ -70,6 +70,9 @@ func Check(ctx context.Context, s Selection, limit, most int64) (Fit, error) {
 	case err == nil:
 		return FitSaves, nil
 	case errors.Is(err, workspace.ErrNoRoom):
+		if s.tooLargeWithoutGit(ctx, most) {
+			return FitTooLarge, nil
+		}
 		return FitNoRoom, nil
 	case !errors.Is(err, ErrStateRefused):
 		return "", err
@@ -137,11 +140,27 @@ func (s Selection) copies(limit int64) (bool, error) {
 // work too large that fits, never the reverse, because it counts objects that a
 // capture leaves out (workspace.MeasureStopped).
 func (s Selection) estimate(ctx context.Context, state, limit int64) error {
-	files, err := workspace.MeasureStopped(ctx, s.Workspace, s.IncludeIgnored, limit)
-	if errors.Is(err, workspace.ErrByteLimit) || err == nil && encodedSize(state+files) > limit {
+	objects, files, err := workspace.MeasureStopped(ctx, s.Workspace, s.IncludeIgnored, limit)
+	if errors.Is(err, workspace.ErrByteLimit) || err == nil && encodedSize(state+objects+files) > limit {
 		return RefuseState(errArtifactTooLarge)
 	}
 	return err
+}
+
+// tooLargeWithoutGit reports that the conversation and the working files alone
+// are over limit, so making room for Git's objects would save nothing. Those
+// objects don't count, as some of them may be left out.
+func (s Selection) tooLargeWithoutGit(ctx context.Context, limit int64) bool {
+	h, err := harness.Managed(s.Harness)
+	if err != nil {
+		return false
+	}
+	state, err := h.CaptureState(s.Home, s.Workspace, s.Thread, s.Unended, limit)
+	if err != nil {
+		return tooLarge(err)
+	}
+	_, files, err := workspace.MeasureStopped(ctx, s.Workspace, s.IncludeIgnored, limit)
+	return errors.Is(err, workspace.ErrByteLimit) || err == nil && encodedSize(int64(state.Size())+files) > limit
 }
 
 func (s Selection) try(ctx context.Context, limit int64) error {

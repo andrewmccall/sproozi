@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -34,14 +33,8 @@ func TestStopOverTheLimitSavesOnceTheAdministratorRaisesIt(t *testing.T) {
 	if err = p.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// A process that another test forks holds the closed lock until it execs.
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if p, err = Open(raised); err == nil {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatal(err)
-		}
+	if p, err = Open(raised); err != nil {
+		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
 	p.exec = e

@@ -54,6 +54,33 @@ func TestCheckAgreesWithTheCapture(t *testing.T) {
 	}
 }
 
+// Room for Git's objects doesn't help work that is too large without them. The
+// objects alone never decide that, as a capture may leave some of them out.
+func TestWorkTooLargeWithoutGitNeedsNoRoom(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		conversation bool
+		limit        int64
+		want         bool
+	}{
+		"conversation":      {true, 512 << 10, true},
+		"working files":     {false, 512 << 10, true},
+		"only with objects": {false, 1100 << 10, false},
+		"neither":           {false, 64 << 20, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := selection(t, harness.NativeCodex, tc.conversation)
+			if got := s.tooLargeWithoutGit(t.Context(), tc.limit); got != tc.want {
+				t.Errorf("too large: %v", got)
+			}
+			if name == "only with objects" && !tooLarge(s.estimate(t.Context(), 0, tc.limit)) {
+				t.Error("it fits with them too")
+			}
+		})
+	}
+}
+
 func TestCheckFindsADamagedConversation(t *testing.T) {
 	t.Parallel()
 	s := selection(t, harness.NativeCodex, false)

@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -154,11 +156,24 @@ func TestEveryEndingIsToldAsItIs(t *testing.T) {
 			v := newDeadlineVisitIn(t, s, e.First, e.Report())
 			v.p.now = func() time.Time { return v.l.Deadline.Add(e.Past) }
 			v.f.noRoom = s.NoSpace // a check would hold the stop
+			v.fill(t)
 			if e.Crash {
 				v.crash(t)
 			}
 			return v.stop(t)
 		})
+}
+
+// fill puts the placement over its retention limit, which refuses only new visits.
+func (v deadlineVisit) fill(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(v.p.dir, "padding")
+	if err := testutil.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, fixtureConfig().RetainedBytes); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // crash ends the visit's stop once it has decided what to keep, as when the

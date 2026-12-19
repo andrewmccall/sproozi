@@ -541,13 +541,15 @@ To replace the CA, delete the ConfigMap and create it again the same way.
 
 The executor describes itself on request: its placement name, harness and
 `maxCheckpointBytes`. The placement name is the executor's name in session rows
-and commands, whatever the context is called. Its checkpoint limit can be higher or lower than
-the service's `local.maxCheckpointBytes`. A session larger than the executor's
-limit is refused when it is moved there, and stays on this machine: `the session
-holds N MiB, but the cluster executor accepts at most M MiB (its
-maxCheckpointBytes)`. One larger than this machine's limit still starts, stops and
-lists in the cluster; `pull` refuses it and changes nothing there, and `move
---local` stops it with its work kept on this machine. Raise
+and commands, whatever the context is called. Its checkpoint limit can be higher
+or lower than the service's `local.maxCheckpointBytes`. A session larger than
+the executor's limit is refused when it is moved there, and stays on this
+machine: `the session holds N MiB, but the cluster executor accepts at most M
+MiB (its maxCheckpointBytes)`. One larger than this machine's limit still
+starts, stops and lists in the cluster; `pull` refuses it and changes nothing
+there. An executor before 0.4.0 doesn't say how large a session is, so `pull`
+from one with a higher limit than this machine's is refused whatever the size.
+`move --local` stops a larger session with its work kept on this machine. Raise
 `local.maxCheckpointBytes`, then pull or resume it.
 
 ## The CLI's ServiceAccount

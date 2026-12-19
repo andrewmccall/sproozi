@@ -205,6 +205,8 @@ type notThisPull struct {
 
 func (n notThisPull) Info(context.Context, string) (work.View, error) { return work.View{}, nil }
 
+func (n notThisPull) CheckpointLimit(context.Context) (int64, error) { return testLimit, nil }
+
 func (n notThisPull) BeginExport(context.Context, string, string) (work.Export, error) {
 	if n.export == nil {
 		return work.Export{}, claimRefusals["removed"]

@@ -166,6 +166,17 @@ func (c *Client) Close() {
 	}
 }
 
+// CheckpointLimit asks the executor for the limit it has now: the recorded one
+// is from when home last found it.
+func (c *Client) CheckpointLimit(ctx context.Context) (int64, error) {
+	client, err := c.client(ctx)
+	if err != nil {
+		return 0, err
+	}
+	d, err := client.Describe(ctx)
+	return d.MaxCheckpointBytes, c.settle(client, err)
+}
+
 func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (session.Incarnation, error) {
 	p, err := c.client(ctx)
 	if err != nil {
