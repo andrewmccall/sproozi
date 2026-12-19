@@ -377,7 +377,7 @@ func TestClaudeLifecyclePairsMCPToolsLikeForegroundBash(t *testing.T) {
 
 func TestClaudeLifecycleRefusesMalformedMCPAndUnsupportedTools(t *testing.T) {
 	for _, name := range []string{"mcp__", "mcp__sproozi", "mcp__sproozi__", "mcp____diagnose",
-		"mcp__a b__c", "mcp__a__c\n", "Task", "Agent", "TodoWrite", "BashOutput",
+		"mcp__a b__c", "mcp__a__c\n", "Task", "AskUserQuestion", "ScheduleWakeup", "TodoWrite", "BashOutput",
 		"mcp__" + strings.Repeat("s", 300) + "__tool"} {
 		c := claudeLifecycle{}
 		if err := c.accept(claudeHook{Event: claudePromptSubmit}, 1); err != nil {
