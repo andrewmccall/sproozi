@@ -95,7 +95,7 @@ type vendorFixture struct {
 	sizes []int
 	// profile, when set, holds back who is signed in until it closes.
 	profile chan struct{}
-	// noAccount turns the accountAccess setting off.
+	// noAccount denies the account permission.
 	noAccount atomic.Bool
 	// usage are the queries of the usage requests that arrived.
 	usage []string
@@ -798,7 +798,7 @@ func TestStockClaudeRemoteControlRequests(t *testing.T) {
 				"file_uuid": fmt.Sprintf("22222222-2222-4222-8222-22222222222%d", i), "file_name": "photo.png", "is_image": true}}})
 			eventually(t, "the attachment's turn", func() bool { return completedTurns(visit.home) == i+1 })
 			if v.asked(vendorPhoto) != c.image || v.asked("could not be downloaded") != c.missing || v.asked(c.prompt) != 1 {
-				t.Fatalf("account access off %v: the model was asked %q", c.off, v.prompts)
+				t.Fatalf("account permission denied %v: the model was asked %q", c.off, v.prompts)
 			}
 		}
 		v.on.Store(false)
@@ -810,8 +810,8 @@ func TestStockClaudeRemoteControlRequests(t *testing.T) {
 		shown string
 		asked int
 	}{
-		"the plan's usage without remote control": {false, "37%", 1},
-		"the plan's usage without account access": {true, "loadusagedata", 0},
+		"the plan's usage without remote control":         {false, "37%", 1},
+		"the plan's usage without the account permission": {true, "loadusagedata", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v, visit := startRemote(t, true)

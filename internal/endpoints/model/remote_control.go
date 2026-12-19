@@ -51,8 +51,9 @@ type RemoteRoute struct {
 	// Ordinary marks a request that the harness also makes in a session
 	// without remote control. It needs no switch.
 	Ordinary bool
-	// Account marks a request for what the person keeps in their account. It
-	// is also refused while the accountAccess setting is off.
+	// Account marks a request that reads what the person keeps in their
+	// account, which needs the account permission too. One that sends or
+	// changes something never depends on it.
 	Account bool
 	// Body checks the body and returns what is sent; without it, none is.
 	Body remoteShape

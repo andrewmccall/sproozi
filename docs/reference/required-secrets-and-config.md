@@ -135,9 +135,9 @@ See [ChatGPT sign-in failures](../guides/model-provider-auth.md#chatgpt-sign-in-
 Remote control needs no Secret and no gateway setting. A cluster offers it when
 its executor's configuration sets
 [`remoteControl`](cluster-executors.md#remote-control), which is off by
-default, and the harness uses its own sign-in. The same configuration can turn
-off [`accountAccess`](cluster-executors.md#account-access), which is on by
-default.
+default, and the harness uses its own sign-in. The same configuration's
+[`permissions`](cluster-executors.md#permissions) say what an agent with a
+person's own sign-in may read of their account.
 
 ## Gateway environment
 

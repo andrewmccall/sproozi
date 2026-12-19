@@ -290,7 +290,7 @@ records the design.
 While it is on, the agent can also reach the account's other remote sessions;
 [what the agent can do](../guides/remote-control.md#what-the-agent-can-do) says
 how. It can download files from the account, so that your attachments arrive,
-unless [`accountAccess`](local-installation.md#defaults) is `false`.
+unless the [`account` permission](local-installation.md#permissions) is `deny`.
 
 No failure ends the session.
 

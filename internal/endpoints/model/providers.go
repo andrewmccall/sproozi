@@ -184,9 +184,8 @@ type RouteConfig struct {
 	// Remote reports what the execution that holds the grant may use of its
 	// harness's remote control now. Nil serves none of it.
 	Remote func(context.Context, *gateway.ExecutionGrant) RemoteAccess
-	// Account reports whether the execution that holds the grant may use the
-	// account its harness signed in to, beyond the model: the accountAccess
-	// setting. Nil allows none of it.
+	// Account reports whether the execution that holds the grant has the
+	// account permission. Nil denies it.
 	Account func(context.Context, *gateway.ExecutionGrant) bool
 }
 

@@ -390,17 +390,22 @@ allows](security-hardening.md#remote-control-lets-others-prompt-the-agent).
 - A Codex session that was launched with `--remote` has a Pod host name made
   from its repository and session ID, because Codex gives its vendor that name.
 
-### Account access
+### Permissions
 
-A harness that uses a person's own sign-in can reach what they keep in that
-account, as it can outside Sproozi. To limit it to the model, the sign-in and
-remote control, set:
+`permissions` says what a harness that uses a person's own sign-in may do with
+that account beyond the model. Each permission is `allow` or `deny`:
+
+| Permission | Omitted | What it allows |
+| --- | --- | --- |
+| `account` | `allow` | The agent can read the person's files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, other sessions, or anything that sends or changes something |
+
+To limit the agent to the model, its sign-in and remote control, set:
 
 ```json
-"accountAccess": false
+"permissions": {"account": "deny"}
 ```
 
-- Omitted or `true` allows it.
+- The executor refuses a name or a value that it doesn't know.
 - Restart the executor to apply the change. Sessions that already run keep the
   setting they started with; stop and resume them to change it.
 - It has no effect on a harness whose key or token the gateway holds.

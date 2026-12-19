@@ -89,9 +89,9 @@ func TestCodexReadsThePersonsAccountByDefault(t *testing.T) {
 	}
 }
 
-// accountAccess off leaves Codex its start, its model and remote control.
+// Denying the account permission leaves Codex its start, its model and remote control.
 func TestCodexAccountRequestsFollowTheSetting(t *testing.T) {
-	g := newRelayGateway(t, 0, func(c *gatewaydocker.Config) { c.NoAccountAccess = true })
+	g := newRelayGateway(t, 0, func(c *gatewaydocker.Config) { c.Permissions = nil })
 	g.answers("not upgraded")
 	g.set(t, true)
 	for request, body := range codexAccountRequests {

@@ -229,9 +229,8 @@ work for someone else, such as Hermes tasks.
 `remoteControl`, optional and `false` by default, offers
 [remote control](../../docs/reference/cluster-executors.md#remote-control) for
 interactive sessions.
-`accountAccess`, optional and `true` by default, lets a harness that signs in
-itself reach [what the person keeps in that
-account](../../docs/reference/cluster-executors.md#account-access).
+`permissions`, optional, says [what a harness that signs in itself may do with
+the person's account](../../docs/reference/cluster-executors.md#permissions).
 `budgetNamespace` defaults to `sproozi-system`, where the installed gateway
 keeps its BudgetLedger resources. `gatewayUser`, optional,
 is the shared gateway's ServiceAccount user name,

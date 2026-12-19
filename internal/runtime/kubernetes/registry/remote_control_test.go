@@ -3,6 +3,8 @@ package registry
 import (
 	"testing"
 	"time"
+
+	"github.com/andrewmccall/sproozi/internal/harness"
 )
 
 func TestRemoteControlBelongsToTheActiveRegistration(t *testing.T) {
@@ -66,18 +68,18 @@ func TestRemoteControlNeedsARegistrationThatOffersIt(t *testing.T) {
 	}
 }
 
-func TestAccountAccessBelongsToTheActiveRegistration(t *testing.T) {
-	for _, off := range []bool{false, true} {
+func TestAPermissionBelongsToTheActiveRegistration(t *testing.T) {
+	for _, permissions := range [][]harness.Permission{nil, {"another"}, {"another", harness.PermissionAccount}} {
 		s, kube := registry(t, nil)
 		s.now = time.Now
 		q := registration()
-		q.NoAccountAccess, q.OriginalDeadline = off, time.Now().Add(time.Hour)
+		q.Permissions, q.OriginalDeadline = permissions, time.Now().Add(time.Hour)
 		r, err := s.Create(t.Context(), q)
 		if err != nil {
 			t.Fatal(err)
 		}
 		access := func(uid string) bool {
-			return AccountAccess(t.Context(), kube, fixtureNamespace, fixtureRunName, uid)
+			return Permitted(t.Context(), kube, fixtureNamespace, fixtureRunName, uid, harness.PermissionAccount)
 		}
 		if _, err = s.BindRun(t.Context(), r.Reference, fixtureRunUID); err != nil {
 			t.Fatal(err)
@@ -86,13 +88,13 @@ func TestAccountAccessBelongsToTheActiveRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		if access(fixtureRunUID) {
-			t.Fatal("a registration that isn't active has account access")
+			t.Fatal("a registration that isn't active has a permission")
 		}
 		if _, err = s.Activate(t.Context(), r.Reference); err != nil {
 			t.Fatal(err)
 		}
-		if access(fixtureRunUID) == off || access("other-uid") {
-			t.Fatalf("turned off %v: access %v, another run's %v", off, access(fixtureRunUID), access("other-uid"))
+		if access(fixtureRunUID) != (len(permissions) == 2) || access("other-uid") {
+			t.Fatalf("%q: account %v, another run's %v", permissions, access(fixtureRunUID), access("other-uid"))
 		}
 	}
 }

@@ -2,6 +2,7 @@ package placement
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -115,16 +116,16 @@ func TestSwitchingOffWithoutAPodClosesTheGateway(t *testing.T) {
 }
 
 // An executor passes its setting to the gateway with each registration.
-func TestAccountAccessIsRegistered(t *testing.T) {
+func TestPermissionsAreRegistered(t *testing.T) {
 	t.Parallel()
-	for _, off := range []bool{false, true} {
+	for _, permissions := range [][]harness.Permission{nil, {harness.PermissionAccount}} {
 		p, _, _, l, data := setupKind(t, harness.NativeClaude)
-		p.config.NoAccountAccess = off
+		p.config.Permissions = permissions
 		if _, err := p.Prepare(t.Context(), l, data); err != nil {
 			t.Fatal(err)
 		}
-		if _, r, err := p.retained(t.Context(), l); err != nil || r.NoAccountAccess != off {
-			t.Fatalf("turned off %v: registered %v, %v", off, r.NoAccountAccess, err)
+		if _, r, err := p.retained(t.Context(), l); err != nil || !slices.Equal(r.Permissions, permissions) {
+			t.Fatalf("%q: registered %q, %v", permissions, r.Permissions, err)
 		}
 	}
 }

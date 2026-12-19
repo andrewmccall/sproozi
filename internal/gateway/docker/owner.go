@@ -23,6 +23,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/workspace"
@@ -155,9 +156,8 @@ type Config struct {
 	Policy             gateway.PolicySnapshot
 	Template           gateway.TemplateSnapshot
 	NativeCapabilities []api.CapabilityKind
-	// NoAccountAccess refuses every session the requests for what the person
-	// keeps in the account that its harness signed in to (accountAccess).
-	NoAccountAccess bool
+	// Permissions are those that every session has.
+	Permissions []harness.Permission
 }
 
 // Owner retains one private registry writer and fixed administrator snapshots.
@@ -172,7 +172,7 @@ type Owner struct {
 	profileDigest      string
 	instructionDigest  string
 	nativeCapabilities []api.CapabilityKind
-	noAccountAccess    bool
+	permissions        []harness.Permission
 	// now is the clock deadlines are checked against.
 	now func() time.Time
 }
@@ -226,7 +226,7 @@ func Open(config Config) (*Owner, error) {
 		return nil, err
 	}
 	return &Owner{files: files, ledger: config.Ledger, observer: config.Observer, policy: profile.Policy, template: profile.Template,
-		profileDigest: fmt.Sprintf("%x", sha256.Sum256(data)), instructionDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(profile.Template.Spec.Instructions))), nativeCapabilities: slices.Clone(config.NativeCapabilities), noAccountAccess: config.NoAccountAccess, now: time.Now}, nil
+		profileDigest: fmt.Sprintf("%x", sha256.Sum256(data)), instructionDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(profile.Template.Spec.Instructions))), nativeCapabilities: slices.Clone(config.NativeCapabilities), permissions: slices.Clone(config.Permissions), now: time.Now}, nil
 }
 
 func (o *Owner) Close() error { o.mu.Lock(); defer o.mu.Unlock(); return o.files.close() }
@@ -589,10 +589,10 @@ func (o *Owner) Remote(_ context.Context, grant *gateway.ExecutionGrant) modelga
 	return modelgateway.RemoteOffered
 }
 
-// Account reports whether the active visit that holds grant may use the
-// account its harness signed in to beyond the model.
+// Account reports whether the active visit that holds grant has the account
+// permission.
 func (o *Owner) Account(_ context.Context, grant *gateway.ExecutionGrant) bool {
-	if o.noAccountAccess || grant == nil || grant.Execution.Backend != gateway.BackendDocker ||
+	if !slices.Contains(o.permissions, harness.PermissionAccount) || grant == nil || grant.Execution.Backend != gateway.BackendDocker ||
 		!identifier.MatchString(grant.Execution.Name) {
 		return false
 	}

@@ -67,7 +67,7 @@ func newOwner(t *testing.T) *fixture {
 	instance := session.Incarnation{ExecutionID: allocationID, ResourceUID: strings.Repeat("a", 64)}
 	observer := &observation{state: runtimedocker.Observation{Instance: runtimedocker.Instance{ID: instance.ResourceUID, Execution: instance.ExecutionID}, Running: true, Status: "running", PID: 42}}
 	instructions := "trusted local instructions"
-	config := gatewaydocker.Config{Directory: filepath.Join(dir, "grants"), Ledger: ledger, Observer: observer,
+	config := gatewaydocker.Config{Directory: filepath.Join(dir, "grants"), Ledger: ledger, Observer: observer, Permissions: []harness.Permission{harness.PermissionAccount},
 		Policy:   gateway.PolicySnapshot{Name: "local-policy", Spec: api.AgentPolicySpec{AllowedCapabilities: []api.CapabilityKind{api.CapabilityModelInference}, Budgets: map[api.CapabilityKind]api.EndpointBudget{api.CapabilityModelInference: {MaxUnits: 10, MaxCostMicros: 100}}}},
 		Template: gateway.TemplateSnapshot{Name: "codex-mobile", Spec: api.AgentTemplateSpec{Instructions: instructions}}}
 	owner, err := gatewaydocker.Open(config)

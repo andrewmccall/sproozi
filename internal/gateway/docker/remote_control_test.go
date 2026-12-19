@@ -6,6 +6,7 @@ import (
 	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	gatewaydocker "github.com/andrewmccall/sproozi/internal/gateway/docker"
+	"github.com/andrewmccall/sproozi/internal/harness"
 )
 
 // The switch belongs to one active visit, survives a restart of the service
@@ -79,7 +80,7 @@ func TestRemoteControlNeedsALaunchThatCanHaveIt(t *testing.T) {
 }
 
 // The setting covers every active visit of the service, and no other one.
-func TestAccountAccessIsTheServicesSetting(t *testing.T) {
+func TestTheAccountPermissionIsTheServicesSetting(t *testing.T) {
 	f := newOwner(t)
 	token := f.initialized(t)
 	if err := f.owner.Activate(t.Context(), f.launch, f.instance); err != nil {
@@ -92,22 +93,22 @@ func TestAccountAccessIsTheServicesSetting(t *testing.T) {
 	other := *grant
 	other.Execution.UID = "another-container"
 	if !f.owner.Account(t.Context(), grant) || f.owner.Account(t.Context(), &other) || f.owner.Account(t.Context(), nil) {
-		t.Fatal("by default the active visit, and only it, has account access")
+		t.Fatal("by default the active visit, and only it, has the account permission")
 	}
 	if err = f.owner.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f.config.NoAccountAccess = true
+	f.config.Permissions = nil
 	if f.owner, err = gatewaydocker.Open(f.config); err != nil {
 		t.Fatal(err)
 	}
 	if f.owner.Account(t.Context(), grant) {
-		t.Fatal("the setting is off and the visit still has account access")
+		t.Fatal("the permission is denied and the visit still has it")
 	}
 	if err = f.owner.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f.config.NoAccountAccess = false
+	f.config.Permissions = []harness.Permission{harness.PermissionAccount}
 	if f.owner, err = gatewaydocker.Open(f.config); err != nil {
 		t.Fatal(err)
 	}
@@ -115,6 +116,6 @@ func TestAccountAccessIsTheServicesSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	if f.owner.Account(t.Context(), grant) {
-		t.Fatal("a revoked visit has account access")
+		t.Fatal("a revoked visit has the account permission")
 	}
 }

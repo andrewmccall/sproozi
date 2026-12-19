@@ -88,10 +88,18 @@ word remote for it. The constraints are:
   without following a redirect. The client makes it only under remote control,
   so it needs the switch too. The second is the read of the plan's usage, which
   Claude Code's `/usage` shows in any session.
-- **One setting turns that off.** `accountAccess` covers every harness. It is
-  allowed when omitted. The local service reads it from `config.json`; a
-  cluster executor reads it from its configuration and records it with each
-  session. Off leaves the model, the sign-in and remote control itself.
+- **An administrator sets permissions by name.** `permissions` holds `allow` or
+  `deny` for each, for every harness, and refuses a name or value it doesn't
+  know. There is one so far. `account` lets the agent read the person's files,
+  plan usage and account settings, and is allowed when omitted. It covers no
+  connector, no other session, and nothing that sends or changes something; a
+  later permission can cover such a group without changing what `account` means.
+  Denied, it leaves the model, the sign-in and remote control itself. Signing
+  out revokes the sign-in, which is a change, so it is part of the sign-in and
+  never depends on a permission. The local service reads the setting from
+  `config.json`. A cluster executor reads it from its configuration and records
+  the allowed names with each session. A name that is missing there is denied,
+  so an old record never grants a permission that came later.
 - **Some requests are refused whatever the setting.** They start work on
   another machine or in the cloud, send prompts to other sessions, change the
   account, its billing or what it shares, or create keys or other credentials.
@@ -186,8 +194,11 @@ together.
 - **Refuse the person's files and other account requests by default.** A misled
   agent would reach less. But attachments from the phone would fail, and later
   account features with them, until the person found a setting.
-- **A setting for each kind of request.** Finer control, but each new route
-  would need a decision from every person.
+- **A setting for each request.** Finer control, but each new route would need a
+  decision from every person. A permission covers a group with one meaning.
+- **One switch, on or off, for everything in the account.** Simpler, but what
+  only reads and what sends or changes something would then be allowed or denied
+  together.
 - **Keep it on across resume and move.** One command less. But it would open a
   session again without the person asking, and a destination cluster might not
   offer it.
@@ -247,7 +258,7 @@ together.
   not known: it was not tried.
 - A sandbox can read any file of the account whose ID it knows while the switch
   is on, because the gateway can't tell whether a prompt named that file. It
-  can't list the files. With `accountAccess` off, Claude Code gives the model
+  can't list the files. With `account` denied, Claude Code gives the model
   the text and a note that the attachment didn't arrive.
 - The vendor was not asked whether it redirects a download to another host. If
   it does, the attachment doesn't arrive, and that host needs a route of its

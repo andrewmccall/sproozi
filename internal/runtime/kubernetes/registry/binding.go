@@ -11,6 +11,7 @@ import (
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/deadline"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -154,11 +155,11 @@ func Remote(ctx context.Context, kube client.Client, namespace, runName, runUID 
 	return offered, offered && record.Remote
 }
 
-// AccountAccess reports whether the run's active registration may use the
-// account its harness signed in to beyond the model. It fails closed.
-func AccountAccess(ctx context.Context, kube client.Client, namespace, runName, runUID string) bool {
+// Permitted reports whether the run's active registration has permission. It
+// fails closed.
+func Permitted(ctx context.Context, kube client.Client, namespace, runName, runUID string, permission harness.Permission) bool {
 	record, active := activeRun(ctx, kube, namespace, runName, runUID)
-	return active && !record.NoAccountAccess
+	return active && slices.Contains(record.Permissions, permission)
 }
 
 // activeRun reads the run's registration, if that is active.

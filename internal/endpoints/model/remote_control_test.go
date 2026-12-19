@@ -89,7 +89,7 @@ func remoteGateway(t *testing.T, access func() model.RemoteAccess, auth modelaut
 	return accountGateway(t, access, func() bool { return true }, auth, upstream, logs)
 }
 
-// accountGateway is remoteGateway with the accountAccess setting read live.
+// accountGateway is remoteGateway with the account permission read live.
 func accountGateway(t *testing.T, access func() model.RemoteAccess, account func() bool, auth modelauth.Authenticator,
 	upstream string, logs io.Writer,
 ) *httptest.Server {
@@ -150,7 +150,7 @@ func TestRemoteControlIsOffByDefaultAndForOtherSessions(t *testing.T) {
 		"gateway-held API key":     remoteGateway(t, on, modelauth.AnthropicAPIKey{Key: "k"}, upstream.URL, io.Discard),
 	} {
 		for _, request := range remoteRequests {
-			if name == "can't have it" && strings.Contains(request, remoteUsage) {
+			if name != "gateway-held API key" && strings.Contains(request, remoteUsage) {
 				continue // Any session that signs in itself may read it.
 			}
 			if response := remoteCall(t, server, request, ""); response.StatusCode < 400 {
@@ -400,7 +400,7 @@ func TestRemoteControlServesOnlyTheStartReadsBeforeTheSwitch(t *testing.T) {
 	}
 }
 
-// What the person keeps in their account needs the accountAccess setting as
+// What the person keeps in their account needs the account permission as
 // well as whatever else the request needs.
 func TestAccountRequestsNeedTheSetting(t *testing.T) {
 	calls := 0
@@ -451,7 +451,7 @@ func TestAttachmentsFollowTheSettingAndTheSwitch(t *testing.T) {
 	answers := func(request string, want int) {
 		t.Helper()
 		if response := remoteCall(t, server, request, ""); response.StatusCode != want {
-			t.Errorf("remote access %v, account access %v: %s answered %d, want %d", access, allowed, request, response.StatusCode, want)
+			t.Errorf("remote access %v, account permission %v: %s answered %d, want %d", access, allowed, request, response.StatusCode, want)
 		}
 	}
 	answers("GET "+remoteFile, http.StatusOK)

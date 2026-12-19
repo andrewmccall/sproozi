@@ -100,15 +100,17 @@ func TestConfigMaxDurationIsOptional(t *testing.T) {
 	}
 }
 
-func TestConfigAccountAccessDefaultsToAllowed(t *testing.T) {
+func TestConfigPermissions(t *testing.T) {
 	t.Parallel()
-	for value, off := range map[string]bool{"": false, `,"accountAccess":true`: false, `,"accountAccess":false`: true} {
-		c, err := readTestConfig(t, value)
-		if err != nil || (c.AccountAccess != nil && !*c.AccountAccess) != off {
-			t.Errorf("%q: %v, %v", value, c.AccountAccess, err)
+	for value, allowed := range map[string]int{"": 1, `,"permissions":{}`: 1, `,"permissions":{"account":"allow"}`: 1,
+		`,"permissions":{"account":"deny"}`: 0} {
+		if c, err := readTestConfig(t, value); err != nil || len(c.Permissions.Allowed()) != allowed {
+			t.Errorf("%q: %v, %v", value, c.Permissions, err)
 		}
 	}
-	if _, err := readTestConfig(t, `,"accountAccess":"no"`); err == nil || !strings.Contains(err.Error(), "accountAccess") {
-		t.Errorf("a word instead of true or false: %v", err)
+	for value, want := range map[string]string{`{"account":"no"}`: "permissions.account", `{"files":"deny"}`: `"files"`} {
+		if _, err := readTestConfig(t, `,"permissions":`+value); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", value, err)
+		}
 	}
 }

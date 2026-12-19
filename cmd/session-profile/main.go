@@ -61,10 +61,9 @@ type serverConfig struct {
 	// sessions of a harness that signs in itself: the vendor's phone or web
 	// app then follows and prompts the session (ADR 0098). Off by default.
 	RemoteControl bool `json:"remoteControl,omitempty"`
-	// AccountAccess lets the sessions of a harness that signs in itself use
-	// what the person keeps in that account, such as files, as the harness does
-	// on their own machine (ADR 0098). Omitted allows it.
-	AccountAccess *bool `json:"accountAccess,omitempty"`
+	// Permissions are what the agent of a harness that signs in itself may do
+	// with the person's account beyond the model (ADR 0098).
+	Permissions harness.Permissions `json:"permissions,omitempty"`
 	// RetainedBytes bounds what remote work keeps on the executor's volume.
 	RetainedBytes int64                             `json:"retainedBytes,omitempty"`
 	Repositories  map[string]work.Repository        `json:"repositories,omitempty"`
@@ -270,7 +269,7 @@ func run(args []string) error {
 		Directory: fixed.Directory, Name: fixed.PlacementName,
 		InstructionDigest: fixed.InstructionDigest, Allowances: fixed.Allowances,
 		MaxDuration: duration, MaxCheckpointBytes: fixed.MaxCheckpointBytes, Log: os.Stderr,
-		RemoteControl: fixed.RemoteControl, NoAccountAccess: fixed.AccountAccess != nil && !*fixed.AccountAccess,
+		RemoteControl: fixed.RemoteControl, Permissions: fixed.Permissions.Allowed(),
 	})
 	if err != nil {
 		return err

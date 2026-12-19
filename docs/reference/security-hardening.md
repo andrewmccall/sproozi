@@ -610,11 +610,11 @@ While it is on:
   downloads attachments from the app that way, and the gateway can't tell which
   files you sent. No served request lists files, uploads one or deletes one.
 
-Sproozi lets an agent that uses your own sign-in reach what you keep in that
-account, so that it works as it does on your machine. To refuse that, set
-`accountAccess` to `false`, for [local
-sessions](local-installation.md#defaults) or [a cluster
-executor](cluster-executors.md#account-access). It then keeps the model, the
+Sproozi lets an agent that uses your own sign-in read your files, plan usage and
+account settings, so that it works as it does on your machine. To refuse that,
+set the `account` permission to `deny`, for [local
+sessions](local-installation.md#permissions) or [a cluster
+executor](cluster-executors.md#permissions). It then keeps the model, the
 sign-in and remote control: attachments don't arrive, and Claude Code's `/usage`
 can't show your plan's limits. Whatever the setting,
 the gateway refuses requests that start work on another machine or in the cloud,
