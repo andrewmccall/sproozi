@@ -57,15 +57,24 @@ review and merge them; nothing merges itself. The configuration is
 
 **Amended 2026-12-19: low-risk updates merge themselves.** Renovate merges a
 minor or patch update of a root Go module or an agent client once the release
-is three days old and every check on the pull request has passed. The wait
-lets a compromised release be found and withdrawn first. CODEOWNERS no longer
-names those files. Nothing reaches users without a person: the owner still
-approves each release. `platformAutomerge` is off because `main` has no
-required checks, so GitHub's own auto-merge would not wait for CI.
+is seven days old and every check on the pull request has passed. The wait,
+which was three days and covered npm only, lets a compromised release be found
+and withdrawn first. CODEOWNERS no longer names those files. Nothing reaches
+users without a person: the owner still approves each release.
+`platformAutomerge` is off because `main` has no required checks, so GitHub's
+own auto-merge would not wait for CI.
+
+**Security fixes do not wait.** When GitHub's Dependabot alerts report a
+vulnerable dependency, Renovate opens a pull request marked `[security]` for the
+lowest fixed version at once, assigns the owner so that GitHub notifies them,
+and merges it under the same rule without the seven days. Renovate reads those
+alerts, so they must be on in the repository settings.
 
 A code owner still reviews everything else: major updates, workflow actions,
 images, and an update whose checks fail, which stays open. The cost is that a
-bad release that passes both the wait and CI reaches `main` unread. The canary keeps running; it still reports when the latest clients fail.
+bad release that passes both the wait and CI, or a bad security fix that
+passes CI, reaches `main` unread. The canary keeps running; it still reports
+when the latest clients fail.
 
 ## Alternatives and tradeoffs
 

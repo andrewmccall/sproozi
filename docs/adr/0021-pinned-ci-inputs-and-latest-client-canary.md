@@ -86,7 +86,7 @@ the rejected alternative "Let a bot open bump pull requests" below. A code
 owner still reviews each one, and the Go toolchain pin still moves by hand.
 
 Corrected 2026-12-19: minor and patch updates of Go modules and agent clients
-now merge without a code owner's review once they are three days old and pass
+now merge without a code owner's review once they are seven days old and pass
 CI, and CODEOWNERS no longer names the Go module files and package lockfiles
 (ADR 0096).
 
