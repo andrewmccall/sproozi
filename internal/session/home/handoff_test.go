@@ -132,6 +132,13 @@ func (c *cluster) wait(t *testing.T, want work.Phase) {
 	}
 }
 
+// clusterSource is an executor whose answers name every checkpoint's size.
+type clusterSource struct{ *work.Client }
+
+func (clusterSource) CheckpointLimit(context.Context) (int64, error) {
+	return 0, errors.New("asked for the limit of an executor that names sizes")
+}
+
 // wire is one machine's connection to the cluster. It loses the reply to the
 // next loseBegins begins and loseClaims claims the cluster has answered.
 type wire struct {
@@ -170,7 +177,7 @@ type machine struct {
 func newMachine(t *testing.T, c *cluster) *machine {
 	t.Helper()
 	s, local, _, _ := testService(t)
-	m := &machine{Service: s, local: local, wire: &wire{WorkSource: c.client}}
+	m := &machine{Service: s, local: local, wire: &wire{WorkSource: clusterSource{c.client}}}
 	s.SetWorkSources(map[string]WorkSource{testRemote: m.wire})
 	return m
 }

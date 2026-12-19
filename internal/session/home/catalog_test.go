@@ -1,6 +1,7 @@
 package home
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,14 +34,22 @@ type workSourceFixture struct {
 	// refuseClaim, when set, is the source's answer to every claim.
 	refuseClaim error
 	sized       bool
+	infoErr     error
+	limitErr    error
+	limit       int64
 }
 
 // Info answers as an older executor, without a size, until sized is set.
 func (f *workSourceFixture) Info(context.Context, string) (work.View, error) {
-	if !f.sized {
-		return work.View{}, nil
+	v := work.View{CheckpointDigest: f.export.Stopped.CheckpointDigest}
+	if f.sized {
+		v.CheckpointInfo = &checkpoint.Metadata{Bytes: len(f.export.Checkpoint)}
 	}
-	return work.View{CheckpointInfo: &checkpoint.Metadata{Bytes: len(f.export.Checkpoint)}}, nil
+	return v, f.infoErr
+}
+
+func (f *workSourceFixture) CheckpointLimit(context.Context) (int64, error) {
+	return cmp.Or(f.limit, testLimit), f.limitErr
 }
 
 func (f *workSourceFixture) BeginExport(_ context.Context, id, operation string) (work.Export, error) {
@@ -406,12 +415,14 @@ func TestIdleStopReplayCannotStopTheFirstContinuation(t *testing.T) {
 func TestPullRetentionRejectionDoesNotClaimOrActivateTheSource(t *testing.T) {
 	t.Parallel()
 	s, local, source := importedFixture(t)
+	source.sized = true
 	s.config.Local.RetainedBytes = int64(len(source.export.Checkpoint)) - 1
 	id, operation := source.export.ID, source.export.OperationID
-	if _, err := s.Pull(t.Context(), id, operation, testRemote); err == nil {
-		t.Fatal("oversized retained catalogue admitted")
+	if _, err := s.Pull(t.Context(), id, operation, testRemote); !errors.Is(err, ErrRejected) ||
+		!strings.Contains(err.Error(), "local.retainedBytes") {
+		t.Fatalf("pull into a full catalogue: %v", err)
 	}
-	if source.claims != 0 || local.prepares != 0 || local.activations != 0 {
+	if source.begins != 0 || source.claims != 0 || local.prepares != 0 || local.activations != 0 {
 		t.Fatal("storage rejection claimed or activated a writer")
 	}
 	s.config.Local.RetainedBytes = 64 << 20

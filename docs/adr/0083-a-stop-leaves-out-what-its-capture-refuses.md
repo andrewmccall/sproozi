@@ -136,6 +136,9 @@ bound to them. So does a checkpoint limit below the last one in effect, because 
 checkpoint made under that one could not be read; the placement records it in
 `storage-limits` beside its `config.json`. For `no_room` the way out is the
 person's own access to the agent's container, as the terminal's input is paused.
+Work whose conversation and working files alone are over the highest limit is
+`too_large` even when there is no room either: deleting files for Git's copy would
+not save it.
 
 A helper that the kernel kills during a capture, as when it runs out of memory,
 is tried once more. If it is killed again the state counts as refused, because a

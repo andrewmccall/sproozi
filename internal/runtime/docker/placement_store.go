@@ -163,7 +163,10 @@ func (p *Placement) adopt(existing, encoded []byte) error {
 		err = nil
 	}
 	if err != nil {
-		return fmt.Errorf("docker placement storage limits: %w", err)
+		path := filepath.Join(p.dir, storageLimitsFile)
+		return fmt.Errorf("%s, which holds the storage limits last in effect, can't be read (%w); restore it from a backup, "+
+			"or delete it and set local.maxCheckpointBytes in config.json no lower than it has been since the sessions "+
+			"on this machine were made, then start the service again", path, err)
 	}
 	latest, err := last.with(before)
 	if err != nil {
@@ -371,7 +374,10 @@ func (r placementRecord) fresh() bool { return r.Launch.CheckpointDigest == "" }
 // thread is the native thread the visit runs, once known.
 func (r placementRecord) thread() string { return cmp.Or(r.Thread, r.Launch.ThreadID) }
 
-func (p *Placement) retain(name string, data []byte) error {
+// retain keeps what a visit starts from, or with stopped what its stop saved. A
+// stop is never refused for room, because its harness has ended: the placement
+// can exceed its limit by what was running.
+func (p *Placement) retain(name string, data []byte, stopped bool) error {
 	p.storageMu.Lock()
 	defer p.storageMu.Unlock()
 	existing, err := p.read(name, p.config.MaxCheckpointBytes)
@@ -403,8 +409,15 @@ func (p *Placement) retain(name string, data []byte) error {
 			records++
 		}
 	}
-	if total+int64(len(data)) > p.config.RetainedBytes || records > 1000 {
-		return errors.New("docker placement retention limit reached")
+	if total += int64(len(data)); !stopped && total > p.config.RetainedBytes {
+		return &session.StartRefused{Reason: fmt.Sprintf("the sessions kept on this machine would take %.1f MiB, but "+
+			"local.retainedBytes is %.1f MiB; remove sessions you no longer need with \"sproozi rm\", or raise it in "+
+			"config.json, then run sproozi service stop --leave-running and sproozi service start",
+			float64(total)/(1<<20), float64(p.config.RetainedBytes)/(1<<20))}
+	}
+	if !stopped && records > 1000 {
+		return &session.StartRefused{Reason: "this machine keeps as many visits as it can; remove sessions you no " +
+			"longer need with \"sproozi rm\""}
 	}
 	return p.writeUnlocked(name, data)
 }

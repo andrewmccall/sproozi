@@ -619,6 +619,7 @@ retry hint:
 | `workspace: the repository has no commits; make a first commit in PATH, then run again` | `git commit`, then `sproozi run`. |
 | `workspace: "NAME" is unsupported: REASON`, such as `a symbolic link` or `a nested Git repository` | Remove or move `NAME`, or list it in `.gitignore` so the session does not copy it, then `sproozi run`. A stop leaves such an entry out instead. |
 | `workspace: byte limit exceeded: expanded Git objects total N MiB, and M MiB remains after working files; local.maxCheckpointBytes is L MiB: raise it ...` | Raise `local.maxCheckpointBytes` in `config.json` (at most 64 MiB, with `local.retainedBytes` at least twice it), then `sproozi service stop` and `sproozi service start`. |
+| `the sessions kept on this machine would take N MiB, but local.retainedBytes is M MiB; ...` | Remove sessions you no longer need with `sproozi rm`, or raise `local.retainedBytes` in `config.json`, then run `sproozi service stop --leave-running` and `sproozi service start`. Running sessions still stop and are kept. |
 
 ## Cluster commands
 

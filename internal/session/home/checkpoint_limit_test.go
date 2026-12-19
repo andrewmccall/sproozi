@@ -72,24 +72,24 @@ func TestALimitBelowTheClustersNeverKeepsASessionFromStopping(t *testing.T) {
 	}
 }
 
-// A pull of a session that this machine can't run is refused before it begins,
-// or, from an older executor that names no size, before it is claimed. Once the
-// limit is raised the same pull brings it here.
+// A pull that this machine can't take in is refused before it begins, as a
+// session with a pull can't go on in the cluster. An executor before 0.4.0 names
+// no size, so there its limit decides. The same pull works once the limit is raised.
 func TestPullOfASessionOverTheLimitLeavesItInTheCluster(t *testing.T) {
 	t.Parallel()
 	for name, sized := range map[string]bool{"an executor that names its size": true, "an older executor": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, _, source := importedFixture(t)
-			source.sized = sized
+			source.sized, source.limit = sized, MaxCheckpointBytes
 			s.config.Local.MaxCheckpointBytes = int64(len(source.export.Checkpoint)) - 1
 			id, operation := source.export.ID, source.export.OperationID
 			_, err := s.Pull(t.Context(), id, operation, testRemote)
 			if !errors.Is(err, ErrRejected) || !strings.Contains(err.Error(), "local.maxCheckpointBytes") ||
-				!strings.Contains(err.Error(), "in the cluster") {
+				!strings.Contains(err.Error(), "unchanged in the cluster") {
 				t.Fatalf("pull over the limit: %v", err)
 			}
-			if source.claims != 0 || (source.begins == 0) != sized {
+			if source.begins != 0 || source.claims != 0 {
 				t.Fatalf("%d begins and %d claims", source.begins, source.claims)
 			}
 			if _, err = s.readCatalog(id); !os.IsNotExist(err) {
@@ -100,6 +100,66 @@ func TestPullOfASessionOverTheLimitLeavesItInTheCluster(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// A pull whose size can't be asked for begins nothing.
+func TestPullBeginsNothingWhenTheExecutorDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	down := errors.New("executor unreachable")
+	for name, breaks := range map[string]func(*workSourceFixture){
+		"about the session": func(f *workSourceFixture) { f.infoErr = down },
+		"about its limit":   func(f *workSourceFixture) { f.limitErr = down },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, _, source := importedFixture(t)
+			breaks(source)
+			if _, err := s.Pull(t.Context(), source.export.ID, source.export.OperationID, testRemote); !errors.Is(err, down) {
+				t.Fatalf("pull: %v", err)
+			}
+			if source.begins != 0 {
+				t.Fatal("the pull began")
+			}
+		})
+	}
+}
+
+// Sessions that were running when the catalogue filled up still stop, and can be
+// listed. Only what starts next is refused, until there is room.
+func TestAFullCatalogueKeepsNoSessionFromStopping(t *testing.T) {
+	t.Parallel()
+	s, local, remote, repo := testService(t)
+	s.config.Local.RetainedBytes = 1 << 30
+	ids := []string{uuid.NewString(), uuid.NewString()}
+	for _, id := range ids {
+		startSetup(t, s, id, uuid.NewString(), repo)
+		if _, err := s.Move(t.Context(), id, uuid.NewString(), testRemote); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.config.Local.RetainedBytes = 64 << 20
+	for _, id := range ids {
+		data, digest := largeArtifact(t, 40)
+		remote.artifact, remote.digest = data, digest
+		local.artifact, local.digest = data, digest
+		if r := exchange(t, s, Request{Action: ActionStop, ID: id, OperationID: uuid.NewString()}); r.Error != "" ||
+			r.Status.Phase != string(PhaseRetained) || r.Status.CheckpointInfo.Bytes != len(data) {
+			t.Fatalf("stop: %+v", r)
+		}
+	}
+	if r := exchange(t, s, Request{Action: ActionSessions}); r.Error != "" || len(r.Sessions) != len(ids) {
+		t.Fatalf("list: %+v", r)
+	}
+	s.config.Local.MaxCheckpointBytes = MaxCheckpointBytes
+	s.stacks[0].config.MaxCheckpointBytes = MaxCheckpointBytes
+	resume := Request{Action: ActionResume, ID: ids[1], OperationID: uuid.NewString()}
+	if r := exchange(t, s, resume); !r.Rejected || !strings.Contains(r.Error, "local.retainedBytes") {
+		t.Fatalf("resume with a full catalogue: %+v", r)
+	}
+	s.config.Local.RetainedBytes = 1 << 30
+	if r := exchange(t, s, resume); r.Error != "" {
+		t.Fatalf("resume with room: %+v", r)
 	}
 }
 

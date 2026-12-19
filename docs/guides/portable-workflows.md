@@ -349,12 +349,12 @@ unfinished is replaced by `pull` on another machine. See
 [cluster commands](../reference/session-commands.md#cluster-commands), which
 also covers machines still on an earlier release.
 
-The home catalogue enforces `local.retainedBytes` and a finite file count for
-imported artifacts and journals; new executions also use the existing
-initial-execution retention checks. A capacity error keeps downloaded state
-stopped and prevents a new execution. Restore capacity and retry the original
-operation. Keep protected owner/receipt journals intact; deleting them is not
-recovery.
+`local.retainedBytes` and a finite file count bound what this machine keeps. When
+it is full, `run`, `resume` and `pull` are refused before they change anything;
+remove sessions with `sproozi rm`, or raise the limit, then repeat the command. A
+session that is running still stops and is kept, so the total can exceed the
+limit by what was running. Keep protected owner/receipt journals intact; deleting
+them is not recovery.
 
 Resume opens the real native TUI with the same harness conversation ID (`threadId`) and supported
 Git history, index, staged/unstaged changes and selected files. Its new deadline,
