@@ -73,6 +73,14 @@ func allocated(f func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
+// newScannerCost is what json.Valid allocates for body when encoding/json's
+// pool holds no scanner: its stack, which grows with the body's depth.
+func newScannerCost(body []byte) uint64 {
+	runtime.GC()
+	runtime.GC() // a pool keeps its items through one collection
+	return allocated(func() { _ = json.Valid(body) })
+}
+
 // The sandbox chooses the shape of a request body, so the checks on one must
 // not cost many times its bytes whatever its shape. Decoding these bodies
 // into maps and slices allocated 60 to 470 bytes for each byte of the body,
@@ -126,8 +134,14 @@ func TestRequestChecksAllocateInProportionToTheBody(t *testing.T) {
 					_, _ = h.planReservation(raw, path, api.EndpointBudget{MaxUnits: 1 << 40})
 				}
 			})
-			if perByte := float64(used) / float64(len(raw)); perByte > 8 {
-				t.Errorf("the checks allocated %.1f bytes for each byte of the body, want at most 8", perByte)
+			most := 8 * uint64(len(raw))
+			if raceDetector {
+				// sync.Pool drops items at random here, so each of the checks' 16 json.Valid calls may grow a new scanner.
+				most += 16 * newScannerCost(raw)
+			}
+			if used > most {
+				t.Errorf("the checks allocated %.1f bytes for each byte of the body, want at most %.1f",
+					float64(used)/float64(len(raw)), float64(most)/float64(len(raw)))
 			}
 		})
 	}
