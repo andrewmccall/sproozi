@@ -55,6 +55,8 @@ type claudeHook struct {
 	ToolID         string `json:"tool_use_id"`
 	ToolName       string `json:"tool_name"`
 	StopActive     *bool  `json:"stop_hook_active"`
+	// AgentID names the subagent a hook comes from; the main agent's have none.
+	AgentID string `json:"agent_id"`
 	// Interrupt is PostToolUseFailure's report that the user interrupted
 	// the call rather than the call failing.
 	Interrupt *bool `json:"is_interrupt"`
@@ -186,6 +188,20 @@ func (s *server) claudeHook(h *claudeHook) response {
 	if err != nil || h.TranscriptPath != filepath.Join(claudeHome, relative) {
 		r.Error = "Claude lifecycle identity conflicts with selected native state"
 		s.claude.rejected = "identity_conflict"
+		return r
+	}
+	if h.AgentID != "" {
+		// A subagent runs in the foreground, within the Agent or Skill call or
+		// the turn that started it, whose own hooks already hold the turn. So
+		// none of a subagent's says anything more:
+		//
+		//   - PreToolUse, PostToolUse and PostToolUseFailure are its own calls.
+		//   - StopFailure ends the subagent on an API error. The main agent is
+		//     told by its Agent call and goes on. This can arrive after that
+		//     call ended.
+		//   - UserPromptSubmit and Stop are the main agent's. A subagent
+		//     reports SubagentStart and SubagentStop, which aren't observed.
+		//   - Its conversation may be one the person has left since.
 		return r
 	}
 	if h.SessionID != s.claude.id {

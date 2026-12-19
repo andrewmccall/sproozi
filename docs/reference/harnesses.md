@@ -233,7 +233,7 @@ kernel does not support the inner bubblewrap sandbox. It also passes `--ask-for-
 from Codex 0.174, `codex exec` refuses any tool call that asks for approval, such as an MCP tool call.
 Claude uses fixed `bypassPermissions`, with the client's confirmation of it
 already accepted in the launch's settings so a task starts unattended. Its tools are Bash, Read, Edit, Write, NotebookEdit, Glob, Grep, `Agent` for subagents, `Skill` for the profile's skills and `sproozi:sproozi-access`, and the tools of its MCP connections (`mcp__<server>__<tool>`, such as `mcp__sproozi__diagnose`). Tasks have the same tools.
-Subagents and commands always run in the foreground: the turn waits for them. Claude Code's web tools, questions to the person, scheduled wake-ups and sending files are not available.
+Subagents and commands always run in the foreground: the turn waits for them. A subagent works in the workspace: a worktree of its own is refused, because a checkpoint would leave it out. `/background` is switched off. Claude Code's web tools, questions to the person, scheduled wake-ups and sending files are not available.
 Copilot uses `--allow-all` with its built-in GitHub MCP server disabled. All
 rely on the outer non-root, read-only, capability-restricted container and
 enforced gateway network boundary. Portable history cannot select these settings.
@@ -258,9 +258,11 @@ the same files, gateway permissions and sign-in. They can't widen those. Run an
 untrusted repository with Codex or Copilot only where you would let the agent run
 that repository's code.
 
-Claude Code leaves out an import from outside the repository. It also doesn't
-load `CLAUDE.local.md`, a `CLAUDE.md` in a subdirectory, or the repository's
-commands and agents ([ADR 0102](../adr/0102-claude-code-has-its-file-tools-subagents-and-the-repositorys-instructions.md)).
+Claude Code leaves out an import from outside the repository, and rules and
+imports that are links out of it. It does follow a `CLAUDE.md` or `.claude` that
+is itself such a link. That reads nothing the agent couldn't read with its tools.
+It doesn't load `CLAUDE.local.md`, a `CLAUDE.md` in a subdirectory, or the
+repository's commands and agents ([ADR 0102](../adr/0102-claude-code-has-its-file-tools-subagents-and-the-repositorys-instructions.md)).
 
 ### Claude Code transcripts
 
@@ -271,8 +273,10 @@ user interrupts does not. A call of any tool still running, a subagent's
 included, blocks the stop until it ends. A subagent's own transcript isn't kept;
 its report to the main agent is. Background tasks and imported personal settings
 are not supported. Each picture or PDF that Claude Code reads is kept in the
-conversation, which counts towards the
-[checkpoint limit](local-installation.md#defaults).
+conversation at about 2.8 times its size, every time it is read: a 5 MB PDF takes
+14 MB, and a 12 MB one 34 MB. A session whose conversation and files are over the
+[checkpoint limit](local-installation.md#defaults), `local.maxCheckpointBytes`,
+can't be saved.
 New input after a completed Claude turn means that turn's completion no longer
 counts. [ADR 0011](../adr/0011-native-session-compatibility-and-completion.md)
 records the transcript edge cases.

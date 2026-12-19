@@ -28,12 +28,23 @@ address, hooks, permissions, plugins or MCP servers.
 
 **Tools that end within their turn.** Sessions and tasks have Bash, Skill,
 Read, Edit, Write, NotebookEdit, Glob, Grep and Agent
-(`harness.ClaudeTools`, which the launch and the supervisor both use). A
-subagent's own calls report through the same hooks.
+(`harness.ClaudeTools`, which the launch and the supervisor both use).
+
+**A subagent's hooks say nothing of the turn.** It runs within the `Agent` call
+that started it, and that call's own start and end hold the turn. The supervisor
+ignores every hook that names a subagent. Its API error in particular doesn't
+end the main agent's turn, and can be reported after the `Agent` call ended.
+
+**No worktree of a subagent's own.** A checkpoint leaves out a repository nested
+in the workspace, so a subagent's files there would be lost at a stop. A
+`WorktreeCreate` hook refuses it, and the agent reads why and how to go on: the
+subagent then works in the workspace.
 
 **Nothing in the background.** `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` stays set.
 With it the client runs a subagent in the foreground whatever the model asks
-for, a fork included, refuses a background command and ignores Ctrl+B. Scheduled
+for, a fork included, refuses a background command and ignores Ctrl+B.
+`CLAUDE_CODE_DISABLE_AGENT_VIEW` is set too: `/background` would move the session
+to a process of its own, which a stop can't save. Scheduled
 wake-ups, questions to the person, web tools and sending files stay out of the
 list: a stop would lose a wake-up, and an open question would hold a stop
 without saying why.
@@ -44,6 +55,9 @@ sets `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, which loads `CLAUDE.md`,
 `.claude/CLAUDE.md`, `.claude/rules` and what they import from inside the
 workspace. The launch's preferences decline imports from outside it. Otherwise
 Claude Code asks about them before the first prompt, which a task can't answer.
+This is no boundary: Claude Code follows a `CLAUDE.md` or `.claude` that is
+itself a link out of the workspace. It reads nothing there that the agent's tools
+couldn't; the sandbox is the boundary.
 
 **Precise traffic switches for a person's own sign-in.**
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` also stops `/usage`. An interactive
@@ -72,8 +86,10 @@ task never completed.
   a checkpoint. After a resume or a move the conversation is whole, but those
   files can't be rewound.
 - A picture or PDF that the agent reads is stored twice in the conversation as
-  base64, and counts towards the checkpoint limit. A conversation over the limit
-  can't be saved, so its stop fails.
+  base64, about 2.8 times its size: a 5 MB PDF takes 14 MB and a 12 MB one 34 MB.
+  Each time it is read counts again towards the checkpoint limit
+  (`local.maxCheckpointBytes`). A conversation over the limit can't be saved, so
+  its stop fails.
 - A task that edits a file over about 64 MiB doesn't complete.
 - `CLAUDE.local.md`, a `CLAUDE.md` in a subdirectory, and the repository's
   skills, commands and agents are not loaded, unlike on the person's machine.
@@ -91,7 +107,11 @@ task never completed.
 Revisit when background work, questions or web access get their rules, or if
 Claude Code can load a project's skills and agents without its settings.
 
-Evidence, with the installed client: `TestStockClaudeToolsHoldAStopAndResume`
+Evidence, with the installed client: `TestStockClaudeOutlivesAFailedSubagent`,
+`TestStockClaudeRefusesASubagentsWorktree`,
+`TestStockClaudeResumesWithWhatItsAgentWrote`,
+`TestStockClaudeUsesItsToolsUnderRemoteControl`,
+`TestStockClaudeRequestsWithAGatewayKey`, `TestStockClaudeToolsHoldAStopAndResume`
 for each tool, `TestStockClaudeStartsNothingInTheBackground`,
 `TestStockClaudeCompletesATaskWithItsTools`,
 `TestStockClaudeReadsARepositorysInstructionsOnly`,

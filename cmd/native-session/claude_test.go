@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -431,6 +432,63 @@ func TestClaudeLifecycleSettlesFailedToolsButNotInterruptedOnes(t *testing.T) {
 		if err := c.accept(claudeHook{Event: claudeStop, StopActive: &inactive}, 1); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A subagent runs within the Agent call of the turn that started it, so none
+// of its hooks moves the turn, its calls or the conversation. Its failure can
+// also arrive after the Agent call ended.
+func TestClaudeSubagentHooksSayNothingOfTheTurn(t *testing.T) {
+	active, interrupted := false, true
+	other := "00000000-0000-0000-0000-000000000000"
+	hook := func(session, event, tool, id, agent string) *claudeHook {
+		path, _ := harness.ClaudeProjectPath(workspace, session)
+		return &claudeHook{SessionID: session, TranscriptPath: claudeHome + "/" + path, Event: event, ToolName: tool,
+			ToolID: id, AgentID: agent, StopActive: &active, Interrupt: &active, Prompt: "task"}
+	}
+	failed := hook(selected, claudePostToolFailure, "Agent", "toolu_agent", "")
+	states := map[string][]*claudeHook{
+		"the subagent runs": {hook(selected, claudePromptSubmit, "", "", ""),
+			hook(selected, claudePreTool, "Agent", "toolu_agent", "")},
+		"its call ended": {hook(selected, claudePromptSubmit, "", "", ""),
+			hook(selected, claudePreTool, "Agent", "toolu_agent", ""), failed},
+		"the turn ended": {hook(selected, claudePromptSubmit, "", "", ""), hook(selected, claudeStop, "", "", "")},
+	}
+	for name, before := range states {
+		for _, event := range harness.ClaudeHookEvents {
+			for _, from := range []*claudeHook{
+				hook(selected, event, claudeBash, "toolu_child", "a1"),
+				hook(selected, event, "Agent", "toolu_agent", "a1"),
+				hook(selected, event, "WebFetch", "toolu_child", "a1"),
+				hook(other, event, claudeBash, "toolu_child", "a1"),
+			} {
+				s := server{config: config{Harness: harness.NativeClaude, ThreadID: selected, Task: "task"},
+					life: lifecycle{phase: phaseActive}}
+				for _, h := range before {
+					if got := s.claudeHook(h); got.Error != "" {
+						t.Fatal(got.Error)
+					}
+				}
+				want := s.claude
+				want.pending = maps.Clone(s.claude.pending)
+				if event == claudePostToolFailure {
+					from.Interrupt = &interrupted
+				}
+				if got := s.claudeHook(from); got.Error != "" || !reflect.DeepEqual(s.claude, want) {
+					t.Errorf("%s, then %s of %s: %q, %+v, want %+v", name, event, from.ToolName, got.Error, s.claude, want)
+				}
+			}
+		}
+	}
+	// The main agent's own failure still ends the turn and its calls.
+	s := server{config: config{Harness: harness.NativeClaude, ThreadID: selected}, life: lifecycle{phase: phaseActive}}
+	for _, h := range append(states["the subagent runs"], hook(selected, claudeStopFailure, "", "", "")) {
+		if got := s.claudeHook(h); got.Error != "" {
+			t.Fatal(got.Error)
+		}
+	}
+	if s.claude.turn != turnFailed || len(s.claude.pending) != 0 {
+		t.Fatalf("the main turn's failure: %+v", s.claude)
 	}
 }
 

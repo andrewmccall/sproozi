@@ -97,6 +97,10 @@ type vendorFixture struct {
 	noAccount atomic.Bool
 	// unoffered is a visit that can't have remote control.
 	unoffered bool
+	// key is a visit on a key that the gateway holds, with no sign-in.
+	key bool
+	// tools, when set, answers the model calls.
+	tools *toolModel
 	// usage are the queries of the usage requests that arrived.
 	usage []string
 }
@@ -294,6 +298,11 @@ func (v *vendorFixture) stream(w http.ResponseWriter, r *http.Request) {
 
 // model answers a model call; one for slowPrompt waits for release first.
 func (v *vendorFixture) model(w http.ResponseWriter, r *http.Request, body []byte) {
+	if v.tools != nil {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		v.tools.answer(w, r)
+		return
+	}
 	var q struct {
 		Messages []json.RawMessage `json:"messages"`
 		Tools    []json.RawMessage `json:"tools"`
@@ -473,6 +482,9 @@ func remoteVisit(t *testing.T, v *vendorFixture, home, thread string, signedIn b
 	proxy, authority := vendorGateway(t, v)
 	c := config{Harness: harness.NativeClaude, RolloutMaxBytes: 8 << 20, ThreadID: thread, Instructions: instructions,
 		SignInDirectory: home, ClientConfig: &harness.NativeClientConfig{MCPGateway: controlServer(t).URL}}
+	if v.key {
+		c.SignInDirectory = ""
+	}
 	if !v.unoffered {
 		c.OfferRemote(vendorName)
 	}
@@ -502,9 +514,13 @@ func remoteVisit(t *testing.T, v *vendorFixture, home, thread string, signedIn b
 			t.Fatal(err)
 		}
 	}
-	args, env, err := prepareClaudeLaunch(c, "", []string{"HOME=" + agentHome, "PATH=" + os.Getenv("PATH"),
+	base := []string{"HOME=" + agentHome, "PATH=" + os.Getenv("PATH"),
 		"TERM=xterm-256color", "LANG=C.UTF-8", "HTTPS_PROXY=" + proxy, "NODE_EXTRA_CA_CERTS=" + authority,
-		"SSL_CERT_FILE=" + authority})
+		"SSL_CERT_FILE=" + authority}
+	if v.key {
+		base = append(base, "ANTHROPIC_API_KEY=sproozi-worker-placeholder")
+	}
+	args, env, err := prepareClaudeLaunch(c, "", base)
 	if err != nil {
 		t.Fatal(err)
 	}

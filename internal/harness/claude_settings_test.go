@@ -3,6 +3,7 @@ package harness
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -30,7 +31,10 @@ func TestClaudeManagedSettingsSkipTheBypassConfirmation(t *testing.T) {
 			events = append(events, event)
 		}
 	}
-	if !reflect.DeepEqual(events, ClaudeHookEvents) || len(settings.Hooks) != len(ClaudeHookEvents) {
+	if refusal, _ := json.Marshal(settings.Hooks["WorktreeCreate"]); !strings.Contains(string(refusal), "exit 2") {
+		t.Fatalf("a subagent's worktree is not refused: %s", refusal)
+	}
+	if !reflect.DeepEqual(events, ClaudeHookEvents) || len(settings.Hooks) != len(ClaudeHookEvents)+1 {
 		t.Fatalf("hooks: %s", data)
 	}
 	var keys map[string]json.RawMessage
