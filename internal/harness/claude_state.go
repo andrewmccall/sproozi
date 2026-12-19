@@ -197,9 +197,16 @@ type claudeRecord struct {
 	Tools          []string        `json:"tools"`
 	ShapeHash      string          `json:"shapeHash"`
 	RequestID      string          `json:"id"`
-	Provider       string          `json:"provider"`
-	Credential     string          `json:"credential"`
-	Attachment     struct {
+	// CustomTitle, AgentName, Owner and Bridge are the facts of the rows that
+	// name the conversation, its signed-in account and its remote-control
+	// session.
+	CustomTitle string `json:"customTitle"`
+	AgentName   string `json:"agentName"`
+	Owner       string `json:"accountUuid"`
+	Bridge      string `json:"bridgeSessionId"`
+	Provider    string `json:"provider"`
+	Credential  string `json:"credential"`
+	Attachment  struct {
 		Type string `json:"type"`
 	} `json:"attachment"`
 	RenderedRole string `json:"renderedRole"`
@@ -450,6 +457,10 @@ func (c *claudeChain) accept(line []byte, id string) error {
 		case "informational":
 			// A notice to the user, such as a cut response that Claude Code
 			// retries. It neither ends nor continues a turn.
+		case claudeLocalCommand, claudeBridgeStatus:
+			// A command the client ran itself, such as /remote-control, and
+			// the notice that remote control connected. Neither reaches the
+			// model, ends a turn or continues one.
 		case "api_error":
 			err = validateClaudeRetry(row, c.pending)
 			c.leaf = ""
@@ -480,6 +491,15 @@ func (c *claudeChain) queue(operation string) error {
 	}
 	return nil
 }
+
+// System rows that a command the client runs itself leaves.
+const (
+	claudeLocalCommand = "local_command"
+	claudeBridgeStatus = "bridge_status"
+)
+
+// claudeBridgeID is the vendor's identifier of a remote-control session.
+var claudeBridgeID = regexp.MustCompile(`^(cse|session)_[A-Za-z0-9]{1,64}$`)
 
 // The request routes a managed session's api-request-route rows may name.
 var (
@@ -518,6 +538,18 @@ func validateClaudeMetadata(row claudeRecord) (bool, error) {
 		// transcript capture's local provider is a custom endpoint. Cloud
 		// providers and other credentials stay unsupported.
 		valid = claudeRouteProviders[row.Provider] && claudeRouteCredentials[row.Credential]
+	case "custom-title":
+		// The name a launch gave the conversation (--name).
+		valid = row.CustomTitle != ""
+	case "agent-name":
+		valid = row.AgentName != ""
+	case "session-owner":
+		// The account that signed in, once Claude Code knows it.
+		valid = claudeSessionID.MatchString(row.Owner)
+	case "bridge-session":
+		// The vendor's session while remote control is on, and none once it
+		// is off (ADR 0098).
+		valid = row.Bridge == "" || claudeBridgeID.MatchString(row.Bridge)
 	case "tools-used":
 		// Claude Code 2.1.318 lists the tools a conversation has used so far.
 		// Each must be one the adapter supports.
@@ -545,9 +577,9 @@ func validateClaudeAttachment(row claudeRecord) error {
 	// integration always loads one. deferred_tools_delta tells newer models,
 	// such as Claude Sonnet 5.5, which MCP servers are still connecting and
 	// which tools came or went; deferred_tools_record keeps those tools'
-	// definitions.
+	// definitions. credential_org names the signed-in account's organization.
 	case "environment", "model", "total_tokens_reminder", "session_context", "date", "remote_session_change", "prompt_snapshot",
-		"skill_listing", "queued_command", "deferred_tools_delta", "deferred_tools_record":
+		"skill_listing", "queued_command", "deferred_tools_delta", "deferred_tools_record", "credential_org":
 		return nil
 	default:
 		return errors.New("unsupported Claude context attachment")
@@ -583,10 +615,13 @@ func validateClaudeRecord(row claudeRecord, previous string, seen map[string]boo
 	toolParent := row.Type == claudeUser && row.SourceTool != "" &&
 		parent == row.SourceTool && seen[parent]
 	message := row.Type == claudeUser || row.Type == claudeAssistant
+	// A command may run before the first prompt.
+	first := row.Type == claudeUser ||
+		row.Type == claudeSystem && (row.Subtype == claudeLocalCommand || row.Subtype == claudeBridgeStatus)
 	if (message && row.Message.Role != row.Type) || (row.APIError && row.Type != claudeAssistant) ||
 		row.Version == "" || row.Sidechain == nil || *row.Sidechain ||
 		!claudeSessionID.MatchString(row.UUID) || seen[row.UUID] || (parent != previous && !toolParent) ||
-		(!posixpath.IsAbs(row.Cwd) && !filepath.IsAbs(row.Cwd)) || (previous == "" && row.Type != claudeUser) {
+		(!posixpath.IsAbs(row.Cwd) && !filepath.IsAbs(row.Cwd)) || (previous == "" && !first) {
 		return errors.New("incompatible Claude primary transcript chain")
 	}
 	return nil

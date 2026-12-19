@@ -82,6 +82,10 @@ func TestClaudeKeepsAConversationHoweverItsLastTurnEnded(t *testing.T) {
 		"queued-then-refused":        {last: claudeAssistant, completed: true, text: three},
 		"queued-joins-turn":          {last: claudeAssistant, completed: true, text: three},
 		"interrupted-then-completed": {last: claudeAssistant, completed: true, text: three},
+		// Remote control switched on before the first prompt and after a
+		// turn, with a prompt from the vendor's app (ADR 0098).
+		"remote-control-first":      {last: claudeAssistant, completed: true, text: "LAB_REPLY_OK"},
+		"remote-control-after-turn": {last: claudeAssistant, completed: true, text: "LAB_REPLY_OK"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := claudeEndedFixture(t, name)
