@@ -35,6 +35,7 @@ so CI does not run `make test`. `Lint` and `E2E` are separate workflows.
 | `make verify-workflow-fixtures` | Session-mobility and Claude remote-executor protocol fixtures, the Claude executor proof's rendering of the shipped example, quickstart ownership and CRD checks, Kind bootstrap readiness ordering, refusal to create a cluster when Kind cannot list clusters and no deletion after a failed create, Kind image import (including a stalled node, a failed save or node, and two images that share a layer) and build cache selection, demo setup credential preservation and registry wiring, `make demo` input
 checks before cluster creation and cleanup after a setup failure, the demo kubectl and release GoReleaser downloads refusing any file that does not match its pinned checksum, the release CI check refusing a tag off main or without green Tests, Lint and E2E runs, and every publishing job in the `Releases` workflow waiting for the release approval. Stubs replace Docker and Kind. | Tests (`checks`) | Python 3, Bash; fetches the pinned Calico manifest into `.local/cni` on first run |
 | `make verify-formal` | Two TLA+ models give their recorded results under TLC. The stop of a managed session ([`StopProtocol.tla`](../../hack/verify/formal/stop-protocol/StopProtocol.tla)): current main passes (unknown-stop only after no reply or an error, a stop still waiting for its turn stays `stopping`, an acknowledged stop keeps its turn, every stop ends in one outcome), and each replayed bug (3d1241eb, ea67ac41, 1d924314, 3a0eb0d5) and the open forced-stop finding fails on its own property. The pull of a session by one of several machines ([`PullHandoff.tla`](../../hack/verify/formal/pull-handoff/PullHandoff.tla)): the current code passes, also with one machine upgraded during its pull (one owner, one writer, a replaced pull never claims, a session handed over is held by the machine it went to); the shared operation of releases up to v0.3.1 and three broken variants each fail on their own property, and three more configurations show that the passing runs reach a refusal, a repeated claim and a pull finished after an upgrade. Each covers its model's bounds, not the code: see [verify-stop-protocol](../../.agents/skills/verify-stop-protocol/SKILL.md) and [verify-pull-handoff](../../.agents/skills/verify-pull-handoff/SKILL.md). | Tests (`checks`) | Java 11 or later; downloads the checksum-pinned `tla2tools.jar` |
+| `make fuzz-budget` | Fuzzing found no sequence of reservations, settlements, releases, forfeits, seals, lease expiries and budget changes on which the memory ledger or the Kubernetes ledger store differs from a reference model written from the guide. The model is compared after every step, which also checks that used plus reserved never passes the budget, a lost call is never refunded, a sealed receipt never changes and repeats charge nothing. `FUZZTIME` (2m) bounds each store and `FUZZ_PARALLEL` (2) the workers. See [Budget ledger and call queue](#budget-ledger-and-call-queue). | No; the race shards run its seed sequences | Go |
 | `make verify-docs` | Local Markdown links resolve and no private-plan paths are referenced. It does not establish that documentation is current. | Tests (`checks`) | Python 3 |
 | `make lint` | The repository's own analyzers (`hack/lint`) pass their tests, then golangci-lint, built with `logcheck` and those analyzers, reports no issues; `make lint-config` checks its configuration. | Lint | Go; downloads the checksum-pinned golangci-lint release |
 | `make test-e2e` | The full stack works in an owned two-node Kind cluster with enforcing CNI, using the pinned clients and Hermes digest. See [Harnesses and Hermes in Kind](#harnesses-and-hermes-in-kind). | E2E | Docker, Kind, kubectl, Calico from `hack/verify/fetch-calico.sh` |
@@ -67,6 +68,30 @@ requests. `SPROOZI_BUILD_CACHE=gha` selects the Docker layer cache and works
 only inside GitHub Actions; leave it unset locally. See the
 [CI caching amendment](../../docs/adr/0021-pinned-ci-inputs-and-latest-client-canary.md#amendment-ci-caching)
 to ADR 0021.
+
+## Budget ledger and call queue
+
+Two checks in `internal/budget` run random sequences in every `go test`, so the
+race shards run them too:
+
+- `TestCallQueueKeepsItsPromises` drives the calls of one run through
+  `Meter.ReserveRequest`, one event at a time: a call arrives, the ledger
+  decides or fails, its reply arrives, a caller cancels, a call ends. After each
+  event it checks that no call runs beside one that runs alone, that no call
+  waits with nothing to wait for or asks again before another has left, and, at
+  the end, that nothing is left behind. A failure prints the seed and its
+  schedule; replay it with
+  `go test ./internal/budget -run 'TestCallQueueKeepsItsPromises/seed=N$'`.
+  One event settles before the next, so it doesn't explore two events at the
+  same instant.
+- `FuzzLedger` and `FuzzKubernetesLedger` compare the ledger with a reference
+  model. `go test` runs their scripts and some random sequences;
+  `make fuzz-budget` searches for longer. A failure prints the sequence in
+  words. Under `make fuzz-budget` it also saves the bytes in the package's
+  `testdata` folder and prints the `go test -run` command that replays them;
+  keep the case as a script in `ledgerScripts` rather than as bytes. Sequences
+  run one operation at a time, with amounts below 2^41, and don't cover the
+  file ledger store.
 
 ## Tests that write host-private files
 
