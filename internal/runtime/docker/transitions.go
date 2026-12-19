@@ -214,11 +214,11 @@ func checkStop(r placementRecord) string {
 	return ""
 }
 
-// checkNative keeps a bound thread to first visits and a turnless stop to a
+// checkNative keeps a bound thread to a native UUID and a turnless stop to a
 // quiet first visit that never had a thread.
 func checkNative(r placementRecord) string {
-	if r.Thread != "" && (r.Launch.ThreadID != "" || !validUUID(r.Thread)) {
-		return "bound thread on a resumed visit or not a native UUID"
+	if r.Thread != "" && !validUUID(r.Thread) {
+		return "bound thread that is not a native UUID"
 	}
 	if r.Turnless && (!r.NativeQuiet || !r.fresh() || r.thread() != "" || r.Exited != nil) {
 		return "turnless visit that is not a quiet first visit without a thread"

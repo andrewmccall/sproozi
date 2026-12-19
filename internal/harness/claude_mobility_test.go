@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"os"
 	"testing"
 )
@@ -44,57 +43,4 @@ func TestClaudeActualMobilityTranscriptAfterRecoveredRetry(t *testing.T) {
 	if _, err = claudeLeaf(state, 16384); err == nil {
 		t.Fatal("API retry reused an earlier completed assistant leaf")
 	}
-}
-
-func TestClaudeRecoveredRetryShapeAndOpaqueMessage(t *testing.T) {
-	original := claudeMobilityFixture(t)
-	for _, tc := range []struct {
-		name   string
-		change func(map[string]any)
-		valid  bool
-	}{
-		{"opaque error message", func(row map[string]any) {
-			claudeRetryDetail(row)["message"] = "Opaque native provider diagnostic"
-		}, true},
-		{"missing attempt", func(row map[string]any) { delete(row, "retryAttempt") }, false},
-		{"zero attempt", func(row map[string]any) { row["retryAttempt"] = 0 }, false},
-		{"exhausted attempts", func(row map[string]any) { row["retryAttempt"] = 11 }, false},
-		{"unknown retry limit", func(row map[string]any) { row["maxRetries"] = 11 }, false},
-		{"missing retry delay", func(row map[string]any) { delete(row, "retryInMs") }, false},
-		{"negative retry delay", func(row map[string]any) { row["retryInMs"] = -1 }, false},
-		{"excessive retry delay", func(row map[string]any) { row["retryInMs"] = 60001 }, false},
-		{"unknown error type", func(row map[string]any) { claudeRetryDetail(row)["type"] = "unknown_error" }, false},
-		{"unknown status", func(row map[string]any) { row["error"].(map[string]any)["status"] = 503 }, false},
-		{"unknown error fields", func(row map[string]any) { claudeRetryDetail(row)["extra"] = true }, false},
-		{"unknown system subtype", func(row map[string]any) { row["subtype"] = "unknown_system" }, false},
-		{"foreign primary parent", func(row map[string]any) { row["parentUuid"] = claudeMobilityID }, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rows := bytes.Split(original.Transcript, []byte{'\n'})
-			var row map[string]any
-			if err := json.Unmarshal(rows[11], &row); err != nil {
-				t.Fatal(err)
-			}
-			tc.change(row)
-			data, err := json.Marshal(row)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rows[11] = data
-			state := original
-			state.Transcript = bytes.Join(rows, []byte{'\n'})
-			leaf, err := claudeLeaf(state, 16384)
-			if tc.valid {
-				if err != nil || leaf != claudeMobilityLeaf {
-					t.Fatalf("opaque diagnostic changed continuity: leaf=%s error=%v", leaf, err)
-				}
-			} else if err == nil {
-				t.Fatal("unsupported native retry record accepted")
-			}
-		})
-	}
-}
-
-func claudeRetryDetail(row map[string]any) map[string]any {
-	return row["error"].(map[string]any)["error"].(map[string]any)["error"].(map[string]any)
 }

@@ -247,9 +247,9 @@ reply to the agent's last query, so none of it reaches your shell.
 ## Stopping, removing and recovering
 
 `stop` and `move` wait for the agent's current turn. After 30 seconds they
-print `Waiting for the agent's current turn in session ID to finish; run
-"sproozi cancel ID" in another terminal to stop it now instead, which discards
-the session.` After about two minutes without a finished turn they fail with, for example, `the stop is
+print `Waiting for the agent in session ID to finish its current turn or
+command; run "sproozi cancel ID" in another terminal to stop it now instead,
+which discards the session.` After about two minutes without a finished turn they fail with, for example, `the stop is
 still waiting for the current Claude Code turn to finish; the session keeps
 running with its terminal input paused: run "sproozi stop ID" to keep waiting,
 or "sproozi cancel ID" to force-stop and discard it` (a stuck `move` names `sproozi
@@ -273,6 +273,18 @@ sooner. A first visit of Claude Code or Copilot whose only turns failed, or for
 Copilot were interrupted, has no conversation to keep.
 
 `cancel` ends a stop that still waits, and it discards the session.
+
+Commands you type inside the agent, such as `/model`, `/compact` or a finished
+`!` shell command, don't hold a stop. One still running does, and so does a
+Codex subagent still working. A process the agent left running in the background
+after its turn doesn't: it ends with the container. After `/clear` or `/new`,
+`resume` opens the new conversation and the older one isn't kept, unless the new
+one has no turn yet: then the older one is kept. After `/resume`, `/fork` or
+`/branch`, `resume` likewise opens the conversation you were in, except that
+Codex doesn't record a `/resume` until you prompt again. An open dialog doesn't
+hold a stop either, unless Claude Code hasn't recorded that its last turn ended;
+the message then says so, and since input is paused the ways on are to keep
+waiting or to cancel.
 
 A stop keeps the workspace except the entries its checkpoint cannot hold,
 which it leaves out rather than failing: a symbolic link the agent made, a
@@ -629,10 +641,11 @@ the executor's per-attachment bounds of 8 MiB of input and 64 MiB of output.
 
 `stop ID --cluster` waits for the agent's current turn. After 30 seconds, or
 when the executor answers that it still waits, the CLI prints `Waiting for the
-agent's current turn in session ID to finish; run "sproozi cancel ID --cluster"
-in another terminal to stop it now instead, which discards the session.` once
-and asks again with the same
-operation, also after a request that timed out or, up to three times in a
+agent in session ID to finish its current turn or command; run "sproozi cancel
+ID --cluster" in another terminal to stop it now instead, which discards the
+session.` once. When the executor answers, it also prints what the stop waits
+for, as `Session ID is still stopping: the stop waits for …`. It asks again with
+the same operation, also after a request that timed out or, up to three times in a
 row, a dropped connection, through a new one, until the session stops. More
 drops in a row end the command with a retry hint naming the operation. The executor carries the stop on while the CLI is away
 ([request timeouts](cluster-executors.md#request-timeouts-and-dropped-connections)). It then prints `Stopped
@@ -730,7 +743,7 @@ its execution journal, plus two for a pull
 | --- | --- |
 | `preparing` | The executor is capturing the task's input or preparing its first visit. A failed preparation keeps this phase with a problem; `recover ID --cluster` retries it. An interactive session still preparing when its deadline passes becomes `retained` with the problem `the deadline passed before it started`, keeping its last checkpoint; `resume ID --cluster` continues it. One whose sandbox can never start, such as an AgentRun that failed before its Pod, becomes `retained` at once, deadline or none, with the problem `it can never start: ` and the run's phase, `Ready` reason and message ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). A queued or quota-blocked run is not ended: a task stays `preparing` with no problem until its Pod runs or its deadline passes, and an interactive session's start gives up waiting after 2 minutes with the `unavailable` problem, which `recover ID --cluster` retries. |
 | `activating`, `active` | The sandbox is being admitted, or the session runs. A task stays `active`, with no problem, until its own turn completes. |
-| `stopping` | The session is stopping: a task's turn completed and the executor is stopping its sandbox and recording its answer, or an interactive session's stop waits for the agent's current turn, with a problem that says so. |
+| `stopping` | The session is stopping: a task's turn completed and the executor is stopping its sandbox and recording its answer, or an interactive session's stop waits for the agent, with a problem that says what for and what you can do. |
 | `unknown-stop` | The placement has not proved the sandbox stopped. The executor retries by itself, waiting one second and doubling up to a minute; `recover ID --cluster` retries now. |
 | `unknown-usage` | The sandbox stopped, but its usage is not finalized. The executor retries as for `unknown-stop`. |
 | `cancelling`, `cancelled` | A cancellation is in progress, or finished. A task whose deadline passed before it started is `cancelled` with the problem `the deadline passed before it started`. A task whose sandbox can never start is `cancelled` at once, deadline or none, with the problem `it can never start: ` and the reason; until the executor has shown that nothing runs, the problem ends `and tries again`, and the executor recovers it after its backoff, one second doubling to at most a minute, unless the problem names a cause only an administrator can clear, when it waits for `recover`. |

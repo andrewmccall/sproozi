@@ -182,14 +182,14 @@ the answer to arrive
 
 | Request | The executor takes at most | The client waits |
 | --- | --- | --- |
-| Placement `stop`; owner `stop` and `recover` | 9 minutes 43 seconds: two 2-minute waits for a first visit's conversation and turn, the supervisor's 30-second wait for the agent to quit, 3 seconds after killing one that did not, and 10 seconds for its reply to be read ([native control](native-control.md)), then 5 minutes to end the container (at most 1 minute), seal usage and capture the checkpoint | 10 minutes 43 seconds |
+| Placement `stop`; owner `stop` and `recover` | 9 minutes 43 seconds: two 2-minute waits, for the conversation to name and then its turn to end, the supervisor's 30-second wait for the agent to quit, 3 seconds after killing one that did not, and 10 seconds for its reply to be read ([native control](native-control.md)), then 5 minutes to end the container (at most 1 minute), seal usage and capture the checkpoint | 10 minutes 43 seconds |
 | Placement `prepare` | 2 minutes for an interactive visit's Pod to run, plus sending and restoring the checkpoint | 8 minutes |
 | Placement `abort`; owner `cancel` | The Pod's termination grace period, 30 seconds by default, and sealing usage. A wait for a deleted Pod's agent container to be seen to stop ends after 90 seconds, as on a lost node; the cancellation is then `unknown-stop`, and `recover` waits again ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)) | 2 minutes |
 | Placement `abort-preparation` | 30 seconds once no other operation on the same visit holds it ([cancelling a preparation](#cancelling-a-preparation)) | 2 minutes |
 | Everything else, including placement `exited`, and the wait for an `attach` to be admitted | A few API calls | 45 seconds |
 
 A stop still waiting for the turn answers `turn_pending` about two minutes
-after it asked (four for a first visit), well inside the client's wait.
+after it asked, at most four, well inside the client's wait.
 
 When the connection drops or the client gives up during a stop, because the
 laptop closed, the port-forward broke or the user pressed Ctrl-C, the executor
@@ -275,7 +275,7 @@ of a [full executor](#retention).
 | Action | Body | Answer |
 | --- | --- | --- |
 | `run` | A submission with `"mode":"interactive"` and no `task`. | The session. It starts in the background: `preparing`, then `active`. |
-| `stop` | `id`, `operationId` | The session after a graceful stop that waits for the current turn: `retained`, or `failed` when the agent exited with a failure. `stopping`, with a `problem`, while it still waits; repeat the request with the same operation, or `cancel`. |
+| `stop` | `id`, `operationId` | The session after a graceful stop that waits for the current turn: `retained`, or `failed` when the agent exited with a failure. `stopping`, with a `problem` that says what it waits for, while it still waits; repeat the request with the same operation, or `cancel`. |
 | `resume` | `id`, `operationId`, optional `maxDuration` | The session with a new execution (`executionId`) that continues from the last checkpoint, or from the starting workspace when it stopped before any conversation. |
 | `attach` | One line `{"id":"..."}`, then terminal frames | A stream of terminal frames (below). |
 | `remove` | `id`, optional `pullFinished` | `{"id":"..."}` once the executor keeps nothing of the session ([removing sessions](#removing-sessions)). Tasks too. |

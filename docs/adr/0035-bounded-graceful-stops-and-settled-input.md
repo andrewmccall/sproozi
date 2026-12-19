@@ -11,6 +11,9 @@ executor finish a stop whose request ended.
 Amended [below](#amendment-an-ended-codex-turn-is-a-stop-boundary-2026-12-19)
 and [again for the other harnesses](#amendment-an-ended-claude-code-or-copilot-turn-is-a-stop-boundary-2026-12-19)
 (2026-12-19): a stop no longer needs the last turn to have completed.
+[ADR 0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md)
+(2026-12-19) replaces the rule that an unknown record blocks the stop, and
+reads Claude Code's status record by its process ID.
 
 ## Problem and constraints
 

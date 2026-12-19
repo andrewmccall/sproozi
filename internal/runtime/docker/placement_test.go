@@ -2,6 +2,7 @@ package docker
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -69,10 +70,13 @@ type fakeContainer struct {
 	logs []byte
 }
 type fakeDocker struct {
-	containers                               map[string]*fakeContainer
-	volumes                                  map[string]map[string]any
-	next                                     int
-	capture                                  []byte
+	containers map[string]*fakeContainer
+	volumes    map[string]map[string]any
+	next       int
+	capture    []byte
+	// moved is the conversation the supervisor reports instead of the
+	// launch's, as after /clear.
+	moved                                    string
 	failStop, failCapture, failActivationAck bool
 	// captureExit makes the capture helper end with that code;
 	// captureFrom runs the helper's capture on a fixture state instead.
@@ -366,7 +370,7 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		if f.turnless {
 			return json.Marshal(map[string]any{"op": op, stateField: c.nativeState, "turnless": true})
 		}
-		return json.Marshal(map[string]any{"op": op, stateField: c.nativeState, threadField: fixtureThread})
+		return json.Marshal(map[string]any{"op": op, stateField: c.nativeState, threadField: cmp.Or(f.moved, fixtureThread)})
 	case string(harness.NativeQuiesce):
 		if f.turnless {
 			c.State.Running, c.State.Status, c.State.Pid = false, exitedStatus, 0
@@ -381,7 +385,7 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 			}
 		}
 		if f.quiesceAcknowledgesOnly {
-			return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: fixtureThread})
+			return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: cmp.Or(f.moved, fixtureThread)})
 		}
 		c.State.Running = false
 		c.State.Status = exitedStatus
@@ -389,7 +393,7 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		if f.lostQuiesceAck {
 			return nil, errors.New("lost quiesce acknowledgement")
 		}
-		return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: fixtureThread})
+		return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: cmp.Or(f.moved, fixtureThread)})
 	}
 	var launch harness.NativeLaunch
 	if err := json.Unmarshal(c.configured, &launch); err != nil {
@@ -466,7 +470,7 @@ var builtArtifact struct {
 func fixtureArtifact(t *testing.T) []byte {
 	t.Helper()
 	builtArtifact.once.Do(func() {
-		builtArtifact.data = buildFixtureArtifact(t)
+		builtArtifact.data = buildFixtureArtifact(t, fixtureThread)
 		builtArtifact.built = true
 	})
 	if !builtArtifact.built {
@@ -475,7 +479,7 @@ func fixtureArtifact(t *testing.T) []byte {
 	return bytes.Clone(builtArtifact.data)
 }
 
-func buildFixtureArtifact(t *testing.T) []byte {
+func buildFixtureArtifact(t *testing.T, thread string) []byte {
 	t.Helper()
 	root := testutil.PrivateDir(t)
 	repo := filepath.Join(root, "repository")
@@ -502,14 +506,14 @@ func buildFixtureArtifact(t *testing.T) []byte {
 	if err := testutil.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	meta, _ := json.Marshal(map[string]any{typeField: "session_meta", "payload": map[string]any{"id": fixtureThread, "cli_version": "0.161.0", "cwd": repo}})
+	meta, _ := json.Marshal(map[string]any{typeField: "session_meta", "payload": map[string]any{"id": thread, "cli_version": "0.161.0", "cwd": repo}})
 	dev, _ := json.Marshal(map[string]any{typeField: "response_item", "payload": map[string]any{typeField: "message", "role": "developer", "content": []map[string]string{{typeField: "input_text", "text": fixtureInstructions}}}})
 	journal := string(meta) + "\n" + string(dev) + `\n`
 	journal = strings.TrimSuffix(journal, `\n`) + "\n" + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-one"}}` + "\n" + `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-one"}}` + "\n"
-	if err := testutil.WriteFile(filepath.Join(dir, "rollout-2026-10-11T12-00-00-"+fixtureThread+".jsonl"), []byte(journal), 0600); err != nil {
+	if err := testutil.WriteFile(filepath.Join(dir, "rollout-2026-10-11T12-00-00-"+thread+".jsonl"), []byte(journal), 0600); err != nil {
 		t.Fatal(err)
 	}
-	data, _, err := checkpoint.CaptureStopped(context.Background(), harness.NativeCodex, home, repo, fixtureThread, nil, 1<<20)
+	data, _, err := checkpoint.CaptureStopped(context.Background(), harness.NativeCodex, home, repo, thread, nil, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -867,6 +871,47 @@ func TestFirstLocalSessionBindsGeneratedNativeUUID(t *testing.T) {
 	rewritten.ThreadID = fixtureThread
 	if _, err = p.Stop(context.Background(), rewritten, inc); err == nil {
 		t.Fatal("a launch rewritten with the bound thread replayed the stop")
+	}
+}
+
+// A person who moved to another conversation, as with /clear, is kept there:
+// the stop of a resumed visit names the thread its own supervisor reported,
+// binds none with the gateway owner, and accepts only a checkpoint of it.
+func TestStopOfAResumedVisitKeepsTheConversationItMovedTo(t *testing.T) {
+	t.Parallel()
+	const moved = "87654321-4321-4321-4321-cba987654321"
+	for name, thread := range map[string]string{"checkpoint of that conversation": moved, "checkpoint of the launch's": fixtureThread} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			data := fixtureArtifact(t)
+			l := fixtureLaunch(t, data)
+			f := newFakeDocker()
+			f.moved, f.capture = moved, buildFixtureArtifact(t, thread)
+			a := &fakeAuthority{engine: f}
+			p := openFixture(t, testutil.PrivateDir(t), f, a)
+			inc, err := p.Prepare(t.Context(), l, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = p.Activate(t.Context(), l, inc); err != nil {
+				t.Fatal(err)
+			}
+			stopped, err := p.Stop(t.Context(), l, inc)
+			if thread != moved {
+				if err == nil && len(stopped.Checkpoint) != 0 {
+					t.Fatalf("a checkpoint of another conversation was kept: %+v", stopped.ThreadID)
+				}
+				return
+			}
+			if err != nil || stopped.ThreadID != moved || len(stopped.Checkpoint) == 0 || a.bound ||
+				!session.SameLaunch(stopped.Launch, l) {
+				t.Fatalf("stop: thread %s, bound %v, %v", stopped.ThreadID, a.bound, err)
+			}
+			replay, err := p.Stop(t.Context(), l, inc)
+			if err != nil || replay.ThreadID != moved || replay.CheckpointDigest != stopped.CheckpointDigest {
+				t.Fatalf("replay: thread %s, %v", replay.ThreadID, err)
+			}
+		})
 	}
 }
 

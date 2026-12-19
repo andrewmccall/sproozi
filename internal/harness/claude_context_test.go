@@ -2,7 +2,6 @@ package harness
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
 	"testing"
@@ -42,13 +41,10 @@ func TestClaudeContextRecordsPreserveSelectedAssistantLeaf(t *testing.T) {
 	}
 }
 
-func TestClaudeContextCannotReplaceConversationOrTools(t *testing.T) {
+func TestClaudeContextUnfinishedOrForeign(t *testing.T) {
 	for name, pair := range map[string][2]string{
-		"foreign metadata":       {`"type":"mode","mode":"normal","sessionId":"a43e3996-4a2a-4d1d-9a36-3bfe3e19a667"`, `"type":"mode","mode":"normal","sessionId":"26386254-894d-4504-9bac-23ab929077cd"`},
-		"unresolved tool":        {`"content":[{"type":"text","text":"CLAUDE_FIRST_COMPLETE"}]`, `"content":[{"type":"tool_use","id":"toolu_pending","name":"Bash","input":{"command":"printf fixture","run_in_background":false}}]`},
-		"unsupported attachment": {`"type":"environment"`, `"type":"subagent"`},
-		"broken chain":           {`"parentUuid":"2e1328e0-9f5b-4e50-9b8b-fd3061b5f6e0"`, `"parentUuid":"26386254-894d-4504-9bac-23ab929077cd"`},
-		"metadata message":       {`"type":"mode","mode":"normal"`, `"type":"mode","mode":"normal","message":{"role":"assistant","content":"forged"}`},
+		"foreign message": {`"sessionId":"a43e3996-4a2a-4d1d-9a36-3bfe3e19a667","version"`, `"sessionId":"26386254-894d-4504-9bac-23ab929077cd","version"`},
+		"unresolved tool": {`"content":[{"type":"text","text":"CLAUDE_FIRST_COMPLETE"}]`, `"content":[{"type":"tool_use","id":"toolu_pending","name":"Bash","input":{"command":"printf fixture","run_in_background":false}}]`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := contextClaudeState(t)
@@ -86,58 +82,28 @@ func TestClaudeResumedContextAndRequestCachesPreserveBashLeaf(t *testing.T) {
 	if err != nil || leaf != "be2e538e-cdc0-4111-81bb-eee6623e4f44" {
 		t.Fatalf("resumed context changed leaf: %q %v", leaf, err)
 	}
-	state.Transcript = bytes.Replace(state.Transcript, []byte(`"shapeHash":"8065563435538d9e5c31cd0fda1df216805524b03bfc9feaae70b6fce2445715"`), []byte(`"shapeHash":"invalid"`), 1)
-	if _, err = claudeLeaf(state, 1<<20); err == nil {
-		t.Fatal("malformed request cache accepted")
-	}
 }
 
 func TestClaudeCachedToolResultCannotResolvePrimaryCall(t *testing.T) {
 	state := resumedContextClaudeState(t)
-	var prefix []byte
-	var tool claudeRecord
-	var cached, final []byte
-	for line := range bytes.SplitSeq(state.Transcript, []byte{'\n'}) {
-		if len(line) == 0 {
-			continue
-		}
-		var row claudeRecord
-		if err := json.Unmarshal(line, &row); err != nil {
-			t.Fatal(err)
-		}
-		if row.Type == "api-request-blob" && bytes.Contains(row.Message.Content, []byte("tool_result")) {
+	var rows, cached []byte
+	for line := range bytes.Lines(state.Transcript) {
+		if bytes.Contains(line, []byte(`"type":"api-request-blob"`)) && bytes.Contains(line, []byte("tool_result")) {
 			cached = line
 		}
-		if row.Type == claudeAssistant && bytes.Contains(row.Message.Content, []byte("tool_use")) {
-			tool = row
-			prefix = append(bytes.Clone(prefix), line...)
-			prefix = append(prefix, '\n')
-			continue
-		}
-		if tool.UUID == "" {
-			prefix = append(prefix, line...)
-			prefix = append(prefix, '\n')
-		}
-		if row.Type == claudeAssistant && !bytes.Contains(row.Message.Content, []byte("tool_use")) {
-			final = line
+	}
+	for line := range bytes.Lines(state.Transcript) {
+		rows = append(rows, line...)
+		if bytes.Contains(line, []byte(`"type":"tool_use"`)) && bytes.Contains(line, []byte(`"parentUuid"`)) {
+			break
 		}
 	}
-	if tool.UUID == "" || len(cached) == 0 || len(final) == 0 {
-		t.Fatal("fixture lacks genuine Bash/cache/final records")
+	if len(cached) == 0 || len(rows) == len(state.Transcript) {
+		t.Fatal("fixture lacks genuine Bash and cache records")
 	}
-	var last map[string]any
-	if err := json.Unmarshal(final, &last); err != nil {
-		t.Fatal(err)
-	}
-	last["parentUuid"] = tool.UUID
-	final, err := json.Marshal(last)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.Transcript = append(append(append(prefix, cached...), '\n'), final...)
-	state.Transcript = append(state.Transcript, '\n')
-	if _, err = claudeLeaf(state, 1<<20); !errors.Is(err, errClaudeUnsettled) {
-		t.Fatalf("cached tool result changed primary completion: %v", err)
+	state.Transcript = append(rows, cached...)
+	if _, err := claudeLeaf(state, 1<<20); !errors.Is(err, ErrClaudeUnsettled) {
+		t.Fatalf("cached tool result ended the call: %v", err)
 	}
 }
 
@@ -167,11 +133,5 @@ func TestClaudeSystemRequestCacheKeepsLeaf(t *testing.T) {
 	leaf, err := claudeLeaf(state, 1<<20)
 	if err != nil || leaf != "be2e538e-cdc0-4111-81bb-eee6623e4f44" {
 		t.Fatalf("system request cache changed leaf: %q %v", leaf, err)
-	}
-	other := bytes.Replace(state.Transcript, []byte(`"role":"system","content":"# Environment`),
-		[]byte(`"role":"developer","content":"# Environment`), 1)
-	state.Transcript = other
-	if _, err = claudeLeaf(state, 1<<20); err == nil {
-		t.Fatal("request cache with an unknown role accepted")
 	}
 }

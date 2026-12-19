@@ -89,7 +89,7 @@ func TestARemoteSessionWhoseBindingChangedSaysWhy(t *testing.T) {
 	}
 	waiting := interactiveView(phaseStopping)
 	waiting.Problem = "the stop waits for the agent's current turn to finish; " +
-		"run stop again with the same operation, or cancel"
+		"run stop again to keep waiting, or cancel to force-stop and discard the session"
 	if err := q.phaseProblem(waiting); err == nil || !strings.Contains(err.Error(), "is still stopping") {
 		t.Fatalf("a stopping session's problem hid its phase's message: %v", err)
 	}

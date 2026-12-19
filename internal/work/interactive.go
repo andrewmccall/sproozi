@@ -38,8 +38,15 @@ const exitWatchInterval = 15 * time.Second
 // call cannot hold up the sweep.
 const exitCheckTimeout = 30 * time.Second
 
-// problemTurnPending explains a stop still waiting for the current turn.
-const problemTurnPending = "the stop waits for the agent's current turn to finish; run stop again with the same operation, or cancel"
+// pendingProblem explains a stop that is still waiting: what for, and what its
+// person can do.
+func pendingProblem(err error) string {
+	waiting := "the agent's current turn to finish"
+	if pending, ok := errors.AsType[*harness.NativeTurnPending](err); ok {
+		waiting = pending.Waiting
+	}
+	return "the stop waits for " + waiting + "; run stop again to keep waiting, or cancel to force-stop and discard the session"
+}
 
 // interactive reads id's version 2 record of an interactive session the
 // caller may act on. A task, or a version 1 record, takes no interactive
@@ -90,7 +97,7 @@ func (o *Owner) stop(ctx context.Context, id, operation string) (View, error) {
 	_, err = o.config.Coordinator.Finalize(ctx, execution, operation)
 	switch {
 	case errors.Is(err, harness.ErrNativeTurnPending):
-		o.setProblem(id, problemTurnPending)
+		o.setProblem(id, pendingProblem(err))
 		return o.Info(ctx, id)
 	case errors.Is(err, session.ErrSessionCancelled):
 		return View{}, &profile.Rejection{Code: profile.CodeConflict}
@@ -296,7 +303,7 @@ func (o *Owner) recoverInteractive(ctx context.Context, r record, v View) (View,
 		return v, nil
 	}
 	if _, err = o.config.Coordinator.Recover(ctx, rec.ID); errors.Is(err, harness.ErrNativeTurnPending) {
-		o.setProblem(r.ID, problemTurnPending)
+		o.setProblem(r.ID, pendingProblem(err))
 	} else if err != nil && o.wasRemoved(r.ID) {
 		// Settled and removed since the execution was read: its journal is gone.
 		return View{}, &profile.Rejection{Code: profile.CodeInvalid}

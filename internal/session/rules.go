@@ -164,22 +164,22 @@ func validateStop(launch Launch, inc Incarnation, s Stopped) error {
 	return validateReceipt(launch, inc, s.Receipt)
 }
 
-// fencedBy reports that s proves the exact launch and incarnation stopped and
-// names a thread consistent with the launch.
+// fencedBy reports that s proves the exact launch and incarnation stopped. The
+// native thread it names may differ from the launch's: the person may have
+// moved to another conversation, as with /clear (ADR 0099).
 func fencedBy(launch Launch, inc Incarnation, s Stopped) bool {
-	thread := s.ThreadID == "" || s.ThreadID == launch.ThreadID || launch.ThreadID == "" && validUUID(s.ThreadID)
+	thread := s.ThreadID == "" || validUUID(s.ThreadID)
 	return s.ActualStopped && SameLaunch(launch, s.Launch) && inc == s.Incarnation && thread
 }
 
-// stoppedThread is the native thread a stopped visit ran.
+// stoppedThread is the native thread a stopped visit kept.
 func stoppedThread(s Stopped) string { return cmp.Or(s.ThreadID, s.Launch.ThreadID) }
 
-// launchBelongs checks a launch against the execution's fixed identity. Only
-// a visit from the retained workspace of an execution started from one lacks
-// the thread; restoredBeforeThread checks it came before any kept checkpoint.
+// launchBelongs checks a launch against the execution's fixed identity. Its
+// native thread is not part of that: each stop may keep another one
+// (validateActive).
 func launchBelongs(r Record, l Launch) bool {
-	thread := l.ThreadID == r.ThreadID || l.ThreadID == "" && l.CheckpointDigest == "" && r.Workspace != ""
-	return thread && l.Harness == r.Harness && l.ExecutionID == r.ID && l.InstructionDigest == r.InstructionDigest && l.Deadline.Equal(r.Deadline) && slices.Equal(l.IncludeIgnored, r.IncludeIgnored) && slices.Equal(l.HarnessArgs, r.HarnessArgs) &&
+	return l.Harness == r.Harness && l.ExecutionID == r.ID && l.InstructionDigest == r.InstructionDigest && l.Deadline.Equal(r.Deadline) && slices.Equal(l.IncludeIgnored, r.IncludeIgnored) && slices.Equal(l.HarnessArgs, r.HarnessArgs) &&
 		harness.LoginOrDefault(l.Login) == harness.LoginOrDefault(r.Login)
 }
 
@@ -276,7 +276,8 @@ func validateActive(r Record, lastEpoch uint64, seenAlloc map[string]bool) error
 		if r.Active.Launch.CheckpointDigest == "" && r.hasCheckpoint() {
 			return errors.New("session: invalid active allocation")
 		}
-		if !launchBelongs(r, r.Active.Launch) || !validIncarnation(r.Active.Incarnation) || seenAlloc[r.Active.Launch.AllocationID] || !sameAllowances(r.Remaining, r.Active.Launch.Allowances) || r.Active.Launch.Epoch != r.Epoch || r.Active.Launch.Epoch <= lastEpoch {
+		// The active visit resumed the conversation the last stop kept.
+		if !launchBelongs(r, r.Active.Launch) || r.Active.Launch.ThreadID != r.ThreadID || !validIncarnation(r.Active.Incarnation) || seenAlloc[r.Active.Launch.AllocationID] || !sameAllowances(r.Remaining, r.Active.Launch.Allowances) || r.Active.Launch.Epoch != r.Epoch || r.Active.Launch.Epoch <= lastEpoch {
 			return errors.New("session: invalid active allocation")
 		}
 	}

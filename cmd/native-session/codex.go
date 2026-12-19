@@ -52,7 +52,11 @@ func (s *server) codexWaiting() string {
 	id := s.threadID
 	s.mu.Unlock()
 	if c.Task == "" {
-		if state, _, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes); err == nil {
+		state, _, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes)
+		if errors.Is(err, errCodexSubagent) {
+			return "a Codex subagent to finish its turn"
+		}
+		if err == nil {
 			if _, _, err = harness.EndedCodexTurn(state, c.RolloutMaxBytes); err == nil {
 				return "Codex's session journal to settle"
 			}

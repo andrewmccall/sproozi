@@ -911,10 +911,9 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 			return p.engine.NativeOperation(ctx, *r.Agent, op, nil)
 		}
 		bind := func(ctx context.Context, thread string) error {
-			if err := p.authority.BindNative(ctx, r.Launch, i, thread); err != nil {
+			if err := p.bindThread(ctx, r, i, thread); err != nil {
 				return err
 			}
-			r.Thread = thread
 			return p.save(*r)
 		}
 		var thread string
@@ -945,10 +944,10 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 // without a graceful stop, including why it ended. Only a harness the
 // supervisor did not stop itself, or one with no report, falls back to the
 // host's clock for the deadline: the host stops a late container itself. A
-// first visit of a harness whose state proves completion, such as
-// Codex, binds the thread of a completed turn it reported, so the stop can
-// still checkpoint that conversation; Claude needs its graceful
-// acknowledgement, so its exited visit keeps no new checkpoint.
+// visit of a harness whose state proves completion, such as Codex, binds the
+// thread of an ended turn it reported, so the stop can still checkpoint that
+// conversation; Claude needs its graceful acknowledgement, so its exited visit
+// keeps no new checkpoint.
 func (p *Placement) recordExit(ctx context.Context, r *placementRecord, i session.Incarnation, state Observation) error {
 	report, ok := p.engine.ExitReport(ctx, *r.Agent)
 	if !ok {
@@ -964,13 +963,25 @@ func (p *Placement) recordExit(ctx context.Context, r *placementRecord, i sessio
 		// stop sends that signal.
 		r.Exited.Deadline = deadline.At(r.Launch.Deadline).Passed(p.now())
 	}
-	if harness.ProvesCompletion(r.Launch.Harness) && r.thread() == "" && report.Thread != "" {
-		if err := p.authority.BindNative(ctx, r.Launch, i, report.Thread); err != nil {
+	if harness.ProvesCompletion(r.Launch.Harness) && report.Thread != "" && report.Thread != r.thread() {
+		if err := p.bindThread(ctx, r, i, report.Thread); err != nil {
 			return err
 		}
-		r.Thread = report.Thread
 	}
 	return p.save(*r)
+}
+
+// bindThread names, in r, the conversation this visit's own stop or exit
+// reported. Nothing else may change it. A first visit also binds it with the
+// gateway owner, whose launch named none.
+func (p *Placement) bindThread(ctx context.Context, r *placementRecord, i session.Incarnation, thread string) error {
+	if r.fresh() {
+		if err := p.authority.BindNative(ctx, r.Launch, i, thread); err != nil {
+			return err
+		}
+	}
+	r.Thread = thread
+	return nil
 }
 
 // endedGracefully reports, for a stop that finds the agent container already
