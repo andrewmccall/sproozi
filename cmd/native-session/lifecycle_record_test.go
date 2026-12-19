@@ -836,7 +836,7 @@ func (r *recording) overtaken(e recordedEvent) bool {
 	if r.overrun {
 		return true
 	}
-	return r.w.late && e.name != recordedDeadlinePasses && !time.Now().Before(r.until)
+	return r.w.late && e.name != recordedDeadlinePasses && testutil.DeadlineReached(r.until)
 }
 
 // stepFresh drives a new supervisor along from's path and applies e, and

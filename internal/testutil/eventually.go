@@ -30,12 +30,3 @@ func Eventually(limit time.Duration, cond func() bool) bool {
 		}
 	}
 }
-
-// PassedDeadline blocks until the machine's clock, which deadlines are judged
-// by, is past until.
-func PassedDeadline(until time.Time) {
-	// The wall clock can trail the monotonic clock timers use; 50ms covers it.
-	if wait := time.Until(until) + 50*time.Millisecond; wait > 0 {
-		<-time.After(wait)
-	}
-}
