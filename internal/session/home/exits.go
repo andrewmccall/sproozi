@@ -123,8 +123,7 @@ func (s *Service) noteProblem(key string, err error, failure, recovery string) {
 
 // settleExit stops a catalogued session whose current active visit's harness
 // exited on its own, or repeats its unfinished stop once its deadline has
-// passed: on every sweep while what the stop needs is held, and once more after
-// that, for this process, to end it without. It reports whether it did.
+// passed (session.LateStops). It reports whether it did.
 func (s *Service) settleExit(ctx context.Context, id string) (bool, error) {
 	r, err := s.readCatalog(id)
 	if err != nil {
@@ -137,12 +136,7 @@ func (s *Service) settleExit(ctx context.Context, id string) (bool, error) {
 	if execution == nil {
 		return false, nil
 	}
-	if due, held := execution.StopDue(time.Now()); due {
-		if !held {
-			if _, tried := s.lateStops.LoadOrStore(execution.ID, struct{}{}); tried {
-				return false, nil
-			}
-		}
+	if s.lateStops.Due(*execution, time.Now()) {
 		_, err = s.Recover(ctx, id)
 		return err == nil, err
 	}

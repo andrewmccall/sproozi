@@ -240,6 +240,46 @@ func (d Deadline) Done(stop <-chan struct{}) <-chan struct{} {
 	return d.done(stop, time.Second, wallClock)
 }
 
+// SaveGrace is how long after its deadline an interactive session's checkpoint
+// helper is kept so its work can be saved (session.SaveGrace).
+const SaveGrace = 5 * time.Minute
+
+// Held is Done for the helper whose last SaveGrace before d is there to save
+// work: that time counts only while the host is awake, from when the wall clock
+// is first seen to reach it. A computer that slept from before the deadline
+// until after d still has all of it on waking. A host that stays awake reaches d
+// on time. Nothing in a sandbox can change either clock.
+func (d Deadline) Held(stop <-chan struct{}) <-chan struct{} {
+	return d.held(stop, SaveGrace, time.Second, wallClock)
+}
+
+// held is Held with that grace, reading clock every interval.
+func (d Deadline) held(stop <-chan struct{}, grace, every time.Duration, clock func() time.Time) <-chan struct{} {
+	left, ok := d.Remaining(clock())
+	if !ok {
+		return d.done(stop, every, clock)
+	}
+	grace = min(grace, left)
+	begins := At(d.at.Add(-grace)).done(stop, every, clock)
+	ended := make(chan struct{})
+	go func() {
+		select {
+		case <-stop:
+			return
+		case <-begins:
+		}
+		// A timer counts monotonic time, which stands still during sleep.
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case <-stop:
+		case <-timer.C:
+			close(ended)
+		}
+	}()
+	return ended
+}
+
 // done is Done reading clock every interval.
 func (d Deadline) done(stop <-chan struct{}, every time.Duration, clock func() time.Time) <-chan struct{} {
 	reached := make(chan struct{})

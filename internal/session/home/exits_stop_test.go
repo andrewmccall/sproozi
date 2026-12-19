@@ -48,13 +48,17 @@ func TestAFailedSaveAtTheDeadlineIsRepeated(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		after time.Duration
+		// seen: a sweep sees the stop due at the deadline, so the hold is over
+		// when after has passed. Otherwise the computer slept until then.
+		seen  bool
 		fails int
 		saved bool
 	}{
-		"before the deadline":      {-time.Minute, 0, false},
-		"within the hold":          {time.Minute, 3, true},
-		"once after the hold":      {time.Hour, 0, true},
-		"not twice after the hold": {time.Hour, 1, false},
+		"before the deadline":      {-time.Minute, false, 0, false},
+		"within the hold":          {time.Minute, false, 3, true},
+		"after sleeping past it":   {8 * time.Hour, false, 3, true},
+		"once after the hold":      {time.Hour, true, 0, true},
+		"not twice after the hold": {time.Hour, true, 1, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -66,6 +70,10 @@ func TestAFailedSaveAtTheDeadlineIsRepeated(t *testing.T) {
 				status, err := s.Status(id)
 				if err != nil || status.Phase != string(session.PhaseUnknownStop) {
 					t.Fatalf("after the failed save: %s %v", status.Phase, err)
+				}
+				if test.seen {
+					time.Sleep(time.Until(status.Deadline))
+					<-s.sweepExits(t.Context())
 				}
 				time.Sleep(time.Until(status.Deadline) + test.after)
 				for range test.fails {

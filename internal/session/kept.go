@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/deadline"
@@ -150,8 +151,10 @@ func (k Kept) String() string {
 // SaveGrace is how long after its deadline an interactive session's checkpoint
 // helper, and on a cluster its sandbox, is kept so its work can be saved (ADR
 // 0100, ADR 0101). The helper, every placement and the cluster's controller use
-// it. It is counted from the deadline, so nothing restarts or extends it.
-const SaveGrace = 5 * time.Minute
+// it. It is counted from the deadline, so nothing restarts or extends it, except
+// that the helper doesn't count time its computer slept (deadline.Held). The
+// controller does.
+const SaveGrace = deadline.SaveGrace
 
 // SaveBy is when the checkpoint helper of a visit with that deadline ends by
 // itself: never without one, SaveGrace after an interactive session's, and at a
@@ -163,20 +166,34 @@ func SaveBy(until time.Time, task string) deadline.Deadline {
 	return deadline.At(until.Add(SaveGrace))
 }
 
-// saveSettle is how long after SaveBy the helper is certain to be seen ended,
+// saveSettle is how long after SaveGrace the helper is certain to be seen ended,
 // so that a stop finishes without it.
 const saveSettle = 30 * time.Second
 
-// StopDue reports that r's visit passed its deadline with a stop begun that has
-// not finished, which the owner's sweep then repeats whoever began it. While
-// held, what the stop needs is still kept and each sweep repeats it; after that
-// one more attempt ends it without the helper.
-func (r Record) StopDue(now time.Time) (due, held bool) {
+// LateStops is what one process remembers of the stops it repeats after their
+// deadline.
+type LateStops struct {
+	// seen is when each execution's stop was first found due, and last holds
+	// those repeated since nothing is held for them any more.
+	seen, last sync.Map
+}
+
+// Due reports that r's visit passed its deadline with a stop begun that has not
+// finished, which the owner's sweep then repeats whoever began it: on each sweep
+// for as long as what the stop needs may be held, and once more after that, to
+// end it without the helper. now is time.Now, whose differences, like the
+// helper's clock, leave out time the computer slept.
+func (s *LateStops) Due(r Record, now time.Time) bool {
 	if r.Active == nil || r.PendingOperation == "" || r.CancelOperation != "" || r.Active.Launch.Task != "" ||
 		!deadline.At(r.Active.Launch.Deadline).Passed(now) {
-		return false, false
+		return false
 	}
-	return true, !SaveBy(r.Active.Launch.Deadline, "").Passed(now.Add(-saveSettle))
+	first, _ := s.seen.LoadOrStore(r.ID, now)
+	if now.Sub(first.(time.Time)) < SaveGrace+saveSettle {
+		return true
+	}
+	_, tried := s.last.LoadOrStore(r.ID, struct{}{})
+	return !tried
 }
 
 // unsavedText tells the person what a visit whose sandbox ended before its work

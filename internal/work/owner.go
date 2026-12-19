@@ -229,9 +229,8 @@ type Owner struct {
 	unproven sync.Map
 	// exitChecks holds the sessions whose exit check is running.
 	exitChecks sync.Map
-	// lateStops holds the executions whose unfinished stop this process has
-	// repeated since nothing is held for it any more (repeatStop).
-	lateStops  sync.Map
+	// lateStops are the unfinished stops settleExit repeats.
+	lateStops  session.LateStops
 	closeError error
 }
 

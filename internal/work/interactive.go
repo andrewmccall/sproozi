@@ -411,10 +411,8 @@ func (o *Owner) settleExit(ctx context.Context, id string) (bool, error) {
 		// Removed since the read: nothing exited.
 		return false, nil
 	}
-	if err == nil && rec != nil {
-		if due, held := rec.StopDue(time.Now()); due {
-			return o.repeatStop(ctx, id, rec.ID, held)
-		}
+	if err == nil && rec != nil && o.lateStops.Due(*rec, time.Now()) {
+		return o.repeatStop(ctx, id, rec.ID)
 	}
 	if err != nil || rec == nil || rec.Phase != session.PhaseActive || rec.Active == nil || o.config.Terminal == nil {
 		return false, err
@@ -432,15 +430,8 @@ func (o *Owner) settleExit(ctx context.Context, id string) (bool, error) {
 	return err == nil, err
 }
 
-// repeatStop repeats a stop that has not finished by the session's deadline:
-// on every sweep while its sandbox is held, and once more after that, for this
-// process, to end it without one.
-func (o *Owner) repeatStop(ctx context.Context, id, execution string, held bool) (bool, error) {
-	if !held {
-		if _, tried := o.lateStops.LoadOrStore(execution, struct{}{}); tried {
-			return false, nil
-		}
-	}
+// repeatStop repeats a stop that had not finished by the session's deadline.
+func (o *Owner) repeatStop(ctx context.Context, id, execution string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, profile.StopBound)
 	defer cancel()
 	if _, err := o.config.Coordinator.Recover(ctx, execution); err != nil {

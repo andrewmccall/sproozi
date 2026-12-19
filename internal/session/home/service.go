@@ -78,9 +78,8 @@ type Service struct {
 	// exitChecks holds the sessions whose exit check runs, and exitProblems
 	// the reason each failing one last logged (sweepExits).
 	exitChecks, exitProblems sync.Map
-	// lateStops holds the executions whose unfinished stop this process has
-	// repeated since nothing is held for it any more (settleExit).
-	lateStops sync.Map
+	// lateStops are the unfinished stops settleExit repeats.
+	lateStops session.LateStops
 }
 
 // imageResolver is the part of the Docker engine CheckDocker needs.
