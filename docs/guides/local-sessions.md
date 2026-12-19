@@ -298,7 +298,9 @@ outside Sproozi:
 The agent keeps its sign-in in a [login store](../../GLOSSARY.md#login-store),
 a Docker volume named after your installation, the agent and the login. Every
 session of that login shares it: a sign-in or refresh in one session reaches
-the others within about two seconds, and a sign-out within about four.
+the others within about two seconds, and a sign-out within about four. So
+signing out in one session signs all of them out: the agent asks the provider to
+end the sign-in, as it does on your machine.
 Sproozi never copies a sign-in from
 your own machine.
 The gateway forwards the sign-in to the provider, still counts every model

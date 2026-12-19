@@ -304,7 +304,8 @@ Every active run adds load that Sproozi doesn't cap for you:
   256 KiB = 512 MiB of 2Gi). The other three quarters are headroom for model
   bodies, the gateway's own heap and the garbage collector, which runs harder
   as the heap nears the Go memory limit at 90% of `limits.memory`. Model calls
-  use that headroom: each one in flight holds its request body, up to 1 MiB,
+  use that headroom: each one in flight holds its request body, up to 1 MiB
+  for a credential that the gateway holds,
   and the response event it is parsing, usually a few KiB but up to 8 MiB for
   one large event (see **Model request bodies** below), and inspected
   connections carry one HTTP/1.1 request at a time. A call holds this memory
@@ -327,7 +328,8 @@ Every active run adds load that Sproozi doesn't cap for you:
   makes the Go runtime abort at startup, before Sproozi code runs, with
   ``fatal error: malformed GOMEMLIMIT; see `go doc runtime/debug.SetMemoryLimit` ``.
 - **Model request bodies.** Each model call in flight reads its request body,
-  up to 1 MiB, into memory outside the per-connection budget, plus allocation
+  up to 1 MiB under a credential that the gateway holds, into memory outside
+  the per-connection budget, plus allocation
   overhead at peak: the read buffer grows by reallocation, and the check for
   repeated keys remembers the names in each open object. The other checks read
   the body in place, so the shape of a body, such as deep nesting or many tiny
@@ -337,6 +339,14 @@ Every active run adds load that Sproozi doesn't cap for you:
   event repeats the whole output. A response that doesn't stream is kept, up
   to 8 MiB, to read its usage. Many concurrent model calls need more memory
   headroom than the connection count suggests.
+
+  Under the harness's own sign-in a body may have 16 MiB, because photos travel
+  in it. The gateway holds at most 256 MiB of bodies over 1 MiB at once, and 64
+  MiB of one execution's. A request over that waits up to ten seconds, and then
+  gets a 503 that asks to try again. Their JSON is checked one at a time, which
+  took up to about 100 MiB for a moment. So these bodies, that check and 2048
+  connections need about 870 MiB of the 2Gi limit, and the defaults needn't
+  change. If you lower the limit, leave 360 MiB for large bodies.
 - **API server load.** Each admission check of a queued run lists the queued
   and active AgentRuns live, four requests filtered by phase; finished runs
   that a cluster retains are not read. Each run creates a ServiceAccount, NetworkPolicy, ConfigMap and
@@ -603,9 +613,12 @@ While it is on:
     them. No request that the gateway serves lists these IDs. Sessions that share
     a login can read each other's installation IDs, but not their server IDs.
     Whether OpenAI checks more than the two IDs is not known.
-  - It can't list, rename or remove other devices, read other conversations,
-    start cloud tasks, or control another device, such as your own computer.
-    An app uses other requests for that, and the gateway refuses them.
+  - It can list the phones paired with a device whose ID it knows. Codex does
+    that to show them.
+  - It can't list, rename or remove other devices, unpair a phone, read other
+    conversations, start cloud tasks, or control another device, such as your
+    own computer. An app uses other requests for that, and the gateway refuses
+    them.
 - The agent can read any file in the account whose ID it knows. Claude Code
   downloads attachments from the app that way, and the gateway can't tell which
   files you sent. No served request lists files, uploads one or deletes one.
@@ -615,11 +628,14 @@ account settings, so that it works as it does on your machine. To refuse that,
 set the `account` permission to `deny`, for [local
 sessions](local-installation.md#permissions) or [a cluster
 executor](cluster-executors.md#permissions). It then keeps the model, the
-sign-in and remote control: attachments don't arrive, and Claude Code's `/usage`
-can't show your plan's limits. Whatever the setting,
+sign-in and remote control: attachments don't arrive, and the agent can't show
+your plan's limits. In this version Claude Code shows those only in a session
+that can have remote control, also when `account` is allowed. Whatever the
+setting,
 the gateway refuses requests that start work on another machine or in the cloud,
 send prompts to other sessions, change the account, its billing or its sharing,
-or create credentials.
+or create credentials. Signing out revokes the sign-in and is always served: it
+ends the sign-in for every session that shares the login.
 
 In a session that could have it, the agent can always read the profile and
 roles of its own account, such as the email address and the organisation's

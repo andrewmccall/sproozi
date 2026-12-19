@@ -118,6 +118,9 @@ whether a provider's terms allow a mechanism stays the person's choice.
   Two other options were set aside. One file for both would change the layout
   that earlier supervisors read. Sharing the whole home is still rejected, for
   the reason given in the alternatives below.
+  Added 2026-12-19: the gateway serves Codex's request that revokes its sign-in,
+  as `/logout` sends it. A sign-out therefore ends the login for every session
+  that shares it, also where a session hasn't read the emptied store yet.
 - **Logins have names.** `--login NAME` names one of a harness's logins;
   `default` is used when none is named. Names are per harness, at most 24
   lowercase letters, digits and hyphens, since they become volume and claim

@@ -397,7 +397,7 @@ that account beyond the model. Each permission is `allow` or `deny`:
 
 | Permission | Omitted | What it allows |
 | --- | --- | --- |
-| `account` | `allow` | The agent can read the person's files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, other sessions, or anything that sends or changes something |
+| `account` | `allow` | The agent can read the person's files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, other sessions, or anything that sends or changes something. In this version Claude Code asks for its plan usage only where this executor offers [remote control](#remote-control) |
 
 To limit the agent to the model, its sign-in and remote control, set:
 
@@ -408,6 +408,7 @@ To limit the agent to the model, its sign-in and remote control, set:
 - The executor refuses a name or a value that it doesn't know.
 - Restart the executor to apply the change. Sessions that already run keep the
   setting they started with; stop and resume them to change it.
+- Signing out is part of the sign-in, so `deny` doesn't block it.
 - It has no effect on a harness whose key or token the gateway holds.
 
 ### Retention

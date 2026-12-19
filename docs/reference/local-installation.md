@@ -123,7 +123,7 @@ every agent:
 
 | Permission | Omitted | What it allows |
 | --- | --- | --- |
-| `account` | `allow` | The agent can read your files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, your other sessions, or anything that sends or changes something |
+| `account` | `allow` | The agent can read your files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, your other sessions, or anything that sends or changes something. In this version Claude Code asks for its plan usage only in a session that can have [remote control](session-commands.md#remote-control) |
 
 ```json
 "permissions": {"account": "deny"}
@@ -131,7 +131,8 @@ every agent:
 
 `deny` leaves the agent its model, its sign-in and
 [remote control](session-commands.md#remote-control). The service refuses a name
-or a value that it doesn't know. Restart the service to apply a change.
+or a value that it doesn't know. Restart the service to apply a change. Signing
+out is part of the sign-in, so `deny` doesn't block it.
 
 ### Existing installations
 

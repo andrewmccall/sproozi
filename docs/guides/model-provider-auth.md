@@ -515,7 +515,7 @@ A model call costs nothing in these cases, grouped by where it stopped:
 
 - **Refused before inference.** Every refusal before the gateway reserves,
   such as the 400 and 403 refusals in [protocol and budgets](#protocol-and-budgets),
-  a 413 for a body over 1 MiB, a 429 when the budget is exhausted (type
+  a 413 for a body over [its limit](../reference/required-secrets-and-config.md#gateway-request-bodies), a 429 when the budget is exhausted (type
   `budget_error`; for OpenAI, code `budget_exhausted`) or the account has too
   many pending calls (type `rate_limit_error`; for OpenAI, code
   `too_many_pending_calls`), and a 503 while the gateway

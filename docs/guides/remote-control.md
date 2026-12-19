@@ -119,7 +119,8 @@ entry.
   account's list, normally at most eight each time the session runs, and make
   pairing codes for them. They all have this session's name. Sproozi doesn't let
   it list or remove your other devices, read your other conversations, or send
-  prompts to another of your machines. If the list
+  prompts to another of your machines. It can see which phones are paired with a
+  device whose ID it knows. If the list
   has a device with a session's name that you don't expect, remove it in the
   ChatGPT app.
 - Sproozi can't read what Codex and the phone exchange. Its log has only that
@@ -132,6 +133,14 @@ entry.
   attachment is missing. That always happens where the
   [`account` permission](../reference/local-installation.md#permissions) is
   `deny`.
+- Codex sends a photo inside each later prompt of the conversation too. If it
+  says that the request is too large, go back to before the last photo (press
+  Esc twice) and send a smaller one.
+- If your ChatGPT workspace has a managed configuration for Codex, it applies in
+  the sandbox as on your machine. A policy that refuses what a Sproozi session
+  needs ends the session with a message. A policy that makes
+  Codex ask before it acts doesn't: answer it in the terminal or on the phone.
+  When you sign in during a session, Sproozi checks the policy at the next start.
 - Sproozi keeps the session's link out of the commit messages and pull requests
   that Claude Code writes.
 - A prompt from your phone is an ordinary turn. `sproozi stop` waits for it.

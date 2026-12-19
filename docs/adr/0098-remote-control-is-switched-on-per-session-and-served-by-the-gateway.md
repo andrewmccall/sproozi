@@ -60,15 +60,16 @@ word remote for it. The constraints are:
   session, and never a credential that the gateway holds. It logs the method,
   path and status. These requests use no model budget.
 - **Codex's requests are passed on field by field.** They act on the whole
-  ChatGPT account, not on one session as Claude Code's paths do. The gateway
-  serves three beside the WebSocket: enrol a device, renew it, and make a
-  pairing code. It refuses a body with an unknown field, a missing one or a
+  ChatGPT account, not on one session as Claude Code's paths do. Beside the
+  WebSocket the gateway serves five: enrol a device, renew it, make a pairing
+  code, ask whether it was used, and list the phones paired with one device. It
+  refuses a body with an unknown field, a missing one or a
   value out of form, writes the body again itself, and sends only the headers
   that the pinned client sends. It passes on at most eight accepted enrolments a
   visit, counted in each gateway process: an honest client needs one, and a
   shared count would need a store for little more safety. The device's name must
   be the session's own, so it can't pass for another machine. The requests with which an app lists,
-  controls or removes devices are not served.
+  controls or removes devices, or unpairs a phone, are not served.
 - **Codex gets one WebSocket.** Codex exchanges everything with a paired phone
   over one WebSocket to `chatgpt.com`. The gateway serves an upgrade only to
   that exact host and path, and only while the switch is on. It checks the
@@ -86,8 +87,12 @@ word remote for it. The constraints are:
   pinned client is seen to need it. The first is the download of an attachment
   that the app stored apart from its prompt: up to 32 MiB, streamed, and
   without following a redirect. The client makes it only under remote control,
-  so it needs the switch too. The second is the read of the plan's usage, which
-  Claude Code's `/usage` shows in any session.
+  so it needs the switch too. The second is the read of the plan's usage, for
+  Claude Code's `/usage`. Codex's are the reads of its limits, its profile, its
+  workspace's messages and what its conversations used. Every session is served
+  these reads, but in Sproozi 0.4.0 the launch switches Claude Code's optional
+  traffic off in a session that can't have remote control, so it doesn't ask
+  there.
 - **An administrator sets permissions by name.** `permissions` holds `allow` or
   `deny` for each, for every harness, and refuses a name or value it doesn't
   know. There is one so far. `account` lets the agent read the person's files,
@@ -127,6 +132,21 @@ word remote for it. The constraints are:
   The app server also gets Codex's `respect_system_proxy` setting: without it
   its WebSocket client refuses the gateway's `https` address on Docker.
   When either process ends, the visit ends and the other process is stopped.
+- **Codex keeps full access inside the sandbox.** As in every other Codex
+  session, the sandbox is the limit and Codex doesn't ask. Its terminal refuses
+  the flags for that beside `--remote`, and any permission when it resumes a
+  conversation there. So the app server has them as settings, which a
+  conversation that a phone starts and a resumed one take too.
+- **A workspace's managed configuration applies.** Codex reads what the
+  administrator of a ChatGPT workspace set, as on the person's machine, and the
+  gateway always serves that read for a ChatGPT sign-in. Sproozi's own settings
+  win over a managed default, but not over a policy. Codex ends with its own
+  message when the policy refuses full access or a local session. It drops an MCP
+  server that the policy doesn't allow without a word, so the supervisor asks
+  Codex for its servers before the launch and fails the session with a message
+  when one of Sproozi's is off. It can ask only once Codex is signed in: after a
+  sign-in inside the session, the next start checks. A policy that makes
+  Codex ask before it acts isn't refused: Codex warns and asks the person.
 - **A pairing code is made for the person who asks.** Codex has no link. A
   phone is paired once with a code from its vendor. `sproozi remote`, and
   `run` and `resume` with `--remote`, make a new code each time and print it
@@ -231,6 +251,8 @@ together.
 - An agent that uses a person's own sign-in can already use that account. Codex's
   remote control gives it one more way to send the sign-in token out: to a phone
   paired with its device.
+- A task whose workspace policy makes Codex ask has nobody to answer, and waits
+  until its deadline.
 - The agent can reach Codex's app server, because it runs as the same user. It
   could switch remote control on there, which the gateway refuses while the
   switch is off. While it is on, the agent could make a pairing code itself.
