@@ -51,6 +51,8 @@ def main():
         return
     documents, profile = R.render(args.control_image, args.native_image, args.ca_file.read_text(), "sign-in", "8h")
     profile["allowances"]["model.inference"]["units"]["value"] = UNITS
+    # A local installation's default, so that a session can move both ways.
+    profile["maxCheckpointBytes"] = 32 << 20
     if args.offer:
         profile["remoteControl"] = True
     kept = []
