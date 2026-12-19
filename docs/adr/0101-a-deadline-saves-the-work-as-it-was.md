@@ -103,7 +103,8 @@ Evidence: `TestEveryManagedHarnessIsSavedAtItsDeadline`,
 `TestOnlyAPassedDeadlineSavesARunningTurn` and `TestADeadlineKeepsWhatItCan`, on
 both placements; `TestEveryManagedKindKeepsAnInterruptedTurn` for the format;
 and `TestStockClientsAreSavedAtTheirDeadline`, which kills the installed clients
-while idle, in a dialog, streaming, waiting and running a tool, and resumes them.
+while idle, in a dialog, streaming, waiting, running a tool and running a "!"
+command, and resumes them.
 `TestAVisitWhoseHelperEndedUnsavedEndsHonestly` covers the helper's end and
 `TestAFailedSaveAtTheDeadlineIsRepeated` the repeated save.
 `make verify-session-deadline` runs the stock clients past real deadlines on
