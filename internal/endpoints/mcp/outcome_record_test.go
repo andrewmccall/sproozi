@@ -410,13 +410,16 @@ func abandonedToolCall(t *testing.T) string {
 	t.Helper()
 	const name, tool = "slowdocs", "slow"
 	const capability = api.CapabilityKind("mcp." + name)
-	started, stopped := make(chan struct{}, 1), make(chan struct{}, 1)
+	started, stopped, release := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
 	server := sdk.NewServer(&sdk.Implementation{Name: name, Version: "test"}, nil)
 	sdk.AddTool(server, &sdk.Tool{Name: tool, Description: "Waits until it is cancelled"},
 		func(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
 			started <- struct{}{}
-			<-ctx.Done()
-			stopped <- struct{}{}
+			select {
+			case <-ctx.Done():
+				stopped <- struct{}{}
+			case <-release:
+			}
 			return nil, nil, ctx.Err()
 		})
 	upstream := httptest.NewTLSServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server },
@@ -432,7 +435,10 @@ func abandonedToolCall(t *testing.T) string {
 	}
 	events := &recordedEvents{}
 	tracker := budget.NewTracker()
-	handler := remote.NewHandler(remote.HandlerConfig{Registry: registry, HTTPClient: upstream.Client(), Budgets: tracker, AuditLogger: events})
+	client := upstream.Client()
+	sent := &sentRequests{base: client.Transport, start: time.Now()}
+	client.Transport = sent
+	handler := remote.NewHandler(remote.HandlerConfig{Registry: registry, HTTPClient: client, Budgets: tracker, AuditLogger: events})
 	routes := gateway.Dispatcher{"gateway.test:443": {Admission: gateway.AdmitSelected, Tier: audit.TierProtocol, Handler: handler, Budgets: tracker, AuditLogger: events}}
 	grant := &gateway.ExecutionGrant{Execution: gateway.Reference{Backend: gateway.BackendKubernetes, Namespace: recordNamespace, Name: "run", UID: recordExecution},
 		Policy: gateway.PolicySnapshot{Name: recordPolicy, Spec: api.AgentPolicySpec{AllowedCapabilities: []api.CapabilityKind{capability},
@@ -452,8 +458,15 @@ func abandonedToolCall(t *testing.T) string {
 	done := make(chan struct{})
 	go func() { routes.ServeHTTP(response, req); close(done) }()
 	<-started
+	sent.note("the workload left")
 	cancel()
-	<-stopped
+	select {
+	case <-stopped:
+	case <-time.After(30 * time.Second):
+		// Let the tool return, or closing the upstream server waits for it.
+		close(release)
+		t.Fatalf("the abandoned tool was never cancelled; the gateway sent:\n%s", sent)
+	}
 	<-done
 	var recorded []audit.Event
 	testutil.Eventually(10*time.Second, func() bool {
@@ -464,4 +477,46 @@ func abandonedToolCall(t *testing.T) string {
 	// The response is written to a client that has left, so only what was
 	// charged and recorded is meaningful.
 	return outcomeLine(t, "tools/call the workload abandons", httptest.NewRecorder(), before+" -> "+ledgerReading(tracker, key), recorded)
+}
+
+// sentRequests records what the gateway sent upstream and how each request
+// ended, to show why a cancellation did not arrive.
+type sentRequests struct {
+	base  http.RoundTripper
+	start time.Time
+	mu    sync.Mutex
+	lines []string
+}
+
+func (s *sentRequests) note(line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lines = append(s.lines, fmt.Sprintf("%v %s", time.Since(s.start).Round(time.Millisecond), line))
+}
+
+func (s *sentRequests) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.lines, "\n")
+}
+
+func (s *sentRequests) RoundTrip(r *http.Request) (*http.Response, error) {
+	request := r.Method
+	if r.GetBody != nil {
+		var message struct {
+			Method string `json:"method"`
+		}
+		if body, err := r.GetBody(); err == nil {
+			_ = json.NewDecoder(body).Decode(&message)
+			request += " " + message.Method
+		}
+	}
+	s.note(request + " started")
+	response, err := s.base.RoundTrip(r)
+	if err != nil {
+		s.note(request + " failed: " + err.Error())
+		return nil, err
+	}
+	s.note(request + " answered " + response.Status)
+	return response, nil
 }
