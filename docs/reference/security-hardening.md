@@ -328,8 +328,11 @@ Every active run adds load that Sproozi doesn't cap for you:
   ``fatal error: malformed GOMEMLIMIT; see `go doc runtime/debug.SetMemoryLimit` ``.
 - **Model request bodies.** Each model call in flight reads its request body,
   up to 1 MiB, into memory outside the per-connection budget, plus allocation
-  overhead at peak: the read buffer grows by reallocation and JSON decoding
-  makes further copies. Responses stream through: the gateway keeps only the
+  overhead at peak: the read buffer grows by reallocation, and the check for
+  repeated keys remembers the names in each open object. The other checks read
+  the body in place, so the shape of a body, such as deep nesting or many tiny
+  elements, doesn't multiply its cost: a 1 MiB body peaked at up to 14 MiB of
+  heap in the shapes measured, and at 6 MiB for plain text. Responses stream through: the gateway keeps only the
   event it is parsing, up to 8 MiB, because an OpenAI `response.completed`
   event repeats the whole output. A response that doesn't stream is kept, up
   to 8 MiB, to read its usage. Many concurrent model calls need more memory

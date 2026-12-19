@@ -79,6 +79,7 @@ const (
 	contentField      = "content"
 	sseFormat         = "sse"
 	typeField         = "type"
+	fileField         = "file"
 	messagesField     = "messages"
 	outputField       = "output"
 	maxTokensField    = "max_tokens"
@@ -115,10 +116,9 @@ type reservationPlan struct {
 // or estimate of the call could hold.
 func (h *Handler) planReservation(body []byte, path string, limits sprooziv1alpha1.EndpointBudget) (reservationPlan, error) {
 	op := operations[path]
-	var request map[string]json.RawMessage
-	textSized, tools := json.Unmarshal(body, &request) == nil, false
+	textSized, tools := isObject(body), false
 	if textSized {
-		textSized, tools = op.textSized(request)
+		textSized, tools = op.textSized(body)
 	}
 	input := int64(len(body))
 	if tools {
@@ -176,24 +176,20 @@ func (h *Handler) price(model string) price.Price {
 // uploaded file, or a remote document or image. Only message content is inspected, so tool
 // inputs and schemas that mention URLs are not references.
 func unsizableReference(body []byte) bool {
-	var request map[string]json.RawMessage
-	if json.Unmarshal(body, &request) != nil {
+	if !isObject(body) {
 		return true // a body it cannot read is never assumed self-contained
 	}
 	for _, key := range []string{"previous_response_id", "conversation", promptField} {
-		if raw, present := request[key]; present && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			// Legacy completion prompts are text; only a prompt object is a reference.
-			if key != promptField || bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
-				return true
-			}
+		// Legacy completion prompts are text; only a prompt object is a reference.
+		if raw, _ := member(body, key); !absent(raw) && (key != promptField || raw[0] == '{') {
+			return true
 		}
 	}
-	if threadReference(request["thread"]) {
+	if thread, _ := member(body, "thread"); threadReference(thread) {
 		return true
 	}
 	for _, key := range []string{messagesField, "input", systemField} {
-		var content any
-		if json.Unmarshal(request[key], &content) == nil && referencesContent(content) {
+		if content, _ := member(body, key); referencesContent(&cursor{data: content}) {
 			return true
 		}
 	}
@@ -207,114 +203,184 @@ func unsizableReference(body []byte) bool {
 // one sends the whole conversation, so exactly that form is no reference; any
 // other may be.
 func threadReference(raw json.RawMessage) bool {
-	if len(raw) == 0 || isJSON(raw, "null") {
+	if absent(raw) {
 		return false
 	}
-	var thread map[string]any
-	return json.Unmarshal(raw, &thread) != nil || len(thread) != 1 || thread[typeField] != "create"
+	c := cursor{data: raw}
+	if !c.enter('{') {
+		return true
+	}
+	members, creates := 0, false
+	for c.next() {
+		members++
+		named := string(c.key()) == typeField
+		kind, _ := text(c.skip())
+		creates = named && kind == "create"
+	}
+	return members != 1 || !creates
 }
 
-func referencesContent(value any) bool {
-	switch v := value.(type) {
-	case []any:
-		if slices.ContainsFunc(v, referencesContent) {
-			return true
-		}
-	case map[string]any:
-		if contentReference(v) {
-			return true
-		}
-		for _, key := range []string{contentField, outputField} {
-			if referencesContent(v[key]) {
+// referencesContent reads the next value, which holds content, and reports
+// whether any of it points outside the request. It stops at the first that
+// does.
+func referencesContent(c *cursor) bool {
+	if c.enter('[') {
+		for c.next() {
+			if referencesContent(c) {
 				return true
 			}
 		}
+		return false
 	}
-	return false
+	if !c.enter('{') {
+		c.skip()
+		return false
+	}
+	var block contentBlock
+	for c.next() {
+		switch string(c.key()) {
+		case typeField:
+			block.kind, _ = text(c.skip())
+			continue
+		case "id":
+			c.skip()
+			block.named = true
+			continue
+		case "status":
+			c.skip()
+			continue
+		case contentField, outputField:
+			if referencesContent(c) {
+				return true
+			}
+		case "source":
+			block.source = c.skip()
+		case fileField:
+			block.file = c.skip()
+		case "file_id":
+			block.fileID = c.skip()
+		case "file_url":
+			block.fileURL = c.skip()
+		case "image_url":
+			block.imageURL = c.skip()
+		case "encrypted_content":
+			block.encrypted = c.skip()
+		default:
+			c.skip()
+		}
+		block.carries = true
+	}
+	return block.reference()
 }
 
-// contentReference recognises the content blocks of Anthropic Messages,
-// OpenAI Responses and chat completions that point outside the request.
-func contentReference(block map[string]any) bool {
-	present := func(value any) bool { return value != nil && value != "" }
-	if itemReference(block) {
+// contentBlock is what decides whether one content block or input item points
+// outside the request.
+type contentBlock struct {
+	kind                                               string
+	source, file, fileID, fileURL, imageURL, encrypted json.RawMessage
+	// named is true when it has an id, and carries when it has any field
+	// but its id, type and status.
+	named, carries bool
+}
+
+// reference recognises the content blocks of Anthropic Messages, OpenAI
+// Responses and chat completions that point outside the request.
+func (b *contentBlock) reference() bool {
+	present := func(raw json.RawMessage) bool { return !absent(raw) && string(raw) != `""` }
+	if b.itemReference(present(b.encrypted)) {
 		return true
 	}
-	switch block["type"] {
+	switch b.kind {
 	case "image", "document":
-		source, _ := block["source"].(map[string]any)
-		return source != nil && (source["type"] == "url" || source["type"] == "file")
+		value, _ := member(b.source, typeField)
+		kind, _ := text(value)
+		return kind == "url" || kind == fileField
 	case "container_upload":
 		return true
 	case "input_image":
-		return present(block["file_id"]) || remoteURL(block["image_url"])
+		return present(b.fileID) || remoteURL(b.imageURL)
 	case "input_file":
-		return present(block["file_id"]) || present(block["file_url"])
+		return present(b.fileID) || present(b.fileURL)
 	case "image_url":
-		return remoteURL(block["image_url"])
-	case "file":
-		file, _ := block["file"].(map[string]any)
-		return file != nil && present(file["file_id"])
+		return remoteURL(b.imageURL)
+	case fileField:
+		id, _ := member(b.file, "file_id")
+		return present(id)
 	}
 	return false
 }
 
 // itemReference recognises a Responses input item that names a stored item
 // by its id instead of carrying it: an item_reference, or any item with an
-// id and nothing else but its type and status.
-func itemReference(item map[string]any) bool {
-	if item[typeField] == "item_reference" {
-		return true
-	}
-	// A reasoning item replays stored reasoning by id unless it carries the
-	// encrypted reasoning itself.
-	if encrypted := item["encrypted_content"]; item[typeField] == "reasoning" && (encrypted == nil || encrypted == "") {
-		return true
-	}
-	if _, named := item["id"]; !named {
-		return false
-	}
-	for key := range item {
-		if key != "id" && key != typeField && key != "status" {
-			return false
-		}
-	}
-	return true
+// id and nothing else but its type and status. A reasoning item replays
+// stored reasoning by id unless it carries the encrypted reasoning itself.
+func (b *contentBlock) itemReference(encrypted bool) bool {
+	return b.kind == "item_reference" || b.kind == "reasoning" && !encrypted || b.named && !b.carries
 }
 
-func remoteURL(value any) bool {
-	if object, ok := value.(map[string]any); ok {
-		value = object["url"]
+func remoteURL(raw json.RawMessage) bool {
+	if len(raw) > 0 && raw[0] == '{' {
+		raw, _ = member(raw, "url")
 	}
-	text, _ := value.(string)
-	text = strings.ToLower(strings.TrimSpace(text))
-	return strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://")
+	address := bytes.TrimSpace(unquote(raw))
+	for _, scheme := range []string{"http://", "https://"} {
+		if len(address) >= len(scheme) && strings.EqualFold(string(address[:len(scheme)]), scheme) {
+			return true
+		}
+	}
+	return false
 }
 
 // providerTools reports whether a request enables tools that the provider
 // runs itself. Their results become input the request bytes do not bound.
+// Names match whatever their case, so a spelling the provider may accept
+// never makes a call bounded.
 func providerTools(body []byte) bool {
-	var request struct {
-		Tools []struct {
-			Type string `json:"type"`
-		} `json:"tools"`
-		MCPServers json.RawMessage `json:"mcp_servers"`
-		Container  json.RawMessage `json:"container"`
-		// Chat completions search the web with web_search_options.
-		WebSearch json.RawMessage `json:"web_search_options"`
-	}
-	if json.Unmarshal(body, &request) != nil {
+	c := cursor{data: body}
+	if !isObject(body) || !c.enter('{') {
 		return true // unreadable tools may be provider-run
 	}
-	for _, option := range []json.RawMessage{request.MCPServers, request.Container, request.WebSearch} {
-		if len(option) != 0 && !isJSON(option, "null") {
+	for c.next() {
+		key := string(c.key())
+		value := c.skip()
+		switch {
+		case absent(value):
+		case strings.EqualFold(key, "tools"):
+			if providerTool(value) {
+				return true
+			}
+		// Chat completions search the web with web_search_options.
+		case strings.EqualFold(key, "mcp_servers"), strings.EqualFold(key, "container"),
+			strings.EqualFold(key, "web_search_options"):
 			return true
 		}
 	}
-	for _, tool := range request.Tools {
-		for _, hosted := range []string{"web_search", "web_fetch", "file_search", "code_interpreter",
-			"code_execution", "image_generation", "mcp"} {
-			if strings.HasPrefix(tool.Type, hosted) {
+	return false
+}
+
+// providerTool reports whether a list of tools names one the provider runs,
+// or cannot be read.
+func providerTool(tools json.RawMessage) bool {
+	c := cursor{data: tools}
+	if !c.enter('[') {
+		return true
+	}
+	for c.next() {
+		if !c.enter('{') {
+			if !absent(c.skip()) {
+				return true
+			}
+			continue
+		}
+		for c.next() {
+			named := strings.EqualFold(string(c.key()), typeField)
+			value := c.skip()
+			if !named || absent(value) {
+				continue
+			}
+			kind, ok := text(value)
+			if !ok || slices.ContainsFunc([]string{"web_search", "web_fetch", "file_search", "code_interpreter",
+				"code_execution", "image_generation", "mcp"}, func(hosted string) bool { return strings.HasPrefix(kind, hosted) }) {
 				return true
 			}
 		}
@@ -978,16 +1044,15 @@ func detachedWork(body []byte) error {
 	if len(body) == 0 {
 		return nil // model discovery has no body
 	}
-	var request map[string]json.RawMessage
-	if json.Unmarshal(body, &request) != nil {
+	if !isObject(body) {
 		return errNotObject
 	}
-	if raw, present := request["background"]; present && !isJSON(raw, "false", "null") {
+	if raw, _ := member(body, "background"); !absent(raw) && !isJSON(raw, "false") {
 		return errors.New("background responses are not supported by the model gateway; " +
 			"background must be omitted or the boolean false")
 	}
 	for _, key := range []string{"n", "best_of"} {
-		if raw, present := request[key]; present && !isJSON(raw, "null") && !numberIsOne(raw) {
+		if raw, _ := member(body, key); !absent(raw) && !numberIsOne(raw) {
 			return fmt.Errorf("%s must be 1 (or omitted): the model gateway bounds one output per request; "+
 				"send one request per output", key)
 		}
