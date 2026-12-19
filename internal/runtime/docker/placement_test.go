@@ -632,7 +632,7 @@ func TestIgnoredSelectionBindsDockerVisitAndFixedCapture(t *testing.T) {
 	}
 	capture := ""
 	for _, call := range f.calls {
-		if strings.Contains(call, "/usr/local/bin/checkpoint capture-stopped ") {
+		if strings.Contains(call, "/usr/local/bin/checkpoint capture-interrupted ") {
 			capture = call
 		}
 	}
@@ -1046,7 +1046,7 @@ func TestTurnlessFirstVisitStopsWithoutThreadOrCheckpoint(t *testing.T) {
 		t.Fatalf("turnless stop: %+v", stopped)
 	}
 	for _, call := range f.calls {
-		if strings.Contains(call, "capture-stopped") {
+		if strings.Contains(call, " capture-") {
 			t.Fatal("turnless stop captured a checkpoint")
 		}
 	}

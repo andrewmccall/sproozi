@@ -82,9 +82,19 @@ func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report
 
 func (v deadlineVisit) stop(t *testing.T) session.Stopped {
 	t.Helper()
+	stopped := v.stopGracefully(t)
+	if stopped.Exit == nil {
+		t.Fatal("the stop has no exit")
+	}
+	return stopped
+}
+
+// stopGracefully is stop for a visit that may leave no exit.
+func (v deadlineVisit) stopGracefully(t *testing.T) session.Stopped {
+	t.Helper()
 	stopped, err := v.p.Stop(t.Context(), v.l, v.i)
-	if err != nil || stopped.Exit == nil {
-		t.Fatalf("stop: exit %+v: %v", stopped.Exit, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	again, err := v.p.Stop(t.Context(), v.l, v.i)
 	if err != nil || again.CheckpointDigest != stopped.CheckpointDigest || !bytes.Equal(again.Workspace, stopped.Workspace) {
@@ -129,7 +139,7 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 			s.Leave(t, state)
 			v := newDeadlineVisitIn(t, s, false, "")
 			v.f.containers[v.i.ResourceUID].State.ExitCode = 0
-			s.CheckGraceful(t, state, v.stop(t))
+			s.CheckGraceful(t, state, v.stopGracefully(t))
 		})
 	}
 }

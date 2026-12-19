@@ -1083,7 +1083,7 @@ func (p *Placement) agentStops(ctx context.Context, agent Instance) bool {
 	return false
 }
 
-// captureFailure maps a failed capture-stopped command onto the shared rule
+// captureFailure maps a failed capture command onto the shared rule
 // (session.FallsBack, ADR 0083). The helper's checkpoint.ExitStateRefused is
 // a refusal of the fenced state, session.ErrUncapturable. Its
 // ExitCaptureFailed, a Docker or exec failure, a killed helper and any other

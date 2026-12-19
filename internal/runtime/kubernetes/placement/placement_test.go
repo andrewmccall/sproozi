@@ -567,7 +567,7 @@ func TestMoveStopWaitsForNativeTurnBeforeGatewayRevocationAndSeal(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "gate status check-stopped quiesce seal capture-stopped finish"
+	want := "gate status check-stopped quiesce seal capture-interrupted finish"
 	if strings.Join(events, " ") != want || s.Receipt.Usage["model.inference"].Units != 2 {
 		t.Fatalf("stop order/turn usage: %v %+v", events, s.Receipt)
 	}
@@ -594,8 +594,10 @@ func TestStopOfAResumedVisitKeepsTheConversationItMovedTo(t *testing.T) {
 			e.data, e.meta = buildFixtureArtifactKind(t, harness.NativeCodex, "moved", thread)
 			stopped, err := p.Stop(t.Context(), l, i)
 			if thread != moved {
-				if err == nil && len(stopped.Checkpoint) != 0 {
-					t.Fatalf("a checkpoint of another conversation was kept: %+v", stopped.ThreadID)
+				// The session goes on with the conversation the visit started from, and is told.
+				if err != nil || stopped.CheckpointDigest == e.meta.SHA256 || stopped.ThreadID != l.ThreadID ||
+					stopped.Exit == nil || stopped.Exit.Lost == "" {
+					t.Fatalf("a checkpoint of another conversation was taken for it: thread %s exit %+v: %v", stopped.ThreadID, stopped.Exit, err)
 				}
 				return
 			}
@@ -721,7 +723,7 @@ func TestStoppingRetryReusesDurableQuietHandoffAfterCaptureFailure(t *testing.T)
 	var commands []string
 	e.onCommand = func(command string) error {
 		commands = append(commands, command)
-		if command == helperCapture && !failedCapture {
+		if command == helperCaptureInterrupted && !failedCapture {
 			failedCapture = true
 			return errors.New("lost helper response")
 		}
@@ -745,7 +747,7 @@ func TestStoppingRetryReusesDurableQuietHandoffAfterCaptureFailure(t *testing.T)
 	if err != nil || !s.ActualStopped {
 		t.Fatalf("same stopped writer recovery: %+v %v", s, err)
 	}
-	want := "gate status check-stopped quiesce capture-stopped capture-stopped finish"
+	want := "gate status check-stopped quiesce capture-interrupted capture-interrupted finish"
 	if strings.Join(commands, " ") != want {
 		t.Fatalf("retry reopened native execution: %v", commands)
 	}

@@ -93,10 +93,7 @@ type VisitEnd struct {
 // reports such a refusal with its own exit code, which each placement maps onto
 // ErrUncapturable.
 func StopKeeps(e VisitEnd) (keep, onCaptureFailure Kept) {
-	start := KeptInput
-	if e.First {
-		start = KeptWorkspace
-	}
+	start := e.start()
 	switch {
 	case e.Exited && e.Interactive && e.Conversation:
 		return KeptCapture, KeptFiles
@@ -117,11 +114,8 @@ func StopKeeps(e VisitEnd) (keep, onCaptureFailure Kept) {
 // what the visit started from, which needs no capture. discarded hears of each
 // capture the stop gives up for next.
 func Keep(ctx context.Context, e VisitEnd, capture func(Kept) error, discarded func(next Kept, err error)) (Kept, error) {
-	for {
-		keep, next := StopKeeps(e)
-		if keep != KeptCapture && keep != KeptFiles {
-			return keep, nil
-		}
+	keep, next := StopKeeps(e)
+	for keep == KeptCapture || keep == KeptFiles {
 		err := capture(keep)
 		if err == nil {
 			return keep, nil
@@ -130,11 +124,17 @@ func Keep(ctx context.Context, e VisitEnd, capture func(Kept) error, discarded f
 			return 0, err
 		}
 		discarded(next, err)
-		if next != KeptFiles {
-			return next, nil
-		}
-		e.Conversation = false
+		keep, next = next, e.start()
 	}
+	return keep, nil
+}
+
+// start is what the visit started from.
+func (e VisitEnd) start() Kept {
+	if e.First {
+		return KeptWorkspace
+	}
+	return KeptInput
 }
 
 // String names k for a log line.

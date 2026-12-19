@@ -192,7 +192,7 @@ func TestClaudeStopWithoutAcknowledgementKeepsNoCheckpoint(t *testing.T) {
 				t.Fatalf("exited Claude visit: %+v %v", stopped, err)
 			}
 			for _, call := range f.calls {
-				if strings.Contains(call, "capture-stopped") {
+				if strings.Contains(call, "capture-stopped") || strings.Contains(call, "capture-interrupted") {
 					t.Fatal("physical stop substituted for Claude completion")
 				}
 			}
@@ -247,7 +247,7 @@ func TestClaudeDurableAcknowledgementSurvivesCaptureFailure(t *testing.T) {
 		if strings.Contains(call, "native-session quiesce") {
 			t.Fatal("persisted acknowledgement required new native quiescence")
 		}
-		if strings.Contains(call, "checkpoint capture-stopped") {
+		if strings.Contains(call, "checkpoint capture-interrupted") {
 			captured = true
 		}
 	}

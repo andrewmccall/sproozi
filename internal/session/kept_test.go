@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"testing/synctest"
 
@@ -108,6 +109,27 @@ func TestStopKeepsOverEveryInput(t *testing.T) {
 			t.Fatalf("%+v captures a stopped container that proves no conversation", e)
 		case keep == KeptCapture && e.Turnless:
 			t.Fatalf("%+v captures a turnless visit", e)
+		}
+	}
+}
+
+// A stop ends however many captures are refused: it tries each at most once, and
+// then keeps what the visit started from.
+func TestKeepEndsWhenNothingCanBeCaptured(t *testing.T) {
+	t.Parallel()
+	for bits := range 64 {
+		e := VisitEnd{First: bits&1 != 0, Turnless: bits&2 != 0, Exited: bits&4 != 0, ProvesCompletion: bits&8 != 0, Conversation: bits&16 != 0,
+			Interactive: bits&32 != 0}
+		var tried []Kept
+		kept, err := Keep(t.Context(), e, func(k Kept) error {
+			if slices.Contains(tried, k) {
+				t.Fatalf("%+v captures the %v again", e, k)
+			}
+			tried = append(tried, k)
+			return ErrUncapturable
+		}, func(Kept, error) {})
+		if err != nil || kept != e.start() {
+			t.Fatalf("%+v kept the %v after %v: %v", e, kept, tried, err)
 		}
 	}
 }

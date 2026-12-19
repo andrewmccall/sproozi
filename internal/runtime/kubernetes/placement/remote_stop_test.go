@@ -65,7 +65,7 @@ type stageExecutor struct {
 
 func (e *stageExecutor) Execute(ctx context.Context, namespace, pod, container string, args []string, input io.Reader, output, errout io.Writer) error {
 	command := args[1]
-	if container == runtimekube.CaptureContainer && command == helperCapture {
+	if container == runtimekube.CaptureContainer && (command == helperCapture || command == helperCaptureInterrupted) {
 		e.mu.Lock()
 		e.captures++
 		e.mu.Unlock()

@@ -71,6 +71,10 @@ func (s *Sandbox) CheckGraceful(t *testing.T, state State, stopped session.Stopp
 	if saved == (stopped.Exit != nil) || !saved && (!stopped.Exit.Stopped() || stopped.Exit.Lost != lost) {
 		t.Fatalf("exit %+v", stopped.Exit)
 	}
+	if state == noSpace && len(stopped.Checkpoint) == 0 && stopped.ThreadID == stopped.Launch.ThreadID {
+		// The session still has the checkpoint that the visit started from.
+		return
+	}
 	meta, err := checkpoint.Inspect(stopped.Checkpoint, maxBytes)
 	if err != nil || meta.SHA256 != stopped.CheckpointDigest || meta.ThreadID != Thread || stopped.ThreadID != Thread ||
 		meta.Interrupted != (state == cutTurn) {

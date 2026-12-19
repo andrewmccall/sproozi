@@ -1070,7 +1070,7 @@ func (p *Placement) capture(ctx context.Context, local retained, r registry.Reco
 	return p.retain(local, r, session.KeptCapture, meta.SHA256)
 }
 
-// captureFailure maps a failed capture-stopped command onto the shared rule
+// captureFailure maps a failed capture command onto the shared rule
 // (session.FallsBack, ADR 0083). The helper's checkpoint.ExitStateRefused is
 // a refusal of the fenced state, session.ErrUncapturable. Its
 // ExitCaptureFailed, an exec or stream failure, a killed helper and any other

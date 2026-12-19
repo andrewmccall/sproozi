@@ -175,6 +175,10 @@ no checkpoint: the session keeps the workspace the visit started from.
 | A task's harness exited before any conversation | What it started from | Nothing is captured | Nothing is captured |
 | Sandbox ended, checkpoint helper included, before a capture | What it started from; the session is `failed` and says the work is lost | Nothing is captured | Nothing is captured |
 
+When the files of an interactive session can't be saved either, because they exceed
+the limit or there is no room to copy their Git history, the stop keeps what the
+visit started from and says that the work is lost.
+
 The rows of an interactive session hold for every managed harness. The
 placement asks the helper for `capture-interrupted` or `capture-files` instead of `capture-stopped`
 ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). An
