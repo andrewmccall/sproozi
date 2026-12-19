@@ -27,6 +27,7 @@ TRY, RENDER = HERE.parent / "try.sh", HERE.parent / "render.py"
 SESSIONS, AGENTS = "sproozi-claude-sessions", "sproozi-agents"
 LINK = "https://claude.ai/code/session_0123456789abcdefghijABCD"
 PORT = 18795
+UNITS = 5_000_000  # The cluster policy's, in render.py.
 CLUSTER = ["--cluster", "--repository", "sproozi", "--harness", "claude-code"]
 
 # Asks the gateway, as the agent could, for the remote-control requests with
@@ -319,7 +320,18 @@ class Lab:
                         "cat > /login/.credentials.json && chmod 600 /login/.credentials.json && "
                         "chown 1000:1000 /login/.credentials.json"], input=login, check=True, env=docker, capture_output=True)
 
+    def bound_locally(self):
+        """Gives local sessions the cluster's allowance: it takes none without."""
+        file = self.work / "root/config.json"
+        config = json.loads(file.read_text())
+        config["allowances"]["model.inference"]["units"] = {"bounded": True, "value": UNITS}
+        file.write_text(json.dumps(config, indent=2))
+        for action in ("stop", "start"):
+            r = self.sproozi("service", action)
+            self.check("Docker: service " + action, r.returncode == 0, r.stderr)
+
     def move(self):
+        self.bound_locally()
         self.sign_in_locally()
         r = self.sproozi("run", "--harness", "claude-code", "--remote", "--max-duration", "1h")
         self.check("Docker: run --remote", r.returncode == 0 and LINK in r.stdout, r.stderr)
