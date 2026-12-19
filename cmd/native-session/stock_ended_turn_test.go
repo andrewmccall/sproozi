@@ -259,8 +259,8 @@ func stockClaude(t *testing.T) stockClient {
 			hook := binary + " -test.run=^TestStockClaudeHook$ >/dev/null"
 			env := []string{"CLAUDE_CONFIG_DIR=" + home, "ANTHROPIC_BASE_URL=" + m.URL,
 				"ANTHROPIC_API_KEY=sproozi-worker-placeholder", stockHookSocket + "=" + socketPath,
-				"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_MAX_RETRIES=4",
-				"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"}
+				"CLAUDE_CODE_MAX_RETRIES=4"}
+			env = append(env, claudeEnvironment(config{Task: client.task})...)
 			if err = installManagedClaudePlugin(plugin); err != nil {
 				t.Fatal(err)
 			}

@@ -279,7 +279,8 @@ var registry = []Harness{
 		ModelFlag: modelFlag,
 		ReservedEnv: []string{"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER",
 			"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "DISABLE_TELEMETRY",
-			"DISABLE_ERROR_REPORTING", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"},
+			"DISABLE_ERROR_REPORTING", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL",
+			"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"},
 		Remote: &RemoteControl{App: "the Claude app or claude.ai/code", SignIn: "type /login and follow its steps", Link: claudeRemoteLink},
 		SignInChoices: []SignInChoice{
 			{Label: "An Anthropic API key, held by the gateway", Answer: AnswerKey},

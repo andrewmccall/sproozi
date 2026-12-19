@@ -164,6 +164,9 @@ an unknown record blocks a stop, and ADR 0048's rule that the supervisor never
 follows a session Copilot opened itself: a stop waits only for evidence of
 unfinished work, and keeps the conversation the person is in.
 
+ADR 0102 replaces ADR 0011's Bash-only tools for Claude Code, and ADR 0025's
+rule that a repository's `CLAUDE.md` is never loaded.
+
 | Decision | Topic |
 | --- | --- |
 | [0001](0001-mcp-capabilities-through-shared-gateway.md) | MCP access through the shared gateway. |
@@ -246,6 +249,7 @@ unfinished work, and keeps the conversation the person is in.
 | [0097](0097-cluster-says-where-remote-says-who-controls.md) | Amends ADRs 0036 and 0037. "Cluster" is where a session runs and "remote" is controlling it from a phone or browser: `--cluster` replaces `--remote` with no alias, a remote executor is called a cluster executor, and the label, JSON fields, stored records and Go names are unchanged. |
 | [0098](0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md) | A person switches on a harness's own remote control for one running session with `sproozi remote` or `--remote`; a cluster offers it only when its administrator sets `remoteControl`. The switch is trusted state that the gateway reads on each request, so `--off` and a stop close it whatever the sandbox does. The gateway serves only the recorded requests and forwards only the harness's own sign-in. The supervisor types the harness's own command. A resumed or moved session starts with it off. |
 | [0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md) | A stop waits only for evidence of unfinished work, never for a row it does not know, keeps the conversation the person is in after commands such as `/clear`, and says why when it can't finish. |
+| [0102](0102-claude-code-has-its-file-tools-subagents-and-the-repositorys-instructions.md) | Claude Code has its file and search tools, foreground subagents and the repository's `CLAUDE.md`, but nothing in the background and none of the repository's settings, hooks, skills or MCP servers. |
 
 ## Reserved numbers
 

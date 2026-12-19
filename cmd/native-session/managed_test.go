@@ -192,8 +192,9 @@ func TestClaudeLaunchCarriesTheSprooziIntegrationBesideApprovedInstructions(t *t
 	if value("--plugin-dir") != claudePlugin || slices.Contains(args, profilePlugin) || value("--setting-sources") != "" {
 		t.Fatalf("plugin or setting sources=%q", args)
 	}
-	if value("--tools") != "Bash,Skill" || value("--allowedTools") != "Bash,Skill" {
-		t.Fatalf("tools=%q", args)
+	tools := "Bash,Skill,Read,Edit,Write,NotebookEdit,Glob,Grep,Agent"
+	if value("--tools") != tools || value("--allowedTools") != tools || value("--add-dir") != workspace {
+		t.Fatalf("tools or repository=%q", args)
 	}
 }
 

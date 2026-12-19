@@ -95,6 +95,8 @@ type vendorFixture struct {
 	profile chan struct{}
 	// noAccount turns the accountAccess setting off.
 	noAccount atomic.Bool
+	// unoffered is a visit that can't have remote control.
+	unoffered bool
 	// usage are the queries of the usage requests that arrived.
 	usage []string
 }
@@ -471,7 +473,9 @@ func remoteVisit(t *testing.T, v *vendorFixture, home, thread string, signedIn b
 	proxy, authority := vendorGateway(t, v)
 	c := config{Harness: harness.NativeClaude, RolloutMaxBytes: 8 << 20, ThreadID: thread, Instructions: instructions,
 		SignInDirectory: home, ClientConfig: &harness.NativeClientConfig{MCPGateway: controlServer(t).URL}}
-	c.OfferRemote(vendorName)
+	if !v.unoffered {
+		c.OfferRemote(vendorName)
+	}
 	// The hooks of this launch run the image's native-session, which reports
 	// to the supervisor's fixed socket.
 	s := newServer(c, false)
