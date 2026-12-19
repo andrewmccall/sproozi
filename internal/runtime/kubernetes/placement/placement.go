@@ -591,7 +591,10 @@ func semantic(err error) error {
 	return err
 }
 
-var _ session.Placement = (*Placement)(nil)
+var (
+	_ session.Placement      = (*Placement)(nil)
+	_ session.DialogObserver = (*Placement)(nil)
+)
 var _ session.TerminalPlacement = (*Placement)(nil)
 
 func (p *Placement) validateInput(l session.Launch, initial bool) error {

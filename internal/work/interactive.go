@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -95,7 +96,13 @@ func (o *Owner) stop(ctx context.Context, id, operation string) (View, error) {
 	}
 	o.interleaveAt(stepStopBound, id)
 	_, err = o.config.Coordinator.Finalize(ctx, execution, operation)
+	refused := errors.Is(err, harness.ErrNativeDialogOpen)
+	if bindErr := o.settleStopBinding(id, execution, operation, refused); bindErr != nil && !o.wasRemoved(id) {
+		return View{}, errors.Join(err, bindErr)
+	}
 	switch {
+	case refused:
+		return View{}, &profile.Rejection{Code: profile.CodeDialogOpen}
 	case errors.Is(err, harness.ErrNativeTurnPending):
 		o.setProblem(id, pendingProblem(err))
 		return o.Info(ctx, id)
@@ -146,6 +153,37 @@ func (o *Owner) bindStop(r *record, operation string) (string, error) {
 	}
 	r.Operations[operation] = boundOperation{Action: actionStop, Execution: r.Current}
 	return r.Current, o.save(*r)
+}
+
+// settleStopBinding makes the record agree with the journal after a request of
+// operation: a stop the coordinator recorded stays bound to its execution, and
+// a refused one that began nothing is free again. Another request of the same
+// operation may have had the other outcome meanwhile.
+func (o *Owner) settleStopBinding(id, execution, operation string, refused bool) error {
+	unlock := o.jobs.Lock(id)
+	defer unlock()
+	r, err := o.read(id)
+	if err != nil {
+		return err
+	}
+	rec, err := o.config.Coordinator.Inspect(execution)
+	if err != nil {
+		return err
+	}
+	recorded := slices.ContainsFunc(rec.Operations, func(op session.Operation) bool { return op.ID == operation })
+	_, bound := r.Operations[operation]
+	switch {
+	case recorded && !bound:
+		if r.Operations == nil {
+			r.Operations = map[string]boundOperation{}
+		}
+		r.Operations[operation] = boundOperation{Action: actionStop, Execution: execution}
+	case !recorded && bound && refused:
+		delete(r.Operations, operation)
+	default:
+		return nil
+	}
+	return o.save(r)
 }
 
 // setProblem records the owner's latest problem with the session, or clears it.

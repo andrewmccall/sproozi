@@ -488,6 +488,11 @@ func (q *options) remoteActionError(ctx context.Context, target remoteTarget, id
 	case remote.Code == profile.CodeUnsupported:
 		return fmt.Errorf("session %s is a task, which stops by itself when it completes; see it with \"%s\", "+
 			"or cancel it with \"%s\"", id, q.remoteCommand(cmdStatus, id), q.remoteCommand(cmdCancel, id))
+	case remote.Code == profile.CodeDialogOpen:
+		return fmt.Errorf("the stop was not started: the agent in session %s shows a dialog or a question, which only "+
+			"you can end, and a stop pauses your input. The session runs on as it was: attach with \"%s\", close the "+
+			"dialog or answer the question, and stop again. If you can't, \"%s\" ends the session and discards its work",
+			id, q.remoteCommand(cmdAttach, id), q.remoteCommand(cmdCancel, id))
 	case remote.Code == profile.CodeConflict:
 		if v, infoErr := target.Client.Info(ctx, id); infoErr == nil {
 			if problem := q.phaseProblem(v); problem != nil {

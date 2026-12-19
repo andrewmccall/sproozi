@@ -230,6 +230,17 @@ func (c *Client) Exited(ctx context.Context, l session.Launch, i session.Incarna
 	return r.Exited, nil
 }
 
+// OpenDialog reports what only the person could end and a stop of the visit
+// would wait for. An executor older than the action, or one whose placement
+// can't tell, reports nothing, and its stop waits as it always did.
+func (c *Client) OpenDialog(ctx context.Context, l session.Launch, i session.Incarnation) (string, error) {
+	r, err := c.call(ctx, actionDialog, request{Launch: l, Incarnation: &i})
+	if actionUnsupported(err) {
+		return "", nil
+	}
+	return r.Waiting, err
+}
+
 // preparationAbortUnsupported reports an executor that does not know the
 // action (404 invalid_request, as for any unknown action) or whose placement
 // cannot abort a preparation (unsupported).
@@ -435,4 +446,5 @@ var (
 	_ session.Placement          = (*Client)(nil)
 	_ session.PreparationAborter = (*Client)(nil)
 	_ session.ExitObserver       = (*Client)(nil)
+	_ session.DialogObserver     = (*Client)(nil)
 )

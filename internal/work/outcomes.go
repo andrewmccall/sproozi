@@ -35,7 +35,7 @@ func outcomeStatus(code profile.Code) int {
 		return http.StatusBadRequest
 	case profile.CodeDenied:
 		return http.StatusForbidden
-	case profile.CodeConflict:
+	case profile.CodeConflict, profile.CodeDialogOpen:
 		return http.StatusConflict
 	case profile.CodeExpired:
 		return http.StatusGone

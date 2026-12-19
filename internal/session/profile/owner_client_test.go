@@ -30,6 +30,7 @@ func TestOwnerClientPreservesSafeOutcomes(t *testing.T) {
 		{507, `{"error":"retention_full"}`, CodeRetentionFull},
 		{507, `{"error":"executions_full"}`, CodeExecutionsFull},
 		{507, `{"error":"operations_full"}`, CodeOperationsFull},
+		{409, `{"error":"dialog_open"}`, CodeDialogOpen},
 		{503, `{"error":"retention_full"}`, CodeUnavailable},
 		{507, `{"error":"turn_pending"}`, CodeUnavailable},
 	} {

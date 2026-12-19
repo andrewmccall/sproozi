@@ -27,7 +27,18 @@ func startNative(t *testing.T, script string, deadline time.Time) *nativepty.Sup
 		defer cancel()
 		_, _ = native.Stop(ctx)
 	})
+	awaitReady(t, native, script)
 	return native
+}
+
+// awaitReady waits until script, if it says when it is ready, has made Ctrl+C a
+// key, as Codex does: one sent sooner would end its shell.
+func awaitReady(t *testing.T, native *nativepty.Supervisor, script string) {
+	t.Helper()
+	if strings.Contains(script, "echo ready") &&
+		!testutil.Eventually(10*time.Second, func() bool { return len(native.Tail(1)) != 0 }) {
+		t.Fatal("the stand-in harness did not start")
+	}
 }
 
 // watching runs watch, native's exit watcher, and ends both with the test: the

@@ -70,11 +70,11 @@ func write(t *testing.T, a *nativepty.Attachment, value string) {
 }
 
 func TestNativeTerminalReconnectGateResizeAndQuit(t *testing.T) {
-	script := `stty -echo
+	script := `stty -echo -isig
 if [ -t 0 ] && [ -t 1 ]; then printf 'GENUINE_PTY\n'; else exit 9; fi
 while IFS= read -r line; do
   case "$line" in
-    /quit) printf 'NATIVE_QUIT\n'; exit 0;;
+    */quit*) printf 'NATIVE_QUIT\n'; exit 0;;
     size) printf 'SIZE:'; stty size;;
     *) printf 'INPUT:<%s>\n' "$line";;
   esac
@@ -188,7 +188,7 @@ func TestDetachedReaderWakesAndNewReaderReceivesOutput(t *testing.T) {
 // A process without a deadline that ignores its quit is forced when the
 // caller's bound passes, so the caller can bound the wait for any harness.
 func TestIgnoredQuitIsForcedWhenTheCallerGivesUp(t *testing.T) {
-	s := start(t, `stty -echo; printf 'READY\n'; exec sleep 30`, 256, time.Time{})
+	s := start(t, `stty -echo -isig; printf 'READY\n'; exec sleep 30`, 256, time.Time{})
 	a := attach(t, s, 0)
 	until(t, a, "READY")
 	s.GateInput()
@@ -206,7 +206,7 @@ func TestIgnoredQuitIsForcedWhenTheCallerGivesUp(t *testing.T) {
 }
 
 func TestNativeQuitRequiresInputGate(t *testing.T) {
-	s := start(t, `stty -echo; printf 'READY\n'; while IFS= read -r line; do [ "$line" = /quit ] && exit 0; done`, 256, time.Now().Add(10*time.Second))
+	s := start(t, `stty -echo -isig; printf 'READY\n'; while IFS= read -r line; do case "$line" in */quit*) exit 0;; esac; done`, 256, time.Now().Add(10*time.Second))
 	a := attach(t, s, 0)
 	until(t, a, "READY")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
