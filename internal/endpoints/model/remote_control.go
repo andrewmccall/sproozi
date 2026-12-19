@@ -21,6 +21,10 @@ import (
 // conversation in batches.
 const maxRemoteBytes = 8 << 20
 
+// maxAccountFileBytes bounds one file that a harness downloads from the
+// person's account. Photos and ordinary documents are smaller.
+const maxAccountFileBytes = 32 << 20
+
 // remoteRecheck is how often an open event stream is checked against the
 // visit's switch. A stop waits longer than this after switching remote
 // control off before it takes a turn as the last (cmd/native-session
@@ -41,6 +45,8 @@ type RemoteRoute struct {
 	// whether the account has remote control. It is served to every visit
 	// that can have it switched on, before anyone does.
 	Start bool
+	// Limit, if set, bounds the answer in bytes.
+	Limit int64
 	// Ordinary marks a request that the harness also makes in a session
 	// without remote control. It needs no switch.
 	Ordinary bool
@@ -95,6 +101,17 @@ var claudeRemoteRoutes = []RemoteRoute{
 	// without the earlier messages.
 	{Path: regexp.MustCompile(`^/v1/sessions/session_[A-Za-z0-9]{1,64}/(?:archive|unarchive)$`),
 		Methods: []string{http.MethodPost}, Body: remoteNothing},
+	// An attachment that the app stored apart from its prompt. The client asks
+	// for one only under remote control. The gateway can't tell whether a
+	// prompt named the file, so an agent can read any whose ID it knows.
+	{Path: regexp.MustCompile(`^/api/oauth/files/(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|file_[A-Za-z0-9]{1,64})/content$`),
+		Methods: []string{http.MethodGet}, Query: claudeAccountFile, Account: true, Limit: maxAccountFileBytes},
+}
+
+// claudeAccountFile are the copies of a file that the client can ask for.
+var claudeAccountFile = map[string]*regexp.Regexp{
+	"model_copy":    regexp.MustCompile(`^inference_highres$`),
+	"for_container": regexp.MustCompile(`^true$`),
 }
 
 // RemoteControl serves a vendor's remote-control requests beside its model
@@ -187,6 +204,10 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if route.Limit > 0 && resp.ContentLength > route.Limit {
+		h.refuse(w, r, e, http.StatusRequestEntityTooLarge, "the file is larger than the gateway passes on")
+		return
+	}
 	// Recorded when the answer starts: the event stream lasts as long as its
 	// connection.
 	e.Allowed, e.Outcome, e.UpstreamStatus = true, audit.Served, resp.StatusCode
@@ -204,7 +225,18 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	control := http.NewResponseController(w)
 	// The harness waits for the stream's status before its first event.
 	_ = control.Flush()
-	_, _ = io.Copy(flushingWriter{w, control}, resp.Body)
+	answer := io.Reader(resp.Body)
+	if route.Limit > 0 {
+		answer = io.LimitReader(resp.Body, route.Limit)
+	}
+	_, err = io.Copy(flushingWriter{w, control}, answer)
+	if route.Limit == 0 {
+		return
+	}
+	if more, _ := io.ReadFull(resp.Body, make([]byte, 1)); err != nil || more != 0 {
+		// Cut the connection: part of a file must not look like all of it.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // remoteUnknown is for the gateway's log and a harness that shows it. Claude
