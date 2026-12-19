@@ -92,6 +92,7 @@ func (s *Service) registerExecutor(name string, client *remote.Client, source Wo
 			client.SetProfileSource(s.coordinator.ProfileArchive)
 		}
 	}
+	client.SetHomeLimit(s.config.Local.MaxCheckpointBytes)
 	s.remotes[name] = client
 	s.placements[name] = client
 	s.workSources[name] = source

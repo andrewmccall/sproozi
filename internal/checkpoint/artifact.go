@@ -49,8 +49,9 @@ type Metadata struct {
 // CaptureStopped must run after the placement independently confirms all
 // native and workspace writers stopped. The native marker is a compatibility
 // check, not that fence. Ignored files are included only by explicit selection.
+// scratch is where workspace.CaptureStopped may copy Git's objects.
 func CaptureStopped(ctx context.Context, kind harness.NativeKind, home, repository, threadID string,
-	selectedIgnored []string, maxBytes int64) ([]byte, Metadata, error) {
+	selectedIgnored []string, maxBytes int64, scratch ...string) ([]byte, Metadata, error) {
 	artifact := nativeArtifact{Version: formatVersion, Harness: kind}
 	h, err := harness.Managed(kind)
 	if err != nil || h.CaptureState == nil {
@@ -69,9 +70,11 @@ func CaptureStopped(ctx context.Context, kind harness.NativeKind, home, reposito
 	}
 	// The workspace keeps what it can: an entry capture refuses for its own
 	// content is left out and listed (Omitted), not a failed stop.
-	artifact.Workspace, err = workspace.CaptureStopped(ctx, repository, selectedIgnored, maxBytes-int64(native.Size()))
-	if errors.Is(err, workspace.ErrByteLimit) {
-		// The workspace with the conversation exceeds the bound.
+	artifact.Workspace, err = workspace.CaptureStopped(ctx, repository, selectedIgnored, maxBytes-int64(native.Size()), scratch...)
+	if errors.Is(err, workspace.ErrByteLimit) || errors.Is(err, workspace.ErrNoRoom) {
+		// The workspace with the conversation exceeds the bound, or the visit left
+		// no room to copy its Git history. Nothing writes any more, so a retry
+		// would find the same.
 		return nil, Metadata{}, RefuseState(err)
 	}
 	if err != nil {

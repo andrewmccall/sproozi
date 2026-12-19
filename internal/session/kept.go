@@ -90,28 +90,34 @@ func StopKeeps(e VisitEnd) (keep, onCaptureFailure Kept) {
 // set on both a machine and a cluster, which sessions that move need.
 const MaxRaisedCheckpointBytes int64 = 64 << 20
 
-// HoldOverLimit decides, after a visit's turn ended and before its harness is
-// ended, whether the stop waits so that a person can raise the checkpoint limit
-// first: check says that only a higher one saves the work. waiting is what the
-// stop then says it waits for. It goes on for work that fits, and for work that
-// no limit saves: the harness ends, its capture is refused and the stop keeps
-// what StopKeeps says. A task has nobody to raise a limit, and a check that
-// fails or takes longer than harness.NativeCheckWait decides nothing.
-func HoldOverLimit(ctx context.Context, l Launch, waiting string, check func(context.Context) (checkpoint.Fit, error)) error {
+// Remedies are what a stop says it waits for when a person can still make the
+// work fit in a checkpoint: raise the limit, or make room for its capture.
+type Remedies struct{ Limit, Room string }
+
+// HoldUntilItSaves decides, after a visit's turn ended and before its harness is
+// ended, whether the stop waits so that a person can act on one of r first. It
+// goes on for work that fits, and for work that nothing saves: the harness ends,
+// its capture is refused and the stop keeps what StopKeeps says. A task has
+// nobody to act, and a check that fails or takes longer than
+// harness.NativeCheckWait decides nothing.
+func HoldUntilItSaves(ctx context.Context, l Launch, r Remedies, check func(context.Context) (checkpoint.Fit, error)) error {
 	if l.Task != "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, harness.NativeCheckWait)
 	defer cancel()
-	if fit, err := check(ctx); err != nil || fit != checkpoint.FitOverLimit {
-		return nil
+	switch fit, err := check(ctx); {
+	case err == nil && fit == checkpoint.FitOverLimit:
+		return &harness.NativeTurnPending{Waiting: r.Limit}
+	case err == nil && fit == checkpoint.FitNoRoom:
+		return &harness.NativeTurnPending{Waiting: r.Room}
 	}
-	return &harness.NativeTurnPending{Waiting: waiting}
+	return nil
 }
 
 // unsavedText is the output of an exit whose harness ended as a stop asked,
 // for the older clients that don't know Exit.Lost.
-const unsavedText = "The conversation could not be saved: it is too large or its files are damaged."
+const unsavedText = "The conversation could not be saved: it is too large, its files are damaged or its volume is full."
 
 // CouldNotSave records that nothing the visit did could be saved. A graceful stop
 // has no exit, and gets one that failed, as no client may take the visit for

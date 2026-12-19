@@ -209,7 +209,9 @@ Before a graceful stop asks the agent to quit, the placement runs the helper's
 `check-stopped`, which makes the same capture under the same
 `maxCheckpointBytes` and keeps only the answer. If only a higher limit, up to
 64 MiB, would save the work, the stop waits with the agent running and says which
-setting to raise. It goes on in every other case, including a check that fails or
+setting to raise. It waits too when neither the helper's `/tmp` nor the session's
+volume has room for the capture's copy of Git's objects, and says where to delete
+files. It goes on in every other case, including a check that fails or
 takes over 30 seconds. A task's stop and a deadline never wait for this.
 
 A working-tree entry the capture refuses for its own content does not fail

@@ -256,7 +256,7 @@ func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 			network = "container:" + r.Anchor.ID
 		}
 	}
-	spec := ManagedSpec{Name: r.Execution + "-" + role, Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: deadline.At(r.Launch.Deadline).String(), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
+	spec := ManagedSpec{Name: r.name(role), Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: deadline.At(r.Launch.Deadline).String(), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
 	encoded, _ := json.Marshal(r.Launch)
 	spec.IntentDigest = fmt.Sprintf("%x", sha256.Sum256(append(encoded, []byte(r.ConfigDigest+r.InputDigest)...)))
 	if role == roleAnchor {
@@ -1013,10 +1013,17 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 const overLimit = "a higher local.maxCheckpointBytes (64 MiB at most): change config.json, run sproozi service stop " +
 	"--leave-running and sproozi service start, then stop again"
 
-// checkFits holds the stop of a harness that still runs when the work is larger
-// than the limit and a higher one would save it.
+// noRoom is what a stop waits for when the session's volume is too full for the
+// copy of Git's objects that a capture makes.
+func (r placementRecord) noRoom() string {
+	return "room to copy the Git history: delete files in its workspace with docker exec " + r.name(roleAgent) +
+		", then stop again"
+}
+
+// checkFits holds the stop of a harness that still runs when a higher limit, or
+// more room, would save the work.
 func (p *Placement) checkFits(ctx context.Context, r placementRecord, thread string) error {
-	return session.HoldOverLimit(ctx, r.Launch, overLimit, func(ctx context.Context) (checkpoint.Fit, error) {
+	return session.HoldUntilItSaves(ctx, r.Launch, session.Remedies{Limit: overLimit, Room: r.noRoom()}, func(ctx context.Context) (checkpoint.Fit, error) {
 		fit, err := p.engine.CheckCheckpoint(ctx, *r.Helper, p.config.Harness, thread, r.Launch.IncludeIgnored,
 			p.config.InstructionDigest, p.config.MaxCheckpointBytes, session.MaxRaisedCheckpointBytes)
 		if err != nil || fit != checkpoint.FitSaves {

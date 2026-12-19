@@ -158,3 +158,27 @@ func TestConnectTakesAChangedCheckpointLimit(t *testing.T) {
 		t.Fatalf("another executor: %v", err)
 	}
 }
+
+// An administrator can raise the executor's limit above home's after home
+// recorded it. A session could then grow too large to come back.
+func TestClientRefusesALimitRaisedAboveHomes(t *testing.T) {
+	s := startExecutor(t)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(s.caPEM)
+	c, err := NewClient(recorded())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.open = func(_ context.Context, e Executor) (*profile.Client, time.Time, error) {
+		client, err := testConnect(s, roots, e)
+		return client, time.Now().Add(time.Hour), err
+	}
+	c.SetHomeLimit(recorded().MaxCheckpointBytes - 1)
+	if _, err = c.client(t.Context()); err == nil || !strings.Contains(err.Error(), "Raise local.maxCheckpointBytes") {
+		t.Fatalf("a limit above home's: %v", err)
+	}
+	c.SetHomeLimit(recorded().MaxCheckpointBytes)
+	if _, err = c.client(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

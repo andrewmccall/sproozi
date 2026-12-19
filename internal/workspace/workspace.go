@@ -302,12 +302,13 @@ func sourceEntry(root, relative string) (os.FileInfo, error) {
 // Capture applies .gitignore files and .git/info/exclude but no core.excludesFile;
 // use CaptureLocal for a workspace on the user's own machine.
 func Capture(ctx context.Context, root string, selectedIgnored []string, maxBytes int64) ([]byte, error) {
-	return capture(ctx, root, selectedIgnored, "", maxBytes, nil)
+	return capture(ctx, root, selectedIgnored, "", "", maxBytes, nil)
 }
 
 // capture fails on a working-tree entry it refuses, or, when omitted is not
-// nil, leaves it out and records it there and in the archive.
-func capture(ctx context.Context, root string, selectedIgnored []string, excludes string, maxBytes int64,
+// nil, leaves it out and records it there and in the archive. It copies Git's
+// objects below parent, or the system's temporary directory when that is empty.
+func capture(ctx context.Context, root string, selectedIgnored []string, excludes, parent string, maxBytes int64,
 	omitted *Omissions) ([]byte, error) {
 	if err := ValidateIgnoredPaths(selectedIgnored); err != nil {
 		return nil, err
@@ -323,7 +324,7 @@ func capture(ctx context.Context, root string, selectedIgnored []string, exclude
 	if err != nil || gi == nil || !gi.IsDir() {
 		return nil, ErrNotRepository
 	}
-	scratch, err := privatefs.TempDir("", "sproozi-workspace-capture-")
+	scratch, err := privatefs.TempDir(parent, scratchPrefix+"capture-")
 	if err != nil {
 		return nil, err
 	}
@@ -415,6 +416,9 @@ func splitZero(b []byte) []string {
 	return strings.Split(s, "\x00")
 }
 
+// gitMetadata is what a capture reads below .git.
+var gitMetadata = []string{"objects", "refs", "HEAD", "index", "packed-refs", "info/exclude"}
+
 // copyGit copies what a capture reads of Git's metadata, and returns its size.
 // Without objects it only counts those.
 func copyGit(root, repo string, max int64, objects bool) (int64, error) {
@@ -428,7 +432,7 @@ func copyGit(root, repo string, max int64, objects bool) (int64, error) {
 	}
 	size := int64(0)
 	count := 0
-	for _, name := range []string{"objects", "refs", "HEAD", "index", "packed-refs", "info/exclude"} {
+	for _, name := range gitMetadata {
 		src := filepath.Join(gitRoot, name)
 		if _, err := os.Lstat(src); os.IsNotExist(err) {
 			continue

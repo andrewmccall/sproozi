@@ -3,6 +3,7 @@ package docker
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -65,13 +66,17 @@ func TestStopOverTheLimitSavesOnceTheLimitIsRaised(t *testing.T) {
 	if err = p.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = OpenPlacement(dir, &Engine{execute: f.run}, func() PlacementConfig {
+	// Below the last limit, a checkpoint made under it could not be read, also
+	// when the visits were made under this one or a lower one.
+	for _, limit := range []int64{1 << 19, fixtureConfig().MaxCheckpointBytes, 2 << 20} {
 		lower := fixtureConfig()
-		lower.MaxCheckpointBytes = 1 << 19
-		return lower
-	}(), a); err == nil || !strings.Contains(err.Error(), "local.maxCheckpointBytes") {
-		t.Fatalf("a limit below the one the visits were made under: %v", err)
+		lower.MaxCheckpointBytes = limit
+		if _, err = OpenPlacement(dir, &Engine{execute: f.run}, lower, a); err == nil ||
+			!strings.Contains(err.Error(), fmt.Sprintf("local.maxCheckpointBytes %d -> %d", 4<<20, limit)) {
+			t.Fatalf("limit %d below the last: %v", limit, err)
+		}
 	}
+	openFixtureWith(t, dir, f, a, raised)
 }
 
 // Work that no limit saves ends the session: the stop says that the
@@ -98,5 +103,37 @@ func TestStopOfWorkThatNoLimitSavesEndsWithTheLossReported(t *testing.T) {
 			stopped.Exit.Lost != session.LostAll {
 			t.Fatalf("stop: digest %q exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
 		}
+	}
+}
+
+// A stop whose capture would have no room says so before it ends the agent, and
+// the next stop saves the work once there is room.
+func TestStopWithoutRoomSavesOnceThereIs(t *testing.T) {
+	t.Parallel()
+	data, dir := fixtureArtifact(t), testutil.PrivateDir(t)
+	f := newFakeDocker()
+	f.capture, f.noRoom = data, true
+	a := &fakeAuthority{engine: f}
+	p := openFixture(t, dir, f, a)
+	l := fixtureLaunch(t, data)
+	i, err := p.Prepare(t.Context(), l, data)
+	if err == nil {
+		err = p.Activate(t.Context(), l, i)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Stop(t.Context(), l, i)
+	pending, held := errors.AsType[*harness.NativeTurnPending](err)
+	if !held || !strings.Contains(pending.Waiting, "docker exec spz-") ||
+		harness.NativeWaiting(pending.Waiting) != pending.Waiting {
+		t.Fatalf("stop without room: %v", err)
+	}
+	if c := f.containers[i.ResourceUID]; !c.State.Running || c.nativeState == harness.NativeStopped {
+		t.Fatalf("the held stop ended the agent: %+v", c.State)
+	}
+	f.noRoom = false
+	if stopped, err := p.Stop(t.Context(), l, i); err != nil || !bytes.Equal(stopped.Checkpoint, data) || stopped.Exit != nil {
+		t.Fatalf("stop with room: digest %q exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
 	}
 }

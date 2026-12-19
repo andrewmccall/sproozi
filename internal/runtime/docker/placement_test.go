@@ -86,6 +86,8 @@ type fakeDocker struct {
 	// needs is how large a checkpoint of the visit's work is, 0 for one that
 	// any limit saves.
 	needs int64
+	// noRoom says that the session's volume is full.
+	noRoom bool
 	// cliFails makes the docker CLI itself fail the capture with code 1.
 	cliFails bool
 	// failLogs makes reading a container\'s output fail.
@@ -358,6 +360,8 @@ func (f *fakeDocker) fit(args []string) checkpoint.Fit {
 		return n
 	}
 	switch {
+	case f.noRoom:
+		return checkpoint.FitNoRoom
 	case f.needs <= limit("--max-bytes"):
 		return checkpoint.FitSaves
 	case f.needs <= limit("--most-bytes"):

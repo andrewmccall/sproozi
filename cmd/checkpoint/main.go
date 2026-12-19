@@ -18,6 +18,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 type selections []string
@@ -35,11 +36,9 @@ const memoryLimit = 256 << 20
 
 func main() {
 	debug.SetMemoryLimit(memoryLimit)
-	if len(os.Args) > 1 && os.Args[1] == captureStopped {
-		// The copy of Git's objects that a capture makes goes on the session's
-		// volume: the helper's /tmp holds only 16 MiB. Only a capture does this,
-		// because no agent is left then that could change the copy.
-		_ = os.Setenv("TMPDIR", filepath.Dir(helperTarget))
+	if len(os.Args) > 1 && (os.Args[1] == captureStopped || os.Args[1] == checkStopped) {
+		// Make room: what one before it left is of no use to anyone.
+		workspace.RemoveScratch(scratch)
 	}
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, checkpoint.HelperFailurePrefix, err)
@@ -107,6 +106,11 @@ func run(args []string, input io.Reader, output io.Writer) error {
 		return fmt.Errorf("unsupported checkpoint operation")
 	}
 }
+
+// scratch is where a capture may copy Git's objects: the helper's own /tmp,
+// which holds only 16 MiB, and then the session's volume. No agent is left
+// during a capture that could change the copy there.
+var scratch = []string{os.TempDir(), filepath.Dir(helperTarget)}
 
 type command struct {
 	kind                                           harness.NativeKind
@@ -178,7 +182,7 @@ func (c command) capture(ctx context.Context, output io.Writer) error {
 	if err := requireRestored(); err != nil {
 		return err
 	}
-	data, _, err := checkpoint.CaptureStopped(ctx, c.kind, c.home, c.repository, c.thread, c.ignored, c.limit)
+	data, _, err := checkpoint.CaptureStopped(ctx, c.kind, c.home, c.repository, c.thread, c.ignored, c.limit, scratch...)
 	if err != nil {
 		return err
 	}
@@ -199,7 +203,7 @@ func (c command) check(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	fit, err := checkpoint.Check(ctx, checkpoint.Selection{Harness: c.kind, Home: c.home, Workspace: c.repository,
-		Thread: c.thread, IncludeIgnored: c.ignored, InstructionDigest: c.instructions}, c.limit, c.most)
+		Thread: c.thread, IncludeIgnored: c.ignored, InstructionDigest: c.instructions, Scratch: scratch}, c.limit, c.most)
 	if err != nil {
 		return err
 	}
