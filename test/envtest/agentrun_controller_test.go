@@ -555,7 +555,7 @@ func TestAgentRunControllerFailsRunWhosePodTheAPIServerRefuses(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	createControllerFixtures(t, c, ctx, ns)
 	var rt sprooziv1alpha1.AgentRuntime
-	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: testRuntimeName}, &rt); err != nil {
+	if err := testClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: testRuntimeName}, &rt); err != nil {
 		t.Fatal(err)
 	}
 	// API validation refuses a negative emptyDir sizeLimit.
@@ -563,9 +563,16 @@ func TestAgentRunControllerFailsRunWhosePodTheAPIServerRefuses(t *testing.T) {
 	if err := rt.Spec.ValidateRuntimeTemplate(); err != nil {
 		t.Fatalf("ValidateRuntimeTemplate() = %v; the test needs a runtime it accepts", err)
 	}
-	if err := c.Update(ctx, &rt); err != nil {
+	if err := testClient.Update(ctx, &rt); err != nil {
 		t.Fatalf("Update runtime error = %v", err)
 	}
+	// The controller reads the runtime from its cache; a run that started before
+	// the update arrived there would use the valid runtime.
+	g.Eventually(func() (int, error) {
+		var cached sprooziv1alpha1.AgentRuntime
+		err := c.Get(ctx, client.ObjectKeyFromObject(&rt), &cached)
+		return cached.Spec.EphemeralWorkspace.SizeLimit.Sign(), err
+	}, controllerTimeout, pollInterval).Should(gomega.Equal(-1), "the controller's cache should have the updated runtime")
 
 	run := validAgentRun("refused-pod", ns)
 	createRun(t, c, ctx, run)
