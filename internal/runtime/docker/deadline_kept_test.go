@@ -193,6 +193,10 @@ func (v deadlineVisit) crash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	v.f.helper = func(_ context.Context, args []string) ([]byte, error) {
+		t.Errorf("the repeated stop decides again: %v", args)
+		return capture(t.Context(), args)
+	}
 }
 
 // A conversation that cannot be read does not take the files with it, and an
