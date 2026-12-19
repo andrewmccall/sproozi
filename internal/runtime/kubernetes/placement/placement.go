@@ -47,6 +47,9 @@ const nativeContainer = sandboxpod.AgentContainer
 const helperPath = "/usr/local/bin/checkpoint"
 const nativePath = "/usr/local/bin/native-session"
 const helperCapture = "capture-stopped"
+
+// helperCheck says whether helperCapture could save a visit that still runs.
+const helperCheck = "check-stopped"
 const helperFinish = "finish"
 const helperPrepare = "prepare"
 const helperPrepareWorkspace = "prepare-workspace"

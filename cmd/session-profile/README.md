@@ -251,8 +251,8 @@ developer's service its own executor and namespace.
 Label the executor's Service `sproozi.com/remote-executor: "true"` with a port
 named `https`. One executor per namespace. The Sproozi service learns the
 executor's `placementName`, harness and `maxCheckpointBytes` from its
-authenticated `describe` request; the checkpoint limit must equal the service's
-`local.maxCheckpointBytes`. Run one executor for this principal and state
+authenticated `describe` request; the checkpoint limit must be no higher than the
+service's `local.maxCheckpointBytes`, and equal to it for clients before 0.4.0. Run one executor for this principal and state
 directory; the owner lock rejects competing instances. The
 [retained-work example](../../examples/portable-workflows/kubernetes/owner.yaml)
 deploys it with this configuration mounted at `/etc/sproozi-work/profile.json`.

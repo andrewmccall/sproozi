@@ -43,6 +43,35 @@ var errCodexSubagent = errors.New("codex subagent has not ended its turn")
 // 22 KiB a thread; tests replace it.
 var codexMetaBudget = 64 << 20
 
+// codexTurnReads bounds how often one look reads back as far as a rollout may
+// be large, to find the start of a turn longer than a rollout's end shows.
+const codexTurnReads = 8
+
+// errCodexRunning reports a turn of the conversation itself that has not ended,
+// when its rollouts can't be read; errCodexSubagent and errCodexElsewhere
+// report others'.
+var errCodexRunning = errors.New("codex conversation has not ended its turn")
+
+// cannotBeSaved reports a conversation that no wait lets a stop save: it is
+// damaged, or larger than any checkpoint, or Codex's home holds more threads
+// than a stop can check.
+func cannotBeSaved(err error) bool {
+	return (errors.Is(err, harness.ErrStateRefused) || errors.Is(err, harness.ErrCodexThreads)) &&
+		!errors.Is(err, errCodexRunning) && !errors.Is(err, errCodexSubagent) && !errors.Is(err, errCodexElsewhere)
+}
+
+// endsUnsaved reports that a stop goes on although the conversation can't be
+// saved: its turn ended, and its files were last written long enough ago for no
+// write to be under way. The stop names the conversation, so its capture is
+// refused, and the placement ends the session and says what is lost. Waiting
+// would leave a person only a cancel, which discards everything.
+func (s *server) endsUnsaved(err error, written time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cannotBeSaved(err) && (s.life.phase.over() ||
+		s.life.phase.stopping() && time.Since(written).Abs() >= max(turnlessSettle, inputSettle))
+}
+
 // errCodexElsewhere reports another conversation of the person's that still
 // runs a turn. The app server runs those of several clients at once.
 var errCodexElsewhere = errors.New("another codex conversation has not ended its turn")
@@ -83,27 +112,22 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 	if err != nil {
 		return none, time.Time{}, err
 	}
-	slices.SortStableFunc(rollouts, func(a, b harness.CodexRollout) int {
-		if order := b.Written.Compare(a.Written); order != 0 || a.ThreadID == b.ThreadID {
-			return order
-		}
-		if a.ThreadID == selected {
-			return -1
-		}
-		return 1
-	})
+	sortCodexRollouts(rollouts, selected)
 	// kept is the conversation, and unused a fork with no turn of its own,
 	// which adds nothing to the one before it.
-	var kept, unused string
-	var began time.Time
+	// unknown is a rollout written after it that has no whole first row.
+	var kept, unused, unknown string
+	var began, keptAt time.Time
+	longTurns := codexTurnReads * maxBytes
 	budget, running := codexMetaBudget, map[string]error{}
 	for _, rollout := range rollouts {
 		old := rollout.Written.Before(since)
 		if old && kept != "" {
 			break
 		}
-		if budget <= 0 {
-			return none, time.Time{}, unsavedConversation{kept, harness.ErrCodexThreads}
+		if budget <= 0 || longTurns <= 0 {
+			return harness.CodexState{ThreadID: kept}, keptAt,
+				withRunning(unsavedConversation{kept, harness.ErrCodexThreads}, kept, running)
 		}
 		kind, known, read, err := harness.ReadCodexThreadKind(home, rollout)
 		if err != nil {
@@ -115,15 +139,15 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 		}
 		if !known {
 			if kept == "" {
-				// The last used one has no first row yet.
-				return none, time.Time{}, errJournalRowIncomplete
+				unknown = cmp.Or(unknown, rollout.ID)
 			}
 			continue
 		}
-		turn, inTurn, err := harness.CodexLastTurn(home, rollout, maxBytes)
+		turn, inTurn, long, err := harness.CodexLastTurn(home, rollout, maxBytes)
 		if err != nil {
 			return none, time.Time{}, err
 		}
+		longTurns -= long
 		// The person went back in this thread, which goes on in another rollout.
 		// What they prompted here still says when they last used it.
 		inTurn = inTurn && !rollout.Superseded
@@ -139,15 +163,23 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 		if turn.IsZero() && !inTurn {
 			unused = cmp.Or(unused, rollout.ThreadID)
 		} else if kept == "" || turn.After(began) {
-			kept, began = rollout.ThreadID, turn
+			kept, began, keptAt = rollout.ThreadID, turn, rollout.Written
 		}
 	}
 	if kept = cmp.Or(kept, unused); kept == "" {
+		if unknown != "" {
+			return none, time.Time{}, errJournalRowIncomplete
+		}
 		return none, time.Time{}, fs.ErrNotExist
 	}
 	state, err := readKeptCodex(home, kept, maxBytes)
 	if err != nil {
-		return none, time.Time{}, err
+		return harness.CodexState{ThreadID: kept}, keptAt, withRunning(err, kept, running)
+	}
+	if unknown != "" && !continues(state, unknown) {
+		// The last used one has no first row yet. One that the conversation
+		// continues had its first row, and lost it.
+		return none, time.Time{}, errJournalRowIncomplete
 	}
 	// A writer may have appended a partial final row. Retry after the next poll.
 	if !bytes.HasSuffix(state.Rollout, []byte{'\n'}) {
@@ -160,10 +192,40 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 	}
 	// Its own turn is judged by its rows.
 	delete(running, kept)
-	for _, err = range running {
-		return state, info.ModTime(), err
+	return state, info.ModTime(), withRunning(nil, kept, running)
+}
+
+// sortCodexRollouts puts the conversation used last first.
+func sortCodexRollouts(rollouts []harness.CodexRollout, selected string) {
+	slices.SortStableFunc(rollouts, func(a, b harness.CodexRollout) int {
+		if order := b.Written.Compare(a.Written); order != 0 || a.ThreadID == b.ThreadID {
+			return order
+		}
+		if a.ThreadID == selected {
+			return -1
+		}
+		return 1
+	})
+}
+
+// continues reports a conversation that continues rollout.
+func continues(state harness.CodexState, rollout string) bool {
+	return slices.ContainsFunc(state.Bases, func(b harness.CodexBase) bool { return b.ThreadID == rollout })
+}
+
+// withRunning adds what still runs to the error of a conversation that can't be
+// read, whose own rows can't show that its turn ended.
+func withRunning(err error, kept string, running map[string]error) error {
+	if running[kept] != nil {
+		return errors.Join(err, errCodexRunning)
 	}
-	return state, info.ModTime(), nil
+	for _, other := range running {
+		if err == nil {
+			return other
+		}
+		return errors.Join(err, other)
+	}
+	return err
 }
 
 func endedCodexTurn(state harness.CodexState, instructionDigest string, maxBytes int64,

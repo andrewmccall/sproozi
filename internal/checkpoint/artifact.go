@@ -141,6 +141,9 @@ func ValidateContinuity(data []byte, kind harness.NativeKind, instructionDigest 
 	return nil
 }
 
+// errArtifactTooLarge is a state whose artifact is larger than the limit.
+var errArtifactTooLarge = fmt.Errorf("checkpoint: artifact exceeds byte limit: %w", harness.ErrStateTooLarge)
+
 // errUnsupported refuses a kind with no checkpoint format.
 var errUnsupported = errors.New("checkpoint: unsupported native harness")
 
@@ -222,7 +225,7 @@ func decodeArtifact(data []byte) (nativeArtifact, error) {
 
 func inspect(data []byte, maxBytes int64) (Metadata, nativeArtifact, error) {
 	if maxBytes <= 0 || len(data) == 0 || int64(len(data)) > maxBytes {
-		return Metadata{}, nativeArtifact{}, errors.New("checkpoint: artifact exceeds byte limit")
+		return Metadata{}, nativeArtifact{}, errArtifactTooLarge
 	}
 	artifact, err := decodeArtifact(data)
 	if err != nil {

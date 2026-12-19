@@ -105,8 +105,8 @@ service with `sproozi service stop` and `sproozi service start`.
 | Checkpoint helper | 0.5 CPU, 512 MiB, 128 processes |
 | Network anchor | 0.1 CPU, 64 MiB, 32 processes |
 | Managed workspace volume | 512 MiB |
-| Maximum checkpoint (`local.maxCheckpointBytes`) | 32 MiB; it also bounds the workspace's expanded Git objects at `run`. The highest value home accepts is 64 MiB. |
-| Retained checkpoint storage (`local.retainedBytes`) | 256 MiB; at least twice the maximum checkpoint |
+| Maximum checkpoint (`local.maxCheckpointBytes`) | 64 MiB, the highest value home accepts; 32 MiB before 0.4.0. It also bounds the workspace's expanded Git objects at `run`. It saves about three quarters of its size as conversation and files ([what to do when a session is larger](session-commands.md#stopping-removing-and-recovering)). |
+| Retained checkpoint storage (`local.retainedBytes`) | 512 MiB; at least twice the maximum checkpoint |
 | Model | None: each harness uses its own default model unless `--model` names one |
 | Model allowance | No limit; usage is still counted. Set `allowances.model.inference.units` to `{"bounded": true, "value": N}` for one. A bound must be positive; leave an allowance out to forbid its capability |
 | Monetary allowance | Unbounded; a bound needs administrator pricing |
@@ -116,7 +116,9 @@ service with `sproozi service stop` and `sproozi service start`.
 
 Setup never rewrites these values in an existing `config.json`, so an
 existing installation keeps its checkpoint and retained limits until you
-raise them. One exception: a model allowance still at the earlier default of
+raise them. You can raise `local.maxCheckpointBytes` and change
+`local.retainedBytes` while sessions exist, with `sproozi service stop
+--leave-running` and `sproozi service start`. One exception: a model allowance still at the earlier default of
 200,000 units becomes no limit
 ([ADR 0051](../adr/0051-interactive-sessions-may-run-without-a-model-budget.md)).
 A session without a model limit can't move to a Kubernetes cluster, whose

@@ -19,6 +19,7 @@ import (
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 
 	"github.com/andrewmccall/sproozi/internal/boundedio"
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 
 	"github.com/andrewmccall/sproozi/internal/workspace"
@@ -324,6 +325,21 @@ func (e *Engine) NativeOperation(ctx context.Context, i Instance, op harness.Nat
 	return e.exec(ctx, i, []string{nativeCommandPath, string(op)}, input, 64<<10)
 }
 func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, includeIgnored []string, maxBytes int64) ([]byte, error) {
+	return e.captureCommand(ctx, i, []string{"capture-stopped"}, kind, thread, includeIgnored, maxBytes, int(maxBytes))
+}
+
+// CheckCheckpoint says whether a capture with those limits could save the
+// visit as it is now; most is the highest limit a person can set.
+func (e *Engine) CheckCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, includeIgnored []string, instructionDigest string, maxBytes, most int64) (checkpoint.Fit, error) {
+	data, err := e.captureCommand(ctx, i, []string{"check-stopped", "--instruction-digest", instructionDigest, "--most-bytes",
+		strconv.FormatInt(most, 10)}, kind, thread, includeIgnored, maxBytes, 1<<10)
+	if err != nil {
+		return "", err
+	}
+	return checkpoint.ParseFit(data)
+}
+
+func (e *Engine) captureCommand(ctx context.Context, i Instance, command []string, kind harness.NativeKind, thread string, includeIgnored []string, maxBytes int64, maxOutput int) ([]byte, error) {
 	if err := workspace.ValidateIgnoredPaths(includeIgnored); err != nil {
 		return nil, err
 	}
@@ -331,11 +347,12 @@ func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, kind harness
 	if kindErr != nil || !resourceName.MatchString(thread) || maxBytes <= 0 || maxBytes > 1<<30 {
 		return nil, errors.New("invalid checkpoint capture selection")
 	}
-	args := []string{checkpointCommandPath, "capture-stopped", harnessFlag, string(kind), "--home", "/workspace/session/" + dir, "--workspace", "/workspace/session/workspace", "--thread", thread, maxBytesFlag, strconv.FormatInt(maxBytes, 10)}
+	args := append([]string{checkpointCommandPath}, command...)
+	args = append(args, harnessFlag, string(kind), "--home", "/workspace/session/"+dir, "--workspace", "/workspace/session/workspace", "--thread", thread, maxBytesFlag, strconv.FormatInt(maxBytes, 10))
 	for _, name := range includeIgnored {
 		args = append(args, "--include-ignored", name)
 	}
-	return e.exec(ctx, i, args, nil, int(maxBytes))
+	return e.exec(ctx, i, args, nil, maxOutput)
 }
 func (e *Engine) exec(ctx context.Context, i Instance, command []string, input []byte, maxOutput int) ([]byte, error) {
 	state, err := e.Observe(ctx, i)

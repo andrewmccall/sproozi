@@ -78,6 +78,15 @@ type Service struct {
 	// exitChecks holds the sessions whose exit check runs, and exitProblems
 	// the reason each failing one last logged (sweepExits).
 	exitChecks, exitProblems sync.Map
+	// described is what checkpointInfo read of each retained checkpoint, by
+	// digest, which names the same bytes for good.
+	describedMu sync.Mutex
+	described   map[string]describedCheckpoint
+}
+
+type describedCheckpoint struct {
+	meta    checkpoint.Metadata
+	omitted *workspace.Omissions
 }
 
 // imageResolver is the part of the Docker engine CheckDocker needs.

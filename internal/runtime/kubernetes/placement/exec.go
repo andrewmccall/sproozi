@@ -87,6 +87,15 @@ type commandFailed struct {
 	cause     string
 }
 
+// ExitStatus is the command's exit code, or -1 when it isn't known to have
+// ended, for checkpoint.HelperExitCode.
+func (e *commandFailed) ExitStatus() int {
+	if !e.exited {
+		return -1
+	}
+	return e.code
+}
+
 func (f *commandFailed) Error() string {
 	return fmt.Sprintf("placement: fixed command unavailable: %s in container %s: %s", f.command, f.container, f.cause)
 }

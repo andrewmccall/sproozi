@@ -153,7 +153,7 @@ type Exit struct {
 	// report was read, and the code alone describes the exit.
 	Cause harness.NativeExitCause `json:"cause,omitempty"`
 	// Lost is set when the visit had a conversation and the state it left was
-	// refused. Executors older than it never set it.
+	// refused, also after a graceful stop (CouldNotSave). Executors older than it never set it.
 	Lost Lost `json:"lost,omitempty"`
 }
 

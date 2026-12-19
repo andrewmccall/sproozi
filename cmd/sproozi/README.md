@@ -117,8 +117,8 @@ by its key, for example `local.gatewayPort: number -1 is not a whole number from
     "helperLimits": {"MemoryBytes": 536870912, "CPUMilli": 500, "PIDs": 128},
     "anchorLimits": {"MemoryBytes": 67108864, "CPUMilli": 100, "PIDs": 32},
     "volumeBytes": 536870912,
-    "maxCheckpointBytes": 33554432,
-    "retainedBytes": 268435456
+    "maxCheckpointBytes": 67108864,
+    "retainedBytes": 536870912
   },
   "allowances": {
     "model.inference": {

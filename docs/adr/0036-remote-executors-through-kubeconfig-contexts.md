@@ -158,7 +158,12 @@ and in every command's output; the work API's former `home-owned` is gone.
 
 `maxCheckpointBytes` per entry is gone: home compares the described limit with
 `local.maxCheckpointBytes` (`Executor.CheckpointProblem`) when it records the
-executor, because checkpoints must fit both ways.
+executor. Corrected 2026-12-19: the two first had to be equal. Now only an
+executor with a higher limit than home is refused, because a session could grow
+there until it can't come back. With a lower one, the executor's limit applies to
+the size of each session sent: one that is too large is refused for good, and
+stays on this machine with its work. A limit the administrator changes later is
+picked up when home next connects.
 
 `remote.Client` is home's handle on a recorded executor. It implements the
 session placement, the terminal and the work transport, and contacts the cluster

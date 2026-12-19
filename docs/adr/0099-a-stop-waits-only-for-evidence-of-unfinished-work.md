@@ -41,7 +41,7 @@ What still holds a stop, as evidence of unfinished work:
 
 | | Evidence |
 | --- | --- |
-| Any | A last row without its newline; a file that is not whole JSON rows, is over its bound or is not a regular file; terminal input not yet settled |
+| Any | A last row without its newline; terminal input not yet settled |
 | Claude Code | Its status record says `busy`; a lifecycle hook started a turn or tool that has not ended; the last reply has a tool call without a result; a prompt is queued |
 | Codex | A `task_started` with no end that names it; a tool call of the last turn without a result; a thread Codex started itself, such as a subagent, still in a turn |
 | Copilot | A prompt with no end; an open model turn; a tool or `!` command that started and has not ended |
@@ -86,8 +86,10 @@ one writes `session.resume` before its first prompt, and that ends them.
 A stop reads the Codex rollouts written since the visit began, any of which may
 be a running subagent's, and older ones only until it finds the conversation. It
 lists at most 20,000 files and reads at most 64 MiB of first rows, about 3,000
-threads of one visit. Beyond that it waits and says so, rather than miss one
-that runs.
+threads of one visit. For a turn longer than the last 64 KiB of its rollout it
+reads further back, in all at most eight times as much as one conversation may
+hold. Beyond these bounds it keeps the conversation used last of those it read.
+Corrected 2026-12-19: it first waited then, and nothing but `cancel` ended that.
 
 A conversation with no turn yet, as straight after `/clear`, has nothing to
 keep, so the one used before it is kept. Otherwise the checkpoint holds only the
@@ -113,11 +115,16 @@ rollout with its instructions, about 28 KiB, and the size limit comes first.
 4,096 rollouts bound a home of tiny ones, whose restore writes and syncs each
 file. Corrected 2026-12-19: the bound was 64, which a person can reach.
 
-A conversation that can't be saved, because it is too large or its files are
-damaged, holds a stop with that reason, not as a running turn. When the agent
-then ends, the session keeps what it started from
-([ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md)), and its exit
-says that the work since is lost.
+A conversation that can't be saved, because it is larger than any checkpoint or
+its files are damaged, doesn't hold a stop once its turn has ended and its files
+have been still for a few seconds. Input is paused during a stop, so the person
+could do nothing about it, and `cancel` would discard the whole session. The stop
+ends the agent, the session keeps what it started from, and says that the work
+since is lost. One that a higher `maxCheckpointBytes` would save holds the stop
+while the agent still runs
+([ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md)). Corrected
+2026-12-19: all of these first held the stop. The same holds for Claude Code and
+Copilot.
 
 **The execution's harness conversation ID can change, at a stop only.** The
 supervisor names the conversation once nothing runs in it and input is gated.

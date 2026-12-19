@@ -84,12 +84,12 @@ func TestReachExecutorRefusesWhatCannotMoveBothWays(t *testing.T) {
 	t.Parallel()
 	s, _, _, _ := testService(t)
 	s.discover = describing(map[string]remote.Executor{
-		"small":  {Name: testExecutorName, Harness: harness.NativeCodex, MaxCheckpointBytes: testLimit / 2},
+		"large":  {Name: testExecutorName, Harness: harness.NativeCodex, MaxCheckpointBytes: testLimit * 2},
 		"shadow": {Name: testLocal, Harness: harness.NativeCodex, MaxCheckpointBytes: testLimit},
 		"alias":  {Name: LocalAlias, Harness: harness.NativeCodex, MaxCheckpointBytes: testLimit},
 	})
 	for name, want := range map[string]string{
-		"small":   "they must be equal",
+		"large":   "too large to come back",
 		"shadow":  "this machine's own name",
 		"alias":   "this machine's own name",
 		"missing": "no cluster executor",

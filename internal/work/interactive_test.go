@@ -779,3 +779,39 @@ type noTerminal struct{}
 
 func (noTerminal) CallOwner(context.Context, string, any, any) error { return nil }
 func (noTerminal) Close()                                            {}
+
+// One session whose work was lost doesn't cost an older client its session
+// list: the list leaves out the field that it refuses, for that client only.
+func TestSessionListIsReadableToOlderClients(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	o := openOwner(t, c)
+	v := startInteractive(t, o, interactiveRequest())
+	p.mu.Lock()
+	p.exited = map[string]bool{v.AllocationID: true}
+	p.exit = (*session.Exit)(nil).CouldNotSave()
+	p.mu.Unlock()
+	if _, err := o.Stop(t.Context(), v.ID, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	home := strings.Repeat("h", 32)
+	h, err := NewHandler(o, strings.Repeat("t", 32), homeToken(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for known, want := range map[string]bool{"": false, "exit.lost": true} {
+		r := httptest.NewRequest(http.MethodPost, "/work/list", strings.NewReader("{}"))
+		r.TLS = &tls.ConnectionState{Version: tls.VersionTLS13}
+		r.Header.Set("Authorization", "Bearer "+home)
+		r.Header.Set("Content-Type", "application/json")
+		if known != "" {
+			r.Header.Set("Sproozi-Known-Fields", known)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if body := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(body, v.ID) ||
+			!strings.Contains(body, `"exit":`) || strings.Contains(body, `"lost"`) != want {
+			t.Errorf("client that knows %q: %d %s", known, w.Code, body)
+		}
+	}
+}

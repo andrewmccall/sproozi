@@ -29,9 +29,18 @@ func (s *server) observeCodexTurn() (string, string, error) {
 	s.mu.Unlock()
 	state, written, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes, since)
 	if err != nil {
+		if state.ThreadID != "" && s.endsUnsaved(err, written) {
+			return state.ThreadID, "", nil
+		}
 		return "", "", err
 	}
 	thread, turn, err := endedCodexTurn(state, c.InstructionDigest, c.RolloutMaxBytes, c.Task)
+	if err != nil && s.endsUnsaved(err, written) {
+		if _, running, _, readErr := harness.CodexLastTurn(codexHome, harness.CodexRollout{Path: state.Path},
+			c.RolloutMaxBytes); readErr == nil && !running {
+			return state.ThreadID, "", nil
+		}
+	}
 	if err == nil && gated && (typed || time.Since(written).Abs() < inputSettle) {
 		return "", "", errCodexUnsettled
 	}
@@ -60,10 +69,13 @@ func (s *server) codexWaiting() string {
 		if errors.Is(err, errCodexElsewhere) {
 			return "another Codex conversation to finish its turn"
 		}
+		if errors.Is(err, errCodexRunning) {
+			return turnWaiting(harness.NativeCodex, true)
+		}
 		if errors.Is(err, harness.ErrCodexThreads) {
 			return "Codex, whose home holds more threads than a stop can check"
 		}
-		if errors.Is(err, harness.ErrCodexTooLarge) {
+		if errors.Is(err, harness.ErrStateTooLarge) {
 			return "Codex, whose conversation is larger than a stop can save"
 		}
 		// Before the first turn there are no files.

@@ -182,6 +182,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	encoded, err := json.Marshal(output)
+	if err == nil {
+		encoded, err = ForClient(r, encoded)
+	}
 	if err != nil || int64(len(encoded)) > h.maxBody {
 		writeError(w, http.StatusServiceUnavailable, CodeUnavailable)
 		return

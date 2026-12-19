@@ -3,6 +3,9 @@ package session
 import (
 	"context"
 	"errors"
+
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
+	"github.com/andrewmccall/sproozi/internal/harness"
 )
 
 // ErrUncapturable marks a capture failure that is the fenced visit's own
@@ -62,12 +65,11 @@ type VisitEnd struct {
 // captured state does not validate (FallsBack), or zero when every capture
 // failure fails the stop, so its retry captures again.
 //
-// A graceful stop proved its turn complete, so it captures, and a capture
-// failure is the stop's failure. A harness that exited proved nothing by
-// stopping: its visit is captured only when its own state proves completion
-// and it had a conversation, and even then a captured state that does not
-// validate keeps what the visit started from rather than failing the stop for
-// ever. The capture helper reports such a refusal, such as of a turn the
+// A graceful stop proved its turn complete, so it captures. A harness that
+// exited proved nothing by stopping: its visit is captured only when its own
+// state proves completion and it had a conversation. Either way a captured
+// state that does not validate keeps what the visit started from, and the exit
+// says what is lost (Exit.CouldNotSave), rather than failing the stop for ever. The capture helper reports such a refusal, such as of a turn the
 // harness left unfinished, with its own exit code, which each placement maps
 // onto ErrUncapturable.
 func StopKeeps(e VisitEnd) (keep, onCaptureFailure Kept) {
@@ -80,8 +82,49 @@ func StopKeeps(e VisitEnd) (keep, onCaptureFailure Kept) {
 		return start, 0
 	case e.Exited && (!e.ProvesCompletion || !e.Conversation):
 		return start, 0
-	case e.Exited:
-		return KeptCapture, start
 	}
-	return KeptCapture, 0
+	return KeptCapture, start
 }
+
+// MaxRaisedCheckpointBytes is the highest checkpoint limit that a person can
+// set on both a machine and a cluster, which sessions that move need.
+const MaxRaisedCheckpointBytes int64 = 64 << 20
+
+// HoldOverLimit decides, after a visit's turn ended and before its harness is
+// ended, whether the stop waits so that a person can raise the checkpoint limit
+// first: check says that only a higher one saves the work. waiting is what the
+// stop then says it waits for. It goes on for work that fits, and for work that
+// no limit saves: the harness ends, its capture is refused and the stop keeps
+// what StopKeeps says. A task has nobody to raise a limit, and a check that
+// fails or takes longer than harness.NativeCheckWait decides nothing.
+func HoldOverLimit(ctx context.Context, l Launch, waiting string, check func(context.Context) (checkpoint.Fit, error)) error {
+	if l.Task != "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, harness.NativeCheckWait)
+	defer cancel()
+	if fit, err := check(ctx); err != nil || fit != checkpoint.FitOverLimit {
+		return nil
+	}
+	return &harness.NativeTurnPending{Waiting: waiting}
+}
+
+// unsavedText is the output of an exit whose harness ended as a stop asked,
+// for the older clients that don't know Exit.Lost.
+const unsavedText = "The conversation could not be saved: it is too large or its files are damaged."
+
+// CouldNotSave records that nothing the visit did could be saved. A graceful stop
+// has no exit, and gets one that failed, as no client may take the visit for
+// one that was kept.
+func (e *Exit) CouldNotSave() *Exit {
+	if e == nil {
+		return &Exit{Code: 1, Output: unsavedText, Lost: LostAll}
+	}
+	lost := *e
+	lost.Lost = LostAll
+	return &lost
+}
+
+// Stopped reports an exit that only says what a stop could not save: the
+// harness ended because the stop asked it to.
+func (e *Exit) Stopped() bool { return e != nil && e.Lost != "" && e.Output == unsavedText }
