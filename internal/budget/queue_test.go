@@ -283,33 +283,47 @@ func (q *callQueue) check(before map[*queuedCall]queuedCall) error {
 		return fmt.Errorf("%v runs alone, but %d calls are in flight", alone, len(inFlight))
 	}
 	for _, c := range q.calls {
+		var err error
 		switch {
 		case c.phase == callDone:
-			if err := q.checkResult(c, before[c].phase != callDone); err != nil {
-				return err
-			}
+			err = q.checkResult(c, before[c].phase != callDone)
 		case c.phase == callWaiting && c.cancelled:
-			return fmt.Errorf("%v was cancelled but still waits", c)
+			err = fmt.Errorf("%v was cancelled but still waits", c)
 		case c.phase == callWaiting && len(inFlight) == 0:
-			return fmt.Errorf("%v waits though no call is in flight: lost wakeup", c)
+			err = fmt.Errorf("%v waits though no call is in flight: lost wakeup", c)
 		case c.phase == callWaiting && c.bounded && alone == nil && unboundedWaits == nil && (!c.refused || lastEnd > c.askedAt):
-			return fmt.Errorf("%v waits though nothing holds it back", c)
+			err = fmt.Errorf("%v waits though nothing holds it back", c)
 		case c.askedAt == q.steps && !c.alone && unboundedWaits != nil:
-			return fmt.Errorf("%v overtook the waiting %v", c, unboundedWaits)
+			err = fmt.Errorf("%v overtook the waiting %v", c, unboundedWaits)
 		case c.askedAt == q.steps && !c.alone && c.attempts > 1 && lastLeft <= before[c].askedAt:
-			for _, other := range inFlight {
-				if other != c && other.askedAt < q.steps {
-					return fmt.Errorf("%v asked again though no call has left since it last asked: busy loop", c)
-				}
-			}
+			err = q.checkRetry(c, inFlight)
+		}
+		if err != nil {
+			return err
 		}
 	}
+	return q.checkLedger()
+}
+
+func (q *callQueue) checkLedger() error {
 	state, err := q.tracker.State(queueAccount)
 	if err != nil {
 		return err
 	}
 	if q.limit > 0 && state.UnitsUsed+state.ReservedUnits > q.limit {
 		return fmt.Errorf("the ledger holds %+v, more than the limit of %d", state, q.limit)
+	}
+	return nil
+}
+
+// checkRetry checks a bounded call that asked again in this step though no
+// call has left since it last asked. It may only when nothing that was in
+// flight then still is.
+func (q *callQueue) checkRetry(c *queuedCall, inFlight []*queuedCall) error {
+	for _, other := range inFlight {
+		if other != c && other.askedAt < q.steps {
+			return fmt.Errorf("%v asked again though no call has left since it last asked: busy loop", c)
+		}
 	}
 	return nil
 }

@@ -202,6 +202,14 @@ verify-formal: $(LOCALBIN) ## Model-check the managed-session stop protocol with
 	bash hack/verify/install-tla2tools.sh "$(LOCALBIN)/tla2tools.jar"
 	bash hack/verify/formal/run.sh "$(LOCALBIN)/tla2tools.jar"
 
+# Go fuzzes one target at a time. The seeds of both run in every go test.
+FUZZTIME ?= 2m
+FUZZ_PARALLEL ?= 2
+.PHONY: fuzz-budget
+fuzz-budget: ## Fuzz the budget ledger against its reference model, in memory and on the Kubernetes store, for FUZZTIME (2m) each.
+	go test ./internal/budget -run '^$$' -fuzz '^FuzzLedger$$' -fuzztime $(FUZZTIME) -fuzzminimizetime 20x -parallel $(FUZZ_PARALLEL)
+	go test ./internal/budget -run '^$$' -fuzz '^FuzzKubernetesLedger$$' -fuzztime $(FUZZTIME) -fuzzminimizetime 20x -parallel $(FUZZ_PARALLEL)
+
 .PHONY: verify-protocol
 verify-protocol: protocol-tools ## Run the pinned gh/git protocol fixtures; zero matched or skipped tests fail. CI.
 	export PATH="$(abspath $(LOCALBIN)/protocol):$$PATH"; SPROOZI_PROTOCOL_FIXTURE=1 hack/verify/go-test-required.sh ./internal/endpoints/github '^(TestPinnedGitReceivePackProtocolFixture|TestPinnedGHPRCreateStartsWithGraphQL|TestPinnedGHAPICreatesPRUsingBoundedREST|TestInspectReceivePack.*|TestParsePushCommands.*|TestGraphQL.*|TestPackage.*)$$'
