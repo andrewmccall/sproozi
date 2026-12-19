@@ -54,14 +54,16 @@ var keywordCases = map[string]keywordCase{
 	"items list":  {schema: `{"items":[{"const":1}]}`, good: `[1]`, bad: `[2]`, draft2020: `"prefixItems"`},
 	"additionalItems": {schema: `{"items":[true],"additionalItems":false}`, good: `[1]`, bad: `[1,2]`,
 		draft2020: `"prefixItems"`},
-	"additionalItems alone": {schema: `{"prefixItems":[true],"additionalItems":false}`, bad: `[1,2]`,
+	"additionalItems alone": {schema: `{"additionalItems":false}`, bad: `[1]`,
 		draft07: `"items"`, draft2020: `"items"`},
-	"minItems":    {schema: `{"minItems":1}`, good: `[1]`, bad: `[]`},
-	"maxItems":    {schema: `{"maxItems":1}`, good: `[1]`, bad: `[1,2]`},
-	"uniqueItems": {schema: `{"uniqueItems":true}`, good: `[1,2]`, bad: `[1,1]`},
-	"contains":    {schema: `{"contains":{"const":1}}`, good: `[2,1]`, bad: `[2]`},
-	"minContains": {schema: `{"contains":{"const":1},"minContains":2}`, good: `[1,1]`, bad: `[1]`},
-	"maxContains": {schema: `{"contains":{"const":1},"maxContains":1}`, good: `[1]`, bad: `[1,1]`},
+	"minItems":          {schema: `{"minItems":1}`, good: `[1]`, bad: `[]`},
+	"maxItems":          {schema: `{"maxItems":1}`, good: `[1]`, bad: `[1,2]`},
+	"uniqueItems":       {schema: `{"uniqueItems":true}`, good: `[1,2]`, bad: `[1,1]`},
+	"contains":          {schema: `{"contains":{"const":1}}`, good: `[2,1]`, bad: `[2]`},
+	"minContains":       {schema: `{"contains":{"const":1},"minContains":2}`, good: `[1,1]`, bad: `[1]`},
+	"maxContains":       {schema: `{"contains":{"const":1},"maxContains":1}`, good: `[1]`, bad: `[1,1]`},
+	"minContains alone": {schema: `{"minContains":2}`, bad: `[1]`, draft07: `"contains"`, draft2020: `"contains"`},
+	"maxContains alone": {schema: `{"maxContains":1}`, bad: `[1,1]`, draft07: `"contains"`, draft2020: `"contains"`},
 	"unevaluatedItems": {schema: `{"contains":{"const":1},"unevaluatedItems":false}`, good: `[1]`,
 		bad: `[1,2]`},
 
@@ -90,6 +92,9 @@ var keywordCases = map[string]keywordCase{
 	"if":    {schema: `{"if":{"type":"string"},"then":{"const":"a"}}`, good: `1`, bad: `"b"`},
 	"then":  {schema: `{"if":{"type":"string"},"then":{"const":"a"}}`, good: `"a"`, bad: `"b"`},
 	"else":  {schema: `{"if":{"type":"string"},"else":{"const":1}}`, good: `1`, bad: `2`},
+
+	"then alone": {schema: `{"then":{"const":1}}`, bad: `2`, draft07: `"if"`, draft2020: `"if"`},
+	"else alone": {schema: `{"else":{"const":1}}`, bad: `2`, draft07: `"if"`, draft2020: `"if"`},
 
 	"format":           {schema: `{"format":"ipv4"}`, bad: `"x"`, draft07: `"format"`, draft2020: `"format"`},
 	"contentEncoding":  {schema: `{"contentEncoding":"base64"}`, bad: `"%"`, draft07: `"pattern"`, draft2020: `"pattern"`},
@@ -161,6 +166,10 @@ func checkKeyword(t *testing.T, name, root, schema, dialect, refusal string, tc 
 
 // What an ignored keyword would not restrict is no reason to refuse a policy.
 func TestKeywordsThatRestrictNothingAreAccepted(t *testing.T) {
+	// "items" already covers every item, so "additionalItems" adds nothing.
+	if _, err := mcppolicy.Compile([]byte(`{"$schema":"` + draft07Dialect + `","items":{"const":1},"additionalItems":false}`)); err != nil {
+		t.Errorf("refused additionalItems beside a single items schema: %v", err)
+	}
 	for _, dialect := range []string{"", draft07Dialect, draft2020} {
 		root := `{`
 		if dialect != "" {
@@ -170,6 +179,7 @@ func TestKeywordsThatRestrictNothingAreAccepted(t *testing.T) {
 			`"$id":"urn:policy","$comment":"c","title":"t","description":"d","default":{},"examples":[{}],"deprecated":true,"readOnly":true,"writeOnly":true}`,
 			`"dependencies":{},"dependentRequired":{},"dependentSchemas":{}}`,
 			`"properties":{"v":{"items":[],"prefixItems":[],"additionalItems":true}}}`,
+			`"properties":{"v":{"minContains":0,"then":true,"else":{},"if":{"const":1}}}}`,
 			`"properties":{"dependencies":{"const":1},"prefixItems":{"const":1},"dependentRequired":{"const":1}}}`,
 			`"properties":{"v":{"enum":[{"dependencies":{"a":["b"]},"prefixItems":[1],"additionalItems":false}]}}}`,
 		} {

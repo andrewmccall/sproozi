@@ -212,8 +212,8 @@ repo:
     - const: org/app
 ```
 
-Each dialect also ignores keywords that belong to the other, and the gateway
-does not check the content keywords. A policy restriction written with one is
+Each dialect also ignores keywords that belong to the other, and keywords whose
+partner is missing. The gateway does not check the content keywords. A policy restriction written with one is
 refused, at any depth. The `$schema` at the root of `arguments` sets the
 dialect for all of it; without one it is draft 2020-12.
 
@@ -224,7 +224,10 @@ dialect for all of it; without one it is draft 2020-12.
 | Draft 2020-12 | `additionalItems` | `items`, which applies to the items after `prefixItems` |
 | Draft-07 | `dependentRequired`, `dependentSchemas` | `dependencies` |
 | Draft-07 | `prefixItems` | `items` as a list, with `additionalItems` for later items |
+| Draft-07 | `additionalItems` without `items` | `items`, which applies to every item |
 | Both | `contentEncoding`, `contentMediaType` | `pattern` |
+| Both | `minContains` or `maxContains` without `contains` | Add the `contains` it counts |
+| Both | `then` or `else` without `if` | Add the `if` it depends on |
 
 Earlier versions accepted these policies, and a restriction beside a draft-07
 `$ref`, and dropped the restriction. An AgentPolicy stored with one now fails

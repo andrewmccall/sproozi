@@ -213,9 +213,10 @@ func unsupportedKeyword(s *jsonschema.Schema) string {
 	return ""
 }
 
-// ignoredKeyword refuses the first keyword in s that the validator skips in
-// the schema's dialect, so that its restriction is not lost, and names what
-// to write instead. Empty values restrict nothing and may stay.
+// ignoredKeyword refuses the first keyword in s that the validator skips, for
+// the schema's dialect or for want of the keyword it depends on, so that its
+// restriction is not lost, and names what to write instead. Empty values
+// restrict nothing and may stay.
 func ignoredKeyword(s *jsonschema.Schema, draft07 bool) error {
 	dialect := "draft 2020-12"
 	if draft07 {
@@ -237,6 +238,12 @@ func ignoredKeyword(s *jsonschema.Schema, draft07 bool) error {
 			`write the list as "items", and the schema for later items as "additionalItems"`},
 		{s.ContentEncoding != "", "contentEncoding", `use "pattern" to restrict the text`},
 		{s.ContentMediaType != "", "contentMediaType", `use "pattern" to restrict the text`},
+		{draft07 && restricts(s.AdditionalItems) && s.ItemsArray == nil && s.Items == nil, "additionalItems",
+			`it needs a list in "items"; use "items" to restrict every item`},
+		{s.MinContains != nil && *s.MinContains > 0 && s.Contains == nil, "minContains", `it needs "contains"`},
+		{s.MaxContains != nil && s.Contains == nil, "maxContains", `it needs "contains"`},
+		{restricts(s.Then) && s.If == nil, "then", `it needs "if"`},
+		{restricts(s.Else) && s.If == nil, "else", `it needs "if"`},
 	} {
 		if k.ignored {
 			return fmt.Errorf("MCP schema restriction %q has no effect in %s; %s", k.keyword, dialect, k.instead)
