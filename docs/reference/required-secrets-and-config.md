@@ -357,6 +357,13 @@ host:
 }
 ```
 
+A profile cannot reach an address that a built-in service or a registered
+remote MCP server owns, such as `pypi.org`, `api.github.com` or
+`api.openai.com`, even when that capability is disabled. Such a destination
+creates no route. The gateway still starts, and logs `Created no egress route
+for pypi.org:443 in egress profile "pypi": only capability packages.install
+reaches it; grant that capability and remove the destination from the profile`.
+
 The gateway inspects at most 64 distinct host names. Its own host, the hosts of
 its enabled capabilities and every distinct profile host count toward that
 limit. Two ports on one host count once, and a destination at a registered

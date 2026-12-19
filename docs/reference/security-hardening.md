@@ -451,6 +451,47 @@ creation forwards a body rebuilt from the checked fields, so a case variant,
 duplicate key, extra field or query parameter cannot change the head, base or
 source repository that GitHub uses.
 
+### Treat agent branches as untrusted in CI
+
+A branch or pull request from an agent can run the agent's code in the
+repository's GitHub Actions, before anyone reviews it. The gateway checks the
+branch name and the pull request's head and base, not what the commits contain.
+The branch, `sproozi/<run UID>/…`, is in the repository itself, so GitHub's
+limits on forks do not apply, and a push or pull request made with a GitHub App
+token [starts workflows](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+A workflow that runs a `Makefile`, test or script from the branch then runs the
+agent's version of it, outside the sandbox, the gateway and the budget, with the
+network access and secrets of that job. Before you list a repository in
+`githubPullRequest.repositories`:
+
+- **Filter the branch prefix.** Add `branches-ignore: ['sproozi/**']` to each
+  `push` trigger, or exclude it with `'!sproozi/**'` after your `branches`
+  patterns; one event cannot use both keys. `pull_request` filters match the
+  [base branch](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax),
+  not the agent's, so give its jobs the condition
+  `if: ${{ !startsWith(github.head_ref, 'sproozi/') }}`, or let them run without
+  secrets.
+- **Keep secrets in protected environments.** A repository secret is available
+  to any workflow job that names it. An
+  [environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
+  secret is available only to a job that uses the environment and passes its
+  rules: require a reviewer, or allow only your protected branches. For private
+  repositories these rules depend on your GitHub plan. Environments do not
+  isolate jobs on self-hosted runners; do not run agent branches there.
+- **Do not grant the App the Workflows permission.** GitHub runs the version of
+  a workflow that is in the pushed commit, so an agent that could edit
+  `.github/workflows` could remove all of the above. The App needs only
+  **Contents** and **Pull requests**.
+- **Take care with `pull_request_target`.** It runs the default branch's workflow
+  with access to secrets. A job it starts must
+  [not check out or run](https://docs.github.com/en/actions/reference/security/secure-use)
+  the pull request's code. The same care applies to `workflow_run` jobs that use
+  artifacts from an agent's run.
+
+Other CI systems that build every branch carry the same risk.
+
+### Kubernetes reads
+
 The Kubernetes route binds resources to core/v1 or apps/v1, removes the entire
 Impersonate-* header family and refuses upstream redirects in every composition.
 See [the resource scope](permissions-and-capabilities.md#kubernetes-read-scope).

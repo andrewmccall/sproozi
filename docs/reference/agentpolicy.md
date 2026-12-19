@@ -46,7 +46,6 @@ spec:
     allowedBaseBranches: [main]
   egressProfiles:
     - go-modules
-    - pypi
   budgets:
     model.inference:
       maxUnits: 100000

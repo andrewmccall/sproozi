@@ -96,6 +96,30 @@ Constraints:
    succeed. `git` prints a text body on discovery as `remote: <message>`
    before `The requested URL returned error: 403`.
 
+### Amendment: a created pull request is always recorded
+
+Amended 2026-12-19. The constraint that the gateway never reports a write it
+made as failed for a reason of its own covered the budget only. The create and
+its read-back still ran on the workload's connection, so a workload that left
+after the create was sent had the pull request recorded as not allowed, without
+an `artifactURL`. Any failed read-back did the same.
+
+4. **A create, once sent, does not depend on the workload's connection.** The
+   create has 1 minute and the read-back 15 seconds. Nothing is sent for a
+   workload that has already left. Nothing waits for either at shutdown: a
+   gateway that exits during a create leaves no record of it, as it does for
+   every request in flight that is not a model call.
+5. **A created pull request is recorded as allowed.** `artifactURL` still means
+   that the read-back matched the pull request to the policy. Otherwise the
+   record has `unverifiedArtifactURL` and `unverifiedReason`. If the read-back
+   could not be made, the workload gets GitHub's reply, because a 502 invites a
+   retry that GitHub refuses. If the read-back shows a pull request that does
+   not match, the reply is withheld as before.
+
+A second field, rather than `artifactURL` with a flag, keeps `artifactURL` safe
+to read alone. Waiting for a create at shutdown was rejected: it could hold an
+exit for over a minute. Revisit that if records lost to a restart matter.
+
 ## Alternatives
 
 - **Charge every upstream request, as before, and reserve them all before
@@ -160,6 +184,7 @@ Constraints:
   `forward`, `forwardPRCreate`, `doHTTP`),
   `internal/endpoints/github/graphql.go` (`handleGraphQLPRCreate`)
 - Tests: `internal/endpoints/github/charge_test.go`,
+  `internal/endpoints/github/created_record_test.go`,
   `internal/endpoints/github/outcome_record_test.go` and its
   `testdata/outcomes.txt`
 - Reference: [endpoint budgets](../reference/agentpolicy.md#endpoint-budgets),

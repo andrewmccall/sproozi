@@ -67,6 +67,12 @@ type Event struct {
 	// ArtifactURL is a broker-verified artefact identity, never a request URL.
 	ArtifactURL string `json:"artifactURL,omitempty"`
 
+	// UnverifiedArtifactURL is the artefact an upstream said it created but
+	// the gateway could not verify, and UnverifiedReason says why. The write
+	// happened, so Allowed is true, and the artefact may be outside the policy.
+	UnverifiedArtifactURL string `json:"unverifiedArtifactURL,omitempty"`
+	UnverifiedReason      string `json:"unverifiedReason,omitempty"`
+
 	// Allowed reports whether the gateway permitted the request.
 	Allowed bool `json:"allowed"`
 
@@ -176,6 +182,7 @@ func Bound(e Event) Event {
 	e.Resource = bounded(e.Resource)
 	e.DenyReason = bounded(e.DenyReason)
 	e.ArtifactURL = bounded(e.ArtifactURL)
+	e.UnverifiedArtifactURL = bounded(e.UnverifiedArtifactURL)
 	return e
 }
 

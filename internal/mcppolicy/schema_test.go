@@ -103,3 +103,72 @@ func TestScopeErrorsNameTheToolAndKeyword(t *testing.T) {
 		}
 	}
 }
+
+// Draft-07 ignores every keyword beside "$ref", so a restriction written
+// there would be dropped. It is refused wherever it is, with the fix.
+func TestDraft07RestrictionsBesideARefAreRefused(t *testing.T) {
+	const definitions = `"definitions":{"s":{"type":"string"}}`
+	for _, dialect := range []string{"http://json-schema.org/draft-07/schema#", "https://json-schema.org/draft-07/schema#"} {
+		draft07 := `{"$schema":"` + dialect + `",`
+		for name, tc := range map[string]struct{ schema, keyword string }{
+			"property":         {`"properties":{"repo":{"$ref":"#/definitions/s","const":"org/app"}},` + definitions + `}`, "const"},
+			"null const":       {`"properties":{"repo":{"$ref":"#/definitions/s","const":null}},` + definitions + `}`, "const"},
+			"type":             {`"properties":{"repo":{"$ref":"#/definitions/s","type":"string"}},` + definitions + `}`, "type"},
+			"empty enum":       {`"properties":{"repo":{"$ref":"#/definitions/s","enum":[]}},` + definitions + `}`, "enum"},
+			"root":             {`"$ref":"#/definitions/s","required":["repo"],` + definitions + `}`, "required"},
+			"root, boolean":    {`"$ref":"#/definitions/s","additionalProperties":false,` + definitions + `}`, "additionalProperties"},
+			"inside a ref":     {`"properties":{"repo":{"$ref":"#/definitions/s","allOf":[{"const":"org/app"}]}},` + definitions + `}`, "allOf"},
+			"definition":       {`"$ref":"#/definitions/a","definitions":{"a":{"$ref":"#/definitions/s","pattern":"^org/"},"s":{"type":"string"}}}`, "pattern"},
+			"array items":      {`"properties":{"repos":{"items":{"$ref":"#/definitions/s","maxLength":9}}},` + definitions + `}`, "maxLength"},
+			"item list":        {`"properties":{"repos":{"items":[{"$ref":"#/definitions/s","maxLength":9}]}},` + definitions + `}`, "maxLength"},
+			"item list itself": {`"properties":{"repos":{"$ref":"#/definitions/s","items":[true]}},` + definitions + `}`, "items"},
+			"dependency":       {`"dependencies":{"repo":{"$ref":"#/definitions/s","required":["org"]}},` + definitions + `}`, "required"},
+			"dependencies":     {`"properties":{"repo":{"$ref":"#/definitions/s","dependencies":{"a":["b"]}}},` + definitions + `}`, "dependencies"},
+			"not":              {`"not":{"$ref":"#/definitions/s","minLength":1},` + definitions + `}`, "minLength"},
+			"nested dialect": {`"properties":{"repo":{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/definitions/s",` +
+				`"const":"org/app"}},` + definitions + `}`, "const"},
+		} {
+			_, err := mcppolicy.Compile([]byte(draft07 + tc.schema))
+			if err == nil {
+				t.Errorf("%s: a restriction beside $ref was accepted", name)
+				continue
+			}
+			for _, want := range []string{`"` + tc.keyword + `"`, `"$ref"`, "draft-07", `"allOf"`} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: %q does not name %s", name, err, want)
+				}
+			}
+		}
+	}
+}
+
+// What restricts nothing may stand beside a draft-07 "$ref", the allOf form
+// the refusal names works, and draft 2020-12 applies both keywords.
+func TestRestrictionsWithARefAreEnforced(t *testing.T) {
+	const draft07 = `{"$schema":"http://json-schema.org/draft-07/schema#",`
+	const definitions = `"definitions":{"s":{"type":"string"},"app":{"const":"org/app"}}`
+	for name, schema := range map[string]string{
+		"draft-07 allOf": draft07 + `"properties":{"repo":{"allOf":[{"$ref":"#/definitions/s"},{"const":"org/app"}]}},` + definitions + `}`,
+		"draft-07 annotations": draft07 + `"properties":{"repo":{"$ref":"#/definitions/app","$comment":"c","title":"t","description":"d",` +
+			`"default":"org/app","examples":["org/app"],"readOnly":true,"writeOnly":true}},` + definitions + `}`,
+		"draft-07 root with definitions": draft07 + `"$id":"urn:limits","$ref":"#/definitions/limits","definitions":{"limits":` +
+			`{"properties":{"repo":{"const":"org/app"}}}}}`,
+		"draft-07 property named $ref": draft07 + `"properties":{"repo":{"const":"org/app"},"$ref":{"type":"string","maxLength":9}}}`,
+		"default dialect":              `{"properties":{"repo":{"$ref":"#/definitions/s","const":"org/app"}},` + definitions + `}`,
+		"draft 2020-12": `{"$schema":"https://json-schema.org/draft/2020-12/schema",` +
+			`"properties":{"repo":{"$ref":"#/definitions/s","const":"org/app"}},` + definitions + `}`,
+		"draft 2020-12 root, nested draft-07": `{"properties":{"repo":` + draft07 + `"$ref":"#/definitions/s","const":"org/app"}},` + definitions + `}`,
+	} {
+		constraint, err := mcppolicy.Compile([]byte(schema))
+		if err != nil {
+			t.Errorf("%s: refused: %v", name, err)
+			continue
+		}
+		if err := constraint.Validate(map[string]any{"repo": "org/app"}); err != nil {
+			t.Errorf("%s: refused the approved value: %v", name, err)
+		}
+		if constraint.Validate(map[string]any{"repo": "evil/other"}) == nil {
+			t.Errorf("%s: accepted a value outside the restriction", name)
+		}
+	}
+}
