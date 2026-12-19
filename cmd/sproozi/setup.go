@@ -551,11 +551,11 @@ func (q *options) imagesCommand(ctx context.Context, l localsetup.Layout,
 	}
 	image, err := localsetup.PrepareImage(ctx, l, request, executable)
 	result := imageReport{Prepared: &image, Active: err == nil}
-	_, used := errors.AsType[*localsetup.ImageInUseError](err)
+	inUse, used := errors.AsType[*localsetup.ImageInUseError](err)
 	_, running := errors.AsType[*localsetup.SessionsActiveError](err)
 	switch {
 	case used:
-		result.Note = "prepared but not in use: " + err.Error()
+		result.Note = fmt.Sprintf("prepared but not in use: %v. To change to it, %s", inUse, inUse.Next())
 	case running:
 		result.Active, result.Note = true, err.Error()
 	case err != nil:

@@ -17,10 +17,12 @@ import (
 )
 
 // startTimeout and stopTimeout bound how long setup waits for the service to
-// answer after a start, and to go after a stop.
+// answer after a start, and to stop answering after a stop. exitTimeout is
+// how long it then waits for the process to give up the state directory.
 const (
 	startTimeout = 2 * time.Minute
 	stopTimeout  = time.Minute
+	exitTimeout  = 20 * time.Second
 )
 
 // ServiceStatus describes the service for one local installation.

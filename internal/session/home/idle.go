@@ -1,8 +1,10 @@
 package home
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
+	"time"
 
 	budgetfile "github.com/andrewmccall/sproozi/internal/budget/file"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
@@ -23,14 +25,24 @@ type Idle struct {
 type idlePlacement struct{ session.Placement }
 
 // HoldIdle takes the state directory's owner locks without contacting Docker
-// or a cluster, opening a listener or reading a credential. It fails while a
-// service holds the directory.
-func HoldIdle(c Config) (_ *Idle, err error) {
-	defer func() {
-		if errors.Is(err, privatefs.ErrLocked) {
-			err = anotherDaemon(c.Directory)
+// or a cluster, opening a listener or reading a credential. A service that
+// was told to stop keeps them for a moment after its socket is gone, so it
+// waits while one holds the directory, until ctx ends.
+func HoldIdle(ctx context.Context, c Config) (*Idle, error) {
+	for {
+		idle, err := holdIdle(c)
+		if !errors.Is(err, privatefs.ErrLocked) {
+			return idle, err
 		}
-	}()
+		select {
+		case <-ctx.Done():
+			return nil, anotherDaemon(c.Directory)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func holdIdle(c Config) (*Idle, error) {
 	stacks, err := localConfigs(c)
 	if err != nil {
 		return nil, err
@@ -109,13 +121,13 @@ func ImageUses(c Config, statuses []Status) []ImageUse {
 			}
 			use.Command = "rm"
 		case Phase(session.PhaseActive):
-			use.Command = "cancel"
+			use.Command = ActionCancel
 			if !local[s.Placement] {
 				// Stopping it there keeps its work and frees this image.
-				use.Command = "stop"
+				use.Command = ActionStop
 			}
 		default:
-			use.Command = "cancel"
+			use.Command = ActionCancel
 		}
 		uses = append(uses, use)
 	}

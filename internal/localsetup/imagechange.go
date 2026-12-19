@@ -37,9 +37,9 @@ func (e *ImageInUseError) Error() string {
 	return fmt.Sprintf("%d session(s) still need the current agent image: %s", len(e.Uses), strings.Join(shown, ", "))
 }
 
-// next names the command that frees the image from each session, and what it
+// Next names the command that frees the image from each session, and what it
 // costs.
-func (e *ImageInUseError) next() string {
+func (e *ImageInUseError) Next() string {
 	commands := make([]string, 0, shownUses)
 	costs := map[string]string{"rm": "rm deletes a stopped session and its saved work",
 		"cancel": "cancel ends an unfinished session and discards its work since its last stop",
@@ -63,7 +63,7 @@ func inUse(c home.Config, uses []home.ImageUse) error {
 		return nil
 	}
 	e := &ImageInUseError{Image: c.Local.NativeImageID, Uses: uses}
-	return fail("image", e, e.next())
+	return fail("image", e, e.Next())
 }
 
 // names reports a configuration that runs every sandbox role from image id.
@@ -111,13 +111,15 @@ func checkImageFree(ctx context.Context, l Layout, inst Installation) error {
 	if status := ServiceState(ctx, l, c); status.Running {
 		return inUse(c, home.ImageUses(c, status.sessions))
 	}
-	return whileFree(l, c, func() error { return nil })
+	return whileFree(ctx, l, c, func() error { return nil })
 }
 
 // whileFree runs change while no service can start on the state directory,
 // and only if no session there needs the configured image.
-func whileFree(l Layout, c home.Config, change func() error) (err error) {
-	idle, err := home.HoldIdle(c)
+func whileFree(ctx context.Context, l Layout, c home.Config, change func() error) (err error) {
+	hold, cancel := context.WithTimeout(ctx, exitTimeout)
+	defer cancel()
+	idle, err := home.HoldIdle(hold, c)
 	if err != nil {
 		return fail("image", err, "run \"sproozi service stop\", then run this command again")
 	}
@@ -180,7 +182,7 @@ func changeImage(ctx context.Context, l Layout, inst *Installation, image Image,
 			return false, err
 		}
 	}
-	err = whileFree(l, c, func() error {
+	err = whileFree(ctx, l, c, func() error {
 		if err := record(image); err != nil || !saved {
 			return err
 		}
@@ -272,9 +274,9 @@ func (i *installer) prepareImage(ctx context.Context) error {
 	if another {
 		// Ask before pulling an image that could not be used.
 		err := checkImageFree(ctx, i.l, i.inst)
-		if _, used := errors.AsType[*ImageInUseError](err); used && !requested {
+		if used, ok := errors.AsType[*ImageInUseError](err); ok && !requested {
 			another = false
-			i.step("This release of sproozi has another agent image, %s, which is not used yet: %v", ReleaseImage(), err)
+			i.step("This release of sproozi has another agent image, %s, not used yet: %v. To change to it, %s", ReleaseImage(), used, used.Next())
 		} else if err != nil {
 			return err
 		}
@@ -297,7 +299,7 @@ func (i *installer) prepareImage(ctx context.Context) error {
 	if used, ok := errors.AsType[*ImageInUseError](err); ok && !requested {
 		// Sessions keep the image they need, if Docker still has it.
 		if VerifyImage(ctx, i.docker, *i.inst.Image) != nil {
-			return fail("image", fmt.Errorf("%w, and Docker no longer has that image, %s", used, used.Image), used.next())
+			return fail("image", fmt.Errorf("%w, and Docker no longer has that image, %s", used, used.Image), used.Next())
 		}
 		i.step("%v, so it stays in use", used)
 		err = nil

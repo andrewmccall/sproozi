@@ -4,7 +4,6 @@ package localsetup
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -63,19 +62,14 @@ func usedInstallation(t *testing.T) (Layout, Installation) {
 // retain adds a session that stopped on this machine.
 func retain(t *testing.T, l Layout) {
 	t.Helper()
-	const operation = "a3c1c0de-5b7e-4d0c-8a51-6d2f5f7f0c11"
-	entry := map[string]any{"version": 1, "id": retainedID, "source": "home", "operation": operation, "claimed": true,
-		"original":  map[string]any{"id": retainedID, "operationId": operation, "harness": "codex", "claimed": true},
-		"committed": map[string]any{"launch": map[string]any{"placement": "local", "harness": "codex"}}}
-	data, err := json.Marshal(entry)
-	if err != nil {
-		t.Fatal(err)
-	}
+	entry := strings.ReplaceAll(`{"version":1,"id":"ID","source":"home","operation":"a3c1c0de-5b7e-4d0c-8a51-6d2f5f7f0c11","claimed":true,
+ "original":{"id":"ID","operationId":"a3c1c0de-5b7e-4d0c-8a51-6d2f5f7f0c11","harness":"codex","claimed":true},
+ "committed":{"launch":{"placement":"local","harness":"codex"}}}`, "ID", retainedID)
 	dir := filepath.Join(l.State(), "sessions")
-	if err = privatefs.EnsureDir(dir); err != nil {
+	if err := privatefs.EnsureDir(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err = privatefs.Replace(dir, retainedID+".json", data); err != nil {
+	if err := privatefs.Replace(dir, retainedID+".json", []byte(entry)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -152,21 +146,23 @@ func TestHalfSavedImageChangeIsRepaired(t *testing.T) {
 func TestImageChangeHoldsTheStateDirectory(t *testing.T) {
 	l, inst := usedInstallation(t)
 	c := renderConfig(l, inst, DefaultInstructions)
+	brief, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
 	ran := false
-	if err := whileFree(l, c, func() error {
+	if err := whileFree(t.Context(), l, c, func() error {
 		ran = true
-		if idle, err := home.HoldIdle(c); err == nil {
+		if idle, err := home.HoldIdle(brief, c); err == nil {
 			return errors.Join(errors.New("the state directory was free during the change"), idle.Close())
 		}
 		return nil
 	}); err != nil || !ran {
 		t.Fatalf("ran=%v err=%v", ran, err)
 	}
-	idle, err := home.HoldIdle(c)
+	idle, err := home.HoldIdle(t.Context(), c)
 	if err != nil {
 		t.Fatalf("the state directory stayed held: %v", err)
 	}
-	err = adoptImage(t.Context(), l, inst.ID, override(otherImage), "")
+	err = adoptImage(brief, l, inst.ID, override(otherImage), "")
 	if err == nil || !strings.Contains(err.Error(), "another Sproozi service is using directory") {
 		t.Fatalf("change under a held directory: %v", err)
 	}

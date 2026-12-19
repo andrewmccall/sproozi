@@ -1,7 +1,10 @@
 package home
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -89,7 +92,7 @@ func TestSessionsFromAClusterLeaveTheImageFree(t *testing.T) {
 func TestHoldIdleListsSessionsAndExcludesAService(t *testing.T) {
 	t.Parallel()
 	c := composedConfig(t)
-	idle, err := HoldIdle(c)
+	idle, err := HoldIdle(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,10 +109,18 @@ func TestHoldIdleListsSessionsAndExcludesAService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = HoldIdle(c); err == nil || err.Error() != anotherDaemon(c.Directory).Error() {
+	brief, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if _, err = HoldIdle(brief, c); err == nil || err.Error() != anotherDaemon(c.Directory).Error() {
 		t.Fatalf("a served directory was held: %v", err)
 	}
-	if err = s.Close(); err != nil {
+	// A service that is exiting gives the directory up a moment later.
+	closed := make(chan error, 1)
+	time.AfterFunc(200*time.Millisecond, func() { closed <- s.Close() })
+	if idle, err = HoldIdle(t.Context(), c); err != nil {
+		t.Fatalf("the directory of an exiting service: %v", err)
+	}
+	if err = errors.Join(<-closed, idle.Close()); err != nil {
 		t.Fatal(err)
 	}
 }
