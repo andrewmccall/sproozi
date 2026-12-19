@@ -134,11 +134,11 @@ func TestInstalledPricingCoversStockHarnessExampleModels(t *testing.T) {
 			}
 		}
 	}
-	sonnet := table.Models["claude-sonnet-4-5-20250929"]
-	for category, want := range map[price.Category]int64{price.Input: 3_000_000, price.Output: 15_000_000,
-		price.CachedInput: 300_000, price.CacheWrite5m: 3_750_000} {
+	sonnet := table.Models["claude-sonnet-5-5"]
+	for category, want := range map[price.Category]int64{price.Input: 2_000_000, price.Output: 10_000_000,
+		price.CachedInput: 100_000, price.CacheWrite5m: 2_500_000, price.CacheWrite1h: 4_000_000} {
 		if got, _ := sonnet.Rate(category); got != want {
-			t.Errorf("Claude Sonnet 4.5 list price %s rate = %d, want %d", category, got, want)
+			t.Errorf("Claude Sonnet 5.5 list price %s rate = %d, want %d", category, got, want)
 		}
 	}
 }

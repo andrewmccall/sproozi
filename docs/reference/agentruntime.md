@@ -340,7 +340,7 @@ The examples use different models on purpose. The SRE demo pins `gpt-6.1-sol`
 because its ChatGPT sign-in helper checks access to that exact model before
 switching the demo to ChatGPT mode, with no fallback; see
 [Model provider authentication](../guides/model-provider-auth.md). The other OpenAI examples use `gpt-5.3-codex` as a starting value,
-and the Claude Code example uses `claude-sonnet-4-5-20250929`. The installed
+and the Claude Code example uses `claude-sonnet-5-5`. The installed
 pricing table has rows for all three. Replace any of them with a model your
 provider account can use, and add a pricing row for it if a policy caps cost.
 
@@ -381,7 +381,7 @@ spec:
   clientConfig:
     harness: claude-code
     nativeSession:
-      model: claude-sonnet-4-5
+      model: claude-sonnet-5-5
     trustBundleConfigMap:
       name: managed-native-trust
       key: ca-bundle.pem

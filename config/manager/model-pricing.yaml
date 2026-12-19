@@ -17,11 +17,12 @@ data:
           "cachedInputMicrosPerMillionTokens": 175000,
           "outputMicrosPerMillionTokens": 14000000
         },
-        "claude-sonnet-4-5-20250929": {
-          "inputMicrosPerMillionTokens": 3000000,
-          "cachedInputMicrosPerMillionTokens": 300000,
-          "outputMicrosPerMillionTokens": 15000000,
-          "cacheWrite5mMicrosPerMillionTokens": 3750000
+        "claude-sonnet-5-5": {
+          "inputMicrosPerMillionTokens": 2000000,
+          "cachedInputMicrosPerMillionTokens": 100000,
+          "outputMicrosPerMillionTokens": 10000000,
+          "cacheWrite5mMicrosPerMillionTokens": 2500000,
+          "cacheWrite1hMicrosPerMillionTokens": 4000000
         }
       }
     }

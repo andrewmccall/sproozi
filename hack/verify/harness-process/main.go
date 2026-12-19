@@ -718,7 +718,7 @@ func clientCommand(directory, selected string, withTool bool, env []string) ([]s
 		env = append(env, "ANTHROPIC_API_KEY=sproozi-local-placeholder", "ANTHROPIC_BASE_URL=https://api.anthropic.com")
 		args = []string{"--print",
 			modelFlag,
-			"claude-sonnet-4-5-20250929",
+			"claude-sonnet-5-5",
 			outputFormatFlag,
 			jsonFormat,
 			"--setting-sources",

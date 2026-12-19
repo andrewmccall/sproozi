@@ -749,6 +749,8 @@ Which harnesses get which:
   are bounded, including tool loops that replay extended thinking. A harness
   resends a conversation's history with each call, so once a conversation
   contains an image or a document, every later call in it runs alone.
+  The pinned version asks for up to 128,000 output tokens per call with Claude
+  Sonnet 5.5, so fewer of its calls run at once under a small budget.
 - **Codex** sends no output bound, so each call reserves everything that
   remains. **ChatGPT mode** can't carry `max_output_tokens`, so every
   ChatGPT-mode call does too.

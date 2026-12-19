@@ -24,7 +24,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-MODEL = "claude-sonnet-4-5"
+MODEL = "claude-sonnet-5-5"
 API_KEY = "claude-remote-fixture-placeholder"
 OAUTH_TOKEN = "sk-ant-oat01-claude-remote-fixture-sign-in"
 PROFILE_SKILL = "remote-check"
