@@ -35,6 +35,7 @@ var protocolSites = map[string]struct {
 	"handler.go: Handler.copyProviderHeaders": {2, "which harness headers reach the provider, and the Messages version header"},
 	"handler.go: Handler.providerCost":        {1, "the price function of the protocol's usage shape"},
 	"call.go: modelCall.jsonUsage":            {1, "the usage decoder of the protocol's whole JSON response"},
+	"call.go: modelCall.holdsJSON":            {1, "only an OpenAI response can carry the provider's error in a 200 JSON answer"},
 	// The stream readers are chosen here and nowhere else.
 	"protocol.go: providerProtocol.newStream": {2, "the stream reader of each protocol"},
 }

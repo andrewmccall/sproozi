@@ -569,11 +569,15 @@ func (c *modelCall) copy(body io.Reader) {
 }
 
 // interrupted ends a call that ended before its response did. A JSON body
-// that had already arrived whole still settles from its usage.
+// that had already arrived whole still settles from its usage, and still
+// reaches a workload that is there to read it.
 func (c *modelCall) interrupted(buffered []byte) {
 	if !c.stream && !c.passthrough {
 		reason := c.cancelReason()
 		if usage, ok := c.jsonUsage(buffered); ok {
+			if c.holdsJSON() {
+				c.write(withholdJSON(buffered))
+			}
 			c.end(ending{kind: endingUsage, reason: reason, usage: usage})
 			return
 		}
@@ -606,7 +610,7 @@ func (c *modelCall) ended(err error, scanner *eventScanner, buffered []byte) {
 	}
 	if c.stream {
 		if rest := scanner.rest(); len(rest) > 0 {
-			c.write(rest)
+			c.writeEvent(rest)
 		}
 		if c.phase == callSettled {
 			c.end(ending{kind: endingRelayed})
@@ -618,6 +622,10 @@ func (c *modelCall) ended(err error, scanner *eventScanner, buffered []byte) {
 	}
 	if c.passthrough {
 		c.end(ending{kind: endingInterrupted, reason: endParseLimit})
+		return
+	}
+	if c.holdsJSON() && !c.write(withholdJSON(buffered)) {
+		c.interrupted(buffered)
 		return
 	}
 	if usage, ok := c.jsonUsage(buffered); ok {
@@ -650,14 +658,30 @@ func (c *modelCall) jsonUsage(buffered []byte) (providerUsage, bool) {
 	return providerUsage{usage: usage}, true
 }
 
-// relayJSON relays a JSON chunk as read and keeps the body for its usage.
+// holdsJSON reports whether a JSON response waits until it is whole. Under a
+// gateway-held credential a failed OpenAI response carries the provider's
+// error in a 200 answer, anywhere in the body, so it can be replaced only
+// then. An Anthropic error is never in one.
+func (c *modelCall) holdsJSON() bool {
+	return c.h.protocol == openAIProtocol && c.h.withholds()
+}
+
+// relayJSON relays a JSON chunk as read and keeps the body for its usage. A
+// held response is relayed once it ends, or from where it outgrows the
+// parser.
 func (c *modelCall) relayJSON(buffered *[]byte, chunk []byte) bool {
 	c.visible += int64(len(chunk))
 	if !c.passthrough {
 		if len(*buffered)+len(chunk) > maxEventBytes {
+			if c.holdsJSON() {
+				chunk = append(*buffered, chunk...)
+			}
 			c.passthrough, *buffered = true, nil
 		} else {
 			*buffered = append(*buffered, chunk...)
+			if c.holdsJSON() {
+				return true
+			}
 		}
 	}
 	if !c.write(chunk) {
@@ -670,7 +694,7 @@ func (c *modelCall) relayJSON(buffered *[]byte, chunk []byte) bool {
 // relayEvents relays each whole event in chunk. An event larger than the
 // parser's bound turns the rest of the response into an unparsed relay.
 func (c *modelCall) relayEvents(scanner *eventScanner, chunk []byte) bool {
-	if c.passthrough || c.phase == callSettled {
+	if c.passthrough || c.phase == callSettled && !c.h.withholds() {
 		if !c.write(chunk) {
 			c.end(ending{kind: endingInterrupted, reason: endClientCancelled})
 			return false
@@ -682,10 +706,19 @@ func (c *modelCall) relayEvents(scanner *eventScanner, chunk []byte) bool {
 		if len(frame) > maxEventBytes {
 			return c.overflow(append(frame, scanner.rest()...))
 		}
+		if c.phase == callSettled {
+			// What follows the terminal event charges nothing more, but can
+			// still carry an error to withhold.
+			if !c.writeEvent(frame) {
+				c.end(ending{kind: endingInterrupted, reason: endClientCancelled})
+				return false
+			}
+			continue
+		}
 		if !c.relayEvent(frame) {
 			return false
 		}
-		if c.phase == callSettled {
+		if c.phase == callSettled && !c.h.withholds() {
 			// Relay whatever follows the terminal event unparsed.
 			if rest := scanner.rest(); len(rest) > 0 && !c.write(rest) {
 				c.end(ending{kind: endingInterrupted, reason: endClientCancelled})
@@ -712,6 +745,17 @@ func (c *modelCall) overflow(rest []byte) bool {
 	return true
 }
 
+// writeEvent relays one event as the provider sent it, or under a
+// gateway-held credential with its error replaced.
+func (c *modelCall) writeEvent(raw []byte) bool {
+	if c.h.withholds() {
+		if raw = withholdEvent(c.events, raw); raw == nil {
+			return true
+		}
+	}
+	return c.write(raw)
+}
+
 // relayEvent validates one event, then relays it unless the call must end.
 func (c *modelCall) relayEvent(raw []byte) bool {
 	frame := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
@@ -721,15 +765,20 @@ func (c *modelCall) relayEvent(raw []byte) bool {
 	err := c.events.next(frame)
 	c.visible = c.events.visibleBytes()
 	if err != nil {
-		// The provider's own error event still reaches the workload.
-		c.write(raw)
+		// The provider's error event still reaches the workload. Under a
+		// gateway-held credential, so does one for an event the gateway
+		// cannot read.
+		if c.h.withholds() && withholdEvent(c.events, raw) == nil {
+			raw = c.events.errorEvent(nil)
+		}
+		c.writeEvent(raw)
 		c.observeFailure(err.Error())
 		c.end(ending{kind: endingInterrupted, reason: endUpstreamError})
 		return false
 	}
 	if c.events.ended() {
 		// The terminal event is relayed, then settles the call.
-		ok := c.write(raw)
+		ok := c.writeEvent(raw)
 		c.settleCompleted()
 		if !ok {
 			c.end(ending{kind: endingInterrupted, reason: endClientCancelled})
@@ -740,7 +789,7 @@ func (c *modelCall) relayEvent(raw []byte) bool {
 		c.cut(why)
 		return false
 	}
-	if !c.write(raw) {
+	if !c.writeEvent(raw) {
 		c.end(ending{kind: endingInterrupted, reason: endClientCancelled})
 		return false
 	}

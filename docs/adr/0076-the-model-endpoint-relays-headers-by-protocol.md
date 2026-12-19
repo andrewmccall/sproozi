@@ -1,7 +1,7 @@
 # 0076: The model endpoint relays headers by protocol, and responses drop a deny-list
 
 Status: accepted
-Date: 2026-11-25
+Date: 2026-11-25 (amended 2026-12-19: provider errors under a gateway-held credential)
 
 Extends [ADR 0002](0002-native-cli-harnesses-and-model-protocols.md) and
 [ADR 0047](0047-harnesses-sign-in-to-their-own-model-providers.md).
@@ -74,6 +74,31 @@ record shows both reaching `api.anthropic.com`.
   `Content-Type` into the gateway's own record and copies no header to the
   sandbox.
 
+**Provider errors under a gateway-held credential** (added 2026-12-19). The
+denied headers did not meet the first constraint alone: OpenAI's rate-limit
+message names the key's organisation and its model-access message the project,
+and both reached the sandbox in the body. So when the gateway holds the
+credential, a provider's error keeps its status, `Retry-After`, and the `type`,
+`code`, `param` and reset times that clients act on, and the gateway writes
+its message (`internal/endpoints/model/provider_error.go`).
+
+- It covers non-2xx answers, error events and `response.failed` in a stream,
+  a failed response in a 200 JSON answer, what follows a stream's terminal
+  event, and bodies that are not JSON. Anthropic's error events follow the
+  same rule; its non-2xx answers were already replaced.
+- A type or code passes only as a few short lower-case words, and a param only
+  as the path of a request field. An account identifier has a hyphen, a
+  capital or a longer word, so it can't pass as one.
+- Clients act on some messages by their text, so the gateway's own texts say
+  so in the same words: a full context, an unreadable image and the wait of a
+  rate limit.
+- `X-Error-Json`, which repeats the error, and `Content-Length`, which a
+  replaced error makes wrong, are dropped.
+- The administrator reads the provider's message in the diagnostics
+  (`MODEL_DIAGNOSTICS`). The audit stream doesn't carry it.
+
+A harness's own sign-in is relayed as before: it learns about its own account.
+
 A header belongs in the deny-list when it identifies the account,
 organisation or project of the credential the gateway sent, or sets client
 state the gateway will never send back (it strips `Cookie` on every request).
@@ -97,6 +122,12 @@ to state and test, and no client code in the repository reads any of the four.
 - **Deny the response headers only under a gateway-held key.** It keeps
   everything for a forwarded sign-in, but the exception serves no client and
   doubles the cases the record must show.
+- **Remove identifiers from the provider's message** (2026-12-19). It keeps
+  more of the text, but the gateway would have to know every form an
+  identifier takes in text the provider changes without notice.
+- **Replace OpenAI errors whole, as Anthropic's are** (2026-12-19). Simplest,
+  but Codex and OpenCode choose between a retry, a compaction and a stop by
+  the error's code and type.
 - **An allow-list for OpenAI responses.** Rejected for the first reason
   above, and because a provider adds response headers without notice.
 
@@ -105,6 +136,12 @@ to state and test, and no client code in the repository reads any of the four.
 - A new identifying response header that OpenAI or Copilot adds is relayed
   until `deniedResponseHeaders` names it. The list is kept short and is
   checked by the header record, not by the provider.
+- Under a gateway-held credential a harness user doesn't see why the provider
+  refused a request beyond its code and param, and has to ask the
+  administrator. A response that doesn't stream waits until it is whole.
+- An event or JSON answer over the 8 MiB parse limit is relayed unread, and a
+  successful `GET /v1/models` is relayed as sent, with the owner the provider
+  names for a fine-tuned model. Either can still name the account.
 - A harness can send any non-credential header to the provider under the
   administrator's key, such as a client identifier or a feature flag the
   provider honours. The gateway's checks cover the path, body, budget and
@@ -118,6 +155,8 @@ to state and test, and no client code in the repository reads any of the four.
 
 - A provider adds a response header that identifies the credential's account.
   Add it to `deniedResponseHeaders` and the record in one change.
+- A client starts to act on another error field or message. Add it to
+  `provider_error.go` and its test.
 - A harness depends on a denied header, or a provider needs a request header
   the OpenAI rule would pass but policy should refuse. Move that direction to
   an allow-list.
@@ -131,7 +170,8 @@ to state and test, and no client code in the repository reads any of the four.
   `internal/modelauth/auth.go` (account selectors)
 - Tests: `internal/endpoints/model/header_record_test.go` and
   `testdata/header-outcomes.txt`;
-  `internal/endpoints/model/response_headers_test.go`
+  `internal/endpoints/model/response_headers_test.go` and
+  `provider_error_test.go`
 - Reference: [headers on model calls](../reference/harnesses.md#headers-on-model-calls)
 - Related: [ADR 0002](0002-native-cli-harnesses-and-model-protocols.md),
   [ADR 0047](0047-harnesses-sign-in-to-their-own-model-providers.md),

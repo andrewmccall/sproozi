@@ -553,15 +553,44 @@ A model call costs nothing in these cases, grouped by where it stopped:
   code `gateway_stopping`); anything else gets a 502 with `upstream request
   failed`.
 - **The provider returned an error response**, such as a 400 or 429. The
-  gateway releases the reservation. On OpenAI, in both modes, it relays the
-  provider's status, headers and body, up to 1 MiB; a longer error body gets
-  a 502 with code `upstream_error` and `failed to read upstream response`
-  instead. On Anthropic it keeps the provider's status but replaces the
+  gateway releases the reservation. On OpenAI it relays the provider's status
+  and headers, and the body as [provider errors](#provider-errors) describes.
+  An error body over 1 MiB gets a 502 with code `upstream_error` and `failed
+  to read upstream response` instead. On Anthropic it keeps the provider's status but replaces the
   headers and body with
   `{"type":"error","error":{"type":"api_error","message":"provider rejected request"}}`.
 
 Any other call that reached the provider is charged its reported usage, an
 [estimate](#interrupted-calls) or its [whole reservation](#unverifiable-calls).
+
+### Provider errors
+
+With the harness's own sign-in, an OpenAI provider's error reaches the harness
+as the provider sent it. Under a gateway-held credential its text can name the
+administrator's organisation and project, so the gateway replaces the error,
+whether it is a non-2xx answer, an error event in a stream, or a failed
+response in a 200 JSON answer:
+
+| Field | What the harness gets |
+| --- | --- |
+| Status, `Retry-After` and rate-limit headers | The provider's |
+| `type`, `code` | The provider's when it is a plain token, such as `rate_limit_exceeded`: lower-case words of at most 20 characters joined by `_`. Otherwise `null`, or left out of an Anthropic event, whose type becomes `api_error` |
+| `param` | The provider's when it is the path of a request field, such as `input[3].content`. Otherwise `null` |
+| `resets_at`, `resets_in_seconds` | The provider's when they are integers |
+| `message` | `the model provider rejected the request; the gateway withholds the provider's message`. A full context gets `the request exceeds the context window of the model`, and an unreadable image keeps the provider's fixed sentence, because clients match them. A wait that the provider stated follows, as `Please try again in 11.054s.` |
+
+Any other field of the error, and a body that isn't JSON, is dropped. An
+Anthropic error event in a stream follows the same rules. A streamed event
+that the gateway can't read is replaced by an error event, or dropped after the
+response has ended. A response that doesn't stream reaches the harness once it
+is whole, and not at all if the provider breaks off. An event or response over
+the 8 MiB [parse limit](#unverifiable-calls) is relayed unread, with any error
+in it.
+
+To read the provider's own message, set
+[`MODEL_DIAGNOSTICS`](../reference/required-secrets-and-config.md) to `true`
+on the gateway: its stderr then holds each provider error, with credentials
+removed.
 
 ### Calls that make several passes
 
@@ -649,7 +678,8 @@ charged: both the OpenAI and Anthropic routes refuse it with a 403 and
 needs positive input, cached input and output rates at that point. A provider
 error response, such as a 400 or 429, releases the reservation and reaches the
 harness as [calls that aren't charged](#calls-that-arent-charged) describes:
-relayed on OpenAI, replaced on Anthropic. A provider that never received the
+on OpenAI with the provider's status and [error fields](#provider-errors),
+replaced on Anthropic. A provider that never received the
 whole request also releases it, such as after a DNS, connect or TLS failure:
 the harness gets a 502 with
 `upstream request failed`. A failure after the request was written gets the

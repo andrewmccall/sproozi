@@ -472,7 +472,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e audit.Event,
 
 // relayWhole answers with a provider error or model discovery, which are
 // small and carry no model output, so they are read and relayed whole. An
-// Anthropic provider's error is replaced, not relayed.
+// Anthropic provider's error is replaced, not relayed, and under a
+// gateway-held credential an OpenAI provider's keeps only the fields a client
+// acts on (provider_error.go).
 func (h *Handler) relayWhole(w http.ResponseWriter, r *http.Request, e audit.Event, resp *http.Response,
 	diagnostic *ResponseDiagnostic, credential string, limits sprooziv1alpha1.EndpointBudget,
 ) {
@@ -496,6 +498,11 @@ func (h *Handler) relayWhole(w http.ResponseWriter, r *http.Request, e audit.Eve
 		return
 	}
 	h.copyResponseHeaders(w.Header(), resp.Header)
+	if h.withholds() && (resp.StatusCode < 200 || resp.StatusCode > 299) {
+		body = withholdAnswer(body)
+		w.Header().Set("Content-Type", jsonMediaType)
+		w.Header().Del("Content-Encoding")
+	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(body)
 	h.auditModelSuccess(r.Context(), e, resp.StatusCode, 0, budget.FromContext(r.Context()), limits)
@@ -517,13 +524,16 @@ var deniedResponseHeaders = map[string]bool{
 
 // copyResponseHeaders relays the provider's response headers to the sandbox:
 // only Content-Type and Request-Id on the Messages protocol, and all but
-// deniedResponseHeaders on the OpenAI protocol.
+// deniedResponseHeaders on the OpenAI protocol. Under a gateway-held
+// credential it also drops X-Error-Json, which repeats the provider's error,
+// and Content-Length, which a replaced error would make wrong.
 func (h *Handler) copyResponseHeaders(target, source http.Header) {
 	for k, vv := range source {
 		if h.protocol == anthropicProtocol && !strings.EqualFold(k, "Content-Type") && !strings.EqualFold(k, "Request-ID") {
 			continue
 		}
-		if deniedResponseHeaders[http.CanonicalHeaderKey(k)] {
+		name := http.CanonicalHeaderKey(k)
+		if deniedResponseHeaders[name] || h.withholds() && (name == "X-Error-Json" || name == "Content-Length") {
 			continue
 		}
 		for _, v := range vv {

@@ -653,6 +653,9 @@ such as the top-level request, messages, content blocks and `cache_control`,
 keys that differ only by case are also refused. The gateway's checks and the
 provider could otherwise read different values from the same body.
 `OPENAI_UPSTREAM_URL` and `ANTHROPIC_UPSTREAM_URL` must be bare `https` origins.
+Under a gateway-held credential a provider's error text doesn't reach the
+sandbox, because it can name the administrator's organisation and project
+([provider errors](../guides/model-provider-auth.md#provider-errors)).
 
 OpenAI admission accepts only `GET /v1/models`, `POST /v1/responses` and
 `POST /v1/chat/completions`, without query strings or escaped paths. ChatGPT

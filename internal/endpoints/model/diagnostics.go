@@ -139,7 +139,8 @@ func (d *ResponseDiagnostic) observe(raw []byte, credential string) {
 	} else if event.Detail != "" {
 		event.Message = event.Detail
 	}
-	if kind == errorEventType || kind == responseFailedEvent || kind == responseIncompleteEvent || d.HTTPStatus >= 400 {
+	if kind == errorEventType || kind == responseFailedEvent || kind == responseIncompleteEvent || d.HTTPStatus >= 400 ||
+		event.Error != nil {
 		d.ErrorCode, d.ErrorParam = diagnosticID(event.Code, credential), diagnosticID(event.Param, credential)
 		d.ErrorMessage = diagnosticText(event.Message, credential)
 	}

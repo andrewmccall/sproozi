@@ -325,7 +325,7 @@ Matching is by header name, ignoring case.
 | Direction | Anthropic Messages (`api.anthropic.com`, Copilot's `/messages`) | OpenAI (OpenAI, ChatGPT, Copilot's `/chat/completions`) |
 | --- | --- | --- |
 | Request to the provider | Only `Content-Type`, `Accept`, `Anthropic-Beta` and a credential. `Anthropic-Version` is always `2023-06-01`. Copilot's Messages route also forwards the harness's other headers. | Every header except those below. |
-| Response to the sandbox | Only `Content-Type` and `Request-Id`. A provider's non-2xx answer is replaced by the gateway's own error. | Every header except `Set-Cookie`, `Set-Cookie2`, `Openai-Organization` and `Openai-Project`. |
+| Response to the sandbox | Only `Content-Type` and `Request-Id`. A provider's non-2xx answer is replaced by the gateway's own error. | Every header except `Set-Cookie`, `Set-Cookie2`, `Openai-Organization` and `Openai-Project`; under a gateway-held credential also `X-Error-Json` and `Content-Length`. |
 
 Never forwarded to the provider, on any route: `Cookie`, `Proxy-Authorization`
 and `Content-Encoding`, and the gateway removes `Accept-Encoding` so its own
@@ -339,7 +339,9 @@ before it sends the credential; with the harness's own sign-in it forwards them.
 The four denied response headers are dropped in every credential mode, for
 streamed, JSON and non-2xx answers alike. The first two set cookies the gateway
 never sends back; the others name the organisation and project of the
-credential, which under a gateway-held key is the administrator's. A new
+credential, which under a gateway-held key is the administrator's.
+`X-Error-Json` repeats the provider's error, whose text can name the same
+([provider errors](../guides/model-provider-auth.md#provider-errors)). A new
 identifying header from a provider is relayed until the list names it.
 
 The gateway certificate must cover `api.anthropic.com` when its handler is
