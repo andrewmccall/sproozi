@@ -6,6 +6,11 @@
     "docker:pinDigests"
   ],
   "semanticCommits": "enabled",
+  "timezone": "Europe/London",
+  "schedule": ["* 0-6 * * 1"],
+  "updateNotScheduled": false,
+  "prHourlyLimit": 0,
+  "osvVulnerabilityAlerts": true,
   "postUpdateOptions": ["gomodTidy"],
   "ignorePaths": [
     "**/node_modules/**",
@@ -46,6 +51,43 @@
       "description": "Workflow actions change CI only",
       "matchManagers": ["github-actions"],
       "semanticCommitType": "ci"
+    },
+    {
+      "description": "Weekly digest of the Go modules a release ships; a major update keeps its own pull request",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["go.mod"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
+      "groupName": "Go modules",
+      "groupSlug": "weekly-go-modules",
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Kubernetes modules move together, apart from the digest: a new minor waits for controller-runtime to support it",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["go.mod"],
+      "matchPackageNames": [
+        "k8s.io/api",
+        "k8s.io/apimachinery",
+        "k8s.io/client-go",
+        "k8s.io/streaming",
+        "sigs.k8s.io/controller-runtime"
+      ],
+      "groupName": "Kubernetes modules",
+      "groupSlug": "kubernetes"
+    },
+    {
+      "description": "Weekly digest of what only CI and development use; a major update keeps its own pull request",
+      "matchFileNames": [
+        ".github/**",
+        ".devcontainer/**",
+        "hack/lint/go.mod",
+        "hack/requirements.txt",
+        "hack/verify/**"
+      ],
+      "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
+      "groupName": "CI and development tools",
+      "groupSlug": "weekly-tools",
+      "semanticCommitType": "chore"
     }
   ]
 }

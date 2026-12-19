@@ -37,7 +37,8 @@ review and merge them; nothing merges itself. The configuration is
     `hack/demo/codex.Dockerfile` (the native image's base), which gets its
     own pull request, apart from the same base in test images.
     release-please makes a patch release for each.
-  - `ci(deps)` for workflow actions.
+  - `ci(deps)` for a major update of a workflow action. Smaller ones join a
+    `chore(deps)` group (amended 2026-12-19, below).
   - `chore(deps)` for everything else, including `hack/lint/go.mod`.
 - **Pins stay pins.** `helpers:pinGitHubActionDigests` keeps each action
   pinned by full SHA with its version as a comment. `docker:pinDigests` keeps
@@ -55,6 +56,36 @@ review and merge them; nothing merges itself. The configuration is
   proposes it, so a release that upstream withdraws within hours never
   reaches a pull request.
 
+**Amended 2026-12-19: updates arrive once a week, grouped.** One pull request
+per update gave the maintainer up to eleven merges in a day, each needing a
+code owner's review. Renovate now opens and updates its pull requests only on
+Monday before 07:00, Europe/London, and groups what rarely needs a decision:
+
+- **`Go modules`** holds the root `go.mod` modules. Its type is `fix(deps)`.
+- **`CI and development tools`** holds workflow actions, test images, the
+  development container, `hack/requirements.txt` and `hack/lint/go.mod`. Its
+  type is `chore(deps)`. It is a pull request of its own because a title has
+  one type, and only `fix` makes a release.
+
+These keep their own pull requests, opened in the same weekly window:
+
+- each agent client and the native image's base, because they ship in the
+  native image and a client release often needs a code change;
+- the Kubernetes modules and controller-runtime, together, because a new
+  Kubernetes minor fails until controller-runtime supports it and would hold
+  back every other module (#164);
+- every major update.
+
+Between windows Renovate leaves an open pull request alone
+(`updateNotScheduled: false`), because a push dismisses its approval. Tick its
+box on the Dependency Dashboard to rebase it sooner.
+
+Security fixes do not wait. `osvVulnerabilityAlerts` makes Renovate look up
+each Go, npm and Python pin in the OSV database and open a pull request of its
+own for a fix at any time. It does not read reachability, so it also proposes
+fixes for code Sproozi never calls. `make verify-deps` still fails CI on a
+vulnerability that Sproozi's Go code reaches.
+
 ADR 0021's rule that a code owner reviews every change to a pin still holds:
 branch protection and CODEOWNERS apply to Renovate's pull requests as to any
 other. The canary keeps running; it still reports when the latest clients fail.
@@ -66,6 +97,9 @@ other. The canary keeps running; it still reports when the latest clients fail.
 - **Dependabot.** It needs no third-party app and could serve. Renovate's
   onboarding pull request was already open, and its recommended preset
   already gives each update a type by what it changes.
+- **One weekly pull request for everything** (considered 2026-12-19). It is one
+  review, but one failing client or Kubernetes update blocks all the others,
+  and a week that only changes CI would still make a release.
 - **The larger draft (ADR 0059).** It added schedules, groups, labels, a
   custom manager for the Hermes digest and its own commit style. That style is
   plain sentences, which ADR 0095's title check now refuses. This record
@@ -78,7 +112,9 @@ in `make test-e2e`. The canary already runs unreviewed latest releases. No
 pull request workflow reads a secret, and each holds only the read-only token
 ADR 0021 set. Release notes Renovate copies into a description can start a
 paragraph with `fix:` or `feat:`, which fails the title check. The reviewer
-then rewords that paragraph.
+then rewords that paragraph. A grouped pull request that fails needs the
+failing update found and held back before the rest can merge, and an ordinary
+update can wait up to a week.
 
 ## Revisit conditions
 
