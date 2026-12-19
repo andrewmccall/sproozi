@@ -212,10 +212,43 @@ repo:
     - const: org/app
 ```
 
-Earlier versions accepted such a policy and dropped the restriction. An
-AgentPolicy stored with one now fails closed: new runs that request the
-capability are denied at admission, and the gateway refuses every request of a
-running one to that server, both with the message below.
+Each dialect also ignores keywords that belong to the other, keywords whose
+partner is missing and keywords without a value. The gateway does not check the
+content keywords. A policy restriction written in one of these ways is refused,
+at any depth. The `$schema` at the root of `arguments` sets the dialect for all
+of it; without one it is draft 2020-12.
+
+| Dialect | Refused keyword | Write instead |
+| --- | --- | --- |
+| Draft 2020-12 | `dependencies` | `dependentRequired` for lists of names, `dependentSchemas` for schemas |
+| Draft 2020-12 | `items` as a list | `prefixItems` |
+| Draft 2020-12 | `additionalItems` | `items`, which applies to the items after `prefixItems` |
+| Draft-07 | `dependentRequired`, `dependentSchemas` | `dependencies` |
+| Draft-07 | `prefixItems` | `items` as a list, with `additionalItems` for later items |
+| Draft-07 | `additionalItems` without a list in `items` | `items` as a list, or only `items`, which applies to every item |
+| Both | `contentEncoding`, `contentMediaType` | `pattern` |
+| Both | `minContains` or `maxContains` without `contains` | Add the `contains` it counts |
+| Both | `then` or `else` without `if` | Add the `if` it depends on |
+| Both | Any keyword with a null or empty string value, such as a blank `enum:` in YAML; `const` and annotations may have one | Give it a value or remove it |
+
+A blank keyword is refused only if it reaches the cluster. `kubectl apply`
+without `--server-side` removes null values before they are stored, so a blank
+`enum:` under `repo` is stored as `repo: {}` and a blank `arguments:` as no
+restriction at all. Both allow every value and neither is reported. Apply
+policies with `kubectl apply --server-side`, which keeps a blank keyword for
+Sproozi to refuse and rejects a blank `arguments:`. To see what is stored, run
+`kubectl get agentpolicy NAME -o yaml`.
+
+Earlier versions accepted these policies, and a restriction beside a draft-07
+`$ref`, and dropped the restriction. An AgentPolicy stored with one now fails
+closed: new runs that request the capability are denied at admission, and the
+gateway refuses every request of a running one to that server, both with the
+message below.
+
+These refusals apply only to the `arguments` you write in a policy. A server's
+own tool schema may use such keywords: its tools stay available, the agent
+receives the schema unchanged, and the gateway does not enforce those keywords
+before it forwards a call. If you rely on one, restate it in `arguments`.
 
 Every request reloads authorization through the shared proxy. Removing a capability
 or its tool, changing scope, stopping the run or cancelling it denies subsequent
@@ -239,6 +272,8 @@ sees it, and the gateway's audit log records it as the deny reason.
 | `capability "mcp.x" has no tool scope; add mcpServers.x.tools to the policy` | Add the tool scope (admission). |
 | `MCP tool scope mcpServers.x is invalid: tool "t" arguments: unsupported MCP schema restriction "format"` | Remove the named keyword from the argument schema. |
 | `MCP tool scope mcpServers.x is invalid: tool "t" arguments: MCP schema restriction "const" beside "$ref" has no effect in draft-07; wrap both in "allOf" …` | Move the named keyword and `$ref` into `allOf`, as above. |
+| `MCP tool scope mcpServers.x is invalid: tool "t" arguments: MCP schema restriction "dependencies" has no effect in draft 2020-12; use …` | Write the keyword the message names, or declare the dialect you wrote for in the root `$schema`. |
+| `MCP tool scope mcpServers.x is invalid: tool "t" arguments: MCP schema restriction "enum" has no value; give it one or remove it` | Fill in the blank keyword, or delete it if you want no restriction. |
 | `MCP server "x" is not registered in the gateway's MCP registry` | Add it to `servers.json` and restart the gateway. |
 
 ## Check your configuration offline
