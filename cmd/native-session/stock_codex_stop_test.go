@@ -292,10 +292,14 @@ func TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete(t *testing.T) {
 				if strings.Join(turnEnds(home), " ") == tc.ends {
 					return true
 				}
-				// Codex takes Esc only once it shows the turn as running.
-				if tc.interrupt && time.Since(pressed) > 2*time.Second {
+				// Codex takes Esc only once it shows the turn as running. In its
+				// first moments it draws what is typed but ignores Enter, and
+				// shows nothing once it takes one. Enter with nothing typed does
+				// nothing.
+				if key := map[bool]string{tc.interrupt: "\x1b", tc.shell != "": "\r"}[true]; key != "" &&
+					time.Since(pressed) > 2*time.Second {
 					pressed = time.Now()
-					press("\x1b")
+					press(key)
 				}
 				return false
 			}) {
