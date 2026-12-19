@@ -420,6 +420,13 @@ type ExitObserver interface {
 	Exited(context.Context, Launch, Incarnation) (bool, error)
 }
 
+// DialogObserver is implemented by placements that can tell, before a stop
+// begins, that only the person could end what it would wait for: an open
+// dialog, or the agent's question. OpenDialog names that, or is empty.
+type DialogObserver interface {
+	OpenDialog(context.Context, Launch, Incarnation) (string, error)
+}
+
 // Checkpoint identifies a committed private file within the coordinator directory.
 type Checkpoint struct {
 	Metadata checkpoint.Metadata `json:"metadata"`

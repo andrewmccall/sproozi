@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -177,6 +178,10 @@ func (s *Sandbox) Capture(ctx context.Context, args []string) ([]byte, error) {
 	found, ok := s.captures[key]
 	if !ok {
 		found.data, found.err = s.capture(ctx, args)
+		if found.err != nil && !errors.Is(found.err, checkpoint.ErrStateRefused) && !errors.Is(found.err, ErrOlder) {
+			// The machine's failure, not the sandbox's, so a repeat may differ.
+			return nil, fmt.Errorf("%s: %w", args[0], found.err)
+		}
 		s.captures[key] = found
 	}
 	return found.data, found.err

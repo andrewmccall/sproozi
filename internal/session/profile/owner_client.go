@@ -184,6 +184,10 @@ func OwnerOutcomeMessage(code Code) string {
 	case CodeOperationsFull:
 		return "This session has used its maximum number of stop and resume operations; cancel it, or bring it " +
 			"to this machine with \"sproozi pull ID\" once it is stopped"
+	case CodeDialogOpen:
+		return "The stop was not started: the agent shows a dialog or a question, which only you can end, and a stop " +
+			"pauses your input. The session runs on as it was: attach, close the dialog or answer the question, and stop again. " +
+			"If you can't, cancel ends the session and discards its work"
 	default:
 		return "Work owner unavailable; restore connectivity or owner storage, then inspect status and retry with the same operation UUID"
 	}
@@ -191,10 +195,13 @@ func OwnerOutcomeMessage(code Code) string {
 
 // ownerErrorStatus accepts a work outcome; turn_pending is a placement stop's
 // answer only, so the owner never uses it, and only the owner answers that
-// it is full.
+// it is full or that a dialog is open.
 func ownerErrorStatus(code Code, status int) bool {
 	if OwnerFull(code) {
 		return status == http.StatusInsufficientStorage
+	}
+	if code == CodeDialogOpen {
+		return status == http.StatusConflict
 	}
 	return code != CodeTurnPending && errorResponse(response{Error: code}, status)
 }

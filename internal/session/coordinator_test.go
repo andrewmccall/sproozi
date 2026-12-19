@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -325,7 +326,94 @@ func TestStopWaitingForTurnStaysStopping(t *testing.T) {
 	}
 }
 
+// A stop or move that would wait for the person, whose input it pauses, is
+// refused before anything is recorded: the same operation stops the session
+// later. A placement that can't say doesn't hold the stop.
+func TestAnOpenDialogRefusesAStopBeforeItBegins(t *testing.T) {
+	t.Parallel()
+	c, _, _, remote, start := setup(t)
+	id, op := start.Source.ExecutionID, uuid.NewString()
+	before, err := c.Move(t.Context(), id, uuid.NewString(), testRemote)
+	if err != nil || before.Phase != PhaseActive {
+		t.Fatalf("active execution: %+v %v", before.Phase, err)
+	}
+	remote.dialog = "an open dialog to be closed"
+	_, stopErr := c.Finalize(t.Context(), id, op)
+	_, moveErr := c.Move(t.Context(), id, uuid.NewString(), testLocal)
+	for _, err := range []error{stopErr, moveErr} {
+		if !errors.Is(err, harness.ErrNativeDialogOpen) || !strings.Contains(err.Error(), remote.dialog) {
+			t.Fatalf("stop with an open dialog: %v", err)
+		}
+	}
+	if after, err := c.Inspect(id); err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("the refused stop changed the session: %+v %v", after, err)
+	}
+	remote.dialogErr = errors.New("no answer")
+	if r, err := c.Finalize(t.Context(), id, op); err != nil || r.Phase != PhaseIdle {
+		t.Fatalf("stop of a session that can't say: %+v %v", r.Phase, err)
+	}
+}
+
+// A service that shuts down while it asks about a dialog records no stop: the
+// session runs on, and the next stop asks again.
+func TestAStopEndedWhileItAsksAboutADialogRecordsNothing(t *testing.T) {
+	t.Parallel()
+	c, _, _, remote, start := setup(t)
+	id := start.Source.ExecutionID
+	before, err := c.Move(t.Context(), id, uuid.NewString(), testRemote)
+	if err != nil || before.Phase != PhaseActive {
+		t.Fatalf("active execution: %+v %v", before.Phase, err)
+	}
+	for name, stop := range map[string]func(context.Context) (Record, error){
+		"a stop": func(ctx context.Context) (Record, error) { return c.Finalize(ctx, id, uuid.NewString()) },
+		"a move": func(ctx context.Context) (Record, error) { return c.Move(ctx, id, uuid.NewString(), testLocal) },
+	} {
+		ctx, shutDown := context.WithCancel(t.Context())
+		remote.asked = shutDown
+		if _, err := stop(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s as the service shut down: %v", name, err)
+		}
+		if after, err := c.Inspect(id); err != nil || !reflect.DeepEqual(before, after) {
+			t.Fatalf("%s that ended changed the session: %s %v", name, after.Phase, err)
+		}
+	}
+}
+
+// A deadline never asks: the agent has ended by then, and nothing may hold the
+// save of its work.
+func TestAnOpenDialogNeverHoldsAStopPastTheDeadline(t *testing.T) {
+	t.Parallel()
+	c, _, _, remote, start := setup(t)
+	r, err := c.Move(t.Context(), start.Source.ExecutionID, uuid.NewString(), testRemote)
+	if err != nil || r.Phase != PhaseActive {
+		t.Fatalf("active execution: %+v %v", r.Phase, err)
+	}
+	remote.dialog = "an open dialog to be closed"
+	remote.asked = func() { t.Error("asked about a dialog past the deadline") }
+	c.now = func() time.Time { return r.Deadline }
+	if r, err = c.Finalize(t.Context(), r.ID, uuid.NewString()); err != nil || r.Phase != PhaseIdle {
+		t.Fatalf("stop past the deadline: %+v %v", r.Phase, err)
+	}
+}
+
+func TestAnOpenDialogNeverRefusesACancel(t *testing.T) {
+	t.Parallel()
+	c, _, _, remote, start := setup(t)
+	if r, err := c.Move(t.Context(), start.Source.ExecutionID, uuid.NewString(), testRemote); err != nil || r.Phase != PhaseActive {
+		t.Fatalf("active execution: %+v %v", r.Phase, err)
+	}
+	remote.dialog = "an open dialog to be closed"
+	if _, err := c.Cancel(t.Context(), start.Source.ExecutionID, uuid.NewString(), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type fakePlacement struct {
+	// dialog is what OpenDialog reports, unless dialogErr fails it.
+	dialog    string
+	dialogErr error
+	// asked, when set, runs when OpenDialog is asked.
+	asked  func()
 	data   []byte
 	digest string
 	// moved is the thread a stop reports instead of the launch's.
@@ -432,6 +520,12 @@ func (p *fakePlacement) Activate(_ context.Context, l Launch, i Incarnation) err
 		return errors.New("lost activation reply")
 	}
 	return nil
+}
+func (p *fakePlacement) OpenDialog(context.Context, Launch, Incarnation) (string, error) {
+	if p.asked != nil {
+		p.asked()
+	}
+	return p.dialog, p.dialogErr
 }
 func (p *fakePlacement) Inspect(_ context.Context, l Launch) (Observation, error) {
 	p.inspections++

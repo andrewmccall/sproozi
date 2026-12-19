@@ -171,6 +171,9 @@ func (c *Coordinator) Move(ctx context.Context, id, operationID, destination str
 	if roomToStart(planned) != nil {
 		return r, errMoveRoom
 	}
+	if err = c.refuseDialog(ctx, r); err != nil {
+		return r, err
+	}
 	r.Operations = append(r.Operations, op)
 	r.PendingOperation = operationID
 	if err = c.commit(&r, evMove); err != nil {

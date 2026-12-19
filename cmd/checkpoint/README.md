@@ -91,7 +91,7 @@ which take the same options except as noted
 
 - `capture-interrupted` also takes `--unended-turn`. With `'*'` the
   conversation's last turn may lack an end, and the checkpoint marks it as
-  interrupted. With a turn ID only that turn may, for a visit that resumed an
+  interrupted. The placements use this for every interactive session. With a turn ID only that turn may, for a visit that resumed an
   interrupted conversation and had no turn of its own.
 - `capture-files` takes no `--thread`. It captures the workspace alone.
 
@@ -114,7 +114,7 @@ person can set. It runs beside the agent and prints, as a JSON string, what
 
 The helper limits its own memory use to about 256 MiB beyond what a checkpoint
 itself needs. With a 63 MiB checkpoint it peaks below 400 MB, so give it at least
-512 MiB. `capture-stopped` copies Git's objects to the session's volume;
+512 MiB. The capture commands copy Git's objects to the session's volume;
 `check-stopped` copies them to `/tmp`, or adds up their sizes when they don't fit.
 
 Every other command exits 1 on any failure, as every command of a helper

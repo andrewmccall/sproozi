@@ -866,29 +866,50 @@ func (p *Placement) bindThread(ctx context.Context, local retained, r registry.R
 // such as a stop in progress, is being acted on: Exited reports no exit
 // rather than wait for it.
 func (p *Placement) Exited(ctx context.Context, l session.Launch, i session.Incarnation) (bool, error) {
+	pod, gone, err := p.unstoppedPod(ctx, l, i)
+	return gone || pod != nil && agentEnded(pod), err
+}
+
+// agentEnded reports that nothing of the agent's runs in its Pod any more.
+func agentEnded(pod *corev1.Pod) bool {
+	return sandboxpod.Observe(pod).Agent.Ended() || abandonedPod(pod)
+}
+
+// OpenDialog asks the active visit's supervisor what only its person can end
+// and a stop would wait for. It holds no lock while it asks, and asks nothing
+// of a visit another operation holds.
+func (p *Placement) OpenDialog(ctx context.Context, l session.Launch, i session.Incarnation) (string, error) {
+	pod, _, err := p.unstoppedPod(ctx, l, i)
+	if pod == nil || agentEnded(pod) {
+		return "", err
+	}
+	return harness.NativeDialog(ctx, p.native(pod))
+}
+
+// unstoppedPod is the Pod of an active visit no stop has quieted, or nil when the
+// visit is not active or another operation holds it. gone: the visit is active
+// and its Pod no longer exists.
+func (p *Placement) unstoppedPod(ctx context.Context, l session.Launch, i session.Incarnation) (pod *corev1.Pod, gone bool, err error) {
 	unlock, busy, err := p.tryLockOperation(l)
 	if err != nil || busy {
-		return false, err
+		return nil, false, err
 	}
 	defer unlock()
 	local, r, err := p.observing(ctx, l)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	if inc(r) != i {
-		return false, &profile.Rejection{Code: profile.CodeConflict}
+		return nil, false, &profile.Rejection{Code: profile.CodeConflict}
 	}
 	if r.Phase != registry.Active || local.NativeQuiet {
-		return false, nil
+		return nil, false, nil
 	}
-	pod, err := p.endingPod(ctx, r)
+	pod, err = p.endingPod(ctx, r)
 	if apierrors.IsNotFound(err) {
-		return true, nil
+		return nil, true, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	return sandboxpod.Observe(pod).Agent.Ended() || abandonedPod(pod), nil
+	return pod, false, err
 }
 
 // native runs fixed supervisor operations on the exact admitted native container.

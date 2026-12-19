@@ -53,6 +53,7 @@ func killable(t *testing.T, kind harness.NativeKind, until time.Time, watched bo
 		defer cancel()
 		_, _ = native.Stop(ctx)
 	})
+	awaitReady(t, native, ignoresQuit)
 	s := &server{native: native, life: lifecycle{phase: phaseActive}, threadID: selected, done: make(chan struct{}),
 		config: config{Harness: kind, ThreadID: selected, Deadline: until}, deadline: until,
 		reports: &bytes.Buffer{}, diagnostics: &bytes.Buffer{}, login: l}

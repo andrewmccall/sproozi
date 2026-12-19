@@ -235,6 +235,17 @@ func (c *Client) Exited(ctx context.Context, l session.Launch, i session.Incarna
 	return exited, c.settle(p, err)
 }
 
+// OpenDialog reports what only the person could end and a stop of the visit
+// would wait for, as profile.Client.OpenDialog describes.
+func (c *Client) OpenDialog(ctx context.Context, l session.Launch, i session.Incarnation) (string, error) {
+	p, err := c.client(ctx)
+	if err != nil {
+		return "", err
+	}
+	waiting, err := p.OpenDialog(ctx, l, i)
+	return waiting, c.settle(p, err)
+}
+
 func (c *Client) Attach(ctx context.Context, l session.Launch, i session.Incarnation, input io.Reader, output io.Writer) error {
 	p, err := c.client(ctx)
 	if err != nil {
@@ -260,6 +271,7 @@ var (
 	_ session.TerminalPlacement  = (*Client)(nil)
 	_ session.PreparationAborter = (*Client)(nil)
 	_ session.ExitObserver       = (*Client)(nil)
+	_ session.DialogObserver     = (*Client)(nil)
 )
 
 // OpenOwnerAttachment attaches to an interactive session the executor owns;

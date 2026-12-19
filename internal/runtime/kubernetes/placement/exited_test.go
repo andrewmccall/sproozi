@@ -353,3 +353,32 @@ func TestExitedClaudeFirstVisitAfterTurnPendingIsCaptured(t *testing.T) {
 		t.Fatalf("stop replay: digest %q: %v", again.CheckpointDigest, err)
 	}
 }
+
+// An open dialog is reported while the visit runs. A visit another operation
+// holds, or one that has stopped, has none to report.
+func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
+	t.Parallel()
+	p, _, e, l, data := setup(t)
+	i := activeVisit(t, p, l, data)
+	asks := func(want string) {
+		t.Helper()
+		if waiting, err := p.OpenDialog(t.Context(), l, i); err != nil || waiting != want {
+			t.Fatalf("open dialog: %q %v, want %q", waiting, err, want)
+		}
+	}
+	asks("")
+	e.dialog = "an open dialog to be closed"
+	asks(e.dialog)
+	unlock, err := p.lockOperation(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asks("")
+	unlock()
+	e.dialog = ""
+	if _, err = p.Stop(t.Context(), l, i); err != nil {
+		t.Fatal(err)
+	}
+	e.dialog = "an open dialog to be closed"
+	asks("")
+}

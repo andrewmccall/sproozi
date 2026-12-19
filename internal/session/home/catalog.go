@@ -89,6 +89,24 @@ func (s *Service) bindCatalogOperation(r *localSession, operation string, intent
 	return s.saveCatalog(*r)
 }
 
+// unbindRefused forgets an operation whose stop was refused before it began:
+// it changed nothing, so it takes none of the session's room and its ID can be
+// used again.
+func (s *Service) unbindRefused(sessionID, operation string, refusal error) error {
+	if sessionID == "" || !errors.Is(refusal, harness.ErrNativeDialogOpen) {
+		return refusal
+	}
+	r, err := s.readCatalog(sessionID)
+	if err != nil {
+		return errors.Join(refusal, err)
+	}
+	delete(r.Operations, operation)
+	if err = s.saveCatalog(r); err != nil {
+		return errors.Join(refusal, err)
+	}
+	return refusal
+}
+
 func (s *Service) bindSessionOperation(sessionID, operation, action, execution, destination string) error {
 	if sessionID == "" {
 		return nil
@@ -785,6 +803,7 @@ func (s *Service) Move(ctx context.Context, id, operation, destination string) (
 		return Status{}, err
 	}
 	status, err := s.moveExecution(ctx, execution, operation, destination)
+	err = s.unbindRefused(sessionID, operation, err)
 	if errors.Is(err, session.ErrStartEnded) {
 		// The deadline, or the destination's refusal, ended the move after
 		// its source stopped: the session is stopped with that stop's

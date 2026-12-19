@@ -104,7 +104,9 @@ type fakeDocker struct {
 	lostFinishAck bool
 	// turnless makes the supervisor report a first visit with no native
 	// conversation and stop it without one.
-	turnless       bool
+	turnless bool
+	// dialog is what an active supervisor says a stop would wait for.
+	dialog         string
 	quiesceStarted chan struct{}
 	completeTurn   <-chan struct{}
 	calls          []string
@@ -423,7 +425,8 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		if f.turnless {
 			return json.Marshal(map[string]any{"op": op, stateField: c.nativeState, "turnless": true})
 		}
-		return json.Marshal(map[string]any{"op": op, stateField: c.nativeState, threadField: cmp.Or(f.moved, fixtureThread)})
+		return json.Marshal(map[string]any{"op": op, stateField: c.nativeState, threadField: cmp.Or(f.moved, fixtureThread),
+			"waiting": f.dialog})
 	case string(harness.NativeQuiesce):
 		if f.turnless {
 			c.State.Running, c.State.Status, c.State.Pid = false, exitedStatus, 0
@@ -967,6 +970,38 @@ func TestStopOfAResumedVisitKeepsTheConversationItMovedTo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An open dialog is reported while the visit runs, and not once it stopped.
+func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
+	t.Parallel()
+	data := fixtureArtifact(t)
+	l := fixtureLaunch(t, data)
+	f := newFakeDocker()
+	f.capture = data
+	p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
+	inc, err := p.Prepare(t.Context(), l, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = p.Activate(t.Context(), l, inc); err != nil {
+		t.Fatal(err)
+	}
+	asks := func(want string) {
+		t.Helper()
+		if waiting, err := p.OpenDialog(t.Context(), l, inc); err != nil || waiting != want {
+			t.Fatalf("open dialog: %q %v, want %q", waiting, err, want)
+		}
+	}
+	asks("")
+	f.dialog = "an open dialog to be closed"
+	asks(f.dialog)
+	f.dialog = ""
+	if _, err = p.Stop(t.Context(), l, inc); err != nil {
+		t.Fatal(err)
+	}
+	f.dialog = "an open dialog to be closed"
+	asks("")
 }
 
 // A first visit whose supervisor reports it turnless stops promptly: usage is

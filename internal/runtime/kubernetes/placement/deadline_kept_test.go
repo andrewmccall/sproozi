@@ -206,3 +206,18 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 		})
 	}
 }
+
+// A visit whose agent ended, at its deadline or because the person quit it, has
+// nobody to ask: what was open in it never holds its stop.
+func TestAnEndedAgentHasNoOpenDialog(t *testing.T) {
+	t.Parallel()
+	s := interrupted.New(t, harness.NativeClaude, fixtureInstruction)
+	p, e, l, i := reachDeadline(t, s, false, -30*time.Minute, `{"code":0,"cause":"exited","thread":"`+interrupted.Thread+`"}`)
+	e.dialog = "an open dialog to be closed"
+	if waiting, err := p.OpenDialog(t.Context(), l, i); err != nil || waiting != "" {
+		t.Fatalf("waits for %q: %v", waiting, err)
+	}
+	if stopped, err := p.Stop(t.Context(), l, i); err != nil || stopped.Exit == nil || stopped.CheckpointDigest == "" {
+		t.Fatalf("stop: %+v %v", stopped, err)
+	}
+}

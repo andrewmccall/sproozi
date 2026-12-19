@@ -165,8 +165,8 @@ func (v stockVisit) enter(t *testing.T, command string) {
 // Whatever ordinary command a person typed after a turn, and whether or not
 // they prompted again, the stop finishes, keeps the conversation they were in
 // and the client resumes it in a fresh home. A dialog the command opened is
-// left open when no prompt follows: only Claude Code's holds the stop, which
-// names it and leaves the client alone. A client update that records a command
+// left open when no prompt follows: only Claude Code's would hold the stop, so
+// the supervisor reports it until the person closes it. A client update that records a command
 // another way fails here rather than trapping a session.
 func TestStockClientsStopAfterAnyCommand(t *testing.T) {
 	boundQuiesce(t, 45*time.Second)
@@ -213,9 +213,18 @@ func stopAfterCommand(t *testing.T, c stockSession, command stockCommand, prompt
 		if prompted {
 			t.Fatal("a dialog is still open after the prompt")
 		}
-		boundQuiesce(t, 5*time.Second)
-		stopHeld(t, v, "dialog")
-		return
+		// The supervisor says so before a stop begins, and the person, who
+		// still has their input, closes it.
+		if r := v.s.status(); r.State != harness.NativeActive || !strings.Contains(r.Waiting, "dialog") {
+			t.Fatalf("status with an open dialog: %+v", r)
+		}
+		if !testutil.Eventually(20*time.Second, func() bool {
+			v.press("\x1b")
+			waitQuiet(t, v.s.native)
+			return v.s.status().Waiting == ""
+		}) {
+			t.Fatal("the dialog did not close")
+		}
 	}
 	r := stopAsked(v.s)
 	if r.State != harness.NativeStopped || r.Error != "" || r.Waiting != "" || r.ThreadID == "" || r.Turnless {
@@ -379,6 +388,14 @@ func TestStockClientsKeepTheSessionPromptedLast(t *testing.T) {
 					return len(opened) == 2
 				}) {
 					t.Fatalf("%s opened no session", command)
+				}
+				// Until Copilot says this, a prompt is lost or goes to the
+				// session it is leaving. A fork's spinner keeps the terminal
+				// from going quiet.
+				if !testutil.Eventually(20*time.Second, func() bool {
+					return strings.Contains(string(v.s.native.Tail(64<<10)), "MCP Servers reloaded")
+				}) {
+					t.Fatalf("%s did not finish opening its session", command)
 				}
 				v.submitDrawn(t, stockThirdPrompt)
 				if !testutil.Eventually(60*time.Second, func() bool {

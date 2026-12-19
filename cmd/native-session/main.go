@@ -605,13 +605,25 @@ func (s *server) status() response {
 			r.Waiting = s.waitingFor()
 		}
 	}
-	if adapter, err := adapterFor(kind); err == nil && adapter.completion != nil {
+	adapter, err := adapterFor(kind)
+	if err == nil && adapter.completion != nil {
 		r.Completion = adapter.completion(s)
+	}
+	if err == nil && adapter.dialog != nil && p == phaseActive && !s.forTask() {
+		r.Waiting = adapter.dialog(s)
 	}
 	if n != nil {
 		r.PID = n.PID()
 	}
 	return r
+}
+
+// forTask reports a task launch, whose stop is its completion: no person
+// answers it.
+func (s *server) forTask() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.config.Task != ""
 }
 
 // gate stops new terminal input. Its reply names the conversation known so far:

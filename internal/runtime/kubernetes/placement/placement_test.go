@@ -282,6 +282,8 @@ type protocolExecutor struct {
 	// turnless makes the supervisor report a first visit with no native
 	// conversation once input is gated (ADR 0032).
 	turnless bool
+	// dialog is what an active supervisor says a stop would wait for.
+	dialog string
 	// pendingQuiesce makes the supervisor answer a quiesce with a turn
 	// still running: input stays gated and the harness keeps running.
 	pendingQuiesce bool
@@ -456,6 +458,10 @@ func (e *protocolExecutor) supervisor(ctx context.Context, namespace, pod string
 			return errors.New("lost completed-turn acknowledgement")
 		}
 	case string(harness.NativeStatus):
+		if e.dialog != "" {
+			return json.NewEncoder(output).Encode(harness.NativeReply{Op: harness.NativeStatus, State: e.state,
+				ThreadID: fixtureThread, Waiting: e.dialog})
+		}
 	default:
 		return errors.New("unexpected command")
 	}

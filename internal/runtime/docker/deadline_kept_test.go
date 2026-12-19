@@ -43,6 +43,9 @@ func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report
 			return nil, exitCoded(1)
 		}
 		if err != nil {
+			if !errors.Is(err, checkpoint.ErrStateRefused) {
+				t.Logf("the capture failed: %v", err)
+			}
 			return nil, exitCoded(checkpoint.CaptureExitCode(err))
 		}
 		return data, nil
@@ -260,5 +263,19 @@ func TestAHelperWithAnotherDeadlineIsRefused(t *testing.T) {
 	v.past()
 	if _, err := v.p.Stop(t.Context(), v.l, v.i); err == nil {
 		t.Fatal("captured through a container with another deadline")
+	}
+}
+
+// A visit whose agent ended, at its deadline or because the person quit it, has
+// nobody to ask: what was open in it never holds its stop.
+func TestAnEndedAgentHasNoOpenDialog(t *testing.T) {
+	t.Parallel()
+	v := newDeadlineVisit(t, harness.NativeClaude, false, `{"code":0,"cause":"exited","thread":"`+interrupted.Thread+`"}`)
+	v.f.dialog = "an open dialog to be closed"
+	if waiting, _ := v.p.OpenDialog(t.Context(), v.l, v.i); waiting != "" {
+		t.Fatalf("waits for %q", waiting)
+	}
+	if stopped := v.stop(t); stopped.Exit == nil || stopped.CheckpointDigest == "" {
+		t.Fatalf("stop: %+v", stopped)
 	}
 }
