@@ -76,7 +76,7 @@ func TestQuiesceNativeBindsObservedThreadBeforeCompletedTurn(t *testing.T) {
 		return nil, errors.New("unexpected operation")
 	}
 	bind := func(_ context.Context, observed string) error { bound = observed; return nil }
-	got, err := QuiesceNative(t.Context(), control, "", time.Now().Add(time.Minute), bind)
+	got, err := QuiesceNative(t.Context(), control, "", time.Now().Add(time.Minute), bind, nil)
 	if err != nil || got != thread || bound != thread {
 		t.Fatalf("thread=%q bound=%q error=%v", got, bound, err)
 	}
@@ -100,7 +100,7 @@ func TestQuiesceNativeSeparatesLostReplyFromRejectedTurn(t *testing.T) {
 		}
 		return nil, errors.New("connection reset")
 	}
-	if _, err := QuiesceNative(t.Context(), lost, thread, time.Now().Add(time.Minute), noBind); !errors.Is(err, ErrQuiesceUnacknowledged) {
+	if _, err := QuiesceNative(t.Context(), lost, thread, time.Now().Add(time.Minute), noBind, nil); !errors.Is(err, ErrQuiesceUnacknowledged) {
 		t.Fatalf("lost quiesce reply: %v", err)
 	}
 	rejected := func(_ context.Context, op NativeOp) ([]byte, error) {
@@ -112,7 +112,7 @@ func TestQuiesceNativeSeparatesLostReplyFromRejectedTurn(t *testing.T) {
 		}
 		return []byte(`{"op":"quiesce","state":"stopping","error":"no completed turn"}`), nil
 	}
-	_, err := QuiesceNative(t.Context(), rejected, thread, time.Now().Add(time.Minute), noBind)
+	_, err := QuiesceNative(t.Context(), rejected, thread, time.Now().Add(time.Minute), noBind, nil)
 	if err == nil || errors.Is(err, ErrQuiesceUnacknowledged) {
 		t.Fatalf("a rejected quiesce must not look like a lost reply: %v", err)
 	}
@@ -134,12 +134,12 @@ func TestQuiesceNativeStopsTurnlessFirstVisitWithoutBinding(t *testing.T) {
 		return nil, errors.New("unexpected operation")
 	}
 	bind := func(context.Context, string) error { return errors.New("turnless visit bound a thread") }
-	got, err := QuiesceNative(t.Context(), control, "", time.Now().Add(time.Minute), bind)
+	got, err := QuiesceNative(t.Context(), control, "", time.Now().Add(time.Minute), bind, nil)
 	if err != nil || got != "" {
 		t.Fatalf("thread=%q error=%v", got, err)
 	}
 	quiesce = `{"op":"quiesce","state":"stopped"}`
-	if _, err = QuiesceNative(t.Context(), control, "", time.Now().Add(time.Minute), bind); err == nil {
+	if _, err = QuiesceNative(t.Context(), control, "", time.Now().Add(time.Minute), bind, nil); err == nil {
 		t.Fatal("quiesce without a thread or turnless report accepted")
 	}
 }
@@ -163,20 +163,20 @@ func TestQuiesceNativeKeepsTheConversationTheVisitMovedTo(t *testing.T) {
 	}
 	bound := ""
 	bind := func(_ context.Context, observed string) error { bound = observed; return nil }
-	got, err := QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind)
+	got, err := QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind, nil)
 	if err != nil || got != moved || bound != moved {
 		t.Fatalf("thread=%q bound=%q error=%v", got, bound, err)
 	}
 	quiesced = resumed
-	if _, err = QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind); err == nil {
+	if _, err = QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind, nil); err == nil {
 		t.Fatal("quiesce reported another conversation than the one bound")
 	}
 	status = `"turnless":true`
-	if _, err = QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind); err == nil {
+	if _, err = QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind, nil); err == nil {
 		t.Fatal("a resumed visit was stopped without its conversation")
 	}
 	status = `"threadId":"../elsewhere"`
-	if _, err = QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind); err == nil {
+	if _, err = QuiesceNative(t.Context(), control, resumed, time.Now().Add(time.Minute), bind, nil); err == nil {
 		t.Fatal("a thread that is no UUID was accepted")
 	}
 }
@@ -193,11 +193,11 @@ func TestQuiesceNativeStopsAV032Image(t *testing.T) {
 		return fmt.Appendf(nil, `{"op":%q,"state":"stopping","threadId":%q}`, op, thread), nil
 	}
 	bind := func(context.Context, string) error { return errors.New("bound again") }
-	if _, err := QuiesceNative(t.Context(), control, thread, time.Now().Add(time.Minute), bind); !errors.Is(err, ErrNativeTurnPending) {
+	if _, err := QuiesceNative(t.Context(), control, thread, time.Now().Add(time.Minute), bind, nil); !errors.Is(err, ErrNativeTurnPending) {
 		t.Fatalf("during a turn: %v", err)
 	}
 	quiesced = `{"op":"quiesce","state":"stopped","threadId":"` + thread + `","turnId":"turn"}`
-	if got, err := QuiesceNative(t.Context(), control, thread, time.Now().Add(time.Minute), bind); err != nil || got != thread {
+	if got, err := QuiesceNative(t.Context(), control, thread, time.Now().Add(time.Minute), bind, nil); err != nil || got != thread {
 		t.Fatalf("after it: %q, %v", got, err)
 	}
 }
@@ -217,7 +217,7 @@ func TestQuiesceNativeReportsPendingTurn(t *testing.T) {
 		}
 		return nil, errors.New("unexpected operation")
 	}
-	_, err := QuiesceNative(t.Context(), control, thread, time.Now().Add(time.Minute), nil)
+	_, err := QuiesceNative(t.Context(), control, thread, time.Now().Add(time.Minute), nil, nil)
 	if !errors.Is(err, ErrNativeTurnPending) || !strings.Contains(err.Error(), "current Codex turn") {
 		t.Fatalf("pending quiesce: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestQuiesceNativeBoundsWhatItWaitsFor(t *testing.T) {
 			}
 			return json.Marshal(NativeReply{Op: op, State: NativeStopping, Waiting: test.in})
 		}
-		_, err := QuiesceNative(t.Context(), control, thread, time.Time{}, nil)
+		_, err := QuiesceNative(t.Context(), control, thread, time.Time{}, nil, nil)
 		if pending, ok := errors.AsType[*NativeTurnPending](err); !ok || pending.Waiting != test.want {
 			t.Errorf("%s: pending stop %v, want it to wait for %q", name, err, test.want)
 		}

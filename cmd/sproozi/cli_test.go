@@ -332,6 +332,24 @@ func TestStatusTextSaysWhatAnExitLost(t *testing.T) {
 	}
 }
 
+// A stop that could not save the work says so, and not that the agent failed.
+func TestStatusTextSaysWhatAGracefulStopLost(t *testing.T) {
+	exit := (*session.Exit)(nil).CouldNotSave()
+	s := home.Status{ID: uuid.NewString(), Harness: "codex", Phase: "retained", Placement: localName, Exit: exit}
+	var cluster bytes.Buffer
+	if err := (&options{out: &cluster}).printView("dev", work.View{ID: s.ID, Mode: work.ModeInteractive,
+		Harness: harness.NativeCodex, Phase: work.PhaseRetained, Exit: exit}); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{cmdStatus: statusText(cmdStatus, s, false),
+		cmdStop: statusText(cmdStop, s, false), "cluster": cluster.String()} {
+		if !strings.Contains(text, "could not be saved") || strings.Contains(text, "code 1") ||
+			strings.Contains(text, "its work is kept") {
+			t.Errorf("%s: %q", name, text)
+		}
+	}
+}
+
 // sessions prints a table, or one JSON document, naming this machine local.
 func TestSessionsListsThisMachineAsLocal(t *testing.T) {
 	id := uuid.NewString()

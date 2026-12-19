@@ -144,7 +144,7 @@ func statusText(action string, s home.Status, detached bool) string {
 			return fmt.Sprintf("Session %s had already stopped at its deadline.%s\n"+
 				"Continue it with: sproozi resume %s", id, left, short)
 		}
-		if s.Exit.Failed() {
+		if s.Exit.Failed() && !s.Exit.Stopped() {
 			return fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s%s\n"+
 				"Continue it with: sproozi resume %s    Delete it with: sproozi rm %s",
 				id, s.Exit.Code, exitOutput(s.Exit), left, short, short)
@@ -183,6 +183,8 @@ func statusText(action string, s home.Status, detached bool) string {
 			"and finishes it once the placement can", short, short)
 	case s.Exit != nil && s.Exit.Deadline:
 		text += "\nStopped    at its deadline (--max-duration, or maxDuration in config.json)"
+		text += fmt.Sprintf("\nContinue it with: sproozi resume %s", short)
+	case s.Exit.Stopped():
 		text += fmt.Sprintf("\nContinue it with: sproozi resume %s", short)
 	case s.Exit.Failed():
 		text += fmt.Sprintf("\nExited     code %d%s", s.Exit.Code, exitOutput(s.Exit))
@@ -273,7 +275,7 @@ func (q *options) printView(cluster string, v work.View) error {
 		text += "\nProblem    " + v.Problem
 	}
 	text += lostText(v.Exit)
-	if v.Exit.Failed() {
+	if v.Exit.Failed() && !v.Exit.Stopped() {
 		text += fmt.Sprintf("\nExited     code %d%s", v.Exit.Code, exitOutput(v.Exit))
 	}
 	if v.Result != "" {

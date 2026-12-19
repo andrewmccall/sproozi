@@ -336,8 +336,16 @@ func (h *ownerHandler) serveJSON(w http.ResponseWriter, r *http.Request, action 
 		writeOutcome(w, e)
 		return
 	}
+	encoded, e := json.Marshal(out)
+	if e == nil {
+		encoded, e = profile.ForClient(r, encoded)
+	}
+	if e != nil {
+		writeOutcome(w, e)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(out)
+	_, _ = w.Write(append(encoded, '\n'))
 }
 
 // detachedStop runs a stop, or a recovery that continues one, so that it goes

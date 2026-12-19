@@ -255,8 +255,11 @@ func (s *server) copilotSessions() (kept string, others []string) {
 		if one.open {
 			open[one.id] = true
 		}
-		if state, err := harness.ReadCopilotState(copilotHome, one.id, maxBytes); err == nil {
+		state, err := harness.ReadCopilotState(copilotHome, one.id, maxBytes)
+		if err == nil {
 			one.at, one.prompted = harness.CopilotPrompted(state, maxBytes)
+		} else if errors.Is(err, harness.ErrStateTooLarge) {
+			one.at, one.prompted = written, true
 		}
 		sessions = append(sessions, one)
 	}
@@ -327,6 +330,9 @@ var errCopilotElsewhere = errors.New("another open Copilot session has not ended
 func copilotIdle(ids []string, maxBytes int64) error {
 	for _, id := range ids {
 		state, err := harness.ReadCopilotState(copilotHome, id, maxBytes)
+		if cannotBeSaved(err) && harness.CopilotTailIdle(copilotHome, id, maxBytes) {
+			continue
+		}
 		if err != nil || !harness.CopilotIdle(state, maxBytes) {
 			return errCopilotElsewhere
 		}
@@ -357,11 +363,20 @@ func (s *server) observeCopilotTurn() (string, string, error) {
 	if id == "" || !settled {
 		return "", "", harness.ErrCopilotTurnIncomplete
 	}
+	var turn string
+	var completed bool
 	state, err := harness.ReadCopilotState(copilotHome, id, maxBytes)
-	if err != nil {
-		return "", "", err
+	if err == nil {
+		turn, completed, err = harness.EndedCopilotTurn(state, maxBytes)
 	}
-	turn, completed, err := harness.EndedCopilotTurn(state, maxBytes)
+	if cannotBeSaved(err) && harness.CopilotTailIdle(copilotHome, id, maxBytes) {
+		if othersErr := copilotIdle(others, maxBytes); othersErr != nil {
+			return "", "", othersErr
+		}
+		if written, statErr := copilotJournalWritten(id); statErr == nil && s.endsUnsaved(err, written) {
+			return id, "", nil
+		}
+	}
 	if err != nil {
 		return "", "", err
 	}

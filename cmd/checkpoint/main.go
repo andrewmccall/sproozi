@@ -6,10 +6,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime/debug"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -25,15 +28,32 @@ func (s *selections) Set(value string) error {
 	return nil
 }
 
+// memoryLimit is what a command's own heap may grow to before it is collected
+// harder. The placements give the helper 512 MiB by default, which must also
+// hold Git. It is soft, so a command that needs more still gets it.
+const memoryLimit = 256 << 20
+
 func main() {
+	debug.SetMemoryLimit(memoryLimit)
+	if len(os.Args) > 1 && os.Args[1] == captureStopped {
+		// The copy of Git's objects that a capture makes goes on the session's
+		// volume: the helper's /tmp holds only 16 MiB. Only a capture does this,
+		// because no agent is left then that could change the copy.
+		_ = os.Setenv("TMPDIR", filepath.Dir(helperTarget))
+	}
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, checkpoint.HelperFailurePrefix, err)
 		os.Exit(exitCode(os.Args[1:], err))
 	}
 }
 
-// captureStopped captures a fenced visit's checkpoint.
-const captureStopped = "capture-stopped"
+const (
+	// captureStopped captures a fenced visit's checkpoint.
+	captureStopped = "capture-stopped"
+	// checkStopped says, before a stop ends the harness, what captureStopped
+	// would find. An older helper fails it with 1, as any unknown command.
+	checkStopped = "check-stopped"
+)
 
 // exitCode is the code the helper ends with after err. Only capture-stopped
 // says why it failed (checkpoint.ExitStateRefused or ExitCaptureFailed),
@@ -79,6 +99,8 @@ func run(args []string, input io.Reader, output io.Writer) error {
 		return c.prepareWorkspace(ctx, input, output)
 	case captureStopped:
 		return c.capture(ctx, output)
+	case checkStopped:
+		return c.check(ctx, output)
 	case "restore":
 		return c.restore(ctx, input)
 	default:
@@ -92,6 +114,7 @@ type command struct {
 	limit                                          int64
 	timeout                                        time.Duration
 	ignored                                        selections
+	most                                           int64
 }
 
 func parseCommand(operation string, args []string) (command, error) {
@@ -105,16 +128,18 @@ func parseCommand(operation string, args []string) (command, error) {
 	target := flags.String("destination", "", "absent inert destination directory")
 	limit := flags.Int64("max-bytes", 64<<20, "maximum encoded checkpoint bytes")
 	timeout := flags.Duration("timeout", time.Minute, "maximum checkpoint operation duration")
+	most := flags.Int64("most-bytes", 0, "highest limit a person can set, for check-stopped")
 	var ignored selections
 	flags.Var(&ignored, "include-ignored", "individual ignored file explicitly selected for transfer; repeatable")
 	if err := flags.Parse(args); err != nil {
 		return command{}, err
 	}
-	if flags.NArg() != 0 || *limit <= 0 || *limit > 1<<30 || *timeout <= 0 || *timeout > 10*time.Minute {
+	if flags.NArg() != 0 || *limit <= 0 || *limit > 1<<30 || *timeout <= 0 || *timeout > 10*time.Minute ||
+		(operation == checkStopped) != (*most != 0) || *most < 0 || *most > 1<<30 {
 		return command{}, fmt.Errorf("invalid checkpoint limits or arguments")
 	}
 	return command{harness.NativeKind(*kind), *home, *repository, *thread, *instructions,
-		*target, *limit, *timeout, ignored}, nil
+		*target, *limit, *timeout, ignored, *most}, nil
 }
 
 func (c command) fixedDestination() bool {
@@ -164,6 +189,21 @@ func (c command) capture(ctx context.Context, output io.Writer) error {
 	}
 	_, err = io.Copy(output, bytes.NewReader(data))
 	return err
+}
+
+func (c command) check(ctx context.Context, output io.Writer) error {
+	if c.home == "" || c.repository == "" || c.thread == "" || c.target != "" || c.kind.Validate() != nil {
+		return fmt.Errorf("check requires source home, workspace and thread")
+	}
+	if err := requireRestored(); err != nil {
+		return err
+	}
+	fit, err := checkpoint.Check(ctx, checkpoint.Selection{Harness: c.kind, Home: c.home, Workspace: c.repository,
+		Thread: c.thread, IncludeIgnored: c.ignored, InstructionDigest: c.instructions}, c.limit, c.most)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(output).Encode(fit)
 }
 func (c command) restore(ctx context.Context, input io.Reader) error {
 	if c.target == "" || c.home != "" || c.repository != "" || c.thread != "" ||

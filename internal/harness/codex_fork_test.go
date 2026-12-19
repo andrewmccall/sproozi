@@ -249,7 +249,7 @@ func TestCodexLastTurn(t *testing.T) {
 	} {
 		home := testutil.PrivateDir(t)
 		writeRollout(t, home, codexForkPath(codexForkThread), codexForkOf(codexForkThread, nativeThread, 1, tc.rows))
-		_, running, err := CodexLastTurn(home, CodexRollout{Path: codexForkPath(codexForkThread)}, 1<<20)
+		_, running, _, err := CodexLastTurn(home, CodexRollout{Path: codexForkPath(codexForkThread)}, 1<<20)
 		if err != nil || running != tc.running {
 			t.Errorf("%s: %v, %v", name, running, err)
 		}
@@ -426,7 +426,7 @@ func TestCodexKeepsALongChainOfRollouts(t *testing.T) {
 		bytes int64
 	}{{previous, size - 1}, {299, size}} {
 		codexMaxBases = limit.bases
-		if _, err = CaptureCodexState(home, nativeThread, limit.bytes); !errors.Is(err, ErrCodexTooLarge) ||
+		if _, err = CaptureCodexState(home, nativeThread, limit.bytes); !errors.Is(err, ErrStateTooLarge) ||
 			!errors.Is(err, ErrStateRefused) {
 			t.Fatalf("over %+v: %v", limit, err)
 		}
@@ -449,7 +449,7 @@ func TestCodexSkippedRolloutsCountTowardsTheLimit(t *testing.T) {
 	if _, err := ReadCodexState(home, nativeThread, int64(len(base.Rollout))+4000); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadCodexState(home, nativeThread, int64(len(base.Rollout))+3999); !errors.Is(err, ErrCodexTooLarge) {
+	if _, err := ReadCodexState(home, nativeThread, int64(len(base.Rollout))+3999); !errors.Is(err, ErrStateTooLarge) {
 		t.Fatalf("over the limit: %v", err)
 	}
 }

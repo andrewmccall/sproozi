@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
@@ -38,6 +39,7 @@ func (c *Client) CallOwner(ctx context.Context, action string, input, output any
 	}
 	r.Header.Set(headerAuthorization, bearerPrefix+c.token)
 	r.Header.Set(headerContentType, jsonMedia)
+	r.Header.Set(knownFieldsHeader, strings.Join(laterFields, ","))
 	response, release, err := c.do(r, ownerWait(action))
 	if err != nil {
 		return fmt.Errorf("%s: %w", OwnerOutcomeMessage(CodeUnavailable),

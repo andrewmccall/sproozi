@@ -140,6 +140,12 @@ func (c *Client) do(req *http.Request, wait time.Duration) (*http.Response, func
 }
 
 func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (session.Incarnation, error) {
+	// The home's limit may be higher than the executor's. The session then
+	// stays stopped with its work at the home.
+	if size := int64(len(data)); size > c.maxCheckpoint {
+		return session.Incarnation{}, &session.StartRefused{Reason: fmt.Sprintf("the session holds %.1f MiB, but the cluster "+
+			"executor accepts at most %.1f MiB (its maxCheckpointBytes)", float64(size)/(1<<20), float64(c.maxCheckpoint)/(1<<20))}
+	}
 	if err := validateCheckpoint(data, l, l.CheckpointDigest, c.maxCheckpoint); err != nil {
 		return session.Incarnation{}, err
 	}
@@ -327,6 +333,7 @@ func (c *Client) call(ctx context.Context, action string, input request) (respon
 	}
 	req.Header.Set(headerAuthorization, bearerPrefix+c.token)
 	req.Header.Set(headerContentType, jsonMedia)
+	req.Header.Set(knownFieldsHeader, strings.Join(laterFields, ","))
 	r, release, err := c.do(req, c.wait(action))
 	if err != nil {
 		return response{}, err

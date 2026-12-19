@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/andrewmccall/sproozi/internal/privatefs"
 )
 
 // Bounds of the list a stop's capture keeps of the entries it left out. The
@@ -90,6 +94,36 @@ func (o *Omissions) leaveOut(err error) error {
 // history or index, fails as Capture does.
 func CaptureStopped(ctx context.Context, root string, selectedIgnored []string, maxBytes int64) ([]byte, error) {
 	return capture(ctx, root, selectedIgnored, "", maxBytes, &Omissions{})
+}
+
+// MeasureStopped is about how many bytes CaptureStopped would save. It copies no
+// Git objects, so it needs no room for them. It counts objects that a capture
+// leaves out because nothing refers to them.
+func MeasureStopped(ctx context.Context, root string, selectedIgnored []string, maxBytes int64) (int64, error) {
+	if err := ValidateIgnoredPaths(selectedIgnored); err != nil {
+		return 0, err
+	}
+	scratch, err := privatefs.TempDir("", "sproozi-workspace-measure-")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	g, repo := gitRunner{home: scratch, limit: maxBytes}, filepath.Join(scratch, "repo")
+	if err = os.Mkdir(repo, 0o700); err != nil {
+		return 0, err
+	}
+	if _, err = g.run(ctx, repo, "init", "--quiet", "--template="); err != nil {
+		return 0, err
+	}
+	git, err := copyGit(root, repo, maxBytes, false)
+	if err != nil {
+		return 0, err
+	}
+	run := func(a ...string) ([]byte, error) {
+		return g.run(ctx, scratch, append([]string{"--git-dir=" + filepath.Join(repo, ".git"), "--work-tree=" + root}, a...)...)
+	}
+	_, _, files, err := captureWorkingFiles(run, root, selectedIgnored, maxBytes, &Omissions{})
+	return git + files, err
 }
 
 // Omitted reads the entries a stop's capture left out of a validated

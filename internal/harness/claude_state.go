@@ -87,8 +87,11 @@ func CaptureClaudeState(home, workspace, threadID string, maxBytes int64) (Claud
 	if err != nil {
 		return ClaudeState{}, stateFileError(err)
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxBytes {
-		return ClaudeState{}, refusedState(errors.New("unsafe or oversized Claude transcript"))
+	if !info.Mode().IsRegular() {
+		return ClaudeState{}, refusedState(errors.New("unsafe Claude transcript"))
+	}
+	if info.Size() > maxBytes {
+		return ClaudeState{}, refusedState(ErrStateTooLarge)
 	}
 	file, err := os.Open(name)
 	if err != nil {
@@ -345,7 +348,7 @@ func claudeBlocks(row journalRow) []claudeBlock {
 func (c *claudeRows) accept(line []byte, id string) error {
 	var row journalRow
 	if err := json.Unmarshal(line, &row); err != nil {
-		return errors.New("malformed Claude transcript")
+		return refusedState(errors.New("malformed Claude transcript"))
 	}
 	// A subagent's messages are not the conversation's.
 	if row.flag("isSidechain") {
@@ -355,7 +358,7 @@ func (c *claudeRows) accept(line []byte, id string) error {
 	switch kind {
 	case claudeUser, claudeAssistant:
 		if row.text("sessionId") != id {
-			return errors.New("foreign Claude transcript")
+			return refusedState(errors.New("foreign Claude transcript"))
 		}
 	}
 	switch kind {

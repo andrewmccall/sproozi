@@ -78,6 +78,11 @@ type NativeReply struct {
 // passes the stop reports what it waits for instead of waiting silently.
 const NativeQuiesceWait = 2 * time.Minute
 
+// NativeCheckWait bounds the check, before a stop ends the harness, that its
+// work can be saved. The sandbox controls what is checked, so a check that
+// takes longer is left out.
+const NativeCheckWait = 30 * time.Second
+
 // The supervisor's other bounds on a graceful stop, which a placement's own
 // bounds must cover (ADR 0035): the wait for the harness to exit after its
 // quit, the wait after killing one that did not, and how long a stopped
@@ -204,6 +209,9 @@ var ErrQuiesceUnacknowledged = errors.New("native quiesce reply unavailable")
 // a conversation in the visit's own home, and grants nothing. The returned
 // thread is the bound native UUID.
 //
+// ready, which may be nil, hears that conversation once it is bound, while the
+// harness still runs. Its error leaves the harness running and is returned.
+//
 // A first visit whose supervisor reports it turnless has no conversation to
 // bind or keep: quiesce stops its harness and QuiesceNative returns an empty
 // thread with no error. Only that outcome returns an empty thread.
@@ -211,7 +219,7 @@ var ErrQuiesceUnacknowledged = errors.New("native quiesce reply unavailable")
 // Gateway access stays open throughout so the admitted turn and its tools can
 // finish. Revocation, physical fencing and accounting remain backend steps.
 func QuiesceNative(ctx context.Context, control NativeControl, thread string, executionDeadline time.Time,
-	bind func(context.Context, string) error) (string, error) {
+	bind, ready func(context.Context, string) error) (string, error) {
 	output, err := control(ctx, NativeGate)
 	if err != nil {
 		return "", err
@@ -233,6 +241,11 @@ func QuiesceNative(ctx context.Context, control NativeControl, thread string, ex
 		}
 	}
 	thread = observed
+	if ready != nil && thread != "" {
+		if err = ready(ctx, thread); err != nil {
+			return thread, err
+		}
+	}
 	output, err = control(ctx, NativeQuiesce)
 	if err != nil {
 		return thread, fmt.Errorf("%w: %w", ErrQuiesceUnacknowledged, err)

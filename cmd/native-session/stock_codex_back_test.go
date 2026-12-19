@@ -70,6 +70,9 @@ func TestStockCodexStopsAfterGoingBack(t *testing.T) {
 					t.Errorf("the resumed model request has %s: %v, want %v", word, !want, want)
 				}
 			}
+			if t.Failed() {
+				c.logRollouts(t, homes[0], thread)
+			}
 			// Back again, in the resumed visit.
 			c.goBack(t, resumed)
 			c.turnOver(t, resumed, stockWord("FIVE"))
@@ -208,6 +211,22 @@ func goBackOften(t *testing.T, binary string, options []string, home, thread str
 }
 
 func stockWord(word string) string { return "remember heron-" + word + "-415." }
+
+// logRollouts shows what each rollout in home holds, to tell a wrong choice by
+// the stop from keys that the client took differently.
+func (c stockSession) logRollouts(t *testing.T, home, kept string) {
+	t.Helper()
+	names, _ := filepath.Glob(filepath.Join(home, c.journals))
+	for _, name := range names {
+		data, _ := os.ReadFile(name)
+		first, _, _ := strings.Cut(string(data), "\n")
+		var words []string
+		for _, word := range []string{"ONE", "TWO", "THREE", "FOUR"} {
+			words = append(words, fmt.Sprintf("%s:%d", word, strings.Count(string(data), stockWord(word))))
+		}
+		t.Logf("kept %s; %s %v\n%.700s", kept, filepath.Base(name), words, first)
+	}
+}
 
 // goBack takes back the last prompt, and clears it from the composer.
 func (c stockSession) goBack(t *testing.T, v stockVisit) {

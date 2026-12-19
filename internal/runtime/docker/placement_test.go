@@ -83,6 +83,9 @@ type fakeDocker struct {
 	// captureExit makes the capture helper end with that code;
 	// captureFrom runs the helper's capture on a fixture state instead.
 	captureExit int
+	// needs is how large a checkpoint of the visit's work is, 0 for one that
+	// any limit saves.
+	needs int64
 	// cliFails makes the docker CLI itself fail the capture with code 1.
 	cliFails bool
 	// failLogs makes reading a container\'s output fail.
@@ -341,6 +344,59 @@ func (f *fakeDocker) quiesce(ctx context.Context, c *fakeContainer, op string) (
 	return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: cmp.Or(f.moved, fixtureThread)})
 }
 
+// fit is the helper's answer for work that needs f.needs bytes under the limits
+// in args.
+func (f *fakeDocker) fit(args []string) checkpoint.Fit {
+	limit := func(flag string) int64 {
+		at := slices.Index(args, flag)
+		if at < 0 {
+			return 0
+		}
+		n, _ := strconv.ParseInt(args[at+1], 10, 64)
+		return n
+	}
+	switch {
+	case f.needs <= limit("--max-bytes"):
+		return checkpoint.FitSaves
+	case f.needs <= limit("--most-bytes"):
+		return checkpoint.FitOverLimit
+	}
+	return checkpoint.FitTooLarge
+}
+
+func (f *fakeDocker) helperCommand(ctx context.Context, c *fakeContainer, op string, args []string, input []byte) ([]byte, error) {
+	switch op {
+	case prepareCommand, "prepare-workspace":
+		return json.Marshal(map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256(input)), "bytes": len(input)})
+	case "check-stopped":
+		return json.Marshal(f.fit(args))
+	case "capture-stopped":
+		if f.fit(args) != checkpoint.FitSaves {
+			return nil, exitCoded(checkpoint.ExitStateRefused)
+		}
+		if f.failCapture {
+			return nil, errors.New("capture failed")
+		}
+		if f.cliFails {
+			return nil, cliFailure{}
+		}
+		if f.captureExit != 0 {
+			return nil, exitCoded(f.captureExit)
+		}
+		if f.captureFrom != nil {
+			data, err := f.captureFrom(ctx)
+			if err != nil {
+				return nil, exitCoded(checkpoint.CaptureExitCode(err))
+			}
+			return data, nil
+		}
+		return f.capture, nil
+	case "finish":
+		return nil, f.finish(c)
+	}
+	return nil, errors.New("unexpected helper command")
+}
+
 func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byte) ([]byte, error) {
 	c := f.containers[args[2]]
 	if c == nil || !c.State.Running {
@@ -351,30 +407,7 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		return nil, nil
 	}
 	if args[3] == checkpointCommandPath {
-		switch op {
-		case prepareCommand, "prepare-workspace":
-			return json.Marshal(map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256(input)), "bytes": len(input)})
-		case "capture-stopped":
-			if f.failCapture {
-				return nil, errors.New("capture failed")
-			}
-			if f.cliFails {
-				return nil, cliFailure{}
-			}
-			if f.captureExit != 0 {
-				return nil, exitCoded(f.captureExit)
-			}
-			if f.captureFrom != nil {
-				data, err := f.captureFrom(ctx)
-				if err != nil {
-					return nil, exitCoded(checkpoint.CaptureExitCode(err))
-				}
-				return data, nil
-			}
-			return f.capture, nil
-		case "finish":
-			return nil, f.finish(c)
-		}
+		return f.helperCommand(ctx, c, op, args, input)
 	}
 	switch op {
 	case "configure":

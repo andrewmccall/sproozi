@@ -620,9 +620,9 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 	// completion, such as Codex, reported a completed conversation that
 	// validates; otherwise the session keeps its previous one.
 	if proves := harness.ProvesCompletion(r.Launch.Harness); r.needsCapture(proves) {
-		// An exited harness whose captured state does not validate keeps
-		// what the visit started from, and the discard is logged; any other
-		// failure fails the stop, and its retry captures again.
+		// A captured state that does not validate keeps what the visit
+		// started from, and the discard is logged; any other failure fails
+		// the stop, and its retry captures again.
 		if err = p.capture(ctx, &r); err != nil {
 			_, onFailure := r.kept(proves)
 			if !session.FallsBack(ctx, err, onFailure) {
@@ -631,8 +631,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 			p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s it started from: %v",
 				r.Launch.AllocationID, r.Launch.ExecutionID, map[session.Kept]string{session.KeptInput: "checkpoint",
 					session.KeptWorkspace: "workspace"}[onFailure], err)
-			// Only an exited visit falls back.
-			r.Exited.Lost = session.LostAll
+			r.Exited = r.Exited.CouldNotSave()
 		}
 	}
 	if err = p.commit(&r, evStopped); err != nil {
@@ -959,7 +958,8 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 			return p.save(*r)
 		}
 		var thread string
-		thread, err = harness.QuiesceNative(ctx, control, r.thread(), r.Launch.Deadline, bind)
+		thread, err = harness.QuiesceNative(ctx, control, r.thread(), r.Launch.Deadline, bind,
+			func(ctx context.Context, thread string) error { return p.checkFits(ctx, *r, thread) })
 		if errors.Is(err, harness.ErrQuiesceUnacknowledged) && harness.ProvesCompletion(r.Launch.Harness) &&
 			p.agentStops(ctx, *r.Agent) {
 			// A lost Codex reply is resolved by the actual stopped container.
@@ -980,6 +980,23 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 	}
 	r.NativeQuiet = true
 	return p.save(*r)
+}
+
+// overLimit is what a stop waits for when only a higher limit saves the work.
+const overLimit = "a higher local.maxCheckpointBytes (64 MiB at most): change config.json, run sproozi service stop " +
+	"--leave-running and sproozi service start, then stop again"
+
+// checkFits holds the stop of a harness that still runs when the work is larger
+// than the limit and a higher one would save it.
+func (p *Placement) checkFits(ctx context.Context, r placementRecord, thread string) error {
+	return session.HoldOverLimit(ctx, r.Launch, overLimit, func(ctx context.Context) (checkpoint.Fit, error) {
+		fit, err := p.engine.CheckCheckpoint(ctx, *r.Helper, p.config.Harness, thread, r.Launch.IncludeIgnored,
+			p.config.InstructionDigest, p.config.MaxCheckpointBytes, session.MaxRaisedCheckpointBytes)
+		if err != nil || fit != checkpoint.FitSaves {
+			p.logf("Checked whether visit %s of execution %s can be saved: %s %v", r.Launch.AllocationID, r.Launch.ExecutionID, fit, err)
+		}
+		return fit, err
+	})
 }
 
 // recordExit keeps what the supervisor reported when its harness ended
@@ -1068,16 +1085,16 @@ func (p *Placement) agentStops(ctx context.Context, agent Instance) bool {
 // code fail the stop, and its retry captures again. Code 1 is what a helper
 // image older than the codes returns for every failure, which cannot be told
 // apart: this placement keeps what it did before the codes and treats it as a
-// refusal, so an exited visit still finishes its stop keeping what it started
+// refusal after an exit, so an exited visit still finishes its stop keeping what it started
 // from, and a newer image says which it is. The docker CLI also exits 1 for
 // its own failures, so code 1 counts as the helper's only when the error
 // carries the helper's own failure line from its standard error; any other
 // code 1 fails the stop. The legacy mapping goes once images older than the
 // codes are no longer supported.
-func captureFailure(err error) error {
+func captureFailure(err error, harnessExited bool) error {
 	code, exited := checkpoint.HelperExitCode(err)
-	legacy := exited && code == 1 && strings.Contains(err.Error(), checkpoint.HelperFailurePrefix)
-	if exited && code == checkpoint.ExitStateRefused || legacy {
+	legacy := harnessExited && exited && code == 1 && strings.Contains(err.Error(), checkpoint.HelperFailurePrefix)
+	if errors.Is(err, checkpoint.ErrStateRefused) || exited && code == checkpoint.ExitStateRefused || legacy {
 		return fmt.Errorf("%w: %w", session.ErrUncapturable, err)
 	}
 	return err
@@ -1088,9 +1105,11 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	if err := p.engine.VerifyManaged(ctx, *r.Helper, p.spec(*r, roleHelper)); err != nil {
 		return err
 	}
-	data, err := p.engine.CaptureCheckpoint(ctx, *r.Helper, p.config.Harness, r.thread(), r.Launch.IncludeIgnored, p.config.MaxCheckpointBytes)
+	data, err := checkpoint.CaptureTwice(func() ([]byte, error) {
+		return p.engine.CaptureCheckpoint(ctx, *r.Helper, p.config.Harness, r.thread(), r.Launch.IncludeIgnored, p.config.MaxCheckpointBytes)
+	})
 	if err != nil {
-		return captureFailure(err)
+		return captureFailure(err, r.Exited != nil)
 	}
 	// What came back is the fenced state's checkpoint: a failure of these
 	// checks is the state's, and capturing again finds the same.

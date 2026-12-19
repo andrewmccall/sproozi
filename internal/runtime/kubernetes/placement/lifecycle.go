@@ -692,7 +692,8 @@ func (p *Placement) quietSource(ctx context.Context, local retained, r registry.
 			local, r, err = p.bindThread(ctx, local, r, thread)
 			return err
 		}
-		thread, err := harness.QuiesceNative(ctx, p.native(pod), local.thread(r), local.Launch.Deadline, bind)
+		thread, err := harness.QuiesceNative(ctx, p.native(pod), local.thread(r), local.Launch.Deadline, bind,
+			func(ctx context.Context, thread string) error { return p.checkFits(ctx, local, pod, thread) })
 		switch {
 		case err == nil:
 			// Only a turnless first visit quiesces without a bound thread;
@@ -864,20 +865,49 @@ func (p *Placement) native(pod *corev1.Pod) harness.NativeControl {
 	}
 }
 
+// captureCommand runs the helper's capture, or its check, of the visit's work.
+func (p *Placement) captureCommand(ctx context.Context, l session.Launch, pod *corev1.Pod, thread string, maxOutput int64, command string, options ...string) ([]byte, error) {
+	directory, err := harness.NativeDirectory(l.Harness)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{helperPath, command, "--harness", string(l.Harness), "--home", "/workspace/session/" + directory, "--workspace", "/workspace/session/workspace", "--thread", thread, "--instruction-digest", l.InstructionDigest, "--max-bytes", strconv.FormatInt(p.config.MaxCheckpointBytes, 10)}
+	args = append(args, options...)
+	for _, name := range l.IncludeIgnored {
+		args = append(args, "--include-ignored", name)
+	}
+	return p.control(ctx, pod, runtimekube.CaptureContainer, args, nil, maxOutput)
+}
+
+// overLimit is what a stop waits for when only a higher limit saves the work.
+const overLimit = "a higher maxCheckpointBytes in the cluster executor's configuration: ask the administrator to " +
+	"raise it and restart the executor, then stop again"
+
+// checkFits holds the stop of a harness that still runs when the work is larger
+// than the limit and a higher one would save it, as the Docker placement does.
+func (p *Placement) checkFits(ctx context.Context, local retained, pod *corev1.Pod, thread string) error {
+	return session.HoldOverLimit(ctx, local.Launch, overLimit, func(ctx context.Context) (checkpoint.Fit, error) {
+		data, err := p.captureCommand(ctx, local.Launch, pod, thread, 1<<10, helperCheck,
+			"--most-bytes", strconv.FormatInt(session.MaxRaisedCheckpointBytes, 10))
+		var fit checkpoint.Fit
+		if err == nil {
+			fit, err = checkpoint.ParseFit(data)
+		}
+		if err != nil || fit != checkpoint.FitSaves {
+			p.logf("Checked whether visit %s of execution %s can be saved: %s %v", local.Launch.AllocationID, local.Launch.ExecutionID, fit, err)
+		}
+		return fit, err
+	})
+}
+
 func (p *Placement) capture(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) (retained, error) {
 	if local.OutputDigest != "" {
 		return local, nil
 	}
 	l, thread := local.Launch, local.thread(r)
-	directory, err := harness.NativeDirectory(l.Harness)
-	if err != nil {
-		return local, err
-	}
-	args := []string{helperPath, helperCapture, "--harness", string(l.Harness), "--home", "/workspace/session/" + directory, "--workspace", "/workspace/session/workspace", "--thread", thread, "--instruction-digest", l.InstructionDigest, "--max-bytes", strconv.FormatInt(p.config.MaxCheckpointBytes, 10)}
-	for _, name := range l.IncludeIgnored {
-		args = append(args, "--include-ignored", name)
-	}
-	data, err := p.control(ctx, pod, runtimekube.CaptureContainer, args, nil, p.config.MaxCheckpointBytes)
+	data, err := checkpoint.CaptureTwice(func() ([]byte, error) {
+		return p.captureCommand(ctx, l, pod, thread, p.config.MaxCheckpointBytes, helperCapture)
+	})
 	if err != nil {
 		return local, captureFailure(err)
 	}
@@ -908,7 +938,8 @@ func (p *Placement) capture(ctx context.Context, local retained, r registry.Reco
 // older than the codes are no longer supported.
 func captureFailure(err error) error {
 	var failed *commandFailed
-	if errors.As(err, &failed) && failed.exited && failed.code == checkpoint.ExitStateRefused {
+	if errors.Is(err, checkpoint.ErrStateRefused) ||
+		errors.As(err, &failed) && failed.exited && failed.code == checkpoint.ExitStateRefused {
 		return fmt.Errorf("%w: the capture helper refused the stopped state", session.ErrUncapturable)
 	}
 	return err
@@ -939,8 +970,7 @@ func (p *Placement) keep(ctx context.Context, local retained, r registry.Record,
 		p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s it started from: %v",
 			local.Launch.AllocationID, local.Launch.ExecutionID, map[session.Kept]string{session.KeptInput: "checkpoint",
 				session.KeptWorkspace: "workspace"}[onFailure], err)
-		// Only an exited visit falls back.
-		local.Exited.Lost = session.LostAll
+		local.Exited = local.Exited.CouldNotSave()
 		if err = p.save(local, &r); err != nil {
 			return local, err
 		}

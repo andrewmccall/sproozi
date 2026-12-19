@@ -17,6 +17,10 @@ import (
 // succeed when repeated (ADR 0083).
 var ErrStateRefused = errors.New("stopped native state refused")
 
+// ErrStateTooLarge is the refusal of a conversation larger than a checkpoint
+// may hold.
+var ErrStateTooLarge = errors.New("native state exceeds checkpoint limit")
+
 // stateFileError classifies a failure to reach or read a file or directory
 // in the stopped native home. The agent owns that home and can delete its
 // conversation file, remove its permissions or replace it with another kind

@@ -118,13 +118,31 @@ func OpenPlacement(dir string, engine *Engine, cfg PlacementConfig, authority Au
 	if os.IsNotExist(err) {
 		err = p.write(placementConfigFile, encoded)
 	} else if err == nil && !bytes.Equal(existing, encoded) {
-		err = p.reconfigure(existing, encoded)
+		if kept, ok := onlyStorageRaised(existing, cfg); ok {
+			p.digest = fmt.Sprintf("%x", sha256.Sum256(kept))
+		} else {
+			err = p.reconfigure(existing, encoded)
+		}
 	}
 	if err != nil {
 		_ = p.Close()
 		return nil, err
 	}
 	return p, nil
+}
+
+// onlyStorageRaised reports settings that differ from the existing ones only in
+// how much is stored: a higher checkpoint limit, or another retention limit.
+// No container was made with either, so live executions go on under them. The
+// records stay bound to the existing settings, whose encoding it returns.
+func onlyStorageRaised(existing []byte, cfg PlacementConfig) ([]byte, bool) {
+	var before PlacementConfig
+	if json.Unmarshal(existing, &before) != nil || cfg.MaxCheckpointBytes < before.MaxCheckpointBytes {
+		return nil, false
+	}
+	cfg.MaxCheckpointBytes, cfg.RetainedBytes = before.MaxCheckpointBytes, before.RetainedBytes
+	encoded, err := json.Marshal(cfg)
+	return existing, err == nil && bytes.Equal(existing, encoded)
 }
 
 // reconfigure accepts changed settings only while no live execution record

@@ -76,7 +76,11 @@ func connect(ctx context.Context, e Executor) (*profile.Client, time.Time, error
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	connection, err := cluster.connection(ctx, e.MaxCheckpointBytes)
+	return cluster.connect(ctx, e)
+}
+
+func (c *cluster) connect(ctx context.Context, e Executor) (*profile.Client, time.Time, error) {
+	connection, err := c.connection(ctx, e.MaxCheckpointBytes)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -87,16 +91,25 @@ func connect(ctx context.Context, e Executor) (*profile.Client, time.Time, error
 	d, err := client.Describe(ctx)
 	if err != nil {
 		client.Close()
-		return nil, time.Time{}, cluster.describeProblem(err)
+		return nil, time.Time{}, c.describeProblem(err)
 	}
-	if d.Placement != e.Name || d.Harness != e.Harness || d.MaxCheckpointBytes != e.MaxCheckpointBytes {
+	if d.Placement == e.Name && d.Harness == e.Harness && d.MaxCheckpointBytes != e.MaxCheckpointBytes {
+		// The administrator changed the limit: go on with the one it has now.
+		client.Close()
+		connection.MaxCheckpointBytes = d.MaxCheckpointBytes
+		if client, err = profile.Connect(connection); err != nil {
+			return nil, time.Time{}, err
+		}
+		return client, c.expires, nil
+	}
+	if d.Placement != e.Name || d.Harness != e.Harness {
 		client.Close()
 		return nil, time.Time{}, fmt.Errorf("the cluster executor reached by %s now describes itself as %q (%s, checkpoints up to %d bytes), "+
-			"but home recorded %q (%s, %d bytes); it is not the executor this session used. Restore it, or select "+
+			"but home recorded %q (%s); it is not the executor this session used. Restore it, or select "+
 			"the right context and namespace", e.Selection, d.Placement, d.Harness, d.MaxCheckpointBytes,
-			e.Name, e.Harness, e.MaxCheckpointBytes)
+			e.Name, e.Harness)
 	}
-	return client, cluster.expires, nil
+	return client, c.expires, nil
 }
 
 func (c *Client) client(ctx context.Context) (*profile.Client, error) {

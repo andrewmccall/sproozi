@@ -137,3 +137,24 @@ func TestClientPassesTurnPendingThrough(t *testing.T) {
 		t.Fatal("a stop still waiting for the turn dropped the connection")
 	}
 }
+
+// An administrator can raise or lower the executor's limit after home recorded
+// it. Home goes on with the one the executor has now.
+func TestConnectTakesAChangedCheckpointLimit(t *testing.T) {
+	s := startExecutor(t)
+	c, _, _ := testCluster(t, s, true, publishedObjects(s.caPEM)...)
+	e, err := c.discover(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.MaxCheckpointBytes /= 2
+	client, _, err := c.connect(t.Context(), e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+	e.Name = "another"
+	if _, _, err = c.connect(t.Context(), e); err == nil || !strings.Contains(err.Error(), "not the executor this session used") {
+		t.Fatalf("another executor: %v", err)
+	}
+}

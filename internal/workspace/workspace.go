@@ -348,7 +348,7 @@ func capture(ctx context.Context, root string, selectedIgnored []string, exclude
 	if _, err = g.run(ctx, repo, "init", "--quiet", "--template=", "--object-format="+format); err != nil {
 		return nil, err
 	}
-	if err = copyGit(root, repo, maxBytes); err != nil {
+	if _, err = copyGit(root, repo, maxBytes, true); err != nil {
 		return nil, err
 	}
 	args := []string{"--git-dir=" + filepath.Join(repo, ".git"), "--work-tree=" + root}
@@ -414,13 +414,16 @@ func splitZero(b []byte) []string {
 	}
 	return strings.Split(s, "\x00")
 }
-func copyGit(root, repo string, max int64) error {
+
+// copyGit copies what a capture reads of Git's metadata, and returns its size.
+// Without objects it only counts those.
+func copyGit(root, repo string, max int64, objects bool) (int64, error) {
 	gitRoot := filepath.Join(root, ".git")
 	for _, name := range []string{"shallow", "commondir", "objects/info/alternates", "objects/info/http-alternates"} {
 		if _, err := os.Lstat(filepath.Join(gitRoot, name)); err == nil {
-			return fmt.Errorf("workspace: unsupported Git layout: %s", name)
+			return 0, fmt.Errorf("workspace: unsupported Git layout: %s", name)
 		} else if !os.IsNotExist(err) {
-			return err
+			return 0, err
 		}
 	}
 	size := int64(0)
@@ -430,7 +433,7 @@ func copyGit(root, repo string, max int64) error {
 		if _, err := os.Lstat(src); os.IsNotExist(err) {
 			continue
 		} else if err != nil {
-			return err
+			return 0, err
 		}
 		if err := filepath.WalkDir(src, func(p string, d os.DirEntry, e error) error {
 			if e != nil {
@@ -455,6 +458,10 @@ func copyGit(root, repo string, max int64) error {
 			if d.IsDir() {
 				return os.MkdirAll(dst, 0700)
 			}
+			if !objects && (rel == "objects" || strings.HasPrefix(rel, "objects"+string(filepath.Separator))) {
+				size += info.Size()
+				return nil
+			}
 			b, e := readBounded(p, max-size)
 			if e != nil {
 				return e
@@ -465,17 +472,17 @@ func copyGit(root, repo string, max int64) error {
 			}
 			return os.WriteFile(dst, b, 0600)
 		}); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	shared, err := filepath.Glob(filepath.Join(gitRoot, "sharedindex.*"))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if len(shared) > 0 {
-		return errors.New("workspace: split index unsupported")
+		return 0, errors.New("workspace: split index unsupported")
 	}
-	return nil
+	return size, nil
 }
 func checkTree(ctx context.Context, g gitRunner, repo, tree string) error {
 	out, err := g.run(ctx, repo, "ls-tree", "-rz", tree)

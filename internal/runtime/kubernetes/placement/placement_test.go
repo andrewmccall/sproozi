@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -290,6 +291,9 @@ type protocolExecutor struct {
 	captureInvalid bool
 	captures       int
 	captureArgs    []string
+	// needs is how large a checkpoint of the visit's work is, 0 for one that
+	// any limit saves.
+	needs int64
 	// finishOutcome, when set, carries out finish in place of the helper
 	// ending with code 0 and the exec reporting success: it changes the Pod
 	// as the helper's end would and returns what the exec reports.
@@ -327,6 +331,26 @@ func (e *protocolExecutor) Execute(ctx context.Context, namespace, pod, containe
 	return e.supervisor(ctx, namespace, pod, args, output)
 }
 
+// fit is the helper's answer for work that needs e.needs bytes under the limits
+// in args.
+func (e *protocolExecutor) fit(args []string) checkpoint.Fit {
+	limit := func(flag string) int64 {
+		at := slices.Index(args, flag)
+		if at < 0 {
+			return 0
+		}
+		n, _ := strconv.ParseInt(args[at+1], 10, 64)
+		return n
+	}
+	switch {
+	case e.needs <= limit("--max-bytes"):
+		return checkpoint.FitSaves
+	case e.needs <= limit("--most-bytes"):
+		return checkpoint.FitOverLimit
+	}
+	return checkpoint.FitTooLarge
+}
+
 // helper answers the fixed capture helper's commands, and reports false for
 // any other command.
 func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, args []string, input io.Reader, output io.Writer) (bool, error) {
@@ -346,9 +370,14 @@ func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, ar
 			return true, errors.New("invalid input")
 		}
 		return true, json.NewEncoder(output).Encode(e.meta)
+	case helperCheck:
+		return true, json.NewEncoder(output).Encode(e.fit(args))
 	case helperCapture:
 		e.captureArgs = append([]string(nil), args...)
 		e.captures++
+		if e.fit(args) != checkpoint.FitSaves {
+			return true, exitStatus(checkpoint.ExitStateRefused)
+		}
 		if e.captureErr != nil {
 			return true, e.captureErr
 		}
@@ -526,7 +555,7 @@ func TestMoveStopWaitsForNativeTurnBeforeGatewayRevocationAndSeal(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "gate status quiesce seal capture-stopped finish"
+	want := "gate status check-stopped quiesce seal capture-stopped finish"
 	if strings.Join(events, " ") != want || s.Receipt.Usage["model.inference"].Units != 2 {
 		t.Fatalf("stop order/turn usage: %v %+v", events, s.Receipt)
 	}
@@ -704,7 +733,7 @@ func TestStoppingRetryReusesDurableQuietHandoffAfterCaptureFailure(t *testing.T)
 	if err != nil || !s.ActualStopped {
 		t.Fatalf("same stopped writer recovery: %+v %v", s, err)
 	}
-	want := "gate status quiesce capture-stopped capture-stopped finish"
+	want := "gate status check-stopped quiesce capture-stopped capture-stopped finish"
 	if strings.Join(commands, " ") != want {
 		t.Fatalf("retry reopened native execution: %v", commands)
 	}

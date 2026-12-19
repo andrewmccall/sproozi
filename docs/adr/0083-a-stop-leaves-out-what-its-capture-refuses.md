@@ -78,7 +78,7 @@ that applies to (rule 2).
 
 | Inputs | Kept | Stopped state refused | Any other capture failure |
 | --- | --- | --- | --- |
-| Not exited, not turnless | Captured checkpoint | The stop fails | The stop fails |
+| Not exited, not turnless | Captured checkpoint | What it started from | The stop fails |
 | Turnless (a first visit) | What it started from | No capture | No capture |
 | Exited, state proves completion, with a conversation | Captured checkpoint | What it started from | The stop fails |
 | Exited, state does not prove completion | What it started from | No capture | No capture |
@@ -87,6 +87,49 @@ that applies to (rule 2).
 When a refused state falls back, the exit records that the visit's work is lost
 (`exit.lost`), and `stop` and `status` say so. Added 2026-12-19: before, only the
 service's log did.
+
+Corrected 2026-12-19: a refused state first failed a graceful stop. The agent
+had quit by then, so every repeat was refused too and only `cancel`, which
+discards the session, ended it. Such a stop now keeps what the visit started
+from, as after an exit. It has no exit of the harness's own, so it gets one with
+code 1, `exit.lost` and no cause (`Exit.CouldNotSave`), which older clients show
+as a failure rather than as work that was kept.
+
+### 1a. The work is checked before the agent is ended
+
+A graceful stop can do better than report a loss. Once the turn has ended, and
+before it asks the agent to quit, the placement runs the helper's
+`check-stopped`. That is the capture's own code under the same
+`maxCheckpointBytes`, and says one of:
+
+| Answer | Meaning | The stop |
+| --- | --- | --- |
+| `saves` | A capture would save it. | Goes on. |
+| `over_limit` | Only a higher limit, up to 64 MiB, would save it. | Waits, with the agent running, and says which setting to raise. The next stop under the higher limit saves the work. |
+| `too_large` | No limit a person can set would save it. | Goes on, and reports the loss. |
+| `damaged` | The conversation does not validate. | Goes on, and reports the loss. |
+
+The sandbox controls what is checked, so the check never holds a stop by itself:
+after 30 seconds (`harness.NativeCheckWait`), on any failure, and with an older
+helper, the stop goes on without it. A task has nobody to raise a limit, and a
+deadline holds nothing, so neither waits. The answer is a forecast; the capture
+of the fenced state decides.
+
+The check runs beside the agent, so its copy of Git's objects stays in the
+helper's own 16 MiB `/tmp`, where the agent can't change it. When they don't fit
+it adds up their sizes instead, which can count objects that a capture leaves
+out, so it can ask for a higher limit that the work didn't need. The capture
+makes its copy on the session's volume, because the agent is gone by then;
+before 2026-12-19 a history over 16 MiB failed every capture.
+
+For the hold to have a way out, the Docker placement opens with a higher
+`maxCheckpointBytes`, or another `retainedBytes`, while visits made under the
+earlier ones exist: no container was made with either. Every other setting stays
+bound to them, and so does a lower limit.
+
+A helper that the kernel kills during a capture, as when it runs out of memory,
+is tried once more. If it is killed again the state counts as refused, because a
+third try would end the same way.
 
 A stop that fails is retried and captures again. "What it started from" is
 the checkpoint a resumed visit started from, or, for a first visit, no
@@ -221,6 +264,13 @@ terminal output, and `status` prints only those. It would need a field on
 reason, carried on the wire and in the journal and the catalogue, and printed
 by `status`. Older homes' strict decoders refuse an unknown field, so it would
 need the same compatibility handling as rule 6.
+
+Such fields exist since 2026-12-19, as `exit.lost`. A client names the later
+fields it knows in the `Sproozi-Known-Fields` header, and the executor leaves the
+others out of its answers (`profile.ForClient`, whose `laterFields` lists them).
+So one session with such a field doesn't cost an older client its whole session
+list. The older client then doesn't hear that work was lost; it still sees an
+exit with code 1.
 
 ### 5. A first visit that bound a conversation may keep no checkpoint
 
