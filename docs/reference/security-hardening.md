@@ -549,8 +549,8 @@ UID and capability. Before a model call, the gateway reserves capacity:
   images, documents, audio or file data, a replayed Responses reasoning item, an
   Anthropic-defined tool, or a content kind the gateway doesn't know, because
   the provider can bill those at many times their bytes; one that references
-  input its bytes don't contain, such as `previous_response_id` or a
-  `file_id`; and one that enables a tool the provider runs itself, such as web
+  input its bytes don't contain, such as `previous_response_id`, a continued
+  Anthropic message `thread` or a `file_id`; and one that enables a tool the provider runs itself, such as web
   search, including chat completions' `web_search_options`.
 
 Bounded calls from one run run in parallel while their reservations fit. A
@@ -559,7 +559,9 @@ model call deadline still apply while a call waits.
 
 The gateway streams the response to the harness as it arrives, so output
 reaches the harness before its usage is settled. When the call completes, the
-gateway settles the provider-reported input and output tokens. Input tokens,
+gateway settles the provider-reported input and output tokens, including those
+of [every pass](../guides/model-provider-auth.md#calls-that-make-several-passes)
+Anthropic reports in `usage.iterations`. Input tokens,
 hidden reasoning and other output the stream doesn't show can push usage past
 the reservation. Usage within the call's own reservation is charged as
 reported and is never `exceeded`. When trusted usage exceeds the call's own
@@ -585,7 +587,7 @@ a stream that ends without usage, is charged an
 [estimated charge](../../GLOSSARY.md#estimated-charge), capped at the
 reservation. This includes a call that ends before its response headers: a
 call that doesn't stream gets them only when the model has finished. Input is
-Anthropic's exact `message_start` usage, or the request bytes ÷ 4. Output is
+the exact usage Anthropic's stream has reported, or the request bytes ÷ 4. Output is
 the larger of the visible output bytes, counted as one token each, and 250
 tokens per second since the request was fully written to the provider (since
 the headers only if the transport doesn't report the write), but no more than
@@ -606,11 +608,11 @@ interrupted request that references input it can't size or enables a tool
 the provider runs itself, a provider event over
 the 8 MiB parse limit or, under a cost cap, an Anthropic response that
 reports tokens in a category whose rate the administrator didn't set, such as a
-cache write. An interrupted call is charged this way once its stream has
+cache write, or from a model the administrator didn't price. An interrupted call is charged this way once its stream has
 reported such tokens; before that it is estimated. The charge applies only in the parts of the budget that have a
 limit. While an unbounded call streams, the gateway also performs a
 [budget cut](../../GLOSSARY.md#budget-cut): when the call's observed input plus
-its visible output bytes ÷ 4 reaches its reservation, it sends the protocol's error event,
+its visible output bytes ÷ 4, or its reported output if more, reaches its reservation, it sends the protocol's error event,
 cancels the provider call and charges the whole reservation. Elapsed time
 doesn't count towards the cut, usage the model's pricing has no rate for
 counts as reaching the reservation, and an unbounded call whose input the gateway

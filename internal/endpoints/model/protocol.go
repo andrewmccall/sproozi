@@ -74,7 +74,7 @@ func (s *anthropicStream) completion(api.EndpointBudget) (providerUsage, string,
 }
 
 func (s *anthropicStream) reported() (anthropicUsage, bool, bool) {
-	return s.usage, s.started(), s.stoppedOutput()
+	return s.usage, s.inputReported(), s.stoppedOutput()
 }
 
 func (s *anthropicStream) cutEvent() string {

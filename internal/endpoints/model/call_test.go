@@ -28,6 +28,7 @@ func TestPlanReservationBoundsSelfContainedRequests(t *testing.T) {
 	}
 	for name, unbounded := range map[string]string{
 		"no output bound":           `{"model":"m","input":[]}`,
+		"continued thread":          `{"model":"m","max_tokens":10,"thread":{"type":"continue","previous_message_id":"msg_1"},"messages":[]}`,
 		"stored response":           `{"model":"m","max_output_tokens":10,"previous_response_id":"resp_1"}`,
 		"provider web tool":         `{"model":"m","max_tokens":10,"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[]}`,
 		"chat web search":           `{"model":"m","max_tokens":10,"web_search_options":{},"messages":[]}`,
@@ -198,6 +199,12 @@ func TestUnsizableReferenceInspectsOnlyContent(t *testing.T) {
 		`{"conversation":"conv_1","input":[]}`:                                                                                         true,
 		`{"prompt":"legacy completion text"}`:                                                                                          false,
 		`{"prompt":{"id":"pmpt_1"}}`:                                                                                                   true,
+		`{"thread":{"type":"continue","previous_message_id":"msg_1"},"messages":[]}`:                                                   true,
+		`{"thread":{"type":"create"},"messages":[]}`:                                                                                   false,
+		`{"thread":null,"messages":[]}`:                                                                                                false,
+		`{"thread":{"type":"create","previous_message_id":"msg_1"},"messages":[]}`:                                                     true,
+		`{"thread":{"type":"made_up"},"messages":[]}`:                                                                                  true,
+		`{"thread":"msg_1","messages":[]}`:                                                                                             true,
 		`{"input":[{"type":"item_reference","id":"msg_1"}]}`:                                                                           true,
 		`{"input":[{"id":"msg_1"}]}`:                                                                                                   true,
 		`{"input":[{"type":"reasoning","id":"rs_1","encrypted_content":"opaque","summary":[]}]}`:                                       false,
