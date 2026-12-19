@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -200,20 +201,30 @@ func writePrivate(path string, data []byte) error {
 	return os.Rename(temporary.Name(), path)
 }
 
+// procDir is the process file system; tests replace it.
+var procDir = "/proc"
+
 // copilotSession is the session a stop keeps: the one the person has open. A
 // command such as /clear, /new or /fork opens another, which Copilot marks in
 // use by its process; a copilot the agent runs with a tool marks its own with
-// another process. A fork leaves both open and goes on in the new one, so the
+// another process (copilotOwns). A fork leaves both open and goes on in the new one, so the
 // journal written last decides. A session without a prompt yet has no journal
 // and nothing to keep: the one used before it is kept. Until a journal exists
 // it is the session the visit resumed, or the one the supervisor named.
 func (s *server) copilotSession() string {
+	kept, _ := s.copilotSessions()
+	return kept
+}
+
+// copilotSessions is copilotSession, and the other sessions that Copilot's
+// process has open: what ran in one when the person left it goes on.
+func (s *server) copilotSessions() (kept string, others []string) {
 	s.mu.Lock()
 	named, native := cmp.Or(s.config.ThreadID, s.launchID), s.native
 	s.mu.Unlock()
 	entries, err := os.ReadDir(filepath.Join(copilotHome, "session-state"))
 	if err != nil || native == nil {
-		return named
+		return named, nil
 	}
 	type session struct {
 		id      string
@@ -226,14 +237,12 @@ func (s *server) copilotSession() string {
 		if err != nil {
 			continue
 		}
-		_, err = os.Lstat(filepath.Join(copilotHome, "session-state", entry.Name(),
-			fmt.Sprintf("inuse.%d.lock", native.PID())))
-		sessions = append(sessions, session{entry.Name(), err == nil, written})
+		sessions = append(sessions, session{entry.Name(), s.copilotOwns(entry.Name(), native.PID()), written})
 	}
 	if len(sessions) == 0 {
-		return named
+		return named, nil
 	}
-	return slices.MaxFunc(sessions, func(a, b session) int {
+	kept = slices.MaxFunc(sessions, func(a, b session) int {
 		if a.open != b.open {
 			if a.open {
 				return 1
@@ -248,6 +257,64 @@ func (s *server) copilotSession() string {
 		}
 		return -1
 	}).id
+	for _, other := range sessions {
+		if other.open && other.id != kept {
+			others = append(others, other.id)
+		}
+	}
+	return kept, others
+}
+
+// copilotOwns reports a session marked in use by the supervised Copilot: by the
+// process launched, or by its child, as the installed copilot is a launcher
+// that runs the client. That child is remembered, for when it has exited. A
+// copilot that the agent runs descends from the client and a shell.
+func (s *server) copilotOwns(session string, launched int) bool {
+	locks, _ := filepath.Glob(filepath.Join(copilotHome, "session-state", session, "inuse.*.lock"))
+	for _, lock := range locks {
+		pid, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(lock), "inuse."), ".lock"))
+		if err != nil {
+			continue
+		}
+		child := parentOf(pid) == launched
+		s.mu.Lock()
+		if child {
+			s.copilotPID = pid
+		}
+		owned := pid == launched || pid == s.copilotPID
+		s.mu.Unlock()
+		if owned {
+			return true
+		}
+	}
+	return false
+}
+
+// parentOf is the process that started pid, or 0 when that is not known.
+func parentOf(pid int) int {
+	data, _ := os.ReadFile(filepath.Join(procDir, strconv.Itoa(pid), "status"))
+	for line := range strings.Lines(string(data)) {
+		if value, ok := strings.CutPrefix(line, "PPid:"); ok {
+			parent, _ := strconv.Atoi(strings.TrimSpace(value))
+			return parent
+		}
+	}
+	return 0
+}
+
+// errCopilotElsewhere reports a session the person left in which something
+// still runs.
+var errCopilotElsewhere = errors.New("another open Copilot session has not ended its turn")
+
+// copilotIdle reports errCopilotElsewhere unless nothing runs in any of ids.
+func copilotIdle(ids []string, maxBytes int64) error {
+	for _, id := range ids {
+		state, err := harness.ReadCopilotState(copilotHome, id, maxBytes)
+		if err != nil || !harness.CopilotIdle(state, maxBytes) {
+			return errCopilotElsewhere
+		}
+	}
+	return nil
 }
 
 // errCopilotUnsettled reports a journal that shows no running turn but may be
@@ -258,10 +325,14 @@ var errCopilotUnsettled = errors.New("copilot journal has not settled after its 
 // that turn ended. Terminal input must have settled first, so a prompt
 // submitted just before a stop has reached the journal; an exited process has
 // none. For a gated stop the journal must have settled too, as a prompt queued
-// during a turn starts just after it. A task needs its turn to complete.
+// during a turn starts just after it. A task needs its turn to complete. While
+// Copilot runs, nothing may run in any other session it has open.
 func (s *server) observeCopilotTurn() (string, string, error) {
-	id := s.copilotSession()
+	id, others := s.copilotSessions()
 	s.mu.Lock()
+	if s.life.phase.over() {
+		others = nil
+	}
 	settled := s.inputGeneration == 0 || s.inputSettled() || s.life.phase.over()
 	gated := s.life.phase == phaseGated
 	task, maxBytes := s.config.Task, s.config.RolloutMaxBytes
@@ -279,6 +350,9 @@ func (s *server) observeCopilotTurn() (string, string, error) {
 	}
 	if task != "" && !completed {
 		return "", "", harness.ErrCopilotTurnIncomplete
+	}
+	if err = copilotIdle(others, maxBytes); err != nil {
+		return "", "", err
 	}
 	// Read after the rows, so a later row is never missed as quiet.
 	written, err := copilotJournalWritten(id)
@@ -311,15 +385,21 @@ func (s *server) copilotWaiting() string {
 	if errors.Is(err, errCopilotUnsettled) {
 		return "Copilot's session journal to settle"
 	}
+	if errors.Is(err, errCopilotElsewhere) {
+		return "the Copilot session left running to finish its turn or command"
+	}
 	return turnWaiting(harness.NativeCopilot, !errors.Is(err, os.ErrNotExist))
 }
 
 // copilotTurnless reports a first visit with no Copilot conversation to keep.
 func (s *server) copilotTurnless() bool {
-	id := s.copilotSession()
+	id, others := s.copilotSessions()
 	s.mu.Lock()
 	maxBytes := s.config.RolloutMaxBytes
 	s.mu.Unlock()
+	if copilotIdle(others, maxBytes) != nil {
+		return false
+	}
 	state, err := harness.ReadCopilotState(copilotHome, id, maxBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return true

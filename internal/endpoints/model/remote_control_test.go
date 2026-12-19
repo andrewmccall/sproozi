@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,8 @@ const (
 	remoteWorker    = remoteSession + "/worker"
 	remoteWorkerJWT = "fixture-worker-token"
 	remotePrompt    = "fixture phone prompt"
+	remoteUsage     = "/api/oauth/usage"
+	remoteFile      = "/api/oauth/files/22222222-2222-4222-8222-222222222222/content"
 	remoteKey       = "f675ee30-831a-44a8-9777-ab0029f6b749"
 	remoteConfig    = `"config":{"cwd":"/workspace/session/workspace","model":"claude-opus-5-5"}`
 	remoteCreate    = `{"title":"fixture 0a7c5e1e","bridge":{},"tags":["remote-control-repl"],"idempotency_key":"` +
@@ -73,6 +76,8 @@ var remoteRequests = []string{
 	"GET " + remoteWorker + "/events/stream?from_sequence_num=7", "POST " + remoteWorker + "/events",
 	"POST " + remoteWorker + "/events/delivery", "POST " + remoteWorker + "/heartbeat",
 	"POST /v1/sessions/session_01Fixture/archive", "POST /v1/sessions/session_01Fixture/unarchive",
+	"GET " + remoteFile, "GET " + remoteFile + "?model_copy=inference_highres", "GET " + remoteFile + "?for_container=true",
+	"GET /api/oauth/files/file_01Fixture/content", "GET " + remoteUsage, "GET " + remoteUsage + "?at_wall=1&skip_spend=1",
 }
 
 // remoteGateway serves the Anthropic model route as the gateway composes it.
@@ -81,7 +86,16 @@ func remoteGateway(t *testing.T, access func() model.RemoteAccess, auth modelaut
 	logs io.Writer,
 ) *httptest.Server {
 	t.Helper()
+	return accountGateway(t, access, func() bool { return true }, auth, upstream, logs)
+}
+
+// accountGateway is remoteGateway with the accountAccess setting read live.
+func accountGateway(t *testing.T, access func() model.RemoteAccess, account func() bool, auth modelauth.Authenticator,
+	upstream string, logs io.Writer,
+) *httptest.Server {
+	t.Helper()
 	config := model.RouteConfig{
+		Account:   func(context.Context, *gateway.ExecutionGrant) bool { return account() },
 		Handler:   model.HandlerConfig{HTTPClient: http.DefaultClient, AuditLogger: audit.NewLogger(logs)},
 		Upstreams: map[string]string{model.AnthropicAuthority: upstream}}
 	if access != nil {
@@ -136,6 +150,9 @@ func TestRemoteControlIsOffByDefaultAndForOtherSessions(t *testing.T) {
 		"gateway-held API key":     remoteGateway(t, on, modelauth.AnthropicAPIKey{Key: "k"}, upstream.URL, io.Discard),
 	} {
 		for _, request := range remoteRequests {
+			if name == "can't have it" && strings.Contains(request, remoteUsage) {
+				continue // Any session that signs in itself may read it.
+			}
 			if response := remoteCall(t, server, request, ""); response.StatusCode < 400 {
 				t.Errorf("%s: %s answered %d", name, request, response.StatusCode)
 			}
@@ -180,6 +197,8 @@ func TestRemoteControlServesOnlyItsRecordedRequests(t *testing.T) {
 		"POST " + remoteSession + "/events", "POST /v1/environments/bridge", "GET /v1/code/environments", "POST /v1/code/sessions/other/bridge",
 		"GET /v1/sessions/session_01Fixture/unarchive", "POST /v1/sessions/cse_01Fixture/unarchive",
 		"POST /v1/sessions/session_01Fixture/unarchive?x=1", "POST /v1/sessions/session_01Fixture",
+		"GET /api/oauth/files", "POST " + remoteFile, "DELETE " + remoteFile, "GET " + strings.TrimSuffix(remoteFile, "/content"),
+		"GET /api/oauth/files/other/content", "GET /api/oauth/files/file_01/other/content",
 		"POST /v1/files", "GET /api/oauth/profile?x=1", "POST /api/event_logging/batch", "GET /v1/sessions",
 	} {
 		if response := remoteCall(t, server, request, ""); response.StatusCode != http.StatusForbidden {
@@ -370,13 +389,14 @@ func TestRemoteControlServesOnlyTheStartReadsBeforeTheSwitch(t *testing.T) {
 	server := remoteGateway(t, func() model.RemoteAccess { return model.RemoteOffered }, modelauth.Workload{},
 		upstream.URL, io.Discard)
 	for _, request := range remoteRequests {
-		start := strings.HasPrefix(request, "GET /api/oauth/")
+		start := request == "GET /api/oauth/profile" || request == "GET /api/oauth/claude_cli/roles" ||
+			strings.Contains(request, remoteUsage)
 		if served := remoteCall(t, server, request, "").StatusCode == http.StatusOK; served != start {
 			t.Errorf("%s: served %v", request, served)
 		}
 	}
-	if calls != 2 {
-		t.Fatalf("%d requests reached the vendor, want the two account reads", calls)
+	if calls != 4 {
+		t.Fatalf("%d requests reached the vendor, want the account reads and the usage", calls)
 	}
 }
 
@@ -418,3 +438,91 @@ func TestAccountRequestsNeedTheSetting(t *testing.T) {
 		t.Errorf("%d requests reached the vendor", calls)
 	}
 }
+
+// An attachment is the person's own file, so the setting decides it as well as
+// the switch. An unknown query is refused.
+func TestAttachmentsFollowTheSettingAndTheSwitch(t *testing.T) {
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
+	defer upstream.Close()
+	access, allowed := model.RemoteOn, true
+	server := accountGateway(t, func() model.RemoteAccess { return access }, func() bool { return allowed },
+		modelauth.Workload{}, upstream.URL, io.Discard)
+	answers := func(request string, want int) {
+		t.Helper()
+		if response := remoteCall(t, server, request, ""); response.StatusCode != want {
+			t.Errorf("remote access %v, account access %v: %s answered %d, want %d", access, allowed, request, response.StatusCode, want)
+		}
+	}
+	answers("GET "+remoteFile, http.StatusOK)
+	answers("GET "+remoteFile+"?model_copy=other", harness.RemoteUnknownStatus)
+	answers("GET "+remoteFile+"?url=elsewhere", harness.RemoteUnknownStatus)
+	answers("GET "+remoteUsage+"?skip_spend=2", harness.RemoteUnknownStatus)
+	allowed = false
+	answers("GET "+remoteFile, http.StatusForbidden)
+	answers("GET "+remoteUsage, http.StatusForbidden)
+	answers("GET "+remoteSession, http.StatusOK)
+	allowed, access = true, model.RemoteNone
+	answers("GET "+remoteFile, http.StatusForbidden)
+	answers("GET "+remoteUsage, http.StatusOK)
+	answers("POST "+remoteUsage, http.StatusForbidden)
+	if calls != 3 {
+		t.Errorf("%d requests reached the vendor", calls)
+	}
+}
+
+// A large attachment passes as it arrives. One over the bound fails, and never
+// looks complete. A redirect isn't followed.
+func TestAttachmentsAreStreamedAndBounded(t *testing.T) {
+	const limit = 32 << 20
+	followed := make(chan struct{})
+	size, declared := 0, false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if size < 0 {
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+			return
+		}
+		if declared {
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+		}
+		_, _ = w.Write([]byte("first"))
+		_ = http.NewResponseController(w).Flush()
+		if !declared {
+			select {
+			case <-followed:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = io.CopyN(w, zeros{}, int64(size-len("first")))
+	}))
+	defer upstream.Close()
+	server := remoteGateway(t, func() model.RemoteAccess { return model.RemoteOn }, modelauth.Workload{}, upstream.URL, io.Discard)
+	for _, size = range []int{limit, limit + 1} {
+		response := remoteCall(t, server, "GET "+remoteFile, "")
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("%d bytes answered %d", size, response.StatusCode)
+		}
+		first := make([]byte, len("first"))
+		if _, err := io.ReadFull(response.Body, first); err != nil {
+			t.Fatalf("the first piece waited for the rest: %v", err)
+		}
+		followed <- struct{}{}
+		n, err := io.Copy(io.Discard, response.Body)
+		if size == limit && (err != nil || n != int64(limit-len(first))) || size > limit && err == nil {
+			t.Errorf("%d bytes: read %d, %v", size, n, err)
+		}
+	}
+	size, declared = limit+1, true
+	if response := remoteCall(t, server, "GET "+remoteFile, ""); response.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("a declared size over the bound answered %d", response.StatusCode)
+	}
+	size = -1
+	if response := remoteCall(t, server, "GET "+remoteFile, ""); response.StatusCode != http.StatusFound || response.Header.Get("Location") != "" {
+		t.Errorf("a redirect answered %d to %q", response.StatusCode, response.Header.Get("Location"))
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }

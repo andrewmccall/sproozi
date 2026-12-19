@@ -133,12 +133,16 @@ func TestCodexForkRefusesAnotherBase(t *testing.T) {
 	}
 }
 
-// A rollout that names itself as its base ends in a refusal, not a loop.
-func TestCodexForkOfItselfIsRefused(t *testing.T) {
-	home := testutil.PrivateDir(t)
-	writeRollout(t, home, codexForkPath(codexForkThread), codexForkOf(codexForkThread, codexForkThread, 10, codexForkedTurn, codexForkedReply))
-	if _, err := CaptureCodexState(home, codexForkThread, 1<<20); err == nil {
-		t.Fatal("captured")
+// Rollouts that name themselves or each other as their base are refused at the
+// first repeat, however large the limit.
+func TestCodexForkCycleIsRefused(t *testing.T) {
+	for name, base := range map[string]string{"itself": codexForkThread, "each other": codexForkTwice} {
+		home := testutil.PrivateDir(t)
+		writeRollout(t, home, codexForkPath(codexForkThread), codexForkOf(codexForkThread, base, 10, codexForkedTurn, codexForkedReply))
+		writeRollout(t, home, codexForkPath(codexForkTwice), codexForkOf(codexForkTwice, codexForkThread, 10))
+		if _, err := ReadCodexState(home, codexForkThread, 1<<30); err == nil || !strings.Contains(err.Error(), "repeats") {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -189,6 +193,10 @@ func TestCodexRolloutsSayWhoseThreadTheyAre(t *testing.T) {
 	}{
 		{``, CodexPerson},
 		{`,"source":"cli","thread_source":"user"`, CodexPerson},
+		{`,"source":"vscode"`, CodexPerson},
+		{`,"source":"vscode","thread_source":"user"`, CodexPerson},
+		{`,"source":"vscode","thread_source":"subagent"`, CodexSubagent},
+		{`,"source":"exec","thread_source":"user"`, CodexOther},
 		{`,"source":{"subagent":"review"}`, CodexSubagent},
 		{`,"source":{"subagent":{"thread_spawn":{"depth":1}}},"thread_source":"subagent"`, CodexSubagent},
 		{`,"source":"cli","thread_source":"subagent"`, CodexSubagent},
@@ -204,8 +212,68 @@ func TestCodexRolloutsSayWhoseThreadTheyAre(t *testing.T) {
 		t.Fatalf("%+v, %v", rollouts, err)
 	}
 	for _, rollout := range rollouts {
-		if rollout.Kind != want[rollout.ThreadID] {
-			t.Errorf("%s is of kind %d, want %d", rollout.ThreadID, rollout.Kind, want[rollout.ThreadID])
+		kind, known, _, err := ReadCodexThreadKind(home, rollout)
+		if err != nil || !known || kind != want[rollout.ThreadID] {
+			t.Errorf("%s is of kind %d, %v, %v, want %d", rollout.ThreadID, kind, known, err, want[rollout.ThreadID])
 		}
+	}
+}
+
+// Listing a home stops at its cap rather than leaving threads out.
+func TestCodexRolloutsAreCapped(t *testing.T) {
+	previous := codexMaxRollouts
+	t.Cleanup(func() { codexMaxRollouts = previous })
+	home := codexForkedHome(t)
+	codexMaxRollouts = 5
+	if _, err := CodexRollouts(home); !errors.Is(err, ErrCodexThreads) {
+		t.Fatalf("listed past the cap: %v", err)
+	}
+}
+
+// Whether a thread is in a turn is read from the end of its rollout, however
+// much it wrote since that turn started.
+func TestCodexThreadInTurn(t *testing.T) {
+	long := `{"type":"response_item","payload":{"text":"` + strings.Repeat("x", 2*codexTailBytes) + `"}}` + "\n"
+	for name, tc := range map[string]struct {
+		rows    string
+		running bool
+	}{
+		"ended":               {codexForkedTurn + long + codexForkedReply, false},
+		"running":             {codexForkedTurn, true},
+		"running for long":    {codexForkedReply + codexForkedTurn + long, true},
+		"rows after its end":  {codexForkedTurn + codexForkedReply + long, false},
+		"an end half written": {codexForkedTurn + codexForkedReply[:40], true},
+		"interrupted":         {codexForkedTurn + strings.Replace(codexForkedReply, codexTurnComplete, codexTurnAborted, 1), false},
+		"no turn":             {"", false},
+	} {
+		home := testutil.PrivateDir(t)
+		writeRollout(t, home, codexForkPath(codexForkThread), codexForkOf(codexForkThread, nativeThread, 1, tc.rows))
+		running, err := CodexThreadInTurn(home, CodexRollout{Path: codexForkPath(codexForkThread)}, 1<<20)
+		if err != nil || running != tc.running {
+			t.Errorf("%s: %v, %v", name, running, err)
+		}
+	}
+}
+
+// A conversation of a session open to remote control is one of Codex's app
+// server, as recorded from Codex 0.178.0 with one opened from another device.
+func TestCodexAppServerConversationIsAPersons(t *testing.T) {
+	const thread = "01a28ee8-0098-7ef2-89ef-20954a69339f"
+	data, err := os.ReadFile("testdata/codex/app-server-thread.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := testutil.PrivateDir(t)
+	writeRollout(t, home, codexForkPath(thread), data)
+	kind, known, _, err := ReadCodexThreadKind(home, CodexRollout{ThreadID: thread, Path: codexForkPath(thread)})
+	if err != nil || !known || kind != CodexPerson {
+		t.Fatalf("kind %d, %v, %v", kind, known, err)
+	}
+	state, err := ReadCodexState(home, thread, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn, completed, err := EndedCodexTurn(state, 1<<20); err != nil || !completed || turn == "" {
+		t.Fatalf("ended %q, %v, %v", turn, completed, err)
 	}
 }

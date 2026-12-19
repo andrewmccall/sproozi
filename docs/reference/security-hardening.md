@@ -606,6 +606,20 @@ While it is on:
   - It can't list, rename or remove other devices, read other conversations,
     start cloud tasks, or control another device, such as your own computer.
     An app uses other requests for that, and the gateway refuses them.
+- The agent can read any file in the account whose ID it knows. Claude Code
+  downloads attachments from the app that way, and the gateway can't tell which
+  files you sent. No served request lists files, uploads one or deletes one.
+
+Sproozi lets an agent that uses your own sign-in reach what you keep in that
+account, so that it works as it does on your machine. To refuse that, set
+`accountAccess` to `false`, for [local
+sessions](local-installation.md#defaults) or [a cluster
+executor](cluster-executors.md#account-access). It then keeps the model, the
+sign-in and remote control: attachments don't arrive, and Claude Code's `/usage`
+can't show your plan's limits. Whatever the setting,
+the gateway refuses requests that start work on another machine or in the cloud,
+send prompts to other sessions, change the account, its billing or its sharing,
+or create credentials.
 
 In a session that could have it, the agent can always read the profile and
 roles of its own account, such as the email address and the organisation's

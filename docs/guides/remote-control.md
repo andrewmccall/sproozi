@@ -127,8 +127,10 @@ entry.
 - The ChatGPT app lists a device for each Codex session that your login had
   open with remote control at the same time. A later session uses one of them
   again, so you don't pair again.
-- An image or file that the app sends separately from your prompt doesn't
-  arrive. The agent gets your text with a note that the attachment is missing.
+- An image or file of up to 32 MiB that you attach in the app reaches the
+  agent. If it doesn't arrive, the agent gets your text with a note that the
+  attachment is missing. That always happens where
+  [`accountAccess`](../reference/local-installation.md#defaults) is `false`.
 - Sproozi keeps the session's link out of the commit messages and pull requests
   that Claude Code writes.
 - A prompt from your phone is an ordinary turn. `sproozi stop` waits for it.
@@ -149,6 +151,13 @@ link. With it, the agent could:
   a summary of the last turn;
 - show you false answers, or a false question, in the app;
 - archive the session or open an archived one again.
+
+It can also read any file in your account whose ID it knows, because it
+downloads your attachments that way. To refuse that, set `accountAccess` to
+`false` in [`config.json`](../reference/local-installation.md#defaults), or
+for a cluster in [the executor's
+configuration](../reference/cluster-executors.md#account-access). Your
+attachments then don't arrive.
 
 Sproozi serves no request that sends a prompt to another session, lists your
 sessions, reads the agent's answers in another one or starts work somewhere

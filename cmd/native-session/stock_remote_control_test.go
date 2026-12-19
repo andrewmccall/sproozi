@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -94,6 +95,10 @@ type vendorFixture struct {
 	sizes []int
 	// profile, when set, holds back who is signed in until it closes.
 	profile chan struct{}
+	// noAccount turns the accountAccess setting off.
+	noAccount atomic.Bool
+	// usage are the queries of the usage requests that arrived.
+	usage []string
 }
 
 type phoneEvent struct {
@@ -200,6 +205,14 @@ func (v *vendorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"subscription_status": "active", "subscription_created_at": "2025-01-01T00:00:00Z"}})
 	case path == "/api/oauth/claude_cli/roles":
 		answer(200, map[string]any{"organization_role": "admin", "organization_name": "Fixture"})
+	case path == "/api/oauth/usage":
+		v.note(&v.usage, r.URL.RawQuery)
+		window := map[string]any{"utilization": 37, "resets_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+		answer(200, map[string]any{"five_hour": window, "seven_day": window})
+	case strings.HasPrefix(path, "/api/oauth/files/"):
+		data, _ := base64.StdEncoding.DecodeString(vendorPhoto)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(data)
 	case path == "/v1/code/sessions":
 		if v.refuse.Load() {
 			answer(403, map[string]any{"error": map[string]any{"type": "permission_error", stockMessage: "fixture"}})
@@ -312,6 +325,9 @@ func (v *vendorFixture) model(w http.ResponseWriter, r *http.Request, body []byt
 	streamMessages(w, r, respond{})
 }
 
+// vendorPhoto is a small PNG image.
+const vendorPhoto = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
 var vendorScopes = []string{"user:inference", "user:profile", "user:sessions:claude_code", "user:mcp_servers",
 	"user:file_upload"}
 
@@ -336,7 +352,8 @@ func vendorGateway(t *testing.T, v *vendorFixture) (string, string) {
 				return modelgateway.RemoteOn
 			}
 			return modelgateway.RemoteOffered
-		}}) {
+		},
+		Account: func(context.Context, *gateway.ExecutionGrant) bool { return !v.noAccount.Load() }}) {
 		routes[served.Authority] = modelRoute(served.Route, logs)
 	}
 	now := time.Now()
@@ -733,28 +750,71 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 		v, visit := startRemote(t, true)
 		visit.awaitRemote(t, harness.RemoteOn)
 		eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
-		const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 		v.phoneSends([]any{map[string]any{"type": "image", "source": map[string]any{"type": "base64",
-			"media_type": "image/png", "data": pixel}}, map[string]any{"type": "text", "text": phonePrompt}}, nil)
+			"media_type": "image/png", "data": vendorPhoto}}, map[string]any{"type": "text", "text": phonePrompt}}, nil)
 		eventually(t, "the image's turn", func() bool { return completedTurns(visit.home) == 1 })
-		if v.asked(pixel) != 1 || v.asked(phonePrompt) != 1 {
+		if v.asked(vendorPhoto) != 1 || v.asked(phonePrompt) != 1 {
 			t.Fatalf("the model was asked %q", v.prompts)
 		}
 		eventually(t, "the image in the app's conversation", func() bool {
 			v.mu.Lock()
 			defer v.mu.Unlock()
-			return strings.Contains(strings.Join(v.told, "\n"), pixel)
+			return strings.Contains(strings.Join(v.told, "\n"), vendorPhoto)
 		})
-		// One that the app stored apart from the prompt needs a request that the
-		// gateway doesn't serve. The prompt still runs.
-		v.phoneSends(draftPrompt, map[string]any{"file_attachments": []any{map[string]any{
-			"file_uuid": "22222222-2222-4222-8222-222222222222", "file_name": "photo.png", "is_image": true}}})
-		eventually(t, "the attachment's turn", func() bool { return completedTurns(visit.home) == 2 })
-		if v.asked("could not be downloaded") != 1 || v.asked(draftPrompt) != 1 {
-			t.Fatalf("the model was asked %q", v.prompts)
+		v.on.Store(false)
+	})
+
+	// The app can store an attachment apart from its prompt. Where account
+	// access is off it doesn't arrive, and the prompt still runs.
+	t.Run("a stored attachment from the phone", func(t *testing.T) {
+		v, visit := startRemote(t, true)
+		visit.awaitRemote(t, harness.RemoteOn)
+		eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
+		for i, c := range []struct {
+			prompt         string
+			off            bool
+			image, missing int
+		}{{phonePrompt, false, 1, 0}, {draftPrompt, true, 1, 1}} {
+			v.noAccount.Store(c.off)
+			v.phoneSends(c.prompt, map[string]any{"file_attachments": []any{map[string]any{
+				// The client doesn't ask twice for the same file.
+				"file_uuid": fmt.Sprintf("22222222-2222-4222-8222-22222222222%d", i), "file_name": "photo.png", "is_image": true}}})
+			eventually(t, "the attachment's turn", func() bool { return completedTurns(visit.home) == i+1 })
+			if v.asked(vendorPhoto) != c.image || v.asked("could not be downloaded") != c.missing || v.asked(c.prompt) != 1 {
+				t.Fatalf("account access off %v: the model was asked %q", c.off, v.prompts)
+			}
 		}
 		v.on.Store(false)
 	})
+
+	// The client keeps an answer for a while, so each case is its own session.
+	for name, c := range map[string]struct {
+		off   bool
+		shown string
+		asked int
+	}{
+		"the plan's usage without remote control": {false, "37%", 1},
+		"the plan's usage without account access": {true, "loadusagedata", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, visit := startRemote(t, true)
+			v.noAccount.Store(c.off)
+			from := visit.s.native.Offset()
+			visit.press("/usage")
+			waitQuiet(t, visit.s.native)
+			visit.press("\r")
+			eventually(t, c.shown, func() bool {
+				shown := harness.StripTerminalControl(string(visit.s.native.Since(from)))
+				return strings.Contains(strings.Join(strings.Fields(shown), ""), c.shown)
+			})
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			if len(v.usage) != c.asked {
+				t.Fatalf("the vendor was asked %q", v.usage)
+			}
+			v.on.Store(false)
+		})
+	}
 
 	t.Run("a client that has changed", func(t *testing.T) {
 		v, visit := startRemote(t, true)

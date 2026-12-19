@@ -158,8 +158,15 @@ func stockCodexVisit(t *testing.T, binary string, p *stockProvider, home, reposi
 	}
 }
 
+// pasted is text as a terminal pastes it, between marks that show where it
+// ends. Codex takes keys it reads together for a paste, and an Enter among them
+// for a line break. A starved Codex reads text typed long before Enter together
+// with it, and nothing it draws, or doesn't, shows that beforehand.
+func pasted(text string) string { return "\x1b[200~" + text + "\x1b[201~" }
+
 // waitQuiet waits until the terminal has drawn something and then nothing new
-// for half a second: an idle Codex has handled what was typed.
+// for half a second. A client that gets no processor time is quiet too, so it
+// may not have read the last keys.
 func waitQuiet(t *testing.T, native *nativepty.Supervisor) {
 	t.Helper()
 	var last []byte
@@ -176,7 +183,7 @@ func waitQuiet(t *testing.T, native *nativepty.Supervisor) {
 
 // turnEnds are the rows that ended a turn in the journal of home, in order.
 func turnEnds(home string) (ends []string) {
-	state, _, err := readCodexJournal(home, "", 8<<20)
+	state, _, err := readCodexJournal(home, "", 8<<20, time.Time{})
 	if err != nil {
 		return nil
 	}
@@ -260,8 +267,8 @@ func TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete(t *testing.T) {
 			codexHome = home
 
 			s, press := stockCodexVisit(t, binary, p, home, repository, "", tc.first)
-			// Each part follows once Codex drew the one before: it takes keys
-			// that arrive together as a paste.
+			// Each part follows once the terminal is quiet. Text is pasted, so
+			// that Enter is a key of its own however late Codex reads it.
 			typeKeys := func(parts ...string) {
 				for _, part := range parts {
 					waitQuiet(t, s.native)
@@ -272,10 +279,10 @@ func TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete(t *testing.T) {
 				if !testutil.Eventually(60*time.Second, func() bool { return len(turnEnds(home)) == 1 }) {
 					t.Fatal("the first turn did not complete")
 				}
-				typeKeys("\x1b[200~"+stockSecondPrompt+"\x1b[201~", "\r")
+				typeKeys(pasted(stockSecondPrompt), "\r")
 			}
 			if tc.shell != "" {
-				typeKeys("!", tc.shell, "\r")
+				typeKeys("!", pasted(tc.shell), "\r")
 			}
 			if tc.interrupt {
 				<-p.second
@@ -285,10 +292,14 @@ func TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete(t *testing.T) {
 				if strings.Join(turnEnds(home), " ") == tc.ends {
 					return true
 				}
-				// Codex takes Esc only once it shows the turn as running.
-				if tc.interrupt && time.Since(pressed) > 2*time.Second {
+				// Codex takes Esc only once it shows the turn as running. In its
+				// first moments it draws what is typed but ignores Enter, and
+				// shows nothing once it takes one. Enter with nothing typed does
+				// nothing.
+				if key := map[bool]string{tc.interrupt: "\x1b", tc.shell != "": "\r"}[true]; key != "" &&
+					time.Since(pressed) > 2*time.Second {
 					pressed = time.Now()
-					press("\x1b")
+					press(key)
 				}
 				return false
 			}) {

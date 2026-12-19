@@ -202,7 +202,7 @@ func TestFixedAttachmentReconnectAndGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = harness.DecodeNativeReply(gate, harness.NativeGate, harness.NativeStopping, ""); err != nil {
+	if _, err = harness.DecodeNativeReply(gate, harness.NativeGate, harness.NativeStopping, selected); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.NewEncoder(client).Encode(request{Op: opWrite, Data: []byte("rejected\r")}); err != nil {

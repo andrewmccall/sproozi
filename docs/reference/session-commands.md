@@ -289,7 +289,8 @@ records the design.
 
 While it is on, the agent can also reach the account's other remote sessions;
 [what the agent can do](../guides/remote-control.md#what-the-agent-can-do) says
-how.
+how. It can download files from the account, so that your attachments arrive,
+unless [`accountAccess`](local-installation.md#defaults) is `false`.
 
 No failure ends the session.
 
@@ -343,10 +344,15 @@ after its turn doesn't: it ends with the container. After `/clear` or `/new`,
 `resume` opens the new conversation and the older one isn't kept, unless the new
 one has no turn yet: then the older one is kept. After `/resume`, `/fork` or
 `/branch`, `resume` likewise opens the conversation you were in, except that
-Codex doesn't record a `/resume` until you prompt again. An open dialog doesn't
-hold a stop either, unless Claude Code hasn't recorded that its last turn ended;
-the message then says so, and since input is paused the ways on are to keep
-waiting or to cancel.
+Codex doesn't record a `/resume` until you prompt again. In Copilot, a turn or
+command still running in a session you left with `/new` or `/fork` holds the stop
+too.
+
+Close any dialog in Claude Code, such as the one `/model` or `/status` opens,
+before you stop. An open one hides whether a command still runs, so the stop
+waits and says so. Input is paused by then, so the ways on are to keep waiting or
+to cancel, which discards the session. Codex's and Copilot's dialogs don't hold a
+stop.
 
 A stop keeps the workspace except the entries its checkpoint cannot hold,
 which it leaves out rather than failing: a symbolic link the agent made, a
