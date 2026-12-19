@@ -121,7 +121,8 @@ func (o *Owner) exportLegacy(id, operation, digest string, claim bool) (Export, 
 	if err != nil {
 		return Export{}, err
 	}
-	if r.Transfer != "" && r.Transfer != operation {
+	// As in export: another pull replaces one not yet claimed.
+	if r.Phase == legacyPulled && r.Transfer != operation {
 		return Export{}, &profile.Rejection{Code: profile.CodeConflict}
 	}
 	if claim && (r.Transfer != operation || digest != stopped.CheckpointDigest) {

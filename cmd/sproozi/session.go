@@ -28,7 +28,9 @@ var homeActions = map[string]string{
 }
 
 // mutations change state and carry an operation ID, so a request whose
-// outcome is unknown can be repeated exactly.
+// outcome is unknown can be repeated exactly. A pull without --operation
+// carries none: the service uses its installation's own for the session, so
+// a plain repeat continues the same pull.
 var mutations = []string{cmdRun, cmdStop, cmdResume, cmdCancel, cmdMove, cmdPull}
 
 // session runs a session command: on a cluster when --context or --namespace
@@ -96,7 +98,14 @@ func (q *options) callError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		err = errors.New("interrupted before the service replied")
 	}
-	if q.operation != "" && !errors.Is(err, home.ErrUnknownSession) && !errors.Is(err, home.ErrRejected) &&
+	if q.action() == cmdPull && q.operation == "" && errors.Is(err, home.ErrRejected) &&
+		strings.Contains(err.Error(), "invalid control request") {
+		// A service up to v0.3.1 requires the operation, so nothing was pulled.
+		return fmt.Errorf("the running Sproozi service is older than this command, so nothing was pulled; run "+
+			"\"sproozi service stop\" and %q to update it, then pull again", startServiceCommand)
+	}
+	repeatable := q.operation != "" || q.action() == cmdPull
+	if repeatable && !errors.Is(err, home.ErrUnknownSession) && !errors.Is(err, home.ErrRejected) &&
 		!errors.Is(err, home.ErrControlUnavailable) {
 		return &retryError{err: q.homeError(err), id: q.id, operation: q.operation, newSession: q.action() == cmdRun}
 	}
@@ -226,14 +235,7 @@ func (q *options) resolveID(ctx context.Context) error {
 	case cmdRun:
 		return nil
 	case cmdPull:
-		if err := q.resolvePullID(ctx); err != nil {
-			return err
-		}
-		// One session has one pull, so a plain repeat continues it.
-		if q.operation == "" {
-			q.operation = uuid.NewSHA1(uuid.NameSpaceOID, []byte("sproozi/pull/"+q.id)).String()
-		}
-		return nil
+		return q.resolvePullID(ctx)
 	}
 	return q.resolveLocalID(ctx)
 }
