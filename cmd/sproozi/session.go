@@ -57,6 +57,11 @@ func (q *options) session(ctx context.Context) error {
 	if err := q.ensureService(ctx); err != nil {
 		return err
 	}
+	if q.action() == cmdRemote {
+		if err := q.chooseLocal(ctx); err != nil {
+			return err
+		}
+	}
 	if err := q.resolveID(ctx); err != nil {
 		return err
 	}
@@ -76,7 +81,7 @@ func (q *options) session(ctx context.Context) error {
 	if response.Status == nil {
 		return errors.New("the service sent no session status")
 	}
-	attachNow := (q.action() == cmdRun || q.action() == cmdResume) && !q.detach
+	attachNow := (q.action() == cmdRun || q.action() == cmdResume) && !q.detach && !q.remote
 	noTerminal := attachNow && !term.IsTerminal(int(os.Stdin.Fd()))
 	if noTerminal {
 		// The session runs either way; only attaching needs a terminal.
@@ -88,6 +93,9 @@ func (q *options) session(ctx context.Context) error {
 	if noTerminal {
 		_, _ = fmt.Fprintf(plainStderr(), "Standard input is not a terminal, so this command did not attach; "+
 			"run \"sproozi attach %s\" from a terminal\n", shortID(q.id))
+	}
+	if q.remote {
+		return q.controlRemotely(ctx, q.localControlled(response.Status.Harness))
 	}
 	if attachNow {
 		return q.homeError(attach(ctx, q.socket, q.id, q.allowClipboard))
@@ -127,6 +135,12 @@ func (q *options) request(ctx context.Context) (home.Request, bool, error) {
 		request.Workspace = q.path
 	case cmdAttach:
 		return request, true, q.homeError(attach(ctx, q.socket, q.id, q.allowClipboard))
+	case cmdRemote:
+		status, err := home.Call(ctx, q.socket, home.Request{Action: home.ActionStatus, ID: q.id})
+		if err != nil || status.Status == nil {
+			return request, true, q.homeError(errors.Join(err))
+		}
+		return request, true, q.controlRemotely(ctx, q.localControlled(status.Status.Harness))
 	case cmdMove:
 		if q.local {
 			request.Destination = home.LocalAlias
@@ -347,7 +361,7 @@ func waitNotice(q *options) func() {
 // interactive one.
 func (q *options) remoteSession(ctx context.Context) error {
 	switch q.action() {
-	case cmdStatus, cmdCancel, cmdRecover, cmdStop, cmdResume, cmdRemove:
+	case cmdStatus, cmdCancel, cmdRecover, cmdStop, cmdResume, cmdRemove, cmdRemote:
 	case cmdAttach:
 		// Attaching needs a terminal; find out before reaching the cluster.
 		if !term.IsTerminal(int(os.Stdin.Fd())) {
@@ -369,6 +383,11 @@ func (q *options) remoteSession(ctx context.Context) error {
 		views, err := client.List(ctx, work.SessionQuery{})
 		if err != nil {
 			return err
+		}
+		if q.id == "" {
+			if err = q.chooseRunning(ctx, "in cluster "+target.Name, runningIn(views)); err != nil {
+				return err
+			}
 		}
 		ids := make([]string, 0, len(views))
 		for _, v := range views {
@@ -402,6 +421,13 @@ func (q *options) remoteSession(ctx context.Context) error {
 		}
 	case cmdAttach:
 		return q.attachRemote(ctx, target, q.id)
+	case cmdRemote:
+		if view, err = client.Info(ctx, q.id); err == nil {
+			if err = q.waitActive(ctx, target, q.id); err == nil {
+				err = q.controlRemotely(ctx, q.clusterControlled(target, view.Harness))
+			}
+		}
+		return err
 	case cmdStop:
 		return q.stopRemote(ctx, target)
 	case cmdResume:

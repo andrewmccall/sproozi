@@ -67,6 +67,7 @@ type options struct {
 	checkProvider      bool
 	yes                bool
 	detach, cluster    bool
+	remote, off        bool
 	allowClipboard     bool
 	local              bool
 	context, namespace string
@@ -146,6 +147,7 @@ func parse(args []string) (options, error) {
 	q.signIn, q.token, q.chatgpt = boolean("sign-in"), boolean("token"), boolean("chatgpt")
 	q.noService, q.json, q.leaveRunning = boolean("no-service"), boolean("json"), boolean("leave-running")
 	q.checkProvider, q.detach = boolean("check-provider"), boolean("detach")
+	q.remote, q.off = boolean("remote"), boolean("off")
 	q.allowClipboard, q.yes = boolean("allow-clipboard"), boolean(yesFlag)
 	q.cluster = boolean("cluster") || q.context != "" || q.namespace != ""
 	if err = q.takePositionals(positionals); err != nil {
@@ -240,7 +242,7 @@ func (q *options) takePositionals(positionals []string) error {
 	if len(positionals) > 0 {
 		return usagef("%s: unexpected argument %q; usage: %s", c.name, positionals[0], c.usageLine())
 	}
-	if c.session && q.id == "" {
+	if c.session && q.id == "" && !c.optionalID {
 		return usagef("%s needs a session ID; usage: %s (\"%s\" lists them)", c.name, c.usageLine(), q.listCommand())
 	}
 	return nil
@@ -316,6 +318,10 @@ func (q *options) validateSessionChoices() error {
 	if q.allowClipboard && q.detach {
 		return usagef("--allow-clipboard applies to the terminal this command attaches; leave out --detach")
 	}
+	if q.remote && q.json {
+		return usagef("--remote prints a link for a person; with --json, start the session with --detach and run " +
+			"\"sproozi remote ID --json\"")
+	}
 	if q.loginGiven {
 		if err := harness.ValidateLogin(q.login); err != nil {
 			return usagef("--login: %v", err)
@@ -380,6 +386,8 @@ func (q *options) validateRun(str func(string) string) error {
 			"--task to start an interactive session from PATH")
 	case !interactive && q.allowClipboard:
 		return usagef("--allow-clipboard applies to an interactive session's terminal; a task runs without one")
+	case !interactive && q.remote:
+		return usagef("--remote applies to an interactive --cluster run; a task runs unattended")
 	case !interactive && q.detach:
 		return usagef("--detach applies to an interactive --cluster run; a task runs without a terminal")
 	case len(q.includeIgnored) > 0 && q.path == "":
