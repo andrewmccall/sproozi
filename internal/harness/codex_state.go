@@ -154,7 +154,7 @@ func codexTurnFailed(failure json.RawMessage) bool {
 // and whether it completed. Codex ends a turn with task_complete, which
 // carries an error when the turn failed, or with turn_aborted when the user
 // interrupted it. It resumes a rollout that ends in any of them, with the
-// turn's prompt and settled tool calls in its history (ADR 0097). A turn with
+// turn's prompt and settled tool calls in its history (ADR 0035). A turn with
 // none of these rows is still running, whatever else follows its start. The
 // supervisor must separately block input and confirm native
 // process/descendant termination.

@@ -26,7 +26,7 @@ usage, a short description and one line per flag. An unknown help topic fails.
 | Sessions | `attach ID` | Connect the terminal to a running session; `Ctrl-]` detaches. With `--remote`, a session in a cluster. |
 | Sessions | `stop ID` | Stop after the agent's current turn and keep the work. With `--remote`, a session in a cluster. |
 | Sessions | `resume ID [-- AGENT ARGS]` | Continue a stopped session where it left off, with a new deadline and allowance. With `--remote`, a session in a cluster, which takes no agent arguments. |
-| Sessions | `cancel ID` | Stop now, discarding the agent's current turn. Cancelling a cancelled session succeeds. |
+| Sessions | `cancel ID` | Stop now and discard the session: it cannot be resumed, so the turns it completed are lost too. Cancelling a cancelled session succeeds. |
 | Sessions | `rm ID` | Delete a stopped or cancelled session and its saved work. With `--remote`, a session in a cluster, also a pulled one. |
 | Remote | `move ID --local\|--remote` | Move a running session after its current turn: `--local` brings it to this machine, `--remote` sends it to a cluster. |
 | Remote | `pull ID` | Bring a stopped session from a cluster to this machine; `resume` then continues it. |
@@ -259,6 +259,15 @@ name `sproozi stop ID` too, so there is one way on. A session with no
 conversation yet stops within a few seconds; `resume` then starts a new
 conversation from the workspace it started from. A resumed session stopped
 without a new prompt stops at once and keeps its conversation.
+
+A Codex turn that ended without completing does not hold a stop: one that
+failed on a provider error, a rejected key or a spent allowance, one you
+interrupted with Esc, or a `!` shell command. `stop` keeps the workspace and
+the whole conversation, and `resume` continues it, with a new allowance. Claude
+Code and Copilot still need a completed turn after an earlier one: if their
+last turn failed or was interrupted, let one turn complete before you run
+`stop`, because the stop pauses input and then waits. `cancel` is the only way
+to end a stop that waits for such a turn, and it discards the session.
 
 A stop keeps the workspace except the entries its checkpoint cannot hold,
 which it leaves out rather than failing: a symbolic link the agent made, a

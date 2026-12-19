@@ -604,8 +604,8 @@ Once it is cancelled, `sproozi rm ID` deletes it.
 
 The checkpoint must match the selected harness and a real harness conversation ID
 (`threadId`).
-Codex needs its approved initial instructions and a finished final turn with its
-tools. Claude Code needs a compatible primary transcript and the placement's
+Codex needs its approved initial instructions and a final turn that ended, completed or not, with its
+tools settled. Claude Code needs a compatible primary transcript and the placement's
 saved acknowledgement that the turn finished; a final assistant reply alone is
 not enough. Selected
 native history travels with sanitized Git state;

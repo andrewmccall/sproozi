@@ -8,6 +8,8 @@ repeated stop continue the pending one and names `sproozi stop ID` in every
 message for a stuck stop. [ADR 0036](0036-remote-executors-through-kubeconfig-contexts.md#amendment-a-stop-outlives-its-request-2026-11-16)
 (2026-11-16) sizes remote request timeouts from these bounds and has a remote
 executor finish a stop whose request ended.
+Amended [below](#amendment-an-ended-codex-turn-is-a-stop-boundary-2026-12-19)
+(2026-12-19): a stop of Codex no longer needs the last turn to have completed.
 
 ## Problem and constraints
 
@@ -119,6 +121,60 @@ inside the three seconds, ends the stop as the deadline. The turnless stop's
 wait has the same 30-second bound.
 
 This applies the principle that no state depends on a deadline to end.
+
+## Amendment: an ended Codex turn is a stop boundary (2026-12-19)
+
+A stop waited for a *completed* turn. A Codex turn that ended on a provider
+error, a rejected key or a spent budget, or that the user interrupted with
+Esc, never completes, and the stop itself pauses the input that could start
+another. Every stop waited two minutes and failed, `attach` was refused, and
+the one exit was `cancel`, which discards the session with every turn
+completed before. A `!` shell command run before any prompt was trapped the
+same way: its journal has no approved instructions, because Codex writes
+those at its first model turn.
+
+Codex's journal does record the end. The pinned 0.178.0 writes `task_complete`
+with an `error` when a turn fails and `turn_aborted`, naming the turn, when
+the user interrupts it. A turn still running has only its `task_started`. The
+pinned client also resumes each such journal in a new home, with the earlier
+turns, the failed prompt and settled tool calls in the next request. So for
+Codex:
+
+- A stop, and the checkpoint after it, accepts a final turn the journal
+  records as ended, completed or not. The journal decides, never elapsed
+  time: a turn with no end row, an abort that does not name it, a row cut
+  short or an unknown event is a running turn, and the stop waits. A tool call
+  with no result is still refused.
+- A journal of `!` commands alone needs no approved instructions, since it
+  made no model call. The launch that resumes it supplies them. Once a model
+  call was made they are required as before.
+- A gated stop accepts an ended turn only after the journal, and any terminal
+  input, has been quiet for the same three seconds. Codex starts a prompt
+  queued during a turn just after that turn ends, up to 185 ms after it on the
+  pinned client, and records no queue. This also closes that gap after a
+  completed turn. A session already idle for three seconds stops at once.
+- A task's stop is its completion, so a task still needs its own turn to have
+  completed. One whose turn failed is not reported as finished.
+- The final answer of such a conversation is the last one a completed turn
+  gave.
+
+Considered and rejected: failing the stop promptly and reopening input. It
+leaves a session that cannot stop until a turn completes, which a spent budget
+or a rejected key prevents. `stop` and then `resume`, with its new allowance,
+is now the way out of both.
+
+Claude Code and Copilot have the same trap after a completed turn: a later one
+that fails or is interrupted leaves no boundary the stop accepts. This change
+does not cover them, because what they record for such a turn, and whether they
+resume it, differs and is not established. `cancel` remains the way out there.
+
+An older executor, checkpoint helper or runtime image refuses a checkpoint
+whose last Codex turn did not complete, and an older supervisor still waits as
+before. Update them together.
+
+Revisit if Codex records queued prompts or changes how it ends a turn;
+`TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete` runs the installed
+client through it.
 
 Implementation: [native supervisor](../../cmd/native-session/main.go),
 [Claude lifecycle](../../cmd/native-session/claude.go),
