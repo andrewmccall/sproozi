@@ -47,6 +47,10 @@ const (
 	// control (ADR 0098), in this protocol and in the owner's.
 	ActionRemoteOn  = "remote-on"
 	ActionRemoteOff = "remote-off"
+	// actionDialog asks what only the person could end and a stop begun now
+	// would wait for. An executor older than this action answers 404
+	// invalid_request, and the client then reports nothing (ADR 0099).
+	actionDialog = "dialog"
 )
 
 // RemoteAction is the action that switches remote control on or off.
@@ -135,6 +139,10 @@ const (
 	// repeating the request never helps.
 	CodeExecutionsFull Code = "executions_full"
 	CodeOperationsFull Code = "operations_full"
+	// CodeDialogOpen is a remote executor's owner refusing to begin a stop
+	// that would wait for the person, whose input it pauses: the agent shows
+	// a dialog or a question. Nothing changed.
+	CodeDialogOpen Code = "dialog_open"
 )
 
 // OwnerFull reports a remote executor's owner refusing work because a bound
@@ -256,7 +264,8 @@ type response struct {
 	Exited bool `json:"exited,omitempty"`
 	// Remote answers a remote-control action.
 	Remote *harness.RemoteStatus `json:"remote,omitempty"`
-	// Waiting is what a turn_pending stop waits for, and nothing else.
+	// Waiting is what a turn_pending stop waits for, or what a dialog answer
+	// says a stop would, and nothing else.
 	Waiting string `json:"waiting,omitempty"`
 	// Reason is why a refused preparation can never be made, and nothing
 	// else.

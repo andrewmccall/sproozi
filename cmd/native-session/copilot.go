@@ -423,6 +423,20 @@ func (s *server) copilotWaiting() string {
 	return turnWaiting(harness.NativeCopilot, !errors.Is(err, os.ErrNotExist))
 }
 
+// copilotDialog is the question of the agent's a stop would wait for. Copilot's
+// own menus hold no stop.
+func (s *server) copilotDialog() string {
+	id := s.copilotSession()
+	s.mu.Lock()
+	maxBytes := s.config.RolloutMaxBytes
+	s.mu.Unlock()
+	state, err := harness.ReadCopilotState(copilotHome, id, maxBytes)
+	if err != nil || !harness.CopilotAsks(state, maxBytes) {
+		return ""
+	}
+	return "the question Copilot asked to be answered"
+}
+
 // copilotTurnless reports a first visit with no Copilot conversation to keep.
 func (s *server) copilotTurnless() bool {
 	id, others := s.copilotSessions()

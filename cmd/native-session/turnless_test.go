@@ -336,6 +336,7 @@ func TestEveryManagedKindHasAnAdapter(t *testing.T) {
 // leave unset, each with what leaving it unset means. Every other function
 // field is required, including one added later unless it is named here.
 var optionalAdapterFields = map[string]string{
+	"dialog":     "no dialog of the harness's holds a stop that its person could end",
 	"completion": "the harness reports no lifecycle diagnostics in status; only Claude Code's hooks give any",
 	"companion":  "the harness runs as one process; only Codex launched for remote control runs two",
 	"abandoned":  "no companion can still run a turn after the terminal ended",

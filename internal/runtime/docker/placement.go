@@ -37,7 +37,10 @@ const (
 	nativeUser            = "1000:1000"
 )
 
-var _ session.Placement = (*Placement)(nil)
+var (
+	_ session.Placement      = (*Placement)(nil)
+	_ session.DialogObserver = (*Placement)(nil)
+)
 var _ session.TerminalPlacement = (*Placement)(nil)
 var _ session.PreparationAborter = (*Placement)(nil)
 
@@ -934,6 +937,30 @@ func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Inca
 	attachCtx, cancel := deadline.At(r.Launch.Deadline).Context(ctx)
 	defer cancel()
 	return p.engine.AttachNative(attachCtx, agent, input, output)
+}
+
+// OpenDialog asks the active visit's supervisor what only its person can end
+// and a stop would wait for. Like an attachment it holds no lock meanwhile.
+func (p *Placement) OpenDialog(ctx context.Context, l session.Launch, i session.Incarnation) (string, error) {
+	unlock, err := p.lockOperation(l)
+	if err != nil {
+		return "", err
+	}
+	r, err := p.bound(l, i)
+	if err == nil && (r.Phase != phaseActive || r.Agent == nil) {
+		unlock()
+		return "", nil
+	}
+	if err == nil {
+		err = p.verify(ctx, r)
+	}
+	unlock()
+	if err != nil {
+		return "", err
+	}
+	return harness.NativeDialog(ctx, func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
+		return p.engine.NativeOperation(ctx, *r.Agent, op, nil)
+	})
 }
 
 func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i session.Incarnation) error {

@@ -374,11 +374,17 @@ If you queue a prompt in a Copilot conversation and then leave it with `/new` or
 queued prompt run before you leave, or prompt again in the new conversation after
 it has run.
 
-Close any dialog in Claude Code, such as the one `/model` or `/status` opens,
-before you stop. An open one hides whether a command still runs, so the stop
-waits and says so. Input is paused by then, so the ways on are to keep waiting or
-to cancel, which discards the session. Codex's and Copilot's dialogs don't hold a
-stop.
+`stop` and `move` refuse to begin while Claude Code shows a dialog, such as the
+one `/model` or `/status` opens, or Copilot waits for your answer to a question.
+Only you can end those, and a stop pauses your input. The session runs on as it
+was, and the message says what is open. Attach, close the dialog or answer the
+question, and try again. If you can't, `sproozi cancel ID` ends the session and
+discards its work; it and the session's deadline don't ask. A Copilot question
+you left open in another conversation with `/new` isn't refused, and still holds
+a stop. A dialog Claude Code opens after the stop began still holds it: then
+keep waiting, or cancel, which discards the session. Codex's and Copilot's menus
+don't hold a stop, and a draft you left unsent in any of them isn't sent or
+kept.
 
 A stop keeps the workspace except the entries its checkpoint cannot hold,
 which it leaves out rather than failing: a symbolic link the agent made, a

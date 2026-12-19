@@ -23,6 +23,7 @@ func TestBeforeKillRunsBeforeEveryKill(t *testing.T) {
 			_, _ = s.Stop(ctx)
 		},
 		"quit given up": func(s *nativepty.Supervisor) {
+			testutil.Eventually(5*time.Second, func() bool { return len(s.Tail(1)) != 0 })
 			s.GateInput()
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 			defer cancel()
@@ -38,7 +39,7 @@ func TestBeforeKillRunsBeforeEveryKill(t *testing.T) {
 			var calls, whileRunning atomic.Int32
 			var s *nativepty.Supervisor
 			var pid atomic.Int32
-			s, err := nativepty.Start(nativepty.Launch{Executable: "/bin/sh", Args: []string{"-c", "exec sleep 30"},
+			s, err := nativepty.Start(nativepty.Launch{Executable: "/bin/sh", Args: []string{"-c", "stty -isig; echo READY; exec sleep 30"},
 				Env: []string{"PATH=/usr/bin:/bin", "TERM=xterm"}, Dir: testutil.PrivateDir(t), Deadline: until,
 				Size: nativepty.Size{Rows: 24, Columns: 80}, BeforeKill: func() {
 					calls.Add(1)

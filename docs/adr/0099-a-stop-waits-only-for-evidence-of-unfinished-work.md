@@ -143,6 +143,26 @@ a conversation the person moved to. Each visit's stop must still prove its own l
 incarnation, writer fence and receipt. The ID selects one file in a home the
 agent could already write, so it grants nothing.
 
+**A stop that only the person could end is refused before it begins.** Added
+2026-12-19. Claude Code's record doesn't say what runs behind an open dialog, so
+a stop waits for one opened by `/model` as for one over a running `!` command.
+Copilot's question to the person (`ask_user`) is a tool that hasn't ended. A
+stop pauses input first, so nobody could then close either, and the only way out
+was to cancel and lose the work. The coordinator now asks the placement before
+it records or pauses anything, and the supervisor answers through `status`. If a
+dialog or question is open, `stop` and `move` change nothing, and the message
+says to attach, close or answer it, and try again. The answer comes from the
+sandbox, so it can only refuse, never allow: with no answer in ten seconds, or
+from an older executor, the stop goes on as before. `cancel` and a passed
+deadline never ask. Tasks are never refused, as no person answers them.
+
+**Codex is quit the same way from any screen.** Added 2026-12-19. The keys were
+typed after Ctrl+U, with Enter 300 ms later. An unsent `!` draft made `/quit` a
+shell command, an open menu swallowed it, and a Codex that stalled read the Enter
+as a line break. The supervisor now sends Ctrl+C, Ctrl+U, Backspace, a pasted
+`/quit` and Enter in one write. Claude Code and Copilot are ended by a kill, which
+needs no keys.
+
 **A stop that can't finish says why.** The wait text travels to the person from
 both placements, and a cluster session's `problem` now carries it instead of
 always blaming the current turn.
@@ -186,9 +206,13 @@ always blaming the current turn.
 - If Copilot exits by itself, a session that a `copilot` run by the agent left
   behind during the last turn can be taken for the person's: its marks are gone,
   and it has the later prompt.
-- A Claude Code dialog left open after a command, such as `/model`, can't be
-  told from one over a running `!` command. The stop waits and names the dialog.
-  Input is paused by then, so the person can only keep waiting or cancel.
+- The refusal above also applies while a turn runs behind the dialog or
+  question, as the stop would meet it when the turn ends. A dialog Claude Code
+  opens after input was paused still holds the stop, which names it. The person
+  can then only keep waiting or cancel. Giving input back would need a way out
+  of `stopping` in the supervisor, both placements and the coordinator.
+- Codex can ask a question too. A stop waits for it as for any unfinished tool,
+  without the refusal.
 - A process left running in the background by a turn that ended is not waited
   for and ends with its container, as before. Claude Code's own background tasks
   stay disabled, so its subagents run within a turn and hold the stop like any
@@ -213,6 +237,8 @@ restores into a fresh home and resumes.
 `TestStockCodexStopsAfterGoingBack` does so after going back in Codex.
 `TestStockClientsAreNotStoppedDuringAShellCommand` and
 `TestStockClientsAreNotStoppedDuringATurn` show the stops that must wait.
+`TestStockCodexQuitsWhateverIsOnItsScreen` quits the installed Codex from its
+drafts and menus, running and stalled.
 
 Implementation: [Claude transcript](../../internal/harness/claude_state.go),
 [Codex rollouts](../../internal/harness/codex_state.go),

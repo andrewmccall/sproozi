@@ -42,6 +42,11 @@ the one the command opened, once it has a turn
 ([ADR 0099](../adr/0099-a-stop-waits-only-for-evidence-of-unfinished-work.md)). Gateway access stays open until that point. Revoking access, confirming
 that the writer stopped and finalizing usage remain backend steps.
 
+Before a stop or move begins, the placement asks an `active` supervisor for its
+`status`. Its `waiting` then names a dialog or question that only the person can
+end, and the stop is refused with nothing changed. It is empty for a task, and for
+Codex. With no answer within ten seconds the stop begins.
+
 `quiesce` waits at most two minutes for the turn to end; past that it replies
 `stopping` with `waiting`. A turn the harness's own records show as ended
 counts, completed or not: one that failed on a provider error, a rejected key

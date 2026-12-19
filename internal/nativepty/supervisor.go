@@ -287,11 +287,17 @@ func (s *Supervisor) GateInput() {
 	s.mu.Unlock()
 }
 
+// quitKeys quit Codex from any screen: Ctrl+C closes a menu or drops a draft,
+// Ctrl+U and Backspace clear what is left and leave shell mode, and /quit is
+// pasted. The paste's end mark keeps Enter a key of its own however late Codex
+// reads them, so they go in one write and nothing is timed.
+const quitKeys = "\x03\x15\x7f\x1b[200~/quit\x1b[201~\r"
+
 // QuitAfterCompletedTurn requires the caller to gate input, observe a genuine
 // completed native turn and resolve pending tools first. It does not infer that
-// boundary from terminal text. It discards an unsubmitted composer draft, sends
-// native /quit with a separate Enter event, then confirms process-group stop.
-// Cancellation forces termination; such a stop is not a safe checkpoint proof.
+// boundary from terminal text. It sends quitKeys, then confirms process-group
+// stop. Cancellation forces termination; such a stop is not a safe checkpoint
+// proof.
 func (s *Supervisor) QuitAfterCompletedTurn(ctx context.Context) (Exit, error) {
 	s.input.Lock()
 	s.mu.Lock()
@@ -305,36 +311,10 @@ func (s *Supervisor) QuitAfterCompletedTurn(ctx context.Context) (Exit, error) {
 		s.input.Unlock()
 		return s.Wait(ctx)
 	}
-	n, err := writeInput(s.master, []byte("\x15/quit"))
-	if err != nil || n != 6 {
-		s.input.Unlock()
+	n, err := writeInput(s.master, []byte(quitKeys))
+	s.input.Unlock()
+	if err != nil || n != len(quitKeys) {
 		return Exit{}, fmt.Errorf("send native quit: %w", errors.Join(err, io.ErrShortWrite))
-	}
-	s.input.Unlock()
-	// Pinned native TUI paste handling requires Enter to be a distinct key event.
-	timer := time.NewTimer(300 * time.Millisecond)
-	select {
-	case <-ctx.Done():
-		timer.Stop()
-		s.force(ForcedStop)
-		return Exit{}, ctx.Err()
-	case <-s.done:
-		timer.Stop()
-		return s.Wait(ctx)
-	case <-timer.C:
-	}
-	s.input.Lock()
-	s.mu.Lock()
-	exited = s.exited
-	s.mu.Unlock()
-	if exited {
-		s.input.Unlock()
-		return s.Wait(ctx)
-	}
-	n, err = writeInput(s.master, []byte("\r"))
-	s.input.Unlock()
-	if err != nil || n != 1 {
-		return Exit{}, fmt.Errorf("submit native quit: %w", errors.Join(err, io.ErrShortWrite))
 	}
 	exit, err := s.Wait(ctx)
 	if ctx.Err() != nil {

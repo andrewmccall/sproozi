@@ -836,26 +836,40 @@ func (p *Placement) bindThread(ctx context.Context, local retained, r registry.R
 // such as a stop in progress, is being acted on: Exited reports no exit
 // rather than wait for it.
 func (p *Placement) Exited(ctx context.Context, l session.Launch, i session.Incarnation) (bool, error) {
+	pod, err := p.unstoppedPod(ctx, l, i)
+	return pod != nil && sandboxpod.Observe(pod).Agent.Ended(), err
+}
+
+// OpenDialog asks the active visit's supervisor what only its person can end
+// and a stop would wait for. It holds no lock while it asks, and asks nothing
+// of a visit another operation holds.
+func (p *Placement) OpenDialog(ctx context.Context, l session.Launch, i session.Incarnation) (string, error) {
+	pod, err := p.unstoppedPod(ctx, l, i)
+	if pod == nil || sandboxpod.Observe(pod).Agent.Ended() {
+		return "", err
+	}
+	return harness.NativeDialog(ctx, p.native(pod))
+}
+
+// unstoppedPod is the Pod of an active visit no stop has quieted, or nil when the
+// visit is not active or another operation holds it.
+func (p *Placement) unstoppedPod(ctx context.Context, l session.Launch, i session.Incarnation) (*corev1.Pod, error) {
 	unlock, busy, err := p.tryLockOperation(l)
 	if err != nil || busy {
-		return false, err
+		return nil, err
 	}
 	defer unlock()
 	local, r, err := p.observing(ctx, l)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if inc(r) != i {
-		return false, &profile.Rejection{Code: profile.CodeConflict}
+		return nil, &profile.Rejection{Code: profile.CodeConflict}
 	}
 	if r.Phase != registry.Active || local.NativeQuiet {
-		return false, nil
+		return nil, nil
 	}
-	pod, err := p.pod(ctx, r)
-	if err != nil {
-		return false, err
-	}
-	return sandboxpod.Observe(pod).Agent.Ended(), nil
+	return p.pod(ctx, r)
 }
 
 // native runs fixed supervisor operations on the exact admitted native container.

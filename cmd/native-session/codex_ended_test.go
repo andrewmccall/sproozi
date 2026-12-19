@@ -12,8 +12,9 @@ import (
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
-// quittingHarness stands in for Codex: it exits 0 once it reads /quit.
-const quittingHarness = `stty -echo; echo ready; while IFS= read -r line; do ` +
+// quittingHarness stands in for Codex: it exits 0 once it reads /quit,
+// and reads Ctrl+C as a key.
+const quittingHarness = `stty -echo -isig; echo ready; while IFS= read -r line; do ` +
 	`case "$line" in */quit*) exit 0;; esac; done`
 
 const (

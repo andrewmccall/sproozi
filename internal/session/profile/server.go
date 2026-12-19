@@ -197,7 +197,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // describe names a launch, and is refused for an execution Config.Owned
 // reports.
 var actions = []string{actionPrepare, actionActivate, actionStop, actionInspect, actionAbort,
-	actionAbortPreparation, actionExited, actionAttach, actionDescribe, ActionRemoteOn, ActionRemoteOff}
+	actionAbortPreparation, actionExited, actionDialog, actionAttach, actionDescribe, ActionRemoteOn, ActionRemoteOff}
 
 func (h *handler) requestAction(r *http.Request) (string, int, Code) {
 	if r.TLS == nil || r.TLS.Version < tls.VersionTLS13 {
@@ -368,6 +368,18 @@ func (h *handler) perform(r *http.Request, action string, input request) (respon
 			return output, err
 		}
 		output.Remote = &status
+	case actionDialog:
+		observer, ok := p.(session.DialogObserver)
+		if !ok {
+			return output, &Rejection{Code: CodeUnsupported}
+		}
+		waiting, err := observer.OpenDialog(r.Context(), input.Launch, *input.Incarnation)
+		if err != nil {
+			return output, err
+		}
+		if waiting != "" {
+			output.Waiting = harness.NativeWaiting(waiting)
+		}
 	case actionStop:
 		// The stop goes on to its outcome if home goes away or gives up, so
 		// a quiesce in flight is never abandoned; its retry joins it, and an

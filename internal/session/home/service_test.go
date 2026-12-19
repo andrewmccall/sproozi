@@ -79,6 +79,8 @@ type placementFixture struct {
 	onStop func()
 	// stopErr, when set, fails every Stop before it reaches the visit.
 	stopErr error
+	// dialog is what OpenDialog reports.
+	dialog string
 	// refuse, when set, refuses every Prepare with it, as an executor whose
 	// run ended before its sandbox started does.
 	refuse error
@@ -157,6 +159,10 @@ func (p *placementFixture) Inspect(_ context.Context, l session.Launch) (session
 		return r, nil
 	}
 	return session.Observation{Launch: l, State: session.PlacementAbsent}, nil
+}
+
+func (p *placementFixture) OpenDialog(context.Context, session.Launch, session.Incarnation) (string, error) {
+	return p.dialog, nil
 }
 
 // Stop reports the genuine native thread separately; the launch is unchanged.

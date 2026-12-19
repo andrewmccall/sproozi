@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -253,6 +255,13 @@ func CopilotTailIdle(home, threadID string, maxBytes int64) bool {
 	return o.idle()
 }
 
+// CopilotAsks reports a turn waiting for the person to answer the agent's
+// question, which Copilot runs as a tool.
+func CopilotAsks(state CopilotState, maxBytes int64) bool {
+	o, err := readCopilotJournal(state, maxBytes)
+	return err == nil && slices.Contains(slices.Collect(maps.Values(o.tools)), copilotAskTool)
+}
+
 // CopilotTurnless reports a journal with no conversation to keep: no prompt
 // yet, or every prompt ended on an error or abort before any turn completed.
 // A journal that doesn't parse is not turnless, so a stop keeps waiting for it.
@@ -313,11 +322,13 @@ const (
 const (
 	copilotToolStart = "tool.execution_start"
 	copilotUserTool  = "tool.user_requested"
+	// copilotAskTool is the model's tool that asks the person a question.
+	copilotAskTool = "ask_user"
 )
 
 type copilotObserver struct {
-	// tools holds each running tool's call ID.
-	tools map[string]bool
+	// tools maps each running tool's call ID to its name.
+	tools map[string]string
 	// prompted: a prompt arrived; open: a main turn started and has not
 	// ended; answered: the main agent's last message requested no tools;
 	// completed: the turn_end event that closed that answer.
@@ -342,7 +353,7 @@ type copilotObserver struct {
 }
 
 func newCopilotObserver() *copilotObserver {
-	return &copilotObserver{tools: map[string]bool{}}
+	return &copilotObserver{tools: map[string]string{}}
 }
 
 // ended: the last prompt's turn is over, completed or not.
@@ -397,7 +408,7 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 	}
 	switch kind {
 	case copilotToolStart, copilotUserTool:
-		o.tools[data.text("toolCallId")] = true
+		o.tools[data.text("toolCallId")] = data.text("toolName")
 		return nil
 	case "tool.execution_complete":
 		delete(o.tools, data.text("toolCallId"))

@@ -153,6 +153,16 @@ or not yet active. It answers `409 conflict` for another incarnation, and
 | This release | Older | The executor answers `404 invalid_request`. The service reads it, and `unsupported`, as no exit, logs nothing, and stops asking until it next connects to the executor: after a failed request, or before its executor token expires. The session stays `active` until `stop`, as before. |
 | Older | This release | The service never sends `exited`, and no other answer carries the field; nothing changes. |
 
+### Asking about an open dialog
+
+`dialog` asks, before home begins a `stop` or `move`, whether the agent shows a
+dialog or a question that only its person can end
+([ADR 0099](../adr/0099-a-stop-waits-only-for-evidence-of-unfinished-work.md)).
+Its request and checks are those of `exited`. The answer is
+`{"version":1,"waiting":"…"}`, or no `waiting` field when nothing is open or
+the visit is not active. An older executor answers `404 invalid_request`, which
+the service reads as nothing open, so the stop begins and waits as before.
+
 ### Executions the executor owns
 
 The executor serves two surfaces over one placement, and each execution has
@@ -186,7 +196,7 @@ the answer to arrive
 | Placement `prepare` | 2 minutes for an interactive visit's Pod to run, plus sending and restoring the checkpoint | 8 minutes |
 | Placement `abort`; owner `cancel` | The Pod's termination grace period, 30 seconds by default, and sealing usage. A wait for a deleted Pod's agent container to be seen to stop ends after 90 seconds, as on a lost node; the cancellation is then `unknown-stop`, and `recover` waits again ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)) | 2 minutes |
 | Placement `abort-preparation` | 30 seconds once no other operation on the same visit holds it ([cancelling a preparation](#cancelling-a-preparation)) | 2 minutes |
-| Everything else, including placement `exited`, and the wait for an `attach` to be admitted | A few API calls | 45 seconds |
+| Everything else, including placement `exited` and `dialog`, and the wait for an `attach` to be admitted | A few API calls | 45 seconds |
 
 A stop still waiting for the turn answers `turn_pending` about two minutes
 after it asked, at most four, well inside the client's wait.
@@ -468,6 +478,11 @@ Nothing changed when any of these answers, and repeating the request does
 not help until something changes. Hermes reads the same text from
 `sproozi_run`. A Sproozi older than these codes reports them as
 `unavailable`.
+
+A `stop` answers `dialog_open` (409) when the agent shows a dialog or a question
+that only its person can end
+([stopping a session](session-commands.md#stopping-removing-and-recovering)).
+Nothing changed, and the session runs on.
 
 ### Removing sessions
 

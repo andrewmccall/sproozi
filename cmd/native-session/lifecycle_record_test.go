@@ -38,7 +38,7 @@ const lifecycleRecord = "testdata/supervisor-lifecycle.txt"
 // its process group, which can reach the reader first; the shell then waits
 // in sleep, silently, for the kill to reach it too, so a kill always ends it
 // "-1 forced-stop" (TestRecordedHarnessEndsByAKillThatReachesItsReaderFirst).
-const recordedHarness = `exec 2>/dev/null; stty -echo; trap 'exit 3' USR1; printf ready; ` +
+const recordedHarness = `exec 2>/dev/null; stty -echo -isig; trap 'exit 3' USR1; printf ready; ` +
 	`read -r line </dev/tty & wait $! && exit 0; exec sleep 3600`
 
 // The recorded harness's shell, the names of two events other tests also

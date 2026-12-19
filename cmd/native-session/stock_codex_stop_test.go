@@ -18,6 +18,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -338,6 +339,65 @@ func TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete(t *testing.T) {
 			}
 			if r = resumed.quiesce(); r.State != harness.NativeStopped || r.Error != "" {
 				t.Fatalf("stop of the resumed visit: %+v", r)
+			}
+		})
+	}
+}
+
+// The stop quits Codex whatever the person left on its screen, and however late
+// Codex reads the keys. None of them submits a draft, which would run a command
+// or a prompt the person never sent.
+func TestStockCodexQuitsWhateverIsOnItsScreen(t *testing.T) {
+	binary, err := exec.LookPath("codex")
+	if err != nil {
+		t.Skip("stock Codex not installed")
+	}
+	for name, tc := range map[string]struct {
+		left    []string
+		stalled bool
+	}{
+		"nothing, stalled":    {stalled: true},
+		"shell draft":         {left: []string{"!", pasted("echo STOCK_SHELL")}},
+		"shell draft stalled": {left: []string{"!", pasted("echo STOCK_SHELL")}, stalled: true},
+		"draft of many lines": {left: []string{pasted("one\ntwo\nthree")}},
+		"menu":                {left: []string{"/model", "\r"}},
+		"transcript":          {left: []string{"\x14"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newStockProvider(t, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "{}", http.StatusBadRequest) })
+			root := testutil.PrivateDir(t)
+			home, repository := filepath.Join(root, "codex"), filepath.Join(root, "workspace")
+			for _, dir := range []string{home, repository} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			previous := codexHome
+			t.Cleanup(func() { codexHome = previous })
+			codexHome = home
+			s, press := stockCodexVisit(t, binary, p, home, repository, "", stockFirstPrompt)
+			if !testutil.Eventually(60*time.Second, func() bool { return len(turnEnds(home)) == 1 }) {
+				t.Fatal("the first turn did not complete")
+			}
+			for _, part := range tc.left {
+				waitQuiet(t, s.native)
+				press(part)
+			}
+			waitQuiet(t, s.native)
+			boundQuiesce(t, 15*time.Second)
+			if tc.stalled {
+				if err := unix.Kill(-s.native.PID(), unix.SIGSTOP); err != nil {
+					t.Fatal(err)
+				}
+				time.AfterFunc(time.Second, func() { _ = unix.Kill(-s.native.PID(), unix.SIGCONT) })
+			}
+			r := stopAsked(s)
+			if r.State != harness.NativeStopped || r.Error != "" || r.Exit == nil ||
+				r.Exit.Reason != string(nativepty.NativeExit) || r.Exit.Code != 0 {
+				t.Fatalf("stop: %+v, exit %+v", r, r.Exit)
+			}
+			if ends := turnEnds(home); len(ends) != 1 {
+				t.Fatalf("the stop's keys started a turn: %q", ends)
 			}
 		})
 	}
