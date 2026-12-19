@@ -97,7 +97,8 @@ func readCodexJournal(home, selected string, maxBytes int64) (harness.CodexState
 	return state, written, err
 }
 
-func endedCodexTurn(state harness.CodexState, instructionDigest string, maxBytes int64, task string) (string, string, error) {
+func endedCodexTurn(state harness.CodexState, instructionDigest string, maxBytes int64,
+	task string) (string, string, error) {
 	turn, completed, err := harness.EndedCodexTurn(state, maxBytes)
 	if err != nil {
 		return "", "", err

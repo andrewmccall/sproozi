@@ -9,24 +9,28 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // quittingHarness stands in for Codex: it exits 0 once it reads /quit.
-const quittingHarness = `stty -echo; echo ready; while IFS= read -r line; do case "$line" in */quit*) exit 0;; esac; done`
+const quittingHarness = `stty -echo; echo ready; while IFS= read -r line; do ` +
+	`case "$line" in */quit*) exit 0;; esac; done`
 
 const (
 	secondTurnStarted = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-two"}}` + "\n"
 	secondTurnErrored = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-two",` +
 		`"last_agent_message":null,"error":{"message":"exceeded retry limit, last status: 429 Too Many Requests"}}}` + "\n"
-	secondTurnAborted = `{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn-two","reason":"interrupted"}}` + "\n"
-	thirdTurnStarted  = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-three"}}` + "\n"
-	thirdTurnComplete = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-three"}}` + "\n"
-	shellCommandOnly  = `{"type":"session_meta","payload":{"id":"` + selected + `","cli_version":"0.178.0",` +
+	secondTurnAborted = `{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn-two",` +
+		`"reason":"interrupted"}}` + "\n"
+	secondTurnComplete = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-two"}}` + "\n"
+	thirdTurnStarted   = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-three"}}` + "\n"
+	thirdTurnComplete  = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-three"}}` + "\n"
+	shellCommandOnly   = `{"type":"session_meta","payload":{"id":"` + selected + `","cli_version":"0.178.0",` +
 		`"cwd":"/workspace/session/workspace"}}` + "\n" +
 		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-two"}}` + "\n" +
 		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text",` +
 		`"text":"<user_shell_command>\n<command>\nls\n</command>\n</user_shell_command>"}]}}` + "\n" +
-		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-two"}}` + "\n"
+		secondTurnComplete
 )
 
 // codexVisit is an active first visit of Codex with rows as its journal,
@@ -47,8 +51,8 @@ func codexVisit(t *testing.T, rows string, written time.Duration) (*server, func
 		t.Fatal(err)
 	}
 	native := startNative(t, quittingHarness, time.Time{})
-	for !strings.Contains(string(native.Tail(64)), "ready") {
-		time.Sleep(5 * time.Millisecond)
+	if !testutil.Eventually(30*time.Second, func() bool { return strings.Contains(string(native.Tail(64)), "ready") }) {
+		t.Fatal("the stand-in harness did not start")
 	}
 	s := &server{native: native, life: lifecycle{phase: phaseActive}, done: make(chan struct{}),
 		config: config{Harness: harness.NativeCodex, InstructionDigest: digest(), RolloutMaxBytes: 1 << 20}}
@@ -103,7 +107,8 @@ func TestCodexStopWaitsForARunningTurn(t *testing.T) {
 		"after an errored turn":  journal("") + secondTurnStarted + secondTurnErrored + thirdTurnStarted,
 		"after an aborted turn":  journal("") + secondTurnStarted + secondTurnAborted + thirdTurnStarted,
 		"half-written end":       journal("") + secondTurnStarted + strings.TrimSuffix(secondTurnErrored, "\n"),
-		"unknown row":            journal("") + secondTurnStarted + `{"type":"event_msg","payload":{"type":"turn_paused"}}` + "\n",
+		"unknown row": journal("") + secondTurnStarted +
+			`{"type":"event_msg","payload":{"type":"turn_paused"}}` + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := codexVisit(t, rows, time.Minute)
@@ -123,25 +128,29 @@ func TestCodexStopWaitsForARunningTurn(t *testing.T) {
 // pinned client took up to 185 ms. The stop waits for the queued turn too.
 func TestCodexStopWaitsForAPromptQueuedBehindTheEndedTurn(t *testing.T) {
 	for name, end := range map[string]string{"errored": secondTurnErrored, "aborted": secondTurnAborted,
-		"completed": strings.ReplaceAll(secondTurnErrored, `"error":{"message":"exceeded retry limit, last status: 429 Too Many Requests"}`, `"error":null`)} {
+		"completed": secondTurnComplete} {
 		t.Run(name, func(t *testing.T) {
-			previous := inputSettle
-			inputSettle = time.Second
-			t.Cleanup(func() { inputSettle = previous })
-			boundQuiesce(t, 10*time.Second)
-			s, write := codexVisit(t, journal("")+secondTurnStarted, time.Minute)
-			written := make(chan struct{})
-			t.Cleanup(func() { <-written })
-			go func() {
-				defer close(written)
-				time.Sleep(200 * time.Millisecond)
-				write(end)
-				time.Sleep(400 * time.Millisecond)
-				write(thirdTurnStarted)
-				time.Sleep(1500 * time.Millisecond)
-				write(thirdTurnComplete)
-			}()
-			if r := s.quiesce(); r.State != harness.NativeStopped || r.TurnID != "turn-three" {
+			boundQuiesce(t, time.Minute)
+			// The turn ended as the stop arrives, so its queued prompt has yet
+			// to start.
+			s, write := codexVisit(t, journal("")+secondTurnStarted+end, 0)
+			stopped := make(chan response, 1)
+			go func() { stopped <- s.quiesce() }()
+			waitFor := func(what string) {
+				if !testutil.Eventually(30*time.Second, func() bool {
+					s.mu.Lock()
+					gated := s.life.phase == phaseGated
+					s.mu.Unlock()
+					return gated && s.waitingFor() == what
+				}) {
+					t.Errorf("the stop does not wait for %s", what)
+				}
+			}
+			waitFor("Codex's session journal to settle")
+			write(thirdTurnStarted)
+			waitFor("the current Codex turn to complete")
+			write(thirdTurnComplete)
+			if r := <-stopped; r.State != harness.NativeStopped || r.TurnID != "turn-three" {
 				t.Fatalf("stop with a queued prompt: %+v", r)
 			}
 		})
@@ -163,13 +172,13 @@ func TestCodexStopWaitsForInputTypedJustBeforeIt(t *testing.T) {
 // one: the failed task is never reported as finished.
 func TestCodexTaskNeedsACompletedTurn(t *testing.T) {
 	const task = "Fix the fixture"
-	prompt := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` +
-		task + `"}]}}` + "\n"
+	prompt := `{"type":"response_item","payload":{"type":"message","role":"user","content":[` +
+		`{"type":"input_text","text":"` + task + `"}]}}` + "\n"
 	for name, tc := range map[string]struct {
 		end  string
 		done bool
 	}{"errored": {secondTurnErrored, false}, "aborted": {secondTurnAborted, false},
-		"completed": {strings.ReplaceAll(secondTurnAborted, "turn_aborted", "task_complete"), true}} {
+		"completed": {secondTurnComplete, true}} {
 		t.Run(name, func(t *testing.T) {
 			home := writeJournal(t, journal("")+secondTurnStarted+prompt+tc.end)
 			if _, _, err := observeTaskTurn(home, selected, digest(), 1<<20, task); (err == nil) != tc.done {

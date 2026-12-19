@@ -19,57 +19,83 @@ func ValidateCodexContinuity(state CodexState, instructionDigest string, maxByte
 	return validateCodexToolsAndInstructions(state.Rollout, instructionDigest)
 }
 
-// codexShellNote reports a message Codex writes for a "!" command the user
-// ran: its output, as a user message, or the note that it was interrupted.
-// Neither is a prompt, so before the first model turn neither ends the
-// initial block nor calls for approved instructions.
-func codexShellNote(role, text string) bool {
-	return role == claudeUser && strings.HasPrefix(text, "<user_shell_command>") ||
-		role == "developer" && strings.HasPrefix(text, "<turn_aborted>")
+const codexMessage = "message"
+
+// codexItem is the payload of a rollout row, as far as continuity reads it.
+type codexItem struct {
+	Type    string `json:"type"`
+	Role    string `json:"role"`
+	CallID  string `json:"call_id"`
+	Content []struct {
+		Text string `json:"text"`
+	} `json:"content"`
 }
 
-// validateCodexToolsAndInstructions checks the approved instructions Codex
-// writes at its first model turn. A rollout of "!" commands alone has made no
-// model turn and holds none; the launch that resumes it supplies them.
+// shellNote reports a message Codex writes for a "!" command the user ran:
+// its output, as a user message, or the note that it was interrupted.
+// Neither is a prompt, so before the first model turn neither ends the
+// initial block nor calls for approved instructions.
+func (p codexItem) shellNote() bool {
+	if p.Type != codexMessage || len(p.Content) != 1 {
+		return false
+	}
+	text := p.Content[0].Text
+	return p.Role == claudeUser && strings.HasPrefix(text, "<user_shell_command>") ||
+		p.Role == "developer" && strings.HasPrefix(text, "<turn_aborted>")
+}
+
+// codexInstructions looks for the approved instructions Codex writes at its
+// first model turn, before any prompt. A rollout of "!" commands alone has
+// made no model turn and holds none; the launch that resumes it supplies them.
+type codexInstructions struct {
+	digest                   string
+	found, prompted          bool
+	shellCommand, modelInput bool
+}
+
+func (i *codexInstructions) item(p codexItem) {
+	if p.shellNote() {
+		i.shellCommand = true
+		return
+	}
+	i.modelInput = true
+	if p.Type != codexMessage {
+		return
+	}
+	if p.Role == "developer" && !i.prompted {
+		for _, c := range p.Content {
+			if fmt.Sprintf("%x", sha256.Sum256([]byte(c.Text))) == i.digest {
+				i.found = true
+			}
+		}
+	}
+	if p.Role == claudeUser || p.Role == "assistant" {
+		i.prompted = true
+	}
+}
+
+// approved reports the approved instructions, or a rollout that needs none.
+func (i *codexInstructions) approved() bool {
+	return i.found || i.shellCommand && !i.modelInput
+}
+
 func validateCodexToolsAndInstructions(data []byte, digest string) error {
 	pending := map[string]bool{}
-	instructionFound, initialBlock := false, true
-	shell, model := false, false
+	instructions := codexInstructions{digest: digest}
 	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		var row struct {
-			Type    string `json:"type"`
-			Payload struct {
-				Type    string `json:"type"`
-				Role    string `json:"role"`
-				CallID  string `json:"call_id"`
-				Content []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"payload"`
+			Type    string    `json:"type"`
+			Payload codexItem `json:"payload"`
 		}
 		if err := json.Unmarshal(line, &row); err != nil {
 			return err
 		}
 		p := row.Payload
 		if row.Type == "response_item" {
-			if p.Type == "message" && len(p.Content) == 1 && codexShellNote(p.Role, p.Content[0].Text) {
-				shell = true
-				continue
-			}
-			model = true
-			if p.Type == "message" && p.Role == "developer" && initialBlock {
-				for _, c := range p.Content {
-					if fmt.Sprintf("%x", sha256.Sum256([]byte(c.Text))) == digest {
-						instructionFound = true
-					}
-				}
-			}
-			if p.Type == "message" && (p.Role == claudeUser || p.Role == "assistant") {
-				initialBlock = false
-			}
+			instructions.item(p)
 			switch p.Type {
 			case "function_call", "custom_tool_call":
 				if p.CallID == "" {
@@ -88,7 +114,7 @@ func validateCodexToolsAndInstructions(data []byte, digest string) error {
 			}
 		}
 		if row.Type == "turn_context" {
-			model = true
+			instructions.modelInput = true
 		}
 		if row.Type == "event_msg" {
 			switch p.Type {
@@ -105,7 +131,7 @@ func validateCodexToolsAndInstructions(data []byte, digest string) error {
 			}
 		}
 	}
-	if !instructionFound && (model || !shell) {
+	if !instructions.approved() {
 		return errors.New("native initial instructions do not match trusted launch")
 	}
 	if len(pending) > 0 {

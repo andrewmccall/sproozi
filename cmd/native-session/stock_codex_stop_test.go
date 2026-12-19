@@ -96,13 +96,13 @@ func lastPrompt(body []byte) string {
 
 // stockCodexVisit starts the installed Codex as the supervisor launches it,
 // in its own home, resuming thread when set and submitting prompt when set.
-// The returned function types into its terminal, each part as its own key
-// event: Codex takes keys that arrive together as a paste.
+// The returned function sends keys to its terminal.
 func stockCodexVisit(t *testing.T, binary string, p *stockProvider, home, repository, thread,
-	prompt string) (*server, func(parts ...string)) {
+	prompt string) (*server, func(keys string)) {
 	t.Helper()
-	c := config{Harness: harness.NativeCodex, Instructions: instructions, InstructionDigest: digest(), Model: "gpt-6.1-sol",
-		RolloutMaxBytes: 8 << 20, ThreadID: thread, ClientConfig: &harness.NativeClientConfig{MCPGateway: controlServer(t).URL},
+	c := config{Harness: harness.NativeCodex, Instructions: instructions, InstructionDigest: digest(),
+		Model: "gpt-6.1-sol", RolloutMaxBytes: 8 << 20, ThreadID: thread,
+		ClientConfig: &harness.NativeClientConfig{MCPGateway: controlServer(t).URL},
 		Options: []string{`model_provider="fixture"`, `model_providers.fixture.name="fixture"`,
 			`model_providers.fixture.base_url="` + p.URL + `/v1"`, `model_providers.fixture.wire_api="responses"`,
 			`model_providers.fixture.env_key="FIXTURE_KEY"`, `model_providers.fixture.request_max_retries=0`,
@@ -151,13 +151,26 @@ func stockCodexVisit(t *testing.T, binary string, p *stockProvider, home, reposi
 			t.Logf("terminal: %s", harness.NativeExitOutput(native.Tail(16<<10), 20))
 		}
 	})
-	return s, func(parts ...string) {
-		for _, part := range parts {
-			if _, err := s.writeInput(terminal, []byte(part)); err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(400 * time.Millisecond)
+	return s, func(keys string) {
+		if _, err := s.writeInput(terminal, []byte(keys)); err != nil {
+			t.Error(err)
 		}
+	}
+}
+
+// waitQuiet waits until the terminal has drawn something and then nothing new
+// for half a second: an idle Codex has handled what was typed.
+func waitQuiet(t *testing.T, native *nativepty.Supervisor) {
+	t.Helper()
+	var last []byte
+	changed := time.Now()
+	if !testutil.Eventually(60*time.Second, func() bool {
+		if tail := native.Tail(16 << 10); !bytes.Equal(tail, last) {
+			last, changed = bytes.Clone(tail), time.Now()
+		}
+		return len(last) != 0 && time.Since(changed) >= 500*time.Millisecond
+	}) {
+		t.Fatal("the terminal never went quiet")
 	}
 }
 
@@ -214,10 +227,11 @@ func TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete(t *testing.T) {
 	for name, tc := range map[string]struct {
 		fail  func(http.ResponseWriter, *http.Request)
 		first string
-		// drive ends the visit's last turn once the first completed.
-		drive func(t *testing.T, s *server, typeKeys func(...string), p *stockProvider)
-		ends  string
-		keeps []string
+		shell string
+		// interrupt presses Esc once the second prompt reached the provider.
+		interrupt bool
+		ends      string
+		keeps     []string
 	}{
 		"rate limit": {fail: refuse(429, `{"error":{"message":"slow down","type":"rate_limit"}}`), first: stockFirstPrompt,
 			ends: "completed failed", keeps: []string{stockFirstPrompt, stockSecondPrompt, "STOCK_ANSWER"}},
@@ -228,22 +242,8 @@ func TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete(t *testing.T) {
 		"rejected key on the first turn": {fail: refuse(401, `{"error":{"message":"Incorrect API key provided"}}`),
 			first: stockSecondPrompt, ends: "failed", keeps: []string{stockSecondPrompt}},
 		"Esc": {fail: hold, first: stockFirstPrompt, ends: "completed aborted",
-			drive: func(_ *testing.T, _ *server, typeKeys func(...string), p *stockProvider) {
-				<-p.second
-				time.Sleep(time.Second)
-				typeKeys("\x1b")
-			}, keeps: []string{stockFirstPrompt, stockSecondPrompt, "STOCK_ANSWER"}},
-		"shell command only": {fail: hold, ends: "completed", drive: func(t *testing.T, s *server, typeKeys func(...string), _ *stockProvider) {
-			// The composer takes keys only once Codex has drawn it.
-			if !testutil.Eventually(30*time.Second, func() bool {
-				return strings.Contains(string(s.native.Tail(16<<10)), "gpt-6.1-sol") ||
-					strings.Contains(string(s.native.Tail(16<<10)), "GPT-6.1")
-			}) {
-				t.Fatal("Codex drew no composer")
-			}
-			time.Sleep(2 * time.Second)
-			typeKeys("!", "echo STOCK_SHELL", "\r")
-		}, keeps: []string{"STOCK_SHELL"}},
+			interrupt: true, keeps: []string{stockFirstPrompt, stockSecondPrompt, "STOCK_ANSWER"}},
+		"shell command only": {fail: hold, shell: "echo STOCK_SHELL", ends: "completed", keeps: []string{"STOCK_SHELL"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newStockProvider(t, tc.fail)
@@ -259,18 +259,39 @@ func TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete(t *testing.T) {
 			t.Cleanup(func() { codexHome = previous })
 			codexHome = home
 
-			s, typeKeys := stockCodexVisit(t, binary, p, home, repository, "", tc.first)
+			s, press := stockCodexVisit(t, binary, p, home, repository, "", tc.first)
+			// Each part follows once Codex drew the one before: it takes keys
+			// that arrive together as a paste.
+			typeKeys := func(parts ...string) {
+				for _, part := range parts {
+					waitQuiet(t, s.native)
+					press(part)
+				}
+			}
 			if tc.first == stockFirstPrompt {
 				if !testutil.Eventually(60*time.Second, func() bool { return len(turnEnds(home)) == 1 }) {
 					t.Fatal("the first turn did not complete")
 				}
-				time.Sleep(time.Second)
 				typeKeys("\x1b[200~"+stockSecondPrompt+"\x1b[201~", "\r")
 			}
-			if tc.drive != nil {
-				tc.drive(t, s, typeKeys, p)
+			if tc.shell != "" {
+				typeKeys("!", tc.shell, "\r")
 			}
-			if !testutil.Eventually(60*time.Second, func() bool { return strings.Join(turnEnds(home), " ") == tc.ends }) {
+			if tc.interrupt {
+				<-p.second
+			}
+			var pressed time.Time
+			if !testutil.Eventually(60*time.Second, func() bool {
+				if strings.Join(turnEnds(home), " ") == tc.ends {
+					return true
+				}
+				// Codex takes Esc only once it shows the turn as running.
+				if tc.interrupt && time.Since(pressed) > 2*time.Second {
+					pressed = time.Now()
+					press("\x1b")
+				}
+				return false
+			}) {
 				t.Fatalf("turns ended as %q, want %q", turnEnds(home), tc.ends)
 			}
 			r := s.quiesce()
