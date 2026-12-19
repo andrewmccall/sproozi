@@ -310,6 +310,18 @@ func (c NativeExitCause) valid() bool {
 	return false
 }
 
+// NativeOpen is what an exit report says of the conversation the person had open
+// when Thread alone doesn't name it for certain.
+type NativeOpen string
+
+const (
+	// NativeOpenNone: the visit is known to have had no conversation.
+	NativeOpenNone NativeOpen = "none"
+	// NativeOpenUnknown: the supervisor could not find out. Thread is the last
+	// one it knew, which the person may have left.
+	NativeOpenUnknown NativeOpen = "unknown"
+)
+
 // NativeExitReport is what the supervisor writes to its standard output when
 // its harness ends without a graceful stop: by itself, at the deadline, or
 // stopped by the supervisor. A graceful stop writes none. It is a workload
@@ -319,10 +331,10 @@ type NativeExitReport struct {
 	Code   int             `json:"code"`
 	Cause  NativeExitCause `json:"cause"`
 	Thread string          `json:"thread,omitempty"`
-	// None: the visit is known to have had no conversation. Without a thread
-	// or None, whether it had one is unknown.
-	None   bool   `json:"none,omitempty"`
-	Output string `json:"output,omitempty"`
+	// Open qualifies Thread. Without either, whether the visit had a conversation
+	// is unknown.
+	Open   NativeOpen `json:"open,omitempty"`
+	Output string     `json:"output,omitempty"`
 }
 
 // NativeExitReportPrefix starts the supervisor's exit report line.

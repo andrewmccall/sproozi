@@ -582,7 +582,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		stopped, stoppedErr := p.stopped(r)
 		return stopped, errors.Join(fmt.Errorf("%w: %w", session.ErrUsageUnsealed, err), stoppedErr)
 	}
-	if r.CheckpointDigest == "" && r.FilesDigest == "" {
+	if r.Kept == 0 && r.CheckpointDigest == "" {
 		helper, err := p.engine.Observe(ctx, *r.Helper)
 		if err != nil {
 			return session.Stopped{}, err
@@ -958,7 +958,7 @@ func (p *Placement) recordExit(ctx context.Context, r *placementRecord, i sessio
 		report = harness.NativeExitReport{Code: state.ExitCode}
 	}
 	r.Exited = &session.Exit{Code: report.Code, Output: report.Output, Cause: report.Cause}
-	r.NoConversation = report.None
+	r.Open = report.Open
 	switch report.Cause {
 	case harness.NativeExitDeadline:
 		r.Exited.Deadline = true
@@ -1081,14 +1081,14 @@ func (p *Placement) keep(ctx context.Context, r *placementRecord) error {
 
 // retainKept records what the stop kept, and is the only place that does: the
 // checkpoint, the conversation it holds and what was lost are saved together, so
-// they always agree. Only a capture holds the conversation the visit ended in;
+// they always agree, and no repeat of the stop decides again. Only a capture holds the conversation the visit ended in;
 // anything else has the one it started from.
 func (p *Placement) retainKept(r *placementRecord, k session.Kept, digest string) error {
-	r.Exited.Kept(r.Launch, k, r.NoConversation && r.thread() == "")
+	r.Exited.Kept(r.Launch, k, r.Open)
 	if k != session.KeptCapture && !r.fresh() {
 		r.Thread = ""
 	}
-	r.CheckpointDigest = digest
+	r.CheckpointDigest, r.Kept = digest, k
 	return p.save(*r)
 }
 

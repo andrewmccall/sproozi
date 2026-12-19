@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/deadline"
+	"github.com/andrewmccall/sproozi/internal/harness"
 )
 
 // ErrUncapturable marks a capture failure that is the fenced visit's own
@@ -26,7 +27,9 @@ func FallsBack(ctx context.Context, err error, onCaptureFailure Kept) bool {
 	return onCaptureFailure != 0 && ctx.Err() == nil && errors.Is(err, ErrUncapturable)
 }
 
-// Kept is what a stopped visit leaves its session (ADR 0083).
+// Kept is what a stopped visit leaves its session (ADR 0083). A placement saves
+// it with everything that follows from it, and a repeated stop doesn't decide
+// again. Zero: not decided.
 type Kept int
 
 const (
@@ -205,7 +208,7 @@ const unsavedText = "The sandbox ended before its work was saved. Work since the
 // was saved: a failed exit that says so, with no cause, which older executors
 // and homes read too. e is the exit its harness reported, if any.
 func (e *Exit) Unsaved() *Exit {
-	lost := Exit{Code: 1, Output: unsavedText}
+	lost := Exit{Code: 1, Output: unsavedText, Lost: LostAll}
 	if e != nil && e.Code != 0 {
 		lost.Code = e.Code
 	}
@@ -213,17 +216,16 @@ func (e *Exit) Unsaved() *Exit {
 }
 
 // Kept records on the exit of l's visit, an interactive session's, what the
-// session lost, however the visit ended. none: the visit is known to have had no
-// conversation, so there was none to lose, nor work of an agent's. The caller
-// saves it with what it kept. An Unsaved exit says so already.
-func (e *Exit) Kept(l Launch, k Kept, none bool) {
-	if e == nil || l.Task != "" || e.Output == unsavedText {
+// session lost, however the visit ended. open is what its supervisor reported of
+// the conversation that was open. The caller saves it with what it kept, once.
+func (e *Exit) Kept(l Launch, k Kept, open harness.NativeOpen) {
+	if e == nil || l.Task != "" {
 		return
 	}
-	e.Lost = ""
 	switch {
-	case none:
-	case k == KeptFiles:
+	case open == harness.NativeOpenNone:
+		// There was none to lose, nor work of an agent's.
+	case k == KeptFiles || k == KeptCapture && open == harness.NativeOpenUnknown:
 		e.Lost = LostConversation
 	case k == KeptInput || k == KeptWorkspace:
 		e.Lost = LostAll

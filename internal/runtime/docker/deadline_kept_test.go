@@ -134,8 +134,30 @@ func TestEveryEndingIsToldAsItIs(t *testing.T) {
 		func(t *testing.T, s *interrupted.Sandbox, e interrupted.Ending) session.Stopped {
 			v := newDeadlineVisitIn(t, s, e.First, e.Report())
 			v.p.now = func() time.Time { return v.l.Deadline.Add(e.Past) }
+			if e.Crash {
+				v.crash(t)
+			}
 			return v.stop(t)
 		})
+}
+
+// crash ends the visit's stop once it has decided what to keep, as when the
+// service dies before it records the stop.
+func (v deadlineVisit) crash(t *testing.T) {
+	t.Helper()
+	capture := v.f.helper
+	v.f.helper = func(context.Context, []string) ([]byte, error) { return nil, exitCoded(137) }
+	if _, err := v.p.Stop(t.Context(), v.l, v.i); err == nil {
+		t.Fatal("a broken capture finished the stop")
+	}
+	v.f.helper = capture
+	r, err := v.p.bound(v.l, v.i)
+	if err == nil {
+		err = v.p.keep(t.Context(), &r)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A conversation that cannot be read does not take the files with it, and an
@@ -144,7 +166,7 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 	t.Parallel()
 	damaged := func(t *testing.T, s *interrupted.Sandbox) { s.Rewrite(t, "{damaged}\n{}\n") }
 	older := func(_ *testing.T, s *interrupted.Sandbox) { s.Older = true }
-	noThread := `{"code":-1,"cause":"deadline","none":true}`
+	noThread := `{"code":-1,"cause":"deadline","open":"none"}`
 	for _, test := range []struct {
 		name   string
 		first  bool
@@ -233,30 +255,5 @@ func TestAHelperWithAnotherDeadlineIsRefused(t *testing.T) {
 	v.past()
 	if _, err := v.p.Stop(t.Context(), v.l, v.i); err == nil {
 		t.Fatal("captured through a container with another deadline")
-	}
-}
-
-// A service that fails once the files are kept still reports the conversation
-// as lost when the stop is repeated.
-func TestWhatADeadlineLostSurvivesACrash(t *testing.T) {
-	t.Parallel()
-	v := newDeadlineVisit(t, harness.NativeClaude, false, deadlineReport)
-	v.s.Rewrite(t, "{damaged}\n{}\n")
-	v.past()
-	capture := v.f.helper
-	v.f.helper = func(context.Context, []string) ([]byte, error) { return nil, exitCoded(137) }
-	if _, err := v.p.Stop(t.Context(), v.l, v.i); err == nil {
-		t.Fatal("a broken capture finished the stop")
-	}
-	v.f.helper = capture
-	r, err := v.p.bound(v.l, v.i)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = v.p.captureFiles(t.Context(), &r); err != nil {
-		t.Fatal(err)
-	}
-	if stopped := v.stop(t); stopped.Exit.Lost != session.LostConversation {
-		t.Fatalf("new files with the old conversation: lost %q", stopped.Exit.Lost)
 	}
 }

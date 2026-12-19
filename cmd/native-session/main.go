@@ -559,8 +559,11 @@ func (s *server) reportExit(n *nativepty.Supervisor, cause harness.NativeExitCau
 		// The placement saves the open conversation, or says that it is lost.
 		if thread, known := s.openAtEnd(); known {
 			report.Thread = cmp.Or(thread, report.Thread)
-			report.None = report.Thread == ""
+			if report.Thread == "" {
+				report.Open = harness.NativeOpenNone
+			}
 		} else {
+			report.Open = harness.NativeOpenUnknown
 			s.diagnose("Did not find the open conversation")
 		}
 	}

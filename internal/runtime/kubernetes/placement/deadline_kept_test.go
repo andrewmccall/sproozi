@@ -121,15 +121,47 @@ func TestEveryEndingIsToldAsItIs(t *testing.T) {
 	t.Parallel()
 	interrupted.CheckEndings(t, fixtureInstruction, []time.Duration{-30 * time.Minute, -50 * time.Second, time.Second},
 		func(t *testing.T, s *interrupted.Sandbox, e interrupted.Ending) session.Stopped {
-			return stopAt(t, s, e.First, e.Past, e.Report())
+			if !e.Crash {
+				return stopAt(t, s, e.First, e.Past, e.Report())
+			}
+			p, x, l, i := reachDeadline(t, s, e.First, e.Past, e.Report())
+			crashOnceKept(t, p, x, l, i)
+			stopped, err := p.Stop(t.Context(), l, i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return stopped
 		})
+}
+
+// crashOnceKept ends the visit's stop once it has decided what to keep, as when
+// the executor dies before it records the stop.
+func crashOnceKept(t *testing.T, p *Placement, e *protocolExecutor, l session.Launch, i session.Incarnation) {
+	t.Helper()
+	capture := e.helperCaptures
+	e.helperCaptures = func(context.Context, []string) ([]byte, error) { return nil, exitStatus(137) }
+	if _, err := p.Stop(t.Context(), l, i); err == nil {
+		t.Fatal("a broken capture finished the stop")
+	}
+	e.helperCaptures = capture
+	local, r, err := p.retained(t.Context(), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, err := p.exactPod(t.Context(), r)
+	if err == nil {
+		_, err = p.keep(t.Context(), local, r, pod)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A conversation that cannot be read does not take the files with it, and an
 // older helper keeps what it kept before.
 func TestADeadlineKeepsWhatItCan(t *testing.T) {
 	t.Parallel()
-	const noThread = `{"code":-1,"cause":"deadline","none":true}`
+	const noThread = `{"code":-1,"cause":"deadline","open":"none"}`
 	for _, test := range []struct {
 		name           string
 		first          bool
@@ -165,35 +197,4 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 			}
 		})
 	}
-}
-
-// An executor that fails once the files are kept still reports the conversation
-// as lost when the stop is repeated.
-func TestWhatADeadlineLostSurvivesACrash(t *testing.T) {
-	t.Parallel()
-	s := interrupted.New(t, harness.NativeClaude, fixtureInstruction)
-	s.Rewrite(t, "{damaged}\n{}\n")
-	p, e, l, i := reachDeadline(t, s, false, time.Second, deadlineReport)
-	capture := e.helperCaptures
-	e.helperCaptures = func(context.Context, []string) ([]byte, error) { return nil, exitStatus(137) }
-	if _, err := p.Stop(t.Context(), l, i); err == nil {
-		t.Fatal("a broken capture finished the stop")
-	}
-	e.helperCaptures = capture
-	local, r, err := p.retained(t.Context(), l)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pod, err := p.exactPod(t.Context(), r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = p.captureFiles(t.Context(), local, r, pod); err != nil {
-		t.Fatal(err)
-	}
-	stopped, err := p.Stop(t.Context(), l, i)
-	if err != nil || stopped.Exit.Lost != session.LostConversation {
-		t.Fatalf("new files with the old conversation: exit %+v: %v", stopped.Exit, err)
-	}
-	interrupted.CheckCheckpoint(t, stopped.Checkpoint, "after", false)
 }

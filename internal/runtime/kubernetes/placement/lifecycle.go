@@ -656,9 +656,12 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		return session.Stopped{}, errors.New("placement: exact stopped writer and capture helper unavailable")
 	}
 	helperEnded := seen.Capture.Ended()
-	if helperEnded {
+	switch {
+	case local.Kept != 0:
+		// Decided before the stop was interrupted.
+	case helperEnded:
 		local, err = p.keepWithoutHelper(local, r)
-	} else {
+	default:
 		local, err = p.keep(ctx, local, r, pod)
 	}
 	if err != nil {
@@ -834,7 +837,7 @@ func (p *Placement) recordExit(ctx context.Context, local retained, r registry.R
 			return local, r, err
 		}
 	}
-	local.Exited, local.NoConversation = exit, report.None
+	local.Exited, local.Open = exit, report.Open
 	return local, r, p.save(local, &r)
 }
 
@@ -967,14 +970,14 @@ func (p *Placement) captureFiles(ctx context.Context, local retained, r registry
 
 // retain records what the stop kept, and is the only place that does: the
 // checkpoint, the conversation it holds and what was lost are saved together, so
-// they always agree. Only a capture holds the conversation the visit ended in;
+// they always agree, and no repeat of the stop decides again. Only a capture holds the conversation the visit ended in;
 // anything else has the one it started from.
 func (p *Placement) retain(local retained, r registry.Record, k session.Kept, digest string) (retained, error) {
-	local.Exited.Kept(local.Launch, k, local.NoConversation && local.thread(r) == "")
+	local.Exited.Kept(local.Launch, k, local.Open)
 	if k != session.KeptCapture {
 		local.Thread = ""
 	}
-	local.OutputDigest = digest
+	local.OutputDigest, local.Kept = digest, k
 	return local, p.save(local, &r)
 }
 
@@ -1077,11 +1080,10 @@ func (p *Placement) keep(ctx context.Context, local retained, r registry.Record,
 }
 
 // keepWithoutHelper retains what a fenced visit keeps once its checkpoint
-// helper has ended, which nothing restarts. Output an earlier attempt captured
-// stands. Otherwise the visit keeps what it started from and, unless it had
+// helper has ended, which nothing restarts. The visit keeps what it started from and, unless it had
 // nothing else to keep, its exit says so (Exit.Unsaved).
 func (p *Placement) keepWithoutHelper(local retained, r registry.Record) (retained, error) {
-	if local.OutputDigest != "" || local.FilesDigest != "" || local.Turnless && (local.Exited == nil || local.Launch.Task != "") {
+	if local.OutputDigest != "" || local.Turnless && (local.Exited == nil || local.Launch.Task != "") {
 		return local, nil
 	}
 	local.Exited = local.Exited.Unsaved()

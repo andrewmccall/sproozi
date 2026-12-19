@@ -30,7 +30,8 @@ const (
 	openNew Open = "new"
 	// openNone: a first visit had none, as reported.
 	openNone Open = "none"
-	// openUnknown: a first visit had one that the report does not name.
+	// openUnknown is openNew, but the supervisor could not find it. Of a resumed
+	// visit, it reports the conversation the person left.
 	openUnknown Open = "unknown"
 )
 
@@ -43,6 +44,8 @@ const (
 	damaged   State = "damaged"
 	// tooLarge fits the limit as it is, but not in a checkpoint.
 	tooLarge State = "too large"
+	// olderHelper is cutTurn with a helper that can't save one, nor files alone.
+	olderHelper State = "older helper"
 )
 
 // Ending is one way for a visit to end without a graceful stop.
@@ -56,6 +59,9 @@ type Ending struct {
 	State State
 	// Past is how far the placement's clock is past the deadline.
 	Past time.Duration
+	// Crash: the placement's process dies once it has decided what the visit
+	// keeps, before the stop is recorded, and the stop is repeated.
+	Crash bool
 }
 
 // CheckEndings runs stop for each managed harness over every ending that can
@@ -67,9 +73,9 @@ func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
 	stop func(*testing.T, *Sandbox, Ending) session.Stopped) {
 	t.Helper()
 	for _, kind := range harness.ManagedKinds() {
-		for _, e := range []Ending{{Open: openSame}, {Open: openNew}, {First: true, Open: openNew},
+		for _, e := range []Ending{{Open: openSame}, {Open: openNew}, {Open: openUnknown}, {First: true, Open: openNew},
 			{First: true, Open: openNone}, {First: true, Open: openUnknown}} {
-			for _, state := range []State{endedTurn, cutTurn, damaged, tooLarge} {
+			for _, state := range []State{endedTurn, cutTurn, damaged, tooLarge, olderHelper} {
 				e.State = state
 				e := e
 				if e.Open == openNone && e.State != endedTurn {
@@ -89,7 +95,7 @@ func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
 							{"failed stop", harness.NativeExitFailed, -1}, {"no report", "", 137}} {
 							e, cause := e, end.cause
 							e.Past, e.Cause, e.Code = past, cause, end.code
-							if e.Cause == "" && (e.Open == openNew || e.Open == openNone) {
+							if e.Cause == "" && !e.First && e.Open != openSame {
 								continue
 							}
 							byItself := cause == harness.NativeExitSelf || cause == harness.NativeExitFailed
@@ -98,10 +104,15 @@ func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
 								// same of a reported deadline from the skew on.
 								continue
 							}
-							t.Run(fmt.Sprintf("%s/%s", e.Past, end.name), func(t *testing.T) {
-								t.Parallel()
-								s.check(t, e, stop(t, s, e))
-							})
+							for _, e.Crash = range []bool{false, true} {
+								if e.Crash && past != pasts[0] {
+									continue
+								}
+								t.Run(fmt.Sprintf("%s/%s/crash=%v", e.Past, end.name, e.Crash), func(t *testing.T) {
+									t.Parallel()
+									s.check(t, e, stop(t, s, e))
+								})
+							}
 						}
 					}
 				})
@@ -115,10 +126,28 @@ func (e Ending) thread() string {
 	switch {
 	case e.Open == openNone:
 		return ""
-	case e.Open == openNew && !e.First:
+	case e.moved():
 		return moved
 	}
 	return Thread
+}
+
+// moved: the person left the conversation a resumed visit started from.
+func (e Ending) moved() bool { return !e.First && e.Open != openSame }
+
+// keeps is what the stop must keep, whatever ended the visit: the files, and the
+// conversation if it was named, can be read and fits. Then lost is what the
+// session must be told.
+func (e Ending) keeps() (conversation, files bool, lost session.Lost) {
+	switch {
+	case e.Open == openNone && e.Cause != "":
+		return false, true, ""
+	case e.State == olderHelper && e.Open != openNone:
+		return false, false, session.LostAll
+	case e.Open == openNone, e.Open == openUnknown, e.Cause == "" && e.First, e.State == damaged, e.State == tooLarge:
+		return false, true, session.LostConversation
+	}
+	return true, true, ""
 }
 
 // Report is the supervisor's exit report, empty when there was none.
@@ -126,11 +155,17 @@ func (e Ending) Report() string {
 	if e.Cause == "" {
 		return ""
 	}
-	thread, none := e.thread(), e.Open == openNone
-	if e.Open == openUnknown {
-		thread = ""
+	thread, open := e.thread(), harness.NativeOpen("")
+	switch e.Open {
+	case openNone:
+		open = harness.NativeOpenNone
+	case openUnknown:
+		thread, open = Thread, harness.NativeOpenUnknown
+		if e.First {
+			thread = ""
+		}
 	}
-	return fmt.Sprintf(`{"code":%d,"cause":%q,"thread":%q,"none":%v}`, e.Code, e.Cause, thread, none)
+	return fmt.Sprintf(`{"code":%d,"cause":%q,"thread":%q,"open":%q}`, e.Code, e.Cause, thread, open)
 }
 
 // end leaves the sandbox as the visit did.
@@ -144,8 +179,9 @@ func (s *Sandbox) end(t *testing.T, e Ending) {
 	}
 	rows := s.completed
 	switch e.State {
-	case cutTurn:
+	case cutTurn, olderHelper:
 		rows += s.cut
+		s.Older = e.State == olderHelper
 	case damaged:
 		rows = "{damaged}\n{}\n"
 	case tooLarge:
@@ -163,10 +199,9 @@ func (s *Sandbox) end(t *testing.T, e Ending) {
 	s.Rewrite(t, rows)
 }
 
-// check checks what a stop kept of a visit that ended so. The files always, and
-// the conversation unless it can't be read or found. The checkpoint is of the
-// conversation the stop names and says whether its last turn was cut, and the
-// exit says that work was lost exactly when some was. Only a crash is a failure.
+// check checks that a stop of a visit that ended so kept what it must, that the
+// checkpoint is of the conversation the stop names, and what the session is told:
+// what was lost, whether the last turn was cut, and whether the agent crashed.
 func (s *Sandbox) check(t *testing.T, e Ending, stopped session.Stopped) {
 	t.Helper()
 	if stopped.Exit == nil {
@@ -190,22 +225,22 @@ func (s *Sandbox) check(t *testing.T, e Ending, stopped session.Stopped) {
 	if len(stopped.Workspace) != 0 {
 		file = s.text(t, stopped.Workspace)
 	}
-	if file != "after" {
+	kept, files, lost := e.keeps()
+	if kept && conversation != e.thread() {
+		t.Errorf("kept the conversation %q, not %q", conversation, e.thread())
+	}
+	if want := kept && e.State == cutTurn; cut != want {
+		t.Errorf("its last turn is interrupted: %v", cut)
+	}
+	if (file == "after") != files {
 		t.Errorf("kept the file %q", file)
 	}
-	var lost session.Lost
-	switch {
-	case e.Open == openUnknown || e.State == damaged || e.State == tooLarge:
-		// What was kept under the same ID is the conversation as last saved.
-		lost = session.LostConversation
-	case conversation != e.thread():
-		t.Errorf("kept the conversation %q", conversation)
-	}
 	if stopped.Exit.Lost != lost {
-		t.Errorf("says it lost %q, but lost %q: exit %+v", stopped.Exit.Lost, lost, stopped.Exit)
+		t.Errorf("says it lost %q, not %q: exit %+v", stopped.Exit.Lost, lost, stopped.Exit)
 	}
-	if want := lost == "" && e.State == cutTurn; cut != want {
-		t.Errorf("its last turn is interrupted: %v", cut)
+	signalled := e.Cause == harness.NativeExitTerminated || e.Cause == ""
+	if want := e.Cause == harness.NativeExitDeadline || signalled && e.Past >= 0; stopped.Exit.Deadline != want {
+		t.Errorf("its deadline stopped it: %v", stopped.Exit.Deadline)
 	}
 	if want := e.Cause == harness.NativeExitSelf && e.Code != 0 || e.Cause == "" && e.Past < 0; stopped.Exit.Failed() != want {
 		t.Errorf("is a failure: %v, exit %+v", !want, stopped.Exit)

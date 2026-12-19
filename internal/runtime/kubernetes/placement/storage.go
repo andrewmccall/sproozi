@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
@@ -41,10 +42,12 @@ type retained struct {
 	// supervisor's exit report or the container's exit code. It is a
 	// workload diagnostic, never a writer fence or accounting fact.
 	Exited *session.Exit `json:"exited,omitempty"`
-	// NoConversation: the supervisor reported, with the exit, that there was no
-	// conversation. Without it, one that the exit did not name counts as lost.
-	NoConversation bool   `json:"noConversation,omitempty"`
-	Thread         string `json:"thread,omitempty"`
+	// Open is what the supervisor reported, with the exit, of the conversation
+	// that was open. One that the exit did not name counts as lost.
+	Open harness.NativeOpen `json:"open,omitempty"`
+	// Kept is what the stop kept, once decided.
+	Kept   session.Kept `json:"kept,omitempty"`
+	Thread string       `json:"thread,omitempty"`
 	// PreparationAborted records that AbortPreparation fenced this launch:
 	// Prepare refuses it and nothing creates its registration again.
 	PreparationAborted bool `json:"preparationAborted,omitempty"`
@@ -227,7 +230,7 @@ func (r retained) stopRecorded() bool {
 }
 
 func forgetStop(r *retained, _ *registry.Record) {
-	r.NativeQuiet, r.Turnless, r.Exited, r.NoConversation, r.WriterFenced, r.OutputDigest, r.FilesDigest, r.Thread = false, false, nil, false, false, "", "", ""
+	r.NativeQuiet, r.Turnless, r.Exited, r.Open, r.Kept, r.WriterFenced, r.OutputDigest, r.FilesDigest, r.Thread = false, false, nil, "", 0, false, "", "", ""
 }
 
 // contradiction is a retained record whose facts contradict each other or

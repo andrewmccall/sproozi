@@ -48,8 +48,9 @@ own proof that the agent's container has ended, and no graceful stop. It doesn't
 have to believe the sandbox about why the agent ended: the capture runs only on a
 fenced writer, applies every limit, and marks a last turn without an end as
 interrupted whatever the report says. The report only names the open
-conversation, which is validated. Only a report that says so (`none`) means that
-there was no conversation; any other without a name counts as lost. `status` still
+conversation, which is validated. Only a report that says so means that there was
+no conversation. One that couldn't be found counts as lost, even if the last known
+one is saved, because the person may have left it. `status` still
 tells the endings apart: a crash, which is a nonzero code, leaves the session
 `failed` with its code and last output, and quitting leaves it `retained`.
 
@@ -69,7 +70,8 @@ does not validate, the checkpoint has the new files and the conversation as last
 saved. A visit that never had a turn keeps its files as the session's workspace.
 The exit's `lost` field says `conversation` or `all`, and `status` says so. Each
 placement records the checkpoint, the conversation it holds and `lost` in one
-write, so they always agree and a crash cannot hide a loss.
+write, so they always agree. That decision is final: a stop repeated after a crash
+reads it rather than capturing again, so a crash cannot hide a loss.
 
 **Docker holds the checkpoint helper for the same 5 minutes.** The helper ends
 itself at `session.SaveGrace` after the deadline, as on a cluster. The service's
