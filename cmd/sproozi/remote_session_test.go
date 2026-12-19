@@ -504,6 +504,7 @@ func TestRemoteStopRefusedForAnOpenDialogNamesTheAttach(t *testing.T) {
 	f.reply("stop", answerStatus(http.StatusConflict, `{"error":"dialog_open"}`))
 	code, _, errOut := runCLI("stop", remoteTestID, "--cluster")
 	if code != 1 || !strings.Contains(errOut, `attach with "sproozi attach 4215d7d1 --cluster"`) ||
+		!strings.Contains(errOut, `"sproozi cancel 4215d7d1 --cluster"`) ||
 		strings.Contains(errOut, "--operation") {
 		t.Fatalf("refused stop exited %d: %s", code, errOut)
 	}

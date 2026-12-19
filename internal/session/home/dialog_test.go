@@ -30,7 +30,8 @@ func TestAnOpenDialogLeavesTheSessionAsItWas(t *testing.T) {
 	for _, err := range []error{stopErr, moveErr} {
 		told := needsRecovery(err, id, ActionStop)
 		if !errors.Is(err, harness.ErrNativeDialogOpen) || !errors.Is(told, ErrRejected) ||
-			!strings.Contains(told.Error(), local.dialog) || !strings.Contains(told.Error(), "sproozi attach "+id) {
+			!strings.Contains(told.Error(), local.dialog) || !strings.Contains(told.Error(), "sproozi attach "+id) ||
+			!strings.Contains(told.Error(), "sproozi cancel "+id) {
 			t.Fatalf("stop with an open dialog: %v", told)
 		}
 	}

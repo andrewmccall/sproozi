@@ -323,6 +323,31 @@ func TestAnOpenDialogRefusesAStopBeforeItBegins(t *testing.T) {
 	}
 }
 
+// A service that shuts down while it asks about a dialog records no stop: the
+// session runs on, and the next stop asks again.
+func TestAStopEndedWhileItAsksAboutADialogRecordsNothing(t *testing.T) {
+	t.Parallel()
+	c, _, _, remote, start := setup(t)
+	id := start.Source.ExecutionID
+	before, err := c.Move(t.Context(), id, uuid.NewString(), testRemote)
+	if err != nil || before.Phase != PhaseActive {
+		t.Fatalf("active execution: %+v %v", before.Phase, err)
+	}
+	for name, stop := range map[string]func(context.Context) (Record, error){
+		"a stop": func(ctx context.Context) (Record, error) { return c.Finalize(ctx, id, uuid.NewString()) },
+		"a move": func(ctx context.Context) (Record, error) { return c.Move(ctx, id, uuid.NewString(), testLocal) },
+	} {
+		ctx, shutDown := context.WithCancel(t.Context())
+		remote.asked = shutDown
+		if _, err := stop(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s as the service shut down: %v", name, err)
+		}
+		if after, err := c.Inspect(id); err != nil || !reflect.DeepEqual(before, after) {
+			t.Fatalf("%s that ended changed the session: %s %v", name, after.Phase, err)
+		}
+	}
+}
+
 func TestAnOpenDialogNeverRefusesACancel(t *testing.T) {
 	t.Parallel()
 	c, _, _, remote, start := setup(t)
@@ -339,8 +364,10 @@ type fakePlacement struct {
 	// dialog is what OpenDialog reports, unless dialogErr fails it.
 	dialog    string
 	dialogErr error
-	data      []byte
-	digest    string
+	// asked, when set, runs when OpenDialog is asked.
+	asked  func()
+	data   []byte
+	digest string
 	// moved is the thread a stop reports instead of the launch's.
 	moved                                 string
 	records                               map[string]Observation
@@ -442,6 +469,9 @@ func (p *fakePlacement) Activate(_ context.Context, l Launch, i Incarnation) err
 	return nil
 }
 func (p *fakePlacement) OpenDialog(context.Context, Launch, Incarnation) (string, error) {
+	if p.asked != nil {
+		p.asked()
+	}
 	return p.dialog, p.dialogErr
 }
 func (p *fakePlacement) Inspect(_ context.Context, l Launch) (Observation, error) {

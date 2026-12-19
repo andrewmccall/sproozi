@@ -148,6 +148,51 @@ func TestInteractiveSessionRunsUntilItsOwnerStopsIt(t *testing.T) {
 	}
 }
 
+// Of two requests with one stop operation, the refused one leaves the binding
+// of the one that stops the session, so a replay never stops a later execution.
+func TestARefusedStopKeepsTheBindingOfTheOneThatProceeds(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	operation := uuid.NewString()
+	show := func(dialog string) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.dialog = dialog
+	}
+	var o *Owner
+	var second error
+	armed := false
+	c.interleave = func(step, id string) {
+		if step != stepStopBound || !armed {
+			return
+		}
+		armed = false
+		show("an open dialog to be closed")
+		_, second = o.Stop(t.Context(), id, operation)
+		show("")
+	}
+	o = openOwner(t, c)
+	v := startInteractive(t, o, interactiveRequest())
+	armed = true
+	stopped, err := o.Stop(t.Context(), v.ID, operation)
+	if err != nil || stopped.Phase != PhaseRetained || OutcomeCode(second) != profile.CodeDialogOpen {
+		t.Fatalf("stops: %s %v, and the refused one %v", stopped.Phase, err, second)
+	}
+	bound := func(when string) {
+		t.Helper()
+		r, err := o.read(v.ID)
+		if err != nil || r.Operations[operation].Execution != v.ExecutionID {
+			t.Fatalf("%s the operation is bound to %+v, want %s: %v", when, r.Operations[operation], v.ExecutionID, err)
+		}
+	}
+	bound("after both requests")
+	// The refused request may end last.
+	if err = o.settleStopBinding(v.ID, v.ExecutionID, operation, true); err != nil {
+		t.Fatal(err)
+	}
+	bound("after a late refusal")
+}
+
 // A stop refused for an open dialog leaves the session running and spends
 // none of its operations: the same one stops it once the dialog is closed.
 func TestAnOpenDialogRefusesAnInteractiveStop(t *testing.T) {

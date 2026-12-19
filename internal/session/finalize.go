@@ -25,12 +25,13 @@ func (c *Coordinator) refuseDialog(ctx context.Context, r Record) error {
 	if !ok {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, dialogWait)
+	asking, cancel := context.WithTimeout(ctx, dialogWait)
 	defer cancel()
-	if waiting, err := observer.OpenDialog(ctx, r.Active.Launch, r.Active.Incarnation); err == nil && waiting != "" {
+	if waiting, err := observer.OpenDialog(asking, r.Active.Launch, r.Active.Incarnation); err == nil && waiting != "" {
 		return &harness.NativeDialogOpen{Waiting: harness.NativeWaiting(waiting)}
 	}
-	return nil
+	// The request may have ended meanwhile, as when the service shuts down.
+	return ctx.Err()
 }
 
 // Finalize retains an actual stopped writer, sealed usage and checkpoint without
