@@ -2,6 +2,9 @@
 # See docs/adr/0021-pinned-ci-inputs-and-latest-client-canary.md.
 /.github/          @andrewmccall
 /hack/             @andrewmccall
+# Renovate merges these itself when CI passes (ADR 0096): no owner.
+/hack/clients/*/package.json
+/hack/clients/*/package-lock.json
 /config/           @andrewmccall
 /examples/         @andrewmccall
 /Makefile          @andrewmccall
@@ -12,7 +15,3 @@
 Dockerfile         @andrewmccall
 *.Dockerfile       @andrewmccall
 .dockerignore      @andrewmccall
-/go.mod            @andrewmccall
-/go.sum            @andrewmccall
-package.json       @andrewmccall
-package-lock.json  @andrewmccall

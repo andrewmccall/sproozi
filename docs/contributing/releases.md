@@ -82,12 +82,9 @@ The **Pull request title** check is not a required status check. Making it
 one would block release-please's own pull request, which gets no CI because
 `GITHUB_TOKEN` opens it, unless release-please runs with a GitHub App token.
 
-Renovate opens its pull requests on Monday mornings, with ordinary updates
-grouped into one for Go modules and one for CI and development tools. A
-security fix gets its own pull request at any time. They get conventional
-titles from
+Renovate's pull requests get conventional titles from
 [`renovate.json`](../../renovate.json) (ADR 0096): `fix(deps)` for an update
-a release ships, `ci(deps)` for a major action update and `chore(deps)` otherwise. Retitle
+a release ships, `ci(deps)` for actions and `chore(deps)` otherwise. Retitle
 one whose type is wrong, for example a test-only Go module that got `fix`.
 Renovate never touches `api/`, `config/` or `examples/`, so its pull requests
 need no breaking-change record. If release notes in its description start a

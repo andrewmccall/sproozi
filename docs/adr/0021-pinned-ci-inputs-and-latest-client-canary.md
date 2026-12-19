@@ -85,6 +85,11 @@ Corrected 2026-12-09: Renovate now opens those pull requests
 the rejected alternative "Let a bot open bump pull requests" below. A code
 owner still reviews each one, and the Go toolchain pin still moves by hand.
 
+Corrected 2026-12-19: minor and patch updates of Go modules and agent clients
+now merge without a code owner's review once they are three days old and pass
+CI, and CODEOWNERS no longer names the Go module files and package lockfiles
+(ADR 0096).
+
 This replaces the package-selection part of ADR 0015: "install with
 unversioned package names", "pull Hermes without a release tag or digest" and
 "rebuild client images with fresh package resolution in acceptance tests". The
