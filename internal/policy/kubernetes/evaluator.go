@@ -41,6 +41,10 @@ const (
 	DenialResourceLimitExceeded DenialReason = "ResourceLimitExceeded"
 	DenialPackageScopeInvalid   DenialReason = "PackageScopeInvalid"
 	DenialMCPScopeInvalid       DenialReason = "MCPScopeInvalid"
+	// DenialGitHubScopeInvalid means the run requests github.pull_request and the policy names no repository.
+	DenialGitHubScopeInvalid DenialReason = "GitHubScopeInvalid"
+	// DenialEgressScopeInvalid means the run requests network.egress and its template selects no egress profile.
+	DenialEgressScopeInvalid DenialReason = "EgressScopeInvalid"
 )
 
 // Denial carries the reason and a non-sensitive explanation for an admission denial.
@@ -99,7 +103,8 @@ func Evaluate(
 	}
 	if hasCapability(run.Capabilities, sprooziv1alpha1.CapabilityPackagesInstall) {
 		if err := packagepolicy.ValidateScope(pol.PackagesInstall); err != nil {
-			return &Denial{Reason: DenialPackageScopeInvalid, Message: "packages.install scope is invalid"}
+			return &Denial{Reason: DenialPackageScopeInvalid, Message: fmt.Sprintf(
+				"packagesInstall in the policy is invalid: %v", err)}
 		}
 	}
 
@@ -148,6 +153,36 @@ func Evaluate(
 		}
 	}
 
+	return nil
+}
+
+// EvaluateNew applies Evaluate and then refuses a run that requests a
+// capability whose scope is empty, so that the gateway could never serve a
+// request for it: github.pull_request with no repository in the policy, or
+// network.egress with no egress profile in the template.
+//
+// It is only for a run not yet admitted. An active run with such a scope was
+// admitted before this rule or before an edit emptied the scope; its other
+// capabilities work, so Evaluate leaves it running and the gateway refuses the
+// requests it cannot serve.
+func EvaluateNew(
+	pol sprooziv1alpha1.AgentPolicySpec,
+	tmpl sprooziv1alpha1.AgentTemplateSpec,
+	run sprooziv1alpha1.AgentRunSpec,
+	rt sprooziv1alpha1.AgentRuntimeSpec,
+) *Denial {
+	if denial := Evaluate(pol, tmpl, run, rt); denial != nil {
+		return denial
+	}
+	if hasCapability(run.Capabilities, sprooziv1alpha1.CapabilityGitHubPullRequest) && len(pol.GitHubPullRequest.Repositories) == 0 {
+		return &Denial{Reason: DenialGitHubScopeInvalid, Message: `capability "github.pull_request" has no repository; ` +
+			"add one to githubPullRequest.repositories in the policy, or do not request the capability"}
+	}
+	// Evaluate has checked that the policy permits every profile selected here.
+	if hasCapability(run.Capabilities, sprooziv1alpha1.CapabilityNetworkEgress) && len(tmpl.EgressProfiles) == 0 {
+		return &Denial{Reason: DenialEgressScopeInvalid, Message: `capability "network.egress" has no egress profile; ` +
+			"add one that the policy's egressProfiles permits to egressProfiles in the template, or do not request the capability"}
+	}
 	return nil
 }
 

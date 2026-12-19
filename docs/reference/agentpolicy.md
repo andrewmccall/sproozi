@@ -119,7 +119,9 @@ non-terminal run against the live policy, so an edit that makes a run
 inadmissible fails it with the denial reason: removing a capability it
 requested, dropping an egress profile its template selects, lowering a resource
 bound below its runtime, or leaving a requested package or MCP capability
-without a valid scope. Narrowing a valid scope, such as removing one MCP tool,
+without a valid scope. Removing the last GitHub repository does not end an
+active run, though a new run that requests `github.pull_request` is then
+denied with `GitHubScopeInvalid`. Narrowing a valid scope, such as removing one MCP tool,
 leaves the run running and only changes which of its later requests the gateway
 allows. Shortening `maxExecutionDuration` below a run's elapsed time times it
 out; adding it to a policy that had none gives its running runs a deadline
@@ -230,6 +232,8 @@ A model call while the gateway stops gets 503 `gateway_stopping` instead; see
 | Field | Limits |
 | --- | --- |
 | `spec.allowedCapabilities` | 1 to 32 entries. |
+| `spec.githubPullRequest.repositories` | At most 64 entries. May be empty, but a run that requests `github.pull_request` then fails at admission. |
+| `spec.egressProfiles` | At most 32 entries. May be empty, but a run that requests `network.egress` needs a profile that both the policy and the template name. |
 | `spec.mcpServers` | At most 32 servers; each name is a DNS label. |
 | `spec.budgets` | At most 32 entries, keyed by a native or `mcp.<server>` capability. |
 

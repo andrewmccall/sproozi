@@ -125,6 +125,9 @@ each reconcile, so an edit can end an admitted run:
   the edit removes a capability the run requested, drops an egress profile its
   template selects, lowers a resource bound below its runtime's limits, or
   leaves a requested package or MCP capability without a valid scope.
+- Removing the last GitHub repository from the policy, or the last egress
+  profile from the template, does not end an active run. New runs that request
+  the capability are denied.
 - Narrowing a valid scope does not end the run. Removing one MCP tool, one
   package artifact or one Kubernetes namespace leaves the run admissible; the
   gateway refuses the run's later requests that the narrower scope no longer

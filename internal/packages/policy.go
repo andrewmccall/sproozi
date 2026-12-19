@@ -52,7 +52,7 @@ type Decision struct {
 // accepted. Every dependency must itself be an exact artifact entry.
 func ValidateScope(scope sprooziv1alpha1.PackagesInstallScope) error {
 	if !containsEcosystem(scope.Ecosystems, sprooziv1alpha1.PackageEcosystemPyPI) || scope.AllowSourceBuilds || scope.MaxDownloadBytes <= 0 {
-		return fmt.Errorf("scope must explicitly enable wheel-only PyPI downloads")
+		return fmt.Errorf("ecosystems must list pypi, allowSourceBuilds must be false and maxDownloadBytes must be positive")
 	}
 	seen := map[string]struct{}{}
 	for i := range scope.Artifacts {

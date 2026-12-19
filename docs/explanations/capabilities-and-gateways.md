@@ -71,9 +71,12 @@ All of these conditions must hold:
 3. The template selects the same profile.
 4. The gateway approves the exact destination host, port and protocol.
 
+A run that requests it from a template with no profile fails at admission.
+
 ### `github.pull_request`
 
-The run requests `github.pull_request`. The gateway checks the run, approved
+The run requests `github.pull_request`, and the policy must name at least one
+repository, or the run fails at admission. The gateway checks the run, approved
 repository scope and revision contract before publishing a PR. The sandbox
 receives no GitHub provider credentials.
 

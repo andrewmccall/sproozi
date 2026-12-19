@@ -237,7 +237,11 @@ func (r *AgentRunReconciler) resolveAdmission(ctx context.Context, run *sprooziv
 		return nil, ctrl.Result{}, err
 	}
 
-	if denial := policy.Evaluate(pol.Spec, tmpl.Spec, run.Spec, rt.Spec); denial != nil {
+	evaluate := policy.Evaluate
+	if run.Status.Phase == sprooziv1alpha1.AgentRunPhaseQueued {
+		evaluate = policy.EvaluateNew
+	}
+	if denial := evaluate(pol.Spec, tmpl.Spec, run.Spec, rt.Spec); denial != nil {
 		logger.Info("Policy denied AgentRun", "name", run.Name, "phase", run.Status.Phase, "reason", denial.Reason)
 		_, err := r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseFailed, string(denial.Reason), denial.Message)
 		return nil, ctrl.Result{}, err

@@ -403,3 +403,73 @@ func TestNamedMCPCapabilityRequiresExplicitScopeAndRejectsUnsupportedPricing(t *
 		t.Fatalf("unsupported pricing admitted: %v", denial)
 	}
 }
+
+// A new run is refused a capability that no request could use; the message
+// names the field to fill. Evaluate, which judges active runs, is not: such a
+// run was admitted before and its other capabilities work.
+func TestEvaluateNewRefusesACapabilityWithAnEmptyScope(t *testing.T) {
+	t.Parallel()
+	const github, egress = sprooziv1alpha1.CapabilityGitHubPullRequest, sprooziv1alpha1.CapabilityNetworkEgress
+	withRepository := basePolicy()
+	withRepository.AllowedCapabilities = append(withRepository.AllowedCapabilities, egress)
+	withRepository.GitHubPullRequest.Repositories = []string{"example/app"}
+	without := *withRepository.DeepCopy()
+	without.GitHubPullRequest.Repositories = nil
+	for name, tc := range map[string]struct {
+		policy     sprooziv1alpha1.AgentPolicySpec
+		template   sprooziv1alpha1.AgentTemplateSpec
+		run        sprooziv1alpha1.AgentRunSpec
+		wantReason policy.DenialReason
+		wantField  string
+	}{
+		"github with a repository": {policy: withRepository, template: baseTemplate(), run: baseRun(github)},
+		"github without a repository": {policy: without, template: baseTemplate(), run: baseRun(github),
+			wantReason: policy.DenialGitHubScopeInvalid, wantField: "githubPullRequest.repositories in the policy"},
+		"no repository, github not requested": {policy: without, template: baseTemplate(),
+			run: baseRun(sprooziv1alpha1.CapabilityKubernetesRead)},
+		"egress with a profile": {policy: withRepository, template: baseTemplate(egressGoModules), run: baseRun(egress)},
+		"egress without a profile": {policy: withRepository, template: baseTemplate(), run: baseRun(egress),
+			wantReason: policy.DenialEgressScopeInvalid, wantField: "egressProfiles in the template"},
+		"no profile, egress not requested": {policy: withRepository, template: baseTemplate(), run: baseRun(github)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if denial := policy.Evaluate(tc.policy, tc.template, tc.run, baseRuntime()); denial != nil {
+				t.Fatalf("Evaluate() = %+v, want an active run left alone", denial)
+			}
+			denial := policy.EvaluateNew(tc.policy, tc.template, tc.run, baseRuntime())
+			if tc.wantReason == "" {
+				if denial != nil {
+					t.Fatalf("EvaluateNew() = %+v, want nil", denial)
+				}
+				return
+			}
+			if denial == nil || denial.Reason != tc.wantReason || !strings.Contains(denial.Message, tc.wantField) {
+				t.Fatalf("EvaluateNew() = %+v, want %s naming %q", denial, tc.wantReason, tc.wantField)
+			}
+		})
+	}
+	if denial := policy.EvaluateNew(without, baseTemplate(), baseRun("mcp.docs"), baseRuntime()); denial == nil ||
+		denial.Reason != policy.DenialCapabilityNotAllowed {
+		t.Fatalf("EvaluateNew() = %+v, want what Evaluate denies denied", denial)
+	}
+}
+
+func TestPackageScopeDenialSaysWhatIsWrong(t *testing.T) {
+	t.Parallel()
+	p := basePolicy()
+	p.AllowedCapabilities = []sprooziv1alpha1.CapabilityKind{sprooziv1alpha1.CapabilityPackagesInstall}
+	run := baseRun(sprooziv1alpha1.CapabilityPackagesInstall)
+	for want, scope := range map[string]sprooziv1alpha1.PackagesInstallScope{
+		"packagesInstall in the policy is invalid: ecosystems must list pypi": {},
+		`packagesInstall in the policy is invalid: artifact "requests" is invalid`: {
+			Ecosystems: []sprooziv1alpha1.PackageEcosystem{sprooziv1alpha1.PackageEcosystemPyPI}, MaxDownloadBytes: 1,
+			Artifacts: []sprooziv1alpha1.PackageArtifact{{Name: "requests"}}},
+	} {
+		p.PackagesInstall = scope
+		denial := policy.Evaluate(p, baseTemplate(), run, baseRuntime())
+		if denial == nil || denial.Reason != policy.DenialPackageScopeInvalid || !strings.Contains(denial.Message, want) {
+			t.Errorf("Evaluate() = %+v, want PackageScopeInvalid with %q", denial, want)
+		}
+	}
+}
