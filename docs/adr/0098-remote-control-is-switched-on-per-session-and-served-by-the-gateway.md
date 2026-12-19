@@ -44,6 +44,14 @@ word remote for it. The constraints are:
   harness's own sign-in, or the token that the vendor issued for the remote
   session, and never a credential that the gateway holds. It logs the method,
   path and status. These requests use no model budget.
+- **Codex's requests are passed on field by field.** They act on the whole
+  ChatGPT account, not on one session as Claude Code's paths do. The gateway
+  serves three beside the WebSocket: enrol a device, renew it, and make a
+  pairing code. It refuses a body with an unknown field, a missing one or a
+  value out of form, writes the body again itself, and sends only the headers
+  that the pinned client sends. The device's name must be the session's own, so
+  it can't pass for another machine. The requests with which an app lists,
+  controls or removes devices are not served.
 - **Codex gets one WebSocket.** Codex exchanges everything with a paired phone
   over one WebSocket to `chatgpt.com`. The gateway serves an upgrade only to
   that exact host and path, and only while the switch is on. It checks the
@@ -158,6 +166,12 @@ together.
 - The agent can reach Codex's app server, because it runs as the same user. It
   could switch remote control on there, which the gateway refuses while the
   switch is off. While it is on, the agent could make a pairing code itself.
+- While it is on, the agent can enrol more devices under the session's name
+  and make pairing codes for them. It could also stand in for another device of
+  the account if it knew that device's server ID and installation ID, and so
+  receive that device's prompts. It can't send prompts to another device.
+  The gateway doesn't tie a server ID to the session: the ID outlives a visit,
+  so the check would need a record that moves with the session.
 - Any session of a login can change the login's list of installation IDs. The
   worst result is a new device in the vendor's list.
 - A sandbox can make the recorded requests itself while the switch is on, and
@@ -195,6 +209,7 @@ together.
 - `internal/harness/remote_control.go`,
   `internal/endpoints/model/remote_control.go`,
   `internal/endpoints/model/remote_relay.go`,
+  `internal/endpoints/model/codex_remote.go`,
   `cmd/native-session/remote.go`, `cmd/native-session/codex_remote.go`,
   `cmd/native-session/codex_installation.go`, `cmd/sproozi/remote_control.go`
 - Builds on [ADR 0047](0047-harnesses-sign-in-to-their-own-model-providers.md),

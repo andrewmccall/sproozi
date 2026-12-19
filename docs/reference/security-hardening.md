@@ -579,8 +579,23 @@ While it is on:
 - A phone paired with Codex reaches Codex's whole app server. It can run
   commands, read and write files, and obtain the session's ChatGPT sign-in
   token, within the sandbox's limits.
-- Whoever has a Codex pairing code before it expires can pair a phone. The
-  agent could also make a code while remote control is on.
+- Whoever has a Codex pairing code before it expires can pair a phone.
+- The agent can do with Codex's remote control what Codex itself does, for as
+  long as it is on:
+  - It can add devices to the ChatGPT account's list, more than one, and make
+    pairing codes for them. The gateway passes on only devices that have the
+    session's own name.
+  - It can renew and connect a device whose server ID and installation ID it
+    knows. It would then receive the prompts meant for that device and answer
+    them. No request that the gateway serves lists these IDs. Sessions that share
+    a login can read each other's installation IDs, but not their server IDs.
+    Whether OpenAI checks more than the two IDs is not known.
+  - It can't list, rename or remove other devices, read other conversations,
+    start cloud tasks, or control another device, such as your own computer.
+    An app uses other requests for that, and the gateway refuses them.
+  - It can send anything through the WebSocket to a phone paired with one of its
+    devices, its sign-in token among it. Whoever has that token can use the
+    account from outside the sandbox, where these limits don't apply.
 
 In a session that could have it, the agent can always read the profile and
 roles of its own account, such as the email address and the organisation's
