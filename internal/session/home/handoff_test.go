@@ -210,7 +210,7 @@ func refusedPull(t *testing.T, m *machine, reply Response, id string) {
 	t.Helper()
 	if !reply.Rejected || !strings.Contains(reply.Error, "the cluster did not hand session "+id+" over to this machine (") ||
 		!strings.Contains(reply.Error, "as when another machine pulled it first") ||
-		!strings.Contains(reply.Error, `"sproozi status `+id+` --remote"`) || strings.Contains(reply.Error, "sproozi rm") {
+		!strings.Contains(reply.Error, `"sproozi status `+id+` --cluster"`) || strings.Contains(reply.Error, "sproozi rm") {
 		t.Errorf("the refused pull replied %+v", reply)
 	}
 	if _, err := m.readCatalog(id); !os.IsNotExist(err) {

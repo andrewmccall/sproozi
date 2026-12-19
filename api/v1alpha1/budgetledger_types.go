@@ -22,7 +22,7 @@ import (
 )
 
 // BudgetLedgerSpec is one account's durable usage: the gateway reserves and
-// settles against it, and the remote executor initializes and seals the
+// settles against it, and the cluster executor initializes and seals the
 // accounts of its managed sessions. It is state, not desired state, held in
 // spec like a coordination Lease, so every write is one compare-and-swap
 // update on the whole object (ADR 0045).
@@ -47,7 +47,7 @@ type BudgetLedgerSpec struct {
 	Capability string `json:"capability,omitempty"`
 
 	// State is the ledger's encoded counters, reservations, leases and seal.
-	// Only the gateway and the remote executor interpret it.
+	// Only the gateway and the cluster executor interpret it.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=1048576
 	State string `json:"state"`
@@ -80,7 +80,7 @@ type BudgetLedgerSpec struct {
 // +kubebuilder:printcolumn:name="Written",type=date,JSONPath=`.spec.writtenAt`
 
 // BudgetLedger is one run account's durable usage, written by the gateway and,
-// for managed sessions, the remote executor. It is a separate resource so that
+// for managed sessions, the cluster executor. It is a separate resource so that
 // write access to ledgers grants no write access to ConfigMaps, which hold the
 // gateway's own configuration.
 type BudgetLedger struct {

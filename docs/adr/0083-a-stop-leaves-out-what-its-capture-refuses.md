@@ -562,7 +562,7 @@ For rule 7:
   `internal/session/home/exits_test.go`,
   `internal/session/home/exits_remote_test.go`
 - References: [what a stopped visit keeps](../reference/native-control.md#what-a-stopped-visit-keeps),
-  [noticing an exit](../reference/remote-executors.md#noticing-an-exit),
+  [noticing an exit](../reference/cluster-executors.md#noticing-an-exit),
   [session commands](../reference/session-commands.md)
 - Related: [ADR 0008](0008-selected-native-and-git-checkpoints.md),
   [ADR 0011](0011-native-session-compatibility-and-completion.md),

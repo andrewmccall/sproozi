@@ -178,7 +178,7 @@ class Proof:
             # A remote destination is reached through the kubeconfig context,
             # by default the "sproozi" context; destination is the executor's name.
             context = ["--context", str(self.args.context)] if getattr(self.args, "context", None) else []
-            command += ["--local"] if local else ["--remote", *context]
+            command += ["--local"] if local else ["--cluster", *context]
         for key, value in flags.items():
             for item in value if isinstance(value, list) else [value]:
                 command += ["--" + key, str(item)]
@@ -402,8 +402,8 @@ def main():
     parser.add_argument("--session-binary", type=Path, required=True)
     parser.add_argument("--pty-helper", type=Path, required=True)
     parser.add_argument("--checkpoint-binary", type=Path)
-    parser.add_argument("--remote-name", default="remote", help="the remote executor's placement name")
-    parser.add_argument("--context", help="kubeconfig context name or file for the remote executor; default: the sproozi context")
+    parser.add_argument("--remote-name", default="remote", help="the cluster executor's placement name")
+    parser.add_argument("--context", help="kubeconfig context name or file for the cluster executor; default: the sproozi context")
     parser.add_argument("--operation-timeout", type=int, default=240)
     parser.add_argument("--turn-timeout", type=int, default=60)
     parser.add_argument("--profile-server-log", type=Path)

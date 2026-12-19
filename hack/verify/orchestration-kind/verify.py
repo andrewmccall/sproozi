@@ -1289,7 +1289,7 @@ def coordinator_setup(images):
 
 def coordinator_gateway_owner(stage):
     # Census the real native processes: a foreground command plus s6's restored
-    # remote executor otherwise competes for the same gateway lock after restart.
+    # cluster executor otherwise competes for the same gateway lock after restart.
     script = """import json, os
 from pathlib import Path
 actors=[]
@@ -1585,7 +1585,7 @@ def main():
         check(call("status", ref(view))["result"]["text"] == ANSWER)
         record("task-facade-restart-retained-replay", uid=view["uid"])
         cancellation_and_deadline()
-        # One managed session through the shipped remote executor example,
+        # One managed session through the shipped cluster executor example,
         # on this same stack, rather than a separate smaller cluster run.
         managed.proof(sys.modules[__name__], images)
         coordinator_proof(images)

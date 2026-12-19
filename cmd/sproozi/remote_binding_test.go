@@ -23,7 +23,7 @@ func TestRemoteRemoveOfAPulledSessionOfARevokedProject(t *testing.T) {
 	})
 	f.reply("remove", conflict)
 	f.reply("info", denied)
-	if code, _, errOut := runCLI("rm", remoteTestID, "--remote", "--socket", notHere); code != 1 ||
+	if code, _, errOut := runCLI("rm", remoteTestID, "--cluster", "--socket", notHere); code != 1 ||
 		!strings.Contains(errOut, "conflict") {
 		t.Fatalf("revoked, not pulled here: %d %s", code, errOut)
 	}
@@ -39,7 +39,7 @@ func TestRemoteRemoveOfAPulledSessionOfARevokedProject(t *testing.T) {
 	f.reply("remove", conflict)
 	f.reply("info", denied)
 	f.reply("remove", answerStatus(http.StatusOK, `{"id":"`+remoteTestID+`"}`))
-	if code, out, errOut := runCLI("rm", remoteTestID, "--remote", "--socket", here); code != 0 ||
+	if code, out, errOut := runCLI("rm", remoteTestID, "--cluster", "--socket", here); code != 0 ||
 		!strings.Contains(out, "Deleted session "+remoteTestID) {
 		t.Fatalf("revoked, pulled here: %d %s %s", code, out, errOut)
 	}
@@ -60,13 +60,13 @@ func TestARemoteSessionWhoseBindingChangedSaysWhy(t *testing.T) {
 	stopped.Problem = "the executor's instructions " + work.ProblemBindingChanged + "; pull or remove it"
 	f := serveFakeExecutor(t, stopped)
 	f.reply("resume", answerStatus(http.StatusConflict, `{"error":"conflict"}`))
-	code, _, errOut := runCLI("resume", remoteTestID, "--remote")
+	code, _, errOut := runCLI("resume", remoteTestID, "--cluster")
 	if code != 1 || !strings.Contains(errOut, stopped.Problem) || !strings.Contains(errOut, `"sproozi pull 4215d7d1"`) ||
-		!strings.Contains(errOut, `"sproozi rm 4215d7d1 --remote"`) || strings.Contains(errOut, "continues it") {
+		!strings.Contains(errOut, `"sproozi rm 4215d7d1 --cluster"`) || strings.Contains(errOut, "continues it") {
 		t.Fatalf("resume of a stopped session whose binding changed: %d %s", code, errOut)
 	}
 
-	q := &options{remote: true}
+	q := &options{cluster: true}
 	active := interactiveView(phaseRunning)
 	active.Problem = "the executor's template " + work.ProblemBindingChanged +
 		"; to end it, restore the previous template, end the session, then change it again"
@@ -82,7 +82,7 @@ func TestARemoteSessionWhoseBindingChangedSaysWhy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attach := &options{remote: true, cmd: command{name: cmdAttach}}
+	attach := &options{cluster: true, cmd: command{name: cmdAttach}}
 	if err = attach.waitActive(t.Context(), target, remoteTestID); err == nil ||
 		!strings.Contains(err.Error(), unstarted.Problem) {
 		t.Fatalf("attach to a session whose binding changed before it started: %v", err)

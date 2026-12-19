@@ -405,9 +405,9 @@ runtime that breaks one fails the run with `RuntimeInvalid` before it takes a
 place under a cap, for example `AgentRuntime codex: cannot launch a sandbox:
 checkpoint helper cannot receive credentials, mounts or workload hooks` or
 `AgentRuntime codex: cannot launch a sandbox: managed runtime harness
-"claude-code" does not match the session's harness "codex"`. The remote
+"claude-code" does not match the session's harness "codex"`. The cluster
 executor refuses such a start with the same reason before it creates a run
-(see [placement outcomes](remote-executors.md#placement-outcomes)). An ordinary
+(see [placement outcomes](cluster-executors.md#placement-outcomes)). An ordinary
 run on the same runtime is not checked against the managed rules. A managed
 session that already has its Pod is not checked again, so it can still be
 activated, attached to and stopped after such an edit, and one whose stop has

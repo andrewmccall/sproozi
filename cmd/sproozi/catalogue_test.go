@@ -146,8 +146,8 @@ func TestPullCompletesAPrefixFromTheCluster(t *testing.T) {
 }
 
 // A session command looks only on this machine, so a cluster session's short
-// ID from "sproozi ls" given without --remote is refused with a pointer to
-// --remote, not only back to the listing that showed it.
+// ID from "sproozi ls" given without --cluster is refused with a pointer to
+// --cluster, not only back to the listing that showed it.
 func TestShortIDOfAClusterSessionWithoutRemoteNamesRemote(t *testing.T) {
 	writeKubeconfig(t, "sproozi")
 	id := "4215d7d1-68ff-47ed-9dad-dbf1c8317d38"
@@ -158,18 +158,18 @@ func TestShortIDOfAClusterSessionWithoutRemoteNamesRemote(t *testing.T) {
 	}
 	for _, command := range []string{cmdStop, cmdStatus, cmdCancel, cmdRemove, cmdResume} {
 		code, _, errOut := runCLI(command, shortID(id), testSocketFlag, socket)
-		if code == 0 || !strings.Contains(errOut, "on this machine") || !strings.Contains(errOut, "--remote") {
+		if code == 0 || !strings.Contains(errOut, "on this machine") || !strings.Contains(errOut, "--cluster") {
 			t.Errorf("%s %s exited %d: %s", command, shortID(id), code, errOut)
 		}
 	}
 }
 
-// status --remote reads the default cluster.
+// status --cluster reads the default cluster.
 func TestStatusRemoteReadsTheCluster(t *testing.T) {
 	id := "4215d7d1-68ff-47ed-9dad-dbf1c8317d38"
 	fakeCluster(t, id)
-	if code, out, errOut := runCLI("status", "4215", "--remote", "--json"); code != 0 || !strings.Contains(out, id) {
-		t.Fatalf("status --remote exited %d: %s %s", code, out, errOut)
+	if code, out, errOut := runCLI("status", "4215", "--cluster", "--json"); code != 0 || !strings.Contains(out, id) {
+		t.Fatalf("status --cluster exited %d: %s %s", code, out, errOut)
 	}
 }
 

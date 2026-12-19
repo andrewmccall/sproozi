@@ -31,7 +31,7 @@ func describing(executors map[string]remote.Executor) func(context.Context, remo
 	return func(_ context.Context, sel remote.Selection) (remote.Executor, error) {
 		e, ok := executors[sel.Context]
 		if !ok {
-			return remote.Executor{}, errors.New(`no remote executor in namespace "team-a"`)
+			return remote.Executor{}, errors.New(`no cluster executor in namespace "team-a"`)
 		}
 		e.Selection = sel
 		return e, nil
@@ -92,7 +92,7 @@ func TestReachExecutorRefusesWhatCannotMoveBothWays(t *testing.T) {
 		"small":   "they must be equal",
 		"shadow":  "this machine's own name",
 		"alias":   "this machine's own name",
-		"missing": "no remote executor",
+		"missing": "no cluster executor",
 	} {
 		_, err := s.reachExecutor(t.Context(), testSelection(name))
 		if err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, ErrRejected) {
@@ -226,7 +226,7 @@ func TestPullWithAContextRefusesAnotherExecutor(t *testing.T) {
 		context, want string
 		export        func(work.Export) *work.Export
 	}{
-		"another name": {"other", `this context reaches the remote executor "other", but the pull of session ID ` +
+		"another name": {"other", `this context reaches the cluster executor "other", but the pull of session ID ` +
 			`began with "` + testExecutorName + `"`, nil},
 		"no such session": {testExecutorName, "does not hold the pull of session ID", nil},
 		"another session": {testExecutorName, "does not hold the pull of session ID", func(e work.Export) *work.Export {

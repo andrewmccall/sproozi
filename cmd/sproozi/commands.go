@@ -92,12 +92,12 @@ var commands = []command{
 			"your terminal to it. PATH defaults to the current directory. Arguments after -- go to the\n" +
 			"agent program unchanged, for example: sproozi run -- --model gpt-5.\n\n" +
 			deadlineHelp + "\n\n" +
-			"With --remote, start the session in a Kubernetes cluster instead and connect to it. It\n" +
+			"With --cluster, start the session in a Kubernetes cluster instead and connect to it. It\n" +
 			"belongs to --repository or --project and starts from that approved repository, or from\n" +
 			"PATH when given, which this command copies as it does here and uploads. Ctrl-] detaches\n" +
-			"and leaves it running; attach, stop, resume, status, cancel and rm with --remote reach it.\n" +
+			"and leaves it running; attach, stop, resume, status, cancel and rm with --cluster reach it.\n" +
 			"With --task or --task-file, submit a task the cluster runs to completion instead.",
-		flags: []string{"harness", "login", "detach", "allow-clipboard", "include-ignored", "max-duration", "remote",
+		flags: []string{"harness", "login", "detach", "allow-clipboard", "include-ignored", "max-duration", "cluster",
 			"context", "namespace", "task", "task-file",
 			"repository", "project", "json", "root"},
 		hiddenFlags: append([]string{"id", "operation", "workspace-from", "checkpoint-digest", "revision"},
@@ -105,40 +105,40 @@ var commands = []command{
 	{name: cmdSessions, aliases: []string{"ls"}, group: groupSessions, summary: "List sessions",
 		about: "List the sessions on this machine and in the cluster. Sessions on this machine are listed\n" +
 			"only while the Sproozi service runs; this command never starts it.",
-		flags: []string{"remote", "context", "namespace", "project", "json", "root"}, hiddenFlags: locationFlags},
+		flags: []string{"cluster", "context", "namespace", "project", "json", "root"}, hiddenFlags: locationFlags},
 	{name: cmdStatus, operands: "ID", group: groupSessions, session: true, summary: "Show a session",
-		flags: []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
+		flags: []string{"cluster", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
 	{name: cmdAttach, operands: "ID", group: groupSessions, session: true,
 		summary: "Connect your terminal to a running session; Ctrl-] detaches",
-		flags:   []string{"allow-clipboard", "remote", "context", "namespace", "root"}, hiddenFlags: sessionPlumbing(false)},
+		flags:   []string{"allow-clipboard", "cluster", "context", "namespace", "root"}, hiddenFlags: sessionPlumbing(false)},
 	{name: cmdStop, operands: "ID", group: groupSessions, session: true,
 		summary: "Stop a session after the agent's current turn and keep its work",
-		flags:   []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
+		flags:   []string{"cluster", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
 	{name: cmdResume, operands: "ID [-- AGENT ARGS]", group: groupSessions, session: true, harnessArgs: true,
 		summary: "Continue a stopped session where it left off",
 		about: "Continue a stopped session where it left off and connect your terminal to it (-d skips that).\n" +
 			"Arguments after -- go to the agent program unchanged; a session in a cluster takes none.\n\n" +
 			deadlineHelp,
-		flags:       []string{"detach", "allow-clipboard", "max-duration", "remote", "context", "namespace", "json", "root"},
+		flags:       []string{"detach", "allow-clipboard", "max-duration", "cluster", "context", "namespace", "json", "root"},
 		hiddenFlags: sessionPlumbing(true)},
 	{name: cmdCancel, operands: "ID", group: groupSessions, session: true,
 		summary: "Stop a session now and discard it: it cannot be resumed",
-		flags:   []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
+		flags:   []string{"cluster", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
 	{name: cmdRemove, operands: "ID", group: groupSessions, session: true,
 		summary: "Delete a stopped or cancelled session and its saved work",
 		about: "Delete a stopped or cancelled session and its saved work, which cannot be undone.\n" +
 			"The session's commits and files may exist nowhere else. In a terminal, rm says so, names\n" +
 			"the way to copy them out, and asks first; --yes skips that. With --json, or without a\n" +
 			"terminal, it deletes without asking.",
-		flags: []string{yesFlag, "remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
+		flags: []string{yesFlag, "cluster", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
 	{name: cmdRecover, operands: "ID", group: groupSessions, session: true,
 		summary: "Finish a start, stop, move or cancel that was interrupted",
-		flags:   []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
-	{name: cmdMove, operands: "ID --local|--remote", group: groupRemote, session: true,
+		flags:   []string{"cluster", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
+	{name: cmdMove, operands: "ID --local|--cluster", group: groupRemote, session: true,
 		summary: "Move a running session between this machine and a cluster",
 		about: "Move a running session after the agent's current turn: --local brings it to this machine,\n" +
-			"--remote sends it to a cluster.",
-		flags: []string{"local", "remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
+			"--cluster sends it to a cluster.",
+		flags: []string{"local", "cluster", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
 	{name: cmdPull, operands: "ID", group: groupRemote, session: true,
 		summary: "Bring a stopped session from a cluster to this machine",
 		flags:   []string{"context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
@@ -190,7 +190,7 @@ const deadlineHelp = "A session runs until you stop it, or until its deadline if
 	"sets one for this run or resume, and --max-duration none removes it; the session keeps\n" +
 	"that choice when resumed. Otherwise \"maxDuration\" in config.json in the installation\n" +
 	"directory sets the default (none when it is absent; restart the service after changing it).\n" +
-	"A cluster may cap a --remote run. \"sproozi stop\" keeps the work; \"sproozi resume\" starts a new deadline."
+	"A cluster may cap a --cluster run. \"sproozi stop\" keeps the work; \"sproozi resume\" starts a new deadline."
 
 // sessionPlumbing are the hidden flags of a session command: the full ID,
 // the retry operation and the location flags.
@@ -217,14 +217,14 @@ var flagSpecs = map[string]flagSpec{
 	"include-ignored": {value: "PATH", help: "also copy this Git-ignored file into the session; repeatable"},
 	"max-duration": {value: "DURATION",
 		help: "how long this session may run, such as 8h, or none for no deadline (default: maxDuration in config.json)"},
-	"remote":  {help: "run the session in a Kubernetes cluster instead of on this machine"},
+	"cluster": {help: "run the session in a Kubernetes cluster instead of on this machine"},
 	"context": {value: "NAME", help: "kubeconfig context or file for the cluster (default: sproozi)"},
 	"namespace": {value: "NS",
-		help: "namespace of the cluster's remote executor, not of Sproozi itself (default: the context's)"},
-	"task":                  {value: "TEXT", help: "task for a --remote run to complete (without one it is interactive)"},
-	"task-file":             {value: "FILE", help: "task for a --remote run, from a UTF-8 file of at most 16 KiB"},
-	"repository":            {value: "NAME", help: "approved repository for a --remote run"},
-	"project":               {value: "ID", help: "approved project for a --remote run"},
+		help: "namespace of the cluster executor, not of Sproozi itself (default: the context's)"},
+	"task":                  {value: "TEXT", help: "task for a --cluster run to complete (without one it is interactive)"},
+	"task-file":             {value: "FILE", help: "task for a --cluster run, from a UTF-8 file of at most 16 KiB"},
+	"repository":            {value: "NAME", help: "approved repository for a --cluster run"},
+	"project":               {value: "ID", help: "approved project for a --cluster run"},
 	"json":                  {help: "print JSON instead of text"},
 	yesFlag:                 {help: "delete without asking"},
 	"root":                  {value: "PATH", help: "installation directory (default: $SPROOZI_ROOT or ~/.sproozi)"},
@@ -257,7 +257,7 @@ var flagSpecs = map[string]flagSpec{
 	// Hidden plumbing for scripts and hand-written administrator setups.
 	"id":                {value: "UUID", help: "session ID"},
 	"operation":         {value: "UUID", help: "operation ID to repeat a request whose outcome is unknown"},
-	"workspace-from":    {value: "UUID", help: "retained session to start a --remote run from"},
+	"workspace-from":    {value: "UUID", help: "retained session to start a --cluster run from"},
 	"checkpoint-digest": {value: "SHA256", help: "checkpoint of that session"},
 	"revision":          {value: "COMMIT", help: "commit of that session"},
 	"config":            {value: "FILE", help: "hand-written configuration file instead of an installation"},
@@ -267,24 +267,24 @@ var flagSpecs = map[string]flagSpec{
 // commandFlagHelp replaces a flag's help where one command uses it differently.
 var commandFlagHelp = map[string]map[string]string{
 	cmdSessions: {"project": "list only this project's sessions",
-		"remote":  "list only the cluster's sessions (the sproozi context unless --context)",
+		"cluster": "list only the cluster's sessions (the sproozi context unless --context)",
 		"context": "list only this cluster's sessions: a kubeconfig context or file"},
-	cmdStatus: {"remote": "show a session in the cluster (the sproozi context unless --context)",
+	cmdStatus: {"cluster": "show a session in the cluster (the sproozi context unless --context)",
 		"context": "show a session in this cluster: a kubeconfig context or file"},
-	cmdAttach: {"remote": "attach to a session in the cluster (the sproozi context unless --context)",
+	cmdAttach: {"cluster": "attach to a session in the cluster (the sproozi context unless --context)",
 		"context": "attach to a session in this cluster: a kubeconfig context or file"},
-	cmdStop: {"remote": "stop a session in the cluster (the sproozi context unless --context)",
+	cmdStop: {"cluster": "stop a session in the cluster (the sproozi context unless --context)",
 		"context": "stop a session in this cluster: a kubeconfig context or file"},
-	cmdResume: {"remote": "resume a session in the cluster (the sproozi context unless --context)",
+	cmdResume: {"cluster": "resume a session in the cluster (the sproozi context unless --context)",
 		"context": "resume a session in this cluster: a kubeconfig context or file"},
-	cmdCancel: {"remote": "cancel a session in the cluster (the sproozi context unless --context)",
+	cmdCancel: {"cluster": "cancel a session in the cluster (the sproozi context unless --context)",
 		"context": "cancel a session in this cluster: a kubeconfig context or file"},
-	cmdRemove: {"remote": "delete a session in the cluster (the sproozi context unless --context)",
+	cmdRemove: {"cluster": "delete a session in the cluster (the sproozi context unless --context)",
 		"context": "delete a session in this cluster: a kubeconfig context or file"},
-	cmdRecover: {"remote": "recover a session in the cluster (the sproozi context unless --context)",
+	cmdRecover: {"cluster": "recover a session in the cluster (the sproozi context unless --context)",
 		"context": "recover a session in this cluster: a kubeconfig context or file"},
 	cmdPull: {"context": "cluster to pull from, the first time: a kubeconfig context or file"},
-	cmdMove: {"remote": "move it to a cluster"},
+	cmdMove: {"cluster": "move it to a cluster"},
 }
 
 // flagHelp is a flag's help for this command.
@@ -366,7 +366,7 @@ func printTopUsage(w io.Writer) {
 	for _, g := range []struct {
 		group group
 		title string
-	}{{groupSessions, "Sessions"}, {groupRemote, "Remote"}, {groupSetup, "Setup"}} {
+	}{{groupSessions, "Sessions"}, {groupRemote, "Cluster"}, {groupSetup, "Setup"}} {
 		_, _ = fmt.Fprintf(w, "\n%s:\n", g.title)
 		for _, c := range commands {
 			if c.group == g.group {

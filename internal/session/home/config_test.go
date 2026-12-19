@@ -48,8 +48,8 @@ func TestReadConfigNamesUnknownKeysByPath(t *testing.T) {
 	t.Parallel()
 	for extra, want := range map[string]string{
 		`,"bogus":1`: `unknown key "bogus"`,
-		`,"remote":{"engineering":{"url":"https://a.example"}}`: `unknown key "remote": remote executors are no longer ` +
-			`configured here; remove it and reach the cluster with --context (docs/reference/remote-executors.md)`,
+		`,"remote":{"engineering":{"url":"https://a.example"}}`: `unknown key "remote": cluster executors are no longer ` +
+			`configured here; remove it and reach the cluster with --context (docs/reference/cluster-executors.md)`,
 		`,"local":{"name":"local","agentLimits":{"bogus":1}}`: `local.agentLimits: unknown key "bogus"`,
 		`,"projectApprovals":[{"source":"a"},{"bogus":1}]`:    `projectApprovals[1]: unknown key "bogus"`,
 		`,"gateway":{"Bogus":1}`:                              `gateway: unknown key "Bogus"`,

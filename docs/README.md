@@ -19,8 +19,8 @@ terms.
 | Build and install my own images | [Install from a checkout](guides/install-from-checkout.md) | A checkout, Make and an image registry |
 | Have a persistent Hermes assistant delegate bounded tasks | [Run a persistent Hermes assistant on Kubernetes](guides/hermes-orchestration.md) | A checkout and Make |
 | Move an interactive session between Docker and Kubernetes | [Move a live session between Docker and Kubernetes](guides/session-mobility.md) | The CLI and a matching checkout |
-| Run Codex remotely, then continue its work on my machine | [Run a task remotely, then resume it locally](guides/portable-workflows.md) | The CLI and a matching checkout |
-| Connect persistent Hermes to remote Codex work | [Hermes with remote work](guides/retained-work-kubernetes.md) | The CLI and a matching checkout |
+| Run Codex in a cluster, then continue its work on my machine | [Run a task in a cluster, then resume it locally](guides/portable-workflows.md) | The CLI and a matching checkout |
+| Connect persistent Hermes to Codex work in a cluster | [Hermes with cluster work](guides/retained-work-kubernetes.md) | The CLI and a matching checkout |
 
 A matching checkout is a clone of this repository at the tag of your CLI's
 version. Before a deployment, check [cluster dependencies](reference/dependencies.md)
@@ -54,9 +54,9 @@ References describe exact fields, commands and supported behaviour.
 | Installation | [Local installation](reference/local-installation.md), [gateway certificates](reference/gateway-certificates.md), [cluster dependencies](reference/dependencies.md), [required secrets and config](reference/required-secrets-and-config.md) |
 | Harnesses | [Harnesses](reference/harnesses.md), [stock runtime examples](../examples/harnesses/README.md), [client compatibility](reference/client-compatibility.md), [input contract and completion](reference/agent-contract.md), [native launch and control](reference/native-control.md) |
 | MCP tools | [Native Kubernetes MCP](reference/kubernetes-mcp.md), [configured remote MCP](reference/configured-mcp.md), [Sproozi integration and diagnose](reference/sproozi-integration.md) |
-| Sessions and remote work | [Session commands](reference/session-commands.md), [remote executor access](reference/remote-executors.md), [profile](reference/profile.md), [Projects and workspace revisions](reference/projects-and-revisions.md) |
+| Sessions and cluster work | [Session commands](reference/session-commands.md), [cluster executor access](reference/cluster-executors.md), [profile](reference/profile.md), [Projects and workspace revisions](reference/projects-and-revisions.md) |
 | Task submission services | [Task service MCP interface](reference/orchestration.md) |
-| Component references | [CLI service configuration](../cmd/sproozi/README.md), [remote executor](../cmd/session-profile/README.md), [native session supervisor](../cmd/native-session/README.md), [checkpoint helper](../cmd/checkpoint/README.md), [Docker execution backend](../internal/runtime/docker/README.md) |
+| Component references | [CLI service configuration](../cmd/sproozi/README.md), [cluster executor](../cmd/session-profile/README.md), [native session supervisor](../cmd/native-session/README.md), [checkpoint helper](../cmd/checkpoint/README.md), [Docker execution backend](../internal/runtime/docker/README.md) |
 
 ## Decisions and future work
 

@@ -589,7 +589,7 @@ func TestPullNamesUnknownRemoteExecutor(t *testing.T) {
 	t.Parallel()
 	s, _, source := importedFixture(t)
 	_, err := s.Pull(t.Context(), source.export.ID, source.export.OperationID, "elsewhere")
-	if err == nil || err.Error() != `home: no remote executor named "elsewhere" is known to this service; `+
+	if err == nil || err.Error() != `home: no cluster executor named "elsewhere" is known to this service; `+
 		`reach it with --context` || !errors.Is(err, ErrRejected) {
 		t.Fatalf("pull from an unknown executor: %v", err)
 	}
@@ -607,7 +607,7 @@ func TestMoveNamesUnconfiguredDestination(t *testing.T) {
 	startSetup(t, s, id, uuid.NewString(), repo)
 	for _, tc := range []struct{ operation, destination, want string }{
 		{uuid.NewString(), "docker", `home: this service cannot move a session to "docker"; run ` +
-			`"sproozi move ID --local" to bring it to this machine, or "sproozi move ID --remote" ` +
+			`"sproozi move ID --local" to bring it to this machine, or "sproozi move ID --cluster" ` +
 			`(add --context for another cluster)`},
 	} {
 		r := exchange(t, s, Request{Action: ActionMove, ID: id, OperationID: tc.operation, Destination: tc.destination})

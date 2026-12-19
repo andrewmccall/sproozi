@@ -159,12 +159,12 @@ To run it again, delete the finished run first:
 - **Keep certificates current.** The certificate controller renews the
   gateway's certificate itself. CA rotation is a manual, four-step process; see
   [Gateway certificates](../reference/gateway-certificates.md).
-- **Reach a remote executor from your machine.** The release doesn't install
-  a remote executor; [Run a task remotely](portable-workflows.md) sets one up
+- **Reach a cluster executor from your machine.** The release doesn't install
+  a cluster executor; [Run a task in a cluster](portable-workflows.md) sets one up
   from a checkout. `sproozi-release/cli-access/` then holds the CLI's
   ServiceAccount and Role, for the executor's namespace `sproozi-sessions`.
   Apply it and create the `sproozi` context; see
-  [remote executor access](../reference/remote-executors.md).
+  [cluster executor access](../reference/cluster-executors.md).
 
 ## Troubleshooting
 
@@ -254,7 +254,7 @@ kubectl get agenttemplates,agentpolicies,agentruntimes -n sproozi-system -o yaml
 kubectl delete -k sproozi-release/quickstart-self-managed-ca
 ```
 
-If you installed the remote executor example, delete its namespace too, after
+If you installed the cluster executor example, delete its namespace too, after
 its runs are gone:
 
 ```bash

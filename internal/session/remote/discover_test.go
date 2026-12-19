@@ -209,7 +209,7 @@ func TestDiscoverNamesTheFixForEachFailure(t *testing.T) {
 		says    []string
 	}{
 		{name: "no executor in namespace", objects: []runtime.Object{unlabelled, objects[1], objects[2]}, forward: true,
-			says: []string{`no remote executor in namespace "team-a"`, ExecutorLabel, "--namespace"}},
+			says: []string{`no cluster executor in namespace "team-a"`, ExecutorLabel, "--namespace"}},
 		{name: "two executors", objects: []runtime.Object{objects[0], second, objects[1], objects[2]}, forward: true,
 			says: []string{"has 2 Services", "another", "sproozi-work"}},
 		{name: "no https port", objects: []runtime.Object{noPort, objects[1], objects[2]}, forward: true,

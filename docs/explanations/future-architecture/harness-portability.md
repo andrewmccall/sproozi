@@ -50,7 +50,7 @@ stop or trusted usage. See
 | --- | --- | --- |
 | Native CLI resume | Resume through the client's own command. | Pinned Codex, Claude Code and GitHub Copilot CLI. |
 | Remote terminal | Attach to the running CLI. | Managed Docker and Kubernetes sessions. |
-| Native protocol | Connect an IDE or GUI to a remote session. | Future extension. |
+| Native protocol | Connect an IDE or GUI to a cluster session. | Future extension. |
 
 Further native-protocol integration can investigate official session/server and
 remote-control interfaces. These are separate experiment candidates, not claims
@@ -74,9 +74,9 @@ control of the original writer. A copied session cannot import cached approvals
 as a Sproozi grant. If native GUI access is unsupported, retain the proved CLI or
 terminal path and describe that limitation.
 
-## Remote execution and external loop control
+## Cluster execution and external loop control
 
-A stock CLI running in a Pod is remote execution with the agent loop in the
+A stock CLI running in a Pod is cluster execution with the agent loop in the
 sandbox. Reattaching a client to that process differs from placing the loop in an
 external service that sends commands to a Sproozi executor.
 

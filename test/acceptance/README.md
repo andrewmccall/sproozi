@@ -128,7 +128,7 @@ or unknown ledger reservations.
 
 ## Retained work and Projects
 
-Tests must check that remote work can start while the laptop is absent. Completion
+Tests must check that cluster work can start while the laptop is absent. Completion
 must belong to the submitted task and a new native turn. Retention requires a
 stopped worker, finalized usage and a stored compatible checkpoint.
 
@@ -141,7 +141,7 @@ move and cancel requests must not affect a later execution.
 An execution its owner starts without a deadline (`--max-duration none`, or a
 home without `maxDuration`) must run, attach, move, quiesce and stop like any
 other and never count as expired; an agent that crashes must not be recorded as
-a deadline stop. A remote executor with `maxDuration`, or a policy with
+a deadline stop. A cluster executor with `maxDuration`, or a policy with
 `maxExecutionDuration`, must deny it. A set deadline must stop work at the same
 instant everywhere.
 

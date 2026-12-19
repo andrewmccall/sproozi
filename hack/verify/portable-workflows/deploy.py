@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the owned fixture's remote executor and stock Hermes Kubernetes stack."""
+"""Render the owned fixture's cluster executor and stock Hermes Kubernetes stack."""
 import argparse
 import base64
 import json
@@ -49,7 +49,7 @@ def render(fixture, native_image, hermes_image, build_sproozi=False):
             # namespace in the example fails here rather than for users.
             want = "https://sproozi-work." + KUBE.SESSIONS + ".svc:8443/work/mcp"
             if cfg["mcp_servers"]["sproozi-work"]["url"] != want:
-                raise ValueError("hermes-work.yaml must address the remote executor at " + want)
+                raise ValueError("hermes-work.yaml must address the cluster executor at " + want)
             d["data"]["config.yaml"] = yaml.safe_dump(cfg, sort_keys=False)
         if d["kind"] == "Deployment":
             d["spec"]["template"]["spec"]["containers"][0]["image"] = hermes_image

@@ -10,12 +10,12 @@ accepted outcome. ADRs [0008](../../adr/0008-selected-native-and-git-checkpoints
 [0009](../../adr/0009-runtime-backends-and-sealed-accounting.md) and
 [0010](../../adr/0010-managed-session-authority-and-admission.md) record the concrete
 checkpoint, accounting and authority mechanisms. An AgentRun identifies one
-bounded remote visit; a completed or cancelled Run cannot reopen.
+bounded cluster visit; a completed or cancelled Run cannot reopen.
 
 Remote-first Codex work and later local resume are now implemented in the
-[Run a task remotely, then resume it locally](../../guides/portable-workflows.md), under [ADR
+[Run a task in a cluster, then resume it locally](../../guides/portable-workflows.md), under [ADR
 0012](../../adr/0012-retained-work-and-fresh-session-continuations.md). The
-remote catalogue accepts tasks independently of the laptop, retains genuine
+cluster catalogue accepts tasks independently of the laptop, retains genuine
 stopped state, and transfers ownership once. A later local resume starts a new
 execution with fresh approval; it does not renew the old live-move ledger.
 
@@ -56,7 +56,7 @@ session discovery, detach/reconnect and revocation separately. See
 
 ## Enterprise profiles and retained state
 
-The current remote executor keeps its own Kubernetes credentials and accepts
+The current cluster executor keeps its own Kubernetes credentials and accepts
 the developer through a narrow `sproozi-cli` ServiceAccount, authorized by
 Kubernetes RBAC ([ADR 0036](../../adr/0036-remote-executors-through-kubeconfig-contexts.md)). Multiple owners, identity
 providers, profile discovery and organizational quotas may justify a broader

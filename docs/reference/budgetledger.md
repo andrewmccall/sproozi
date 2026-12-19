@@ -3,7 +3,7 @@
 `BudgetLedger` (`budgetledgers.sproozi.com`, `sproozi.com/v1alpha1`,
 namespaced) holds one [budget ledger](../../GLOSSARY.md#budget-ledger) on
 Kubernetes: the durable usage of one run for one capability. The gateway and
-the remote executor create and update these resources. Users and
+the cluster executor create and update these resources. Users and
 administrators do not create them; read them to see what a run has used.
 
 The local service keeps its ledgers in files, not in this resource.
@@ -13,7 +13,7 @@ The local service keeps its ledgers in files, not in this resource.
 | Writer | Namespace | Verbs | What it does |
 | --- | --- | --- | --- |
 | Shared gateway, through the `sproozi-shared-gateway-budget` Role | `BUDGET_NAMESPACE`, default `sproozi-system` | `get`, `list`, `create`, `update`, `delete` | Reserves and settles each charge, sweeps expired [leases](../../GLOSSARY.md#lease) and prunes settled ledgers of deleted runs. |
-| Remote executor, through the example's `sproozi-work-budget` Role | `budgetNamespace`, default `sproozi-system` | `get`, `create`, `update` | Initializes the accounts of its managed sessions with their allowance, and seals them when an execution ends. |
+| Cluster executor, through the example's `sproozi-work-budget` Role | `budgetNamespace`, default `sproozi-system` | `get`, `create`, `update` | Initializes the accounts of its managed sessions with their allowance, and seals them when an execution ends. |
 
 Neither Role grants any ConfigMap access in `sproozi-system`, so neither
 writer can change the gateway's configuration there. The gateway and the
@@ -53,7 +53,7 @@ spec:
 | `spec.account` | The account key: the run UID and capability joined by `/`. | 1 to 512 characters. Immutable. |
 | `spec.runUID` | The run whose usage the account holds. | At most 63 characters. Optional. |
 | `spec.capability` | The account's capability, such as `model.inference`. | At most 256 characters. Optional. |
-| `spec.state` | The encoded counters, reservations, leases and seal. Only the gateway and the remote executor interpret it. | 1 to 1048576 characters. |
+| `spec.state` | The encoded counters, reservations, leases and seal. Only the gateway and the cluster executor interpret it. | 1 to 1048576 characters. |
 | `spec.unitsUsed` | Settled units, copied from `state` in the same write. | At least 0. |
 | `spec.costMicros` | Settled cost in micro-units, copied from `state` in the same write. | At least 0. |
 | `spec.finalized` | `true` once the account is sealed and its usage can no longer change: its [finalized usage](../../GLOSSARY.md#finalized-usage). | |
@@ -123,7 +123,7 @@ an empty ledger, while every later metered request of a managed session is
 refused because its initialized account is gone: 403 `allocation_denied`, or
 the route's own refusal for a request admitted before the deletion
 ([budget answers](agentpolicy.md#budget-answers)). Restrict write access to `budgetledgers` to the
-gateway and the remote executor. The install includes the scaffolded
+gateway and the cluster executor. The install includes the scaffolded
 `sproozi-budgetledger-editor-role` and `sproozi-budgetledger-admin-role`
 ClusterRoles, bound to no one; don't bind them to anyone who is not an
 administrator.

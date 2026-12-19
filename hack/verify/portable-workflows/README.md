@@ -1,6 +1,6 @@
-# Verify retained remote work
+# Verify retained cluster work
 
-This fixture drives the production remote executor, managed Kubernetes placement,
+This fixture drives the production cluster executor, managed Kubernetes placement,
 stock Codex, this machine's service and Docker continuation. It uses the existing
 public deterministic TLS provider. The default authenticated MCP caller follows
 the stock Hermes harness's protocol. The Kubernetes caller below runs the stock
@@ -156,7 +156,7 @@ compiler sources, including current changes, into an ordinary committed Git
 snapshot. It excludes private configuration, credentials, logs and build caches.
 Its commit identifies the exported snapshot; it does not claim upstream commit
 provenance. The separately owned PVC source is `/state/source-sproozi`.
-The remote owner then captures it immutably for each submission.
+The cluster executor then captures it immutably for each submission.
 
 Start both model providers and the owner port-forward from the preceding section,
 using this fixture's TLS files, before running either proof. Leave the service stopped:
@@ -177,7 +177,7 @@ python3 hack/verify/portable-workflows/verify.py \
 ```
 
 The development proof runs actual offline Go package tests in the stock native
-client remotely and after same-conversation local resume. It starts a second,
+client in the cluster and after same-conversation local resume. It starts a second,
 fresh native conversation at the exact retained Git HEAD and proves independent
 execution identity and unchanged source checkpoint/ownership. MCP and local CLI
 Project filters and persistent repository association are checked.
@@ -207,10 +207,10 @@ Preserve failed reports rather than editing their `passed` value.
 
 ## Real external MCP
 
-For the keyless public DeepWiki integration, gracefully stop the remote executor and the service,
+For the keyless public DeepWiki integration, gracefully stop the cluster executor and the service,
 then repeat configuration with `--deepwiki`. The configurator uses the same
 [public example registry](../../../examples/mcp/servers.json)
-for a private local copy and the remote ConfigMap, and adds the example's
+for a private local copy and the cluster's ConfigMap, and adds the example's
 [bounded tool policy](../../../examples/mcp/agentpolicy.yaml).
 Apply the output and restart the gateway to snapshot the changed registry:
 
@@ -223,7 +223,7 @@ kubectl --kubeconfig "$work/kubeconfig" -n sproozi-system rollout restart deploy
 kubectl --kubeconfig "$work/kubeconfig" -n sproozi-system rollout status deployment/sproozi-gateway --timeout=180s
 ```
 
-Restart the remote executor and the service with the same protected directories, then resume a
+Restart the cluster executor and the service with the same protected directories, then resume a
 retained session with `sproozi resume SESSION_ID --config FILE --detach`.
 The fresh grant has ten `mcp.deepwiki` calls. Run `mcp-probe.js` through the exact
 fixture's active agent, first with `docker exec -i CONTAINER_ID node`, then with

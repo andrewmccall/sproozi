@@ -1,4 +1,4 @@
-# The gateway and the remote executor create and update BudgetLedger resources;
+# The gateway and the cluster executor create and update BudgetLedger resources;
 # users do not. This sample shows the shape of one finalized account, as
 # `kubectl get budgetledger -o yaml` would print it (ADR 0045).
 apiVersion: sproozi.com/v1alpha1

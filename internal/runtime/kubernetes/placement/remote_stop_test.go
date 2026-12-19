@@ -167,7 +167,7 @@ func remoteVisit(t *testing.T, kind harness.NativeKind, stage string) (*Placemen
 		t.Fatal(err)
 	}
 	if r, err := coordinator.Recover(t.Context(), l.ExecutionID); err != nil || r.Phase != session.PhaseActive {
-		t.Fatalf("remote visit: %s %v", r.Phase, err)
+		t.Fatalf("cluster visit: %s %v", r.Phase, err)
 	}
 	work, meta := cachedFixtureArtifact(t, kind, "work of this visit\n")
 	if meta.SHA256 == l.CheckpointDigest {

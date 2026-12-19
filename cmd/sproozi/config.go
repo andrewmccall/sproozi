@@ -94,19 +94,19 @@ func (e *noInstallation) Error() string {
 		"with --root", e.root)
 }
 
-// clusterHint names --remote as well as "sproozi init" when a command about
+// clusterHint names --cluster as well as "sproozi init" when a command about
 // existing sessions found no installation but this machine has the sproozi
 // context: its sessions are the cluster's, and need no installation.
 func (q *options) clusterHint(err error) error {
 	var missing *noInstallation
-	if !errors.As(err, &missing) || q.action() == cmdRun || !slices.Contains(q.cmd.flags, "remote") ||
+	if !errors.As(err, &missing) || q.action() == cmdRun || !slices.Contains(q.cmd.flags, "cluster") ||
 		q.action() == cmdMove {
 		return err
 	}
 	if _, selectErr := selectRemote("", ""); selectErr != nil {
 		return err
 	}
-	return fmt.Errorf("no Sproozi installation at %s; add --remote for the sessions of the cluster your \"sproozi\" "+
+	return fmt.Errorf("no Sproozi installation at %s; add --cluster for the sessions of the cluster your \"sproozi\" "+
 		"context reaches, run \"sproozi init\" to run agents on this machine too, or choose another installation "+
 		"with --root", missing.root)
 }
@@ -193,7 +193,7 @@ type retryError struct {
 	// newSession says the command created the session ID, so a repeat must
 	// name it too or it would start another session.
 	newSession bool
-	// remote is the cluster's flags, such as --remote, for a session in a
+	// remote is the cluster's flags, such as --cluster, for a session in a
 	// cluster, so the check reaches the same cluster; empty for this machine.
 	remote string
 }

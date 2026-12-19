@@ -114,26 +114,26 @@ func TestRemoveWithoutATerminalDoesNotAsk(t *testing.T) {
 	}
 }
 
-// rm --remote asks the same, and names the pull that brings the work here.
+// rm --cluster asks the same, and names the pull that brings the work here.
 // The cluster's record of a pulled session holds no only copy.
 func TestRemoteRemoveAsksBeforeDeletingKeptWork(t *testing.T) {
 	view := interactiveView(work.PhaseRetained)
 	view.CheckpointDigest = strings.Repeat("a", 64)
 	f := serveFakeExecutor(t, view)
-	code, _, shown := runAtTerminal(t, "n\n", "rm", remoteTestID, "--remote")
+	code, _, shown := runAtTerminal(t, "n\n", "rm", remoteTestID, "--cluster")
 	if code != 1 || len(f.recorded("remove")) != 0 || !strings.Contains(shown, `"sproozi pull 4215d7d1"`) ||
 		!strings.Contains(shown, copyOutAnchor) {
 		t.Fatalf("no: exited %d: %q", code, shown)
 	}
 	f.reply("remove", answerStatus(http.StatusOK, `{"id":"`+remoteTestID+`"}`))
-	if code, _, shown = runAtTerminal(t, "y\n", "rm", remoteTestID, "--remote"); code != 0 ||
+	if code, _, shown = runAtTerminal(t, "y\n", "rm", remoteTestID, "--cluster"); code != 0 ||
 		len(f.recorded("remove")) != 1 {
 		t.Fatalf("yes: exited %d: %q", code, shown)
 	}
 	view.Phase = work.PhasePulled
 	f.reply("info", f.answerView(view))
 	f.reply("remove", answerStatus(http.StatusOK, `{"id":"`+remoteTestID+`"}`))
-	if code, _, shown = runAtTerminal(t, "", "rm", remoteTestID, "--remote"); code != 0 ||
+	if code, _, shown = runAtTerminal(t, "", "rm", remoteTestID, "--cluster"); code != 0 ||
 		strings.Contains(shown, "Delete session") {
 		t.Fatalf("pulled: exited %d: %q", code, shown)
 	}
@@ -144,7 +144,7 @@ func TestRemoteRemoveAsksBeforeDeletingKeptWork(t *testing.T) {
 			status = http.StatusForbidden
 		}
 		f.reply("info", answerStatus(status, body))
-		if code, _, shown = runAtTerminal(t, "n\n", "rm", remoteTestID, "--remote"); code != 1 ||
+		if code, _, shown = runAtTerminal(t, "n\n", "rm", remoteTestID, "--cluster"); code != 1 ||
 			strings.Contains(shown, "Delete session") != asked || len(f.recorded("remove")) != 2 {
 			t.Errorf("%s: exited %d: %q", body, code, shown)
 		}

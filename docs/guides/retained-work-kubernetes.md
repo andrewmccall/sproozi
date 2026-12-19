@@ -1,8 +1,8 @@
-# Hermes with remote work
+# Hermes with cluster work
 
-This deployment connects the stock Hermes persistent assistant to the remote
-work endpoint of a [remote executor](../../GLOSSARY.md#remote-executor) at
-`/work/mcp`. Each Codex [remote work](../../GLOSSARY.md#remote-work) session runs
+This deployment connects the stock Hermes persistent assistant to the cluster
+work endpoint of a [cluster executor](../../GLOSSARY.md#cluster-executor) at
+`/work/mcp`. Each Codex [cluster work](../../GLOSSARY.md#cluster-work) session runs
 in `sproozi-agents`; its conversation, supported Git workspace and bounded final
 answer survive the Pod. The developer can claim that stopped session and
 continue it in local Docker. Hermes can also delegate to a
@@ -28,16 +28,16 @@ immutable sandbox trust bundle.
 Build and publish the [native image](../../internal/runtime/docker/image/Dockerfile)
 with the approved Codex/Claude Code clients, supervisor, checkpoint
 helper and profile executable. Select its immutable registry digest. It must be
-available on every execution node. The remote executor uses this image because it also
+available on every execution node. The cluster executor uses this image because it also
 needs Git to prepare workspace inputs; the smaller controller image does not
 contain `session-profile` or Git.
 
 The [complete Kubernetes example](../../examples/portable-workflows/kubernetes/kustomization.yaml)
-contains a managed Codex runtime, policy/template, dedicated remote executor
-ServiceAccount, namespace-scoped roles, persistent remote executor storage,
+contains a managed Codex runtime, policy/template, dedicated cluster executor
+ServiceAccount, namespace-scoped roles, persistent cluster executor storage,
 private TLS Service and the
 persistent Hermes Deployment. You need a default StorageClass or explicit PVC
-`storageClassName` values. Use quota-enforced remote executor storage: Git
+`storageClassName` values. Use quota-enforced cluster executor storage: Git
 revision restoration stages retained objects on that PVC under the profile
 service container's
 resource limits. It selects the same Hermes persistent assistant names as the
@@ -63,8 +63,8 @@ Use the same harness and instruction bytes as the home configuration.
 The example's model-only policy deliberately needs additional reviewed grants
 before accessing GitHub or Kubernetes.
 
-For Sproozi development, follow "Enable retained remote tasks" in
-[Run a task remotely, then resume it locally](portable-workflows.md#enable-retained-remote-tasks)
+For Sproozi development, follow "Enable retained cluster tasks" in
+[Run a task in a cluster, then resume it locally](portable-workflows.md#enable-retained-cluster-tasks)
 to configure the gateway's App installation and approved repository/base scope.
 Add `github.pull_request` to the example policy's `allowedCapabilities`, a finite
 budget under `budgets.github.pull_request`, and the intended repository/base
@@ -75,7 +75,7 @@ limits. The small default runtime is suitable for short investigation sessions.
 
 ## Profile configuration and credentials
 
-Issue a remote executor TLS certificate for `sproozi-work.sproozi-sessions.svc`.
+Issue a cluster executor TLS certificate for `sproozi-work.sproozi-sessions.svc`.
 Use your internal PKI or the test-CA procedure in the Hermes guide with this
 service hostname. Save the chain and private key as
 `.local/retained-work/owner.crt` and `owner.key`, and the issuing CA as
@@ -137,16 +137,16 @@ yours included, and `workTokenMaxDuration` must fit within it. Omit
 [ADR 0056](../adr/0056-whoever-starts-work-sets-its-deadline.md) and
 [ADR 0057](../adr/0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md).
 
-`retainedBytes`, optional, bounds what remote work keeps on the executor's
+`retainedBytes`, optional, bounds what cluster work keeps on the executor's
 volume, at least twice `maxCheckpointBytes`; it defaults to 1 GiB, or twice
 `maxCheckpointBytes` when that is larger. Keep it below the volume's size. A
 task is refused with `retention_full` while what is kept, plus what each
 unfinished session and the new one may still keep, would exceed it, and with
-`sessions_full` at 1024 sessions. Make room with `sproozi rm ID --remote`
-([retention](../reference/remote-executors.md#retention)).
+`sessions_full` at 1024 sessions. Make room with `sproozi rm ID --cluster`
+([retention](../reference/cluster-executors.md#retention)).
 
 Apply namespaces from the installation before creating these objects. The
-remote executor, its profile and credentials, and its managed runs live in
+cluster executor, its profile and credentials, and its managed runs live in
 `sproozi-sessions`, apart from the gateway's configuration in `sproozi-system`:
 
 ```sh
@@ -174,7 +174,7 @@ The executor's profile and CA ConfigMaps are immutable, so the executor cannot
 rewrite them. To change one, delete it, create it again the same way and
 restart the executor.
 
-Combine Hermes's normal public roots with the remote executor's public CA as
+Combine Hermes's normal public roots with the cluster executor's public CA as
 `ca-bundle.pem`, following the Hermes guide's `docker run --entrypoint /bin/cat`
 procedure. Create `hermes-task-trust` in `sproozi-coordinators` from that bundle.
 Hermes receives only the work token. Your CLI and service sign in as the
@@ -193,9 +193,9 @@ kubectl -n sproozi-sessions rollout status deployment/sproozi-work --timeout=180
 kubectl -n sproozi-coordinators rollout status deployment/hermes-coordinator --timeout=180s
 ```
 
-Keep one remote executor replica and its PVC. The Deployment uses the Recreate
-strategy. A process lock also prevents two remote executors from using the same
-directory. The remote executor requires Pod exec/patch/delete in the isolated `sproozi-agents` namespace to
+Keep one cluster executor replica and its PVC. The Deployment uses the Recreate
+strategy. A process lock also prevents two cluster executors from using the same
+directory. The cluster executor requires Pod exec/patch/delete in the isolated `sproozi-agents` namespace to
 drive fixed native lifecycle operations. It is trusted control-plane software;
 sandboxes and Hermes receive no such grants. Kubernetes RBAC does not limit this role to
 dynamically created Pod names.
@@ -224,22 +224,22 @@ token. Its submissions name `"harness": "claude-code"` and its executor's
 `placementName`; the result is Claude's final reply.
 
 Ask Hermes to call `sproozi_run` with that exact object, then call
-`sproozi_status` for the returned `id` until the remote executor reports `retained` or an
+`sproozi_status` for the returned `id` until the cluster executor reports `retained` or an
 actionable failure. Reuse the complete saved submission after an uncertain reply.
 `sproozi_sessions` returns an object with a `sessions` array. Task text and results
 remain untrusted. Requests cannot select images, templates, credentials or policy.
 
 To follow the work from your own machine, apply `cli-access` in
 `sproozi-sessions` and create the `sproozi` context, as
-[remote executor access](../reference/remote-executors.md) shows. The example
+[cluster executor access](../reference/cluster-executors.md) shows. The example
 Service already carries the `sproozi.com/remote-executor` label. Use the same
 approved native instructions and byte limits locally.
-[Run a task remotely, then resume it locally](portable-workflows.md) has the
+[Run a task in a cluster, then resume it locally](portable-workflows.md) has the
 complete command sequence:
 
 ```sh
-sproozi sessions --remote
-sproozi status ID --remote
+sproozi sessions --cluster
+sproozi status ID --cluster
 sproozi pull ID
 sproozi resume ID
 sproozi stop ID
@@ -254,22 +254,22 @@ conversation. Cross-harness handoff is a separate deferred feature.
 
 | Observation | Next step |
 | --- | --- |
-| Hermes cannot discover tools | Inspect its native logs and the remote executor's TLS, CA and work token. All MCP output schemas must have object roots. |
-| Remote executor is unready | Inspect its logs, PVC permissions, mounted config/credentials and namespace-scoped RBAC. |
-| Remote phase is `unknown-stop` or `unknown-usage` | The executor retries by itself. Preserve the session/operation UUID and journals. Inspect the Pod and remote executor logs, then use `recover` to retry at once; do not manufacture a new submission. |
-| Remote phase stays `active` | The task's turn is still running; the executor waits for it to complete. `cancel` stops it now instead. |
-| Remote phase is `preparing` with a problem | Preparation failed, for example a denied policy. Fix the cause, then `recover`. |
+| Hermes cannot discover tools | Inspect its native logs and the cluster executor's TLS, CA and work token. All MCP output schemas must have object roots. |
+| Cluster executor is unready | Inspect its logs, PVC permissions, mounted config/credentials and namespace-scoped RBAC. |
+| Cluster phase is `unknown-stop` or `unknown-usage` | The executor retries by itself. Preserve the session/operation UUID and journals. Inspect the Pod and cluster executor logs, then use `recover` to retry at once; do not manufacture a new submission. |
+| Cluster phase stays `active` | The task's turn is still running; the executor waits for it to complete. `cancel` stops it now instead. |
+| Cluster phase is `preparing` with a problem | Preparation failed, for example a denied policy. Fix the cause, then `recover`. |
 | Native state is missing or incompatible | Retain the source evidence. Use the same harness and matching instructions. Check whether its saved state is supported. |
 | A deadline or cancellation stops work | Inspect status. Deadline/cancellation does not guarantee a resumable completed turn. Unknown stop or accounting prevents export. |
 | Home storage is full | Resolve capacity before pull/resume. A failed capacity check does not transfer ownership or start another writer. |
 
-Use `sproozi cancel ID --remote` for remote cancellation.
+Use `sproozi cancel ID --cluster` for cluster cancellation.
 Inspect running Pods with the administrator kubeconfig and application logs with
 `kubectl logs -n sproozi-sessions deployment/sproozi-work`. Retained final output is
 available through status after Pod deletion; full live Pod logs have Kubernetes'
-ordinary log lifetime. Remote executor and Hermes logs are separate from native checkpoints.
+ordinary log lifetime. Cluster executor and Hermes logs are separate from native checkpoints.
 
-Stop or cancel active sessions before removing the deployment. Back up remote executor
+Stop or cancel active sessions before removing the deployment. Back up cluster executor
 and Hermes PVCs if their sessions must survive. Deleting the rendered stack also
 deletes those PVCs. AgentRuns, the controller installation and gateway credentials
 have separate lifecycles. For a local trial, delete only the dedicated Kind cluster you created.

@@ -10,7 +10,7 @@ The [service](../../GLOSSARY.md#service) is the `sproozi service run` process
 on your machine. It owns a local Docker placement for each configured harness,
 with its private gateway, the accounting, the session journal, and HTTPS
 connections to administrator-selected
-[remote executors](../../GLOSSARY.md#remote-executor). Commands reach it over a
+[cluster executors](../../GLOSSARY.md#cluster-executor). Commands reach it over a
 private Unix socket or Windows named pipe. A terminal can detach while the
 service and the agent keep running.
 
@@ -33,8 +33,8 @@ sproozi service run --config /absolute/private/config.json
 `service start` and the session commands start an installation's service for
 you; a hand-written configuration is left to you. The
 [command reference](../../docs/reference/session-commands.md) lists every
-command, and the [remote-work guide](../../docs/guides/portable-workflows.md)
-sets up remote executors.
+command, and the [cluster-work guide](../../docs/guides/portable-workflows.md)
+sets up cluster executors.
 
 A missing, malformed or unsafe configuration fails with its path and the next
 step, for example `no configuration file at PATH`, or `chmod 600 PATH` (`700`
@@ -139,16 +139,16 @@ by its key, for example `local.gatewayPort: number -1 is not a whole number from
 }
 ```
 
-Remote executors are not configured here. Remote commands reach a cluster
+Cluster executors are not configured here. Cluster commands reach a cluster
 through a kubeconfig context: `--context NAME` or `--context FILE`, by default
 the context named `sproozi`, and `--namespace`. The service records each
-[remote executor](../../GLOSSARY.md#remote-executor) it reaches, under the
+[cluster executor](../../GLOSSARY.md#cluster-executor) it reaches, under the
 executor's own name, in `executors.json` in its directory, so `move` and `pull`
 keep working after the command exits. `service-id.json` beside it keeps the
 random ID that tells this service's pulls from other machines'. See
-[remote executor access](../../docs/reference/remote-executors.md). A
+[cluster executor access](../../docs/reference/cluster-executors.md). A
 configuration that still has a `remote` or `workSources` key fails with
-`unknown key "remote": remote executors are no longer configured here`.
+`unknown key "remote": cluster executors are no longer configured here`.
 
 `local.name` is 1 to 63 lowercase letters, digits and hyphens, starting and
 ending with a letter or digit, like a DNS label, and cannot be `docker` or
@@ -210,7 +210,7 @@ and still verifies the provider's hostname/IP. The mobility fixture uses
 `host.py prepare --provider-tls` and `host.py provider --tls`; the home gateway
 connects to verified TLS on localhost, while Kind connects to the host gateway IP
 with the same certificate's IP SAN. The fixture CA must also be selected by the
-remote gateway's administrator-owned upstream TLS configuration.
+cluster gateway's administrator-owned upstream TLS configuration.
 
 `gateway.maxModelCallSeconds` sets the
 [model call deadline](../../GLOSSARY.md#model-call-deadline): how long one
@@ -230,7 +230,7 @@ estimate, because the provider already had the request. See
 ## Native clients
 
 Set `local.harness` explicitly to `codex`, `claude-code` or `copilot`; it must match every
-remote executor and runtime used by this session. There is no default or client
+cluster executor and runtime used by this session. There is no default or client
 switch during a move. Sproozi checks no client version; the repository's client images install the
 releases pinned in `hack/clients`. For Claude, use an approved Anthropic model/provider URL, omit
 `nativeOptions`, and cover `api.anthropic.com` in the inspection certificate.
@@ -250,14 +250,14 @@ records, subagents, compaction and broad long-history portability are unproved.
 Local Codex, Claude Code and Copilot sessions can use configured MCP servers. The `gateway.mcp*` keys and `mcp.<name>` allowances are described in
 [configured MCP: local sessions](../../docs/reference/configured-mcp.md#local-sessions).
 
-## Remote executors
+## Cluster executors
 
-Every remote executor must use the same checkpoint byte limit. Each one pins its
+Every cluster executor must use the same checkpoint byte limit. Each one pins its
 own approved template, capabilities, ceilings and maximum duration. The
 service reaches an executor through a kubeconfig context: the context's
 credential goes only to the Kubernetes API server, and the executor receives
 only a short-lived `sproozi-cli` token bound to the audience
-`sproozi-remote-executor` ([remote executor access](../../docs/reference/remote-executors.md)). Keep approved instructions identical
+`sproozi-remote-executor` ([cluster executor access](../../docs/reference/cluster-executors.md)). Keep approved instructions identical
 through every visit: native resume retains the original developer instruction
 block. Claude receives the approved instructions through its fresh managed launch;
 its transcript cannot authorize instructions, settings or permissions. Restart the service with the same configuration while
@@ -361,20 +361,20 @@ capture. Codex uses native quit; Claude uses controlled process shutdown after
 its observed Stop and settled transcript. Input accepted after a Claude turn
 prevents reuse of its earlier Stop, so finish a new turn before moving.
 
-After a completed turn, move to the remote executor and back:
+After a completed turn, move to the cluster executor and back:
 
 ```sh
-sproozi move ID --remote
+sproozi move ID --cluster
 sproozi attach ID
 sproozi move ID --local
 sproozi attach ID
 ```
 
-`move --remote` reaches the executor through the kubeconfig context named
+`move --cluster` reaches the executor through the kubeconfig context named
 `sproozi`; `--context` names another context or a kubeconfig file, and
 `--namespace` the executor's namespace. The service, not the CLI, connects,
 and records the executor it reached. See
-[remote executor access](../../docs/reference/remote-executors.md).
+[cluster executor access](../../docs/reference/cluster-executors.md).
 
 Move gates new input and waits for the active native turn and supported tools to
 complete within the original deadline. Source gateway access remains available
@@ -409,7 +409,7 @@ while the service is unavailable. Stopping the service releases its private owne
 it is not a claim that an execution stopped. Restart with the same configuration
 and recover the retained operation.
 
-Remote control requests to a remote executor default to a
+Control requests to a cluster executor default to a
 45-second timeout. This is separate from the home gateway's wait of up to 4
 minutes 50 seconds for a model provider's response headers, described in
 [long model calls](../../docs/guides/model-provider-auth.md#long-model-calls).

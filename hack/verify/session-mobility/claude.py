@@ -594,14 +594,14 @@ def main():
     verifying = commands.add_parser("verify")
     for name in ("output-directory", "home-config", "session-binary", "pty-helper", "checkpoint-binary"):
         verifying.add_argument("--" + name, type=Path, required=True)
-    verifying.add_argument("--remote-name", default="remote", help="the remote executor's placement name")
-    verifying.add_argument("--context", help="kubeconfig context name or file for the remote executor; default: the sproozi context")
+    verifying.add_argument("--remote-name", default="remote", help="the cluster executor's placement name")
+    verifying.add_argument("--context", help="kubeconfig context name or file for the cluster executor; default: the sproozi context")
     verifying.add_argument("--operation-timeout", type=int, default=240)
     verifying.add_argument("--turn-timeout", type=int, default=90)
     verifying.add_argument("--admin-probes", action="store_true", help="Run fixed denials in exact admitted containers using administrator access")
     verifying.add_argument("--kubeconfig", type=Path, help="Administrator-only dedicated mobility Kind configuration")
     verifying.add_argument("--kubectl", type=Path, default=Path("kubectl"))
-    verifying.add_argument("--namespace", default=SESSIONS, help="the remote executor's Run and registration namespace")
+    verifying.add_argument("--namespace", default=SESSIONS, help="the cluster executor's Run and registration namespace")
     verifying.add_argument("--agent-namespace", default=AGENTS)
     args = parser.parse_args()
     if args.command == "verify":

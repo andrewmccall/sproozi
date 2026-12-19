@@ -69,7 +69,7 @@ tracks the agent conversation and Git workspace across executions.
 | --- | --- |
 | Session | The record tracking the conversation and workspace, with a stable session ID. |
 | Execution | One period of work with its own approved permissions, allowance and deadline. Whoever starts it sets the deadline: work you start yourself may have none. |
-| Placement | Where an execution runs, such as local Docker or remote Kubernetes. |
+| Placement | Where an execution runs, such as local Docker or a Kubernetes cluster. |
 | Visit | One stay of an execution at one placement. A move starts a new visit with fresh access. |
 | Checkpoint | The saved conversation and Git workspace from a stopped agent. |
 
@@ -80,7 +80,7 @@ session ID and execution ID.
 
 These operations serve different purposes:
 
-- `pull` imports stopped remote work. It does not start the agent.
+- `pull` imports stopped cluster work. It does not start the agent.
 - `resume` starts a new execution with current approval. It restores the same
   supported harness conversation and unfinished workspace.
 - `move` transfers an active execution to another placement, as a new visit.
@@ -91,7 +91,7 @@ A checkpoint contains work, not permission to run it. Sproozi creates fresh
 access at the destination. Before a move can start another agent, Sproozi must
 confirm that the source has stopped and record its finalized usage.
 
-Managed remote tasks use Codex or Claude Code; interactive sessions a cluster owns
+Managed cluster tasks use Codex or Claude Code; interactive sessions a cluster owns
 use Codex or Claude Code. Controlled interactive moves support
 Codex, Claude Code and Copilot. Support for a harness in ordinary
 Kubernetes runs does not imply support for session movement. See
@@ -117,11 +117,11 @@ Context Protocol. Each delegated run is an AgentRun of an approved workflow in
 its own sandbox. Hermes keeps its own conversation, memory and schedules.
 
 Hermes reaches Sproozi in one of two ways. The task service retains each
-delegated run's status and an optional final answer. Remote work, served by a
-remote executor, also saves supported harness conversation and workspace state
+delegated run's status and an optional final answer. Cluster work, served by a
+cluster executor, also saves supported harness conversation and workspace state
 for later resume. Choose the
 [Run a persistent Hermes assistant on Kubernetes](../guides/hermes-orchestration.md) or the
-[Hermes with remote work](../guides/retained-work-kubernetes.md) guide for the
+[Hermes with cluster work](../guides/retained-work-kubernetes.md) guide for the
 workflow you need.
 
 ## Choose a next step
@@ -129,5 +129,5 @@ workflow you need.
 - [Local sessions](../guides/local-sessions.md) runs Codex, Claude Code or Copilot in local Docker.
 - [Install on Kubernetes](../guides/install-kubernetes.md) installs a release and runs a provider-free first check.
 - [The investigation-to-PR demo](../guides/pr-demo.md) has Codex propose a fix as a pull request.
-- [Run a task remotely, then resume it locally](../guides/portable-workflows.md) starts a remote task that you can continue locally.
+- [Run a task in a cluster, then resume it locally](../guides/portable-workflows.md) starts a cluster task that you can continue locally.
 - [System architecture](system-architecture.md) explains the components and trust boundaries.

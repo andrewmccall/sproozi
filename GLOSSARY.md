@@ -519,7 +519,7 @@ requested capabilities. Also called a run. See [AgentRun](docs/reference/agentru
 ### BudgetLedger
 
 The custom resource that holds one [budget ledger](#budget-ledger) on
-Kubernetes. The gateway and, for managed sessions, the remote executor write
+Kubernetes. The gateway and, for managed sessions, the cluster executor write
 it; users never create one. See [BudgetLedger](docs/reference/budgetledger.md).
 
 ### Admission
@@ -568,7 +568,7 @@ managed native session.
 
 The trusted record of one managed session's visit on Kubernetes: a ConfigMap
 named `sproozi-session-` plus a hash of the run name, in the run's namespace.
-Only the remote executor writes it. It fixes the session, execution epoch,
+Only the cluster executor writes it. It fixes the session, execution epoch,
 harness, principal, template and instructions digest, intended run name,
 original deadline, allowance ceilings and starting checkpoint, and records the
 bound run and Pod, the visit's phase and, after a stop, the checkpoint and
@@ -579,7 +579,7 @@ Also seen as: registry record, session registry record.
 
 ### Retained record
 
-The remote executor's private file for one Kubernetes visit, beside its
+The cluster executor's private file for one Kubernetes visit, beside its
 [session registration](#session-registration): the exact launch, the
 registration's reference and what a stop or cancellation has established so
 far (a quiet source, an exit, a turnless visit, a fenced writer, the kept
@@ -631,7 +631,7 @@ execution.
 The wall-clock instant at which an execution stops, or none. Whoever starts the
 work sets it: `sproozi run` and `resume` take `--max-duration DURATION|none`,
 otherwise the session's earlier choice, otherwise the home's `maxDuration`,
-otherwise none. A remote executor's `maxDuration` and an AgentPolicy's
+otherwise none. A cluster executor's `maxDuration` and an AgentPolicy's
 `maxExecutionDuration` cap it when set and refuse an execution without one. A
 move keeps it. A set deadline is reached at its instant, not after it. Once
 it passes, nothing starts, but no state waits on it to end: a start or move it
@@ -643,7 +643,20 @@ as: original deadline, session deadline.
 ### Placement
 
 Where an execution runs: local Docker, managed by this machine's service, or a
-Kubernetes cluster reached through a remote executor.
+Kubernetes cluster reached through a cluster executor.
+
+### Cluster
+
+Where a session runs when it isn't on this machine: a Kubernetes cluster with a
+[cluster executor](#cluster-executor). `--cluster` selects one, and `--local`
+this machine. Also seen as: remote.
+
+### Remote
+
+Controlling a session from a phone or a browser, as agent vendors use the word.
+It doesn't say where the session runs; that is [cluster](#cluster). Sproozi has
+no such control of its own yet
+([ADR 0097](docs/adr/0097-cluster-says-where-remote-says-who-controls.md)).
 
 ### Visit
 
@@ -755,17 +768,17 @@ The Git commit recorded in a checkpoint. A new session can start from that exact
 commit with a clean checkout and a fresh conversation. See
 [Projects and workspace revisions](docs/reference/projects-and-revisions.md).
 
-### Remote work
+### Cluster work
 
-A session that a remote executor runs in a Kubernetes sandbox and keeps in its
-catalogue after the sandbox stops. It starts from `sproozi run --remote` or a
+A session that a cluster executor runs in a Kubernetes sandbox and keeps in its
+catalogue after the sandbox stops. It starts from `sproozi run --cluster` or a
 persistent assistant's request. Once the writer has stopped, usage is finalized and the
 checkpoint is stored, its phase is `retained`: it can seed fresh work at its
 workspace revision, or be pulled to this machine and resumed there. Its other
 phases are the same words this machine's sessions use, such as `stopping` and
 `unknown-stop`, plus `exporting` and `pulled` while and after a pull. See
-[Run a task remotely, then resume it locally](docs/guides/portable-workflows.md).
-Also seen as: retained work, work session.
+[Run a task in a cluster, then resume it locally](docs/guides/portable-workflows.md).
+Also seen as: remote work, retained work, work session.
 
 ### Project
 
@@ -777,17 +790,17 @@ template, capability limits and explicit membership. See
 
 ### Owner
 
-This machine's service or a remote executor: whichever's catalogue holds a
+This machine's service or a cluster executor: whichever's catalogue holds a
 session. Only the owner starts, stops or hands over that session's executions,
 and both kinds of owner drive them through the same execution journal
 ([ADR 0057](docs/adr/0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md)).
 The owner is not the placement: this machine stays the owner when `move
---remote` runs an execution in Kubernetes. A successful `pull` transfers
-ownership from a remote executor to this machine, one way, and the remote
+--cluster` runs an execution in Kubernetes. A successful `pull` transfers
+ownership from a cluster executor to this machine, one way, and the cluster
 executor then refuses every other machine's. Catalogue rows
 report it as `ownership`: `local` when this machine owns the session,
-`cluster` when the remote executor the row came from owns it, or `pulling`
-while a pull is unacknowledged. After a pull, the remote executor still lists a
+`cluster` when the cluster executor the row came from owns it, or `pulling`
+while a pull is unacknowledged. After a pull, the cluster executor still lists a
 read-only row in phase `pulled` with `"ownership": "local"`. See
 [status and listing output](docs/reference/session-commands.md#status-and-listing-output).
 An owner lock is the lock on an owner's state directory that stops a second
@@ -834,47 +847,47 @@ The optional `/certificates` program in a Kubernetes installation. It keeps the
 gateway's private CA, serving certificate and immutable trust ConfigMaps
 without cert-manager. See [Kubernetes installation](docs/reference/gateway-certificates.md).
 
-### Remote executor
+### Cluster executor
 
 The `session-profile` program, running in a cluster. It serves one
 administrator-approved Kubernetes placement, holds that cluster's credentials
-and hosts a catalogue of remote work. A namespace holds one, found by the label
+and hosts a catalogue of cluster work. A namespace holds one, found by the label
 `sproozi.com/remote-executor` on its Service. Its placement name is its name in
 commands and session rows. The CLI and this machine's service reach it through
 a [context](#context); it accepts a caller as the home principal when Kubernetes
 RBAC allows that identity to `use` it. Hermes uses the separate static work
-token (`workTokenFile`) for `/work/mcp`. Also seen as: profile service, remote
-profile, fixed remote profile, work owner, native work owner, remote work
-service.
+token (`workTokenFile`) for `/work/mcp`. Also seen as: remote executor, profile
+service, remote profile, fixed remote profile, work owner, native work owner,
+remote work service.
 
 ### Home principal token
 
-The bearer token this machine's service and CLI present to a remote executor:
+The bearer token this machine's service and CLI present to a cluster executor:
 the token of the [context](#context)'s ServiceAccount, usually `sproozi-cli`.
 The executor checks it with a TokenReview and a SubjectAccessReview. It permits
-remote work, moves and pull, unlike the work token. Also seen as: home token,
+cluster work, moves and pull, unlike the work token. Also seen as: home token,
 principal token, profile principal token, profile token, remote token.
 
 ### Context
 
 A kubeconfig context through which the CLI and this machine's service reach a
-remote executor: the cluster, the identity signing in to it and the namespace
+cluster executor: the cluster, the identity signing in to it and the namespace
 holding the executor. Without `--context`, the context named `sproozi`, which
 signs in as the ServiceAccount `sproozi-cli`; `--context` takes a context name
 or a path to a kubeconfig file, whose current context is used, and
 `--namespace` overrides the context's namespace. The service records each
 executor it reaches, with the files, context and namespace, so it keeps
 reaching it after the CLI exits. See
-[remote executor access](docs/reference/remote-executors.md). Also seen as:
+[cluster executor access](docs/reference/cluster-executors.md). Also seen as:
 kube context, kubeconfig context, Kubernetes context.
 
 ### Executor
 
 The owner whose catalogue a command reads. `local` is this machine's service;
-any other name is a remote executor. Remote commands select one with
+any other name is a cluster executor. Cluster commands select one with
 `--context` (a kubeconfig context or file) and `--namespace`. Executor names
 are lowercase DNS labels of 1 to 63 characters. See
-[remote commands](docs/reference/session-commands.md#remote-commands).
+[cluster commands](docs/reference/session-commands.md#cluster-commands).
 
 ### Unrecorded execution
 
@@ -897,7 +910,7 @@ or `failed` once stopped, and otherwise the execution's own phase. See
 ### Persistent assistant
 
 A long-running assistant outside Sproozi, currently Hermes, that starts
-delegated runs through the task service or a remote executor's remote work. It
+delegated runs through the task service or a cluster executor's cluster work. It
 runs outside the sandboxes it starts and keeps its own model credential and
 state ([ADR 0003](docs/adr/0003-persistent-assistants-and-retained-results.md)).
 Also seen as: coordinator in older text (the word now means only the
@@ -910,7 +923,7 @@ of [execution journals](#execution-journal) and its placements. It creates an
 execution's first visit, prepares and activates each later visit, and handles
 stop, move, cancel and recovery through one path, so every
 [visit](#visit) goes through it ([ADR 0018](docs/adr/0018-coordinator-owns-every-visit.md)).
-The local service and the remote executor each open one, which is why both
+The local service and the cluster executor each open one, which is why both
 kinds of [owner](#owner) keep the same safety rules
 ([ADR 0057](docs/adr/0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md)).
 It is not the [persistent assistant](#persistent-assistant). Also seen as:
@@ -930,7 +943,7 @@ The `sproozi-tasks` program: a private MCP service that turns a persistent
 assistant's request into a delegated run of a fixed, approved workflow. It keeps the run's
 status and final answer, not its conversation or workspace. For a delegated run
 that keeps a checkpoint for later resume, the persistent assistant uses
-[remote work](#remote-work) instead. See
+[cluster work](#cluster-work) instead. See
 [orchestration](docs/reference/orchestration.md). Also seen as: task API,
 bounded task API, disposable-job service, orchestration service.
 

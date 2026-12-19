@@ -105,7 +105,7 @@ func (t *tunnel) watch(failures io.Reader) {
 		return
 	}
 	t.mu.Lock()
-	t.failed = fmt.Errorf("port-forward to the remote executor failed: %s", message)
+	t.failed = fmt.Errorf("port-forward to the cluster executor failed: %s", message)
 	t.mu.Unlock()
 	_ = t.streams.Close()
 }

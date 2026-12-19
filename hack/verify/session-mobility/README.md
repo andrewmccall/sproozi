@@ -1,7 +1,7 @@
 # Native session mobility fixture
 
 Run these commands from the repository root in one administrator shell. They
-exercise the production service, Docker placement, authenticated remote
+exercise the production service, Docker placement, authenticated cluster
 executor, Kubernetes placement and stock native terminal. The provider is a
 deterministic local HTTPS fixture; it needs no personal credentials or paid model
 account. Codex's extended production roundtrip and Claude's complete TUI/Bash/Git
@@ -143,7 +143,7 @@ three local roles: agent, checkpoint helper and network anchor.
 
 `host.py prepare` creates a fresh CA and short-lived leaf certificate covering
 OpenAI, gateway and executor DNS names, loopback and the Docker Desktop host
-IP. The renderer writes public manifests, including the remote executor from
+IP. The renderer writes public manifests, including the cluster executor from
 the [retained-work example](../../../examples/portable-workflows/kubernetes/owner.yaml)
 and the CLI's ServiceAccount, and the executor's configuration. Create the two
 TLS Secrets separately; the fixture leaf serves both the gateway and the
@@ -177,7 +177,7 @@ kubectl -n sproozi-sessions rollout status deployment/sproozi-work --timeout=180
 ```
 
 Write a `sproozi` context for the `sproozi-cli` ServiceAccount into its own
-file, as [remote executor access](../../../docs/reference/remote-executors.md#create-the-sproozi-context)
+file, as [cluster executor access](../../../docs/reference/cluster-executors.md#create-the-sproozi-context)
 shows with `--kubeconfig "$work/sproozi.kubeconfig"`, then start the provider
 and this machine's service:
 
@@ -302,9 +302,9 @@ python3 hack/verify/session-mobility/claude.py verify \
 Wait for Claude's socket and provider as above, with port 18775, before the
 driver.
 
-For Claude Code sessions and tasks that the remote executor owns, with no
+For Claude Code sessions and tasks that the cluster executor owns, with no
 service on this machine, use the
-[Claude remote-executor driver](../claude-remote-kind/README.md) instead: it
+[Claude cluster-executor driver](../claude-remote-kind/README.md) instead: it
 creates its own cluster and runs the Claude Code executor example.
 
 The Claude driver changes the profile marker before each move in the same way.

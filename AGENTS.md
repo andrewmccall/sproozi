@@ -19,7 +19,7 @@ api/v1alpha1/                 CRD types: AgentRuntime, AgentPolicy, AgentTemplat
 cmd/main.go                   Controller manager entry point
 cmd/gateway/                  Shared authenticated gateway (the only workload-facing proxy)
 cmd/sproozi/                  Public CLI and the local service (`sproozi service run`)
-cmd/session-profile/          Remote executor: one Kubernetes placement and remote work catalogue
+cmd/session-profile/          Cluster executor: one Kubernetes placement and cluster work catalogue
 cmd/tasks/                    Task service for persistent assistants over MCP
 cmd/native-session/           Supervisor for the harness inside a managed sandbox
 cmd/checkpoint/               Checkpoint helper container
@@ -32,11 +32,11 @@ internal/endpoints/<service>/ Per-service handlers: kubernetes, github, model, p
 internal/runtime/{kubernetes,docker}/         Execution backends
 internal/budget/              Usage accounting (Kubernetes store in internal/budget/kubernetes)
 internal/localsetup/          Local setup on Docker: `sproozi init`, `sproozi doctor`, images, owned network, private CA, provider credentials and the supervised local service
-internal/session/, internal/work/, internal/checkpoint/, internal/workspace/   Sessions, remote work, checkpoints
+internal/session/, internal/work/, internal/checkpoint/, internal/workspace/   Sessions, cluster work, checkpoints
 internal/harness/, internal/nativeconfig/, internal/nativepty/                 Harness registry (registry.go), configuration and terminal
 internal/policy/, internal/mcppolicy/, internal/modelauth/, internal/pki/, internal/privatefs/   Policy evaluation, provider auth, CA and host-private files (`ls internal` for the rest)
 config/                       Kustomize: crd, rbac, manager, network-policy, default; install (the release install);
-                              agent-rbac (sandbox namespace), certificates, cli-access (remote executor CLI) and overlays
+                              agent-rbac (sandbox namespace), certificates, cli-access (cluster executor CLI) and overlays
 examples/                     Runnable example resources (not config/samples)
 docs/                         Guides, explanations, references and ADRs
 test/                         envtest, e2e, manifests, integration and acceptance tests
@@ -62,8 +62,8 @@ Run the gates that match the change before declaring it done:
 | Documentation | `make verify-docs` |
 | A new harness | follow `docs/contributing/add-a-harness.md`; `go test ./internal/harness/ ./cmd/native-session/ ./internal/checkpoint/ ./cmd/sproozi/ ./internal/nativeconfig/ ./internal/localsetup/ ./internal/runtime/kubernetes/` guards the registry, CRD enum, rendered `sproozi` connection, MCP loader and bridge hook, examples, reference row, Pod credential variables and managed wiring (each managed kind's facts, its conversation state through the checkpoint format, its supervisor adapter's required functions, and every remaining kind switch naming it), and the recorded outcomes; client loading and launch behaviour need review and `make verify-harness-clients`, `make verify-harness-process` (see the guide's "What the guards check") |
 | MCP registry, policy or examples | `make verify-mcp` |
-| Native supervisor stop (`cmd/native-session`), Kubernetes placement `Stop`, coordinator stop phases or the remote `turn_pending` answer | also `make verify-formal`; follow `.agents/skills/verify-stop-protocol/SKILL.md` |
-| Pull, claim or removal of a pulled session (`internal/work/export.go`, `legacy.go`, `remove.go`; `internal/session/home` pull and rm; the CLI's pull and `rm --remote`) | also `make verify-formal`; follow `.agents/skills/verify-pull-handoff/SKILL.md` |
+| Native supervisor stop (`cmd/native-session`), Kubernetes placement `Stop`, coordinator stop phases or the cluster executor's `turn_pending` answer | also `make verify-formal`; follow `.agents/skills/verify-stop-protocol/SKILL.md` |
+| Pull, claim or removal of a pulled session (`internal/work/export.go`, `legacy.go`, `remove.go`; `internal/session/home` pull and rm; the CLI's pull and `rm --cluster`) | also `make verify-formal`; follow `.agents/skills/verify-pull-handoff/SKILL.md` |
 | Release candidate | `make verify-release` |
 
 `make help` lists every target, and

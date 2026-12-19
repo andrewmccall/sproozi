@@ -303,7 +303,7 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 			return Status{}, rejectedError(fmt.Sprintf("home: the Sproozi service does not know which cluster holds "+
 				"session %s; pass --context", id))
 		}
-		return Status{}, rejectedError(fmt.Sprintf("home: no remote executor named %q is known to this service; "+
+		return Status{}, rejectedError(fmt.Sprintf("home: no cluster executor named %q is known to this service; "+
 			"reach it with --context", sourceName))
 	}
 	if r.ID == "" {
@@ -391,7 +391,7 @@ func (e *pullRefusedError) Is(target error) bool { return target == ErrRejected 
 func beginRefused(id string, err error) error {
 	return rejectedError(fmt.Sprintf("home: the cluster did not hand session %s over to this machine (%v), as when "+
 		"another machine pulled it first or it has not stopped, and nothing was copied here; \"sproozi status %s "+
-		"--remote\", with the --context or --namespace of this pull, shows its phase: a pulled session continues on "+
+		"--cluster\", with the --context or --namespace of this pull, shows its phase: a pulled session continues on "+
 		"the machine that pulled it", id, err, id))
 }
 

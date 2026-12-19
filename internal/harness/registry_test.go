@@ -451,7 +451,7 @@ func signInChoiceProblems(h Harness) []string {
 }
 
 // The configured-MCP reference states two facts. Sessions of every managed
-// kind get the servers locally and when they run on a remote executor,
+// kind get the servers locally and when they run on a cluster executor,
 // including a session moved there; an executor starts tasks and interactive
 // sessions itself only for the RemoteExecutor harnesses.
 func TestConfiguredMCPReferenceMatchesTheRegistry(t *testing.T) {
@@ -478,7 +478,7 @@ func TestConfiguredMCPReferenceMatchesTheRegistry(t *testing.T) {
 	lines := strings.Split(string(data), "\n")
 	for _, row := range []struct{ where, want string }{
 		{"Local sessions (`sproozi run`)", and(managed)},
-		{"Sessions on a remote executor", and(managed)},
+		{"Sessions on a cluster executor", and(managed)},
 	} {
 		prefix := "| " + row.where + " | "
 		var got []string

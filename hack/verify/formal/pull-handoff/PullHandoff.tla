@@ -1,7 +1,7 @@
 ---------------------------- MODULE PullHandoff ----------------------------
 (***************************************************************************)
 (* "sproozi pull": the one-way transfer of a stopped session from its      *)
-(* remote executor to one of several homes (local installations) that      *)
+(* cluster executor to one of several homes (local installations) that      *)
 (* share one cluster credential.                                           *)
 (*                                                                         *)
 (* Promise: at most one home ever holds the session as its own and runs    *)
@@ -108,7 +108,7 @@ AnswerLate ==
         /\ late' = late \ {r}
         /\ UNCHANGED <<home, call>>
 
-\* Owner.Remove, asked by "sproozi rm ID --remote" on home h: a session being
+\* Owner.Remove, asked by "sproozi rm ID --cluster" on home h: a session being
 \* pulled is refused, and a pulled one unless h holds it (pullFinishedHere).
 RemoveRemote(h) ==
     /\ ~removed

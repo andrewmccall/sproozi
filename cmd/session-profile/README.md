@@ -1,13 +1,13 @@
-# Remote executor (`session-profile`)
+# Cluster executor (`session-profile`)
 
 `session-profile` serves one administrator-approved Kubernetes placement over
 authenticated TLS. It runs in the cluster, and the developer reaches it through
 a kubeconfig [context](../../GLOSSARY.md#context), signed in as the
 `sproozi-cli` ServiceAccount; see
-[remote executor access](../../docs/reference/remote-executors.md). Kubernetes
-credentials for the placement remain with the remote executor.
+[cluster executor access](../../docs/reference/cluster-executors.md). Kubernetes
+credentials for the placement remain with the cluster executor.
 See [Move a live session between Docker and Kubernetes](../../docs/guides/session-mobility.md) for the
-local/remote command sequence. Both supported harnesses have passed production
+local and cluster command sequence. Both supported harnesses have passed production
 Docker-to-Kubernetes-to-Docker round trips through this profile. Codex's extended
 proof also covers held-turn movement, forced cancellation and denial probes;
 Claude's full round trip establishes foreground Bash, workspace continuity and
@@ -98,7 +98,7 @@ cluster after the Codex evaluation has stopped.
 
 The [retained-work Kubernetes example](../../examples/portable-workflows/kubernetes/owner.yaml)
 implements these namespace-scoped roles with a dedicated identity, PVC and TLS
-Service. [Hermes with remote work](../../docs/guides/retained-work-kubernetes.md)
+Service. [Hermes with cluster work](../../docs/guides/retained-work-kubernetes.md)
 includes the managed runtime, the work token and Hermes setup.
 
 The executor uses its dedicated ServiceAccount and the normal in-cluster client
@@ -221,7 +221,7 @@ A bound must be positive; write no cost cap as unbounded, and leave an allowance
 ```
 
 The executor checks each field at startup and names the one that is wrong.
-`maxDuration`, optional, caps the deadline of every launch and `run --remote`
+`maxDuration`, optional, caps the deadline of every launch and `run --cluster`
 task: set, a launch needs a deadline within it, and a task without
 `--max-duration` gets it; omitted, launches and tasks may have any deadline or
 none. Set it, or the policy's `maxExecutionDuration`, on an executor that runs
@@ -293,7 +293,7 @@ through the home journal. See the guide's
 [recovery rules](../../docs/guides/session-mobility.md#recover-or-cancel) and
 [ADR 0010](../../docs/adr/0010-managed-session-authority-and-admission.md).
 
-## Retained remote work
+## Retained cluster work
 
 To accept new Codex or Claude Code tasks and interactive sessions
 independently of the local service, add `workTokenFile`,
@@ -302,12 +302,12 @@ runs the one harness its `harness` names, `codex` or `claude-code`
 ([Claude Code example configuration](../../examples/portable-workflows/kubernetes/claude/profile.json)).
 `workTokenMaxDuration`, required with `workTokenFile`, caps the deadline of
 work submitted with the work token, which always has one; it must fit within
-`maxDuration` when that is set. `retainedBytes`, optional, bounds what remote
+`maxDuration` when that is set. `retainedBytes`, optional, bounds what cluster
 work keeps on the volume: at least twice `maxCheckpointBytes`, by default 1 GiB
 or twice `maxCheckpointBytes` when that is larger. Submissions and resumes
 reserve room within it and are refused with `retention_full`, or
 `sessions_full` at 1024 sessions, when there is none; stops never are
-([retention](../../docs/reference/remote-executors.md#retention)). The work token is the one static token:
+([retention](../../docs/reference/cluster-executors.md#retention)). The work token is the one static token:
 at least 32 characters, stored privately and checked first, because Hermes has
 no Kubernetes identity of its own. Any other bearer token is reviewed as above.
 Repository entries
@@ -319,11 +319,11 @@ credential configuration.
 `/work/mcp` exposes `sproozi_run`, `sproozi_status`, `sproozi_cancel` and
 `sproozi_sessions` to Hermes. Fixed JSON routes also support recovery. The home principal additionally permits checkpoint export and the
 exclusive one-way claim, starts, stops, resumes, attaches to and cancels
-[interactive sessions](../../docs/reference/remote-executors.md#interactive-sessions),
+[interactive sessions](../../docs/reference/cluster-executors.md#interactive-sessions),
 including from an uploaded workspace, and
-[removes](../../docs/reference/remote-executors.md#removing-sessions)
+[removes](../../docs/reference/cluster-executors.md#removing-sessions)
 retained, failed and cancelled sessions, and pulled ones once the machine that
-pulled them holds the pull (`sproozi rm ID --remote`); the work token can do
+pulled them holds the pull (`sproozi rm ID --cluster`); the work token can do
 none of these.
 TLS and bearer validation happen before request decoding.
 
@@ -334,9 +334,9 @@ That journal keeps every launch, visit, source receipt and the committed
 native/Git checkpoint. The placement protocol, which the same listener serves
 for the executions this machine's service owns, answers `conflict` for every
 execution in that journal
-([executions the executor owns](../../docs/reference/remote-executors.md#executions-the-executor-owns)). The catalogue in `directory/work` keeps original request
+([executions the executor owns](../../docs/reference/cluster-executors.md#executions-the-executor-owns)). The catalogue in `directory/work` keeps original request
 identities, the Project, the untrusted final text and the pull. Run one
-remote executor per state directory, with durable storage. Restart with the same principal and directory;
+cluster executor per state directory, with durable storage. Restart with the same principal and directory;
 changing principals cannot reinterpret retained records. A task's phases are
 the journal's, except that a task is `active`, with no problem, while the
 executor waits for its turn to complete (the journal holds that wait as a

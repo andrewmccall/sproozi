@@ -39,7 +39,7 @@ func (s *Service) openExecutors() error {
 	}
 	var records executorRecords
 	if err = decode(data, &records); err != nil || records.Version != 1 {
-		return fmt.Errorf("home: %s is not a valid record of remote executors; move it aside to start without them",
+		return fmt.Errorf("home: %s is not a valid record of cluster executors; move it aside to start without them",
 			filepath.Join(s.config.Directory, executorsFile))
 	}
 	for _, name := range slices.Sorted(maps.Keys(records.Executors)) {
@@ -122,7 +122,7 @@ func (s *Service) reachPullSource(ctx context.Context, id string, sel remote.Sel
 		return rejectedError(err.Error())
 	}
 	if e.Name != r.Source {
-		return rejectedError(fmt.Sprintf("home: this context reaches the remote executor %q, but the pull of "+
+		return rejectedError(fmt.Sprintf("home: this context reaches the cluster executor %q, but the pull of "+
 			"session %s began with %q; pass a context that reaches %q, and nothing was changed", e.Name, id,
 			r.Source, r.Source))
 	}
@@ -140,7 +140,7 @@ func (s *Service) reachPullSource(ctx context.Context, id string, sel remote.Sel
 	exported, err := source.BeginExport(ctx, id, r.Operation)
 	if claimRefused(err) || err == nil && !sameExportSource(exported, r.Original) {
 		client.Close()
-		return rejectedError(fmt.Sprintf("home: the remote executor %q this context reaches does not hold the pull "+
+		return rejectedError(fmt.Sprintf("home: the cluster executor %q this context reaches does not hold the pull "+
 			"of session %s: it may be a different cluster's executor of the same name, or the cluster no longer "+
 			"holds the session; nothing was changed", e.Name, id))
 	}
@@ -164,11 +164,11 @@ func (s *Service) reachPullSource(ctx context.Context, id string, sel remote.Sel
 // executorNameProblem refuses an executor name that would shadow this machine.
 func (s *Service) executorNameProblem(name string) string {
 	if name == LocalAlias || s.localPlacementName(name) {
-		return fmt.Sprintf("the remote executor is named %q, which is this machine's own name; "+
+		return fmt.Sprintf("the cluster executor is named %q, which is this machine's own name; "+
 			"ask the administrator to give it another placementName", name)
 	}
 	if problem := ExecutorNameProblem(name); problem != "" {
-		return "the remote executor's name " + problem + "; ask the administrator to change its placementName"
+		return "the cluster executor's name " + problem + "; ask the administrator to change its placementName"
 	}
 	return ""
 }

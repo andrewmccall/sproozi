@@ -71,7 +71,7 @@ graph LR
 The system uses separate namespaces:
 
 - `sproozi-system` holds the trusted controller, gateway and gateway-held provider credentials, and the gateway's budget ledgers. Ledgers are [BudgetLedger](../reference/budgetledger.md) resources, so the gateway's write access to them never reaches the ConfigMaps that hold its configuration ([ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md)).
-- `sproozi-sessions` holds the remote executor, its managed runs and their registrations, so the executor's ConfigMap write access never reaches the gateway's configuration in `sproozi-system` ([ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md)).
+- `sproozi-sessions` holds the cluster executor, its managed runs and their registrations, so the executor's ConfigMap write access never reaches the gateway's configuration in `sproozi-system` ([ADR 0045](../adr/0045-budget-ledgers-are-a-custom-resource.md)).
 - `sproozi-agents` holds untrusted sandbox Pods and their run identities, network policies and input contracts.
 - Approved target namespaces, such as `sproozi-demo`, hold resources that an agent can inspect.
 
@@ -179,7 +179,7 @@ The Kubernetes adapter creates disposable Pods directly; see
 contract, a projected gateway token and a run-specific NetworkPolicy. Its
 ServiceAccount has no direct Kubernetes read grant.
 
-The controller, the gateway and the remote executor each read a sandbox Pod
+The controller, the gateway and the cluster executor each read a sandbox Pod
 with their own client and permissions, and read what it shows through one
 pure function, `sandboxpod.Observe`
 (`internal/runtime/kubernetes/sandboxpod`): its phase, whether it is being
@@ -191,16 +191,16 @@ writer stopped; the kubelet's `ContainerStatusUnknown` placeholder does not
 ## Managed session continuity
 
 The [service](../../GLOSSARY.md#service) manages controlled Docker
-sessions. It connects to a [remote executor](../../GLOSSARY.md#remote-executor)
+sessions. It connects to a [cluster executor](../../GLOSSARY.md#cluster-executor)
 to place work on Kubernetes. The executor runs in `sproozi-sessions` and holds
-Kubernetes credentials; the local service does not need them. Each remote visit creates a
+Kubernetes credentials; the local service does not need them. Each cluster visit creates a
 fresh `AgentRun` and must pass current policy checks.
 
 ```mermaid
 flowchart LR
     CLI[Native terminal client] --> Home[Local service and session journal]
     Home --> Docker[Controlled Docker placement]
-    Home --> Executor[Authenticated remote executor]
+    Home --> Executor[Authenticated cluster executor]
     Executor --> Run[Fresh Kubernetes AgentRun]
     Docker --> LocalGateway[Local model gateway and accounts]
     Run --> Gateway[Shared gateway and managed accounts]
@@ -231,8 +231,8 @@ the client creates one. Its first graceful stop records that ID separately,
 because a visit's launch settings never change. See [ADR
 0018](../adr/0018-coordinator-owns-every-visit.md).
 
-[Run a task remotely, then resume it locally](../guides/portable-workflows.md) uses a catalogue hosted by
-the remote executor. It runs independently of the laptop. The executor is the
+[Run a task in a cluster, then resume it locally](../guides/portable-workflows.md) uses a catalogue hosted by
+the cluster executor. It runs independently of the laptop. The executor is the
 owner of the work it starts and drives each execution through the same
 execution journal as the local service; its catalogue keeps only the
 submission, the Project, the task's result and the pull, and reports the
@@ -242,7 +242,7 @@ native and Git state. Hermes can submit and inspect tasks through authenticated
 MCP.
 
 The executor also owns interactive sessions that the CLI starts with `run
---remote` and no task, from an approved repository or a workspace the CLI
+--cluster` and no task, from an approved repository or a workspace the CLI
 captures locally and uploads. The CLI talks to the executor directly over the
 same port-forwarded TLS connection, not through the local service: `attach`
 streams terminal frames to the executor, which finds the session's active
@@ -256,7 +256,7 @@ harness conversation ID. Old usage receipts remain unchanged. Retried operations
 stay bound to their original execution, so they cannot affect a later resume.
 See [ADR 0012](../adr/0012-retained-work-and-fresh-session-continuations.md).
 
-Projects group remote work and restrict access under administrator
+Projects group cluster work and restrict access under administrator
 configuration. A saved Project association records where work came from; local
 resume still requires local approval. An exact-revision launch starts a fresh
 conversation at the checkpoint's Git commit. It does not restore unfinished
@@ -293,5 +293,5 @@ boundaries.
 
 The [future architecture overview](future-architecture/README.md) covers managed
 MCP servers, more harnesses, GUI and IDE clients, adoption of existing sessions,
-and broader remote executors. Each extension needs its own implementation and
+and broader cluster executors. Each extension needs its own implementation and
 tests.

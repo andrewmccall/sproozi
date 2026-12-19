@@ -87,7 +87,7 @@ type discovered struct {
 // the service: a listing has no side effects.
 func (q *options) sessions(ctx context.Context) error {
 	var targets []remoteTarget
-	if q.remote {
+	if q.cluster {
 		if err := q.loadOptional(); err != nil {
 			return err
 		}
@@ -102,7 +102,7 @@ func (q *options) sessions(ctx context.Context) error {
 		}
 		targets = defaultTargets(ctx)
 	}
-	found := discoverSessions(ctx, q, !q.remote, targets)
+	found := discoverSessions(ctx, q, !q.cluster, targets)
 	if q.json {
 		if err := writeJSON(q.out, found); err != nil {
 			return err

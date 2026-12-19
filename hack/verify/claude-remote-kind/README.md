@@ -2,7 +2,7 @@
 
 This driver proves, on a dedicated Kind cluster, that the
 [Claude Code executor example](../../../examples/portable-workflows/kubernetes/claude/kustomization.yaml)
-runs stock Claude Code sessions and tasks that the remote executor owns
+runs stock Claude Code sessions and tasks that the cluster executor owns
 ([ADR 0057](../../../docs/adr/0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md),
 sections 10 and 11). It drives the public `sproozi` CLI through the
 `sproozi-cli` context only, with the stock client in its terminal through the
@@ -45,16 +45,16 @@ Arguments after the script name go to `verify.py`; for example
 ## What it proves
 
 Each scenario is its own session in `sproozi-claude-sessions`, started with
-`sproozi run --remote --namespace sproozi-claude-sessions --harness claude-code
+`sproozi run --cluster --namespace sproozi-claude-sessions --harness claude-code
 --repository sproozi`:
 
 | Scenario | A pass proves |
 | --- | --- |
-| `snapshot` | Started from the approved repository, the Pod reaches Claude Code's prompt with no onboarding, folder-trust, bypass-permissions or API-key dialog. One turn completes through `attach`; `stop --remote` binds the conversation and retains a Claude checkpoint. `resume --remote` continues it: the provider refuses a request that lacks the first turn, and the second stop keeps the same conversation ID. |
+| `snapshot` | Started from the approved repository, the Pod reaches Claude Code's prompt with no onboarding, folder-trust, bypass-permissions or API-key dialog. One turn completes through `attach`; `stop --cluster` binds the conversation and retains a Claude checkpoint. `resume --cluster` continues it: the provider refuses a request that lacks the first turn, and the second stop keeps the same conversation ID. |
 | `upload` | Started from an uploaded `PATH`, the prompt has no dialog, and Claude Code's Bash reads a file only the upload holds. `/exit` after that turn is `retained` within `--exit-timeout` (30 seconds: the executor's 15-second exit sweep, then the stop), never `unknown-stop`, and the first visit keeps no conversation. |
 | `exit` | `/exit` before any turn is `retained` within the same bound, without `unknown-stop` or a conversation. |
 | `resumed` | `/exit` in a resumed visit is `retained` within the same bound, keeping the conversation and checkpoint the visit started from. |
-| `task` | `sproozi run --remote ... --task` completes unattended: `retained` with a Claude checkpoint, the prompt submitted once, and the result Claude's final reply. |
+| `task` | `sproozi run --cluster ... --task` completes unattended: `retained` with a Claude checkpoint, the prompt submitted once, and the result Claude's final reply. |
 | `tools` | A turn calls `mcp__sproozi__diagnose` through the gateway's control connection and loads the profile skill `profile:remote-check` with the `Skill` tool, then `stop` retains it. The diagnose result and the skill's body, which alone holds its marker, reach the model. |
 
 The `refresh` scenario runs only when chosen, as `SPROOZI_TOKEN_REFRESH=1`
@@ -106,7 +106,7 @@ Claude Code in.
 
 | Field | What it is | Precision |
 | --- | --- | --- |
-| `seconds` | From `sproozi run --remote --task` returning to the first `status` poll that shows `retained`. | The poll interval (about 1.1 s) plus the kubelet's roughly 1 s check for container exit. It has jumped by whole seconds (2.2 s to 4.8 s) with no change in the product. |
+| `seconds` | From `sproozi run --cluster --task` returning to the first `status` poll that shows `retained`. | The poll interval (about 1.1 s) plus the kubelet's roughly 1 s check for container exit. It has jumped by whole seconds (2.2 s to 4.8 s) with no change in the product. |
 | `secondsToFirstModelRequest` | From the executor accepting the task to the fixture provider's first model request for it. | Milliseconds, no polling. Both ends are the cluster's clocks. |
 | `submittedAt`, `firstModelRequestAt` | The two instants behind that figure. | Milliseconds. |
 | `runSeconds` | The task's `AgentRun`, from `status.startedAt` (admitted) to `status.completedAt` (terminal phase). | Whole seconds, so good to about a second. |

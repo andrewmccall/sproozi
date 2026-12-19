@@ -45,7 +45,7 @@ func TestExecutorConfigurationConfigMapsAreImmutable(t *testing.T) {
 	created := map[string]bool{}
 	for _, doc := range []string{
 		filepath.Join(root, "cmd", "session-profile", "README.md"),
-		filepath.Join(root, "docs", "reference", "remote-executors.md"),
+		filepath.Join(root, "docs", "reference", "cluster-executors.md"),
 		filepath.Join(root, "docs", "guides", "retained-work-kubernetes.md"),
 	} {
 		data, err := os.ReadFile(doc)
@@ -75,7 +75,7 @@ func TestExecutorConfigurationConfigMapsAreImmutable(t *testing.T) {
 
 // The CLI never sends the executor its kubeconfig credential: it mints a
 // short-lived, audience-bound token for sproozi-cli, and for no other
-// ServiceAccount (docs/reference/remote-executors.md).
+// ServiceAccount (docs/reference/cluster-executors.md).
 func TestCLIMayMintOnlyItsOwnExecutorToken(t *testing.T) {
 	docs := renderKustomization(t, filepath.Join(repoRoot(t), "config", "cli-access"))
 	minted := false
@@ -95,7 +95,7 @@ func TestCLIMayMintOnlyItsOwnExecutorToken(t *testing.T) {
 		}
 	}
 	if !minted {
-		t.Errorf("Role %s cannot create serviceaccounts/token for %s, which reaching the remote executor needs",
+		t.Errorf("Role %s cannot create serviceaccounts/token for %s, which reaching the cluster executor needs",
 			cliServiceAccount, cliServiceAccount)
 	}
 }

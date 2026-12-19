@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -38,6 +39,37 @@ type ownerCall struct {
 	body   []byte
 	// frames are an attachment's input frames, after its envelope.
 	frames string
+}
+
+// --remote is refused as an unknown flag wherever --cluster works, before a
+// task file is read, an executor reached or anything written.
+func TestRemoteFlagIsRefusedBeforeAnythingHappens(t *testing.T) {
+	previous := resolveRemote
+	resolveRemote = func(context.Context, string, string) (remoteTarget, error) {
+		t.Error("a command with --remote reached a cluster")
+		return remoteTarget{}, errors.New("unreachable")
+	}
+	t.Cleanup(func() { resolveRemote = previous })
+	root := filepath.Join(testutil.PrivateDir(t), "root")
+	for _, c := range commands {
+		if !slices.Contains(c.flags, "cluster") {
+			continue
+		}
+		args := []string{c.name, "--remote", "--root", root}
+		if c.session {
+			args = append(args, remoteTestID)
+		}
+		if c.name == cmdRun {
+			args = append(args, "--repository", "sproozi", "--task-file", filepath.Join(root, "absent"))
+		}
+		code, out, errOut := runCLI(args...)
+		if code != 2 || out != "" || !strings.Contains(errOut, c.name+" does not accept --remote") {
+			t.Errorf("%v exited %d: %q %q", args, code, out, errOut)
+		}
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Errorf("a command with --remote left %s: %v", root, err)
+	}
 }
 
 // fakeExecutor is a remote executor's owner API: each action answers from
@@ -172,33 +204,33 @@ func interactiveView[P ~string](phase P) work.View {
 		Mode: work.ModeInteractive, Harness: "codex", Phase: work.Phase(phase)}
 }
 
-// A --remote run without a task is an interactive session; one with a task
+// A --cluster run without a task is an interactive session; one with a task
 // stays a task, and combinations that mix them are refused.
 func TestRemoteRunWithoutATaskIsInteractive(t *testing.T) {
-	q, err := parse([]string{cmdRun, "--remote", "--repository", "sproozi"})
-	if err != nil || q.task != "" || q.path != "" || !q.remote {
+	q, err := parse([]string{cmdRun, "--cluster", "--repository", "sproozi"})
+	if err != nil || q.task != "" || q.path != "" || !q.cluster {
 		t.Fatalf("interactive run: %+v %v", q, err)
 	}
-	q, err = parse([]string{cmdRun, "--remote", "--project", "sproozi-dev", "repo", "-d", "--include-ignored", ".env"})
+	q, err = parse([]string{cmdRun, "--cluster", "--project", "sproozi-dev", "repo", "-d", "--include-ignored", ".env"})
 	if wd, _ := os.Getwd(); err != nil || q.path != filepath.Join(wd, "repo") || !q.detach ||
 		!slices.Equal(q.includeIgnored, []string{".env"}) {
 		t.Fatalf("upload run: %+v %v", q, err)
 	}
-	if _, err = parse([]string{cmdResume, "abc", "--remote", "--max-duration", deadline.NoneArg, "-d"}); err != nil {
+	if _, err = parse([]string{cmdResume, "abc", "--cluster", "--max-duration", deadline.NoneArg, "-d"}); err != nil {
 		t.Fatalf("remote resume: %v", err)
 	}
 	t.Setenv("SPROOZI_ROOT", filepath.Join(testutil.PrivateDir(t), "absent"))
 	for want, args := range map[string][]string{
-		"a --remote run needs --repository NAME or --project ID": {"run", "--remote"},
-		"a --remote task works in the cluster's approved repository; leave out PATH": {
-			"run", "--remote", "--repository", "r", "repo", "--task", "x"},
-		"--detach applies to an interactive --remote run": {"run", "--remote", "--repository", "r", "--task", "x", "-d"},
+		"a --cluster run needs --repository NAME or --project ID": {"run", "--cluster"},
+		"a --cluster task works in the cluster's approved repository; leave out PATH": {
+			"run", "--cluster", "--repository", "r", "repo", "--task", "x"},
+		"--detach applies to an interactive --cluster run": {"run", "--cluster", "--repository", "r", "--task", "x", "-d"},
 		"--include-ignored applies only to a PATH this command uploads": {
-			"run", "--remote", "--repository", "r", "--include-ignored", ".env"},
-		"choose PATH or --workspace-from": {"run", "--remote", "--repository", "r", "repo", "--workspace-from",
+			"run", "--cluster", "--repository", "r", "--include-ignored", ".env"},
+		"choose PATH or --workspace-from": {"run", "--cluster", "--repository", "r", "repo", "--workspace-from",
 			remoteTestID, "--checkpoint-digest", "sha256:x", "--revision", "abc"},
-		"a session in a cluster takes no agent arguments": {"resume", "abc", "--remote", "--", "-x"},
-		"--login applies to a session on this machine":    {"run", "--remote", "--repository", "r", "--login", "x"},
+		"a session in a cluster takes no agent arguments": {"resume", "abc", "--cluster", "--", "-x"},
+		"--login applies to a session on this machine":    {"run", "--cluster", "--repository", "r", "--login", "x"},
 	} {
 		code, _, stderr := runCLI(args...)
 		if code != 2 || !strings.Contains(stderr, want) {
@@ -215,7 +247,7 @@ func TestRemoteAttachDetachesOnCtrlBracketAndLeavesTheSessionRunning(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := &options{remote: true}
+	q := &options{cluster: true}
 	var output bytes.Buffer
 	sizes := make(chan home.TerminalSize, 1)
 	sizes <- home.TerminalSize{Rows: 24, Columns: 80}
@@ -240,8 +272,8 @@ func TestRemoteAttachDetachesOnCtrlBracketAndLeavesTheSessionRunning(t *testing.
 		t.Fatal("detaching stopped the session")
 	}
 	if detachedLine(remoteTestID, q.remoteFlags()) != "Left session "+remoteTestID+
-		". Back to it: sproozi attach 4215d7d1 --remote   Stop it: sproozi stop 4215d7d1 --remote   "+
-		"List: sproozi ls --remote" {
+		". Back to it: sproozi attach 4215d7d1 --cluster   Stop it: sproozi stop 4215d7d1 --cluster   "+
+		"List: sproozi ls --cluster" {
 		t.Fatalf("detached line %q", detachedLine(remoteTestID, q.remoteFlags()))
 	}
 }
@@ -259,7 +291,7 @@ func TestRemoteAttachWaitsForTheSessionToStart(t *testing.T) {
 	previous := remoteStartPoll
 	remoteStartPoll = time.Millisecond
 	t.Cleanup(func() { remoteStartPoll = previous })
-	q := &options{remote: true, cmd: command{name: cmdAttach}}
+	q := &options{cluster: true, cmd: command{name: cmdAttach}}
 	stderr := captureStderr(t, func() {
 		if err = q.waitActive(t.Context(), target, remoteTestID); err != nil {
 			t.Error(err)
@@ -271,7 +303,7 @@ func TestRemoteAttachWaitsForTheSessionToStart(t *testing.T) {
 	stopped := interactiveView(work.PhaseRetained)
 	f.reply("info", f.answerView(stopped))
 	err = q.waitActive(t.Context(), target, remoteTestID)
-	want := `session ` + remoteTestID + ` is stopped; "sproozi resume 4215d7d1 --remote" continues it`
+	want := `session ` + remoteTestID + ` is stopped; "sproozi resume 4215d7d1 --cluster" continues it`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("stopped session: %v", err)
 	}
@@ -291,13 +323,13 @@ func TestRemoteStopShowsTheWaitingNoticeAndRepeatsTheSameOperation(t *testing.T)
 	t.Cleanup(func() { remoteStopRetry = previous })
 	var code int
 	var out, errOut string
-	stderr := captureStderr(t, func() { code, out, errOut = runCLI("stop", "4215", "--remote") })
+	stderr := captureStderr(t, func() { code, out, errOut = runCLI("stop", "4215", "--cluster") })
 	if code != 0 || !strings.Contains(out, "Stopped session "+remoteTestID+"; its work is kept.") ||
-		!strings.Contains(out, "sproozi resume 4215d7d1 --remote") {
+		!strings.Contains(out, "sproozi resume 4215d7d1 --cluster") {
 		t.Fatalf("stop exited %d: %s %s", code, out, errOut)
 	}
 	if strings.Count(stderr, "Waiting for the agent's current turn in session 4215d7d1 to finish; "+
-		"run \"sproozi cancel 4215d7d1 --remote\" in another terminal to stop it now instead, "+
+		"run \"sproozi cancel 4215d7d1 --cluster\" in another terminal to stop it now instead, "+
 		"which discards the session.") != 1 {
 		t.Fatalf("notice %q", stderr)
 	}
@@ -339,7 +371,7 @@ func TestRemoteStopShowsTheWaitingNoticeWhileItsRequestWaits(t *testing.T) {
 	previous := stopNoticeAfter
 	stopNoticeAfter = 50 * time.Millisecond
 	t.Cleanup(func() { stopNoticeAfter = previous })
-	code, out, errOut := runCLI("stop", "4215", "--remote")
+	code, out, errOut := runCLI("stop", "4215", "--cluster")
 	stderr := written()
 	if code != 0 || !strings.Contains(out, "Stopped session "+remoteTestID+"; its work is kept.") {
 		t.Fatalf("stop exited %d: %s %s", code, out, errOut)
@@ -375,7 +407,7 @@ func TestRemoteStopRetriesADroppedConnection(t *testing.T) {
 	t.Cleanup(func() { remoteStopRetry = previous })
 	var code int
 	var out, errOut string
-	captureStderr(t, func() { code, out, errOut = runCLI("stop", "4215", "--remote") })
+	captureStderr(t, func() { code, out, errOut = runCLI("stop", "4215", "--cluster") })
 	if code != 0 || !strings.Contains(out, "Stopped session "+remoteTestID+"; its work is kept.") {
 		t.Fatalf("stop exited %d: %s %s", code, out, errOut)
 	}
@@ -397,7 +429,7 @@ func TestRemoteStopGivesUpOnAConnectionThatKeepsFailing(t *testing.T) {
 	t.Cleanup(func() { remoteStopRetry = previous })
 	var code int
 	var errOut string
-	captureStderr(t, func() { code, _, errOut = runCLI("stop", "4215", "--remote") })
+	captureStderr(t, func() { code, _, errOut = runCLI("stop", "4215", "--cluster") })
 	if code == 0 || len(f.recorded("stop")) != remoteStopDrops+1 {
 		t.Fatalf("stop exited %d after %d requests: %s", code, len(f.recorded("stop")), errOut)
 	}
@@ -430,9 +462,9 @@ func TestRemoteResumeUsesANewOperation(t *testing.T) {
 	f.reply("resume", f.answerView(resumed))
 	f.reply("resume", f.answerView(resumed))
 	for range 2 {
-		if code, out, errOut := runCLI("resume", "4215", "--remote", "-d", "--max-duration", "2h"); code != 0 ||
+		if code, out, errOut := runCLI("resume", "4215", "--cluster", "-d", "--max-duration", "2h"); code != 0 ||
 			!strings.Contains(out, "Resumed session "+remoteTestID) ||
-			!strings.Contains(out, "Connect with: sproozi attach 4215d7d1 --remote") {
+			!strings.Contains(out, "Connect with: sproozi attach 4215d7d1 --cluster") {
 			t.Fatalf("resume exited %d: %s %s", code, out, errOut)
 		}
 	}
@@ -456,7 +488,7 @@ func TestRemoteResumeUsesANewOperation(t *testing.T) {
 	// A dropped answer names the operation to repeat.
 	f.reply("resume", answerStatus(http.StatusServiceUnavailable, `{"error":"unavailable"}`))
 	op := uuid.NewString()
-	code, _, errOut := runCLI("resume", "4215", "--remote", "-d", "--operation", op)
+	code, _, errOut := runCLI("resume", "4215", "--cluster", "-d", "--operation", op)
 	if code != 1 || !strings.Contains(errOut, "repeat the command with --operation "+op) {
 		t.Fatalf("lost resume %d: %s", code, errOut)
 	}
@@ -471,7 +503,7 @@ func TestRemoteCancelRetriesOnlyAnUnknownOutcomeOnTheSameCluster(t *testing.T) {
 	}{{http.StatusConflict, `{"error":"conflict"}`}, {http.StatusForbidden, `{"error":"denied"}`}} {
 		f := serveFakeExecutor(t, interactiveView(work.PhaseRetained))
 		f.reply("cancel", answerStatus(refusal.status, refusal.body))
-		code, _, errOut := runCLI("cancel", remoteTestID, "--remote")
+		code, _, errOut := runCLI("cancel", remoteTestID, "--cluster")
 		if code != 1 || strings.Contains(errOut, "outcome is unknown") || strings.Contains(errOut, "--operation") {
 			t.Errorf("refused cancel (HTTP %d) exited %d: %s", refusal.status, code, errOut)
 		}
@@ -479,8 +511,8 @@ func TestRemoteCancelRetriesOnlyAnUnknownOutcomeOnTheSameCluster(t *testing.T) {
 	f := serveFakeExecutor(t, interactiveView(work.PhaseRetained))
 	f.reply("cancel", answerStatus(http.StatusServiceUnavailable, `{"error":"unavailable"}`))
 	op := uuid.NewString()
-	code, _, errOut := runCLI("cancel", remoteTestID, "--remote", "--operation", op)
-	if code != 1 || !strings.Contains(errOut, `check with "sproozi status `+remoteTestID+` --remote"`) ||
+	code, _, errOut := runCLI("cancel", remoteTestID, "--cluster", "--operation", op)
+	if code != 1 || !strings.Contains(errOut, `check with "sproozi status `+remoteTestID+` --cluster"`) ||
 		!strings.Contains(errOut, "repeat the command with --operation "+op) {
 		t.Errorf("lost cancel exited %d: %s", code, errOut)
 	}
@@ -519,12 +551,12 @@ func gitRepository(t *testing.T, commit bool) string {
 	return dir
 }
 
-// run --remote PATH captures the repository as a local run does and uploads
+// run --cluster PATH captures the repository as a local run does and uploads
 // it; the repository still names what the session belongs to.
 func TestRemoteRunUploadsTheLocalRepository(t *testing.T) {
 	f := serveFakeExecutor(t, interactiveView(phaseStarting))
 	dir := gitRepository(t, true)
-	code, out, errOut := runCLI("run", "--remote", "--repository", "sproozi", dir, "-d", "--include-ignored", ".env",
+	code, out, errOut := runCLI("run", "--cluster", "--repository", "sproozi", dir, "-d", "--include-ignored", ".env",
 		"--max-duration", deadline.NoneArg)
 	if code != 0 || !strings.Contains(out, "Started session "+remoteTestID) {
 		t.Fatalf("run exited %d: %s %s", code, out, errOut)
@@ -556,11 +588,11 @@ func TestRemoteRunUploadsTheLocalRepository(t *testing.T) {
 func TestRemoteRunRefusesAnUnsupportedRepository(t *testing.T) {
 	f := serveFakeExecutor(t, interactiveView(phaseStarting))
 	dir := gitRepository(t, false)
-	code, _, errOut := runCLI("run", "--remote", "--repository", "sproozi", dir)
+	code, _, errOut := runCLI("run", "--cluster", "--repository", "sproozi", dir)
 	if code != 1 || !strings.Contains(errOut, "the repository has no commits; make a first commit in "+dir) {
 		t.Fatalf("unborn repository: %d %s", code, errOut)
 	}
-	code, _, errOut = runCLI("run", "--remote", "--repository", "sproozi", testutil.PrivateDir(t))
+	code, _, errOut = runCLI("run", "--cluster", "--repository", "sproozi", testutil.PrivateDir(t))
 	if code != 1 || !strings.Contains(errOut, "ordinary Git directory required") {
 		t.Fatalf("plain directory: %d %s", code, errOut)
 	}
@@ -574,9 +606,9 @@ func TestRemoteRunWithoutATerminalDoesNotAttach(t *testing.T) {
 	f := serveFakeExecutor(t, interactiveView(phaseStarting))
 	var code int
 	var out string
-	stderr := captureStderr(t, func() { code, out, _ = runCLI("run", "--remote", "--repository", "sproozi") })
+	stderr := captureStderr(t, func() { code, out, _ = runCLI("run", "--cluster", "--repository", "sproozi") })
 	if code != 0 || !strings.Contains(out, "Started session "+remoteTestID) ||
-		!strings.Contains(stderr, "did not attach; run \"sproozi attach 4215d7d1 --remote\" from a terminal") {
+		!strings.Contains(stderr, "did not attach; run \"sproozi attach 4215d7d1 --cluster\" from a terminal") {
 		t.Fatalf("run exited %d: %s %s", code, out, stderr)
 	}
 	if len(f.recorded("attach")) != 0 {
@@ -589,13 +621,13 @@ func TestRemoteRunWithoutATerminalDoesNotAttach(t *testing.T) {
 func TestOldExecutorNamesTheUpdate(t *testing.T) {
 	f := serveFakeExecutor(t, interactiveView(phaseRunning))
 	f.reply("run", answerStatus(http.StatusBadRequest, `{"error":"invalid_request"}`))
-	code, _, errOut := runCLI("run", "--remote", "--repository", "sproozi", "-d")
+	code, _, errOut := runCLI("run", "--cluster", "--repository", "sproozi", "-d")
 	if code != 1 || !strings.Contains(errOut, "update the executor") || strings.Contains(errOut, "--operation") {
 		t.Fatalf("old executor run: %d %s", code, errOut)
 	}
 	f.reply("stop", answerStatus(http.StatusNotFound, "404 page not found"))
-	code, _, errOut = runCLI("stop", remoteTestID, "--remote")
-	if code != 1 || !strings.Contains(errOut, "older than remote stop") ||
+	code, _, errOut = runCLI("stop", remoteTestID, "--cluster")
+	if code != 1 || !strings.Contains(errOut, "older than \"sproozi stop --cluster\"") ||
 		!strings.Contains(errOut, "update the executor") {
 		t.Fatalf("old executor stop: %d %s", code, errOut)
 	}
@@ -620,14 +652,14 @@ func TestRemoteRunNamesTheExecutorsHarness(t *testing.T) {
 	f := serveFakeExecutor(t, interactiveView(phaseRunning))
 	executorFor(t, harness.NativeClaude)
 	f.reply("run", answerStatus(http.StatusUnprocessableEntity, `{"error":"unsupported"}`))
-	code, _, errOut := runCLI("run", "--remote", "--repository", "sproozi", "--harness", "codex", "-d")
+	code, _, errOut := runCLI("run", "--cluster", "--repository", "sproozi", "--harness", "codex", "-d")
 	if code != 1 || !strings.Contains(errOut, "runs claude-code, not codex") ||
 		!strings.Contains(errOut, "--harness claude-code") || !strings.Contains(errOut, "--namespace") ||
 		strings.Contains(errOut, "--operation") {
 		t.Fatalf("mismatched interactive run: %d %s", code, errOut)
 	}
 	f.reply("run", answerStatus(http.StatusUnprocessableEntity, `{"error":"unsupported"}`))
-	code, _, errOut = runCLI("run", "--remote", "--repository", "sproozi", "--harness", "claude-code",
+	code, _, errOut = runCLI("run", "--cluster", "--repository", "sproozi", "--harness", "claude-code",
 		"--task", "fix it")
 	if code != 1 || strings.Contains(errOut, "but not tasks") || !strings.Contains(errOut, "refused a claude-code task") ||
 		!strings.Contains(errOut, "update the executor") || !strings.Contains(errOut, "leave out --task") ||
@@ -642,7 +674,7 @@ func TestRemoteTaskRefusesInteractiveActions(t *testing.T) {
 	task.Mode = ""
 	f := serveFakeExecutor(t, task)
 	f.reply("stop", answerStatus(http.StatusUnprocessableEntity, `{"error":"unsupported"}`))
-	code, _, errOut := runCLI("stop", remoteTestID, "--remote")
+	code, _, errOut := runCLI("stop", remoteTestID, "--cluster")
 	if code != 1 || !strings.Contains(errOut, "is a task") {
 		t.Fatalf("task stop: %d %s", code, errOut)
 	}
@@ -653,34 +685,34 @@ func TestRemoteTaskRefusesInteractiveActions(t *testing.T) {
 func TestRemoteFullExecutorNamesTheRemedy(t *testing.T) {
 	f := serveFakeExecutor(t, interactiveView(work.PhaseRetained))
 	f.reply("run", answerStatus(http.StatusInsufficientStorage, `{"error":"retention_full"}`))
-	code, _, errOut := runCLI("run", "--remote", "--repository", "sproozi", "--task", "fix it")
-	if code != 1 || !strings.Contains(errOut, "retainedBytes") || !strings.Contains(errOut, "sproozi rm ID --remote") ||
+	code, _, errOut := runCLI("run", "--cluster", "--repository", "sproozi", "--task", "fix it")
+	if code != 1 || !strings.Contains(errOut, "retainedBytes") || !strings.Contains(errOut, "sproozi rm ID --cluster") ||
 		strings.Contains(errOut, "--operation") || strings.Contains(errOut, "unavailable") {
 		t.Fatalf("full run: %d %s", code, errOut)
 	}
 	f.reply("run", answerStatus(http.StatusInsufficientStorage, `{"error":"sessions_full"}`))
-	code, _, errOut = runCLI("run", "--remote", "--repository", "sproozi", "-d")
+	code, _, errOut = runCLI("run", "--cluster", "--repository", "sproozi", "-d")
 	if code != 1 || !strings.Contains(errOut, "maximum number of sessions") || strings.Contains(errOut, "--operation") {
 		t.Fatalf("full interactive run: %d %s", code, errOut)
 	}
 	f.reply("resume", answerStatus(http.StatusInsufficientStorage, `{"error":"retention_full"}`))
-	code, _, errOut = runCLI("resume", remoteTestID, "--remote", "-d")
+	code, _, errOut = runCLI("resume", remoteTestID, "--cluster", "-d")
 	if code != 1 || !strings.Contains(errOut, "retainedBytes") || strings.Contains(errOut, "--operation") {
 		t.Fatalf("full resume: %d %s", code, errOut)
 	}
 	f.reply("resume", answerStatus(http.StatusInsufficientStorage, `{"error":"executions_full"}`))
-	code, _, errOut = runCLI("resume", remoteTestID, "--remote", "-d")
+	code, _, errOut = runCLI("resume", remoteTestID, "--cluster", "-d")
 	if code != 1 || !strings.Contains(errOut, "maximum number of executions") || strings.Contains(errOut, "--operation") {
 		t.Fatalf("resume at the execution cap: %d %s", code, errOut)
 	}
 }
 
-// rm --remote removes a cluster's session; a refusal says why in local rm's
+// rm --cluster removes a cluster's session; a refusal says why in local rm's
 // words, with the commands that reach the cluster.
 func TestRemoteRemove(t *testing.T) {
 	f := serveFakeExecutor(t, interactiveView(work.PhaseRetained))
 	f.reply("remove", answerStatus(http.StatusOK, `{"id":"`+remoteTestID+`"}`))
-	code, out, errOut := runCLI("rm", "4215", "--remote")
+	code, out, errOut := runCLI("rm", "4215", "--cluster")
 	if code != 0 || !strings.Contains(out, "Deleted session "+remoteTestID+" from cluster "+testExecutor+".") {
 		t.Fatalf("rm exited %d: %s %s", code, out, errOut)
 	}
@@ -688,23 +720,23 @@ func TestRemoteRemove(t *testing.T) {
 		t.Fatalf("executor received %+v", removes)
 	}
 	f.reply("remove", answerStatus(http.StatusOK, `{"id":"`+remoteTestID+`"}`))
-	if code, out, _ = runCLI("rm", remoteTestID, "--remote", "--json"); code != 0 ||
+	if code, out, _ = runCLI("rm", remoteTestID, "--cluster", "--json"); code != 0 ||
 		!strings.Contains(out, `"id"`) || !strings.Contains(out, remoteTestID) || strings.Contains(out, "Deleted") {
 		t.Fatalf("rm --json exited %d: %s", code, out)
 	}
 
 	for phase, want := range map[work.Phase]string{
-		work.Phase(phaseRunning): `session ` + remoteTestID + ` is running; stop it with "sproozi stop 4215d7d1 --remote" ` +
-			`or "sproozi cancel 4215d7d1 --remote" first`,
+		work.Phase(phaseRunning): `session ` + remoteTestID + ` is running; stop it with "sproozi stop 4215d7d1 --cluster" ` +
+			`or "sproozi cancel 4215d7d1 --cluster" first`,
 		work.Phase(phaseUnknownStop): `session ` + remoteTestID + ` has unfinished work (unknown-stop); run ` +
-			`"sproozi recover 4215d7d1 --remote", then remove it`,
+			`"sproozi recover 4215d7d1 --cluster", then remove it`,
 		work.Phase(phaseStarting): `session ` + remoteTestID + ` is preparing; wait for it to finish, then remove it`,
 		work.PhaseExporting: `session ` + remoteTestID + ` is still being pulled; finish with "sproozi pull 4215d7d1" ` +
 			`before removing it`,
 	} {
 		f.reply("remove", answerStatus(http.StatusConflict, `{"error":"conflict"}`))
 		f.reply("info", f.answerView(interactiveView(phase)))
-		if code, _, errOut = runCLI("rm", remoteTestID, "--remote"); code != 1 || !strings.Contains(errOut, want) {
+		if code, _, errOut = runCLI("rm", remoteTestID, "--cluster"); code != 1 || !strings.Contains(errOut, want) {
 			t.Errorf("rm of a %s session exited %d: %s", phase, code, errOut)
 		}
 	}
@@ -717,8 +749,8 @@ func TestRemoteRemove(t *testing.T) {
 		f.reply("remove", answerStatus(http.StatusConflict, `{"error":"conflict"}`))
 		f.reply("info", f.answerView(task))
 		want := `session ` + remoteTestID + ` is a task that is still running; wait for it to finish, or cancel it ` +
-			`with "sproozi cancel 4215d7d1 --remote", then remove it`
-		if code, _, errOut = runCLI("rm", remoteTestID, "--remote"); code != 1 || !strings.Contains(errOut, want) ||
+			`with "sproozi cancel 4215d7d1 --cluster", then remove it`
+		if code, _, errOut = runCLI("rm", remoteTestID, "--cluster"); code != 1 || !strings.Contains(errOut, want) ||
 			strings.Contains(errOut, "sproozi stop") {
 			t.Errorf("rm of a %s task exited %d: %s", phase, code, errOut)
 		}
@@ -734,20 +766,20 @@ func TestRemoteRemove(t *testing.T) {
 		_ = json.NewEncoder(w).Encode([]work.View{interactiveView(work.PhaseRetained), dependant})
 	})
 	want := `session 9b7c4a8e-1d2f-4c3b-8a6e-5f4d3c2b1a09 starts from session ` + remoteTestID + ` and has not ` +
-		`started yet; wait for it to start, or cancel it with "sproozi cancel 9b7c4a8e --remote", then remove ` +
+		`started yet; wait for it to start, or cancel it with "sproozi cancel 9b7c4a8e --cluster", then remove ` +
 		`session ` + remoteTestID
-	if code, _, errOut = runCLI("rm", remoteTestID, "--remote"); code != 1 || !strings.Contains(errOut, want) {
+	if code, _, errOut = runCLI("rm", remoteTestID, "--cluster"); code != 1 || !strings.Contains(errOut, want) {
 		t.Errorf("rm of a session another starts from exited %d: %s", code, errOut)
 	}
 
 	f.reply("remove", answerStatus(http.StatusNotFound, "404 page not found"))
-	if code, _, errOut = runCLI("rm", remoteTestID, "--remote"); code != 1 ||
-		!strings.Contains(errOut, "older than remote rm") {
+	if code, _, errOut = runCLI("rm", remoteTestID, "--cluster"); code != 1 ||
+		!strings.Contains(errOut, "older than \"sproozi rm --cluster\"") {
 		t.Fatalf("old executor rm: %d %s", code, errOut)
 	}
 	f.reply("remove", answerStatus(http.StatusServiceUnavailable, `{"error":"unavailable"}`))
-	if code, _, errOut = runCLI("rm", remoteTestID, "--remote"); code != 1 ||
-		!strings.Contains(errOut, `run "sproozi rm 4215d7d1 --remote" again`) || strings.Contains(errOut, "--operation") {
+	if code, _, errOut = runCLI("rm", remoteTestID, "--cluster"); code != 1 ||
+		!strings.Contains(errOut, `run "sproozi rm 4215d7d1 --cluster" again`) || strings.Contains(errOut, "--operation") {
 		t.Fatalf("lost rm: %d %s", code, errOut)
 	}
 }
@@ -762,7 +794,7 @@ func TestRemoteRemoveOfAPulledSessionNeedsThePullFinishedHere(t *testing.T) {
 	f.reply("remove", conflict)
 	// A control address nothing listens on: a socket path on Unix, a pipe name
 	// on Windows.
-	code, _, errOut := runCLI("rm", remoteTestID, "--remote", "--socket", home.SocketPath(testutil.PrivateDir(t)))
+	code, _, errOut := runCLI("rm", remoteTestID, "--cluster", "--socket", home.SocketPath(testutil.PrivateDir(t)))
 	if code != 1 || !strings.Contains(errOut, "the Sproozi service on this machine is not running") ||
 		!strings.Contains(errOut, "sproozi service start") {
 		t.Fatalf("pulled, no service: %d %s", code, errOut)
@@ -781,7 +813,7 @@ func TestRemoteRemoveOfAPulledSessionNeedsThePullFinishedHere(t *testing.T) {
 			return home.Response{Status: &home.Status{ID: remoteTestID, Ownership: ownership}}
 		})
 		f.reply("remove", conflict)
-		if code, _, errOut = runCLI("rm", remoteTestID, "--remote", "--socket", socket); code != 1 ||
+		if code, _, errOut = runCLI("rm", remoteTestID, "--cluster", "--socket", socket); code != 1 ||
 			!strings.Contains(errOut, want) {
 			t.Errorf("pulled, local ownership %q: %d %s", ownership, code, errOut)
 		}
@@ -797,7 +829,7 @@ func TestRemoteRemoveOfAPulledSessionNeedsThePullFinishedHere(t *testing.T) {
 	})
 	f.reply("remove", conflict)
 	f.reply("remove", answerStatus(http.StatusOK, `{"id":"`+remoteTestID+`"}`))
-	if code, out, errOut := runCLI("rm", remoteTestID, "--remote", "--socket", socket); code != 0 ||
+	if code, out, errOut := runCLI("rm", remoteTestID, "--cluster", "--socket", socket); code != 0 ||
 		!strings.Contains(out, "Deleted session "+remoteTestID) {
 		t.Fatalf("pulled and held here: %d %s %s", code, out, errOut)
 	}
@@ -815,7 +847,7 @@ func TestRemoteStatusShowsModeAndExit(t *testing.T) {
 	failed := interactiveView(work.PhaseFailed)
 	failed.Exit = &session.Exit{Code: 2, Output: "bad flag"}
 	serveFakeExecutor(t, failed)
-	code, out, errOut := runCLI("status", remoteTestID, "--remote")
+	code, out, errOut := runCLI("status", remoteTestID, "--cluster")
 	if code != 0 || !strings.Contains(out, "Mode       interactive") || !strings.Contains(out, "Exited     code 2") ||
 		!strings.Contains(out, "bad flag") {
 		t.Fatalf("status exited %d: %s %s", code, out, errOut)

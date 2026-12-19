@@ -3,6 +3,10 @@
 Status: accepted
 Date: 2026-10-20
 
+Amended 2026-12-19: `--remote` is now `--cluster`, and help's Remote group is
+Cluster ([ADR 0097](0097-cluster-says-where-remote-says-who-controls.md)). The
+text below keeps its words.
+
 ## Problem and constraints
 
 Five launch testers reviewed the whole CLI and raised the same problems. Help

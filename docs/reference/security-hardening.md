@@ -787,9 +787,9 @@ everything its account had left, so upgrade while no model calls are in
 flight.
 
 Rolling back is a risk. Older versions of every binary that reads budget
-records, the shared gateway and the remote executor (BudgetLedger resources) and
+records, the shared gateway and the cluster executor (BudgetLedger resources) and
 the local service (its ledger files), refuse a record that holds leases, so that
-account's model calls, and the remote executor's seals, fail until a current
+account's model calls, and the cluster executor's seals, fail until a current
 binary settles them. Every pending reservation a current binary makes, model
 call or not, holds a lease, so a record has leases whenever such a call is in
 flight or a lease was abandoned. Before rolling
@@ -808,7 +808,7 @@ Sproozi finalizers by hand. A deleted Pod doesn't mean its usage was recorded.
 
 Anyone who can update an AgentRun can remove its `sproozi.com/agentrun-cleanup`
 finalizer and then delete it; the scaffolded AgentRun editor role and the
-remote executor's role both can. The controller then releases the run's sandbox
+cluster executor's role both can. The controller then releases the run's sandbox
 objects by the run UID on them, once a live read shows the run gone, in the
 same order as the finalizer would. Until the Pod stops it is outside AgentRun
 concurrency accounting, so it counts against no cap; it still runs within its
@@ -850,7 +850,7 @@ credentials and may update its rotating ChatGPT credential Secret. ChatGPT refre
 even though budget state is shared. See
 [Model provider authentication](../guides/model-provider-auth.md).
 
-The remote executor example's Roles are not limited to its own runs. In
+The cluster executor example's Roles are not limited to its own runs. In
 `sproozi-agents` it can get, patch and delete any Pod and exec into it, and in
 `sproozi-system` it can update any BudgetLedger, though no ConfigMap. A compromised executor therefore
 holds the authority of every Kubernetes run in the cluster. Run it only where

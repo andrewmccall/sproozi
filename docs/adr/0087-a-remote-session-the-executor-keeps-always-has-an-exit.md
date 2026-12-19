@@ -229,8 +229,8 @@ left for later.
   `internal/work/abandoned_pull_test.go`,
   `internal/session/home/handoff_test.go`,
   `internal/work/revoked_remove_test.go`, `internal/work/unrecorded_test.go`
-- Reference: [remote executors](../reference/remote-executors.md#changing-the-executors-harness-placement-name-instructions-or-template),
-  [removing sessions](../reference/remote-executors.md#removing-sessions),
+- Reference: [remote executors](../reference/cluster-executors.md#changing-the-executors-harness-placement-name-instructions-or-template),
+  [removing sessions](../reference/cluster-executors.md#removing-sessions),
   [projects and revisions](../reference/projects-and-revisions.md)
 - Related: [ADR 0012](0012-retained-work-and-fresh-session-continuations.md),
   [ADR 0063](0063-a-session-releases-executions-it-never-recorded.md)

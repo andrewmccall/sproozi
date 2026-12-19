@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove Claude Code sessions and tasks the Claude Code remote executor owns.
+"""Prove Claude Code sessions and tasks the Claude Code cluster executor owns.
 
 Drives the public sproozi CLI, through the sproozi-cli context only, against
 the Claude Code executor example on a dedicated Kind cluster that run.sh
@@ -160,7 +160,7 @@ class Proof:
         return json.loads(self.run(command, label, timeout))
 
     def start(self, label, path=None, task=None):
-        args = ["run", "--remote", "--harness", "claude-code", "--repository", "sproozi",
+        args = ["run", "--cluster", "--harness", "claude-code", "--repository", "sproozi",
                 "--config", str(self.args.home_config.resolve())]
         if task is not None:
             args += ["--task", task]
@@ -173,14 +173,14 @@ class Proof:
         return view
 
     def status(self, session, label="status"):
-        return self.cli(label, "status", session, "--remote")
+        return self.cli(label, "status", session, "--cluster")
 
     def stop(self, session, label):
-        view = self.cli(label, "stop", session, "--remote")
+        view = self.cli(label, "stop", session, "--cluster")
         return self.settled(session, view, label)
 
     def resume(self, session, label):
-        return self.cli(label, "resume", session, "--remote", "-d")
+        return self.cli(label, "resume", session, "--cluster", "-d")
 
     def settled(self, session, view, label, limit=None):
         """Waits for a settled phase; returns the view and the phases seen."""

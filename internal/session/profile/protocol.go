@@ -162,7 +162,7 @@ func (r *RemoteError) Error() string {
 	case r.Status == 0:
 		return fmt.Sprintf("session profile: %s (no HTTP response)", r.Code)
 	case r.Unrecognized != "":
-		return fmt.Sprintf("session profile: %s (HTTP %d): the remote executor answered %q, an outcome this Sproozi "+
+		return fmt.Sprintf("session profile: %s (HTTP %d): the cluster executor answered %q, an outcome this Sproozi "+
 			"does not recognise; the executor is probably newer than this Sproozi, so update Sproozi and restart its "+
 			"service (sproozi service stop, then sproozi service start)", r.Code, r.Status, r.Unrecognized)
 	}
@@ -289,7 +289,7 @@ func validateLaunch(l session.Launch) error {
 	}
 	if len(l.HarnessArgs) != 0 {
 		// Harness arguments apply to local Docker visits only.
-		return errors.New("profile: harness arguments are not supported on remote placements")
+		return errors.New("profile: harness arguments are not supported on cluster placements")
 	}
 	for capability, a := range l.Allowances {
 		// A wire launch carries remaining allowances, so a limit is valid

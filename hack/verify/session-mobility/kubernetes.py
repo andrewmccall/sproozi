@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the isolated native session proof's controller, shared gateway and remote executor.
+"""Render the isolated native session proof's controller, shared gateway and cluster executor.
 
 YAML on stdout contains only public fixture configuration. Create the gateway
 and executor TLS Secrets separately; administrator KUBECONFIG stays on the host.
@@ -22,7 +22,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 SYSTEM = "sproozi-system"
-# The remote executor, its profile, CA, credentials and managed runs live apart
+# The cluster executor, its profile, CA, credentials and managed runs live apart
 # from the gateway's configuration in SYSTEM, matching the public example.
 SESSIONS = "sproozi-sessions"
 AGENTS = "sproozi-agents"
@@ -177,7 +177,7 @@ def fixture_resources(hints, image, ca, trust):
 
 
 def executor_profile(hints, principal="mobility-proof", harness="codex", template=TEMPLATE, directory="/state/profile"):
-    """The remote executor's configuration as its Pod reads it."""
+    """The cluster executor's configuration as its Pod reads it."""
     return {"listen": "0.0.0.0:8443", "certificateFile": CREDENTIALS + "/tls.crt", "keyFile": CREDENTIALS + "/tls.key",
             "principal": principal, "harness": harness, "placementName": "remote",
             "namespace": SESSIONS, "templateName": template, "directory": directory,

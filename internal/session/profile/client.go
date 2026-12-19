@@ -175,7 +175,7 @@ func (c *Client) Stop(ctx context.Context, l session.Launch, i session.Incarnati
 	r.Stopped.Checkpoint = r.Checkpoint
 	if r.Stopped.Receipt == nil {
 		if !r.Stopped.ActualStopped {
-			return session.Stopped{}, errors.New("profile: remote stop remains unknown")
+			return session.Stopped{}, errors.New("profile: the cluster executor's stop remains unknown")
 		}
 		return *r.Stopped, session.ErrUsageUnsealed
 	}
@@ -247,7 +247,7 @@ func actionUnsupported(err error) bool {
 }
 
 // errPreparationAbortUnsupported explains the fallback's unproven outcomes.
-var errPreparationAbortUnsupported = errors.New("the remote executor cannot abort a preparation that has not reported its Pod; " +
+var errPreparationAbortUnsupported = errors.New("the cluster executor cannot abort a preparation that has not reported its Pod; " +
 	"it is older than this Sproozi. Update the executor, then run recover on the session")
 
 func (c *Client) abortPreparationByInspection(ctx context.Context, l session.Launch) error {

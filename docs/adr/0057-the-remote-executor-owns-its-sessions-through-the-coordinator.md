@@ -61,7 +61,7 @@ stopped before any turn was an error. Both are fixed on this branch before
 this record (the placement's `Prepare` accepts a fresh launch, and a turnless
 first visit stops as on Docker). The placement protocol also gained the
 `turn_pending` outcome, so a remote stop still waiting for the turn is not
-mislabelled as unproven ([remote executors](../reference/remote-executors.md)).
+mislabelled as unproven ([remote executors](../reference/cluster-executors.md)).
 
 **The owner wants more than tasks**, recorded here as direction for later
 steps: interactive sessions on the cluster for Claude Code as well as Codex;
@@ -721,7 +721,7 @@ older. An active visit, or one in an unknown state, as a stopping
 Kubernetes visit inspects, is refused before any abort, for the reason in
 step 0. So is an abort whose receipt sealed any usage, since a visit that
 inspects as prepared or stopped may still have run. An older home never
-sends the action. See [remote executors](../reference/remote-executors.md#cancelling-a-preparation).
+sends the action. See [remote executors](../reference/cluster-executors.md#cancelling-a-preparation).
 
 **Alternatives rejected.**
 
@@ -897,7 +897,7 @@ would use.
   `testdata/driver-outcomes.txt`, `internal/work/revoked_test.go`,
   `internal/work/recover_test.go`, `internal/work/clock_test.go`.
 - Docs: [session commands](../reference/session-commands.md),
-  [remote executors](../reference/remote-executors.md),
+  [remote executors](../reference/cluster-executors.md),
   [portable workflows](../guides/portable-workflows.md),
   [Hermes with remote work](../guides/retained-work-kubernetes.md) and the
   [executor README](../../cmd/session-profile/README.md).

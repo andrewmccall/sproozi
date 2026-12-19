@@ -5,9 +5,9 @@ current setup guides.
 
 Kubernetes runs, five stock harnesses, native and configured HTTPS MCP, and
 persistent Hermes delegation are implemented. Controlled Codex, Claude Code and
-GitHub Copilot CLI sessions can move between Docker and Kubernetes. Retained remote tasks, local
+GitHub Copilot CLI sessions can move between Docker and Kubernetes. Retained cluster tasks, local
 resume, configured Projects and exact-revision launches are also implemented.
-See the [current architecture](../system-architecture.md), [Move a live session between Docker and Kubernetes](../../guides/session-mobility.md) and [Run a task remotely, then resume it locally](../../guides/portable-workflows.md) for setup and limits.
+See the [current architecture](../system-architecture.md), [Move a live session between Docker and Kubernetes](../../guides/session-mobility.md) and [Run a task in a cluster, then resume it locally](../../guides/portable-workflows.md) for setup and limits.
 
 ## Remaining directions
 
@@ -27,7 +27,7 @@ See the [current architecture](../system-architecture.md), [Move a live session 
 ## Execution roadmap extensions
 
 These notes preserve the requested future questions. They do not add dependencies
-to the current remote work, Project or workspace-revision workflow.
+to the current cluster work, Project or workspace-revision workflow.
 
 - [Session forks and conversation checkpoints](session-forking-and-checkpoints.md)
 - [Multiplayer sessions](multiplayer-sessions.md)
