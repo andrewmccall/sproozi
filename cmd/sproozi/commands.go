@@ -126,6 +126,13 @@ var commands = []command{
 		flags:   []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
 	{name: cmdRemove, operands: "ID", group: groupSessions, session: true,
 		summary: "Delete a stopped or cancelled session and its saved work",
+		about: "Delete a stopped or cancelled session and its saved work, which cannot be undone.\n" +
+			"The session's commits and files may exist nowhere else. In a terminal, rm says so, names\n" +
+			"the way to copy them out, and asks first; --yes skips that. With --json, or without a\n" +
+			"terminal, it deletes without asking.",
+		flags: []string{yesFlag, "remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
+	{name: cmdRecover, operands: "ID", group: groupSessions, session: true,
+		summary: "Finish a start, stop, move or cancel that was interrupted",
 		flags:   []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
 	{name: cmdMove, operands: "ID --local|--remote", group: groupRemote, session: true,
 		summary: "Move a running session between this machine and a cluster",
@@ -135,9 +142,6 @@ var commands = []command{
 	{name: cmdPull, operands: "ID", group: groupRemote, session: true,
 		summary: "Bring a stopped session from a cluster to this machine",
 		flags:   []string{"context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
-	{name: cmdRecover, operands: "ID", session: true,
-		summary: "Finish an operation that was interrupted",
-		flags:   []string{"remote", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
 	{name: cmdInit, group: groupSetup, summary: "Set up this machine to run agents in Docker",
 		about: "Set up Sproozi on this machine: the agent image, a private Docker network, certificates,\n" +
 			"your provider key and the background service. In a terminal it asks which agent to set up\n" +
@@ -211,14 +215,16 @@ var flagSpecs = map[string]flagSpec{
 	"include-ignored": {value: "PATH", help: "also copy this Git-ignored file into the session; repeatable"},
 	"max-duration": {value: "DURATION",
 		help: "how long this session may run, such as 8h, or none for no deadline (default: maxDuration in config.json)"},
-	"remote":                {help: "run the session in a Kubernetes cluster instead of on this machine"},
-	"context":               {value: "NAME", help: "kubeconfig context or file for the cluster (default: sproozi)"},
-	"namespace":             {value: "NS", help: "namespace of Sproozi in that cluster"},
+	"remote":  {help: "run the session in a Kubernetes cluster instead of on this machine"},
+	"context": {value: "NAME", help: "kubeconfig context or file for the cluster (default: sproozi)"},
+	"namespace": {value: "NS",
+		help: "namespace of the cluster's remote executor, not of Sproozi itself (default: the context's)"},
 	"task":                  {value: "TEXT", help: "task for a --remote run to complete (without one it is interactive)"},
 	"task-file":             {value: "FILE", help: "task for a --remote run, from a UTF-8 file of at most 16 KiB"},
 	"repository":            {value: "NAME", help: "approved repository for a --remote run"},
 	"project":               {value: "ID", help: "approved project for a --remote run"},
 	"json":                  {help: "print JSON instead of text"},
+	yesFlag:                 {help: "delete without asking"},
 	"root":                  {value: "PATH", help: "installation directory (default: $SPROOZI_ROOT or ~/.sproozi)"},
 	"local":                 {help: "move it to this machine"},
 	"model":                 {value: "MODEL", help: "model the agent requests (default: the agent's own default)"},

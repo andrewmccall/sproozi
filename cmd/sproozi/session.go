@@ -59,6 +59,9 @@ func (q *options) session(ctx context.Context) error {
 	if err := q.resolveID(ctx); err != nil {
 		return err
 	}
+	if err := q.confirmLocalRemoval(ctx); err != nil {
+		return err
+	}
 	request, done, err := q.request(ctx)
 	if done || err != nil {
 		return err
@@ -224,7 +227,7 @@ func (q *options) resolveLocalID(ctx context.Context) error {
 	if len(ids) == 0 {
 		return fmt.Errorf("no session ID starts with %s on this machine; %s", q.id, clusterSessionHint)
 	}
-	q.id, err = matchID(q.id, ids)
+	q.id, err = q.matchID(ids)
 	return err
 }
 
@@ -266,15 +269,15 @@ func (q *options) resolvePullID(ctx context.Context) error {
 	for _, v := range views {
 		ids = append(ids, v.ID)
 	}
-	q.id, err = matchID(q.id, ids)
+	q.id, err = q.matchID(ids)
 	return err
 }
 
-// matchID finds the one ID that starts with prefix.
-func matchID(prefix string, ids []string) (string, error) {
+// matchID finds the one ID that starts with the ID this command was given.
+func (q *options) matchID(ids []string) (string, error) {
 	var matches []string
 	for _, id := range ids {
-		if strings.HasPrefix(id, prefix) && !slices.Contains(matches, id) {
+		if strings.HasPrefix(id, q.id) && !slices.Contains(matches, id) {
 			matches = append(matches, id)
 		}
 	}
@@ -282,10 +285,20 @@ func matchID(prefix string, ids []string) (string, error) {
 	case 1:
 		return matches[0], nil
 	case 0:
-		return "", fmt.Errorf("no session ID starts with %s; \"sproozi ls\" lists sessions", prefix)
+		return "", fmt.Errorf("no session ID starts with %s; \"%s\" lists sessions", q.id, q.listCommand())
 	}
-	return "", fmt.Errorf("%s matches %d sessions (%s); give more of the ID", prefix, len(matches),
+	return "", fmt.Errorf("%s matches %d sessions (%s); give more of the ID", q.id, len(matches),
 		strings.Join(matches, ", "))
+}
+
+// listCommand lists the sessions this command looks among. A cluster's are
+// listed with the command's own flags, which also work on a machine with no
+// installation, where a plain "sproozi ls" fails.
+func (q *options) listCommand() string {
+	if q.remote && q.action() != cmdMove {
+		return "sproozi ls " + q.remoteFlags()
+	}
+	return "sproozi ls"
 }
 
 // ensureService starts an installation's service when a session command
@@ -359,7 +372,7 @@ func (q *options) remoteSession(ctx context.Context) error {
 		for _, v := range views {
 			ids = append(ids, v.ID)
 		}
-		if q.id, err = matchID(q.id, ids); err != nil {
+		if q.id, err = q.matchID(ids); err != nil {
 			return err
 		}
 	}

@@ -83,7 +83,7 @@ sproozi run
 Sproozi copies the repository's history, branches, staged and unstaged changes
 and untracked files into the session. Ignored files stay behind unless you name
 them with `--include-ignored`. Your directory is not changed; the agent works on
-its own copy.
+its own copy, and you [copy its work back](#copy-a-sessions-work-into-your-repository).
 
 `run` prints the session ID and opens the agent's terminal. Press Ctrl-] to
 detach; Ctrl-C reaches the agent. Detaching prints the session ID and the next
@@ -104,7 +104,7 @@ sproozi ls            # list sessions
 sproozi attach 3f2b   # open its terminal again: the start of the ID is enough
 sproozi stop 3f2b     # stop after the current turn; ls then shows it as retained
 sproozi resume 3f2b   # carry on later and reconnect (-d skips that); a deadline starts again
-sproozi rm 3f2b       # delete a stopped session and its saved work
+sproozi rm 3f2b       # delete a stopped session and its saved work; asks first
 ```
 
 `cancel` stops a session at once, discarding the agent's current turn. The
@@ -131,6 +131,109 @@ may show `⚠ 1 warning` because its telemetry (`ab.chatgpt.com`) is refused;
 in a real terminal, F2 shows the warning.
 [Sproozi integration](../reference/sproozi-integration.md) explains how the
 agent can ask why a request was refused.
+
+## Copy a session's work into your repository
+
+The agent works on its own copy, and the gateway lets it push nowhere unless
+you configure GitHub access, so copy its work out yourself. The session must
+be running. These commands need only the CLI, Docker and Git:
+
+```sh
+cd /path/to/repository
+session=3f2b
+execution=$(sproozi status "$session" --json | sed -n 's/^  "allocationId": "\(.*\)",*$/\1/p')
+agent=$(docker ps --filter "label=sproozi.com/execution=$execution" --filter name=-agent --format '{{.Names}}')
+bundle=$(mktemp)
+docker exec -i "$agent" sh -e > "$bundle" <<'EOF'
+cd /workspace/session/workspace
+index=$(git rev-parse --git-path index)
+copy=$(mktemp -d)
+if [ -e "$index" ]; then cp "$index" "$copy/index"; fi
+export GIT_INDEX_FILE="$copy/index"
+git add -A
+work=$(git rev-parse HEAD)
+if ! git diff --cached --quiet HEAD; then
+  work=$(git -c user.name=agent -c user.email=agent@localhost \
+    commit-tree "$(git write-tree)" -p HEAD -m "Uncommitted work")
+fi
+git update-ref refs/sproozi/workspace "$work"
+git bundle create - --branches refs/sproozi/workspace
+git update-ref -d refs/sproozi/workspace
+rm -r "$copy"
+EOF
+git -c fetch.fsckObjects=true fetch --no-tags "$bundle" \
+  "+refs/heads/*:refs/remotes/sproozi-$session/*" \
+  "+refs/sproozi/workspace:refs/remotes/sproozi-$session/workspace"
+rm "$bundle"
+```
+
+Your repository then has:
+
+- `sproozi-3f2b/workspace`: the agent's files as they are now. Staged,
+  unstaged and untracked changes are one commit, `Uncommitted work`, on top of
+  the commit the agent has checked out.
+- `sproozi-3f2b/BRANCH` for each branch in the session.
+
+Your files, index, branches and tags are unchanged, and so are the agent's.
+Run the commands again for newer work; they replace the earlier copy. Copy
+when the agent is idle, or you may catch a half-written change. Ignored files
+and the contents of a repository the agent cloned inside the workspace stay
+behind.
+
+Treat what you fetched as untrusted. Reading it runs nothing:
+
+```sh
+git log --stat HEAD..sproozi-3f2b/workspace
+git diff HEAD...sproozi-3f2b/workspace
+```
+
+Read it in Git's default pager, `less`, which shows most terminal control
+sequences in the text instead of passing them to your terminal. Before you check it out, merge it, build it or open
+it in an editor, look for changes to files that run by themselves: Git hooks
+kept in the repository, `.envrc`, editor tasks, build and package scripts, CI
+workflows and agent instructions. If your repository sets `core.hooksPath` to
+a tracked directory, a checkout runs the agent's version of those hooks; this
+does not:
+
+```sh
+git -c core.hooksPath=/dev/null switch -c review sproozi-3f2b/workspace
+```
+
+Don't copy the workspace directory out with `docker cp`, and don't run Git in
+such a copy: its `.git` holds hooks and configuration the agent can write, and
+Git would run them on your computer. A bundle carries commits only.
+
+To drop the copy, delete its references:
+
+```sh
+git for-each-ref --format='delete %(refname)' refs/remotes/sproozi-3f2b | git update-ref --stdin
+```
+
+### Stopped and remote sessions
+
+A stopped session has no container. Resume it, copy, then stop it again; this
+sends the model nothing:
+
+```sh
+sproozi resume 3f2b -d
+# copy the work out as above
+sproozi stop 3f2b
+```
+
+Copy the work out before you stop a session whose agent has not completed a
+turn: `resume` starts that one again from the workspace it began with. Copy it
+before `cancel` too, because nothing can resume a cancelled session.
+
+You can't copy from a session while it runs in a cluster: the `sproozi-cli`
+account may not run commands in its Pod. Bring the session to this machine
+first, with `sproozi stop ID --remote`, `sproozi pull ID` and `sproozi resume
+ID -d`, or with `sproozi move ID --local` for one you moved there. A pulled
+session then belongs to this machine and can't go on in the cluster.
+
+`sproozi rm` deletes the session's commits and files, which may exist nowhere
+else. In a terminal it says so and asks first. `--yes` skips the question, and
+so does `--json` or running without a terminal, so copy the work out before a
+script removes a session.
 
 ## Add another agent
 
@@ -284,8 +387,10 @@ has the details.
 
 - The agent can run any command inside its container, including tools that
   change its copy of the workspace. Review its changes before using them.
-- Sproozi has no command yet to bring the agent's changes back into your
-  repository; see [returning a session's work](../explanations/future-architecture/returning-work-to-the-user.md).
+- Sproozi has no single command to bring the agent's changes back into your
+  repository. [Copy them out](#copy-a-sessions-work-into-your-repository)
+  before you remove a session; a command is
+  [deferred](../explanations/future-architecture/returning-work-to-the-user.md).
 - Every local session uses the same profile. It is a convenience for one user,
   not isolation between untrusted users or agents.
 - The background service controls Docker. Anyone who controls your account or
@@ -298,7 +403,8 @@ has the details.
 
 ## Remove the installation
 
-Delete your sessions with `sproozi rm`, stop the service, then remove the
+[Copy out](#copy-a-sessions-work-into-your-repository) any work you want to
+keep. Delete your sessions with `sproozi rm`, stop the service, then remove the
 installation's Docker volumes, network and directory (`~/.sproozi` unless you
 chose another with `--root`). `sproozi doctor` names the network, `sproozi-ID`;
 the volumes, including each login store, start with the same name:

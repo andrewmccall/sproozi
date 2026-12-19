@@ -241,7 +241,7 @@ func TestRemoteAttachDetachesOnCtrlBracketAndLeavesTheSessionRunning(t *testing.
 	}
 	if detachedLine(remoteTestID, q.remoteFlags()) != "Left session "+remoteTestID+
 		". Back to it: sproozi attach 4215d7d1 --remote   Stop it: sproozi stop 4215d7d1 --remote   "+
-		"List: sproozi ls" {
+		"List: sproozi ls --remote" {
 		t.Fatalf("detached line %q", detachedLine(remoteTestID, q.remoteFlags()))
 	}
 }

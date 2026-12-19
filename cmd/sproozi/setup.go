@@ -184,9 +184,7 @@ func installation(root string) (localsetup.Layout, localsetup.Installation, home
 	}
 	l := localsetup.Layout{Root: resolved}
 	if _, err = os.Stat(l.Installation()); err != nil {
-		err = fmt.Errorf("no Sproozi installation at %s; run \"sproozi init\" to set one up, or choose another with --root",
-			resolved)
-		return l, localsetup.Installation{}, home.Config{}, err
+		return l, localsetup.Installation{}, home.Config{}, &noInstallation{root: resolved}
 	}
 	inst, err := localsetup.LoadInstallation(l)
 	if err != nil {
