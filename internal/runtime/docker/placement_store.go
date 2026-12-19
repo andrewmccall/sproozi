@@ -132,22 +132,9 @@ func OpenPlacement(dir string, engine *Engine, cfg PlacementConfig, authority Au
 // A removed one has no containers or workspace left to strand.
 func (p *Placement) reconfigure(existing, encoded []byte) error {
 	changed := changedSettings(existing, encoded)
-	entries, err := os.ReadDir(p.dir)
+	records, err := LiveRecords(p.dir)
 	if err != nil {
 		return err
-	}
-	records := 0
-	for _, entry := range entries {
-		if filepath.Ext(entry.Name()) != ".json" || entry.Name() == placementConfigFile {
-			continue
-		}
-		var peek struct {
-			Removed bool `json:"removed"`
-		}
-		data, err := p.read(entry.Name(), maxRecordBytes)
-		if err != nil || json.Unmarshal(data, &peek) != nil || !peek.Removed {
-			records++
-		}
 	}
 	if records == 0 {
 		return p.write(placementConfigFile, encoded)
@@ -159,6 +146,34 @@ func (p *Placement) reconfigure(existing, encoded []byte) error {
 	return fmt.Errorf("local placement settings changed (%s), but %d "+noun+" prepared "+
 		"under the earlier values; set them back, or remove those sessions first (\"sproozi cancel\" a running "+
 		"one, then \"sproozi rm\")", strings.Join(changed, ", "), records, p.dir)
+}
+
+// LiveRecords counts the execution records in a placement's directory that do
+// not say their containers and workspace are removed; while there are any, the
+// placement refuses changed settings. A missing directory has none. A record
+// that cannot be read counts.
+func LiveRecords(dir string) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	records := 0
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".json" || entry.Name() == placementConfigFile {
+			continue
+		}
+		var peek struct {
+			Removed bool `json:"removed"`
+		}
+		data, err := privatefs.ReadFile(filepath.Join(dir, entry.Name()), maxRecordBytes)
+		if err != nil || json.Unmarshal(data, &peek) != nil || !peek.Removed {
+			records++
+		}
+	}
+	return records, nil
 }
 
 // changedSettings names, as local.* settings, the fields that differ between
@@ -260,7 +275,9 @@ func (p *Placement) load(l session.Launch) (placementRecord, error) {
 	if decoder.Decode(new(any)) != io.EOF {
 		return r, errors.New("docker placement has trailing journal data")
 	}
-	if r.Version != recordVersion || r.ConfigDigest != p.digest || r.Execution != "spz-"+operationKey(l)[:32] || !session.SameLaunch(r.Launch, l) {
+	// A removed visit only answers from its record, such as the stop evidence a
+	// certificate rotation waits for, so the settings may have changed since.
+	if r.Version != recordVersion || r.ConfigDigest != p.digest && !r.Removed || r.Execution != "spz-"+operationKey(l)[:32] || !session.SameLaunch(r.Launch, l) {
 		return r, errors.New("docker placement immutable intent conflict")
 	}
 	return r, validateRecord(r)
