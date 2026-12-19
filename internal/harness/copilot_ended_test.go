@@ -166,3 +166,54 @@ func TestCopilotAbortedToolMayStillReportItsEnd(t *testing.T) {
 		t.Fatal("an aborted tool ended twice")
 	}
 }
+
+// An error or an abort ends nothing while the turn it belongs to is open:
+// Copilot closes the turn with assistant.turn_end.
+func TestCopilotErrorInAnOpenTurnDoesNotEndIt(t *testing.T) {
+	for _, kind := range []string{copilotError, copilotAbort} {
+		state := copilotEndedFixture(t, "retrying")
+		_, ids := copilotEvents(state)
+		event := func(id, kind string) string {
+			return `{"id":"` + id + `","parentId":"` + ids[len(ids)-1] + `","type":"` + kind + `","data":{}}` + "\n"
+		}
+		state.Events = append(state.Events, event("failure", kind)...)
+		if _, _, err := EndedCopilotTurn(state, 1<<20); !errors.Is(err, ErrCopilotTurnIncomplete) {
+			t.Fatalf("%s in an open turn: %v", kind, err)
+		}
+		state.Events = append(state.Events, event("end", copilotTurnEnd)...)
+		if turn, completed, err := EndedCopilotTurn(state, 1<<20); err != nil || completed || turn != "failure" {
+			t.Fatalf("%s once the turn closed: %q, %v, %v", kind, turn, completed, err)
+		}
+	}
+}
+
+// A tool still running keeps its turn running, even once the turn closed on an
+// error. Only the tool's own end, or an abort, settles it.
+func TestCopilotUnfinishedToolKeepsTheTurnRunning(t *testing.T) {
+	state := copilotEndedFixture(t, "running-tool")
+	_, ids := copilotEvents(state)
+	var call struct {
+		Type string `json:"type"`
+		Data struct {
+			ToolCallID string `json:"toolCallId"`
+		} `json:"data"`
+	}
+	started := ""
+	for line := range bytes.SplitSeq(state.Events, []byte{'\n'}) {
+		if json.Unmarshal(line, &call) == nil && call.Type == copilotToolStart {
+			started = call.Data.ToolCallID
+		}
+	}
+	event := func(id, kind, tool string) string {
+		return `{"id":"` + id + `","parentId":"` + ids[len(ids)-1] + `","type":"` + kind +
+			`","data":{"toolCallId":"` + tool + `"}}` + "\n"
+	}
+	state.Events = append(state.Events, event("end", copilotTurnEnd, "")+event("failure", copilotError, "")...)
+	if _, _, err := EndedCopilotTurn(state, 1<<20); !errors.Is(err, ErrCopilotTurnIncomplete) {
+		t.Fatalf("with a tool running: %v", err)
+	}
+	state.Events = append(state.Events, event("done", "tool.execution_complete", started)...)
+	if turn, completed, err := EndedCopilotTurn(state, 1<<20); err != nil || completed || turn != "failure" {
+		t.Fatalf("once the tool ended: %q, %v, %v", turn, completed, err)
+	}
+}

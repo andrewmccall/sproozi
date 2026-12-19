@@ -240,6 +240,9 @@ const (
 	copilotAbort   = "abort"
 )
 
+// copilotToolStart is the journal event of a tool call that started running.
+const copilotToolStart = "tool.execution_start"
+
 type copilotObserver struct {
 	seen map[string]bool
 	// tools holds each running tool's call ID, and aborted those an abort
@@ -313,8 +316,8 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 				o.completed, o.everCompleted, o.text = e.ID, true, o.answer
 			}
 		}
-	case "tool.execution_start", "tool.execution_complete":
-		return o.acceptTool(d.ToolCallID, e.Type == "tool.execution_start")
+	case copilotToolStart, "tool.execution_complete":
+		return o.acceptTool(d.ToolCallID, e.Type == copilotToolStart)
 	case copilotAbort:
 		// The user stopped the turn and its tools, which report no end.
 		for id := range o.tools {
