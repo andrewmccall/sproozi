@@ -142,6 +142,10 @@ func connected(ctx context.Context, c controlled) (harness.RemoteStatus, error) 
 	noticed := false
 	for until := time.Now().Add(remoteControlWait); ; {
 		status, err := c.request(ctx, true)
+		if err == nil {
+			// The link comes from the sandbox: only the vendor's own is shown.
+			err = status.Validate(c.kind)
+		}
 		if err != nil || status.Settled() || time.Now().After(until) {
 			return status, err
 		}

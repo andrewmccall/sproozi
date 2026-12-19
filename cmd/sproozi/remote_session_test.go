@@ -41,8 +41,9 @@ type ownerCall struct {
 	frames string
 }
 
-// --remote is refused as an unknown flag wherever --cluster works, before a
-// task file is read, an executor reached or anything written.
+// --remote starts a session with remote control and never means a cluster:
+// the other commands that take --cluster refuse it as an unknown flag, before
+// an executor is reached or anything written.
 func TestRemoteFlagIsRefusedBeforeAnythingHappens(t *testing.T) {
 	previous := resolveRemote
 	resolveRemote = func(context.Context, string, string) (remoteTarget, error) {
@@ -52,15 +53,12 @@ func TestRemoteFlagIsRefusedBeforeAnythingHappens(t *testing.T) {
 	t.Cleanup(func() { resolveRemote = previous })
 	root := filepath.Join(testutil.PrivateDir(t), "root")
 	for _, c := range commands {
-		if !slices.Contains(c.flags, "cluster") {
+		if !slices.Contains(c.flags, "cluster") || c.name == cmdRun || c.name == cmdResume {
 			continue
 		}
 		args := []string{c.name, "--remote", "--root", root}
 		if c.session {
 			args = append(args, remoteTestID)
-		}
-		if c.name == cmdRun {
-			args = append(args, "--repository", "sproozi", "--task-file", filepath.Join(root, "absent"))
 		}
 		code, out, errOut := runCLI(args...)
 		if code != 2 || out != "" || !strings.Contains(errOut, c.name+" does not accept --remote") {

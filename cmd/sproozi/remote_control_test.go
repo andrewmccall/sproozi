@@ -1,0 +1,223 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/session/home"
+	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/testutil"
+)
+
+const testRemoteLink = "https://claude.ai/code/session_Fixture"
+
+// quickRemoteControl makes the bounded wait short enough for a test.
+func quickRemoteControl(t *testing.T) {
+	t.Helper()
+	poll, wait := remoteControlPoll, remoteControlWait
+	remoteControlPoll, remoteControlWait = time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { remoteControlPoll, remoteControlWait = poll, wait })
+}
+
+// remoteService is a service with the running sessions ids, whose agent
+// answers each request to switch on with the next of states, then the last.
+func remoteService(t *testing.T, ids []string, states ...harness.RemoteStatus) (string, *[]home.Request) {
+	t.Helper()
+	quickRemoteControl(t)
+	asked := 0
+	return fakeService(t, func(q home.Request) home.Response {
+		switch q.Action {
+		case home.ActionSessions:
+			var all []home.Status
+			for _, id := range ids {
+				all = append(all, home.Status{ID: id, Phase: phaseRunning, Harness: harness.NativeClaude})
+			}
+			return home.Response{Sessions: append(all, home.Status{ID: remoteTestID, Phase: "retained"})}
+		case home.ActionRemoteOn:
+			state := states[min(asked, len(states)-1)]
+			asked++
+			return home.Response{RemoteControl: &state}
+		case home.ActionRemoteOff:
+			return home.Response{RemoteControl: &harness.RemoteStatus{State: harness.RemoteOff}}
+		}
+		return home.Response{Status: &home.Status{ID: q.ID, Phase: phaseRunning, Harness: harness.NativeClaude}}
+	})
+}
+
+func actions(requests []home.Request) []string {
+	var out []string
+	for _, r := range requests {
+		out = append(out, r.Action)
+	}
+	return out
+}
+
+const (
+	firstRunning  = "0a7c5e1e-3b2d-4c4f-9a8b-1f2e3d4c5b6a"
+	secondRunning = "1b8d6f2f-3b2d-4c4f-9a8b-1f2e3d4c5b6a"
+)
+
+func TestRemoteWaitsForTheLinkAndReturns(t *testing.T) {
+	socket, requests := remoteService(t, []string{firstRunning}, harness.RemoteStatus{State: harness.RemoteConnecting},
+		harness.RemoteStatus{State: harness.RemoteOn, Link: testRemoteLink})
+	// Without an ID it is the only running session.
+	code, out, errOut := runCLI(cmdRemote, testSocketFlag, socket)
+	if code != 0 || !strings.Contains(out, "\n  "+testRemoteLink+"\n") || !strings.Contains(out, "sproozi attach 0a7c5e1e") ||
+		!strings.Contains(out, "sproozi remote 0a7c5e1e --off") {
+		t.Fatalf("exited %d: %q %q", code, out, errOut)
+	}
+	if strings.Contains(out, "\x1b[") {
+		t.Fatal("a QR code was printed where there is no terminal")
+	}
+	for _, r := range *requests {
+		if r.Action == home.ActionRemoteOn && r.ID != firstRunning {
+			t.Fatalf("another session was switched on: %+v", r)
+		}
+	}
+	code, out, _ = runCLI(cmdRemote, firstRunning, testSocketFlag, socket, "--json")
+	var view remoteControlView
+	if err := json.Unmarshal([]byte(out), &view); err != nil || code != 0 || view.ID != firstRunning ||
+		view.Link != testRemoteLink || view.State != harness.RemoteOn || view.Harness != harness.NativeClaude {
+		t.Fatalf("--json exited %d: %s", code, out)
+	}
+	code, out, _ = runCLI(cmdRemote, "0a7c", testSocketFlag, socket, "--off")
+	if code != 0 || !strings.Contains(out, "Remote control is off") ||
+		(*requests)[len(*requests)-1].Action != home.ActionRemoteOff {
+		t.Fatalf("--off exited %d: %s", code, out)
+	}
+}
+
+func TestRemoteWithoutAnIDNeedsOneRunningSession(t *testing.T) {
+	socket, requests := remoteService(t, []string{firstRunning, secondRunning})
+	code, _, errOut := runCLI(cmdRemote, testSocketFlag, socket)
+	if code != 1 || !strings.Contains(errOut, "2 sessions are running on this machine; give the ID of one") ||
+		!strings.Contains(errOut, "0a7c5e1e") || !strings.Contains(errOut, "1b8d6f2f") ||
+		strings.Contains(errOut, shortID(remoteTestID)) || slices.Contains(actions(*requests), home.ActionRemoteOn) {
+		t.Fatalf("several exited %d: %s", code, errOut)
+	}
+	socket, _ = remoteService(t, nil)
+	if code, _, errOut = runCLI(cmdRemote, testSocketFlag, socket); code != 1 || !strings.Contains(errOut, "no session is running") {
+		t.Fatalf("none exited %d: %s", code, errOut)
+	}
+}
+
+// Whatever keeps remote control off, the command says what to do and leaves
+// the session running.
+func TestRemoteSaysWhyItIsNotOn(t *testing.T) {
+	reasons := map[harness.RemoteReason]string{harness.RemoteReasonHarness: "can't control remotely",
+		harness.RemoteReasonCredential: "Claude Code's own sign-in", harness.RemoteReasonNotOffered: "administrator can turn on",
+		harness.RemoteReasonLaunch: "sproozi stop 0a7c5e1e", harness.RemoteReasonTask: "runs unattended",
+		harness.RemoteReasonTerminal: "sproozi attach 0a7c5e1e", harness.RemoteReasonRefused: "may not include it",
+		harness.RemoteReasonTimeout: "in time"}
+	cases := map[harness.RemoteStatus]string{{State: harness.RemoteConnecting}: "hasn't connected",
+		{State: harness.RemoteSignIn}: "isn't signed in"}
+	for reason, want := range reasons {
+		state := harness.RemoteFailed
+		if harness.RemoteUnoffered(reason).Validate(harness.NativeClaude) == nil {
+			state = harness.RemoteUnavailable
+		}
+		cases[harness.RemoteStatus{State: state, Reason: reason}] = want
+	}
+	for status, want := range cases {
+		if err := status.Validate(harness.NativeClaude); err != nil {
+			t.Fatalf("%+v: %v", status, err)
+		}
+		socket, requests := remoteService(t, []string{firstRunning}, status)
+		code, out, errOut := runCLI(cmdRemote, firstRunning, testSocketFlag, socket)
+		if code != 1 || out != "" || !strings.Contains(strings.Join(strings.Fields(errOut), " "), want) {
+			t.Errorf("%+v exited %d: %q %q", status, code, out, errOut)
+		}
+		for _, action := range actions(*requests) {
+			if action == home.ActionStop || action == home.ActionCancel {
+				t.Errorf("%+v ended the session", status)
+			}
+		}
+	}
+}
+
+// run and resume --remote start the session, wait for the link and return
+// without a terminal; a failure says that the session still runs.
+func TestRunAndResumeWithRemote(t *testing.T) {
+	on := harness.RemoteStatus{State: harness.RemoteOn, Link: testRemoteLink}
+	for _, args := range [][]string{{cmdRun, testutil.PrivateDir(t)}, {cmdResume, firstRunning}} {
+		socket, requests := remoteService(t, []string{firstRunning}, on)
+		code, out, errOut := runCLI(append(args, "--remote", testSocketFlag, socket)...)
+		if code != 0 || !strings.Contains(out, testRemoteLink) || strings.Contains(errOut, "did not attach") ||
+			slices.Contains(actions(*requests), home.ActionAttach) {
+			t.Errorf("%v exited %d: %q %q", args, code, out, errOut)
+		}
+		socket, _ = remoteService(t, []string{firstRunning}, harness.RemoteStatus{State: harness.RemoteSignIn})
+		code, _, errOut = runCLI(append(args, "--remote", testSocketFlag, socket)...)
+		if code != 1 || !strings.Contains(errOut, "is running") || !strings.Contains(errOut, "sproozi attach ") {
+			t.Errorf("%v before a sign-in exited %d: %q", args, code, errOut)
+		}
+	}
+	for want, args := range map[string][]string{
+		"with --json, start the session with --detach": {cmdRun, "--remote", "--json"},
+		"a task runs unattended":                       {cmdRun, "--cluster", "--repository", "r", "--task", "x", "--remote"},
+	} {
+		if code, _, errOut := runCLI(args...); code != 2 || !strings.Contains(errOut, want) {
+			t.Errorf("%v exited %d: %s", args, code, errOut)
+		}
+	}
+}
+
+func TestRemoteOfAClusterSession(t *testing.T) {
+	quickRemoteControl(t)
+	view := interactiveView(phaseRunning)
+	view.Harness = harness.NativeClaude
+	f := serveFakeExecutor(t, view)
+	answer := func(status harness.RemoteStatus) func(http.ResponseWriter) {
+		data, _ := json.Marshal(status)
+		return answerStatus(http.StatusOK, string(data))
+	}
+	on := harness.RemoteStatus{State: harness.RemoteOn, Link: testRemoteLink}
+	for _, args := range [][]string{{cmdRemote, "--cluster"}, {cmdRemote, remoteTestID, "--cluster"},
+		{cmdRun, "--cluster", "--repository", "sproozi", "--remote"}, {cmdResume, remoteTestID, "--cluster", "--remote"}} {
+		f.reply(profile.ActionRemoteOn, answer(harness.RemoteStatus{State: harness.RemoteConnecting}))
+		f.reply(profile.ActionRemoteOn, answer(on))
+		code, out, errOut := runCLI(args...)
+		if code != 0 || !strings.Contains(out, testRemoteLink) ||
+			!strings.Contains(out, "sproozi attach "+shortID(remoteTestID)+" --cluster") {
+			t.Errorf("%v exited %d: %q %q", args, code, out, errOut)
+		}
+	}
+	if len(f.recorded("attach")) != 0 {
+		t.Error("a terminal was attached")
+	}
+	f.reply(profile.ActionRemoteOn, answer(harness.RemoteUnoffered(harness.RemoteReasonNotOffered)))
+	if code, _, errOut := runCLI(cmdRemote, remoteTestID, "--cluster"); code != 1 ||
+		!strings.Contains(errOut, "this cluster doesn't offer remote control") {
+		t.Errorf("not offered exited %d: %s", code, errOut)
+	}
+	// An address that isn't the vendor's never reaches the person.
+	f.reply(profile.ActionRemoteOn, answer(harness.RemoteStatus{State: harness.RemoteOn, Link: "https://evil.example/code/session_a"}))
+	if code, out, errOut := runCLI(cmdRemote, remoteTestID, "--cluster"); code == 0 || strings.Contains(out+errOut, "evil.example") {
+		t.Errorf("a foreign address exited %d: %s%s", code, out, errOut)
+	}
+	f.reply(profile.ActionRemoteOff, answer(harness.RemoteStatus{State: harness.RemoteOff}))
+	if code, out, errOut := runCLI(cmdRemote, remoteTestID, "--cluster", "--off"); code != 0 || !strings.Contains(out, "is off") {
+		t.Errorf("--off exited %d: %s%s", code, out, errOut)
+	}
+}
+
+// Every row of the code is as wide as the others and sets its own colors.
+func TestQRCodeIsSquareAndIgnoresTheTheme(t *testing.T) {
+	var out bytes.Buffer
+	if err := printQR(&out, testRemoteLink); err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	for i, row := range rows {
+		cells := strings.Count(row, ";107m") + strings.Count(row, ";40m")
+		if cells < 2*len(rows)-1 || cells > 2*len(rows) || !strings.HasSuffix(row, "\x1b[0m") {
+			t.Fatalf("row %d has %d cells of %d rows", i, cells, len(rows))
+		}
+	}
+}
