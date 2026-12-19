@@ -20,9 +20,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -50,10 +53,13 @@ const (
 	// queuedPollInterval is the fallback re-check for a run left Queued. Runs
 	// going terminal or deleted and policy changes wake queued runs sooner.
 	queuedPollInterval = 10 * time.Second
-	// quotaRetryMin and quotaRetryMax bound the retry after a ResourceQuota
-	// rejects a sandbox Pod.
-	quotaRetryMin = 5 * time.Second
-	quotaRetryMax = time.Minute
+	// sandboxRetryMin and sandboxRetryMax bound the retry of a run whose
+	// sandbox Pod could not be created.
+	sandboxRetryMin = 5 * time.Second
+	sandboxRetryMax = time.Minute
+	// maxConditionMessage is the API's limit on a condition message. A status
+	// write with a longer one is refused, which would hide the cause.
+	maxConditionMessage = 32768
 	// waitingForCapReason marks a Queued run held back by a cap.
 	waitingForCapReason = "WaitingForConcurrencyCap"
 	// policyChangedReason fails an active run whose template now names a
@@ -64,6 +70,9 @@ const (
 	// quotaExceededReason marks an active run whose sandbox Pod a
 	// ResourceQuota rejected.
 	quotaExceededReason = "QuotaExceeded"
+	// sandboxNotCreatedReason marks an active run whose sandbox Pod could not
+	// be created for a cause that may clear.
+	sandboxNotCreatedReason = "SandboxNotCreated"
 	// readyCondition is the AgentRun condition type that carries phase reasons.
 	readyCondition            = "Ready"
 	agentRunFinalizer         = "sproozi.com/agentrun-cleanup"
@@ -440,10 +449,10 @@ func (r *AgentRunReconciler) handleAdmitted(ctx context.Context, run *sprooziv1a
 	if run.Status.Identity.ServiceAccountName == "" {
 		saName, err := k8sresources.EnsureServiceAccount(ctx, r.Client, run)
 		if err != nil {
-			return ctrl.Result{}, err
+			return r.waitForSandbox(ctx, run, err, admitted.deadline)
 		}
 		if err := k8sresources.EnsureNetworkPolicy(ctx, r.Client, run, admitted.policy); err != nil {
-			return ctrl.Result{}, err
+			return r.waitForSandbox(ctx, run, err, admitted.deadline)
 		}
 
 		run.Status.Identity = sprooziv1alpha1.AgentRunIdentity{
@@ -470,6 +479,9 @@ func (r *AgentRunReconciler) handleRunning(ctx context.Context, run *sprooziv1al
 
 	if run.Status.Identity.ServiceAccountName != "" {
 		if err := k8sresources.EnsureNetworkPolicy(ctx, r.Client, run, admitted.policy); err != nil {
+			if run.Status.Identity.SandboxName == "" {
+				return r.waitForSandbox(ctx, run, err, admitted.deadline)
+			}
 			return ctrl.Result{}, err
 		}
 	}
@@ -481,8 +493,8 @@ func (r *AgentRunReconciler) handleRunning(ctx context.Context, run *sprooziv1al
 		logger.Info("Skipped sandbox Pod for ended AgentRun", "name", run.Name)
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
-	if k8sresources.IsQuotaExceeded(err) {
-		return r.waitForQuota(ctx, run, err, admitted.deadline)
+	if err != nil && sandboxName == "" {
+		return r.waitForSandbox(ctx, run, err, admitted.deadline)
 	}
 	if err != nil {
 		return ctrl.Result{}, err
@@ -525,32 +537,71 @@ func (r *AgentRunReconciler) failInvalidRuntime(ctx context.Context, run *sprooz
 		k8sresources.RuntimeInvalidMessage(rt, err))
 }
 
-// waitForQuota keeps a run whose sandbox Pod a ResourceQuota rejected active,
-// with Ready reason QuotaExceeded, and retries with a backoff that grows with
-// the time since the first rejection. The condition is written only when it
-// first appears, so the write does not trigger a reconcile per retry. The
-// run's deadline still applies on each reconcile.
-func (r *AgentRunReconciler) waitForQuota(ctx context.Context, run *sprooziv1alpha1.AgentRun, quotaErr error, limit deadline.Deadline) (ctrl.Result, error) {
+// waitForSandbox keeps a run whose sandbox Pod could not be created active,
+// with Ready False and cause in its message, and retries with a backoff that
+// grows with the time since the first failure. Reason QuotaExceeded is a
+// ResourceQuota's rejection and SandboxNotCreated any other cause that may
+// clear. The condition is written only when the reason or message changes, and
+// onlyWaitChanged keeps that write from waking the run ahead of its backoff.
+// The run's deadline still applies on each reconcile.
+func (r *AgentRunReconciler) waitForSandbox(ctx context.Context, run *sprooziv1alpha1.AgentRun, cause error, limit deadline.Deadline) (ctrl.Result, error) {
+	reason, message := sandboxNotCreatedReason, fmt.Sprintf("The sandbox Pod could not be created; retrying until it is or the run ends: %v", cause)
+	if k8sresources.IsQuotaExceeded(cause) {
+		reason, message = quotaExceededReason, fmt.Sprintf("A ResourceQuota rejected the sandbox Pod; retrying until it fits or the run ends: %v", cause)
+	}
+	message = boundedMessage(message)
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, readyCondition)
-	if ready == nil || ready.Reason != quotaExceededReason {
-		log.FromContext(ctx).Info("ResourceQuota rejected sandbox Pod", "name", run.Name, "error", quotaErr.Error())
+	if ready == nil || ready.Reason != reason || ready.Message != message {
+		log.FromContext(ctx).Info("Could not create sandbox Pod", "name", run.Name, "reason", reason, "error", cause.Error())
 		apimeta.SetStatusCondition(&run.Status.Conditions, metav1.Condition{
 			Type:               readyCondition,
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: run.Generation,
-			Reason:             quotaExceededReason,
-			Message:            fmt.Sprintf("A ResourceQuota rejected the sandbox Pod; retrying until it fits or the run ends: %v", quotaErr),
+			Reason:             reason,
+			Message:            message,
 		})
 		if err := r.Status().Update(ctx, run); err != nil {
 			return ctrl.Result{}, err
 		}
 		ready = apimeta.FindStatusCondition(run.Status.Conditions, readyCondition)
 	}
-	wait := min(max(time.Since(ready.LastTransitionTime.Time), quotaRetryMin), quotaRetryMax)
+	wait := min(max(time.Since(ready.LastTransitionTime.Time), sandboxRetryMin), sandboxRetryMax)
 	if left, ok := limit.Remaining(time.Now()); ok {
 		wait = min(wait, max(left, time.Second))
 	}
 	return ctrl.Result{RequeueAfter: wait}, nil
+}
+
+// waitsForSandbox reports whether ready is a condition waitForSandbox wrote.
+func waitsForSandbox(ready *metav1.Condition) bool {
+	return ready != nil && (ready.Reason == quotaExceededReason || ready.Reason == sandboxNotCreatedReason)
+}
+
+// onlyWaitChanged reports whether an update changed nothing but why a run waits
+// for its sandbox Pod. Only waitForSandbox writes such an update, and it has
+// already scheduled the retry. An error text can differ on every attempt, such
+// as a lookup's source port, so waking the run for it would retry without pause.
+func onlyWaitChanged(before, after *sprooziv1alpha1.AgentRun) bool {
+	was := apimeta.FindStatusCondition(before.Status.Conditions, readyCondition)
+	is := apimeta.FindStatusCondition(after.Status.Conditions, readyCondition)
+	if !waitsForSandbox(was) || !waitsForSandbox(is) || *was == *is {
+		return false
+	}
+	before, after = before.DeepCopy(), after.DeepCopy()
+	for _, run := range []*sprooziv1alpha1.AgentRun{before, after} {
+		run.ResourceVersion, run.ManagedFields = "", nil
+		apimeta.RemoveStatusCondition(&run.Status.Conditions, readyCondition)
+	}
+	return apiequality.Semantic.DeepEqual(before, after)
+}
+
+// boundedMessage cuts message to what a condition can hold.
+func boundedMessage(message string) string {
+	if len(message) <= maxConditionMessage {
+		return message
+	}
+	const cut = "... (cut)"
+	return strings.ToValidUTF8(message[:maxConditionMessage-len(cut)], "") + cut
 }
 
 // handleTerminal revokes any provisioned identity resources and then deletes
@@ -777,7 +828,7 @@ func (r *AgentRunReconciler) transitionPhase(
 		Status:             condStatus,
 		ObservedGeneration: run.Generation,
 		Reason:             reason,
-		Message:            message,
+		Message:            boundedMessage(message),
 	})
 
 	if err := r.Status().Update(ctx, run); err != nil {
@@ -886,7 +937,9 @@ func (r *AgentRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			// correct against the live run list.
 			MaxConcurrentReconciles: 1,
 		}).
-		For(&sprooziv1alpha1.AgentRun{}).
+		For(&sprooziv1alpha1.AgentRun{}, builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+			return !onlyWaitChanged(e.ObjectOld.(*sprooziv1alpha1.AgentRun), e.ObjectNew.(*sprooziv1alpha1.AgentRun))
+		}})).
 		Watches(&sprooziv1alpha1.AgentRun{}, queuedOnRelease).
 		Watches(&sprooziv1alpha1.AgentPolicy{}, policyRuns).
 		Watches(&sprooziv1alpha1.AgentTemplate{}, templateRuns).

@@ -101,8 +101,9 @@ type SandboxClient interface {
 	// Ensure creates the Sandbox Pod if it does not already exist. Idempotent.
 	// rt must already have passed ValidateRuntime.
 	// Returns the sandbox name (always RunName(run.UID)). An error wrapping
-	// ErrInvalidRuntime means the API server refused the Pod itself, which
-	// ValidateRuntime cannot always foresee: Pod Security or API validation.
+	// ErrInvalidRuntime means the API server refused the Pod, or its login
+	// claim, for what it asks for, which ValidateRuntime cannot always
+	// foresee. Any other error may clear, so the caller retries.
 	Ensure(ctx context.Context, run *sprooziv1alpha1.AgentRun, rt *sprooziv1alpha1.AgentRuntime) (string, error)
 
 	// GetStatus returns the current lifecycle status of the named Sandbox.
@@ -132,14 +133,51 @@ func IsQuotaExceeded(err error) bool {
 	return err != nil && apierrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota")
 }
 
-// isPodRefused reports whether the API server refused a Pod create because of
-// what the Pod asks for: it fails API validation, or the namespace's Pod
-// Security level forbids it. Neither clears until the runtime or the
-// namespace changes, so retrying would hold the run's place under its caps
-// for nothing. A quota rejection, an authorization failure or a server error
-// is not a refusal of the Pod and is retried.
-func isPodRefused(err error) bool {
-	return apierrors.IsInvalid(err) || apierrors.IsForbidden(err) && strings.Contains(err.Error(), "violates PodSecurity")
+// isRefused reports whether the API server refused a create because of what
+// the object asks for: it fails API validation, or admission denies it (Pod
+// Security, a missing RuntimeClass or PriorityClass, a LimitRange, a policy or
+// a webhook's denial). None of these clears until the runtime or the cluster's
+// configuration changes, so retrying would hold the run's place under its caps
+// for nothing. Every other error is retried, as is one whose class is unclear.
+func isRefused(err error) bool {
+	switch {
+	case apierrors.HasStatusCause(err, metav1.CauseTypeUnexpectedServerResponse):
+		// Not the API server's own answer, for example a proxy's.
+		return false
+	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
+		// A webhook that denies without a code is answered with 400.
+		return true
+	case apierrors.IsForbidden(err):
+		return !isAuthorizationDenial(err) && !isPassingDenial(err)
+	}
+	return false
+}
+
+// isAuthorizationDenial reports whether a Forbidden create is the caller's own
+// missing permission. Authorization runs before the body is read, so its
+// status names the resource but no object; an admission plugin's names the
+// object, and a webhook's denial has no details unless the webhook sets them.
+func isAuthorizationDenial(err error) bool {
+	status, ok := errors.AsType[*apierrors.StatusError](err)
+	if !ok {
+		return false
+	}
+	details := status.ErrStatus.Details
+	return details != nil && details.Kind != "" && details.Name == ""
+}
+
+// passingDenials are the texts of admission denials that say nothing about the
+// object and clear by themselves. Kubernetes gives them the same status reason
+// and details as a lasting denial, so only the text tells them apart.
+var passingDenials = []string{
+	"not yet ready to handle request",  // an admission plugin is still starting
+	"status unknown for quota",         // a new ResourceQuota is not yet counted
+	"error looking up service account", // the run's own ServiceAccount cannot be read
+}
+
+func isPassingDenial(err error) bool {
+	return IsQuotaExceeded(err) || apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause) ||
+		slices.ContainsFunc(passingDenials, func(text string) bool { return strings.Contains(err.Error(), text) })
 }
 
 // PodSandboxClient implements SandboxClient using a Kubernetes Pod.
@@ -252,7 +290,7 @@ func (p *PodSandboxClient) ensurePod(ctx context.Context, pod *corev1.Pod, rt *s
 		return "", err
 	}
 	if err := p.c.Create(ctx, pod); err != nil {
-		if isPodRefused(err) {
+		if isRefused(err) {
 			return "", fmt.Errorf("%w: the API server refused the sandbox Pod: %w", ErrInvalidRuntime, err)
 		}
 		if !apierrors.IsAlreadyExists(err) {
@@ -820,8 +858,12 @@ func (p *PodSandboxClient) ensureLoginClaim(ctx context.Context, pod *corev1.Pod
 	if claims.StorageClassName != "" {
 		claim.Spec.StorageClassName = &claims.StorageClassName
 	}
-	if err := p.c.Create(ctx, claim); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create login claim %s: %w", claim.Name, err)
+	err := p.c.Create(ctx, claim)
+	switch {
+	case err == nil, apierrors.IsAlreadyExists(err):
+		return nil
+	case isRefused(err):
+		return fmt.Errorf("%w: the API server refused the login claim %s: %w", ErrInvalidRuntime, claim.Name, err)
 	}
-	return nil
+	return fmt.Errorf("create login claim %s: %w", claim.Name, err)
 }
