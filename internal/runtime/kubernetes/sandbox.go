@@ -812,6 +812,9 @@ func requestsCapability(run *sprooziv1alpha1.AgentRun, capability sprooziv1alpha
 // signInVolume is the sandbox volume of a runtime's sign-in.
 const signInVolume = "sign-in"
 
+// loginLabel marks every login claim.
+const loginLabel = "sproozi.com/login"
+
 // LoginNamespaceLabel records the namespace whose runtimes use a login claim.
 // Claims made before logins were separated by namespace lack it (ADR 0084).
 const LoginNamespaceLabel = "sproozi.com/login-namespace"
@@ -834,8 +837,11 @@ func signInPrefix(rt *sprooziv1alpha1.AgentRuntime) string {
 
 // ensureLoginClaim creates the claim of the Pod's login when it is missing.
 // The claim outlives every run, so a later session of the login signs in with
-// what an earlier one stored; an existing claim is used as it is. Only the
-// controller writes in the sandbox namespace (ADR 0092).
+// what an earlier one stored; an existing claim is used as it is. Admission
+// answers a create before the API server sees that the claim exists, so a
+// used-up quota or a LimitRange refuses it even then: after any failure the
+// claim is read, and used if it is there. Only the controller writes in the
+// sandbox namespace (ADR 0092).
 func (p *PodSandboxClient) ensureLoginClaim(ctx context.Context, pod *corev1.Pod, rt *sprooziv1alpha1.AgentRuntime) error {
 	i := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
 		return v.Name == signInVolume && v.PersistentVolumeClaim != nil
@@ -851,7 +857,7 @@ func (p *PodSandboxClient) ensureLoginClaim(ctx context.Context, pod *corev1.Pod
 	}
 	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: pod.Namespace,
 		Name:   pod.Spec.Volumes[i].PersistentVolumeClaim.ClaimName,
-		Labels: map[string]string{"app.kubernetes.io/managed-by": "sproozi", "sproozi.com/login": "true", LoginNamespaceLabel: rt.Namespace}},
+		Labels: map[string]string{"app.kubernetes.io/managed-by": "sproozi", loginLabel: "true", LoginNamespaceLabel: rt.Namespace}},
 		Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{mode},
 			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{
 				corev1.ResourceStorage: resource.MustParse("16Mi")}}}}
@@ -860,10 +866,23 @@ func (p *PodSandboxClient) ensureLoginClaim(ctx context.Context, pod *corev1.Pod
 	}
 	err := p.c.Create(ctx, claim)
 	switch {
-	case err == nil, apierrors.IsAlreadyExists(err):
+	case err == nil, apierrors.IsAlreadyExists(err), p.hasLoginClaim(ctx, claim):
 		return nil
 	case isRefused(err):
 		return fmt.Errorf("%w: the API server refused the login claim %s: %w", ErrInvalidRuntime, claim.Name, err)
 	}
 	return fmt.Errorf("create login claim %s: %w", claim.Name, err)
+}
+
+// hasLoginClaim reports whether the login already has the claim that wanted
+// would create: one with the login's labels that is not being deleted. A read
+// that fails, for want of permission included, finds none, so the caller
+// reports why the create failed.
+func (p *PodSandboxClient) hasLoginClaim(ctx context.Context, wanted *corev1.PersistentVolumeClaim) bool {
+	var existing corev1.PersistentVolumeClaim
+	if err := p.live.Get(ctx, client.ObjectKeyFromObject(wanted), &existing); err != nil {
+		return false
+	}
+	return existing.DeletionTimestamp.IsZero() && existing.Labels[loginLabel] == "true" &&
+		existing.Labels[LoginNamespaceLabel] == wanted.Labels[LoginNamespaceLabel]
 }

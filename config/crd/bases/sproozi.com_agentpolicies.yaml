@@ -14,7 +14,18 @@ spec:
     singular: agentpolicy
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.maxActiveRuns
+      name: Max Active
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - jsonPath: .spec.allowedCapabilities
+      name: Capabilities
+      priority: 1
+      type: string
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: AgentPolicy is the Schema for the agentpolicies API
@@ -343,3 +354,4 @@ spec:
         type: object
     served: true
     storage: true
+    subresources: {}

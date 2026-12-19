@@ -378,6 +378,8 @@ type EphemeralWorkspaceSpec struct {
 }
 
 // +kubebuilder:object:root=true
+// +kubebuilder:printcolumn:name="Harness",type=string,JSONPath=`.spec.clientConfig.harness`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // AgentRuntime is the Schema for the agentruntimes API
 type AgentRuntime struct {

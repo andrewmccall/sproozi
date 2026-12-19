@@ -789,7 +789,9 @@ The installed controller-manager reads ConfigMaps across the cluster, for
 managed-session registrations. It reads, watches, creates and deletes Pods,
 ServiceAccounts, NetworkPolicies and contract ConfigMaps only in
 `sproozi-agents`, through the Role in `config/agent-rbac`, and it cannot write
-ConfigMaps in `sproozi-system`, where the gateway's configuration lives. It cannot read Secrets through the API, but a Pod it
+ConfigMaps in `sproozi-system`, where the gateway's configuration lives. In
+`sproozi-agents` it also creates login claims and reads those objects, not the
+files in them. It cannot read Secrets through the API, but a Pod it
 creates can mount any Secret in `sproozi-agents`, so keep Secrets out of that
 namespace except the harness sign-in Secrets and claims that AgentRuntimes name
 in `clientConfig.signIn`. Every run of such a runtime receives that sign-in, and

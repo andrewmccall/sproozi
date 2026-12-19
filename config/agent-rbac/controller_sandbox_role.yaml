@@ -26,12 +26,14 @@ rules:
   - create
   - delete
 # Each named login's claim is created on first use and outlives every run;
-# an existing claim is used as it is.
+# an existing claim is used as it is. Admission can refuse a create although
+# the claim exists, and get is how the controller then finds it.
 - apiGroups:
   - ""
   resources:
   - persistentvolumeclaims
   verbs:
+  - get
   - create
 - apiGroups:
   - networking.k8s.io

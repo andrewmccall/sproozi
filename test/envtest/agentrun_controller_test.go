@@ -586,3 +586,99 @@ func TestAgentRunControllerFailsRunWhosePodTheAPIServerRefuses(t *testing.T) {
 		t.Fatalf("Ready condition = %#v, want RuntimeInvalid naming the refused sizeLimit", ready)
 	}
 }
+
+// A run that asks for a capability with an empty scope fails at admission and
+// says which field is empty. A run admitted before its scope was emptied, as
+// one admitted by an older release is, keeps running: its other capabilities
+// still work.
+func TestAgentRunControllerDeniesEmptyScopesOnlyToNewRuns(t *testing.T) {
+	const github, egress = sprooziv1alpha1.CapabilityGitHubPullRequest, sprooziv1alpha1.CapabilityNetworkEgress
+	c, ctx, ns := startAgentRunController(t)
+	g := gomega.NewGomegaWithT(t)
+	createControllerFixtures(t, c, ctx, ns)
+	editPolicy := func(edit func(*sprooziv1alpha1.AgentPolicySpec)) {
+		t.Helper()
+		g.Eventually(func() error {
+			var pol sprooziv1alpha1.AgentPolicy
+			if err := testClient.Get(ctx, client.ObjectKey{Name: testPolicyName, Namespace: ns}, &pol); err != nil {
+				return err
+			}
+			edit(&pol.Spec)
+			return testClient.Update(ctx, &pol)
+		}, controllerTimeout, pollInterval).Should(gomega.Succeed())
+	}
+	editTemplate := func(profiles ...string) {
+		t.Helper()
+		g.Eventually(func() error {
+			tmpl := validAgentTemplate(ns)
+			if err := testClient.Get(ctx, client.ObjectKeyFromObject(tmpl), tmpl); err != nil {
+				return err
+			}
+			tmpl.Spec.EgressProfiles = profiles
+			return testClient.Update(ctx, tmpl)
+		}, controllerTimeout, pollInterval).Should(gomega.Succeed())
+	}
+	editPolicy(func(spec *sprooziv1alpha1.AgentPolicySpec) {
+		spec.AllowedCapabilities = append(spec.AllowedCapabilities, github, egress)
+	})
+
+	active := validAgentRun("active", ns)
+	active.Spec.Capabilities = append(active.Spec.Capabilities, github, egress)
+	// The manager's cache may not yet hold the edited policy.
+	g.Eventually(func() int {
+		var pol sprooziv1alpha1.AgentPolicy
+		if err := c.Get(ctx, client.ObjectKey{Name: testPolicyName, Namespace: ns}, &pol); err != nil {
+			return 0
+		}
+		return len(pol.Spec.AllowedCapabilities)
+	}, controllerTimeout, pollInterval).Should(gomega.Equal(3))
+	createRun(t, c, ctx, active)
+	hasPod := func() string {
+		live, _ := readyCondition(t, ctx, active)
+		return live.Status.Identity.SandboxName
+	}
+	g.Eventually(hasPod, controllerTimeout, pollInterval).ShouldNot(gomega.BeEmpty())
+
+	editPolicy(func(spec *sprooziv1alpha1.AgentPolicySpec) { spec.GitHubPullRequest.Repositories = []string{} })
+	editTemplate([]string{}...)
+	g.Eventually(func() int {
+		tmpl := validAgentTemplate(ns)
+		if err := c.Get(ctx, client.ObjectKeyFromObject(tmpl), tmpl); err != nil {
+			return -1
+		}
+		return len(tmpl.Spec.EgressProfiles)
+	}, controllerTimeout, pollInterval).Should(gomega.BeZero())
+
+	for capability, want := range map[sprooziv1alpha1.CapabilityKind][2]string{
+		github: {"GitHubScopeInvalid", "githubPullRequest.repositories in the policy"},
+		egress: {"EgressScopeInvalid", "egressProfiles in the template"},
+	} {
+		run := validAgentRun(strings.ReplaceAll(strings.ReplaceAll(string(capability), ".", "-"), "_", "-"), ns)
+		run.Spec.Capabilities = append(run.Spec.Capabilities, capability)
+		createRun(t, c, ctx, run)
+		g.Eventually(func() sprooziv1alpha1.AgentRunPhase {
+			live, _ := readyCondition(t, ctx, run)
+			return live.Status.Phase
+		}, controllerTimeout, pollInterval).Should(
+			gomega.Equal(sprooziv1alpha1.AgentRunPhaseFailed), "a new run requesting %s", capability)
+		live, ready := readyCondition(t, ctx, run)
+		if ready.Reason != want[0] || !strings.Contains(ready.Message, want[1]) || live.Status.StartedAt != nil {
+			t.Errorf("new run requesting %s: started %v, Ready %s: %s; want %s naming %s, never admitted",
+				capability, live.Status.StartedAt, ready.Reason, ready.Message, want[0], want[1])
+		}
+	}
+	// Both edits are in the cache, so this reconcile judges the active run by them.
+	g.Eventually(func() error {
+		var live sprooziv1alpha1.AgentRun
+		if err := testClient.Get(ctx, client.ObjectKeyFromObject(active), &live); err != nil {
+			return err
+		}
+		live.Labels = map[string]string{"touched": "true"}
+		return testClient.Update(ctx, &live)
+	}, controllerTimeout, pollInterval).Should(gomega.Succeed())
+	g.Consistently(func() sprooziv1alpha1.AgentRunPhase {
+		live, _ := readyCondition(t, ctx, active)
+		return live.Status.Phase
+	}, capHoldDuration, pollInterval).Should(
+		gomega.Equal(sprooziv1alpha1.AgentRunPhaseRunning), "the run admitted before the edits")
+}

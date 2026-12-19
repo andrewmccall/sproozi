@@ -91,7 +91,7 @@ const (
 // +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=pods;serviceaccounts,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,namespace=sproozi-agents,resources=networkpolicies,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=configmaps,verbs=get;create;delete
-// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=persistentvolumeclaims,verbs=create
+// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=persistentvolumeclaims,verbs=get;create
 
 // Every sandbox object (Pods, ServiceAccounts, NetworkPolicies, contract
 // ConfigMaps and login claims) is in sproozi-agents, and cmd/main.go scopes
@@ -237,7 +237,11 @@ func (r *AgentRunReconciler) resolveAdmission(ctx context.Context, run *sprooziv
 		return nil, ctrl.Result{}, err
 	}
 
-	if denial := policy.Evaluate(pol.Spec, tmpl.Spec, run.Spec, rt.Spec); denial != nil {
+	evaluate := policy.Evaluate
+	if run.Status.Phase == sprooziv1alpha1.AgentRunPhaseQueued {
+		evaluate = policy.EvaluateNew
+	}
+	if denial := evaluate(pol.Spec, tmpl.Spec, run.Spec, rt.Spec); denial != nil {
 		logger.Info("Policy denied AgentRun", "name", run.Name, "phase", run.Status.Phase, "reason", denial.Reason)
 		_, err := r.transitionPhase(ctx, run, sprooziv1alpha1.AgentRunPhaseFailed, string(denial.Reason), denial.Message)
 		return nil, ctrl.Result{}, err

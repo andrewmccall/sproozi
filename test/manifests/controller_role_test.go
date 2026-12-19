@@ -108,8 +108,9 @@ func controllerNeeds() map[controllerGrant]bool {
 		append(informer, verbCreate, verbUpdate, verbDelete))
 	// Contracts, and the trust bundles a Pod mounts, read uncached.
 	add(agentsNamespace, "", []string{resourceConfigMaps}, []string{verbGet, verbCreate, verbDelete})
-	// A named login's claim is created on first use and outlives every run.
-	add(agentsNamespace, "", []string{"persistentvolumeclaims"}, []string{verbCreate})
+	// A named login's claim is created on first use and outlives every run. It
+	// is read, uncached and by name, only when its create is refused.
+	add(agentsNamespace, "", []string{"persistentvolumeclaims"}, []string{verbGet, verbCreate})
 	return needs
 }
 
