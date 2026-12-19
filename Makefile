@@ -169,7 +169,7 @@ verify-local-onboarding: ## Prove sproozi init, both harnesses, profile instruct
 	python3 hack/verify/local-onboarding.py $(if $(SIGN_IN),--sign-in)
 
 .PHONY: verify-session-deadline
-verify-session-deadline: ## Prove on this Docker engine that a deadline saves each stock client's files and conversation, idle, mid-turn and with the service away.
+verify-session-deadline: ## Prove on this Docker engine that a deadline, or quitting the agent, saves each stock client's files and conversation, idle, mid-turn and with the service away.
 	python3 hack/verify/session-deadline.py
 
 .PHONY: verify-kubernetes-release

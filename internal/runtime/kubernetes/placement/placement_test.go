@@ -289,10 +289,8 @@ type protocolExecutor struct {
 	// are not a checkpoint, as a captured state that does not validate.
 	captureErr      error
 	captureFailures int
-	// captureExit makes the capture helper end with that code;
-	// captureFrom runs the helper's capture on a fixture state instead.
+	// captureExit makes the capture helper end with that code.
 	captureExit    int
-	captureFrom    func(context.Context) ([]byte, error)
 	captureInvalid bool
 	captures       int
 	captureArgs    []string
@@ -375,16 +373,11 @@ func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, ar
 		if e.captureExit != 0 {
 			return true, exitStatus(e.captureExit)
 		}
-		if e.captureFrom != nil {
-			data, err := e.captureFrom(ctx)
-			if err != nil {
-				return true, exitStatus(checkpoint.CaptureExitCode(err))
-			}
-			_, err = output.Write(data)
-			return true, err
-		}
 		_, err := output.Write(e.data)
 		return true, err
+	case helperCaptureFiles:
+		// This fake has no files; helperCaptures answers with real ones.
+		return true, exitStatus(checkpoint.ExitStateRefused)
 	case helperFinish:
 		e.finishes++
 		if e.finishOutcome != nil {
@@ -1451,10 +1444,9 @@ func TestClaudePlacementRetainsKindPinAndUsesClaudeCheckpointHome(t *testing.T) 
 }
 
 // A stopped container never proves a completed Claude turn (ADR 0011), so a
-// resumed Claude visit whose container ended without the graceful
-// acknowledgement captures nothing: its stop keeps the checkpoint the visit
-// started from, as the Docker placement does (ADR 0038).
-func TestExitedClaudeVisitKeepsItsPreviousCheckpoint(t *testing.T) {
+// Claude visit whose container ended without the graceful acknowledgement is an
+// exit, whose work is captured as it was (ADR 0101).
+func TestExitedClaudeVisitIsCapturedAsItWas(t *testing.T) {
 	t.Parallel()
 	for _, lostReply := range []bool{false, true} {
 		name := "already-terminated"
@@ -1498,7 +1490,7 @@ func TestExitedClaudeVisitKeepsItsPreviousCheckpoint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(e.captureArgs) != 0 || stopped.Exit == nil || stopped.ThreadID != fixtureThread ||
+			if len(e.captureArgs) < 2 || e.captureArgs[1] != helperCaptureInterrupted || stopped.Exit == nil || stopped.ThreadID != fixtureThread ||
 				stopped.CheckpointDigest != l.CheckpointDigest || stopped.Receipt == nil ||
 				!bytes.Equal(stopped.Checkpoint, data) {
 				t.Fatalf("exited Claude visit: captured %v, stopped %+v", e.captureArgs, stopped)

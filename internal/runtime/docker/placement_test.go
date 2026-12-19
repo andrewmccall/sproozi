@@ -86,14 +86,12 @@ type fakeDocker struct {
 	// now is the engine's clock, the placement's, by which a checkpoint helper
 	// ends itself as the real one does.
 	now func() time.Time
-	// captureExit makes the capture helper end with that code;
-	// captureFrom runs the helper's capture on a fixture state instead.
+	// captureExit makes the capture helper end with that code.
 	captureExit int
 	// cliFails makes the docker CLI itself fail the capture with code 1.
 	cliFails bool
 	// failLogs makes reading a container\'s output fail.
 	failLogs                bool
-	captureFrom             func(context.Context) ([]byte, error)
 	failRemove              bool
 	rejectNativeActivation  bool
 	quiesceAcknowledgesOnly bool
@@ -354,14 +352,10 @@ func (f *fakeDocker) helperCommand(ctx context.Context, c *fakeContainer, args [
 		if f.captureExit != 0 {
 			return nil, true, exitCoded(f.captureExit)
 		}
-		if f.captureFrom != nil {
-			data, err := f.captureFrom(ctx)
-			if err != nil {
-				return nil, true, exitCoded(checkpoint.CaptureExitCode(err))
-			}
-			return data, true, nil
-		}
 		return f.capture, true, nil
+	case "capture-files":
+		// This fake has no files; helper answers with real ones.
+		return nil, true, exitCoded(checkpoint.ExitStateRefused)
 	case "finish":
 		return nil, true, f.finish(c)
 	}

@@ -359,11 +359,12 @@ lost:
 | `Lost       its work since the last save` | Nothing could be saved, as with a sandbox image from an earlier Sproozi. | `exit.lost` is `all` |
 
 The agent ends at the deadline, and the service on this machine, or the cluster
-executor, then has 5 minutes to save the work. If it can't, the session is
+executor, then has 5 minutes to save the work. Time this computer sleeps doesn't
+count, so a laptop that slept past the deadline saves the work when it wakes. If
+it can't, the session is
 `failed`, its message says the work since the last save is lost, and `resume`
 continues from that save. That happens when the service or the executor was down
-for all of that time, when this computer slept until more than 5 minutes after
-the deadline, or when the sandbox Pod was evicted or deleted first
+for all of that time, or when the sandbox Pod was evicted or deleted first
 ([ADR 0100](../adr/0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md)).
 
 A deadline can also pass before the session starts at its destination: a

@@ -73,9 +73,20 @@ write, so they always agree and a crash cannot hide a loss.
 
 **Docker holds the checkpoint helper for the same 5 minutes.** The helper ends
 itself at `session.SaveGrace` after the deadline, as on a cluster. The service's
-exit sweep saves the work in that time and repeats a save that fails. When the
-helper has ended first, the workspace it held is gone, and the session ends as an
-unsaved one does on a cluster: `failed`, with a message, and resumable from the
+exit sweep saves the work in that time and repeats a save that fails.
+
+The deadline is wall-clock time, but these 5 minutes count only while the
+computer is awake, from when the helper first sees their start on the wall clock.
+A laptop closed overnight still has all of them in the morning. The supervisor and
+the service stop the agent within seconds of waking, as before, and the gateway
+already refuses it. The helper uses the kernel's monotonic clock, which nothing in
+a sandbox can change, so the time stays fixed. The service counts the time it
+repeats a failed save for in the same way, from when it first finds that save due.
+A cluster is unaffected: its controller counts wall-clock time and deletes the
+Pod. The helper's command is unchanged, so an older helper keeps the wall clock.
+
+When the helper has ended first, the workspace it held is gone, and the session
+ends as an unsaved one does on a cluster: `failed`, with a message, and resumable from the
 last save. A helper that v0.3.2 or earlier created ends at the deadline itself.
 The placement accepts its command, so such a session ends the same way.
 
@@ -92,6 +103,8 @@ fail for a managed harness without either.
 - **Accept a cut turn only at a deadline that the placement's clock confirms.**
   The first version did. The clock protected nothing, because the helper marks a
   cut turn whatever the cause, and a person who quit during a turn lost it.
+- **Move the deadline by the time slept.** The deadline bounds the agent's access
+  and spending, so it stays wall-clock time.
 - **Only tell the person that quitting loses the work.** On their own machine it
   loses nothing.
 - **Write an end for the cut turn.** Sproozi would invent native records. The
@@ -105,9 +118,10 @@ fail for a managed harness without either.
   None of the three harnesses writes part of an answer.
 - A tool that was running is cut off; its files are saved in whatever state it
   left them.
-- A service that is down, or a computer that sleeps, from the deadline until more
-  than 5 minutes after it loses the work since the last save. The helper reads the
-  wall clock, so it ends when the computer wakes.
+- A service that is down for all of the 5 minutes loses the work since the last
+  save.
+- A service that restarts repeats a failed save for another 5 minutes. The helper
+  doesn't wait for it: without a helper, a repeat only ends the session.
 - A task's deadline still ends it with nothing to resume.
 - An agent that exits before its first prompt, as on an argument it rejects, also
   has its files captured. If that capture fails, the stop fails and is repeated.
@@ -137,9 +151,10 @@ both placements, and `TestAnUnreadableHomeIsNotNoConversation` a home that hides
 its conversation. `TestTheAgentCannotPutOffItsDeadline` fills a home with journals.
 `TestAVisitWhoseHelperEndedUnsavedEndsHonestly` covers the helper's end and
 `TestAFailedSaveAtTheDeadlineIsRepeated` the repeated save.
+`TestHeldCountsOnlyTimeAwake` steps the wall clock past the helper's time.
 `make verify-session-deadline` runs the stock clients past real deadlines on
 Docker, with the service running, with a save that fails, and with the service away for
-a while and too long.
+a while and too long, and quits them with their own commands in the middle of a turn.
 
 Implementation: [the rule](../../internal/session/kept.go),
 [capture](../../internal/checkpoint/artifact.go),
