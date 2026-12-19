@@ -87,11 +87,13 @@ in the container, and the background service, if it is running.
 
    ```sh
    sproozi images prepare
+   sproozi service start
    sproozi doctor
    ```
 
-The next session command starts the service from the new release. If you left it
-running, `sproozi images prepare` restarts it when it changes the image.
+`sproozi service start` runs the service from the new release. If you left the
+earlier one running, `sproozi images prepare` restarts it only when it changes
+the image.
 
 To upgrade without giving up your sessions, skip the first step. The new CLI
 keeps running them, and new ones, in the earlier image. `sproozi images prepare`
