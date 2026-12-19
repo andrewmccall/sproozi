@@ -182,6 +182,9 @@ func checkKeywords(s *jsonschema.Schema, draft07 bool, depth int) error {
 				"as in {\"allOf\": [{\"$ref\": ...}, {%q: ...}]}", keyword, keyword)
 		}
 	}
+	if err := ignoredKeyword(s, draft07); err != nil {
+		return err
+	}
 	for _, child := range schemaChildren(s) {
 		if err := checkKeywords(child, draft07, depth+1); err != nil {
 			return err
@@ -209,6 +212,41 @@ func unsupportedKeyword(s *jsonschema.Schema) string {
 	}
 	return ""
 }
+
+// ignoredKeyword refuses the first keyword in s that the validator skips in
+// the schema's dialect, so that its restriction is not lost, and names what
+// to write instead. Empty values restrict nothing and may stay.
+func ignoredKeyword(s *jsonschema.Schema, draft07 bool) error {
+	dialect := "draft 2020-12"
+	if draft07 {
+		dialect = "draft-07"
+	}
+	for _, k := range []struct {
+		ignored          bool
+		keyword, instead string
+	}{
+		{!draft07 && len(s.DependencyStrings)+len(s.DependencySchemas) != 0, "dependencies",
+			`use "dependentRequired" for lists of names and "dependentSchemas" for schemas`},
+		{!draft07 && len(s.ItemsArray) != 0, "items",
+			`write the list as "prefixItems", and "additionalItems" as "items"`},
+		{!draft07 && restricts(s.AdditionalItems), "additionalItems",
+			`use "items", which applies to the items after "prefixItems"`},
+		{draft07 && len(s.DependentRequired) != 0, "dependentRequired", `use "dependencies"`},
+		{draft07 && len(s.DependentSchemas) != 0, "dependentSchemas", `use "dependencies"`},
+		{draft07 && len(s.PrefixItems) != 0, "prefixItems",
+			`write the list as "items", and the schema for later items as "additionalItems"`},
+		{s.ContentEncoding != "", "contentEncoding", `use "pattern" to restrict the text`},
+		{s.ContentMediaType != "", "contentMediaType", `use "pattern" to restrict the text`},
+	} {
+		if k.ignored {
+			return fmt.Errorf("MCP schema restriction %q has no effect in %s; %s", k.keyword, dialect, k.instead)
+		}
+	}
+	return nil
+}
+
+// restricts reports whether s is present and more than true or {}.
+func restricts(s *jsonschema.Schema) bool { return s != nil && !reflect.ValueOf(*s).IsZero() }
 
 // besideRef names the first keyword in s that restricts a value beside
 // "$ref". Draft-07 ignores it, so the restriction would be lost. Annotations,
