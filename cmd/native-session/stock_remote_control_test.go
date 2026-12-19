@@ -59,6 +59,10 @@ type vendorFixture struct {
 	streams atomic.Int32
 	events  chan string
 	release chan struct{}
+	// silent leaves the request for the account's profile without an answer.
+	silent atomic.Bool
+	// login is the next visit's login sync; nil starts it without a store.
+	login *loginSync
 }
 
 func (v *vendorFixture) note(list *[]string, text string) {
@@ -109,6 +113,8 @@ func (v *vendorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"expires_in": 28800, "scope": strings.Join(vendorScopes, " "), "token_type": "Bearer",
 			"account":      map[string]any{"uuid": account, "email_address": "fixture@example.invalid"},
 			"organization": map[string]any{"uuid": organization, stockName: "Fixture"}})
+	case path == "/api/oauth/profile" && v.silent.Load():
+		<-r.Context().Done()
 	case path == "/api/oauth/profile":
 		answer(200, map[string]any{
 			"account": map[string]any{"uuid": account, "email": "fixture@example.invalid", "full_name": "Fixture",
@@ -354,12 +360,19 @@ func remoteVisit(t *testing.T, v *vendorFixture, home, thread string, signedIn b
 			go s.handle(conn)
 		}
 	}()
+	if v.login != nil {
+		if err = v.login.begin(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	args, env, err := prepareClaudeLaunch(c, "", []string{"HOME=" + agentHome, "PATH=" + os.Getenv("PATH"),
 		"TERM=xterm-256color", "LANG=C.UTF-8", "HTTPS_PROXY=" + proxy, "NODE_EXTRA_CA_CERTS=" + authority,
 		"SSL_CERT_FILE=" + authority})
 	if err != nil {
 		t.Fatal(err)
 	}
+	v.login.settled()
+	t.Cleanup(v.login.stop)
 	native, err := nativepty.Start(nativepty.Launch{Executable: binary, Args: args, Dir: workspace, Env: env,
 		Size: nativepty.Size{Rows: 45, Columns: 150}})
 	if err != nil {
@@ -585,6 +598,59 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 			t.Fatal("a session that is off reached the vendor")
 		}
 	})
+}
+
+// A session that starts with a login stored by another one has the account's
+// record too, and connects even while the vendor doesn't answer for the
+// profile. With the login alone the client doesn't know its own command.
+func TestStockClaudeRemoteControlWithAStoredLogin(t *testing.T) {
+	stockClients(t)
+	if _, err := os.Stat("/usr/local/bin/native-session"); err != nil {
+		t.Skip("no native-session for the launch's hooks: run in the agent image")
+	}
+	store := testutil.PrivateDir(t)
+	start := func(t *testing.T, silent bool) (*vendorFixture, stockVisit) {
+		t.Helper()
+		v := &vendorFixture{events: make(chan string, 4), release: make(chan struct{})}
+		v.silent.Store(silent)
+		home := testutil.PrivateDir(t)
+		h, _ := harness.Managed(harness.NativeClaude)
+		item := h.SignInItems[0]
+		v.login = &loginSync{stored: filepath.Join(store, h.SignInFile), native: filepath.Join(home, h.SignInFile),
+			items: []*sharedItem{{SignInItem: item, stored: filepath.Join(store, item.Store),
+				native: filepath.Join(home, item.File)}},
+			quit: make(chan struct{}), stopped: make(chan struct{})}
+		// The first session signs in itself; the others get its login.
+		_, err := os.Stat(v.login.stored)
+		visit := remoteVisit(t, v, home, "", err != nil)
+		waitQuiet(t, visit.s.native)
+		v.on.Store(true)
+		return v, visit
+	}
+	_, _ = start(t, false)
+	account := filepath.Join(store, "account.json")
+	eventually(t, "the stored account", func() bool { return strings.Contains(stockFile(account), "accountUuid") })
+	t.Logf("stored %s", stockFile(account))
+	t.Run("with the record", func(t *testing.T) {
+		_, visit := start(t, true)
+		visit.awaitRemote(t, harness.RemoteOn)
+	})
+	t.Run("with the login alone", func(t *testing.T) {
+		if err := os.Remove(account); err != nil {
+			t.Fatal(err)
+		}
+		_, visit := start(t, true)
+		if testutil.Eventually(5*remoteKeyWait, func() bool {
+			return visit.s.remoteOn().Remote.State == harness.RemoteOn
+		}) {
+			t.Fatal("connected without an account: the record may no longer be needed")
+		}
+	})
+}
+
+func stockFile(name string) string {
+	data, _ := os.ReadFile(name)
+	return string(data)
 }
 
 func halfTypedCommandComesBack(t *testing.T) {

@@ -54,7 +54,11 @@ type loginSync struct {
 	// fields are the members of the harness's login file that hold its
 	// sign-in, the registry's SignInFields; nil when the whole file does.
 	fields []string
-	mu     sync.Mutex
+	// items are what else makes the sign-in complete, shared once sharing is
+	// set: the launch writes the harness's files first.
+	items   []*sharedItem
+	sharing bool
+	mu      sync.Mutex
 	// agreed is the content both sides last held, once known.
 	agreed []byte
 	known  bool
@@ -254,7 +258,7 @@ func startLoginSync(c config) (*loginSync, error) {
 		return nil, nil
 	}
 	h, _ := harness.Managed(c.Harness)
-	l := &loginSync{stored: stored, native: native, fields: h.SignInFields,
+	l := &loginSync{stored: stored, native: native, fields: h.SignInFields, items: sharedItems(c, h),
 		quit: make(chan struct{}), stopped: make(chan struct{})}
 	if err := l.begin(); err != nil {
 		return nil, err
@@ -272,7 +276,8 @@ func startLoginSync(c config) (*loginSync, error) {
 // sign-in, still replaces the store. With a whole or empty store at the
 // start nothing changes: the start-up write is shared as before. settled
 // then starts the periodic sync, so no periodic sync runs before it, however
-// long the start-up writes take. A nil sync does nothing.
+// long the start-up writes take. Before that it gives the harness the items
+// its store holds. A nil sync does nothing.
 func (l *loginSync) settled() {
 	if l == nil {
 		return
@@ -285,7 +290,12 @@ func (l *loginSync) settled() {
 			}
 		}
 	}
+	l.sharing = true
 	l.mu.Unlock()
+	if len(l.items) != 0 {
+		// The periodic sync repeats and reports one that fails.
+		_ = l.sync()
+	}
 	l.started.Do(func() { go l.run() })
 }
 
@@ -493,7 +503,7 @@ func (l *loginSync) exchange(ctx context.Context, native, login []byte, changed 
 	// than the sign-in gives up only the sign-in; the next write drops the
 	// rest.
 	stored, whole := l.signIn(data)
-	unfinished := !whole
+	unfinished, replaced := !whole, false
 	if !changed && l.known && whole && stored == nil && l.agreed != nil {
 		l.storeOut++
 	} else {
@@ -526,9 +536,13 @@ func (l *loginSync) exchange(ctx context.Context, native, login []byte, changed 
 		if err = writeLogin(l.native, file); err != nil {
 			return err
 		}
+		replaced = l.known
 		l.agreed = stored
 	}
 	l.known = true
+	if store != nil {
+		l.shareItems(ctx, replaced)
+	}
 	return nil
 }
 

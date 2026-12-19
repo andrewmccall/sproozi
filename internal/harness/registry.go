@@ -58,6 +58,8 @@ type Harness struct {
 	// store and come back from it; the rest of the file stays in its
 	// session. Empty means the whole file is the sign-in.
 	SignInFields []string
+	// SignInItems are what else a complete sign-in needs, beside SignInFile.
+	SignInItems []SignInItem
 	// SignInProvider is the model provider a gateway-held sign-in token or
 	// the harness's own sign-in reaches, when it isn't Protocol's: Copilot
 	// calls OpenAI with an API key but GitHub's Copilot service when signed
@@ -269,7 +271,9 @@ var registry = []Harness{
 		},
 		MCP: MCPFormat{File: "codex-mcp.toml"}, Loader: NativeMCP},
 	{Selector: string(NativeClaude), Native: NativeClaude, NativeDirectory: "claude", Protocol: ProtocolAnthropic,
-		SignInFile:  ".credentials.json",
+		SignInFile: ".credentials.json",
+		SignInItems: []SignInItem{{Store: "account.json", File: ".claude.json", Member: "oauthAccount",
+			Clean: cleanClaudeAccount}},
 		DisplayName: "Claude Code", Product: "Anthropic Claude Code", Executable: "/usr/local/bin/claude", InstructionsFile: "CLAUDE.md",
 		KeyEnv: nativeAnthropicKey, RefusedFlags: claudeControlled, RemoteExecutor: true, TakesTask: true,
 		ModelFlag: modelFlag,
