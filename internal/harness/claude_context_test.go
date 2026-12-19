@@ -3,6 +3,7 @@ package harness
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 
@@ -27,7 +28,7 @@ func contextClaudeState(t *testing.T) ClaudeState {
 
 func TestClaudeContextRecordsPreserveSelectedAssistantLeaf(t *testing.T) {
 	state := contextClaudeState(t)
-	leaf, err := ClaudeTranscriptLeaf(state, 1<<20)
+	leaf, err := claudeLeaf(state, 1<<20)
 	if err != nil || leaf != "4bbd9195-8dac-47c9-b201-fabb1d4f24bd" {
 		t.Fatalf("native context changed assistant leaf: %q %v", leaf, err)
 	}
@@ -56,7 +57,7 @@ func TestClaudeContextCannotReplaceConversationOrTools(t *testing.T) {
 				t.Fatal("fixture mutation did not match")
 			}
 			state.Transcript = changed
-			if _, err := ClaudeTranscriptLeaf(state, 1<<20); err == nil {
+			if _, err := claudeLeaf(state, 1<<20); err == nil {
 				t.Fatal("invalid native context accepted")
 			}
 		})
@@ -81,12 +82,12 @@ func resumedContextClaudeState(t *testing.T) ClaudeState {
 
 func TestClaudeResumedContextAndRequestCachesPreserveBashLeaf(t *testing.T) {
 	state := resumedContextClaudeState(t)
-	leaf, err := ClaudeTranscriptLeaf(state, 1<<20)
+	leaf, err := claudeLeaf(state, 1<<20)
 	if err != nil || leaf != "be2e538e-cdc0-4111-81bb-eee6623e4f44" {
 		t.Fatalf("resumed context changed leaf: %q %v", leaf, err)
 	}
 	state.Transcript = bytes.Replace(state.Transcript, []byte(`"shapeHash":"8065563435538d9e5c31cd0fda1df216805524b03bfc9feaae70b6fce2445715"`), []byte(`"shapeHash":"invalid"`), 1)
-	if _, err = ClaudeTranscriptLeaf(state, 1<<20); err == nil {
+	if _, err = claudeLeaf(state, 1<<20); err == nil {
 		t.Fatal("malformed request cache accepted")
 	}
 }
@@ -135,7 +136,7 @@ func TestClaudeCachedToolResultCannotResolvePrimaryCall(t *testing.T) {
 	}
 	state.Transcript = append(append(append(prefix, cached...), '\n'), final...)
 	state.Transcript = append(state.Transcript, '\n')
-	if _, err = ClaudeTranscriptLeaf(state, 1<<20); err == nil || err.Error() != "claude transcript has no settled final assistant leaf" {
+	if _, err = claudeLeaf(state, 1<<20); !errors.Is(err, errClaudeUnsettled) {
 		t.Fatalf("cached tool result changed primary completion: %v", err)
 	}
 }
@@ -149,7 +150,7 @@ func TestClaudeSkillListingIsContext(t *testing.T) {
 		t.Fatal("fixture mutation did not match")
 	}
 	state.Transcript = changed
-	if leaf, err := ClaudeTranscriptLeaf(state, 1<<20); err != nil || leaf != "4bbd9195-8dac-47c9-b201-fabb1d4f24bd" {
+	if leaf, err := claudeLeaf(state, 1<<20); err != nil || leaf != "4bbd9195-8dac-47c9-b201-fabb1d4f24bd" {
 		t.Fatalf("skill listing changed the assistant leaf: %q %v", leaf, err)
 	}
 }
@@ -163,14 +164,14 @@ func TestClaudeSystemRequestCacheKeepsLeaf(t *testing.T) {
 		`"f2b07e4bba62feaf145e728a60dd8353b68e79ef96129409521e2e798c150036",` +
 		`"message":{"role":"system","content":"# Environment\nYou have been invoked in the following environment."}}` + "\n"
 	state.Transcript = append(bytes.Clone(state.Transcript), blob...)
-	leaf, err := ClaudeTranscriptLeaf(state, 1<<20)
+	leaf, err := claudeLeaf(state, 1<<20)
 	if err != nil || leaf != "be2e538e-cdc0-4111-81bb-eee6623e4f44" {
 		t.Fatalf("system request cache changed leaf: %q %v", leaf, err)
 	}
 	other := bytes.Replace(state.Transcript, []byte(`"role":"system","content":"# Environment`),
 		[]byte(`"role":"developer","content":"# Environment`), 1)
 	state.Transcript = other
-	if _, err = ClaudeTranscriptLeaf(state, 1<<20); err == nil {
+	if _, err = claudeLeaf(state, 1<<20); err == nil {
 		t.Fatal("request cache with an unknown role accepted")
 	}
 }

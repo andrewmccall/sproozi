@@ -237,12 +237,10 @@ func TestQuiesceReportsWhatItWaitsForWithoutStopping(t *testing.T) {
 	}
 }
 
-// The Stop hook is the only report that a Claude Code turn ended; the
-// transcript is read only after it. A Stop that never arrives, such as a hook
-// killed by Claude Code's hook timeout before it reported, leaves the turn
-// running: each stop waits its bound, reports what it waits for and leaves
-// the harness running. Only a later turn's Stop, a forced stop or the
-// execution deadline ends that.
+// Without its Stop hook, such as one killed by Claude Code's hook timeout
+// before it reported, a turn has ended only if the client's status record says
+// so. Without that record too the turn is running: each stop waits its bound,
+// reports what it waits for and leaves the harness running.
 func TestClaudeMissedStopLeavesTheTurnRunning(t *testing.T) {
 	previous := quiesceWait
 	quiesceWait = 200 * time.Millisecond

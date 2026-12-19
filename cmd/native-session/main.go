@@ -114,7 +114,9 @@ var forcedStopWait = 3 * time.Second
 
 // turnlessSettle is how long gated input must stay quiet before a first visit
 // with no native conversation counts as turnless. It covers a prompt
-// submitted just before the gate whose native record has not appeared yet.
+// submitted just before the gate whose native record has not appeared yet. It
+// is also how long Claude Code's status record must have been idle, so that
+// the ended turn's last rows are in its transcript.
 var turnlessSettle = 2 * time.Second
 
 // serveCommand runs the supervisor.

@@ -28,7 +28,10 @@ func TestFinalTextRefusesAStateWithNoFinalTurn(t *testing.T) {
 		"Claude Code": ClaudeState{ThreadID: thread, Workspace: "/workspace/session/workspace", Path: claudePath,
 			Transcript: []byte(`{"type":"user","sessionId":"` + thread + `","uuid":"11111111-1111-4111-8111-111111111111",` +
 				`"parentUuid":null,"isSidechain":false,"cwd":"/workspace","version":"2.1.318",` +
-				`"message":{"role":"user","content":"Start"}}` + "\n")},
+				`"message":{"role":"user","content":"Start"}}` + "\n" + `{"type":"assistant","sessionId":"` + thread +
+				`","uuid":"22222222-2222-4222-8222-222222222222","parentUuid":"11111111-1111-4111-8111-111111111111",` +
+				`"isSidechain":false,"cwd":"/workspace","version":"2.1.318","message":{"role":"assistant","content":` +
+				`[{"type":"tool_use","id":"toolu_running","name":"Bash","input":{"command":"sleep 60"}}]}}` + "\n")},
 		"Copilot": copilotFixture(t, "error.jsonl", copilotErrorSession),
 	} {
 		t.Run(name, func(t *testing.T) {

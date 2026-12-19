@@ -48,7 +48,7 @@ func journalFormats(t *testing.T) map[NativeKind]journalFormat {
 			validate: func(journal []byte) error {
 				s := claude
 				s.Transcript = journal
-				_, err := ClaudeTranscriptLeaf(s, 8192)
+				_, _, err := EndedClaudeTurn(s, 8192)
 				return err
 			}},
 		NativeCopilot: {complete: copilot.Events, path: copilotPath,

@@ -34,14 +34,14 @@ func claudeMobilityFixture(t *testing.T) ClaudeState {
 
 func TestClaudeActualMobilityTranscriptAfterRecoveredRetry(t *testing.T) {
 	state := claudeMobilityFixture(t)
-	leaf, err := ClaudeTranscriptLeaf(state, 16384)
+	leaf, err := claudeLeaf(state, 16384)
 	if err != nil || leaf != claudeMobilityLeaf {
 		t.Fatalf("actual recovered native turn: leaf=%s error=%v", leaf, err)
 	}
 	rows := bytes.Split(state.Transcript, []byte{'\n'})
 	// The API retry is row 11; it cannot reuse the first turn's assistant leaf.
 	state.Transcript = append(bytes.Join(rows[:12], []byte{'\n'}), '\n')
-	if _, err = ClaudeTranscriptLeaf(state, 16384); err == nil {
+	if _, err = claudeLeaf(state, 16384); err == nil {
 		t.Fatal("API retry reused an earlier completed assistant leaf")
 	}
 }
@@ -83,7 +83,7 @@ func TestClaudeRecoveredRetryShapeAndOpaqueMessage(t *testing.T) {
 			rows[11] = data
 			state := original
 			state.Transcript = bytes.Join(rows, []byte{'\n'})
-			leaf, err := ClaudeTranscriptLeaf(state, 16384)
+			leaf, err := claudeLeaf(state, 16384)
 			if tc.valid {
 				if err != nil || leaf != claudeMobilityLeaf {
 					t.Fatalf("opaque diagnostic changed continuity: leaf=%s error=%v", leaf, err)
