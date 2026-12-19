@@ -132,7 +132,8 @@ func startFakeClaude(t *testing.T, mode string) (n *nativepty.Supervisor, press 
 		t.Fatal(err)
 	}
 	n, err := nativepty.Start(nativepty.Launch{Executable: os.Args[0], Args: []string{"-test.run=^TestFakeClaudeProcess$"},
-		Dir: claudeHome, Env: []string{fakeClaudeEnv + "=" + mode, "CLAUDE_CONFIG_DIR=" + claudeHome, "PATH=" + os.Getenv("PATH")},
+		Dir: claudeHome, Env: []string{fakeClaudeEnv + "=" + mode, "CLAUDE_CONFIG_DIR=" + claudeHome,
+			"PATH=" + os.Getenv("PATH")},
 		Size: nativepty.Size{Rows: 45, Columns: 150}})
 	if err != nil {
 		t.Fatal(err)
