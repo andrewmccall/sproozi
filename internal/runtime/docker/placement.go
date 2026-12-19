@@ -256,7 +256,9 @@ func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 	spec := ManagedSpec{Name: r.Execution + "-" + role, Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: deadline.At(r.Launch.Deadline).String(), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
 	encoded, _ := json.Marshal(r.Launch)
 	spec.IntentDigest = fmt.Sprintf("%x", sha256.Sum256(append(encoded, []byte(r.ConfigDigest+r.InputDigest)...)))
-	if role != roleAnchor {
+	if role == roleAnchor {
+		spec.Hostname = harness.RemoteHostname(p.config.Harness, r.Launch.RemoteName)
+	} else {
 		spec.Volume = r.Volume
 	}
 	if role == roleAgent {

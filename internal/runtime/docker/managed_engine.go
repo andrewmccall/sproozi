@@ -169,6 +169,9 @@ type ManagedSpec struct {
 	Deadline                    string
 	GatewayIPv4                 string
 	GatewayPort                 uint16
+	// Hostname, when set, names the network anchor, whose host name the agent
+	// shares.
+	Hostname string
 }
 
 // deadlineFlag passes a container its execution deadline, or "none".
@@ -213,6 +216,9 @@ func (e *Engine) EnsureManaged(ctx context.Context, s ManagedSpec) (Instance, er
 			"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16777216,uid=1000,gid=1000,mode=700"}
 		if s.Role == roleAnchor {
 			args = append(args, "--user", "0:0", "--cap-add", "NET_ADMIN")
+			if s.Hostname != "" {
+				args = append(args, "--hostname", s.Hostname)
+			}
 		} else {
 			args = append(args, "--user", nativeUser)
 		}

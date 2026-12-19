@@ -77,11 +77,37 @@ func TestStopSwitchesRemoteControlOffFirst(t *testing.T) {
 	}
 }
 
+// Codex gives its vendor the sandbox's host name, so a Codex launched for
+// remote control has one that names its repository. No other launch does.
+func TestOnlyACodexLaunchedForRemoteControlNamesItsHost(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{"codex repository 0a7c5e1e": "repository-0a7c5e1e", "codex ": "",
+		"claude-code repository 0a7c5e1e": ""} {
+		kind, remote, _ := strings.Cut(name, " ")
+		_, f, _, _, _ := remoteFixture(t, func(c *PlacementConfig, l *session.Launch) {
+			c.Harness, l.Harness, l.RemoteName = harness.NativeKind(kind), harness.NativeKind(kind), remote
+		})
+		named := 0
+		for _, call := range f.calls {
+			if !strings.Contains(call, "--hostname ") {
+				continue
+			}
+			if named++; !strings.HasPrefix(call, createCommand) || !strings.Contains(call, "--hostname "+want+" ") ||
+				!strings.Contains(call, "NET_ADMIN") {
+				t.Errorf("%s: %s", name, call)
+			}
+		}
+		if (named == 1) != (want != "") || named > 1 {
+			t.Errorf("%s: %d containers have a host name", name, named)
+		}
+	}
+}
+
 func TestRemoteControlIsRefusedWithItsReason(t *testing.T) {
 	t.Parallel()
 	for want, change := range map[harness.RemoteReason]func(*PlacementConfig, *session.Launch){
 		harness.RemoteReasonHarness: func(c *PlacementConfig, l *session.Launch) {
-			c.Harness, l.Harness = harness.NativeCodex, harness.NativeCodex
+			c.Harness, l.Harness = harness.NativeCopilot, harness.NativeCopilot
 		},
 		harness.RemoteReasonCredential: func(c *PlacementConfig, _ *session.Launch) { c.SignIn = false },
 		harness.RemoteReasonLaunch:     func(_ *PlacementConfig, l *session.Launch) { l.RemoteName = "" },
