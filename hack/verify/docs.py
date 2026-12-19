@@ -106,6 +106,7 @@ def main() -> None:
         ".agents/skills/verify-sproozi/features/dependencies.md",
         ".agents/skills/verify-sproozi/features/demo.md",
         ".agents/skills/verify-sproozi/features/exploration.md",
+        ".agents/skills/verify-pull-handoff/SKILL.md",
         ".agents/skills/verify-stop-protocol/SKILL.md",
     }
     for required in required_docs:
@@ -133,7 +134,7 @@ def main() -> None:
         # directory (for example a .claude worktree) is still checked.
         rel = path.relative_to(root)
         public_skill = rel.is_relative_to(".agents/skills/verify-sproozi") or rel.is_relative_to(
-            ".agents/skills/verify-stop-protocol")
+            ".agents/skills/verify-pull-handoff") or rel.is_relative_to(".agents/skills/verify-stop-protocol")
         if path.name == "AGENTS.md" or any(part in {".git", ".local", ".claude", ".engineering", ".codex"} for part in rel.parts) or (".agents" in rel.parts and not public_skill) or "docs/impl" in str(rel):
             continue
         text = path.read_text(encoding="utf-8")
