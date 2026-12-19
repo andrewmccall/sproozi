@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"os"
@@ -368,9 +369,9 @@ func sleeping(seconds string) bool {
 func TestStockClientsKeepTheSessionPromptedLast(t *testing.T) {
 	boundQuiesce(t, 45*time.Second)
 	for _, command := range []string{"/new", "/fork"} {
-		for _, shell := range []bool{false, true} {
-			t.Run(fmt.Sprintf("copilot%s/shell=%v", command, shell), func(t *testing.T) {
-				c, v := stockCopilotSleeping(t, testutil.PrivateDir(t), "12", shell)
+		for _, run := range []copilotRun{byTool, byShell, byAutopilot} {
+			t.Run(fmt.Sprintf("copilot%s/%s", command, run), func(t *testing.T) {
+				c, v := stockCopilotSleeping(t, testutil.PrivateDir(t), "12", run)
 				left := v.s.copilotSession()
 				v.submitDrawn(t, command)
 				if !testutil.Eventually(20*time.Second, func() bool {
@@ -387,7 +388,8 @@ func TestStockClientsKeepTheSessionPromptedLast(t *testing.T) {
 				}
 				ended := func() bool {
 					state, err := harness.ReadCopilotState(copilotHome, left, 8<<20)
-					return err == nil && harness.CopilotIdle(state, 8<<20) && !sleeping("12")
+					return err == nil && harness.CopilotIdle(state, 8<<20) && !sleeping("12") &&
+						(run != byAutopilot || bytes.Contains(state.Events, []byte(`"isAutopilotContinuation":true`)))
 				}
 				if !testutil.Eventually(40*time.Second, ended) {
 					t.Fatal("the command left running did not end")
@@ -412,10 +414,10 @@ func TestStockClientsKeepTheSessionPromptedLast(t *testing.T) {
 // its session is reopened and prompted, the stop doesn't wait for what died.
 func TestStockClientsStopAfterACrash(t *testing.T) {
 	boundQuiesce(t, 45*time.Second)
-	for _, shell := range []bool{false, true} {
-		t.Run(fmt.Sprintf("copilot/shell=%v", shell), func(t *testing.T) {
+	for _, run := range []copilotRun{byTool, byShell} {
+		t.Run(fmt.Sprintf("copilot/%s", run), func(t *testing.T) {
 			home := testutil.PrivateDir(t)
-			c, v := stockCopilotSleeping(t, home, "600", shell)
+			c, v := stockCopilotSleeping(t, home, "600", run)
 			id := v.s.copilotSession()
 			if err := syscall.Kill(-v.s.native.PID(), syscall.SIGKILL); err != nil {
 				t.Fatal(err)
@@ -430,9 +432,23 @@ func TestStockClientsStopAfterACrash(t *testing.T) {
 	}
 }
 
+// copilotRun is how Copilot comes to run a command: with a tool, as a person's
+// "!" command, or with a tool in Autopilot, where Copilot then prompts itself.
+type copilotRun string
+
+const (
+	byTool      copilotRun = "tool"
+	byShell     copilotRun = "shell"
+	byAutopilot copilotRun = "autopilot"
+)
+
+// copilotNextMode, Shift-Tab, goes from Interactive to Plan, to Autopilot and
+// back to Interactive.
+const copilotNextMode = "\x1b[Z"
+
 // stockCopilotSleeping starts Copilot in home and has it run "sleep seconds"
-// after a first turn, with a tool or as a "!" command.
-func stockCopilotSleeping(t *testing.T, home, seconds string, shell bool) (stockSession, stockVisit) {
+// after a first turn.
+func stockCopilotSleeping(t *testing.T, home, seconds string, run copilotRun) (stockSession, stockVisit) {
 	t.Helper()
 	client := stockClients(t)["copilot"]
 	binary, err := exec.LookPath("copilot")
@@ -451,11 +467,24 @@ func stockCopilotSleeping(t *testing.T, home, seconds string, shell bool) (stock
 		visit: func(t *testing.T, home, thread string) stockVisit { return client.visit(t, binary, m, home, thread) }}
 	v := c.visit(t, home, "")
 	c.turnOver(t, v, stockFirstPrompt)
-	if shell {
+	if run != byTool {
 		waitQuiet(t, v.s.native)
+	}
+	switch run {
+	case byShell:
 		v.press("!")
 		v.submitDrawn(t, "sleep "+seconds)
-	} else {
+	case byAutopilot:
+		for _, mode := range []string{"Plan", "Autopilot"} {
+			v.press(copilotNextMode)
+			if !testutil.Eventually(10*time.Second, func() bool {
+				return strings.Contains(harness.NativeExitOutput(v.s.native.Tail(2<<10), 4), mode+" ·")
+			}) {
+				t.Fatalf("Copilot did not enter %s mode", mode)
+			}
+		}
+		fallthrough
+	default:
 		v.submitDrawn(t, stockSecondPrompt)
 	}
 	if !testutil.Eventually(20*time.Second, func() bool {

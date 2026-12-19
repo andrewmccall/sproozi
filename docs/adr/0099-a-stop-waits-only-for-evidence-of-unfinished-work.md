@@ -67,7 +67,12 @@ none of its own.
   person's latest prompt. A fork or `/new` leaves two open. What ran in the
   older one goes on, so it must be idle too, and it can be written last.
   Corrected 2026-12-19: this first said the one written last, which lost the
-  newer conversation when older work ended after its answer. A session with no
+  newer conversation when older work ended after its answer. Corrected again
+  2026-12-19: Copilot writes prompts of its own as the same `user.message` rows,
+  such as Autopilot's, which went on in the older session and lost the newer
+  one. A person's prompt is one whose `source` is absent, `user`, a command's or
+  an Autopilot objective's; any other source, known or not, is Copilot's, a
+  schedule's, an automation's or an agent's. A session with no
   prompt of its own, or only refused ones, has nothing to keep: after `/new` or
   a fork without a prompt, the one before it is kept. A fork copies the rows of the session it continues, dated before its
   own start; a turn or tool still open in those belongs to that session. The

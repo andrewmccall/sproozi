@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -246,6 +247,21 @@ func CopilotTurnless(state CopilotState, maxBytes int64) bool {
 	return turnless
 }
 
+// copilotPersonPrompt reports a user.message that a person sent, at once or
+// queued, from the terminal or from elsewhere. Copilot writes the same row for
+// prompts of its own: Autopilot's, a schedule's, an automation's or another
+// agent's. A source this version doesn't know counts as one of those, as
+// Copilot asks of readers.
+func copilotPersonPrompt(data journalRow) bool {
+	if data.flag("isAutopilotContinuation") || data.flag("agentAuthored") {
+		return false
+	}
+	source := data.text("source")
+	return source == "" || source == "user" ||
+		// A command the person gave, whose objective Autopilot then pursues.
+		strings.HasPrefix(source, "command-") || source == "autopilot-objective"
+}
+
 // CopilotPrompted reports whether a session has a conversation of its own to
 // keep, and when the person last sent it a prompt, zero if that has no date. A
 // fork without a prompt adds nothing to the session it continues.
@@ -308,8 +324,8 @@ type copilotObserver struct {
 	began    time.Time
 	copying  bool
 	copiedID string
-	// ownPrompt: a prompt came after the copied ones; promptedAt is when the
-	// last such one was sent.
+	// ownPrompt: a person's prompt came after the copied ones; promptedAt is
+	// the date of the last such one.
 	ownPrompt  bool
 	promptedAt time.Time
 }
@@ -390,7 +406,7 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 	case "user.message":
 		o.prompted, o.answered, o.completed, o.failed = true, false, "", ""
 		o.begun = row.text("id")
-		if !o.copying {
+		if !o.copying && copilotPersonPrompt(data) {
 			o.ownPrompt = true
 			o.promptedAt, _ = time.Parse(time.RFC3339, row.text("timestamp"))
 		}
