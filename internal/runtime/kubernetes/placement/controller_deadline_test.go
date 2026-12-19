@@ -170,7 +170,7 @@ func TestASessionWhosePodVanishedIsNotLeftActive(t *testing.T) {
 	v := expireVisit(t)
 	v.visitPod(t, func(pod *corev1.Pod) {
 		pod.Finalizers = nil
-		if err := v.kube.Client.Update(t.Context(), pod); err != nil {
+		if err := v.kube.Update(t.Context(), pod); err != nil {
 			t.Fatal(err)
 		}
 	})
