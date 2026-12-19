@@ -277,3 +277,28 @@ func TestNativeExitReportIsBoundedPlainText(t *testing.T) {
 		t.Fatal("report found in unrelated output")
 	}
 }
+
+// A screen of box-drawing characters, as each client draws, is longer than the
+// bound in bytes, and the cut falls inside a character. The report still says
+// why the harness ended and which conversation was open, also from a supervisor
+// that did not cut at a character.
+func TestAnExitReportSurvivesAScreenOfWideCharacters(t *testing.T) {
+	t.Parallel()
+	const thread = "019a0000-0000-7000-8000-000000000001"
+	screen := strings.Repeat("\u2500", NativeExitOutputMax)
+	for end := range 3 {
+		for name, output := range map[string]string{
+			"cut at a character": NativeExitOutput([]byte(screen+strings.Repeat("x", end)), 20),
+			"older supervisor":   (screen + strings.Repeat("x", end))[len(screen)+end-NativeExitOutputMax:],
+		} {
+			data, err := json.Marshal(NativeExitReport{Code: -1, Cause: NativeExitSelf, Thread: thread, Output: output})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := ParseNativeExitReport(append([]byte(NativeExitReportPrefix), data...))
+			if !ok || got.Thread != thread || got.Cause != NativeExitSelf || got.Output == "" || len(got.Output) > NativeExitOutputMax {
+				t.Errorf("%s, %d: report %+v, %v", name, end, got, ok)
+			}
+		}
+	}
+}

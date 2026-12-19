@@ -362,12 +362,15 @@ func NativeExitOutput(raw []byte, lines int) string {
 		if i := strings.IndexByte(out, '\n'); i >= 0 {
 			out = out[i+1:]
 		}
+		// The cut can fall inside a character.
+		out = strings.ToValidUTF8(out, "")
 	}
 	return out
 }
 
 // ParseNativeExitReport finds the last exit report in container output and
-// bounds what it may claim. A report without a known cause, such as one from
+// bounds what it may claim. Output over the bound is shortened, because the rest
+// of the report decides what the stop can save. A report without a known cause, such as one from
 // a supervisor older than the cause, is ignored.
 func ParseNativeExitReport(logs []byte) (NativeExitReport, bool) {
 	var found NativeExitReport
@@ -378,7 +381,7 @@ func ParseNativeExitReport(logs []byte) (NativeExitReport, bool) {
 			continue
 		}
 		var r NativeExitReport
-		if json.Unmarshal(rest, &r) != nil || len(r.Output) > NativeExitOutputMax || !r.Cause.valid() ||
+		if json.Unmarshal(rest, &r) != nil || !r.Cause.valid() ||
 			r.Thread != "" && !codexThreadID.MatchString(r.Thread) {
 			continue
 		}
