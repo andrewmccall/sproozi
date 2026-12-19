@@ -26,12 +26,6 @@ func (s *server) observeCodexTurn() (string, string, error) {
 	gated := s.life.phase == phaseGated
 	typed := s.inputGeneration != 0 && !s.inputSettled()
 	s.mu.Unlock()
-	if c.RemoteName != "" {
-		var err error
-		if id, err = settledCodexThread(codexHome, id, c.RolloutMaxBytes); err != nil {
-			return "", "", err
-		}
-	}
 	state, written, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes, since)
 	if err != nil {
 		return "", "", err

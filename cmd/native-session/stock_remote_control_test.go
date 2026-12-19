@@ -1134,7 +1134,8 @@ func halfTypedCommandComesBack(t *testing.T) {
 	v.on.Store(false)
 }
 
-// EXPLORE
+// Photos of a phone camera's size reach the model. Once there are too many,
+// Claude Code leaves the old ones out by itself and goes on.
 func TestStockClaudeTakesPhotosFromAPhone(t *testing.T) {
 	stockClients(t)
 	if _, err := os.Stat("/usr/local/bin/native-session"); err != nil {
@@ -1144,41 +1145,22 @@ func TestStockClaudeTakesPhotosFromAPhone(t *testing.T) {
 	visit.awaitRemote(t, harness.RemoteOn)
 	eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
 	_, data, _ := strings.Cut(codexPhoto(t, 2000), ",")
-	photo := map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/jpeg", "data": data}}
-	told := func() []string {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		var results []string
-		for _, event := range v.told {
-			if strings.Contains(event, `"type":"result"`) {
-				results = append(results, event)
-			}
-		}
-		return results
+	photo := map[string]any{"type": "image",
+		"source": map[string]any{"type": "base64", "media_type": "image/jpeg", "data": data}}
+	content := []any{map[string]any{"type": "text", "text": "SEVEN_PHOTOS"}}
+	for range 7 {
+		content = append(content, photo)
 	}
-	ask := func(text string, n int) {
-		content := []any{map[string]any{"type": "text", "text": text}}
-		for range n {
-			content = append(content, photo)
+	for turn := 1; turn <= 5; turn++ {
+		if turn == 5 {
+			content = content[:1]
 		}
-		before := len(told())
 		v.phoneSends(content, nil)
-		testutil.Eventually(40*time.Second, func() bool { return len(told()) > before && v.processed() })
-		waitQuiet(t, visit.s.native)
-		v.mu.Lock()
-		images := []int{}
-		for _, p := range v.prompts {
-			images = append(images, strings.Count(p, `"type":"image"`))
-		}
-		t.Logf("ASK %s: turns %d; images %v last %.60s; calls %v", text, completedTurns(visit.home), images, v.prompts[max(0, len(v.prompts)-1)], v.sizes)
-		v.mu.Unlock()
-		t.Logf("SHOWN %s", harness.NativeExitOutput(visit.s.native.Tail(6<<10), 30))
+		eventually(t, fmt.Sprint("turn ", turn), func() bool { return completedTurns(visit.home) == turn && v.processed() })
 	}
-	ask("ONE", 1)
-	ask("SEVEN", 7)
-	ask("SEVEN_2", 7)
-	ask("SEVEN_3", 7)
-	ask("SEVEN_4", 7)
-	ask("AFTER", 0)
-	ask("AFTER_2", 0)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if largest, last := slices.Max(v.sizes), v.sizes[len(v.sizes)-1]; largest < 8<<20 || largest > 16<<20 || last > 8<<20 {
+		t.Fatalf("the model calls had %v bytes", v.sizes)
+	}
 }

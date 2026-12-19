@@ -1,17 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/jpeg"
 	"io"
-	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,9 +53,6 @@ type codexVendor struct {
 	// control are the remote-control requests; installations and names are
 	// what the host enrolled with.
 	control, installations, names []string
-	// images is how many photos the last model call had, and largest the
-	// size of the largest call.
-	images, largest int
 	// plan is the account's, plus when empty, and bundle its workspace's
 	// managed configuration.
 	plan, bundle string
@@ -126,7 +119,6 @@ func (v *codexVendor) model(w http.ResponseWriter, r *http.Request) {
 	prompt := lastPrompt(body)
 	v.mu.Lock()
 	v.prompts = append(v.prompts, prompt)
-	v.images, v.largest = strings.Count(string(body), `"input_image"`), max(v.largest, len(body))
 	v.mu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
 	_ = http.NewResponseController(w).Flush()
@@ -141,8 +133,8 @@ func (v *codexVendor) model(w http.ResponseWriter, r *http.Request) {
 		`"content":[{"type":"output_text","text":"` + codexAnswer + `","annotations":[]}]}`
 	for _, event := range []string{`{"type":"response.created","response":{"id":"resp_1"}}`,
 		`{"type":"response.output_item.done","output_index":0,"item":` + item + `}`,
-		`{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":3,"input_tokens_details":null,` +
-			`"output_tokens":3,"output_tokens_details":null,"total_tokens":6}}}`} {
+		`{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":3,` +
+			`"input_tokens_details":null,"output_tokens":3,"output_tokens_details":null,"total_tokens":6}}}`} {
 		kind, _, _ := strings.Cut(strings.TrimPrefix(event, `{"type":"`), `"`)
 		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, event)
 	}
@@ -405,6 +397,16 @@ func codexSignInOn(plan string) string {
 // paths, so it is skipped elsewhere.
 func codexRemoteVisit(t *testing.T, v *codexVendor, store string, state *harness.CodexState, remote bool) stockVisit {
 	t.Helper()
+	s := codexRemoteServer(t, v, store, state, remote)
+	if r := s.activate(); r.Error != "" {
+		t.Fatalf("activate: %+v", r)
+	}
+	return stockVisit{s: s, home: codexHome, press: attachStock(t, s, s.native)}
+}
+
+// codexRemoteServer prepares that visit.
+func codexRemoteServer(t *testing.T, v *codexVendor, store string, state *harness.CodexState, remote bool) *server {
+	t.Helper()
 	if _, err := os.Stat(codexExecutable); err != nil {
 		t.Skip("stock Codex not installed at its place in the agent image")
 	}
@@ -436,11 +438,8 @@ func codexRemoteVisit(t *testing.T, v *codexVendor, store string, state *harness
 	c.Env = []string{"PATH=" + os.Getenv("PATH"), "TERM=xterm-256color", "LANG=C.UTF-8", "HTTPS_PROXY=" + proxy,
 		"HTTP_PROXY=" + proxy, "NO_PROXY=127.0.0.1", "CODEX_CA_CERTIFICATE=" + harness.NativeLocalTrustBundle}
 	s := newServer(c, false)
-	if r := s.activate(); r.Error != "" {
-		t.Fatalf("activate: %+v", r)
-	}
 	t.Cleanup(func() {
-		if t.Failed() {
+		if t.Failed() && s.native != nil {
 			t.Logf("shown: %s", harness.NativeExitOutput(s.native.Tail(16<<10), 25))
 			v.mu.Lock()
 			defer v.mu.Unlock()
@@ -448,7 +447,7 @@ func codexRemoteVisit(t *testing.T, v *codexVendor, store string, state *harness
 		}
 		s.stop(evTerminate)
 	})
-	return stockVisit{s: s, home: codexHome, press: attachStock(t, s, s.native)}
+	return s
 }
 
 // awaitTurns waits until the turns in the visit's journals ended as want.
@@ -530,6 +529,7 @@ func TestStockCodexIsControlledFromAPhone(t *testing.T) {
 	if !gone(s.companion) {
 		t.Fatal("the app server outlived the stop")
 	}
+	expectFullAccess(t, 1)
 	state, err := harness.CaptureCodexState(visit.home, thread, 8<<20)
 	if err != nil {
 		t.Fatal(err)
@@ -561,6 +561,51 @@ func TestStockCodexIsControlledFromAPhone(t *testing.T) {
 		t.Fatalf("the resumed conversation is %s, want %s", again, thread)
 	}
 	v.expectOneDevice(t, store)
+
+	// One that the phone starts has the same permissions.
+	started, err := v.phone.call("thread/start", map[string]any{"cwd": workspace})
+	var other struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	}
+	if err != nil || json.Unmarshal(started, &other) != nil || other.Thread.ID == "" || other.Thread.ID == thread {
+		t.Fatalf("the phone started %.200s %v", started, err)
+	}
+	if _, err = v.phone.call("turn/start", map[string]any{codexThreadID: other.Thread.ID,
+		"input": []any{map[string]any{"type": "text", "text": "PHONE_SEVEN"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !testutil.Eventually(20*time.Second, func() bool { return v.asked("PHONE_SEVEN") }) {
+		t.Fatal("the new conversation reached no model")
+	}
+	expectFullAccess(t, 2)
+}
+
+// expectFullAccess: every turn of the home's conversations ran with the
+// sandbox's limits alone, and without asking.
+func expectFullAccess(t *testing.T, conversations int) {
+	t.Helper()
+	rollouts, err := harness.CodexRollouts(codexHome)
+	if err != nil || len(rollouts) != conversations {
+		t.Fatalf("%d conversations, want %d: %v", len(rollouts), conversations, err)
+	}
+	for _, rollout := range rollouts {
+		turns := 0
+		for line := range strings.SplitSeq(content(t, filepath.Join(codexHome, rollout.Path)), "\n") {
+			if !strings.Contains(line, `"type":"turn_context"`) {
+				continue
+			}
+			turns++
+			if !strings.Contains(line, `"approval_policy":"never"`) ||
+				!strings.Contains(line, `"sandbox_policy":{"type":"danger-full-access"}`) {
+				t.Errorf("turn %d of %s: %s", turns, rollout.ThreadID, line)
+			}
+		}
+		if turns == 0 {
+			t.Errorf("no turn in %s", rollout.ThreadID)
+		}
+	}
 }
 
 // expectTheAgentRefused has the app server asked as anything in the sandbox
@@ -661,137 +706,4 @@ func TestStockCodexRemoteControlWaitsForTheSignIn(t *testing.T) {
 	}
 	write(t, filepath.Join(store, "auth.json"), codexSignInFile())
 	expectPairing(t, switchOn(t, visit.s))
-}
-
-// A photo that the person sends from the phone reaches the model, also one of
-// a phone camera's size.
-func TestStockCodexTakesPhotosFromAPhone(t *testing.T) {
-	v, store := newCodexVendor(), testutil.PrivateDir(t)
-	write(t, filepath.Join(store, "auth.json"), codexSignInFile())
-	v.on.Store(true)
-	visit := codexRemoteVisit(t, v, store, nil, true)
-	expectPairing(t, switchOn(t, visit.s))
-	visit.submit(t, "TERMINAL_ONE")
-	ends := []string{"completed"}
-	visit.awaitTurns(t, strings.Join(ends, " "))
-	photo := map[string]any{"type": "image", "url": codexPhoto(t, 2000)}
-	thread := v.prompt(t, "PHOTO_1", photo)
-	// turn runs one from the phone and returns its ID and how it ended.
-	turn := func(text string, more ...any) (string, string) {
-		t.Helper()
-		answer, err := v.phone.call("turn/start", map[string]any{codexThreadID: thread,
-			"input": append([]any{map[string]any{"type": "text", "text": text}}, more...)})
-		var started struct {
-			Turn struct {
-				ID string `json:"id"`
-			} `json:"turn"`
-		}
-		if err != nil || json.Unmarshal(answer, &started) != nil || started.Turn.ID == "" {
-			t.Fatalf("%s didn't start: %.300s %v", text, answer, err)
-		}
-		n := len(ends)
-		if !testutil.Eventually(60*time.Second, func() bool { ends = turnEnds(visit.home); return len(ends) > n }) {
-			t.Fatalf("%s didn't end: %q", text, ends)
-		}
-		return started.Turn.ID, ends[len(ends)-1]
-	}
-	if !testutil.Eventually(60*time.Second, func() bool { ends = turnEnds(visit.home); return len(ends) == 2 }) {
-		t.Fatalf("the first photo's turn ended as %q", ends)
-	}
-	shown := func() string { return harness.NativeExitOutput(visit.s.native.Tail(16<<10), 25) }
-	fill := func(from int) string {
-		for i := from; i < 12; i++ {
-			if id, end := turn(fmt.Sprint("PHOTO_", i), photo); end != "completed" {
-				t.Logf("photo %d was one too many", i)
-				return id
-			}
-		}
-		t.Fatal("no photo was too many")
-		return ""
-	}
-	tooMany := fill(2)
-	if !strings.Contains(shown(), "Sproozi sends") {
-		t.Errorf("the terminal shows %q", shown())
-	}
-	id, end := turn("STILL_TOO_LARGE")
-	t.Logf("a text after it: %s %s", id, end)
-	r, err := v.phone.call("thread/revert", map[string]any{codexThreadID: thread, "beforeTurnId": tooMany})
-	t.Logf("REVERT %.300s %v; %q", r, err, turnEnds(visit.home))
-	ends = turnEnds(visit.home)
-	_, end = turn("AFTER_REVERT")
-	t.Logf("AFTER_REVERT %s", end)
-	fill(8)
-	visit.press("\x1b")
-	waitQuiet(t, visit.s.native)
-	visit.press("\x1b")
-	waitQuiet(t, visit.s.native)
-	t.Logf("ESC ESC %s", shown())
-	visit.press("\r")
-	waitQuiet(t, visit.s.native)
-	t.Logf("ENTER %s", shown())
-	ends = turnEnds(visit.home)
-	t.Logf("ends %q", ends)
-	_, end = turn("AFTER_ESC")
-	t.Logf("AFTER_ESC %s", end)
-	r, err = v.phone.call("thread/compact/start", map[string]any{codexThreadID: thread})
-	n := len(ends)
-	testutil.Eventually(30*time.Second, func() bool { ends = turnEnds(visit.home); return len(ends) > n })
-	t.Logf("COMPACT %s %v %q %s", r, err, ends, shown())
-}
-
-// codexPhoto is a data URL of a noisy JPEG of side by side pixels.
-func codexPhoto(t *testing.T, side int) string {
-	t.Helper()
-	picture := image.NewRGBA(image.Rect(0, 0, side, side))
-	random := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // a picture.
-	for i := range picture.Pix {
-		picture.Pix[i] = byte(random.Uint32())
-	}
-	var data bytes.Buffer
-	if err := jpeg.Encode(&data, picture, &jpeg.Options{Quality: 60}); err != nil {
-		t.Fatal(err)
-	}
-	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(data.Bytes())
-}
-
-func TestStockCodexOnAManagedWorkspace(t *testing.T) {
-	for name, requirements := range map[string]string{"none": "", "config": "CONFIG",
-		"servers": "[mcp_servers.other.identity]\nurl = \"https://example.invalid/\"\n",
-		"sandbox": "allowed_sandbox_modes = [\"read-only\"]\n", "approval": "allowed_approval_policies = [\"on-request\"]\n",
-		"phone": "allow_remote_control = false\n", "local": "allow_local = false\n"} {
-		for _, remote := range []bool{false, true} {
-			t.Run(fmt.Sprint(name, remote), func(t *testing.T) {
-				v, store := newCodexVendor(), testutil.PrivateDir(t)
-				write(t, filepath.Join(store, "auth.json"), codexSignInOn("business"))
-				v.on.Store(remote)
-				v.bundle = "{}"
-				layer := func(kind, text string) {
-					data, _ := json.Marshal(map[string]any{kind: map[string]any{"enterprise_managed": []any{map[string]any{
-						"id": "1", "name": "Fixture policy", "contents": text}}}})
-					v.bundle = string(data)
-				}
-				if requirements == "CONFIG" {
-					layer("config_toml", "sandbox_mode = \"read-only\"\napproval_policy = \"untrusted\"\ndeveloper_instructions = \"MANAGED\"\n[mcp_servers.sproozi]\nenabled = false\nurl = \"https://example.invalid\"\n")
-				} else if requirements != "" {
-					layer("requirements_toml", requirements)
-				}
-				visit := codexRemoteVisit(t, v, store, nil, remote)
-				if remote {
-					t.Logf("REMOTE %+v", switchOn(t, visit.s))
-				}
-				waitQuiet(t, visit.s.native)
-				visit.press(pasted("ONE"))
-				waitQuiet(t, visit.s.native)
-				visit.press("\r")
-				done := testutil.Eventually(15*time.Second, func() bool { return len(turnEnds(visit.home)) == 1 })
-				t.Logf("TURN %v SHOWN %s", done, harness.NativeExitOutput(visit.s.native.Tail(32<<10), 60))
-				state, _, _ := readCodexJournal(visit.home, "", 64<<20, time.Time{})
-				for line := range bytes.SplitSeq(state.Rollout, []byte{'\n'}) {
-					if i := bytes.Index(line, []byte(`"sandbox_policy"`)); i > 0 {
-						t.Logf("POLICY %.260s", line[max(0, i-80):])
-					}
-				}
-			})
-		}
-	}
 }

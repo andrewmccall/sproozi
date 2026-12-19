@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -46,10 +43,19 @@ const (
 
 // codexServerArguments start the app server with every setting in args, the
 // terminal's arguments, so a conversation that a phone starts has the same
-// instructions and connections. Permissions are the server's alone: a
-// terminal connected to one refuses to set them.
+// instructions, connections and permissions.
 func codexServerArguments(args []string) []string {
-	server := []string{"app-server", "--listen", "unix://" + codexSocket()}
+	// By default Codex's WebSocket client refuses a proxy with an https
+	// address, which Docker's gateway has. With this setting it resolves the
+	// proxy variables itself and accepts one.
+	return append(append([]string{"app-server", "--listen", "unix://" + codexSocket()}, codexSettings(args)...),
+		codexConfigFlag, "features.respect_system_proxy=true")
+}
+
+// codexSettings are the settings in args as configuration overrides, which
+// every command of Codex takes.
+func codexSettings(args []string) []string {
+	var settings []string
 	for i := 0; i < len(args) && args[i] != "--" && args[i] != "resume"; i++ {
 		name, value, joined := strings.Cut(args[i], "=")
 		if strings.HasPrefix(args[i], codexConfigFlag) || strings.HasPrefix(args[i], "-m") {
@@ -71,13 +77,9 @@ func codexServerArguments(args []string) []string {
 			i++
 			value = args[i]
 		}
-		server = append(server, codexConfigFlag, setting(value))
+		settings = append(settings, codexConfigFlag, setting(value))
 	}
-	// By default Codex's WebSocket client refuses a proxy with an https
-	// address, which Docker's gateway has. With this setting it resolves the
-	// proxy variables itself and accepts one.
-	return append(server, codexConfigFlag, "features.respect_system_proxy=true",
-		codexConfigFlag, `sandbox_mode="danger-full-access"`, codexConfigFlag, `approval_policy="never"`)
+	return settings
 }
 
 // startCodexServer starts the app server of a launch for remote control, and
@@ -236,108 +238,45 @@ func codexDetach(ctx context.Context) {
 	_ = client.call("remoteControl/disable", map[string]any{codexEphemeral: true}, nil)
 }
 
-// codexThread is a conversation in Codex's home, by its journal.
-type codexThread struct {
-	id      string
-	written time.Time
-	// person: started at the terminal or on a phone, not by Codex itself.
-	person bool
-	// turn is its last turn; running, that nothing ended it.
-	turn    string
-	running bool
-}
-
-// codexThreads reads the conversations of home. With a phone there can be
-// several, and each can have a turn running at once.
-func codexThreads(home string, maxBytes int64) ([]codexThread, error) {
-	var threads []codexThread
-	err := filepath.WalkDir(filepath.Join(home, "sessions"), func(name string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() || filepath.Ext(name) != ".jsonl" {
-			return nil
-		}
-		relative, err := filepath.Rel(home, name)
-		if err != nil {
-			return err
-		}
-		data, _, err := readNativeFile(home, relative, maxBytes)
-		if err != nil {
-			return err
-		}
-		// Read after the rows, so a later row is never missed.
-		info, err := os.Lstat(name)
-		if err != nil {
-			return err
-		}
-		if !bytes.HasSuffix(data, []byte{'\n'}) {
-			return errJournalRowIncomplete
-		}
-		thread := codexThreadOf(data)
-		thread.written = info.ModTime()
-		threads = append(threads, thread)
-		return nil
-	})
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+// runningCodexTurns are the turns that still run in the conversations that
+// home's Codex wrote to after since, by thread. With a phone there can be
+// several.
+func runningCodexTurns(home string, since time.Time, maxBytes int64) (map[string]string, error) {
+	rollouts, err := harness.CodexRollouts(home)
+	if err != nil {
+		return nil, err
 	}
-	return threads, err
-}
-
-func codexThreadOf(journal []byte) codexThread {
-	var thread codexThread
-	for line := range bytes.SplitSeq(journal, []byte{'\n'}) {
-		var row struct {
-			Type    string `json:"type"`
-			Payload struct {
-				ID     string          `json:"id"`
-				Source json.RawMessage `json:"source"`
-				Type   string          `json:"type"`
-				Turn   string          `json:"turn_id"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal(line, &row) != nil {
+	running := map[string]string{}
+	for _, rollout := range rollouts {
+		if rollout.Superseded || rollout.Written.Before(since) {
 			continue
 		}
-		p := row.Payload
-		switch {
-		case row.Type == "session_meta" && thread.id == "":
-			// The app server calls its clients' conversations vscode. One
-			// that Codex started itself has an object here.
-			source := string(p.Source)
-			thread.id, thread.person = p.ID, source == "" || source == `"cli"` || source == `"vscode"`
-		case row.Type != codexEventRow:
-		case p.Type == "task_started":
-			thread.turn, thread.running = p.Turn, true
-		case (p.Type == "task_complete" || p.Type == "turn_aborted") && p.Turn == thread.turn:
-			thread.running = false
+		data, _, err := readNativeFile(home, rollout.Path, maxBytes)
+		if err != nil {
+			return nil, err
+		}
+		for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+			var row struct {
+				Type    string `json:"type"`
+				Payload struct {
+					Type string `json:"type"`
+					Turn string `json:"turn_id"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(line, &row) != nil || row.Type != codexEventRow {
+				continue
+			}
+			switch row.Payload.Type {
+			case "task_started":
+				running[rollout.ThreadID] = row.Payload.Turn
+			case "task_complete", "turn_aborted":
+				if row.Payload.Turn == running[rollout.ThreadID] {
+					delete(running, rollout.ThreadID)
+				}
+			}
 		}
 	}
-	return thread
-}
-
-// settledCodexThread is the conversation that a stop of a visit launched for
-// remote control keeps: selected, or else the one a person used last. No other
-// conversation may have a turn running, since the stop would cut it.
-func settledCodexThread(home, selected string, maxBytes int64) (string, error) {
-	threads, err := codexThreads(home, maxBytes)
-	if err != nil {
-		return "", err
-	}
-	var last codexThread
-	for _, thread := range threads {
-		if thread.running {
-			return "", errCodexUnsettled
-		}
-		if thread.person && thread.turn != "" && thread.written.After(last.written) {
-			last = thread
-		}
-	}
-	if selected != "" {
-		return selected, nil
-	}
-	return last.id, nil
+	return running, nil
 }
 
 // interruptCodex interrupts the turns that still run, such as a phone's, once
@@ -351,16 +290,15 @@ func (s *server) interruptCodex() {
 		return
 	}
 	defer client.close()
+	s.mu.Lock()
+	since := s.launchedAt
+	s.mu.Unlock()
 	for ctx.Err() == nil {
-		threads, err := codexThreads(codexHome, s.config.RolloutMaxBytes)
-		running := err != nil
-		for _, thread := range threads {
-			if thread.running {
-				running = true
-				_ = client.call("turn/interrupt", map[string]any{codexThreadID: thread.id, "turnId": thread.turn}, nil)
-			}
+		running, err := runningCodexTurns(codexHome, since, s.config.RolloutMaxBytes)
+		for thread, turn := range running {
+			_ = client.call("turn/interrupt", map[string]any{codexThreadID: thread, "turnId": turn}, nil)
 		}
-		if !running {
+		if err == nil && len(running) == 0 {
 			return
 		}
 		select {

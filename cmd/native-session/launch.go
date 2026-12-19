@@ -8,10 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
@@ -149,7 +151,45 @@ func prepareCodexLaunch(c config, thread string, env []string) ([]string, []stri
 	if notice := codexMigrationNotice(env); notice != "" {
 		args = append([]string{"-c", notice}, args...)
 	}
-	return args, env, nil
+	return args, env, codexRefusedConnection(c, args, env)
+}
+
+// codexRefusedConnection reports a connection of Sproozi's that the policy of
+// the person's ChatGPT workspace switches off, which Codex does without a word.
+// Codex itself explains a policy that refuses its sandbox mode or a local
+// session, and ends. Nothing is reported when Codex can't say.
+func codexRefusedConnection(c config, args, env []string) error {
+	if c.ClientConfig == nil || codexSignedInAs() != codexChatGPT {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, codexExecutable, append([]string{"mcp", "list", "--json"}, codexSettings(args)...)...)
+	cmd.Env, cmd.Dir = env, workspace
+	out := &boundedio.Buffer{Max: 1 << 20}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil || out.Exceeded() {
+		return nil
+	}
+	return refusedConnection(out.Bytes(), append(slices.Clone(c.ClientConfig.MCPServers), api.ControlMCPServer))
+}
+
+func refusedConnection(listed []byte, ours []string) error {
+	var servers []struct {
+		Name    string  `json:"name"`
+		Enabled bool    `json:"enabled"`
+		Reason  *string `json:"disabled_reason"`
+	}
+	if json.Unmarshal(listed, &servers) != nil {
+		return nil
+	}
+	for _, server := range servers {
+		if !server.Enabled && server.Reason != nil && slices.Contains(ours, server.Name) {
+			return fmt.Errorf("the policy of your ChatGPT workspace refuses the MCP server %q, which Sproozi needs; "+
+				"ask the workspace's administrator to allow it, or use another account", server.Name)
+		}
+	}
+	return nil
 }
 
 // codexMigrationNotice acknowledges every model upgrade in the Codex
@@ -221,7 +261,10 @@ func codexArguments(c config, id string) []string {
 	args := []string{codexNoDaemonFlag, codexInlineFlag, sandboxFlag, "danger-full-access",
 		permissionFlag, "never", "--cd", workspace}
 	if c.RemoteName != "" {
-		args = []string{"--remote", "unix://" + codexSocket(), codexInlineFlag, "--cd", workspace}
+		// Codex refuses the two permission flags with --remote. Without the
+		// settings, the terminal asks the app server for its own defaults.
+		args = []string{"--remote", "unix://" + codexSocket(), codexInlineFlag, "--cd", workspace,
+			codexConfigFlag, `sandbox_mode="danger-full-access"`, codexConfigFlag, `approval_policy="never"`}
 	}
 	args = append(args, "-c", "developer_instructions="+string(encoded),
 		"-c", "check_for_update_on_startup=false",
@@ -248,6 +291,7 @@ func codexArguments(c config, id string) []string {
 	}
 	return args
 }
+
 func (s *server) observeNativeTurn() (string, string, error) {
 	s.mu.Lock()
 	kind := s.config.Harness

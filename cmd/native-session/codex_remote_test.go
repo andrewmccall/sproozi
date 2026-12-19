@@ -50,10 +50,10 @@ func TestCodexLaunchedForRemoteControlRunsAnAppServer(t *testing.T) {
 			settings = append(settings, server[i+1])
 		}
 	}
-	want := []string{`developer_instructions="be brief"`, "check_for_update_on_startup=false",
+	want := []string{`sandbox_mode="danger-full-access"`, `approval_policy="never"`, `developer_instructions="be brief"`, "check_for_update_on_startup=false",
 		"features.omit_skill_descriptions=false", `a="resume"`, `model="gpt-fixture"`, "features.one=true",
 		"features.two=false",
-		"b=3", "c=4", "features.respect_system_proxy=true", `sandbox_mode="danger-full-access"`, `approval_policy="never"`}
+		"b=3", "c=4", "features.respect_system_proxy=true"}
 	if !slices.Equal(settings, want) || strings.Join(server[:2], " ") != "app-server --listen" ||
 		len(server) != 3+2*len(want) {
 		t.Errorf("app server: %q", server)
@@ -267,46 +267,35 @@ func TestCodexRemoteControlRefusals(t *testing.T) {
 	}
 }
 
-// threadJournal is a conversation's journal: its source and its turns' events.
-func threadJournal(t *testing.T, home, id, source string, age time.Duration, events ...string) {
-	t.Helper()
-	rows := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"source":%s}}`+"\n", id, source)
-	for _, event := range events {
-		kind, turn, _ := strings.Cut(event, " ")
-		rows += fmt.Sprintf(`{"type":"event_msg","payload":{"type":%q,"turn_id":%q}}`+"\n", kind, turn)
-	}
-	directory := filepath.Join(home, "sessions", "2026")
+func TestCodexTurnsThatStillRun(t *testing.T) {
+	home, since := testutil.PrivateDir(t), time.Now()
+	directory := filepath.Join(home, "sessions", "2026", "12", "19")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	name := filepath.Join(directory, "rollout-"+id+".jsonl")
-	write(t, name, rows)
-	at := time.Now().Add(-age)
-	if err := os.Chtimes(name, at, at); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestAStopWithAPhoneKeepsTheLastConversation(t *testing.T) {
-	home := testutil.PrivateDir(t)
-	expect := func(when, selected, want string, settled bool) {
+	id := func(n int) string { return fmt.Sprintf("01a28fa9-a912-7192-9f82-%012d", n) }
+	journal := func(name string, age time.Duration, events ...string) {
 		t.Helper()
-		id, err := settledCodexThread(home, selected, 1<<20)
-		if id != want || (err == nil) != settled {
-			t.Fatalf("%s: %q %v", when, id, err)
+		var rows string
+		for _, event := range events {
+			kind, turn, _ := strings.Cut(event, " ")
+			rows += fmt.Sprintf(`{"type":"event_msg","payload":{"type":%q,"turn_id":%q}}`+"\n", kind, turn)
+		}
+		name = filepath.Join(directory, "rollout-2026-12-19T12-00-0"+name+".jsonl")
+		write(t, name, rows)
+		if err := os.Chtimes(name, since.Add(-age), since.Add(-age)); err != nil {
+			t.Fatal(err)
 		}
 	}
-	expect("no conversation", "", "", true)
-	threadJournal(t, home, "terminal", `"vscode"`, time.Hour, "task_started 1", "task_complete 1")
-	threadJournal(t, home, "phone", `"vscode"`, time.Minute, "task_started 2", "turn_aborted 2")
-	threadJournal(t, home, "opened", `"vscode"`, time.Second)
-	threadJournal(t, home, "subagent", `{"subagent":"review"}`, time.Second, "task_started 3", "task_complete 3")
-	expect("several", "", "phone", true)
-	expect("resumed", "terminal", "terminal", true)
-	threadJournal(t, home, "terminal", `"vscode"`, time.Hour, "task_started 1", "task_complete 1", "task_started 4",
-		"task_complete 1")
-	expect("another runs", "", "", false)
-	expect("the resumed one runs", "phone", "", false)
+	journal("0-"+id(1), 0, "task_started 1", "task_complete 1", "task_started 2", "task_complete 1")
+	journal("0-"+id(2), 0, "task_started 3", "turn_aborted 3")
+	journal("0-"+id(3), time.Hour, "task_started 4")
+	journal("0-"+id(4), 0, "task_started 5")
+	journal("1-"+id(4)+"_"+id(5), 0, "task_started 6", "task_complete 6")
+	running, err := runningCodexTurns(home, since, 1<<20)
+	if err != nil || len(running) != 1 || running[id(1)] != "2" {
+		t.Fatalf("running: %v %v", running, err)
+	}
 }
 
 // visitWithCompanion is an active visit whose terminal and second process run
