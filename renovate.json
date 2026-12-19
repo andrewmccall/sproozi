@@ -6,7 +6,13 @@
     "docker:pinDigests"
   ],
   "semanticCommits": "enabled",
+  "platformAutomerge": false,
   "postUpdateOptions": ["gomodTidy"],
+  "vulnerabilityAlerts": {
+    "description": "A security fix skips the seven-day wait; assigning the owner sends a notification even when it merges itself",
+    "assignees": ["andrewmccall"],
+    "assignAutomerge": true
+  },
   "ignorePaths": [
     "**/node_modules/**",
     "**/bower_components/**",
@@ -27,9 +33,9 @@
       "enabled": false
     },
     {
-      "description": "Agent clients run in CI and ship in the native image: wait until a release is three days old",
+      "description": "Agent clients run in CI and ship in the native image: wait until a release is seven days old",
       "matchDatasources": ["npm"],
-      "minimumReleaseAge": "3 days"
+      "minimumReleaseAge": "7 days"
     },
     {
       "description": "The native image's base ships in a release; its own branch keeps the type from mixing with test images",
@@ -46,6 +52,13 @@
       "description": "Workflow actions change CI only",
       "matchManagers": ["github-actions"],
       "semanticCommitType": "ci"
+    },
+    {
+      "description": "Go modules and agent clients merge themselves once seven days old and green in CI; a major update waits for a person",
+      "matchFileNames": ["go.mod", "hack/clients/**"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "minimumReleaseAge": "7 days",
+      "automerge": true
     }
   ]
 }

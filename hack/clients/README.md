@@ -54,10 +54,11 @@ The weekly [Latest Clients Canary](../../.github/workflows/latest-clients.yml)
 builds the newest releases with the same scripts disabled, runs `--version` and
 `make test-e2e`, and opens or updates one tracking issue when the newest
 releases differ from the pins or fail. Renovate opens a pull request for each
-npm client release once it is three days old
-([ADR 0096](../../docs/adr/0096-renovate-proposes-dependency-updates.md)); it
-does step 1, and a reviewer still does steps 2 and 4. Hermes (step 3) moves by
-hand. To move the pins by hand:
+npm client release once it is seven days old, and merges a minor or patch
+release itself when CI passes
+([ADR 0096](../../docs/adr/0096-renovate-proposes-dependency-updates.md)). For a
+major release, or one whose checks fail, a reviewer does steps 2 and 4. Hermes
+(step 3) moves by hand. To move the pins by hand:
 
 1. Re-resolve every npm client to its current `latest` release. This reads
    registry metadata only; no package code runs.
