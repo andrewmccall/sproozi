@@ -63,15 +63,25 @@ none of its own.
 
 - Claude Code: the one its status record names, which follows `/clear`,
   `/resume` and `/branch` at once.
-- Copilot: the session its process has marked in use, the one written last when
-  a fork or `/new` leaves two. What ran in the others goes on, so each must be
-  idle too. A fork copies the rows of the session it continues, dated before its
+- Copilot: of the sessions its process has marked in use, the one with the
+  person's latest prompt. A fork or `/new` leaves two open. What ran in the
+  older one goes on, so it must be idle too, and it can be written last.
+  Corrected 2026-12-19: this first said the one written last, which lost the
+  newer conversation when older work ended after its answer. A session with no
+  prompt of its own, or only refused ones, has nothing to keep: after `/new` or
+  a fork without a prompt, the one before it is kept. A fork copies the rows of the session it continues, dated before its
   own start; a turn or tool still open in those belongs to that session. The
   process is the client, a child of the launcher that the supervisor starts.
-- Codex: the rollout written last of those a person opened, at the terminal or
-  through the app server, whose clients' threads have source `vscode`. Its
+- Codex: of the rollouts a person opened, the one whose last turn began last. A
+  person opens one at the terminal or through the app server, whose clients'
+  threads have source `vscode` and can run at the same time, so the others must
+  have ended their turns too. Corrected 2026-12-19: this first said the rollout
+  written last, with the same fault as for Copilot. Its
   first row says who started a thread, so a subagent's, a review's or a
-  `codex exec`'s is never chosen. Write time only orders the person's own.
+  `codex exec`'s is never chosen.
+
+A Copilot process that died records no end for its turn or `!` command. The next
+one writes `session.resume` before its first prompt, and that ends them.
 
 A stop reads the Codex rollouts written since the visit began, any of which may
 be a running subagent's, and older ones only until it finds the conversation. It
@@ -126,6 +136,12 @@ always blaming the current turn.
   Update the executor, checkpoint helper and agent image together.
 - Codex records nothing when `/resume` reopens an earlier conversation. Until
   the next prompt there, a stop keeps the one prompted last.
+- After a `/resume` inside Copilot, as inside Codex, the stop keeps the
+  conversation prompted last until the person prompts in the one they went back
+  to.
+- If Copilot exits by itself, a session that a `copilot` run by the agent left
+  behind during the last turn can be taken for the person's: its marks are gone,
+  and it has the later prompt.
 - A Claude Code dialog left open after a command, such as `/model`, can't be
   told from one over a running `!` command. The stop waits and names the dialog.
   Input is paused by then, so the person can only keep waiting or cancel.

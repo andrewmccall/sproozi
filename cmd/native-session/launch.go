@@ -110,7 +110,7 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 		prepare:      prepareCopilotLaunch,
 		observe:      (*server).observeCopilotTurn,
 		turnless:     (*server).copilotTurnless,
-		open:         (*server).copilotOpen,
+		open:         (*server).copilotOpenSession,
 		waiting:      (*server).copilotWaiting,
 		namesSession: true,
 		// The journal proved the turn's end; the supervisor stops Copilot itself.

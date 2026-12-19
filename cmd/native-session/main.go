@@ -85,8 +85,8 @@ type server struct {
 	// launchID is the conversation a new visit's supervisor named itself,
 	// for a harness that takes its ID at launch (Copilot).
 	launchID string
-	// copilotPID is the client that Copilot's launcher runs, once seen.
-	copilotPID int
+	// copilotOpen are the sessions Copilot had open when last seen running.
+	copilotOpen map[string]bool
 	// login keeps the harness's sign-in in step with its login store.
 	login    *loginSync
 	done     chan struct{}

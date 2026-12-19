@@ -242,17 +242,32 @@ func CopilotIdle(state CopilotState, maxBytes int64) bool {
 // yet, or every prompt ended on an error or abort before any turn completed.
 // A journal that doesn't parse is not turnless, so a stop keeps waiting for it.
 func CopilotTurnless(state CopilotState, maxBytes int64) bool {
-	if int64(len(state.Events)) > maxBytes || len(state.Events) != 0 && !bytes.HasSuffix(state.Events, []byte{'\n'}) {
-		return false
+	_, turnless := followCopilotJournal(state, maxBytes)
+	return turnless
+}
+
+// CopilotPrompted reports whether a session has a conversation of its own to
+// keep, and when the person last sent it a prompt, zero if that has no date. A
+// fork without a prompt adds nothing to the session it continues.
+func CopilotPrompted(state CopilotState, maxBytes int64) (at time.Time, prompted bool) {
+	o, turnless := followCopilotJournal(state, maxBytes)
+	return o.promptedAt, o.ownPrompt && !turnless
+}
+
+// followCopilotJournal follows the turns of a journal as far as it parses.
+func followCopilotJournal(state CopilotState, maxBytes int64) (o *copilotObserver, turnless bool) {
+	o = newCopilotObserver()
+	if int64(len(state.Events)) > maxBytes {
+		return o, false
 	}
-	o := newCopilotObserver()
+	whole := len(state.Events) == 0 || bytes.HasSuffix(state.Events, []byte{'\n'})
 	for line := range bytes.SplitSeq(state.Events, []byte{'\n'}) {
 		if len(line) != 0 && o.accept(line, state.ThreadID) != nil {
-			return false
+			return o, false
 		}
 	}
 	o.endCopied()
-	return !o.prompted && o.idle() || !o.everCompleted && o.ended() && o.failed != ""
+	return o, whole && (!o.prompted && o.idle() || !o.everCompleted && o.ended() && o.failed != "")
 }
 
 // The journal events that end a main turn. The last two follow the first when
@@ -293,6 +308,10 @@ type copilotObserver struct {
 	began    time.Time
 	copying  bool
 	copiedID string
+	// ownPrompt: a prompt came after the copied ones; promptedAt is when the
+	// last such one was sent.
+	ownPrompt  bool
+	promptedAt time.Time
 }
 
 func newCopilotObserver() *copilotObserver {
@@ -316,9 +335,15 @@ func (o *copilotObserver) endCopied() {
 		return
 	}
 	o.copying = false
+	o.cutShort(o.copiedID)
+}
+
+// cutShort ends whatever still runs, at the event id: its process is another
+// one, or has gone.
+func (o *copilotObserver) cutShort(id string) {
 	clear(o.tools)
 	if !o.idle() {
-		o.open, o.answered, o.completed, o.failed = false, false, "", o.copiedID
+		o.open, o.answered, o.completed, o.failed = false, false, "", id
 	}
 }
 
@@ -351,6 +376,11 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 	case "tool.execution_complete":
 		delete(o.tools, data.text("toolCallId"))
 		return nil
+	case "session.resume":
+		// A new process opened the session. Copilot records no end for a "!"
+		// command or a model turn that the one before it left running.
+		o.cutShort(row.text("id"))
+		return nil
 	}
 	if data.text("parentToolCallId") != "" {
 		// A subagent's messages are not the conversation's.
@@ -360,6 +390,10 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 	case "user.message":
 		o.prompted, o.answered, o.completed, o.failed = true, false, "", ""
 		o.begun = row.text("id")
+		if !o.copying {
+			o.ownPrompt = true
+			o.promptedAt, _ = time.Parse(time.RFC3339, row.text("timestamp"))
+		}
 	case "assistant.turn_start":
 		o.open, o.completed, o.failed = true, "", ""
 		o.begun = row.text("id")

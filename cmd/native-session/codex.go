@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bytes"
+	"cmp"
 	"errors"
 	"time"
 
@@ -39,33 +39,45 @@ func (s *server) observeCodexTurn() (string, string, error) {
 	return thread, turn, err
 }
 
-// codexOpen is the conversation a person used last, past any fork that has no
-// turn of its own.
+// codexOpen is the conversation whose last turn began last, as a stop keeps
+// (readCodexJournal), though that turn may have no end.
 func (s *server) codexOpen() string {
 	s.mu.Lock()
-	id, maxBytes := s.threadID, s.config.RolloutMaxBytes
+	id, maxBytes, since := s.threadID, s.config.RolloutMaxBytes, s.launchedAt
 	s.mu.Unlock()
 	rollouts, err := harness.CodexRollouts(codexHome)
 	if err != nil {
 		return id
 	}
 	sortCodexRollouts(rollouts, id)
+	var kept string
+	var began time.Time
 	for budget := codexMetaBudget; len(rollouts) != 0 && budget > 0; rollouts = rollouts[1:] {
 		rollout := rollouts[0]
-		kind, known, read, err := harness.ReadCodexThreadKind(codexHome, rollout)
-		if budget -= read; err != nil {
-			// It may be the one in use, whose capture then says what is lost.
-			return rollout.ThreadID
+		if kept != "" && rollout.Written.Before(since) {
+			break
 		}
-		if kind != harness.CodexPerson || !known {
+		kind, known, read, err := harness.ReadCodexThreadKind(codexHome, rollout)
+		budget -= read
+		if err == nil && (kind != harness.CodexPerson || !known) {
 			continue
 		}
-		state, err := harness.ReadCodexState(codexHome, rollout.ThreadID, maxBytes)
-		if err != nil || bytes.Contains(state.Rollout, []byte(`"task_started"`)) {
+		turn, running, turnErr := harness.CodexLastTurn(codexHome, rollout, maxBytes)
+		if err = cmp.Or(err, turnErr); err == nil && turn.IsZero() && !running {
+			// It had no turn, unless it is damaged.
+			if _, err = harness.ReadCodexState(codexHome, rollout.ThreadID, maxBytes); err == nil {
+				continue
+			}
+		}
+		switch {
+		case err != nil && kept == "":
+			// It may be the one in use, whose capture then says what is lost.
 			return rollout.ThreadID
+		case err == nil && (kept == "" || turn.After(began)):
+			kept, began = rollout.ThreadID, turn
 		}
 	}
-	return id
+	return cmp.Or(kept, id)
 }
 
 // codexTurnless reports a first visit with no Codex conversation to keep:
@@ -86,6 +98,9 @@ func (s *server) codexWaiting() string {
 		state, _, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes, since)
 		if errors.Is(err, errCodexSubagent) {
 			return "a Codex subagent to finish its turn"
+		}
+		if errors.Is(err, errCodexElsewhere) {
+			return "another Codex conversation to finish its turn"
 		}
 		if errors.Is(err, harness.ErrCodexThreads) {
 			return "Codex, whose home holds more threads than a stop can check"
