@@ -7,6 +7,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/work"
 	"github.com/google/uuid"
 )
 
@@ -31,9 +32,6 @@ func TestRemoteControlOfARunningSession(t *testing.T) {
 	if r.Error != "" || r.RemoteControl == nil || r.RemoteControl.State != harness.RemoteOn || !p.remote {
 		t.Fatalf("on: %+v", r)
 	}
-	if !strings.HasSuffix(p.remoteName, " "+id[:8]) || !harness.ValidRemoteName(p.remoteName) {
-		t.Fatalf("named %q", p.remoteName)
-	}
 	if r = exchange(t, s, Request{Action: ActionRemoteOff, ID: id}); r.Error != "" || p.remote {
 		t.Fatalf("off: %+v", r)
 	}
@@ -50,5 +48,37 @@ func TestRemoteControlOfARunningSession(t *testing.T) {
 	}
 	if r = exchange(t, s, Request{Action: ActionRemoteOn, ID: id}); r.Error != "" || !p.remote || p.remoteName != named {
 		t.Fatalf("a resumed session: %+v, named %q", r, p.remoteName)
+	}
+}
+
+// Only a harness with remote control is launched with the name that its
+// vendor lists: an older cluster executor refuses a launch that has one.
+func TestOnlyARemoteControlledLaunchIsNamed(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []harness.NativeKind{harness.NativeCodex, harness.NativeClaude} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			s, _, _, repo := testService(t)
+			s.config.Local.Harness, s.stacks[0].config.Harness = kind, kind
+			id := uuid.NewString()
+			if _, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			r, err := s.coordinator.Inspect(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := *r.Operations[0].Launch
+			named := strings.HasSuffix(l.RemoteName, " "+id[:8]) && harness.ValidRemoteName(l.RemoteName)
+			if l.Harness != kind || named != (harness.RemoteControlled(kind) != nil) || !named && l.RemoteName != "" {
+				t.Fatalf("%s is named %q", l.Harness, l.RemoteName)
+			}
+			if name := (localSession{ID: id, Committed: session.Stopped{Launch: l}}).remoteName(); name != l.RemoteName {
+				t.Fatalf("its resume is named %q", name)
+			}
+			if listed, err := s.Sessions(work.SessionQuery{}); err != nil || len(listed) != 1 || listed[0].RemoteName != l.RemoteName {
+				t.Fatalf("listed as %+v, %v", listed, err)
+			}
+		})
 	}
 }

@@ -419,7 +419,7 @@ func (o *Owner) SubmitAs(ctx context.Context, caller Caller, q Submit) (View, er
 			AllocationID: uuid.NewString(), Epoch: 1, Placement: q.Executor, InstructionDigest: o.config.InstructionDigest,
 			Deadline: until.Time().UTC(), Allowances: allowances, Task: task, ProfileDigest: q.ProfileDigest}}
 	if interactive {
-		r.First.RemoteName = harness.RemoteName(path.Base(cmp.Or(q.Repository, string(q.Project))), id)
+		r.First.RemoteName = harness.RemoteName(q.Harness, path.Base(cmp.Or(q.Repository, string(q.Project))), id)
 	}
 	if err = o.save(r); err != nil {
 		return View{}, err

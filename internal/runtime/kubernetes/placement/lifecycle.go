@@ -1302,8 +1302,8 @@ func cancelledStopped(local retained, r registry.Record) session.Stopped {
 
 // Remote switches the active visit's remote control on or off. The gateway
 // reads the switch from the registration: it serves the vendor's requests
-// before the harness is asked to connect, and refuses them after it was asked
-// to disconnect, whether or not it did.
+// before the harness is asked to connect, and refuses them shortly after it was
+// asked to disconnect, whether or not it did.
 func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
 	unlock, err := p.lockOperation(l)
 	if err != nil {
@@ -1328,13 +1328,16 @@ func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Inca
 	}
 	if reason != "" {
 		// An administrator who withdrew the offer ended what was on.
-		return harness.RemoteUnoffered(reason), gate(ctx, false)
+		return harness.RemoteUnoffered(reason), harness.CloseRemote(ctx, gate)
 	}
-	pod, err := p.activePod(ctx, r)
-	if err != nil {
-		return harness.RemoteStatus{}, err
+	control := func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
+		pod, err := p.activePod(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		return p.native(pod)(ctx, op)
 	}
-	return harness.SwitchRemote(ctx, l.Harness, on, gate, p.native(pod))
+	return harness.SwitchRemote(ctx, l.Harness, on, gate, control)
 }
 
 func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Incarnation, input io.Reader, output io.Writer) error {

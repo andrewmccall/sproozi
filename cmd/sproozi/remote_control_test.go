@@ -36,7 +36,8 @@ func remoteService(t *testing.T, ids []string, states ...harness.RemoteStatus) (
 		case home.ActionSessions:
 			var all []home.Status
 			for _, id := range ids {
-				all = append(all, home.Status{ID: id, Phase: phaseRunning, Harness: harness.NativeClaude})
+				all = append(all, home.Status{ID: id, Phase: phaseRunning, Harness: harness.NativeClaude,
+					RemoteName: harness.RemoteName(harness.NativeClaude, "fixture", id)})
 			}
 			return home.Response{Sessions: append(all, home.Status{ID: remoteTestID, Phase: "retained"})}
 		case home.ActionRemoteOn:
@@ -98,7 +99,7 @@ func TestRemoteWithoutAnIDNeedsOneRunningSession(t *testing.T) {
 	socket, requests := remoteService(t, []string{firstRunning, secondRunning})
 	code, _, errOut := runCLI(cmdRemote, testSocketFlag, socket)
 	if code != 1 || !strings.Contains(errOut, "2 sessions are running on this machine; give the ID of one") ||
-		!strings.Contains(errOut, "0a7c5e1e") || !strings.Contains(errOut, "1b8d6f2f") ||
+		!strings.Contains(errOut, "0a7c5e1e  claude-code  fixture") || !strings.Contains(errOut, "1b8d6f2f") ||
 		strings.Contains(errOut, shortID(remoteTestID)) || slices.Contains(actions(*requests), home.ActionRemoteOn) {
 		t.Fatalf("several exited %d: %s", code, errOut)
 	}
@@ -115,8 +116,8 @@ func TestRemoteSaysWhyItIsNotOn(t *testing.T) {
 	reasons := map[harness.RemoteReason]string{harness.RemoteReasonHarness: "can't control remotely",
 		harness.RemoteReasonCredential: "Claude Code's own sign-in",
 		harness.RemoteReasonNotOffered: "administrator can turn on",
-		harness.RemoteReasonLaunch:     "sproozi stop 0a7c5e1e", harness.RemoteReasonTask: "runs unattended",
-		harness.RemoteReasonTerminal: "sproozi attach 0a7c5e1e", harness.RemoteReasonRefused: "may not include it",
+		harness.RemoteReasonLaunch:     "sproozi stop 0a7c5e1e",
+		harness.RemoteReasonTerminal:   "sproozi attach 0a7c5e1e", harness.RemoteReasonRefused: "may not include it",
 		harness.RemoteReasonTimeout: "in time"}
 	cases := map[harness.RemoteStatus]string{{State: harness.RemoteConnecting}: "hasn't connected",
 		{State: harness.RemoteSignIn}: "isn't signed in"}
@@ -182,7 +183,7 @@ func TestRemoteOfAClusterSession(t *testing.T) {
 	}
 	on := harness.RemoteStatus{State: harness.RemoteOn, Link: testRemoteLink}
 	for _, args := range [][]string{{cmdRemote, "--cluster"}, {cmdRemote, remoteTestID, "--cluster"},
-		{cmdRun, "--cluster", "--repository", "sproozi", "--remote"}, {cmdResume, remoteTestID, "--cluster", "--remote"}} {
+		{cmdRun, "--cluster", "--repository", "sproozi", "--harness", "claude-code", "--remote"}, {cmdResume, remoteTestID, "--cluster", "--remote"}} {
 		f.reply(profile.ActionRemoteOn, answer(harness.RemoteStatus{State: harness.RemoteConnecting}))
 		f.reply(profile.ActionRemoteOn, answer(on))
 		code, out, errOut := runCLI(args...)
@@ -220,10 +221,83 @@ func TestQRCodeIsSquareAndIgnoresTheTheme(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	// A reader needs four modules of quiet around the code.
+	if strings.Contains(rows[0]+rows[1], "30") || !strings.HasPrefix(rows[2], strings.Repeat("\x1b[97;107m ", 4)) {
+		t.Error("the quiet zone is too narrow")
+	}
 	for i, row := range rows {
 		cells := strings.Count(row, ";107m") + strings.Count(row, ";40m")
 		if cells < 2*len(rows)-1 || cells > 2*len(rows) || !strings.HasSuffix(row, "\x1b[0m") {
 			t.Fatalf("row %d has %d cells of %d rows", i, cells, len(rows))
 		}
+	}
+}
+
+// unsupportedAgent is an agent that Sproozi can't control remotely.
+func unsupportedAgent(t *testing.T) harness.NativeKind {
+	t.Helper()
+	for _, kind := range harness.ManagedKinds() {
+		if harness.RemoteControlled(kind) == nil {
+			return kind
+		}
+	}
+	t.Skip("every agent has remote control")
+	return ""
+}
+
+// An agent without remote control is refused before anything starts.
+func TestRemoteOfAnUnsupportedAgentStartsNothing(t *testing.T) {
+	const want = "so nothing was started"
+	unsupported := unsupportedAgent(t)
+	socket, requests := fakeService(t, func(q home.Request) home.Response {
+		return home.Response{Status: &home.Status{ID: q.ID, Phase: "retained", Harness: unsupported}}
+	})
+	for _, args := range [][]string{{cmdRun, testutil.PrivateDir(t), "--harness", string(unsupported)}, {cmdResume, firstRunning}} {
+		code, _, errOut := runCLI(append(args, "--remote", testSocketFlag, socket)...)
+		if code != 1 || !strings.Contains(strings.Join(strings.Fields(errOut), " "), want) {
+			t.Errorf("%v exited %d: %s", args, code, errOut)
+		}
+	}
+	if slices.ContainsFunc(actions(*requests), func(action string) bool { return action != home.ActionStatus }) {
+		t.Errorf("the service was asked for %v", actions(*requests))
+	}
+	stopped := interactiveView("retained")
+	stopped.Harness = unsupported
+	f := serveFakeExecutor(t, stopped)
+	for _, args := range [][]string{{cmdRun, "--cluster", "--repository", "r", "--harness", string(unsupported)},
+		{cmdResume, remoteTestID, "--cluster"}} {
+		code, _, errOut := runCLI(append(args, "--remote")...)
+		if code != 1 || !strings.Contains(strings.Join(strings.Fields(errOut), " "), want) {
+			t.Errorf("%v exited %d: %s", args, code, errOut)
+		}
+	}
+	if len(f.recorded("run")) != 0 || len(f.recorded("resume")) != 0 {
+		t.Error("the cluster started a session")
+	}
+}
+
+// Switching off succeeds where remote control was never possible, and both
+// outputs say so.
+func TestRemoteOffOfAnUnavailableSessionIsOff(t *testing.T) {
+	unavailable := harness.RemoteUnoffered(harness.RemoteReasonCredential)
+	socket, _ := fakeService(t, func(q home.Request) home.Response {
+		if q.Action == home.ActionRemoteOff {
+			return home.Response{RemoteControl: &unavailable}
+		}
+		return home.Response{Status: &home.Status{ID: q.ID, Phase: phaseRunning, Harness: harness.NativeClaude}}
+	})
+	code, out, _ := runCLI(cmdRemote, firstRunning, testSocketFlag, socket, "--off", "--json")
+	var view remoteControlView
+	if err := json.Unmarshal([]byte(out), &view); err != nil || code != 0 || view.State != harness.RemoteOff || view.Reason != "" {
+		t.Fatalf("exited %d: %s", code, out)
+	}
+}
+
+// A session that can't be controlled isn't offered beside one that can.
+func TestRemoteChoosesAmongSessionsItCanControl(t *testing.T) {
+	q := options{json: true}
+	if err := q.chooseRunning(t.Context(), "here", []candidate{{firstRunning, "", unsupportedAgent(t)},
+		{secondRunning, "", harness.NativeClaude}}); err != nil || q.id != secondRunning {
+		t.Fatalf("chose %q: %v", q.id, err)
 	}
 }

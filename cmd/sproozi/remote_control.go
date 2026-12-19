@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -86,14 +87,14 @@ func (q *options) clusterControlled(target remoteTarget, kind harness.NativeKind
 // It never ends the session.
 func (q *options) controlRemotely(ctx context.Context, c controlled) error {
 	if q.off {
-		status, err := c.request(ctx, false)
-		if err != nil {
+		// It is off even where it was never possible, whatever the answer says.
+		if _, err := c.request(ctx, false); err != nil {
 			return err
 		}
 		if q.json {
-			return writeJSON(q.out, remoteControlView{c.id, c.kind, status})
+			return writeJSON(q.out, remoteControlView{c.id, c.kind, harness.RemoteStatus{State: harness.RemoteOff}})
 		}
-		_, err = fmt.Fprintf(q.plain(), "Remote control is off for session %s, which keeps running.\n", c.id)
+		_, err := fmt.Fprintf(q.plain(), "Remote control is off for session %s, which keeps running.\n", c.id)
 		return err
 	}
 	status, err := connected(ctx, c)
@@ -134,6 +135,16 @@ func (q *options) controlRemotely(ctx context.Context, c controlled) error {
 	_, err = fmt.Fprintf(q.plain(), "Open its terminal with: %s    Switch remote control off with: %s --off\n",
 		c.command(cmdAttach), c.command(cmdRemote))
 	return err
+}
+
+// refuseRemote refuses run and resume --remote before anything starts for an
+// agent that Sproozi can't control remotely.
+func (q *options) refuseRemote(kind harness.NativeKind) error {
+	if !q.remote || harness.RemoteControlled(kind) != nil {
+		return nil
+	}
+	return fmt.Errorf("sproozi can't control %s remotely, so nothing was started; leave out --remote",
+		harness.NativeDisplayName(kind))
 }
 
 // connected switches remote control on and waits until it is, can't be, or
@@ -199,8 +210,6 @@ func remoteProblem(c controlled, status harness.RemoteStatus) string {
 	case harness.RemoteReasonLaunch:
 		return fmt.Sprintf("session %s started without remote control; stop it with \"%s\" and continue it with "+
 			"\"%s\", then %s", c.id, c.command(cmdStop), c.command(cmdResume), retry)
-	case harness.RemoteReasonTask:
-		return fmt.Sprintf("session %s is a task, which runs unattended and can't be controlled remotely", c.id)
 	case harness.RemoteReasonTerminal:
 		return fmt.Sprintf("session %s is running, but its terminal wasn't at %s's prompt, so remote control isn't "+
 			"on; %s", c.id, name, look)
@@ -212,10 +221,19 @@ func remoteProblem(c controlled, status harness.RemoteStatus) string {
 }
 
 // candidate is a running session that a command without an ID may mean.
-type candidate struct{ id, label string }
+type candidate struct {
+	id, repository string
+	kind           harness.NativeKind
+}
 
 // chooseRunning sets q.id to the only running session, or asks which.
 func (q *options) chooseRunning(ctx context.Context, where string, running []candidate) error {
+	// A session that can't be controlled is no choice beside one that can.
+	if able := slices.DeleteFunc(slices.Clone(running), func(c candidate) bool {
+		return harness.RemoteControlled(c.kind) == nil
+	}); len(able) != 0 {
+		running = able
+	}
 	switch len(running) {
 	case 0:
 		return fmt.Errorf("no session is running %s; start one with \"sproozi run --remote\", or see \"%s\"", where,
@@ -226,7 +244,7 @@ func (q *options) chooseRunning(ctx context.Context, where string, running []can
 	}
 	var list strings.Builder
 	for i, c := range running {
-		_, _ = fmt.Fprintf(&list, "  %d) %s\n", i+1, c.label)
+		_, _ = fmt.Fprintln(&list, strings.TrimRight(fmt.Sprintf("  %d) %s  %s  %s", i+1, shortID(c.id), c.kind, c.repository), " "))
 	}
 	if q.json || !q.interactive() {
 		return fmt.Errorf("%d sessions are running %s; give the ID of one:\n%s", len(running), where,
@@ -257,7 +275,7 @@ func (q *options) chooseLocal(ctx context.Context) error {
 	var running []candidate
 	for _, s := range response.Sessions {
 		if s.Phase == phaseRunning {
-			running = append(running, candidate{s.ID, fmt.Sprintf("%s  %s", shortID(s.ID), s.Harness)})
+			running = append(running, candidate{s.ID, repositoryOf(s), s.Harness})
 		}
 	}
 	if err = q.chooseRunning(ctx, "on this machine", running); err != nil && len(running) == 0 {
@@ -266,13 +284,19 @@ func (q *options) chooseLocal(ctx context.Context) error {
 	return err
 }
 
+// repositoryOf is the repository in the name that a local session has in its
+// vendor's list, or empty.
+func repositoryOf(s home.Status) string {
+	repository, _, _ := strings.Cut(s.RemoteName, " ")
+	return repository
+}
+
 // runningIn are the cluster's running interactive sessions.
 func runningIn(views []work.View) []candidate {
 	var running []candidate
 	for _, v := range views {
 		if v.Mode == work.ModeInteractive && string(v.Phase) == phaseRunning {
-			running = append(running, candidate{v.ID, strings.TrimRight(fmt.Sprintf("%s  %s  %s", shortID(v.ID), v.Harness,
-				v.Repository), " ")})
+			running = append(running, candidate{v.ID, v.Repository, v.Harness})
 		}
 	}
 	return running
@@ -286,7 +310,7 @@ func printQR(w io.Writer, link string) error {
 		return err
 	}
 	// The quiet zone a reader needs around the code.
-	const margin = 2
+	const margin = 4
 	var b strings.Builder
 	for y := -margin; y < code.Size+margin; y += 2 {
 		for x := -margin; x < code.Size+margin; x++ {

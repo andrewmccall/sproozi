@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
@@ -328,12 +329,29 @@ const claudeStatusMaxBytes = 64 << 10
 // claudeStatusOf returns the status record of process pid.
 func claudeStatusOf(home string, pid int) (claudeStatusRecord, error) {
 	var record claudeStatusRecord
-	f, err := os.Open(filepath.Join(home, "sessions", strconv.Itoa(pid)+".json"))
+	data, err := readAgentFile(filepath.Join(home, "sessions", strconv.Itoa(pid)+".json"), claudeStatusMaxBytes)
 	if err != nil {
 		return record, err
 	}
+	return record, json.Unmarshal(data, &record)
+}
+
+// readAgentFile reads a file of at most limit bytes that the agent can
+// replace: it follows no link, and a pipe can't hold it up.
+func readAgentFile(path string, limit int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
 	defer func() { _ = f.Close() }()
-	return record, json.NewDecoder(io.LimitReader(f, claudeStatusMaxBytes)).Decode(&record)
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, fmt.Errorf("%s is not a small regular file", filepath.Base(path))
+	}
+	return io.ReadAll(io.LimitReader(f, limit))
 }
 
 // claudeStatus returns the status record of conversation id. found is false
@@ -352,13 +370,9 @@ func claudeStatus(home, id string) (record claudeStatusRecord, found bool, err e
 		if filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
-		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > claudeStatusMaxBytes {
-			return claudeStatusRecord{}, false, errors.New("unsafe Claude status record")
-		}
-		data, err := os.ReadFile(filepath.Join(directory, entry.Name()))
+		data, err := readAgentFile(filepath.Join(directory, entry.Name()), claudeStatusMaxBytes)
 		if err != nil {
-			return claudeStatusRecord{}, false, err
+			return claudeStatusRecord{}, false, fmt.Errorf("unsafe Claude status record: %w", err)
 		}
 		var next claudeStatusRecord
 		if err = json.Unmarshal(data, &next); err != nil {

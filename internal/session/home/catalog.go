@@ -61,9 +61,10 @@ type localSession struct {
 
 // remoteName is the name a new execution of the session has in its harness
 // vendor's list (ADR 0098): the one its earlier executions had, or one from
-// its ID for a session that had none, such as a pulled task.
+// its ID for a session that had none, such as a pulled task. A harness without
+// remote control has none.
 func (r localSession) remoteName() string {
-	return cmp.Or(r.Committed.Launch.RemoteName, harness.RemoteName("", r.ID))
+	return cmp.Or(r.Committed.Launch.RemoteName, harness.RemoteName(r.Committed.Launch.Harness, "", r.ID))
 }
 
 type catalogOperation struct {

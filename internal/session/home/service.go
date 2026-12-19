@@ -109,6 +109,9 @@ type Status struct {
 	// Login is the named login a harness that signs in itself uses; empty
 	// when the gateway holds its credential.
 	Login string `json:"login,omitempty"`
+	// RemoteName is what the harness's vendor lists the session as while it is
+	// controlled remotely.
+	RemoteName string `json:"remoteName,omitempty"`
 	// Exit describes a harness that exited on its own and stopped the session.
 	Exit    *session.Exit   `json:"exit,omitempty"`
 	Session *session.Record `json:"session,omitempty"`
@@ -134,6 +137,7 @@ func executionStatus(r session.Record) Status {
 		launch, incarnation = r.Operations[0].Launch, r.Operations[0].Incarnation
 	}
 	out.Placement, out.AllocationID, out.Login = launch.Placement, launch.AllocationID, launch.Login
+	out.RemoteName = launch.RemoteName
 	if incarnation != nil {
 		i := *incarnation
 		out.Incarnation = &i
@@ -348,7 +352,7 @@ func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
 		InstructionDigest: local.InstructionDigest, IncludeIgnored: slices.Clone(includeIgnored),
 		HarnessArgs: slices.Clone(harnessArgs), Login: login,
-		RemoteName: harness.RemoteName(filepath.Base(path), id),
+		RemoteName: harness.RemoteName(local.Harness, filepath.Base(path), id),
 		Deadline:   until, Allowances: maps.Clone(s.config.Allowances)}
 	return s.createExecution(first, "", func() ([]byte, error) {
 		limit := s.config.Local.MaxCheckpointBytes

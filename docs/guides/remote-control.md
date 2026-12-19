@@ -46,7 +46,8 @@ sproozi remote --cluster
 ```
 
 Run it again to see the link again. If you have typed something in the agent's
-terminal and not sent it, it stays there.
+terminal and not sent it, it stays there. If Claude Code's footer says `draft
+stashed` instead, press Ctrl-S to bring it back.
 
 ## Switch it off
 
@@ -54,7 +55,7 @@ terminal and not sent it, it stays there.
 sproozi remote 3f2b --off
 ```
 
-The gateway then refuses the agent's remote-control requests. The session keeps
+The command gives the agent two seconds to disconnect. The gateway then refuses the agent's remote-control requests. The session keeps
 running. Stopping the session also switches it off. A session that you resume
 or move starts with it off; use `sproozi resume ID --remote` or
 `sproozi remote ID`.

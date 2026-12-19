@@ -27,7 +27,7 @@ func TestRemoteControlOfAnInteractiveSession(t *testing.T) {
 		remote.State != harness.RemoteOn {
 		t.Fatalf("on: %d %s", status, body)
 	}
-	if want := harness.RemoteName(repositorySproozi, v.ID); p.remoteName != want || !p.remote {
+	if want := harness.RemoteName(v.Harness, repositorySproozi, v.ID); p.remoteName != want || !p.remote {
 		t.Fatalf("named %q, want %q; on %v", p.remoteName, want, p.remote)
 	}
 	if status, body = send(t, s, surfaceHome, "/work/"+profile.ActionRemoteOff, reference{ID: v.ID}); status != http.StatusOK || p.remote {

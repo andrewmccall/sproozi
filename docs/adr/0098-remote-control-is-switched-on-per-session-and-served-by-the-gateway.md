@@ -34,6 +34,11 @@ word remote for it. The constraints are:
   each request and once a second while a stream is open, and an unreadable
   state means off. Nothing in the sandbox can set it. It can be set only while
   the visit is active.
+- **Switching off doesn't depend on the sandbox.** The harness is asked to
+  disconnect first, because it ends the session in the vendor's list with a
+  request that a closed gateway refuses. It has two seconds. Then the gateway
+  closes, also when the harness didn't answer or the caller has gone. The
+  gateway also closes when switching on is reported as failed.
 - **The gateway serves only recorded requests.** Each provider lists the exact
   methods and paths that the pinned client makes. The gateway forwards the
   harness's own sign-in, or the token that the vendor issued for the remote
@@ -46,8 +51,9 @@ word remote for it. The constraints are:
 - **The supervisor operates the harness's own command.** It types the command
   into the harness's terminal, as a person would. It waits until nobody has
   typed for two seconds, holds attached keys back while it types, puts a draft
-  aside and restores it, checks what the terminal shows before it presses
-  Enter, and types nothing while a dialog is open. When the harness isn't
+  aside and waits until it is back, and types nothing while a dialog is open.
+  It looks for a dialog again, and for the command in the harness's own menu,
+  immediately before it presses Enter. When the harness isn't
   signed in, the supervisor waits for the sign-in and then connects.
 - **A stop switches it off first.** The switch goes off before the stop waits
   for the turn, so no new prompt can arrive. A prompt from the phone that
@@ -62,7 +68,8 @@ word remote for it. The constraints are:
   command words itself. No text from the sandbox is printed.
 - **The vendor's list shows a recognisable name**: the repository and the
   first eight characters of the session's ID. It is fixed at launch, and a
-  session launched without one can't be switched on.
+  session launched without one can't be switched on. Only a harness with remote
+  control gets one.
 
 A harness adds remote control with three things: a `Remote` fact in the
 harness registry, a route list for its provider, and a `remoteAdapter` in the
@@ -108,8 +115,9 @@ supervisor. Guard tests require all three together.
   texts that it writes while remote control is on.
 - A person who attaches while the supervisor types waits for up to a few
   seconds for their keys.
-- A local service with this change can't move a session to an older executor,
-  because the launch has a new field. Update the executor first.
+- A local service with this change can't move a session whose harness has
+  remote control to an older executor, because its launch has a new field.
+  Update the executor first. Other harnesses' launches don't have the field.
 
 ## Revisit conditions
 
