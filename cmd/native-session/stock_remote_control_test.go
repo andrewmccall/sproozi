@@ -726,6 +726,23 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 		v.on.Store(false)
 	})
 
+	t.Run("switched off in the gateway", func(t *testing.T) {
+		v, visit := startRemote(t, true)
+		v.on.Store(false)
+		visit.awaitRemote(t, harness.RemoteFailed)
+		if len(v.titles) != 0 {
+			t.Fatal("a session that is off reached the vendor")
+		}
+	})
+}
+
+// What passes between the client and the vendor: the stream, what a person
+// sends from the app, the account reads, and a request nobody recorded.
+func TestStockClaudeRemoteControlRequests(t *testing.T) {
+	stockClients(t)
+	if _, err := os.Stat("/usr/local/bin/native-session"); err != nil {
+		t.Skip("no native-session for the launch's hooks: run in the agent image")
+	}
 	t.Run("a stream that ends and goes on", func(t *testing.T) {
 		v, visit := startRemote(t, true)
 		v.cut = make(chan struct{})
@@ -826,15 +843,6 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 			t.Fatal("the request reached the vendor")
 		}
 		v.on.Store(false)
-	})
-
-	t.Run("switched off in the gateway", func(t *testing.T) {
-		v, visit := startRemote(t, true)
-		v.on.Store(false)
-		visit.awaitRemote(t, harness.RemoteFailed)
-		if len(v.titles) != 0 {
-			t.Fatal("a session that is off reached the vendor")
-		}
 	})
 }
 
