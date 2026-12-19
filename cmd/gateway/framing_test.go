@@ -268,9 +268,9 @@ func TestChunkedRequestsKeepEveryCheckAndBound(t *testing.T) {
 		{"push to a branch the run does not own", "github.com", "/" + repository + ".git/git-receive-pack",
 			"Content-Type: application/x-git-receive-pack-request\r\n",
 			receivePack("refs/heads/main", []byte("PACKopaque")), http.StatusForbidden},
-		{"model body past 1 MiB", "api.anthropic.com", "/v1/messages", anthropicHeaders,
+		{"model body past 16 MiB", "api.anthropic.com", "/v1/messages", anthropicHeaders,
 			[]byte(`{"model":"claude-fixture","max_tokens":1,"messages":[{"role":"user","content":"` +
-				strings.Repeat("a", 1<<20) + `"}]}`), http.StatusRequestEntityTooLarge},
+				strings.Repeat("a", 16<<20) + `"}]}`), http.StatusRequestEntityTooLarge},
 		{"pull request body past 1 MiB", "api.github.com", "/repos/" + repository + "/pulls",
 			"Content-Type: application/json\r\n", []byte(`{"title":"` + strings.Repeat("a", 1<<20) +
 				`","head":"sproozi/` + framingRun + `/fix","base":"main"}`), http.StatusBadRequest},

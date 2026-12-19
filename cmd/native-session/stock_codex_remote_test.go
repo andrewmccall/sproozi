@@ -63,9 +63,9 @@ type codexVendor struct {
 	// plan is the account's, plus when empty, and bundle its workspace's
 	// managed configuration.
 	plan, bundle string
-	prompts         []string
-	phone           *codexPhone
-	release         chan struct{}
+	prompts      []string
+	phone        *codexPhone
+	release      chan struct{}
 }
 
 func newCodexVendor() *codexVendor { return &codexVendor{release: make(chan struct{})} }
