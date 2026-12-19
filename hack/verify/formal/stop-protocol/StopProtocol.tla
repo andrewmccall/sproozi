@@ -31,12 +31,11 @@ CONSTANTS
     \* replays 3a0eb0d5^: every overtaken stop replies stopped.
     Overtaken,
     \* The harnesses whose stop accepts a turn that ended without completing:
-    \* a provider error, or the user interrupted it. {"codex"} is current
-    \* main (fa1fc8ab); {} replays fa1fc8ab^, where no stop did.
+    \* a provider error, or the user interrupted it. All three is the current
+    \* code (36a8f247, 3ac521cc); {"codex"} replays 36a8f247^, and {} fa1fc8ab^, where
+    \* no stop did.
     EndedTurnStops,
     \* Environment: the harnesses whose turn may end without completing.
-    \* Claude Code's and Copilot's stop still waits for the next completed
-    \* turn (finding-ended-turn), so current holds only without theirs.
     EndedTurns,
     \* Environment: the deadline or SIGTERM may force a stop while the
     \* owner's stop runs (main.go stop, deadline.go expire).
@@ -46,7 +45,7 @@ CONSTANTS
 
 ASSUME ReplyGrace \in BOOLEAN /\ TurnPendingCode \in BOOLEAN
 ASSUME Overtaken \in {"quitting", "all", "ignored"}
-ASSUME EndedTurnStops \subseteq {"codex"} /\ EndedTurns \subseteq {"codex", "copilot", "claude"}
+ASSUME EndedTurnStops \subseteq {"codex", "copilot", "claude"} /\ EndedTurns \subseteq {"codex", "copilot", "claude"}
 ASSUME AllowForced \in BOOLEAN /\ AllowNetDrop \in BOOLEAN
 
 VARIABLES
@@ -140,8 +139,10 @@ HarnessCompletesTurn ==
 
 \* The running turn ends without completing: a provider error, a rejected
 \* key, a spent budget or an interruption (Codex's journal records a
-\* task_complete with an error, or turn_aborted). Input is gated, so no
-\* later turn starts.
+\* task_complete with an error, or turn_aborted; Copilot's a session.error
+\* or abort; Claude Code's status record turns idle). A call the harness
+\* still retries leaves the turn running. Input is gated, so no later turn
+\* starts.
 HarnessEndsTurn ==
     /\ hAlive /\ turn = "running" /\ kind \in EndedTurns
     /\ turn' = "ended"
@@ -154,8 +155,9 @@ HarnessExitsItself ==
     /\ UNCHANGED <<kind, remote, turn, supVars, proc, fpc, hq, reply, req, hconn, wire, wval, netDropped, plVars>>
 
 \* The turn a stop may end at: nativeAdapter.observe (observeCodexTurn,
-\* observeClaudeTurn, observeCopilotTurn). Codex's also waits three seconds
-\* for a prompt queued behind the turn (inputSettle), a delay not modelled.
+\* observeClaudeTurn, observeCopilotTurn). Each also waits a few
+\* seconds for a prompt queued behind the turn, or for the turn's last rows
+\* (inputSettle, turnlessSettle), a delay not modelled.
 StopBoundary == turn = "complete" \/ (turn = "ended" /\ kind \in EndedTurnStops)
 
 (***************************************************************************)

@@ -24,7 +24,7 @@ checks=(
   "stop-protocol/current|pass|current main, with forced stops and a lost reply: safety, liveness, one outcome"
   "stop-protocol/current-acked|pass|current main, no forced stop: an acknowledged stop is kept"
   "stop-protocol/finding-forced-conclude|AckedStopIsKept|OPEN FINDING: a forced stop concludes before an acknowledged Claude Code or Copilot reply is read"
-  "stop-protocol/finding-ended-turn|StopEnds|OPEN FINDING: Claude Code or Copilot whose last turn ended without completing never stops"
+  "stop-protocol/pre-36a8f247|StopEnds|36a8f247^: Claude Code or Copilot whose last turn ended without completing never stopped"
   "stop-protocol/pre-fa1fc8ab|StopEnds|fa1fc8ab^: a Codex session whose last turn ended without completing never stopped"
   "stop-protocol/pre-3d1241eb|AckedStopIsKept|3d1241eb^: a stopped quiesce concluded without waiting for its client"
   "stop-protocol/pre-ea67ac41|UnknownStopOnlyWhenUnproven|ea67ac41^: a remote turn_pending answered as unavailable"
