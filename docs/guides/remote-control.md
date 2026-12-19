@@ -29,6 +29,10 @@ In a cluster, add `--cluster` and the options your cluster needs:
 sproozi run --cluster --repository NAME --harness claude-code --remote
 ```
 
+Remote control is off unless you ask for it. While it is on, the agent can also
+reach your account's other remote sessions: see
+[what the agent can do](#what-the-agent-can-do).
+
 The command starts the session, waits until the agent has connected, prints a
 link and a QR code, and returns. Open the link in the Claude app or a browser.
 The session's name there is the repository and the start of the session's ID.
@@ -79,11 +83,37 @@ entry.
 - Anyone who is signed in to the same account can prompt the agent. The
   session's policy and allowance still apply.
 - A prompt from your phone is an ordinary turn. `sproozi stop` waits for it.
-- Claude Code adds the session's link to commit messages and pull requests that
-  it writes while remote control is on. Remove it if you don't want to publish
-  it.
 - Nobody needs to be attached. The session runs until you stop it, the agent
   exits or its deadline passes.
+
+## What the agent can do
+
+The agent holds your account's sign-in. While remote control is on, its code
+can make remote control's requests itself, also for another remote session of
+the same account. It needs that session's ID, which is the last part of its
+link. With it, the agent could:
+
+- connect in place of the machine that runs the session, which may disconnect
+  that machine;
+- receive the prompts that you send to that session, and perhaps earlier ones;
+- read what the session reports about itself, such as its title, its state and
+  a summary of the last turn;
+- show you false answers, or a false question, in the app;
+- archive the session or open an archived one again.
+
+Sproozi serves no request that sends a prompt to another session, lists your
+sessions, reads the agent's answers in another one or starts work somewhere
+else. What the vendor allows within the requests that Sproozi does serve is up
+to the vendor.
+
+An ID isn't a secret. Claude Code normally writes the session's link into the
+commit messages and pull requests that it makes under remote control, so an
+agent can find IDs in a repository's history. Sproozi turns that off for the
+sessions it runs. To turn it off in Claude Code on your own machines, set
+`attribution.sessionUrl` to `false` in its settings.
+
+If you don't trust what the agent works on, leave remote control off and use
+`sproozi attach`.
 
 ## When it doesn't come on
 

@@ -570,9 +570,18 @@ While it is on:
   session's policy, network rules and allowance still apply. Protect that
   account as you protect access to the session.
 - The agent can make the same requests itself, because it holds the sign-in.
-  The gateway serves only the recorded methods and paths, and never adds a
-  credential that it holds.
-- Claude Code writes the session's link into commit messages and pull requests.
+  The gateway serves only the recorded methods and paths, with the recorded
+  query and members of the body. It refuses any other, such as a new session
+  that names another machine or carries a prompt. It never adds a credential
+  that it holds.
+- The agent can make those requests for another remote session of the same
+  account, if it knows the ID. It could connect in place of the machine that
+  runs that session, receive the prompts meant for it, read its reported state,
+  show false answers in the app, and archive or open it. No served request
+  sends a prompt to another session or lists the sessions.
+- IDs aren't secret. Claude Code can write them into commit messages and pull
+  requests, where an agent can find them. Sproozi turns that off
+  (`attribution.sessionUrl`) in the sessions that it runs, not in others.
 
 In a session that could have it, the agent can always read the profile and
 roles of its own account, such as the email address and the organisation's

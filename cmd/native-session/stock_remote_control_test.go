@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -78,6 +79,14 @@ type vendorFixture struct {
 	told      []string
 	// silent leaves the request for the account's profile without an answer.
 	silent atomic.Bool
+	// changed is a client that names an environment as it creates a remote
+	// session, which the gateway doesn't know it to do.
+	changed atomic.Bool
+	// cut ends the open event stream. opened holds each stream's query, and
+	// linked counts model calls that mention a remote session's link.
+	cut    chan struct{}
+	opened []string
+	linked atomic.Int32
 	// login is the next visit's login sync; nil starts it without a store.
 	login *loginSync
 	// profile, when set, holds back who is signed in until it closes.
@@ -244,10 +253,13 @@ func (v *vendorFixture) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	v.mu.Unlock()
 	_ = control.Flush()
+	v.note(&v.opened, r.URL.RawQuery)
 	v.streams.Add(1)
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-v.cut:
 			return
 		case event := <-v.events:
 			_, _ = io.WriteString(w, event)
@@ -267,6 +279,9 @@ func (v *vendorFixture) model(w http.ResponseWriter, r *http.Request, body []byt
 		Tools    []json.RawMessage `json:"tools"`
 	}
 	_ = json.Unmarshal(body, &q)
+	if strings.Contains(string(body), "claude.ai/code/session_") {
+		v.linked.Add(1)
+	}
 	if len(q.Tools) != 0 && len(q.Messages) != 0 {
 		last := ""
 		for _, message := range q.Messages {
@@ -341,6 +356,11 @@ func vendorGateway(t *testing.T, v *vendorFixture) (string, string) {
 					// The fixture's model call needs no budget or pricing.
 					v.ServeHTTP(w, r)
 					return
+				}
+				if v.changed.Load() && r.URL.Path == "/v1/code/sessions" {
+					body, _ := io.ReadAll(r.Body)
+					body = append([]byte(`{"environment_id":"env_01Other",`), body[1:]...)
+					r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 				}
 				handler.ServeHTTP(recorder, r.WithContext(gateway.WithIdentity(r.Context(), grant)))
 				if recorder.status >= 400 {
@@ -572,6 +592,9 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 		if v.asked("") != 2 || v.asked(phonePrompt) != 1 {
 			t.Fatalf("the model was asked %q", v.prompts)
 		}
+		if v.linked.Load() != 0 {
+			t.Fatal("Claude Code is told to write the remote session's link into commits")
+		}
 
 		visit.press(draftPrompt)
 		if r := visit.s.remoteOff(); r.Error != "" || r.Remote.State != harness.RemoteOff {
@@ -678,6 +701,38 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 		}
 		v.refuse.Store(false)
 		visit.awaitRemote(t, harness.RemoteOn)
+		v.on.Store(false)
+	})
+
+	t.Run("a stream that ends and goes on", func(t *testing.T) {
+		v, visit := startRemote(t, true)
+		v.cut = make(chan struct{})
+		visit.awaitRemote(t, harness.RemoteOn)
+		eventually(t, "the event stream", func() bool { return v.streams.Load() == 1 })
+		for i, prompt := range []string{phonePrompt, draftPrompt} {
+			v.phone(prompt)
+			eventually(t, "the phone's turn", func() bool { return completedTurns(visit.home) == i+1 })
+			v.cut <- struct{}{}
+			eventually(t, "the next stream", func() bool { return v.streams.Load() == int32(i+2) })
+		}
+		if v.asked(phonePrompt) != 1 || v.asked(draftPrompt) != 1 {
+			t.Fatalf("the model was asked %q", v.prompts)
+		}
+		if !strings.Contains(v.opened[1], "from_sequence_num=1&") {
+			t.Fatalf("the streams were opened with %q: the gateway's check of the cursor may no longer be needed", v.opened)
+		}
+		v.on.Store(false)
+	})
+
+	t.Run("a client that has changed", func(t *testing.T) {
+		v, visit := startRemote(t, true)
+		v.changed.Store(true)
+		if status := visit.awaitRemote(t, harness.RemoteFailed); status.Reason != harness.RemoteReasonRequest {
+			t.Fatalf("changed: %+v", status)
+		}
+		if len(v.titles) != 0 {
+			t.Fatal("the request reached the vendor")
+		}
 		v.on.Store(false)
 	})
 
@@ -856,7 +911,7 @@ func TestStockClaudeRemoteControlWithAStoredLogin(t *testing.T) {
 		v.on.Store(true)
 		return v, visit
 	}
-	_, _ = start(t, false)
+	first, _ := start(t, false)
 	account := filepath.Join(store, "account.json")
 	eventually(t, "the stored account", func() bool { return strings.Contains(stockFile(account), "accountUuid") })
 	t.Logf("stored %s", stockFile(account))
@@ -865,6 +920,8 @@ func TestStockClaudeRemoteControlWithAStoredLogin(t *testing.T) {
 		visit.awaitRemote(t, harness.RemoteOn)
 	})
 	t.Run("with the login alone", func(t *testing.T) {
+		// The first session still runs, and would store its account again.
+		first.login.stop()
 		if err := os.Remove(account); err != nil {
 			t.Fatal(err)
 		}

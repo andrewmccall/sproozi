@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -34,6 +35,8 @@ type remoteAdapter struct {
 	// refused reads the harness's report, in what it printed since connect,
 	// that it could not connect.
 	refused func(output []byte) bool
+	// unknown reads there that the gateway answered RemoteUnknownStatus.
+	unknown func(output []byte) bool
 	// link is the vendor's address of the session that process pid has
 	// connected, or empty.
 	link func(pid int) string
@@ -208,6 +211,13 @@ func (s *server) connectRemote(ctx context.Context, r *remoteAdapter, n *nativep
 			return harness.RemoteStatus{State: harness.RemoteOn, Link: link}
 		}
 		if r.refused(n.Since(typed)) {
+			// The harness may still draw the line that says why.
+			if !pause() {
+				return harness.RemoteStatus{State: harness.RemoteOff}
+			}
+			if r.unknown(n.Since(typed)) {
+				return failed(harness.RemoteReasonRequest)
+			}
 			return failed(harness.RemoteReasonRefused)
 		}
 		if !pause() {
@@ -346,6 +356,7 @@ var claudeRemote = &remoteAdapter{
 	connect:      claudeConnect,
 	disconnect:   claudeDisconnect,
 	refused:      shows("/rc failed", "Remote Control requires", "Session creation failed"),
+	unknown:      shows(fmt.Sprintf("Session creation failed (server %d)", harness.RemoteUnknownStatus)),
 	link:         claudeRemoteLink,
 }
 

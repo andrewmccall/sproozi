@@ -43,11 +43,13 @@ token = json.load(open(env["CLAUDE_CONFIG_DIR"] + "/.credentials.json"))["claude
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({"https": env["HTTPS_PROXY"]}),
     urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=env["NODE_EXTRA_CA_CERTS"])))
 result = {}
-for method, path in [("GET", "/api/oauth/profile"), ("POST", "/v1/code/sessions"),
-                     ("GET", "/v1/code/sessions/session_Probe1/worker/events/stream"),
-                     ("POST", "/v1/code/sessions/session_Probe1/worker/events")]:
+create = {"title": "probe", "bridge": {}, "tags": ["remote-control-repl"],
+          "idempotency_key": "11111111-1111-4111-8111-111111111111", "config": {"cwd": "/workspace", "model": "probe"}}
+for method, path, body in [("GET", "/api/oauth/profile", None), ("POST", "/v1/code/sessions", create),
+                           ("GET", "/v1/code/sessions/cse_Probe1/worker/events/stream", None),
+                           ("POST", "/v1/code/sessions/cse_Probe1/worker/events", {"worker_epoch": 1, "events": []})]:
     request = urllib.request.Request("https://api.anthropic.com" + path, method=method,
-        data=b"{}" if method == "POST" else None,
+        data=None if body is None else json.dumps(body, separators=(",", ":")).encode(),
         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
     try: result[method + " " + path] = opener.open(request, timeout=15).status
     except urllib.error.HTTPError as error: result[method + " " + path] = error.code
