@@ -28,6 +28,7 @@ const (
 	remoteWorker    = remoteSession + "/worker"
 	remoteWorkerJWT = "fixture-worker-token"
 	remotePrompt    = "fixture phone prompt"
+	remoteUsage     = "/api/oauth/usage"
 	remoteFile      = "/api/oauth/files/22222222-2222-4222-8222-222222222222/content"
 	remoteKey       = "f675ee30-831a-44a8-9777-ab0029f6b749"
 	remoteConfig    = `"config":{"cwd":"/workspace/session/workspace","model":"claude-opus-5-5"}`
@@ -76,7 +77,7 @@ var remoteRequests = []string{
 	"POST " + remoteWorker + "/events/delivery", "POST " + remoteWorker + "/heartbeat",
 	"POST /v1/sessions/session_01Fixture/archive", "POST /v1/sessions/session_01Fixture/unarchive",
 	"GET " + remoteFile, "GET " + remoteFile + "?model_copy=inference_highres", "GET " + remoteFile + "?for_container=true",
-	"GET /api/oauth/files/file_01Fixture/content",
+	"GET /api/oauth/files/file_01Fixture/content", "GET " + remoteUsage, "GET " + remoteUsage + "?at_wall=1&skip_spend=1",
 }
 
 // remoteGateway serves the Anthropic model route as the gateway composes it.
@@ -149,6 +150,9 @@ func TestRemoteControlIsOffByDefaultAndForOtherSessions(t *testing.T) {
 		"gateway-held API key":     remoteGateway(t, on, modelauth.AnthropicAPIKey{Key: "k"}, upstream.URL, io.Discard),
 	} {
 		for _, request := range remoteRequests {
+			if name == "can't have it" && strings.Contains(request, remoteUsage) {
+				continue // Any session that signs in itself may read it.
+			}
 			if response := remoteCall(t, server, request, ""); response.StatusCode < 400 {
 				t.Errorf("%s: %s answered %d", name, request, response.StatusCode)
 			}
@@ -385,13 +389,14 @@ func TestRemoteControlServesOnlyTheStartReadsBeforeTheSwitch(t *testing.T) {
 	server := remoteGateway(t, func() model.RemoteAccess { return model.RemoteOffered }, modelauth.Workload{},
 		upstream.URL, io.Discard)
 	for _, request := range remoteRequests {
-		start := request == "GET /api/oauth/profile" || request == "GET /api/oauth/claude_cli/roles"
+		start := request == "GET /api/oauth/profile" || request == "GET /api/oauth/claude_cli/roles" ||
+			strings.Contains(request, remoteUsage)
 		if served := remoteCall(t, server, request, "").StatusCode == http.StatusOK; served != start {
 			t.Errorf("%s: served %v", request, served)
 		}
 	}
-	if calls != 2 {
-		t.Fatalf("%d requests reached the vendor, want the two account reads", calls)
+	if calls != 4 {
+		t.Fatalf("%d requests reached the vendor, want the account reads and the usage", calls)
 	}
 }
 
@@ -452,12 +457,16 @@ func TestAttachmentsFollowTheSettingAndTheSwitch(t *testing.T) {
 	answers("GET "+remoteFile, http.StatusOK)
 	answers("GET "+remoteFile+"?model_copy=other", harness.RemoteUnknownStatus)
 	answers("GET "+remoteFile+"?url=elsewhere", harness.RemoteUnknownStatus)
+	answers("GET "+remoteUsage+"?skip_spend=2", harness.RemoteUnknownStatus)
 	allowed = false
 	answers("GET "+remoteFile, http.StatusForbidden)
+	answers("GET "+remoteUsage, http.StatusForbidden)
 	answers("GET "+remoteSession, http.StatusOK)
-	allowed, access = true, model.RemoteOffered
+	allowed, access = true, model.RemoteNone
 	answers("GET "+remoteFile, http.StatusForbidden)
-	if calls != 2 {
+	answers("GET "+remoteUsage, http.StatusOK)
+	answers("POST "+remoteUsage, http.StatusForbidden)
+	if calls != 3 {
 		t.Errorf("%d requests reached the vendor", calls)
 	}
 }

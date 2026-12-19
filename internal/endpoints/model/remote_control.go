@@ -106,6 +106,18 @@ var claudeRemoteRoutes = []RemoteRoute{
 	// prompt named the file, so an agent can read any whose ID it knows.
 	{Path: regexp.MustCompile(`^/api/oauth/files/(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|file_[A-Za-z0-9]{1,64})/content$`),
 		Methods: []string{http.MethodGet}, Query: claudeAccountFile, Account: true, Limit: maxAccountFileBytes},
+	// The plan's limits, for /usage in any session.
+	{Path: regexp.MustCompile(`^/api/oauth/usage$`), Methods: []string{http.MethodGet}, Query: claudeAccountUsage,
+		Account: true, Ordinary: true, Limit: maxRemoteBytes},
+}
+
+// claudeAccountUsage are the parameters that the client's strings add to the
+// usage request. It was recorded without any.
+var claudeAccountUsage = map[string]*regexp.Regexp{
+	"skip_spend":    regexp.MustCompile(`^1$`),
+	"cedar_ember":   regexp.MustCompile(`^1$`),
+	"at_wall":       regexp.MustCompile(`^1$`),
+	"kind_fountain": regexp.MustCompile(`^1$`),
 }
 
 // claudeAccountFile are the copies of a file that the client can ask for.
@@ -165,6 +177,9 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	e := gateway.AuditEvent(r.Context(), r.Method+" "+r.URL.Path)
 	e.Service = "remote-control"
+	if route.Account {
+		e.Service = "account"
+	}
 	query, body, err := route.checked(w, r)
 	if err != nil {
 		h.refuse(w, r, e, harness.RemoteUnknownStatus, remoteUnknown)

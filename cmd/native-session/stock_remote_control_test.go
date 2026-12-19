@@ -95,6 +95,8 @@ type vendorFixture struct {
 	profile chan struct{}
 	// noAccount turns the accountAccess setting off.
 	noAccount atomic.Bool
+	// usage are the queries of the usage requests that arrived.
+	usage []string
 }
 
 type phoneEvent struct {
@@ -201,6 +203,10 @@ func (v *vendorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"subscription_status": "active", "subscription_created_at": "2025-01-01T00:00:00Z"}})
 	case path == "/api/oauth/claude_cli/roles":
 		answer(200, map[string]any{"organization_role": "admin", "organization_name": "Fixture"})
+	case path == "/api/oauth/usage":
+		v.note(&v.usage, r.URL.RawQuery)
+		window := map[string]any{"utilization": 37, "resets_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+		answer(200, map[string]any{"five_hour": window, "seven_day": window})
 	case strings.HasPrefix(path, "/api/oauth/files/"):
 		data, _ := base64.StdEncoding.DecodeString(vendorPhoto)
 		w.Header().Set("Content-Type", "image/png")
@@ -780,6 +786,35 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 		}
 		v.on.Store(false)
 	})
+
+	// The client keeps an answer for a while, so each case is its own session.
+	for name, c := range map[string]struct {
+		off   bool
+		shown string
+		asked int
+	}{
+		"the plan's usage without remote control": {false, "37%", 1},
+		"the plan's usage without account access": {true, "loadusagedata", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, visit := startRemote(t, true)
+			v.noAccount.Store(c.off)
+			from := visit.s.native.Offset()
+			visit.press("/usage")
+			waitQuiet(t, visit.s.native)
+			visit.press("\r")
+			eventually(t, c.shown, func() bool {
+				shown := harness.StripTerminalControl(string(visit.s.native.Since(from)))
+				return strings.Contains(strings.Join(strings.Fields(shown), ""), c.shown)
+			})
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			if len(v.usage) != c.asked {
+				t.Fatalf("the vendor was asked %q", v.usage)
+			}
+			v.on.Store(false)
+		})
+	}
 
 	t.Run("a client that has changed", func(t *testing.T) {
 		v, visit := startRemote(t, true)

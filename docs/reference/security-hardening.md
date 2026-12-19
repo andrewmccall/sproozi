@@ -591,7 +591,8 @@ account, so that it works as it does on your machine. To refuse that, set
 `accountAccess` to `false`, for [local
 sessions](local-installation.md#defaults) or [a cluster
 executor](cluster-executors.md#account-access). It then keeps the model, the
-sign-in and remote control, and attachments don't arrive. Whatever the setting,
+sign-in and remote control: attachments don't arrive, and Claude Code's `/usage`
+can't show your plan's limits. Whatever the setting,
 the gateway refuses requests that start work on another machine or in the cloud,
 send prompts to other sessions, change the account, its billing or its sharing,
 or create credentials.

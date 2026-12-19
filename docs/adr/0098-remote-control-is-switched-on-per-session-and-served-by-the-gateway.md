@@ -67,7 +67,8 @@ word remote for it. The constraints are:
   pinned client is seen to need it. The first is the download of an attachment
   that the app stored apart from its prompt: up to 32 MiB, streamed, and
   without following a redirect. The client makes it only under remote control,
-  so it needs the switch too.
+  so it needs the switch too. The second is the read of the plan's usage, which
+  Claude Code's `/usage` shows in any session.
 - **One setting turns that off.** `accountAccess` covers every harness. It is
   allowed when omitted. The local service reads it from `config.json`; a
   cluster executor reads it from its configuration and records it with each
