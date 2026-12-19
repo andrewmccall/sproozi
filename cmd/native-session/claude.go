@@ -638,10 +638,12 @@ func prepareClaudeLaunch(c config, _ string, env []string) ([]string, []string, 
 
 // claudeEnvironment is what a launch sets beside the sign-in and the home.
 // Without background tasks the Agent tool starts a subagent only in the
-// foreground, whatever the model asks for.
+// foreground, whatever the model asks for. Agent view would move the session to
+// a process of its own with /background, where no stop could save it.
 func claudeEnvironment(c config) []string {
 	env := []string{"DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1",
-		"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"}
+		"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
+		"CLAUDE_CODE_DISABLE_AGENT_VIEW=1"}
 	// The one switch also refuses remote control and /usage, so a person's own
 	// sign-in sets the parts of it that Sproozi needs. Neither exists with a
 	// key that the gateway holds, and nobody types in a task.

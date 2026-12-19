@@ -37,7 +37,7 @@ var stockCommands = map[string][]stockCommand{
 		{typed: []string{"/effort low"}}, {typed: []string{"/memory"}},
 		{typed: []string{"/export x.txt"}}, {typed: []string{"/rewind"}}, {typed: []string{"!echo hi"}},
 		{typed: []string{"/compact"}, forgets: true}, {typed: []string{"/branch"}}, {typed: []string{"/clear"}, moves: true},
-		{typed: []string{"/clear", "/resume", "\r"}}},
+		{typed: []string{"/clear", "/resume", "\r"}}, {typed: []string{"/background"}}},
 	"copilot": {{typed: []string{"/model gpt-6.1-sol"}}, {typed: []string{"/rename probe"}}, {typed: []string{"/session"}},
 		{typed: []string{"/rewind"}}, {typed: []string{"!echo hi"}}, {typed: []string{"/compact"}, forgets: true},
 		{typed: []string{"/fork"}}, {typed: []string{"/clear"}, moves: true}, {typed: []string{"/new"}, moves: true}},
