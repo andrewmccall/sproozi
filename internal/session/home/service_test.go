@@ -46,6 +46,8 @@ type placementFixture struct {
 	rows                                           map[string]session.Observation
 	artifact                                       []byte
 	digest                                         string
+	remoteName                                     string
+	remote                                         bool
 	initials, prepares, activations, stops, aborts int
 	lostStop, lostActivate, unknownUsage           bool
 	// lostPrepare prepares the visit, then loses the reply once.
@@ -950,7 +952,7 @@ func TestCancelledSessionPointsToRemove(t *testing.T) {
 // equal, field by field, the launch a direct Start retains. Fields are
 // compared by reflection, so one added to session.Launch later is compared
 // unless it is excluded here. Only what necessarily differs is excluded: the
-// IDs (random) and the
+// IDs (random), the remote-control name that ends with one, and the
 // deadline (taken from the clock, so checked to be near instead).
 func TestStartSetupLaunchMatchesStart(t *testing.T) {
 	t.Parallel()
@@ -971,7 +973,12 @@ func TestStartSetupLaunchMatchesStart(t *testing.T) {
 	if want.Deadline.IsZero() || got.Deadline.Sub(want.Deadline).Abs() > time.Minute {
 		t.Fatalf("deadlines differ: Start %v, startSetup %v", want.Deadline, got.Deadline)
 	}
-	for _, name := range []string{"ExecutionID", "OperationID", "AllocationID", "Deadline"} {
+	// The remote-control name ends with the session's ID.
+	if want.RemoteName != harness.RemoteName(filepath.Base(repo), direct) ||
+		got.RemoteName != harness.RemoteName(filepath.Base(repo), viaSetup) {
+		t.Fatalf("remote names: Start %q, startSetup %q", want.RemoteName, got.RemoteName)
+	}
+	for _, name := range []string{"ExecutionID", "OperationID", "AllocationID", "Deadline", "RemoteName"} {
 		for _, l := range []*session.Launch{&want, &got} {
 			f := reflect.ValueOf(l).Elem().FieldByName(name)
 			f.Set(reflect.Zero(f.Type()))

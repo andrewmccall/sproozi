@@ -1,0 +1,67 @@
+package registry
+
+import (
+	"testing"
+	"time"
+)
+
+func TestRemoteControlBelongsToTheActiveRegistration(t *testing.T) {
+	s, kube := registry(t, nil)
+	s.now = time.Now
+	q := registration()
+	q.RemoteName, q.OriginalDeadline = "repository 0a7c5e1e", time.Now().Add(time.Hour)
+	r, err := s.Create(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := r.Reference
+	if _, err = s.BindRun(t.Context(), ref, fixtureRunUID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Prepared(t.Context(), ref, "pod-uid"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SetRemote(t.Context(), ref, true); err == nil {
+		t.Fatal("a registration that isn't active was switched on")
+	}
+	if _, err = s.Activate(t.Context(), ref); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(when, runUID string, offered, on bool) {
+		t.Helper()
+		if o, v := Remote(t.Context(), kube, fixtureNamespace, fixtureRunName, runUID); o != offered || v != on {
+			t.Fatalf("%s: offered %v, on %v", when, o, v)
+		}
+	}
+	expect("before the switch", fixtureRunUID, true, false)
+	if _, err = s.SetRemote(t.Context(), ref, true); err != nil {
+		t.Fatal(err)
+	}
+	expect("on", fixtureRunUID, true, true)
+	expect("another run of the name", "other-uid", false, false)
+	if _, err = s.SetRemote(t.Context(), ref, false); err != nil {
+		t.Fatal(err)
+	}
+	expect("off", fixtureRunUID, true, false)
+	if _, err = s.SetRemote(t.Context(), ref, true); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = s.Stop(t.Context(), ref); err != nil || r.Remote {
+		t.Fatalf("stopping kept remote control: %+v %v", r, err)
+	}
+	expect("stopping", fixtureRunUID, false, false)
+	if _, err = s.SetRemote(t.Context(), ref, false); err != nil {
+		t.Fatalf("switching off what ended: %v", err)
+	}
+}
+
+func TestRemoteControlNeedsARegistrationThatOffersIt(t *testing.T) {
+	s, _ := registry(t, nil)
+	ref := prepared(t, s)
+	if _, err := s.Activate(t.Context(), ref); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetRemote(t.Context(), ref, true); err == nil {
+		t.Fatal("a registration without remote control was switched on")
+	}
+}

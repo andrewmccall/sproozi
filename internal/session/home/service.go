@@ -529,7 +529,7 @@ func (s *Service) Remote(ctx context.Context, id string, on bool) (harness.Remot
 	if err := s.attachProblem(ctx, id); err != nil {
 		return harness.RemoteStatus{}, err
 	}
-	_, execution, err := s.resolveSession(id, ActionAttach)
+	execution, _, err := s.resolveSession(id, ActionAttach)
 	if err != nil {
 		return harness.RemoteStatus{}, err
 	}

@@ -426,7 +426,3 @@ func TestPullOperationsBelongToTheInstallation(t *testing.T) {
 		t.Fatalf("a damaged file: %v", err)
 	}
 }
-
-func (terminalOf) Remote(context.Context, session.Launch, session.Incarnation, bool) (harness.RemoteStatus, error) {
-	return harness.RemoteStatus{}, errors.New("no remote control in this fixture")
-}

@@ -69,6 +69,8 @@ type fakeContainer struct {
 	logs []byte
 }
 type fakeDocker struct {
+	// remote is the supervisor's answer to a remote-control operation.
+	remote                                   *harness.RemoteStatus
 	containers                               map[string]*fakeContainer
 	volumes                                  map[string]map[string]any
 	next                                     int
@@ -360,6 +362,8 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 			f.failActivationAck = false
 			return nil, errors.New("activation acknowledgement lost")
 		}
+	case string(harness.NativeRemoteOn), string(harness.NativeRemoteOff):
+		return json.Marshal(harness.NativeReply{Op: harness.NativeOp(op), State: c.nativeState, Remote: f.remote})
 	case "gate":
 		c.nativeState = harness.NativeStopping
 	case "status":

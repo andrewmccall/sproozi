@@ -295,6 +295,8 @@ type protocolExecutor struct {
 	logs []byte
 	// logsErr makes reading the native container's output fail.
 	logsErr error
+	// remote is the supervisor's answer to a remote-control operation.
+	remote *harness.RemoteStatus
 }
 
 func (e *protocolExecutor) Logs(_ context.Context, _, _, container string) ([]byte, error) {
@@ -415,6 +417,9 @@ func (e *protocolExecutor) supervisor(ctx context.Context, namespace, pod string
 		if e.lostQuiesce {
 			return errors.New("lost completed-turn acknowledgement")
 		}
+	case string(harness.NativeRemoteOn), string(harness.NativeRemoteOff):
+		return json.NewEncoder(output).Encode(harness.NativeReply{Op: harness.NativeOp(args[1]), State: e.state,
+			Remote: e.remote})
 	case string(harness.NativeStatus):
 	default:
 		return errors.New("unexpected command")

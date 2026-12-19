@@ -1,0 +1,92 @@
+package placement
+
+import (
+	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/session"
+)
+
+// controlledVisit is an active Claude Code visit of an executor that offers
+// remote control or doesn't.
+func controlledVisit(t *testing.T, offered bool) (*Placement, *protocolExecutor, session.Launch, session.Incarnation) {
+	t.Helper()
+	p, _, e, l, data := setupKind(t, harness.NativeClaude)
+	p.config.RemoteControl = offered
+	l.RemoteName = "repository 0a7c5e1e"
+	i, err := p.Prepare(t.Context(), l, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = p.Activate(t.Context(), l, i); err != nil {
+		t.Fatal(err)
+	}
+	return p, e, l, i
+}
+
+func remoteIsOn(t *testing.T, p *Placement, l session.Launch) bool {
+	t.Helper()
+	_, r, err := p.retained(t.Context(), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Remote
+}
+
+func TestRemoteControlSwitchesTheRegistrationAndTheHarness(t *testing.T) {
+	t.Parallel()
+	p, e, l, i := controlledVisit(t, true)
+	link := "https://claude.ai/code/session_Fixture"
+	e.remote = &harness.RemoteStatus{State: harness.RemoteOn, Link: link}
+	status, err := p.Remote(t.Context(), l, i, true)
+	if err != nil || status.Link != link || !remoteIsOn(t, p, l) {
+		t.Fatalf("on: %+v %v", status, err)
+	}
+	if status, err = p.Remote(t.Context(), l, i, false); err != nil || status.State != harness.RemoteOff || remoteIsOn(t, p, l) {
+		t.Fatalf("off: %+v %v", status, err)
+	}
+	// The supervisor knows that its harness doesn't sign in itself.
+	unavailable := harness.RemoteUnoffered(harness.RemoteReasonCredential)
+	e.remote = &unavailable
+	if status, err = p.Remote(t.Context(), l, i, true); err != nil || status != unavailable || remoteIsOn(t, p, l) {
+		t.Fatalf("unavailable: %+v %v", status, err)
+	}
+
+	e.remote = &harness.RemoteStatus{State: harness.RemoteConnecting}
+	if _, err = p.Remote(t.Context(), l, i, true); err != nil || !remoteIsOn(t, p, l) {
+		t.Fatal("not switched on", err)
+	}
+	asked := false
+	e.onCommand = func(op string) error {
+		if op == string(harness.NativeGate) || op == string(harness.NativeQuiesce) {
+			asked = true
+			if remoteIsOn(t, p, l) {
+				t.Errorf("the stop asked for %s with remote control on", op)
+			}
+		}
+		return nil
+	}
+	if _, err = p.Stop(t.Context(), l, i); err != nil || !asked {
+		t.Fatalf("stop: %v, harness asked %v", err, asked)
+	}
+}
+
+// Without the administrator's setting a visit has no remote control, whatever
+// its launch asks for.
+func TestRemoteControlIsOffUnlessTheExecutorOffersIt(t *testing.T) {
+	t.Parallel()
+	p, e, l, i := controlledVisit(t, false)
+	e.onCommand = func(op string) error { t.Errorf("the harness was asked for %s", op); return nil }
+	status, err := p.Remote(t.Context(), l, i, true)
+	if err != nil || status != harness.RemoteUnoffered(harness.RemoteReasonNotOffered) || remoteIsOn(t, p, l) {
+		t.Fatalf("%+v %v", status, err)
+	}
+	if _, r, err := p.retained(t.Context(), l); err != nil || r.RemoteName != "" {
+		t.Fatalf("the registration offers it: %+v %v", r, err)
+	}
+	// A visit that started before the administrator's change needs a resume.
+	p.config.RemoteControl = true
+	if status, err = p.Remote(t.Context(), l, i, true); err != nil || status.Reason != harness.RemoteReasonLaunch {
+		t.Fatalf("offered later: %+v %v", status, err)
+	}
+}
