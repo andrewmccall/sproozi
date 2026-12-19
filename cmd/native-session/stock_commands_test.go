@@ -149,7 +149,8 @@ func (v stockVisit) enter(t *testing.T, command string) {
 // Whatever ordinary command a person typed after a turn, and whether or not
 // they prompted again, the stop finishes, keeps the conversation they were in
 // and the client resumes it in a fresh home. A dialog the command opened is
-// left open when no prompt follows. A client update that records a command
+// left open when no prompt follows: only Claude Code's holds the stop, which
+// names it and leaves the client alone. A client update that records a command
 // another way fails here rather than trapping a session.
 func TestStockClientsStopAfterAnyCommand(t *testing.T) {
 	boundQuiesce(t, 45*time.Second)
@@ -190,7 +191,15 @@ func stopAfterCommand(t *testing.T, c stockSession, command stockCommand, prompt
 		v.press("\x1b")
 		c.turnOver(t, v, stockThirdPrompt)
 	}
-	r := v.s.quiesce()
+	if record, found, _ := v.s.claudeStatus(); found && record.Status == claudeStatusWaiting {
+		if prompted {
+			t.Fatal("a dialog is still open after the prompt")
+		}
+		boundQuiesce(t, 5*time.Second)
+		stopHeld(t, v, "dialog")
+		return
+	}
+	r := stopAsked(v.s)
 	if r.State != harness.NativeStopped || r.Error != "" || r.Waiting != "" || r.ThreadID == "" || r.Turnless {
 		t.Fatalf("stop: %+v", r)
 	}
@@ -245,32 +254,82 @@ func TestStockClaudeStatusRecordIsTheSupervisedProcess(t *testing.T) {
 	}
 }
 
-// A "!" command that still runs is unfinished work: the stop waits for it and
-// leaves it alone.
+// stopHeld stops v, whose client must be left running, with a reason that
+// holds reason.
+func stopHeld(t *testing.T, v stockVisit, reason string) {
+	t.Helper()
+	r := stopAsked(v.s)
+	if r.State != harness.NativeStopping || r.Waiting == "" || !strings.Contains(r.Waiting, reason) || r.Error != "" {
+		t.Fatalf("stop: %+v", r)
+	}
+	select {
+	case <-v.s.native.Done():
+		t.Fatal("the stop ended the client")
+	default:
+	}
+	t.Logf("the stop waits for %s", r.Waiting)
+}
+
+// stockDuringShell are the commands a person can type while a "!" command
+// runs: ones that open a dialog over it, and ones that leave its conversation.
+var stockDuringShell = map[string][]string{
+	"claude":  {"", "/status", "/model", "/config", "/permissions", "/clear"},
+	"copilot": {"", "/model", "/new"},
+	"codex":   {"", "/status", "/new"},
+}
+
+// A "!" command that still runs is unfinished work, whatever the person typed
+// after it: the stop waits for it and leaves it alone.
 func TestStockClientsAreNotStoppedDuringAShellCommand(t *testing.T) {
 	boundQuiesce(t, 8*time.Second)
-	for name := range stockCommands {
-		t.Run(name, func(t *testing.T) {
-			binary, err := exec.LookPath(name)
-			if err != nil {
-				t.Skipf("stock %s not installed", name)
-			}
-			c := stockSessionOf(t, name, binary)
-			v := c.visit(t, testutil.PrivateDir(t), "")
-			c.turnOver(t, v, stockFirstPrompt)
-			// Its clock keeps the terminal from going quiet.
-			for _, part := range []string{"!", "sleep 600", "\r"} {
-				waitQuiet(t, v.s.native)
-				v.press(part)
-			}
-			if r := v.s.quiesce(); r.State != harness.NativeStopping || r.Waiting == "" || r.Error != "" {
-				t.Fatalf("stop during a shell command: %+v", r)
-			}
-			select {
-			case <-v.s.native.Done():
-				t.Fatal("the stop ended the client during a shell command")
-			default:
-			}
-		})
+	for name, commands := range stockDuringShell {
+		for _, command := range commands {
+			t.Run(name+command, func(t *testing.T) {
+				binary, err := exec.LookPath(name)
+				if err != nil {
+					t.Skipf("stock %s not installed", name)
+				}
+				c := stockSessionOf(t, name, binary)
+				v := c.visit(t, testutil.PrivateDir(t), "")
+				c.turnOver(t, v, stockFirstPrompt)
+				for _, part := range []string{"!", pasted("sleep 600"), "\r"} {
+					waitQuiet(t, v.s.native)
+					v.press(part)
+				}
+				sleeps := func() bool {
+					names, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+					return slices.ContainsFunc(names, func(name string) bool {
+						line, _ := os.ReadFile(name)
+						return string(line) == "sleep\x00600\x00"
+					})
+				}
+				if !testutil.Eventually(20*time.Second, sleeps) {
+					t.Fatal("the shell command did not start")
+				}
+				if command != "" {
+					// Its clock keeps the terminal from going quiet.
+					v.press(pasted(command))
+					if !testutil.Eventually(20*time.Second, func() bool {
+						return strings.Contains(string(v.s.native.Tail(16<<10)), command)
+					}) {
+						t.Fatalf("%s was not drawn", command)
+					}
+					v.press("\r")
+				}
+				if name == "claude" && command != "" && command != "/clear" && !testutil.Eventually(20*time.Second, func() bool {
+					record, _, _ := v.s.claudeStatus()
+					return record.Status == claudeStatusWaiting
+				}) {
+					t.Fatalf("%s opened no dialog over the shell command", command)
+				}
+				if name == "copilot" && command == "/new" {
+					c.turnOver(t, v, stockThirdPrompt)
+				}
+				stopHeld(t, v, "")
+				if !sleeps() {
+					t.Fatal("the stop ended the shell command")
+				}
+			})
+		}
 	}
 }
