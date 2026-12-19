@@ -176,8 +176,9 @@ no checkpoint: the session keeps the workspace the visit started from.
 | Sandbox ended, checkpoint helper included, before a capture | What it started from; the session is `failed` and says the work is lost | Nothing is captured | Nothing is captured |
 
 When the files of an interactive session can't be saved either, because they exceed
-the limit or there is no room to copy their Git history, the stop keeps what the
-visit started from and says that the work is lost.
+the limit, the stop keeps what the visit started from and says that the work is lost.
+With no room left to copy the Git history, in the helper's `/tmp` or on the session's
+volume, that is always so: nothing since the last save can be kept.
 
 The rows of an interactive session hold for every managed harness. The
 placement asks the helper for `capture-interrupted` or `capture-files` instead of `capture-stopped`

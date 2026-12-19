@@ -59,6 +59,7 @@ a higher limit or more room if only that saves the work
 ([ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md), rule 1a). A
 deadline waits for none of them. Once the agent has ended nothing more can be waited for,
 so if a turn still has no end it is kept as interrupted instead of being refused.
+That never replaces the wait: a stop ends no agent whose turn can still finish.
 A task must prove its result, so it uses `capture-stopped`, which refuses such a
 turn, and what it keeps is unchanged. `cancel` still discards the work.
 
@@ -71,8 +72,10 @@ running turn still holds the stop.
 **What cannot be saved does not take the rest with it.** If the conversation
 does not validate or is too large for `maxCheckpointBytes`, the checkpoint has the new files and the conversation as last
 saved. A visit that never had a turn keeps its files as the session's workspace.
-When the files alone can't be saved either, because they exceed the limit or there
-is no room to copy their Git history, the session keeps what it started from.
+When the files alone can't be saved either, the session keeps what it started from.
+That is so when they exceed the limit, and always when neither the helper's `/tmp`
+nor the session's volume has room to copy their Git history: then nothing since the
+last save can be kept.
 The exit's `lost` field says `conversation` or `all`, and `status` says so. Each
 placement records the checkpoint, the conversation it holds and `lost` in one
 write, so they always agree. That decision is final: a stop repeated after a crash

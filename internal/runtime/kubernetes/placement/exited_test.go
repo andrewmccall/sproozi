@@ -335,6 +335,9 @@ func TestExitedClaudeFirstVisitAfterTurnPendingIsCaptured(t *testing.T) {
 	if _, err := p.Stop(t.Context(), l, i); !errors.Is(err, harness.ErrNativeTurnPending) {
 		t.Fatalf("stop with a turn running: %v", err)
 	}
+	if ended, err := p.Exited(t.Context(), l, i); err != nil || ended || e.captures != 0 {
+		t.Fatalf("the stop did not leave the turn running: ended %v, %d captures: %v", ended, e.captures, err)
+	}
 	endNative(t, p, kube, l, 0)
 	e.logs = exitedReport(0, "")
 	if exited, err := p.Exited(t.Context(), l, i); err != nil || !exited {

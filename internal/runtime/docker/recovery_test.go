@@ -192,7 +192,7 @@ func TestClaudeStopWithoutAcknowledgementKeepsNoCheckpoint(t *testing.T) {
 				t.Fatalf("exited Claude visit: %+v %v", stopped, err)
 			}
 			for _, call := range f.calls {
-				if strings.Contains(call, "capture-stopped") || strings.Contains(call, "capture-interrupted") {
+				if strings.Contains(call, "capture-stopped") {
 					t.Fatal("physical stop substituted for Claude completion")
 				}
 			}

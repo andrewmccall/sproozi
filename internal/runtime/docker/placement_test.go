@@ -91,6 +91,8 @@ type fakeDocker struct {
 	// needs is how large a checkpoint of the visit's work is, 0 for one that
 	// any limit saves.
 	needs int64
+	// pendingQuiesce says that a turn still runs when the stop asks.
+	pendingQuiesce bool
 	// noRoom says that the session's volume is full.
 	noRoom bool
 	// cliFails makes the docker CLI itself fail the capture with code 1.
@@ -432,6 +434,10 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		return json.Marshal(map[string]any{"op": op, stateField: c.nativeState, threadField: cmp.Or(f.moved, fixtureThread),
 			"waiting": f.dialog})
 	case string(harness.NativeQuiesce):
+		if f.pendingQuiesce {
+			return json.Marshal(harness.NativeReply{Op: harness.NativeQuiesce, State: c.nativeState, ThreadID: fixtureThread,
+				Waiting: "the native turn to complete"})
+		}
 		if f.turnless {
 			c.State.Running, c.State.Status, c.State.Pid = false, exitedStatus, 0
 			return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, "turnless": true})

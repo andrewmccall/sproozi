@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -288,5 +289,40 @@ func TestAnEndedAgentHasNoOpenDialog(t *testing.T) {
 	}
 	if stopped := v.stop(t); stopped.Exit == nil || stopped.CheckpointDigest == "" {
 		t.Fatalf("stop: %+v", stopped)
+	}
+}
+
+// A graceful stop still waits for a running turn, however long: that a turn
+// without an end can be kept never ends one that can still finish.
+func TestAGracefulStopWaitsForARunningTurn(t *testing.T) {
+	t.Parallel()
+	data := fixtureArtifact(t)
+	f := newFakeDocker()
+	f.capture, f.pendingQuiesce = data, true
+	p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
+	l := fixtureLaunch(t, data)
+	i, err := p.Prepare(t.Context(), l, data)
+	if err == nil {
+		err = p.Activate(t.Context(), l, i)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err = p.Stop(t.Context(), l, i); !errors.Is(err, harness.ErrNativeTurnPending) {
+			t.Fatalf("stop with a turn running: %v", err)
+		}
+	}
+	if !f.containers[i.ResourceUID].State.Running {
+		t.Fatal("the stop ended the agent")
+	}
+	for _, call := range f.calls {
+		if strings.Contains(call, "checkpoint capture-") {
+			t.Fatalf("the stop captured a running turn: %s", call)
+		}
+	}
+	f.pendingQuiesce = false
+	if stopped, err := p.Stop(t.Context(), l, i); err != nil || !bytes.Equal(stopped.Checkpoint, data) || stopped.Exit != nil {
+		t.Fatalf("stop once the turn ended: digest %q exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
 	}
 }
