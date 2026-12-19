@@ -63,7 +63,8 @@ print(urllib.request.urlopen(urllib.request.Request("https://127.0.0.1:%s/lab/" 
 class Lab:
     def __init__(self, work, evidence):
         self.work, self.out, self.failures, self.vendor = work, evidence, [], None
-        self.env = {**os.environ, "SPROOZI_TRY_DIR": str(work), "SPROOZI_TRY_LAB": "1"}
+        self.env = {"SPROOZI_TRY_NAME": "remote-proof", **os.environ, "SPROOZI_TRY_DIR": str(work),
+                    "SPROOZI_TRY_LAB": "1"}
         self.out.mkdir(parents=True, exist_ok=True)
 
     def check(self, name, ok, detail=""):
@@ -314,7 +315,7 @@ class Lab:
                                           env=docker, text=True).split()
         login = subprocess.check_output([sys.executable, str(RENDER), "--login"])
         subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--user", "0:0", "-v", volumes[0] + ":/login",
-                        "--entrypoint", "/bin/sh", "docker.io/sproozi-session/native:sproozi-remote-try", "-c",
+                        "--entrypoint", "/bin/sh", "docker.io/sproozi-session/native:sproozi-" + self.env["SPROOZI_TRY_NAME"], "-c",
                         "cat > /login/.credentials.json && chmod 600 /login/.credentials.json && "
                         "chown 1000:1000 /login/.credentials.json"], input=login, check=True, env=docker, capture_output=True)
 

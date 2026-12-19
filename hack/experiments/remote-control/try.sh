@@ -9,8 +9,9 @@
 # Everything lives in ~/sproozi-remote-try. It never uses ~/.sproozi, your
 # installed service, your kubectl contexts or Docker's sign-in helper.
 #
-# The offline proof (lab/prove.py) sets SPROOZI_TRY_DIR, SPROOZI_TRY_LAB=1 (a
-# fake vendor in the cluster, with an invented sign-in), SPROOZI_TRY_OFFER=0
+# The offline proof (lab/prove.py) sets SPROOZI_TRY_DIR and SPROOZI_TRY_NAME (so
+# that it can run beside yours), SPROOZI_TRY_LAB=1 (a fake vendor in the
+# cluster, with an invented sign-in), SPROOZI_TRY_OFFER=0
 # (the cluster doesn't offer remote control), and SPROOZI_TRY_PROVIDER_URL and
 # SPROOZI_TRY_PROVIDER_CA (a fake vendor for the local installation).
 set -euo pipefail
@@ -20,9 +21,10 @@ root="$(cd "$here/../../.." && pwd)"
 cd "$root"
 work="${SPROOZI_TRY_DIR:-$HOME/sproozi-remote-try}"
 # images.py loads only into clusters named for the mobility fixtures.
-cluster=sproozi-mobility-remote-try
+name="${SPROOZI_TRY_NAME:-remote-try}"
+cluster="sproozi-mobility-$name"
 sessions=sproozi-claude-sessions
-prefix=sproozi-remote-try
+prefix="sproozi-$name"
 # images.py loads images of this name.
 loaded=docker.io/sproozi-session
 marker="$work/.made-by-try-sh"
@@ -224,14 +226,14 @@ except (ValueError, KeyError): pass'); do
 }
 
 down() {
-  local name left
+  local image left
   [[ -e "$work" ]] || { echo "Nothing to delete: $work does not exist."; return; }
   [[ -e "$marker" ]] || fail "$work was not made by this script; nothing was deleted"
   own_docker
   down_docker
   if kind get clusters 2>/dev/null | grep -Fxq "$cluster"; then kind delete cluster --name "$cluster"; fi
-  for name in "$prefix/clients:codex" "$prefix/clients:all" "$loaded/native:$prefix" "$loaded/control:$prefix"; do
-    docker image rm "$name" >/dev/null 2>&1 || true
+  for image in "$prefix/clients:codex" "$prefix/clients:all" "$loaded/native:$prefix" "$loaded/control:$prefix"; do
+    docker image rm "$image" >/dev/null 2>&1 || true
   done
   left="$(kind get clusters 2>/dev/null | grep -Fx "$cluster" || true)"
   left+="$(docker image ls -q "$loaded/*:$prefix")$(docker image ls -q "$prefix/*")"
