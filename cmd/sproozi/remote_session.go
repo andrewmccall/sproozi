@@ -330,6 +330,15 @@ func (q *options) resumeRemote(ctx context.Context, target remoteTarget) error {
 	if q.operation == "" {
 		q.operation = uuid.NewString()
 	}
+	if q.remote {
+		known, err := target.Client.Info(ctx, q.id)
+		if err != nil {
+			return q.remoteActionError(ctx, target, q.id, cmdResume, err)
+		}
+		if err = q.refuseRemote(known.Harness); err != nil {
+			return err
+		}
+	}
 	v, err := target.Client.Resume(ctx, q.id, q.operation, q.maxDuration)
 	if err != nil {
 		return q.remoteActionError(ctx, target, q.id, cmdResume, err)

@@ -264,14 +264,20 @@ records the design.
   sign in. Remote control then comes on by itself. Without a terminal on
   standard input, or with `-d`, it says what to run and exits 1.
 - `remote` without `ID` takes the only running session on this machine, or in
-  the cluster with `--cluster`. With several it asks; without a terminal it
-  lists them and exits 1.
+  the cluster with `--cluster`. With several it lists each with its agent and
+  repository and asks; without a terminal it lists them and exits 1. Sessions
+  whose agent has no remote control are left out when another has it.
+- `run` and `resume` with `--remote` refuse an agent that has no remote control
+  before they start anything.
 - `remote` again while it is on prints the link again.
-- `remote --off` switches it off. A stop does too. A session that resumes or
+- `remote --off` switches it off, also when the agent doesn't answer. A stop
+  does too. A session that resumes or
   moves starts with it off.
 - `remote --json` prints `id`, `harness`, `state`, and `reason` or `link` when
   there is one. `state` is `on`, `off`, `connecting`, `sign-in`, `failed` or
-  `unavailable`. Unless the state is the one you asked for, it exits 1.
+  `unavailable`. Unless the state is the one you asked for, it exits 1. With
+  `--off` the state is always `off`; a failure to switch it off prints an error
+  instead and exits 1.
 
 No failure ends the session.
 
@@ -283,7 +289,6 @@ No failure ends the session.
 | `session ID uses a key or token the gateway holds, ...` | `credential` | Set the agent up with `sproozi init --sign-in`, or ask the cluster's administrator, then start a new session. |
 | `this cluster doesn't offer remote control; ...` | `not-offered` | Ask the administrator to [offer it](cluster-executors.md#remote-control). |
 | `session ID started without remote control; ...` | `launch` | `stop`, then `resume` the session: it started before this release, or before the cluster offered it. |
-| `session ID is a task, ...` | `task` | Start an interactive session. |
 | `... its terminal wasn't at AGENT's prompt, ...` | `terminal` | `sproozi attach ID`, close the open dialog, then try again. |
 | `... AGENT couldn't connect remote control. ...` | `refused` | Check that your account includes it and your organisation allows it. The agent's terminal may say more. |
 | `... didn't connect remote control in time; ...` | `timeout` | Try again. |

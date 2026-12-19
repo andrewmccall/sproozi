@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -133,6 +134,15 @@ func (q *options) request(ctx context.Context) (home.Request, bool, error) {
 	switch q.action() {
 	case cmdRun:
 		request.Workspace = q.path
+	case cmdResume:
+		if !q.remote {
+			break
+		}
+		// A service that can't say leaves the refusal to the resume itself.
+		if status, err := home.Call(ctx, q.socket, home.Request{Action: home.ActionStatus, ID: q.id}); err == nil &&
+			status.Status != nil {
+			return request, false, q.refuseRemote(status.Status.Harness)
+		}
 	case cmdAttach:
 		return request, true, q.homeError(attach(ctx, q.socket, q.id, q.allowClipboard))
 	case cmdRemote:
@@ -184,6 +194,11 @@ func (q *options) prepareRun() error {
 		q.id = uuid.NewString()
 	} else if !work.CanonicalID(q.id) {
 		return usagef("--id must be a full session UUID")
+	}
+	if q.harness != "" || q.fixed.Directory != "" {
+		if err := q.refuseRemote(cmp.Or(harness.NativeKind(q.harness), q.fixed.Local.Harness)); err != nil {
+			return err
+		}
 	}
 	if q.harness == "" || q.fixed.Directory == "" {
 		return nil
@@ -474,6 +489,9 @@ func (q *options) submitRemote(ctx context.Context) error {
 	}
 	if kind == "" {
 		kind = harness.Default()
+	}
+	if err = q.refuseRemote(kind); err != nil {
+		return err
 	}
 	submission := work.Submit{RequestID: q.operation, Repository: q.repository, Harness: kind,
 		Executor: target.Name, Task: q.task, Project: q.project, WorkspaceFrom: q.workspaceFrom,

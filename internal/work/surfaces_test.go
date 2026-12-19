@@ -111,7 +111,7 @@ func resumedActive(t *testing.T) (*httptest.Server, *fixturePlacement, View, ses
 		AllocationID: v.AllocationID, Epoch: 1, Placement: v.Placement, InstructionDigest: c.InstructionDigest,
 		ThreadID: retained.ThreadID, CheckpointDigest: retained.CheckpointDigest,
 		Deadline: v.Deadline, Allowances: c.Allowances, Login: v.Login,
-		RemoteName: harness.RemoteName("", id)}
+		RemoteName: harness.RemoteName(v.Harness, "", id)}
 	p.mu.Lock()
 	launched := p.launches[len(p.launches)-1]
 	p.mu.Unlock()

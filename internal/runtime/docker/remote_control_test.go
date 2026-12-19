@@ -99,3 +99,16 @@ func TestRemoteControlIsRefusedWithItsReason(t *testing.T) {
 		})
 	}
 }
+
+// A sandbox that no longer verifies can't keep the gateway open.
+func TestSwitchingOffABrokenSandboxClosesTheGateway(t *testing.T) {
+	t.Parallel()
+	p, f, a, l, i := remoteFixture(t, func(*PlacementConfig, *session.Launch) {})
+	a.remote = true
+	for id := range f.containers {
+		delete(f.containers, id)
+	}
+	if status, err := p.Remote(t.Context(), l, i, false); err != nil || status.State != harness.RemoteOff || a.remote {
+		t.Fatalf("off: %+v, gateway %v, %v", status, a.remote, err)
+	}
+}

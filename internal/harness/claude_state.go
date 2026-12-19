@@ -460,8 +460,9 @@ func (c *claudeChain) accept(line []byte, id string) error {
 			// retries. It neither ends nor continues a turn.
 		case claudeLocalCommand, claudeBridgeStatus:
 			// A command the client ran itself, such as /remote-control, and
-			// the notice that remote control connected. Neither reaches the
-			// model, ends a turn or continues one.
+			// the notice that remote control connected. Neither ends a turn
+			// or continues one; a command reaches the model with the next
+			// prompt.
 		case "api_error":
 			err = validateClaudeRetry(row, c.pending)
 			c.leaf = ""

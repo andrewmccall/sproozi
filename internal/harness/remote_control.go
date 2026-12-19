@@ -70,8 +70,6 @@ const (
 	// RemoteReasonLaunch: the execution started without it, so it needs a
 	// stop and a resume.
 	RemoteReasonLaunch RemoteReason = "launch"
-	// RemoteReasonTask: the session is an unattended task.
-	RemoteReasonTask RemoteReason = "task"
 	// RemoteReasonTerminal: the harness's terminal is not at its prompt.
 	RemoteReasonTerminal RemoteReason = "terminal"
 	// RemoteReasonRefused: the harness or its vendor refused to connect.
@@ -97,7 +95,7 @@ func (s RemoteStatus) Validate(kind NativeKind) error {
 	invalid := errors.New("invalid remote control status")
 	switch s.Reason {
 	case "", RemoteReasonHarness, RemoteReasonCredential, RemoteReasonNotOffered, RemoteReasonLaunch,
-		RemoteReasonTask, RemoteReasonTerminal, RemoteReasonRefused, RemoteReasonTimeout:
+		RemoteReasonTerminal, RemoteReasonRefused, RemoteReasonTimeout:
 	default:
 		return invalid
 	}
@@ -139,9 +137,8 @@ func UnofferedRemote(kind NativeKind, signsIn bool, task, name string) RemoteRea
 		return RemoteReasonHarness
 	case !signsIn:
 		return RemoteReasonCredential
-	case task != "":
-		return RemoteReasonTask
-	case name == "":
+	case task != "" || name == "":
+		// A task is launched without it: nobody watches a task.
 		return RemoteReasonLaunch
 	}
 	return ""
@@ -172,9 +169,14 @@ var remoteNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63} [0-
 // ValidRemoteName reports a name RemoteName makes.
 func ValidRemoteName(name string) bool { return remoteNamePattern.MatchString(name) }
 
-// RemoteName is the name a session has in its vendor's list: its repository
-// and the first eight characters of its ID.
-func RemoteName(repository, sessionID string) string {
+// RemoteName is the name a session of kind has in its vendor's list: its
+// repository and the first eight characters of its ID. It is empty for a kind
+// without remote control, so an executor older than the launch's field still
+// takes its sessions.
+func RemoteName(kind NativeKind, repository, sessionID string) string {
+	if RemoteControlled(kind) == nil {
+		return ""
+	}
 	kept := strings.Map(func(r rune) rune {
 		if r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r)) {
 			return r
@@ -189,34 +191,46 @@ func RemoteName(repository, sessionID string) string {
 	return kept + " " + sessionID[:min(len(sessionID), 8)]
 }
 
-// remoteOffWait bounds asking the harness to disconnect; the gateway refuses
-// the vendor's requests afterwards whatever it answers.
-const remoteOffWait = 20 * time.Second
+// Bounds of switching off. The harness may tell its vendor that the session
+// ended for remoteOffWait, which a sandbox that doesn't answer can't extend;
+// closing the gateway then has remoteCloseWait of its own.
+const (
+	remoteOffWait   = 2 * time.Second
+	remoteCloseWait = 10 * time.Second
+)
+
+// CloseRemote makes the gateway refuse the vendor's requests, also when the
+// caller has gone.
+func CloseRemote(ctx context.Context, gate func(context.Context, bool) error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteCloseWait)
+	defer cancel()
+	return gate(ctx, false)
+}
 
 // SwitchRemote switches an active visit's remote control. gate makes the
 // gateway serve or refuse the vendor's requests, and control reaches the
-// visit's supervisor.
+// visit's supervisor. The gateway stays open only while the harness is
+// connected or still connecting.
 func SwitchRemote(ctx context.Context, kind NativeKind, on bool, gate func(context.Context, bool) error,
 	control NativeControl) (RemoteStatus, error) {
-	if on {
-		if err := gate(ctx, true); err != nil {
-			return RemoteStatus{}, err
-		}
-	} else {
-		// The vendor's list then shows the session as ended. The sandbox may
-		// not answer, so nothing depends on it.
+	if !on {
+		// Asked first, because the harness ends the session in the vendor's
+		// list with a request that the gateway refuses once it is closed.
 		asked, cancel := context.WithTimeout(ctx, remoteOffWait)
 		_, _ = control(asked, NativeRemoteOff)
 		cancel()
-		return RemoteStatus{State: RemoteOff}, gate(ctx, false)
+		return RemoteStatus{State: RemoteOff}, CloseRemote(ctx, gate)
+	}
+	if err := gate(ctx, true); err != nil {
+		return RemoteStatus{}, err
 	}
 	data, err := control(ctx, NativeRemoteOn)
 	var status RemoteStatus
 	if err == nil {
 		status, err = DecodeRemoteReply(data, NativeRemoteOn, kind)
 	}
-	if err != nil || status.State == RemoteUnavailable {
-		return status, errors.Join(err, gate(ctx, false))
+	if err != nil || status.State == RemoteUnavailable || status.State == RemoteFailed {
+		return status, errors.Join(err, CloseRemote(ctx, gate))
 	}
 	return status, nil
 }

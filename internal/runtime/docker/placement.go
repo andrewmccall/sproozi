@@ -51,7 +51,7 @@ type NativeAccess struct {
 
 // Remote switches the active visit's remote control on or off. The gateway
 // serves the vendor's requests before the harness is asked to connect, and
-// refuses them after it was asked to disconnect, whether or not it did.
+// refuses them shortly after it was asked to disconnect, whether or not it did.
 func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
 	unlock, err := p.lockOperation(l)
 	if err != nil {
@@ -65,16 +65,16 @@ func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Inca
 	if err = r.admit(evRemote, p.now()); err != nil {
 		return harness.RemoteStatus{}, fmt.Errorf("docker remote control is not active: %w", err)
 	}
+	gate := func(ctx context.Context, on bool) error { return p.authority.SetRemote(ctx, r.Launch, i, on) }
 	if reason := harness.UnofferedRemote(l.Harness, p.login(r.Launch) != nil, l.Task, l.RemoteName); reason != "" {
-		return harness.RemoteUnoffered(reason), nil
-	}
-	if err = p.verify(ctx, r); err != nil {
-		return harness.RemoteStatus{}, err
+		return harness.RemoteUnoffered(reason), harness.CloseRemote(ctx, gate)
 	}
 	control := func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
+		if err := p.verify(ctx, r); err != nil {
+			return nil, err
+		}
 		return p.engine.NativeOperation(ctx, *r.Agent, op, nil)
 	}
-	gate := func(ctx context.Context, on bool) error { return p.authority.SetRemote(ctx, r.Launch, i, on) }
 	return harness.SwitchRemote(ctx, l.Harness, on, gate, control)
 }
 

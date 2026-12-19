@@ -1,10 +1,13 @@
 package placement
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // controlledVisit is an active Claude Code visit of an executor that offers
@@ -88,5 +91,25 @@ func TestRemoteControlIsOffUnlessTheExecutorOffersIt(t *testing.T) {
 	p.config.RemoteControl = true
 	if status, err = p.Remote(t.Context(), l, i, true); err != nil || status.Reason != harness.RemoteReasonLaunch {
 		t.Fatalf("offered later: %+v %v", status, err)
+	}
+}
+
+// A sandbox whose Pod can't be read can't keep the gateway open.
+func TestSwitchingOffWithoutAPodClosesTheGateway(t *testing.T) {
+	t.Parallel()
+	p, e, l, i := controlledVisit(t, true)
+	e.remote = &harness.RemoteStatus{State: harness.RemoteConnecting}
+	if _, err := p.Remote(t.Context(), l, i, true); err != nil || !remoteIsOn(t, p, l) {
+		t.Fatal("not switched on", err)
+	}
+	fail := func(obj client.Object) error {
+		if _, pod := obj.(*corev1.Pod); pod {
+			return errors.New("no answer")
+		}
+		return nil
+	}
+	e.kube.(*admissionClient).getErr.Store(&fail)
+	if status, err := p.Remote(t.Context(), l, i, false); err != nil || status.State != harness.RemoteOff || remoteIsOn(t, p, l) {
+		t.Fatalf("off: %+v %v", status, err)
 	}
 }

@@ -41,6 +41,9 @@ func (s *Supervisor) Compose(typing func(*Typist) error) error {
 	return typing(&Typist{supervisor: s})
 }
 
+// PID is the harness's process.
+func (t *Typist) PID() int { return t.supervisor.PID() }
+
 // Send writes keys to the harness.
 func (t *Typist) Send(keys string) error {
 	s := t.supervisor

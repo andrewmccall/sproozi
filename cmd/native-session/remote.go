@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -284,10 +283,17 @@ const (
 	claudeRemoteConnected = "Disconnect Remote Control"
 )
 
+// What Claude Code shows after a submission about the draft Ctrl-S put aside.
+// It brings a text back itself, and leaves a half-typed ! or / command.
+const (
+	claudeDraftRestored = "draft restored"
+	claudeDraftStashed  = "draft stashed"
+)
+
 const (
 	keyUp        = "\x1b[A"
 	keyEnter     = "\r"
-	keyStash     = "\x13" // Ctrl-S puts a draft aside until the next submission.
+	keyStash     = "\x13" // Ctrl-S puts a draft aside, or brings it back.
 	keyBackspace = "\x7f"
 )
 
@@ -303,7 +309,7 @@ var claudeRemote = &remoteAdapter{
 // claudeSignedIn reports a claude.ai sign-in in Claude Code's own file.
 func claudeSignedIn() bool {
 	claude, _ := harness.Managed(harness.NativeClaude)
-	data, err := os.ReadFile(filepath.Join(claudeHome, claude.SignInFile))
+	data, err := readAgentFile(filepath.Join(claudeHome, claude.SignInFile), maxSignInBytes)
 	if err != nil {
 		return false
 	}
@@ -333,64 +339,108 @@ func claudeRemoteLink(pid int) string {
 
 var claudeRemoteID = regexp.MustCompile(`^session_[A-Za-z0-9]{1,64}$`)
 
+// claudeMenu reports that Claude Code's menu offers the remote-control
+// command as entry: the command with the entry's text beside it, and the
+// command on the prompt that the menu belongs to. The text alone may be
+// anything the agent printed.
+func claudeMenu(output []byte, entry string) bool {
+	shown := shownText(output)
+	return strings.Contains(shown, shownText([]byte(claudeRemoteCommand+entry))) &&
+		strings.Count(shown, claudeRemoteCommand) > 1
+}
+
 // claudeCommand puts the person's draft aside, pastes the remote-control
 // command and waits for Claude Code's menu to offer it, which it does only at
 // its prompt. Anything else that shows, such as a dialog, gets no Enter and
-// loses what was pasted. Claude Code brings the draft back after the command.
-func claudeCommand(ctx context.Context, t *nativepty.Typist) (string, error) {
-	if err := t.Send(keyStash); err != nil {
-		return "", err
+// loses what was pasted. drafted reports that there was a draft.
+func claudeCommand(ctx context.Context, t *nativepty.Typist) (entry string, drafted bool, err error) {
+	if err = errors.Join(t.Send(keyStash), pauseKeys(ctx)); err != nil {
+		return "", false, err
 	}
-	if err := pauseKeys(ctx); err != nil {
-		return "", err
+	// An empty prompt with nothing put aside does not change.
+	if drafted, err = t.Expect(ctx, 0, anything); err != nil {
+		return "", false, err
 	}
-	if err := t.Send("\x1b[200~" + claudeRemoteCommand + "\x1b[201~"); err != nil {
-		return "", err
+	if err = t.Send("\x1b[200~" + claudeRemoteCommand + "\x1b[201~"); err != nil {
+		return "", false, err
 	}
-	entry := ""
 	found, err := t.Expect(ctx, remoteKeyWait, func(output []byte) bool {
-		for _, text := range []string{claudeRemoteConnected, claudeRemoteOffered} {
-			if shows(text)(output) {
-				entry = text
+		for _, entry = range []string{claudeRemoteConnected, claudeRemoteOffered} {
+			if claudeMenu(output, entry) {
 				return true
 			}
 		}
 		return false
 	})
-	if found && err == nil {
-		return entry, pauseKeys(ctx)
+	// A dialog may have opened since the caller looked. Enter would answer it.
+	if found && err == nil && !claudeDialog(t.PID()) {
+		return entry, drafted, nil
 	}
-	return "", errors.Join(err, t.Send(strings.Repeat(keyBackspace, len(claudeRemoteCommand))), errNotAtPrompt)
+	return "", false, errors.Join(err, claudeTakeBack(t), errNotAtPrompt)
+}
+
+// claudeTakeBack deletes the pasted command.
+func claudeTakeBack(t *nativepty.Typist) error {
+	return t.Send(strings.Repeat(keyBackspace, len(claudeRemoteCommand)))
+}
+
+// claudeSettled waits after Enter until Claude Code has taken the command and
+// the person's draft is back at the prompt: what they type before that is
+// replaced by the draft.
+func claudeSettled(ctx context.Context, t *nativepty.Typist, drafted bool) error {
+	if !drafted {
+		_, err := t.Expect(ctx, remoteKeyWait, shows(claudeRemoteCommand))
+		return err
+	}
+	if shown, err := t.Expect(ctx, remoteKeyWait, shows(claudeDraftRestored, claudeDraftStashed)); err != nil || !shown {
+		return err
+	}
+	if restored, err := t.Expect(ctx, keyPause, shows(claudeDraftRestored)); err != nil || restored {
+		return err
+	}
+	return claudeRestore(ctx, t)
+}
+
+// claudeRestore brings back a draft that Claude Code left aside.
+func claudeRestore(ctx context.Context, t *nativepty.Typist) error {
+	if err := t.Send(keyStash); err != nil {
+		return err
+	}
+	_, err := t.Expect(ctx, keyPause, anything)
+	return err
 }
 
 func claudeConnect(ctx context.Context, t *nativepty.Typist) error {
-	entry, err := claudeCommand(ctx, t)
+	entry, drafted, err := claudeCommand(ctx, t)
 	if err != nil {
 		return err
 	}
 	if entry == claudeRemoteOffered {
-		return t.Send(keyEnter)
+		return errors.Join(t.Send(keyEnter), claudeSettled(ctx, t, drafted))
 	}
 	// An earlier attempt failed: end it, so that the next try connects.
-	return errors.Join(claudeEnd(ctx, t), errNotAtPrompt)
+	return errors.Join(claudeEnd(ctx, t, drafted), errNotAtPrompt)
 }
 
 func claudeDisconnect(ctx context.Context, t *nativepty.Typist) error {
-	entry, err := claudeCommand(ctx, t)
+	entry, drafted, err := claudeCommand(ctx, t)
 	if err != nil {
 		return err
 	}
-	if entry == claudeRemoteOffered {
-		// Already off: take the command back.
-		return t.Send(strings.Repeat(keyBackspace, len(claudeRemoteCommand)))
+	if entry == claudeRemoteConnected {
+		return claudeEnd(ctx, t, drafted)
 	}
-	return claudeEnd(ctx, t)
+	// Already off.
+	if err = errors.Join(claudeTakeBack(t), pauseKeys(ctx)); err != nil || !drafted {
+		return err
+	}
+	return claudeRestore(ctx, t)
 }
 
 // claudeEnd submits the command while remote control is on or failed, and
 // chooses "Disconnect this session" in its dialog: the first entry, where the
 // last is selected. Only a connected session's dialog has the QR code entry.
-func claudeEnd(ctx context.Context, t *nativepty.Typist) error {
+func claudeEnd(ctx context.Context, t *nativepty.Typist, drafted bool) error {
 	if err := t.Send(keyEnter); err != nil {
 		return err
 	}
@@ -401,20 +451,27 @@ func claudeEnd(ctx context.Context, t *nativepty.Typist) error {
 	if err != nil {
 		return err
 	}
-	keys := []string{keyUp, keyEnter}
+	ups := 1
 	if connected {
-		keys = []string{keyUp, keyUp, keyEnter}
+		ups = 2
 	}
-	for _, key := range keys {
-		if err = errors.Join(pauseKeys(ctx), t.Send(key)); err != nil {
+	for range ups {
+		if err = t.Send(keyUp); err != nil {
+			return err
+		}
+		// The dialog redraws its selection once it took the key.
+		if _, err = t.Expect(ctx, keyPause, anything); err != nil {
 			return err
 		}
 	}
-	return nil
+	return errors.Join(t.Send(keyEnter), claudeSettled(ctx, t, drafted))
 }
 
-// keyPause separates keys: a harness takes keys that arrive together for a
-// paste.
+// anything accepts any output.
+func anything(output []byte) bool { return len(output) != 0 }
+
+// keyPause separates keys where nothing shows that the harness took the last:
+// it takes keys that arrive together for a paste.
 const keyPause = 300 * time.Millisecond
 
 func pauseKeys(ctx context.Context) error {
