@@ -166,3 +166,23 @@ func TestCopilotAbortedToolMayStillReportItsEnd(t *testing.T) {
 		t.Fatal("an aborted tool ended twice")
 	}
 }
+
+// An error or an abort ends nothing while the turn it belongs to is open:
+// Copilot closes the turn with assistant.turn_end.
+func TestCopilotErrorInAnOpenTurnDoesNotEndIt(t *testing.T) {
+	for _, kind := range []string{copilotError, copilotAbort} {
+		state := copilotEndedFixture(t, "retrying")
+		_, ids := copilotEvents(state)
+		event := func(id, kind string) string {
+			return `{"id":"` + id + `","parentId":"` + ids[len(ids)-1] + `","type":"` + kind + `","data":{}}` + "\n"
+		}
+		state.Events = append(state.Events, event("failure", kind)...)
+		if _, _, err := EndedCopilotTurn(state, 1<<20); !errors.Is(err, ErrCopilotTurnIncomplete) {
+			t.Fatalf("%s in an open turn: %v", kind, err)
+		}
+		state.Events = append(state.Events, event("end", copilotTurnEnd)...)
+		if turn, completed, err := EndedCopilotTurn(state, 1<<20); err != nil || completed || turn != "failure" {
+			t.Fatalf("%s once the turn closed: %q, %v, %v", kind, turn, completed, err)
+		}
+	}
+}
