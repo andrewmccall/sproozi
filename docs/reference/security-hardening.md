@@ -385,7 +385,10 @@ deadline. If the quota still rejects the Pod at the deadline, the run ends
 `TimedOut`. A run without a deadline keeps retrying until the Pod fits or the
 run is cancelled. The controller recognises a quota rejection from the API
 server's error, a `Forbidden` response whose message contains `exceeded quota`; other
-Pod creation errors are retried without that condition. See the
+causes that may clear are retried the same way with reason `SandboxNotCreated`,
+and a refusal of what the Pod asks for fails the run with `RuntimeInvalid`. A
+LimitRange or admission policy in `sproozi-agents` must therefore admit the Pods
+of every `AgentRuntime`. See the
 [AgentRun reasons](agentrun.md#ready-condition-reasons).
 
 ## Treat runtime and policy authors as administrators

@@ -792,26 +792,35 @@ func TestIsQuotaExceeded(t *testing.T) {
 	}
 }
 
-// The API server can refuse a sandbox Pod that ValidateRuntime accepted: the
-// namespace's Pod Security level or API validation. Such a refusal is
-// permanent until the runtime changes, so Ensure reports it as
+// The API server can refuse a sandbox Pod, or the login claim it mounts, that
+// ValidateRuntime accepted. A refusal for what the object asks for is permanent
+// until the runtime or the cluster changes, so building reports it as
 // ErrInvalidRuntime and the run fails with RuntimeInvalid instead of holding
-// its place under a cap. A quota rejection or a server error is retried.
+// its place under a cap. Any other error may clear and is retried. The statuses
+// are the ones the API server answers with; test/envtest reads most of them
+// from a real one.
 func TestEnsureSandboxReportsAPIServerRefusalAsInvalidRuntime(t *testing.T) {
 	t.Parallel()
 
-	pods := corev1.Resource("pods")
+	denied := func(text string) error {
+		return apierrors.NewForbidden(corev1.Resource("pods"), "sandbox", errors.New(text))
+	}
+	status := func(code int32, reason metav1.StatusReason, message string) error {
+		return &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: code, Reason: reason, Message: message}}
+	}
+	terminating := apierrors.NewForbidden(corev1.Resource("pods"), "sandbox",
+		errors.New("unable to create new content in namespace sproozi-agents because it is being terminated"))
+	terminating.ErrStatus.Details.Causes = []metav1.StatusCause{{Type: corev1.NamespaceTerminatingCause}}
 	tests := []struct {
 		name        string
 		createErr   error
 		wantInvalid bool
 	}{
-		{
-			name: "pod security",
-			createErr: apierrors.NewForbidden(pods, "sandbox",
-				errors.New(`violates PodSecurity "restricted:latest": hostPort (container "agent" uses hostPort 8080)`)),
-			wantInvalid: true,
-		},
+		{name: "pod security", createErr: denied(`violates PodSecurity "restricted:latest": hostPort (container "agent" uses hostPort 8080)`), wantInvalid: true},
+		{name: "missing RuntimeClass", createErr: denied(`pod rejected: RuntimeClass "gvisorr" not found`), wantInvalid: true},
+		{name: "missing PriorityClass", createErr: denied("no PriorityClass with name urgent was found"), wantInvalid: true},
+		{name: "LimitRange", createErr: denied("maximum cpu usage per Container is 100m, but limit is 1"), wantInvalid: true},
+		{name: "quota needs a limit the Pod lacks", createErr: denied("failed quota: agents: must specify limits.memory for: agent"), wantInvalid: true},
 		{
 			name: "api validation",
 			createErr: apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "sandbox", fieldpath.ErrorList{
@@ -819,33 +828,69 @@ func TestEnsureSandboxReportsAPIServerRefusalAsInvalidRuntime(t *testing.T) {
 			}),
 			wantInvalid: true,
 		},
-		{name: "quota", createErr: apierrors.NewForbidden(pods, "sandbox", errors.New("exceeded quota: agents"))},
-		{name: "authorization", createErr: apierrors.NewForbidden(pods, "sandbox", errors.New(`User "system:serviceaccount:sproozi-system:sproozi-controller" cannot create resource "pods"`))},
+		{name: "webhook denial", createErr: status(403, metav1.StatusReasonForbidden, `admission webhook "policy.example" denied the request: no`), wantInvalid: true},
+		{name: "webhook denial without a code", createErr: status(400, "", `admission webhook "policy.example" denied the request without explanation`), wantInvalid: true},
+		{name: "webhook asks for a retry", createErr: status(429, "", `admission webhook "policy.example" denied the request: busy`)},
+		{name: "webhook unreachable", createErr: apierrors.NewInternalError(errors.New(`failed calling webhook "policy.example": connection refused`))},
+		{name: "quota", createErr: denied("exceeded quota: agents")},
+		{name: "quota not yet counted", createErr: denied("status unknown for quota: agents, resources: pods")},
+		{name: "admission starting", createErr: denied("not yet ready to handle request")},
+		{name: "ServiceAccount unread", createErr: denied("error looking up service account sproozi-agents/sproozi-1: serviceaccount \"sproozi-1\" not found")},
+		{name: "namespace terminating", createErr: terminating},
+		{name: "namespace missing", createErr: apierrors.NewNotFound(corev1.Resource("namespaces"), kubernetes.AgentsNamespace)},
+		{name: "authorization", createErr: apierrors.NewForbidden(corev1.Resource("pods"), "",
+			errors.New(`User "system:serviceaccount:sproozi-system:sproozi-controller-manager" cannot create resource "pods" in API group "" in the namespace "sproozi-agents"`))},
+		{name: "a proxy's refusal", createErr: apierrors.NewGenericServerResponse(400, "post", corev1.Resource("pods"), "", "<html>", 0, true)},
+		{name: "unauthenticated", createErr: apierrors.NewUnauthorized("token expired")},
+		{name: "conflict", createErr: apierrors.NewConflict(corev1.Resource("pods"), "sandbox", errors.New("try again"))},
+		{name: "throttled", createErr: apierrors.NewTooManyRequests("slow down", 1)},
+		{name: "server timeout", createErr: apierrors.NewServerTimeout(corev1.Resource("pods"), "create", 1)},
 		{name: "server error", createErr: apierrors.NewInternalError(errors.New("etcdserver: request timed out"))},
+		{name: "no answer", createErr: errors.New("dial tcp 10.96.0.1:443: connect: connection refused")},
+	}
+	// refusing answers a create of kind's objects with createErr.
+	refusing := func(t *testing.T, kind client.Object, createErr error) *kubernetes.PodSandboxClient {
+		return newSandboxClient(interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme(t)).Build(), interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if reflect.TypeOf(obj) == reflect.TypeOf(kind) {
+					return createErr
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}))
+	}
+	run := testRunForSandbox("cccccccc-0000-0000-0000-000000000130")
+	managedRun, managedRuntime, binding := managedFixture()
+	builds := map[string]func(*testing.T, error) error{
+		"ordinary": func(t *testing.T, createErr error) error {
+			_, err := refusing(t, &corev1.Pod{}, createErr).Ensure(t.Context(), run, testRuntime())
+			return err
+		},
+		"managed": func(t *testing.T, createErr error) error {
+			_, err := refusing(t, &corev1.Pod{}, createErr).EnsureManaged(t.Context(), managedRun, managedRuntime, binding)
+			return err
+		},
+		"login claim": func(t *testing.T, createErr error) error {
+			_, err := refusing(t, &corev1.PersistentVolumeClaim{}, createErr).Ensure(t.Context(), run, claimRuntime(teamA, testClaudeHarness))
+			return err
+		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(testTrustConfigMap(t)).Build(), interceptor.Funcs{
-				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-					if _, ok := obj.(*corev1.Pod); ok {
-						return tt.createErr
-					}
-					return c.Create(ctx, obj, opts...)
-				},
+		for path, build := range builds {
+			t.Run(path+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+				err := build(t, tt.createErr)
+				if err == nil {
+					t.Fatal("building succeeded although the API server refused the object")
+				}
+				if got := errors.Is(err, kubernetes.ErrInvalidRuntime); got != tt.wantInvalid {
+					t.Fatalf("errors.Is(%v, ErrInvalidRuntime) = %v, want %v", err, got, tt.wantInvalid)
+				}
+				if !strings.Contains(err.Error(), tt.createErr.Error()) {
+					t.Fatalf("error %q does not carry the API server's message %q", err, tt.createErr)
+				}
 			})
-			run := testRunForSandbox("cccccccc-0000-0000-0000-000000000130")
-			_, err := newSandboxClient(c).Ensure(context.Background(), run, testRuntime())
-			if err == nil {
-				t.Fatal("Ensure succeeded although the API server refused the Pod")
-			}
-			if got := errors.Is(err, kubernetes.ErrInvalidRuntime); got != tt.wantInvalid {
-				t.Fatalf("errors.Is(%v, ErrInvalidRuntime) = %v, want %v", err, got, tt.wantInvalid)
-			}
-			if !strings.Contains(err.Error(), tt.createErr.Error()) {
-				t.Fatalf("error %q does not carry the API server's message %q", err, tt.createErr)
-			}
-		})
+		}
 	}
 }
 

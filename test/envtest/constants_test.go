@@ -16,7 +16,11 @@ limitations under the License.
 
 package envtest
 
-import "context"
+import (
+	"context"
+	"fmt"
+	"sync/atomic"
+)
 
 // Shared constants used across envtest test files to satisfy goconst lint rules.
 const (
@@ -29,6 +33,23 @@ const (
 
 const testMCPCapability = "mcp.docs"
 
+// lostGatewayHost is a gateway host whose lookup times out unless
+// lostGatewayFound is set.
+const lostGatewayHost = "sproozi-gatewy.sproozi-system.svc"
+
+// lostGatewayLookups counts the lookups of lostGatewayHost.
+var (
+	lostGatewayFound   atomic.Bool
+	lostGatewayLookups atomic.Int32
+)
+
 // testGatewayResolver stands in for the controller's DNS lookup of the gateway
-// Service, which does not exist in envtest.
-func testGatewayResolver(context.Context, string) (string, error) { return "10.96.0.42", nil }
+// Service, which does not exist in envtest. Like a real lookup that times out,
+// one of lostGatewayHost names a new source port each time.
+func testGatewayResolver(_ context.Context, host string) (string, error) {
+	if host == lostGatewayHost && !lostGatewayFound.Load() {
+		return "", fmt.Errorf("lookup %s on 10.96.0.10:53: read udp 10.244.0.5:%d->10.96.0.10:53: i/o timeout",
+			host, 40000+lostGatewayLookups.Add(1))
+	}
+	return "10.96.0.42", nil
+}

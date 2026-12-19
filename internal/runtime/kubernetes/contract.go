@@ -107,9 +107,14 @@ func EnsureAgentContract(ctx context.Context, c client.Client, run *sprooziv1alp
 	if err := c.Get(ctx, client.ObjectKeyFromObject(wanted), &existing); err != nil {
 		return err
 	}
-	if existing.Immutable == nil || !*existing.Immutable || existing.Labels[RunUIDLabel] != string(run.UID) || !maps.Equal(existing.Data, wanted.Data) ||
-		!maps.EqualFunc(existing.BinaryData, wanted.BinaryData, bytes.Equal) {
-		return fmt.Errorf("existing agent contract %s has different immutable contents", wanted.Name)
+	if existing.Immutable == nil || !*existing.Immutable || existing.Labels[RunUIDLabel] != string(run.UID) {
+		return fmt.Errorf("existing agent contract %s is not this run's immutable contract", wanted.Name)
+	}
+	// A run whose Pod was not created at the first attempt keeps the contract
+	// written then. No retry can change it once the runtime or template has.
+	if !maps.Equal(existing.Data, wanted.Data) || !maps.EqualFunc(existing.BinaryData, wanted.BinaryData, bytes.Equal) {
+		return fmt.Errorf("%w: agent contract %s was written before the run's AgentRuntime or AgentTemplate changed and cannot be rewritten; submit a new run",
+			ErrInvalidRuntime, wanted.Name)
 	}
 	return nil
 }

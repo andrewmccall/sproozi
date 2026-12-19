@@ -629,6 +629,109 @@ func TestReconcilerQuotaRejectionWaitsAndRetries(t *testing.T) {
 	}
 }
 
+// A cause that may clear, met anywhere before the sandbox Pod exists, keeps
+// the run active and retried with the cause in its Ready condition, which is
+// True again once the Pod is created. Before, the run stayed Ready with no
+// Pod, and only the controller log said why.
+func TestReconcilerSaysWhyTheSandboxPodIsNotCreated(t *testing.T) {
+	t.Parallel()
+
+	denied := func(kind string) error {
+		return apierrors.NewForbidden(corev1.Resource(kind), "", errors.New("User cannot create it"))
+	}
+	for name, tc := range map[string]struct {
+		refuse    client.Object // creating one fails with err; nil fails the sandbox client
+		err       error
+		reconcile int
+		phase     sprooziv1alpha1.AgentRunPhase
+	}{
+		"gateway does not resolve": {err: errors.New("resolve gateway host gatewy: lookup gatewy: no such host"),
+			reconcile: 4, phase: sprooziv1alpha1.AgentRunPhaseRunning},
+		"Pod create not permitted": {err: denied("pods"), reconcile: 4, phase: sprooziv1alpha1.AgentRunPhaseRunning},
+		"agent contract": {refuse: &corev1.ConfigMap{}, err: denied("configmaps"),
+			reconcile: 4, phase: sprooziv1alpha1.AgentRunPhaseRunning},
+		"ServiceAccount": {refuse: &corev1.ServiceAccount{}, err: denied("serviceaccounts"),
+			reconcile: 3, phase: sprooziv1alpha1.AgentRunPhaseAdmitted},
+		"NetworkPolicy": {refuse: &networkingv1.NetworkPolicy{}, err: denied("networkpolicies"),
+			reconcile: 3, phase: sprooziv1alpha1.AgentRunPhaseAdmitted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sandbox := &k8sresources.FakeSandboxClient{Status: k8sresources.SandboxStatusRunning}
+			var refuse client.Object
+			if refuse = tc.refuse; refuse == nil {
+				sandbox.EnsureErr = tc.err
+			}
+			c := newClientBuilder().WithObjects(append(fixtures(), newRun(runOne))...).
+				WithStatusSubresource(&sprooziv1alpha1.AgentRun{}).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+						if refuse != nil && fmt.Sprintf("%T", obj) == fmt.Sprintf("%T", refuse) {
+							return tc.err
+						}
+						return c.Create(ctx, obj, opts...)
+					},
+				}).Build()
+			r := &controller.AgentRunReconciler{Client: c, APIReader: c, SandboxClient: sandbox}
+			reconcileTimes(t, r, runOne, tc.reconcile)
+
+			waiting := getRun(t, c, runOne)
+			if waiting.Status.Phase != tc.phase {
+				t.Fatalf("phase = %q, want %q", waiting.Status.Phase, tc.phase)
+			}
+			assertReadyMessage(t, c, runOne, "SandboxNotCreated", tc.err.Error())
+			if ready := apimeta.FindStatusCondition(waiting.Status.Conditions, "Ready"); ready.Status != metav1.ConditionFalse {
+				t.Fatalf("Ready = %s, want False", ready.Status)
+			}
+
+			// A retry that fails the same way writes nothing.
+			result, err := reconcileNamed(r, runOne)
+			if err != nil {
+				t.Fatalf("retry Reconcile() error = %v", err)
+			}
+			if result.RequeueAfter < 5*time.Second || result.RequeueAfter > time.Minute {
+				t.Fatalf("RequeueAfter = %v, want a bounded backoff", result.RequeueAfter)
+			}
+			if again := getRun(t, c, runOne); again.ResourceVersion != waiting.ResourceVersion {
+				t.Fatalf("an unchanged cause was written again: resourceVersion %s, then %s", waiting.ResourceVersion, again.ResourceVersion)
+			}
+
+			sandbox.EnsureErr, refuse = nil, nil
+			reconcileTimes(t, r, runOne, 5-tc.reconcile)
+			created := getRun(t, c, runOne)
+			ready := apimeta.FindStatusCondition(created.Status.Conditions, "Ready")
+			if created.Status.Identity.SandboxName == "" || ready.Status != metav1.ConditionTrue || ready.Reason != "Running" {
+				t.Fatalf("after the cause cleared: sandbox %q, Ready %#v; want a sandbox and Ready=True/Running",
+					created.Status.Identity.SandboxName, ready)
+			}
+		})
+	}
+}
+
+// The wait for a sandbox Pod still ends at the run's deadline, and the cause is
+// cut to what the API accepts in a condition: a refused write would hide it.
+func TestReconcilerSandboxWaitKeepsTheDeadlineAndTheMessageLimit(t *testing.T) {
+	t.Parallel()
+
+	objs := fixtures()
+	objs[1].(*sprooziv1alpha1.AgentPolicy).Spec.MaxExecutionDuration = metav1.Duration{Duration: 3 * time.Second}
+	sandbox := &k8sresources.FakeSandboxClient{EnsureErr: errors.New(strings.Repeat("é", 40000))}
+	r, c := newReconcilerWithSandbox(sandbox, append(objs, newRun(runOne))...)
+	driveToRunning(t, r, runOne)
+	result, err := reconcileNamed(r, runOne)
+	if err != nil {
+		t.Fatalf("Reconcile() error = %v", err)
+	}
+	if result.RequeueAfter <= 0 || result.RequeueAfter > 3*time.Second {
+		t.Fatalf("RequeueAfter = %v, want no later than the deadline", result.RequeueAfter)
+	}
+	run := getRun(t, c, runOne)
+	if ready := apimeta.FindStatusCondition(run.Status.Conditions, "Ready"); len(ready.Message) > 32768 ||
+		ready.Reason != "SandboxNotCreated" || !strings.HasSuffix(ready.Message, "... (cut)") {
+		t.Fatalf("Ready reason %q with a message of %d bytes, want SandboxNotCreated and at most 32768", ready.Reason, len(ready.Message))
+	}
+}
+
 func TestReconcilerQueuedRunFailsWhenTemplateMissing(t *testing.T) {
 	t.Parallel()
 

@@ -83,7 +83,9 @@ the Pod's hosts file. The host must therefore resolve from the controller, not
 only from Pods. A lookup with no answer within one second is asked once more
 with the resolver's own timeout, so a lost DNS reply delays the Pod, and every
 other AgentRun the controller is reconciling, by about a second rather than the
-resolver's five. Keep it a host name: managed harnesses also use it as the
+resolver's five. While the host does not resolve, a run has no Pod and its
+`Ready` condition is `False` with reason
+[`SandboxNotCreated`](agentrun.md#ready-condition-reasons). Keep it a host name: managed harnesses also use it as the
 authority of their control connection, which the gateway serves only by name.
 The address is fixed for the Pod's life; a gateway Service recreated with a new
 cluster IP reaches only new runs. See [ADR 0040](../adr/0040-sandboxes-reach-the-gateway-without-dns.md).
@@ -124,7 +126,8 @@ literal value.
 
 Optional `spec.runtimeClassName` sets the Pod's `RuntimeClass`, for example a
 gVisor or Kata Containers class that your cluster provides. Empty uses the
-cluster default.
+cluster default. A class the cluster does not have fails the run with
+`RuntimeInvalid`.
 
 The trust ConfigMap must be in `sproozi-agents`, immutable and contain public CA
 material only. Runtime, policy, template and run references resolve within the
@@ -137,10 +140,14 @@ any of them fails a queued run with reason `RuntimeInvalid` before it is admitte
 so it never counts against a concurrency cap, and fails an admitted run that
 has no Pod yet when its Pod would be built. The API server can still refuse a
 Pod that passes them, for example for a `hostPort` or an `Unconfined` seccomp
-profile under the `restricted` Pod Security level of `sproozi-agents`, or for a
-negative `ephemeralWorkspace.sizeLimit`. That refusal also fails the run with
+profile under the `restricted` Pod Security level of `sproozi-agents`, for a
+negative `ephemeralWorkspace.sizeLimit`, for a `RuntimeClass` or
+`PriorityClass` that does not exist, or because a LimitRange, admission policy
+or webhook denies it. That refusal also fails the run with
 `RuntimeInvalid`, with the API server's message, when the Pod is created;
-until then the run is `Running` and counts against its caps. A run or session that already has
+until then the run is `Running` and counts against its caps. A create that fails
+for a cause that may clear is retried instead, with reason
+[`SandboxNotCreated`](agentrun.md#ready-condition-reasons). A run or session that already has
 its Pod is not failed with `RuntimeInvalid` when its runtime is edited to break
 a rule, or when the edit is reverted
 ([ADR 0077](../adr/0077-runtime-rules-gate-the-building-of-a-pod.md)). An edit
