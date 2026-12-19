@@ -20,6 +20,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // readWhole reads r's body as one under a credential of the gateway.
@@ -117,7 +118,7 @@ func TestModelRequestsTakePhotosUnderTheHarnesssOwnSignIn(t *testing.T) {
 	for _, path := range []string{anthropicMessagesPath, chatGPTBackendResponses} {
 		for _, size := range []int{900 << 10, 3 << 20, 15 << 20} {
 			body := photo(path, size)
-			for encoding, sent := range map[string][]byte{"": body, "zstd": encoder.EncodeAll(body, nil)} {
+			for encoding, sent := range map[string][]byte{"": body, encodingZstd: encoder.EncodeAll(body, nil)} {
 				if status, said := g.send(t, "a", path, encoding, sent); status != http.StatusOK || g.arrived.Load() != int64(len(body)) {
 					t.Errorf("%s of %d bytes, %q: %d %.200s, the provider got %d", path, size, encoding, status, said, g.arrived.Load())
 				}
@@ -125,7 +126,7 @@ func TestModelRequestsTakePhotosUnderTheHarnesssOwnSignIn(t *testing.T) {
 		}
 		served := g.calls.Load()
 		body := photo(path, maxOwnBodyBytes)
-		for encoding, sent := range map[string][]byte{"": body, "zstd": encoder.EncodeAll(body, nil)} {
+		for encoding, sent := range map[string][]byte{"": body, encodingZstd: encoder.EncodeAll(body, nil)} {
 			status, said := g.send(t, "a", path, encoding, sent)
 			var answer struct {
 				Error struct {
@@ -169,12 +170,8 @@ func TestLargeModelRequestsShareBoundedMemory(t *testing.T) {
 	start := func(run string) {
 		before := g.calls.Load()
 		go func() { status, _ := g.send(t, run, anthropicMessagesPath, "", body); answers <- status }()
-		deadline := time.Now().Add(20 * time.Second)
-		for g.calls.Load() == before {
-			if time.Now().After(deadline) {
-				t.Fatal("a large request didn't reach the provider")
-			}
-			time.Sleep(time.Millisecond)
+		if !testutil.Eventually(20*time.Second, func() bool { return g.calls.Load() != before }) {
+			t.Fatal("a large request didn't reach the provider")
 		}
 	}
 	start("a")
@@ -189,15 +186,13 @@ func TestLargeModelRequestsShareBoundedMemory(t *testing.T) {
 	if status, _ = g.send(t, "g", anthropicMessagesPath, "", body); status != http.StatusServiceUnavailable {
 		t.Errorf("a large request over the gateway's bound answered %d", status)
 	}
-	start2 := g.calls.Load()
+	small := g.calls.Load()
 	go func() {
 		status, _ := g.send(t, "g", anthropicMessagesPath, "", photo(anthropicMessagesPath, 1<<10))
 		answers <- status
 	}()
-	for deadline := time.Now().Add(20 * time.Second); g.calls.Load() == start2; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("a small request waited for the large ones")
-		}
+	if !testutil.Eventually(20*time.Second, func() bool { return g.calls.Load() != small }) {
+		t.Fatal("a small request waited for the large ones")
 	}
 	close(g.release)
 	for range 7 {

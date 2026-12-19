@@ -287,18 +287,23 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(resp.StatusCode)
+	route.answer(w, resp.Body)
+}
+
+// answer streams an answer's body to the harness.
+func (route RemoteRoute) answer(w http.ResponseWriter, body io.Reader) {
 	control := http.NewResponseController(w)
 	// The harness waits for the stream's status before its first event.
 	_ = control.Flush()
-	answer := io.Reader(resp.Body)
+	answer := body
 	if route.Limit > 0 {
-		answer = io.LimitReader(resp.Body, route.Limit)
+		answer = io.LimitReader(body, route.Limit)
 	}
-	_, err = io.Copy(flushingWriter{w, control}, answer)
+	_, err := io.Copy(flushingWriter{w, control}, answer)
 	if route.Limit == 0 {
 		return
 	}
-	if more, _ := io.ReadFull(resp.Body, make([]byte, 1)); err != nil || more != 0 {
+	if more, _ := io.ReadFull(body, make([]byte, 1)); err != nil || more != 0 {
 		// Cut the connection: part of a file must not look like all of it.
 		panic(http.ErrAbortHandler)
 	}

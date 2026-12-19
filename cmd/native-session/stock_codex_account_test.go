@@ -110,7 +110,7 @@ func TestStockCodexOnAManagedWorkspace(t *testing.T) {
 				v.bundle = "{}"
 				if tc.kind != "" {
 					data, _ := json.Marshal(map[string]any{tc.kind: map[string]any{"enterprise_managed": []any{
-						map[string]any{"id": "1", "name": "Fixture policy", "contents": tc.text}}}})
+						map[string]any{"id": "1", stockName: "Fixture policy", "contents": tc.text}}}})
 					v.bundle = string(data)
 				}
 				s := codexRemoteServer(t, v, store, nil, remote)
@@ -127,7 +127,8 @@ func TestStockCodexOnAManagedWorkspace(t *testing.T) {
 					case <-time.After(60 * time.Second):
 						t.Fatal("the session goes on")
 					}
-					if shown := strings.Join(strings.Fields(harness.StripTerminalControl(string(s.native.Tail(32<<10)))), ""); !strings.Contains(shown, tc.ended) {
+					shown := strings.Join(strings.Fields(harness.StripTerminalControl(string(s.native.Tail(32<<10)))), "")
+					if !strings.Contains(shown, tc.ended) {
 						t.Fatalf("Codex ended with %s", shown)
 					}
 					return

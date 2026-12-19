@@ -53,12 +53,11 @@ type codexVendor struct {
 	// control are the remote-control requests; installations and names are
 	// what the host enrolled with.
 	control, installations, names []string
-	// plan is the account's, plus when empty, and bundle its workspace's
-	// managed configuration.
-	plan, bundle string
-	prompts      []string
-	phone        *codexPhone
-	release      chan struct{}
+	// bundle is the managed configuration of the account's workspace.
+	bundle  string
+	prompts []string
+	phone   *codexPhone
+	release chan struct{}
 }
 
 func newCodexVendor() *codexVendor { return &codexVendor{release: make(chan struct{})} }
@@ -166,8 +165,8 @@ func (v *codexVendor) relay(w http.ResponseWriter, r *http.Request) {
 	p := &codexPhone{conn: conn, stream: fmt.Sprint("stream-", v.relays.Add(1)), waiting: map[int]chan json.RawMessage{}}
 	go func() {
 		_, _ = p.call("initialize", map[string]any{"clientInfo": map[string]any{stockName: "fixture-phone", "version": "1"},
-			"capabilities": map[string]any{"experimentalApi": true}})
-		p.send(map[string]any{"method": "initialized"})
+			"capabilities": map[string]any{codexExperimental: true}})
+		p.send(map[string]any{"method": codexInitialized})
 		v.mu.Lock()
 		v.phone = p
 		v.mu.Unlock()

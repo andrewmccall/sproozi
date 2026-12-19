@@ -139,7 +139,7 @@ func (f *fakeCodex) answer(method string, params map[string]any) any {
 	f.methods = append(f.methods, method)
 	switch method {
 	case "initialize":
-		f.clients = append(f.clients, params["clientInfo"].(map[string]any)["name"])
+		f.clients = append(f.clients, params["clientInfo"].(map[string]any)[stockName])
 	case "remoteControl/enable", "remoteControl/disable":
 		if params["ephemeral"] != true {
 			f.methods = append(f.methods, "kept the switch")

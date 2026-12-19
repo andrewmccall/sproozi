@@ -21,6 +21,8 @@ var (
 // window.
 const maxZstdWindow = 32 << 20
 
+const encodingZstd = "zstd"
+
 // decodeBody decodes a request body with a gzip or zstd Content-Encoding, such
 // as Codex sends to the ChatGPT backend, so the gateway inspects and forwards
 // plain JSON. The decoded body may have at most limit bytes.
@@ -35,7 +37,7 @@ func decodeBody(encoding string, encoded []byte, limit int64) ([]byte, error) {
 		}
 		defer func() { _ = reader.Close() }()
 		return readDecoded(reader, limit)
-	case "zstd":
+	case encodingZstd:
 		return decodeZstd(encoded, limit)
 	}
 	return nil, errUnsupportedEncoding

@@ -40,6 +40,9 @@ const (
 	codexErrored   = "errored"
 	codexEphemeral = "ephemeral"
 	codexThreadID  = "threadId"
+	// Ends the handshake, in which a client asks for experimental methods.
+	codexInitialized  = "initialized"
+	codexExperimental = "experimentalApi"
 )
 
 // codexServerArguments start the app server with every setting in args, the

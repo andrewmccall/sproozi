@@ -176,7 +176,7 @@ func TestZstdBodyCostsItsBytesNotItsWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := httptest.NewRequest(http.MethodPost, "https://api.openai.com/v1/responses", &out)
-		r.Header.Set("Content-Encoding", "zstd")
+		r.Header.Set("Content-Encoding", encodingZstd)
 		return r
 	}
 	small := []byte(`{"model":"m"}`)

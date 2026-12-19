@@ -42,8 +42,8 @@ func dialCodex(ctx context.Context, socket string) (*codexClient, error) {
 	conn.SetReadLimit(codexMessageMax)
 	c := &codexClient{conn: conn, stop: context.AfterFunc(ctx, func() { _ = conn.Close() })}
 	if err = c.call("initialize", codexInitialize{Client: codexClientInfo{Name: codexClientName, Version: "1"},
-		Capabilities: map[string]bool{"experimentalApi": true}}, nil); err == nil {
-		err = conn.WriteJSON(codexRequest{Method: "initialized"})
+		Capabilities: map[string]bool{codexExperimental: true}}, nil); err == nil {
+		err = conn.WriteJSON(codexRequest{Method: codexInitialized})
 	}
 	if err != nil {
 		c.close()

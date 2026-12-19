@@ -12,6 +12,8 @@ import (
 	"strings"
 )
 
+const jsonNull = "null"
+
 // A request that can widen what the sandbox reaches passes only with the body
 // that the harness was recorded sending (ADR 0098). The vendor serves more on
 // some of these paths: the one that creates a remote session may also start
@@ -93,7 +95,7 @@ func remoteBool(v json.RawMessage) bool { return string(v) == "true" || string(v
 
 // remoteMaybe passes null, an empty list, or what item passes.
 func remoteMaybe(item remoteField) remoteField {
-	return func(v json.RawMessage) bool { return string(v) == "null" || string(v) == "[]" || item(v) }
+	return func(v json.RawMessage) bool { return string(v) == jsonNull || string(v) == "[]" || item(v) }
 }
 
 // remoteList passes a list of 1 to most values that item passes.

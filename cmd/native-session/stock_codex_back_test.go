@@ -192,8 +192,8 @@ func goBackOften(t *testing.T, binary string, options []string, home, thread str
 		return turn
 	}
 	call("initialize", "", map[string]any{"clientInfo": map[string]any{stockName: "fixture", "version": "1"},
-		"capabilities": map[string]any{"experimentalApi": true}})
-	if err = write.Encode(map[string]any{"method": "initialized"}); err != nil {
+		"capabilities": map[string]any{codexExperimental: true}})
+	if err = write.Encode(map[string]any{"method": codexInitialized}); err != nil {
 		t.Fatal(err)
 	}
 	call("thread/resume", "", map[string]any{"threadId": thread})
