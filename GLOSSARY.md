@@ -192,7 +192,8 @@ Where a harness's own sign-in lives, outside every session: a Docker volume on
 your machine, or a PersistentVolumeClaim on Kubernetes. Each
 [named login](#named-login) has one, and on Kubernetes each namespace has its
 own. The supervisor keeps it and the harness's login file the same while the
-harness runs, so every session of the login shares it. It never enters a checkpoint. See
+harness runs, so every session of the login shares it. For Claude Code it also
+holds a short record of the signed-in account. It never enters a checkpoint. See
 [how credentials reach an agent](docs/explanations/credentials.md).
 
 ### Named login

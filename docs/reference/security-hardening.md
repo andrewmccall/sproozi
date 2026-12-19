@@ -532,6 +532,11 @@ own provider credential, where a gateway-held key never enters the sandbox.
   ([ADR 0084](../adr/0084-each-namespace-has-its-own-sign-ins.md)). Anyone
   who can create Secrets or claims in `sproozi-agents` can still give one to
   any namespace, so keep that right with cluster administrators.
+- The sessions of one login share the login and, for Claude Code, a short
+  record of the account, which holds its email address and IDs. Any of these
+  sessions can write both. The supervisor passes only a record's plain values,
+  without free text, so one session can't give instructions to another this
+  way.
 - The login store is the one writable mount in a managed sandbox with no size
   limit. The workspace, `/tmp` and the home directory are size-limited, and
   the root filesystem is read-only, but the login volume is an ordinary

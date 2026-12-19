@@ -342,6 +342,10 @@ which runs it on a terminal. Follow the steps in order; after each, the
      with `SignInFields` when that file holds more than the sign-in, as
      Copilot's `config.json` does: only the named top-level members, each
      strings in objects and arrays, reach the login store and other sessions;
+     and `SignInItems` when a complete sign-in needs more than that file, as
+     Claude Code's account record does: one JSON member of another file, with
+     a `Clean` that passes only plain values, or a private directory in the
+     store for the harness's own adapter;
    - `SignInChoices`, the answers the setup wizard offers for how it reaches
      its provider, most common first, each with its wording and its
      `SignInAnswer`: a key the gateway holds, a ChatGPT plan the gateway
