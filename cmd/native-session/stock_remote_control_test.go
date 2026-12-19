@@ -86,7 +86,8 @@ func (v *vendorFixture) phone(text string) {
 	data, _ := json.Marshal(map[string]any{"event_id": id, "event_type": vendorUser, "sequence_num": time.Now().UnixNano(),
 		"source": "client", "client_platform": "ios", "created_at": "2026-12-19T00:00:00Z",
 		"payload": map[string]any{"type": vendorUser, "uuid": id, "session_id": "cse_" + vendorSession,
-			"client_platform": "ios", "parent_tool_use_id": nil, stockMessage: map[string]any{"role": vendorUser, "content": text}}})
+			"client_platform": "ios", "parent_tool_use_id": nil,
+			stockMessage: map[string]any{"role": vendorUser, "content": text}}})
 	v.events <- "event: client_event\nid: 1\ndata: " + string(data) + "\n\n"
 }
 

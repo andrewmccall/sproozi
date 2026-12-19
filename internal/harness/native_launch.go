@@ -201,6 +201,12 @@ func installNativeTrust(data []byte) error {
 	return errors.Join(err, f.Close())
 }
 
+// validTask reports that the launch has no task, or one its harness takes.
+func (c NativeLaunch) validTask() bool {
+	return c.Task == "" || utf8.RuneCountInString(c.Task) <= agentcontract.MaxTaskRunes &&
+		!strings.ContainsRune(c.Task, 0) && strings.TrimSpace(c.Task) != "" && c.Harness.TakesTask()
+}
+
 // validRemote reports that the launch has no remote control, or may have it.
 func (c NativeLaunch) validRemote() bool {
 	return c.RemoteName == "" || ValidRemoteName(c.RemoteName) &&
@@ -220,8 +226,7 @@ func (c NativeLaunch) Validate(now time.Time) error {
 	if c.SignInDirectory != "" && c.SignInDirectory != api.SignInDirectory {
 		return errors.New("native sign-in must come from the controller's sign-in directory")
 	}
-	if utf8.RuneCountInString(c.Task) > agentcontract.MaxTaskRunes || strings.ContainsRune(c.Task, 0) ||
-		c.Task != "" && (strings.TrimSpace(c.Task) == "" || !c.Harness.TakesTask()) {
+	if !c.validTask() {
 		return fmt.Errorf("native task requires bounded nonempty %s input", TaskKindList())
 	}
 	if !c.validRemote() {

@@ -10,6 +10,7 @@ import (
 	posixpath "path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -561,10 +562,8 @@ func validateClaudeMetadata(row claudeRecord) (bool, error) {
 	case "tools-used":
 		// Claude Code 2.1.318 lists the tools a conversation has used so far.
 		// Each must be one the adapter supports.
-		valid = len(row.Tools) != 0
-		for _, name := range row.Tools {
-			valid = valid && ClaudeSupportedTool(name)
-		}
+		valid = len(row.Tools) != 0 &&
+			!slices.ContainsFunc(row.Tools, func(name string) bool { return !ClaudeSupportedTool(name) })
 	default:
 		return false, nil
 	}
