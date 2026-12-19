@@ -63,6 +63,7 @@ Run the gates that match the change before declaring it done:
 | A new harness | follow `docs/contributing/add-a-harness.md`; `go test ./internal/harness/ ./cmd/native-session/ ./internal/checkpoint/ ./cmd/sproozi/ ./internal/nativeconfig/ ./internal/localsetup/ ./internal/runtime/kubernetes/` guards the registry, CRD enum, rendered `sproozi` connection, MCP loader and bridge hook, examples, reference row, Pod credential variables and managed wiring (each managed kind's facts, its conversation state through the checkpoint format, its supervisor adapter's required functions, and every remaining kind switch naming it), and the recorded outcomes; client loading and launch behaviour need review and `make verify-harness-clients`, `make verify-harness-process` (see the guide's "What the guards check") |
 | MCP registry, policy or examples | `make verify-mcp` |
 | Native supervisor stop (`cmd/native-session`), Kubernetes placement `Stop`, coordinator stop phases or the remote `turn_pending` answer | also `make verify-formal`; follow `.agents/skills/verify-stop-protocol/SKILL.md` |
+| Pull, claim or removal of a pulled session (`internal/work/export.go`, `legacy.go`, `remove.go`; `internal/session/home` pull and rm; the CLI's pull and `rm --remote`) | also `make verify-formal`; follow `.agents/skills/verify-pull-handoff/SKILL.md` |
 | Release candidate | `make verify-release` |
 
 `make help` lists every target, and

@@ -617,11 +617,31 @@ func TestRetryHintsRepeatTheSameRequest(t *testing.T) {
 			t.Errorf("%v: following %q sent %+v after %+v", args, match[1], again, first)
 		}
 	}
-	runCLI("pull", id, testSocketFlag, socket)
-	first := last()
-	runCLI("pull", id, testSocketFlag, socket)
-	if again := last(); again.Action != home.ActionPull || again.OperationID != first.OperationID {
-		t.Errorf("a repeated pull used operation %s after %s", again.OperationID, first.OperationID)
+	// The service chooses a pull's operation, so a plain repeat continues it.
+	_, _, stderr := runCLI("pull", id, testSocketFlag, socket)
+	if pull := last(); pull.Action != home.ActionPull || pull.OperationID != "" ||
+		!strings.HasSuffix(strings.TrimSpace(stderr), "to try again repeat the command") {
+		t.Errorf("pull sent %+v and replied %q", pull, stderr)
+	}
+	operation := uuid.NewString()
+	_, _, stderr = runCLI("pull", id, "--operation", operation, testSocketFlag, socket)
+	if pull := last(); pull.OperationID != operation || !strings.Contains(stderr, "--operation "+operation) {
+		t.Errorf("pull --operation %s sent %+v and replied %q", operation, pull, stderr)
+	}
+}
+
+// A service of an earlier release refuses a pull that names no operation.
+// The CLI says the service is older and how to update it.
+func TestPullExplainsAnOlderService(t *testing.T) {
+	id := uuid.NewString()
+	socket, _ := fakeService(t, func(home.Request) home.Response {
+		return home.Response{Error: "home: invalid control request", Rejected: true}
+	})
+	code, _, stderr := runCLI("pull", id, testSocketFlag, socket)
+	if code != 1 || !strings.Contains(stderr, "older than this command, so nothing was pulled") ||
+		!strings.Contains(stderr, `"sproozi service stop" and "sproozi service start"`) ||
+		strings.Contains(stderr, "outcome is unknown") {
+		t.Fatalf("exited %d: %q", code, stderr)
 	}
 }
 

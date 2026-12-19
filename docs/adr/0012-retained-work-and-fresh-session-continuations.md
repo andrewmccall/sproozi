@@ -51,8 +51,16 @@ owner's claim acknowledgement. The remote catalogue retains a home-owned
 tombstone and cannot reopen that product session. Repeating the same transfer
 operation returns the same acknowledgement. Disappearance, expiry or a lost
 reply never reclaims ownership. The registered principal represents one trusted
-home installation; sharing its credential between independent homes is outside
-this ownership model.
+person, who may use several home installations with it.
+
+Amended 2026-12-19: this text first said that the principal represents one home
+installation and that sharing its credential between homes is outside the
+ownership model. The guides tell one person to reach a cluster from several
+machines, and two of them could then own and resume one session. Ownership is
+now held per installation: each has its own transfer operation
+([ADR 0087](0087-a-remote-session-the-executor-keeps-always-has-an-exit.md)
+section 2). The executor still does not authenticate one installation against
+another of the same principal.
 
 Local resume starts a new execution with its own identity, allocation and
 deadline. It uses a current administrator-approved grant. The product session ID

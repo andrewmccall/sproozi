@@ -103,7 +103,8 @@ func (s *Service) registerExecutor(name string, client *remote.Client, source Wo
 // The executor must report the name the pull recorded and still hold this
 // pull: its export for the pull's operation must match the one saved here.
 // Repeating BeginExport with that operation changes nothing on the executor,
-// whether the pull there is begun or claimed. Nothing is recorded otherwise,
+// whether the pull there is begun or claimed; if another machine's unclaimed
+// pull replaced this one, it replaces that one back. Nothing is recorded otherwise,
 // and nothing is claimed from an executor that has not passed. A pull whose
 // executor is still recorded, or that is finished, needs nothing.
 func (s *Service) reachPullSource(ctx context.Context, id string, sel remote.Selection) error {

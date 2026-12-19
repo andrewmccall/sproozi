@@ -339,9 +339,14 @@ reply is lost, run the same command again: a pull the service already began
 continues from the same executor with its original operation. Downloading a
 checkpoint alone
 does not permit local execution. The remote catalogue now reports `pulled`
-and cannot reopen that task session. One executor serves one developer's
-service: two services signed in to the same executor share its single
-principal, which is unsupported.
+and cannot reopen that task session.
+
+Several of your own machines can pull from one cluster. A session goes to the
+one that pulls it first; `pull` on another is refused, and
+`sproozi status ID --remote` shows `pulled`. A pull that a lost machine left
+unfinished is replaced by `pull` on another machine. See
+[remote commands](../reference/session-commands.md#remote-commands), which
+also covers machines still on an earlier release.
 
 The home catalogue enforces `local.retainedBytes` and a finite file count for
 imported artifacts and journals; new executions also use the existing

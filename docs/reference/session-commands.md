@@ -62,7 +62,8 @@ runs the service in the foreground, which `service start` does for you.
   claude-code or copilot` and touches nothing.
 - **Retries.** Only a request whose outcome is unknown, such as a dropped
   connection, ends with `the outcome is unknown: check with "sproozi status
-  ID", and to try again repeat the command with --operation OP`; for a
+  ID", and to try again repeat the command with --operation OP`; `pull` says
+  only `repeat the command`, which continues the same pull. For a
   session in a cluster, the `status` command carries the same `--remote`,
   `--context` and `--namespace`. A refused request, such as a cluster's
   `conflict` or `denied`, an unknown session or a service that is not running
@@ -489,15 +490,40 @@ over a file of the same name. `--namespace` overrides the context's namespace.
 `move --remote` and `pull` hand the selection to the service, which reaches the
 cluster itself and remembers the executor, so it keeps working after the
 command exits. `move ID --local` needs no context. A `pull` the service already
-began continues from the same executor when you repeat it. If the executor
-refuses to hand the session over, because it no longer holds the session for
-that pull (for example, another machine pulled it first and removed the
-cluster's record), the pull fails with `the cluster did not hand session ID
-over to this machine (...), as when another machine pulled it first, so this
-machine's copy cannot run; "sproozi rm ID" removes it`. The copy stays
-`importing`, since it may be the only one of the session's work. Any other
-failure, such as a lost connection, also keeps it, and repeating `pull`
-finishes it.
+began continues from the same executor when you repeat it.
+
+A session goes to one machine. Several machines can use the same cluster
+credential, and a pull belongs to the machine that runs it: once one has
+pulled the session, the cluster refuses every other, and a pull still
+unfinished on one machine is replaced by a `pull` on another. Repeating
+`pull` on the same machine is always the same pull. The refusal depends on
+what this machine holds:
+
+| Reply | Cause | Run |
+| --- | --- | --- |
+| `the cluster did not hand session ID over to this machine (...), as when another machine pulled it first or it has not stopped, and nothing was copied here; "sproozi status ID --remote", with the --context or --namespace of this pull, shows its phase: a pulled session continues on the machine that pulled it` | This machine holds nothing of the session, and the cluster refused it: another machine pulled it, it still runs, or the cluster no longer holds it. | `sproozi status ID --remote`. If it shows `pulled`, `sproozi resume ID` on the machine that pulled it; if it still runs, `sproozi stop ID --remote`, then `pull` again. |
+| `the cluster did not hand session ID over to this machine (...), as when another machine pulled it first, so this machine's copy cannot run; "sproozi rm ID" removes it` | This machine began the pull, and another replaced it or pulled the session before it finished. | `sproozi rm ID`. The copy stays `importing` until then, since it may be the only one of the session's work. |
+
+Any other failure, such as a lost connection, keeps an `importing` copy too,
+and repeating `pull` finishes it.
+
+The service tells its pulls from other machines' by a random ID it keeps in
+`service-id.json` in its directory. A copy of that directory on a second
+machine, such as a clone or a restored backup, has the same ID, so the cluster
+takes both for one machine: use one of them only.
+
+Releases up to v0.3.1 gave every machine's pull the same identity, so a second
+machine could pull and resume a session the first already had. Upgrade every
+machine that uses the cluster, and restart its service:
+
+| Situation | What happens |
+| --- | --- |
+| A pull the earlier release left `importing` | `pull` finishes it as the earlier release would have, and `rm` asks the cluster with the same request. |
+| A session a machine pulled with the earlier release | It stays with that machine. Every machine on this release is refused it, including its own once its copy is removed. A second machine still on the earlier release is not refused: the cluster cannot tell the two apart. |
+| Two machines on the earlier release both left the same session `importing`, or both hold it | The cluster cannot tell them apart after the upgrade either. Keep one, and run `sproozi rm ID` on the other; where it is still `importing`, the cluster may first finish that pull, and a second `rm` then removes it. |
+| This release's CLI, an earlier service still running | `pull` replies `the running Sproozi service is older than this command, so nothing was pulled; ...`. Restart the service as it says. |
+| An earlier CLI, this release's service | The service uses its own identity, so a second machine is refused. |
+| An earlier executor | It refuses a second machine as this release's does. One older than v0.3.0 also refuses a `pull` from another machine while a pull is unfinished, and one older than this release does so for a session that a release before v0.3.0 stopped; update the executor. |
 
 If the service no longer knows the executor a pull began with, for example
 after `executors.json` was moved aside, `pull` of the `importing` session

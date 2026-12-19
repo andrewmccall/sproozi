@@ -29,7 +29,7 @@ checkout and a directory holding other files, with a `root` error that suggests
 | `profile/` | Your [profile](#profile): instructions and skills for every session. | A copy at each launch |
 | `credentials/` | Provider keys, one file per provider, and `PROVIDER-ca.pem` copies of `--provider-ca-file` bundles. | No |
 | `pki/` | Certificate authority keys, the serving leaf, trust generations and the trust-consumer record. | Only the public trust bundle |
-| `state/` | Journals, accounting, grants, placement records, retained checkpoints and the control socket. | No |
+| `state/` | Journals, accounting, grants, placement records, retained checkpoints, the [ID that names this machine's pulls](session-commands.md#remote-commands) and the control socket. Do not use a copy of it on a second machine. | No |
 | `docker-cli/` | A private Docker CLI configuration with no registry credentials. | No |
 | `logs/service.log` | Service log. | No |
 | `service.pid` | Written only by earlier releases' `sproozi service start`. `service status` and `service stop` read it only for a running service of such a release, which does not name its own process; `service stop` removes it. | No |
@@ -67,6 +67,7 @@ or discard the local sessions:
    lists any others to remove the same way.
 3. Delete `state/`. This discards every local session, its checkpoints,
    accounting and grants; the service creates an empty `state/` when it starts.
+   A session this machine pulled from a cluster cannot be pulled again.
 
 ## What setup does
 

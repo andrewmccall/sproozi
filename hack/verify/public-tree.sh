@@ -6,9 +6,10 @@ forbidden=( 'bin/' '.idea/' '.vscode/' 'go.work' '.engineering/' '.codex/' '.aws
 is_forbidden() {
   local path=$1 prefix
   # These repository-owned verification skills are distributed with the
-  # guides and the stop-protocol model. Other agent configuration and
+  # guides and the formal models. Other agent configuration and
   # unexpected files in these skills stay private.
   case "$path" in
+    .agents/skills/verify-pull-handoff|.agents/skills/verify-pull-handoff/SKILL.md) return 1 ;;
     .agents/skills/verify-stop-protocol|.agents/skills/verify-stop-protocol/SKILL.md) return 1 ;;
     .agents/skills/verify-sproozi|.agents/skills/verify-sproozi/features|\
     .agents/skills/verify-sproozi/SKILL.md|.agents/skills/verify-sproozi/features/README.md|\

@@ -144,7 +144,8 @@ through a kubeconfig context: `--context NAME` or `--context FILE`, by default
 the context named `sproozi`, and `--namespace`. The service records each
 [remote executor](../../GLOSSARY.md#remote-executor) it reaches, under the
 executor's own name, in `executors.json` in its directory, so `move` and `pull`
-keep working after the command exits. See
+keep working after the command exits. `service-id.json` beside it keeps the
+random ID that tells this service's pulls from other machines'. See
 [remote executor access](../../docs/reference/remote-executors.md). A
 configuration that still has a `remote` or `workSources` key fails with
 `unknown key "remote": remote executors are no longer configured here`.

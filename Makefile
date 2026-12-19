@@ -198,7 +198,7 @@ verify-workflow-fixtures: ## Run offline Python and shell regressions for fixtur
 	bash hack/demo/install-kubectl-test.sh
 
 .PHONY: verify-formal
-verify-formal: $(LOCALBIN) ## Model-check the managed-session stop protocol with the checksum-pinned TLC: current main passes, every replayed bug fails. CI.
+verify-formal: $(LOCALBIN) ## Model-check the managed-session stop and the pull handoff with the checksum-pinned TLC: the current code passes, every replayed bug and broken variant fails. CI.
 	bash hack/verify/install-tla2tools.sh "$(LOCALBIN)/tla2tools.jar"
 	bash hack/verify/formal/run.sh "$(LOCALBIN)/tla2tools.jar"
 
