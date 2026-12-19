@@ -7,7 +7,7 @@ tiers; start with the first:
   Sproozi renders its MCP configuration and launch files into each run's
   immutable contract. Every harness is one.
 - **Managed harness**: also a native kind for `sproozi run`, `stop`, `resume`
-  and `move`. Sproozi supervises its terminal, observes completed turns and
+  and `move`. Sproozi supervises its terminal, observes ended turns and
   checkpoints its native conversation. Codex, Claude Code and Copilot are
   managed; Copilot ([ADR 0048](../adr/0048-github-copilot-cli-is-a-managed-harness.md))
   is the most recent example to follow.
@@ -335,7 +335,7 @@ which runs it on a terminal. Follow the steps in order; after each, the
      until then this guard names it;
    - `TakesTask`, `RemoteExecutor` and `Default`, when each applies, and
      `StateProvesCompletion` when its captured state proves its last turn
-     completed (left unset, a stop needs the supervisor's acknowledgement, as
+     ended (left unset, a stop needs the supervisor's acknowledgement, as
      Claude Code's does);
    - `KeyOptions` and `SignInOptions`, any native options a local installation
      gives it; and `SignInFile` and `SignInProvider` when it signs in itself,
@@ -362,7 +362,7 @@ which runs it on a terminal. Follow the steps in order; after each, the
      [`copilot_state.go`](../../internal/harness/copilot_state.go) does,
      that implements every method of `ConversationState`
      ([`conversation_state.go`](../../internal/harness/conversation_state.go)):
-     its `Kind`, the harness conversation ID (`Thread`), its last completed
+     its `Kind`, the harness conversation ID (`Thread`), its last ended
      turn, its size in native bytes, `Restore` into a staged home,
      `FinalText`, and `ValidateContinuity`. A harness whose conversation keeps
      no evidence of the approved instructions returns nil there and says why

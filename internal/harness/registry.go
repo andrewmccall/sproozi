@@ -64,7 +64,7 @@ type Harness struct {
 	// in. Empty means Protocol.
 	SignInProvider string
 	// StateProvesCompletion: the native state a checkpoint captures proves
-	// its last turn completed, as Codex's rollout and Copilot's journal do,
+	// its last turn ended, as Codex's rollout and Copilot's journal do,
 	// so a stopped or exited process is enough evidence. Without it, as for
 	// Claude Code, a stop needs the supervisor's acknowledgement.
 	StateProvesCompletion bool

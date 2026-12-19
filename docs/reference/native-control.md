@@ -36,17 +36,21 @@ the genuine harness conversation ID (`threadId`) if the launch had none, then wa
 to end. The ID is recorded beside the launch; the launch itself never changes. Gateway access stays open until that point. Revoking access, confirming
 that the writer stopped and finalizing usage remain backend steps.
 
-`quiesce` waits at most two minutes for the turn to end; past that it
-replies `stopping` with `waiting`. Claude Code and Copilot must complete the
-turn. For Codex, a turn its journal records as ended counts too: one that
-failed on a provider error, a rejected key or a spent budget, one the user
-interrupted, or a `!` shell command. A Codex task must complete its own turn.
-Codex's journal must also have been quiet for three seconds, so that a prompt
-queued behind the turn has started; until then `waiting` is `Codex's session
-journal to settle`. Once the turn ended it asks the harness
-to quit and waits at most 30 seconds, or until a set deadline if sooner, for
-it to exit. A Codex still running then, or whose full terminal input took no
-quit, is killed and waited for at most 3 more seconds, within the deadline.
+`quiesce` waits at most two minutes for the turn to end; past that it replies
+`stopping` with `waiting`. A turn the harness's own records show as ended
+counts, completed or not: one that failed on a provider error, a rejected key
+or a spent budget, one the user interrupted, or a Codex `!` shell command. A
+model call the harness is still retrying has not ended its turn. A task must
+complete its own turn. The records are Codex's and Copilot's journals, and
+Claude Code's lifecycle hooks, transcript and status record
+(`sessions/<pid>.json`), which is `idle` only between turns. A prompt queued
+behind the turn must have started and ended too: Codex's and Copilot's journals
+must have been quiet for three seconds, with `waiting` such as `Codex's session
+journal to settle` until then, and Claude Code's status record must be `idle`.
+Once the turn ended it asks the harness to quit and waits at most 30 seconds,
+or until a set deadline if sooner, for it to exit. A Codex still running then,
+or whose full terminal input took no quit, is killed and waited for at most 3
+more seconds, within the deadline.
 When the kill ends it and the same ended turn is observed again,
 `quiesce` replies `stopped` with the conversation and turn and an `exit`
 whose reason is `forced-stop`, writes no exit report and exits 0, as after
@@ -61,7 +65,7 @@ cause `failed`; if the deadline passes first, the cause `deadline`. If a
 or kills a turnless first visit, the reply is `stopping` with an error naming
 that cause, as the exit report does, and the supervisor exits nonzero.
 Claude Code and Copilot are ended by a kill once their turn is observed
-complete, so a forced stop's kill that lands first ends them the same way:
+ended, so a forced stop's kill that lands first ends them the same way:
 the reply is `stopped` with the conversation and turn, which the placement
 keeps, while the exit report names the forced cause and the supervisor
 exits nonzero.
