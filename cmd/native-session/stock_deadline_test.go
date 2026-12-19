@@ -199,6 +199,7 @@ func openConversation(t *testing.T, s *server) string {
 // conversation the supervisor reports open and restores it in next.
 func saveAtDeadline(t *testing.T, v stockVisit, next string) (harness.ConversationState, string) {
 	t.Helper()
+	v.s.noteOpen()
 	if _, err := v.s.native.Stop(t.Context()); err != nil {
 		t.Log(err)
 	}
