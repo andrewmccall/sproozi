@@ -413,6 +413,10 @@ which runs it on a terminal. Follow the steps in order; after each, the
      the entry's `Remote` fact, its provider's `RemoteAuthority` and `Remote`
      routes in [`internal/endpoints/model/providers.go`](../../internal/endpoints/model/providers.go),
      recorded from the pinned client, and the adapter's `remote` functions.
+     The fact has either a `Link` form or a `Pairing` form, and `AtLaunch` when
+     the harness must be started for it. A harness that then needs a second
+     process beside its terminal starts it in the adapter's `companion`. A
+     WebSocket it needs is the provider's `RemoteRelay`.
      `TestEveryRemoteControlledHarnessHasAnAdapterAndRoutes` fails on a
      missing part.
    If the client reports turns through hooks that run a `native-session`

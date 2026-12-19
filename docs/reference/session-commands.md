@@ -24,7 +24,7 @@ usage, a short description and one line per flag. An unknown help topic fails.
 | Sessions | `sessions`, `ls` | List sessions on this machine and in the cluster. Never starts the service. |
 | Sessions | `status ID` | Show one session. |
 | Sessions | `attach ID` | Connect the terminal to a running session; `Ctrl-]` detaches. With `--cluster`, a session in a cluster. |
-| Sessions | `remote [ID]` | Switch on a running session's [remote control](#remote-control), and print the link and QR code that open it on a phone or in a browser. `--off` switches it off. With `--cluster`, a session in a cluster. |
+| Sessions | `remote [ID]` | Switch on a running session's [remote control](#remote-control), and print the link, or the code that pairs a phone, and a QR code. `--off` switches it off. With `--cluster`, a session in a cluster. |
 | Sessions | `stop ID` | Stop after the agent's current turn and keep the work. With `--cluster`, a session in a cluster. |
 | Sessions | `resume ID [-- AGENT ARGS]` | Continue a stopped session where it left off, with a new deadline and allowance. With `--cluster`, a session in a cluster, which takes no agent arguments. |
 | Sessions | `cancel ID` | Stop now and discard the session: it cannot be resumed, so the turns it completed are lost too. Cancelling a cancelled session succeeds. |
@@ -120,7 +120,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `--root PATH` | Installation directory. Without it: `$SPROOZI_ROOT`, else the root `init --root` recorded, else `~/.sproozi`. |
 | `--harness NAME` | `codex`, `claude-code` or `copilot`. For `run`, defaults to the first agent set up; for `init`, the agent to add, default `codex`. |
 | `-d`, `--detach` | Start or resume without connecting the terminal. Without a terminal on standard input, `run` and `resume` start the session and say they did not attach. A cluster task always runs detached and refuses it. |
-| `--remote` | Start or resume with [remote control](#remote-control) on: wait for the link, print it and return without connecting the terminal. Refused for a task and with `--json`. |
+| `--remote` | Start or resume with [remote control](#remote-control) on: wait until the agent has connected, print how to open it and return without connecting the terminal. Refused for a task and with `--json`. |
 | `--off` | Make `remote` switch remote control off. |
 | `--allow-clipboard` | Let the agent set this machine's clipboard through the terminal while attached. Off by default, because the agent is untrusted and text it puts on the clipboard runs when you paste it into a shell. Clipboard reads are dropped even with it: a read would send your clipboard to the agent. Refused with `--detach` and for a task, which attach no terminal. See [Attaching](#attaching). |
 | `--include-ignored PATH` | Also copy this Git-ignored file into the session, on every visit. Repeatable. With `--cluster`, only for a `run` that uploads its `PATH`, and only into that upload. |
@@ -257,9 +257,15 @@ lets you follow and prompt the session from its phone or web app. The
 [ADR 0098](../adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)
 records the design.
 
-- The command waits up to a minute for the agent to connect, prints the link,
-  and in a terminal a QR code, and returns. It doesn't open the agent's
+- The command waits up to a minute for the agent to connect, prints how to open
+  it, and in a terminal a QR code, and returns. It doesn't open the agent's
   terminal; `sproozi attach` does.
+- Claude Code has a link for each session. Codex has a pairing code instead,
+  with the time when it expires. Enter or scan it in the ChatGPT app under
+  **Codex**, **Settings**, **Pair new device**. A phone that is already paired
+  doesn't need it. Sproozi neither stores nor logs the code.
+- Codex must be started or resumed with `--remote`. `remote` refuses any other
+  Codex session.
 - When the agent isn't signed in, the command opens its terminal so that you can
   sign in. Remote control then comes on by itself. Without a terminal on
   standard input, or with `-d`, it says what to run and exits 1.
@@ -269,12 +275,14 @@ records the design.
   whose agent has no remote control are left out when another has it.
 - `run` and `resume` with `--remote` refuse an agent that has no remote control
   before they start anything.
-- `remote` again while it is on prints the link again.
+- `remote` again while it is on prints the link again, or makes a new pairing
+  code.
 - `remote --off` switches it off, also when the agent doesn't answer. A stop
   does too. A session that resumes or
   moves starts with it off.
-- `remote --json` prints `id`, `harness`, `state`, and `reason` or `link` when
-  there is one. `state` is `on`, `off`, `connecting`, `sign-in`, `failed` or
+- `remote --json` prints `id`, `harness`, `state`, and `reason`, `link` or
+  `pairing` when there is one. `pairing` has `code`, `scan`, the longer code
+  that the QR code holds, and `expires`. Don't keep that output in a log. `state` is `on`, `off`, `connecting`, `sign-in`, `failed` or
   `unavailable`. Unless the state is the one you asked for, it exits 1. With
   `--off` the state is always `off`; a failure to switch it off prints an error
   instead and exits 1.
@@ -283,12 +291,12 @@ No failure ends the session.
 
 | Error | `reason` | What to do |
 | --- | --- | --- |
-| `session ID is running, but AGENT isn't signed in in it, ...` | None; `state` is `sign-in` | `sproozi attach ID` and sign in, then `sproozi remote ID` for the link. |
+| `session ID is running, but AGENT isn't signed in in it, ...` | None; `state` is `sign-in` | `sproozi attach ID` and sign in, then `sproozi remote ID`. |
 | `... hasn't connected remote control yet ...` | None; `state` is `connecting` | Look at the agent's terminal: it may wait for an answer. Then try again. |
 | `session ID runs AGENT, which sproozi can't control remotely; ...` | `harness` | Use `sproozi attach ID`. |
 | `session ID uses a key or token the gateway holds, ...` | `credential` | Set the agent up with `sproozi init --sign-in`, or ask the cluster's administrator, then start a new session. |
 | `this cluster doesn't offer remote control; ...` | `not-offered` | Ask the administrator to [offer it](cluster-executors.md#remote-control). |
-| `session ID started without remote control; ...` | `launch` | `stop`, then `resume` the session: it started before this release, or before the cluster offered it. |
+| `session ID started without remote control; ...` | `launch` | `stop` the session, then `resume ID --remote`. A Codex session needs `--remote` when it starts or resumes. Another started before this release, or before the cluster offered it. |
 | `... its terminal wasn't at AGENT's prompt, ...` | `terminal` | `sproozi attach ID`, close the open dialog, then try again. |
 | `... AGENT couldn't connect remote control. ...` | `refused` | Check that your account includes it and your organisation allows it. The agent's terminal may say more. |
 | `... didn't connect remote control in time; ...` | `timeout` | Try again. |

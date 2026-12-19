@@ -145,7 +145,9 @@ upstream TLS separately. Semantic service addresses stay reserved even if their
 handler is disabled. Generic egress cannot bypass a disabled service handler.
 
 Raw CONNECT tunnels, plaintext HTTP, protocol upgrades and request trailers are
-unsupported; a chunked request body is accepted. The
+unsupported; a chunked request body is accepted. One upgrade is served: the
+WebSocket of Codex's remote control, while a person has it on for the session
+([ADR 0098](../adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)). The
 shared dispatcher preserves streaming responses. Model handlers stream
 responses too, reading usage from the stream as it passes.
 

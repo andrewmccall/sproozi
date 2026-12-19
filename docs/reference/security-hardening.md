@@ -573,13 +573,21 @@ While it is on:
   The gateway serves only the recorded methods and paths, and never adds a
   credential that it holds.
 - Claude Code writes the session's link into commit messages and pull requests.
+- Codex exchanges everything with a paired phone over one WebSocket. The
+  gateway serves it only to `chatgpt.com`, on one path, and can't read what it
+  carries. The audit log shows that it was opened, not what was done.
+- A phone paired with Codex reaches Codex's whole app server. It can run
+  commands, read and write files, and obtain the session's ChatGPT sign-in
+  token, within the sandbox's limits.
+- Whoever has a Codex pairing code before it expires can pair a phone. The
+  agent could also make a code while remote control is on.
 
 In a session that could have it, the agent can always read the profile and
 roles of its own account, such as the email address and the organisation's
 name. Claude Code needs them when it starts.
 
 `--off`, a stop and the end of the session make the gateway refuse these
-requests, whatever the agent does. An open stream is cut within about a second.
+requests, whatever the agent does. An open stream or WebSocket is cut within about a second.
 
 ## The attached terminal is a path out of the sandbox
 

@@ -210,7 +210,9 @@ after its connection opened (see
 The gateway refuses each request form it doesn't serve with 403
 `unsupported inspected request: ...`, naming the Host header that doesn't
 match the CONNECT target, an absolute request target, CONNECT inside an
-inspected connection, a protocol upgrade or declared trailers. The refusal is
+inspected connection, a protocol upgrade or declared trailers. The one upgrade
+it serves is the WebSocket of Codex's
+[remote control](session-commands.md#remote-control), while that is on. The refusal is
 recorded, so `sproozi diagnose` shows it.
 
 ## Gateway name lookups

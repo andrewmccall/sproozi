@@ -58,7 +58,8 @@ usage is charged an estimate; see
 [interrupted calls](../guides/model-provider-auth.md#interrupted-calls). Each
 call may stream until the
 [model call deadline](../../GLOSSARY.md#model-call-deadline), 20 minutes by
-default. Chat Completions streaming and WebSocket upgrades are unsupported.
+default. Chat Completions streaming and model calls over a WebSocket are
+unsupported.
 Responses token accounting uses the provider's `input_tokens`, `output_tokens`
 and `input_tokens_details.cached_tokens` fields, as documented in the [Responses
 API](https://developers.openai.com/api/reference/cli/resources/responses/methods/retrieve)

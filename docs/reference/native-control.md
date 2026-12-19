@@ -90,10 +90,14 @@ that reply may end a stop without an ID.
 
 `remote-on` switches on the harness's [remote
 control](session-commands.md#remote-control) and replies at once with `remote`:
-its `state`, and a fixed `reason` or the vendor's `link`. The caller repeats it
+its `state`, and a fixed `reason`, the vendor's `link` or a `pairing` code. A
+code is given out once; the next `remote-on` makes another. The caller repeats it
 until the state settles. `remote-off` asks the harness to disconnect. Gating
 input ends an attempt. The launch's `remoteName`, set by the placement when the
-visit may have remote control, is the name the vendor shows.
+visit may have remote control, is the name the vendor shows. With it, Codex
+runs as an app server on a private Unix socket and a terminal connected to it.
+The app server is ready before the terminal starts, and a visit ends when
+either exits.
 
 Malformed, oversized or incompatible replies, including trailing data, leave
 native state unconfirmed. A reply that says the client is quiet does not prove

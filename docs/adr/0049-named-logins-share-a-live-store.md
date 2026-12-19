@@ -112,7 +112,8 @@ whether a provider's terms allow a mechanism stays the person's choice.
     file, because the store's directory is root's; with an older helper image
     the record stays in its session.
   - An item can also be a private directory in the store, which only its
-    harness's adapter uses.
+    harness's adapter uses. Codex's `installations` holds its installation IDs
+    ([ADR 0098](0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)).
 
   Two other options were set aside. One file for both would change the layout
   that earlier supervisors read. Sharing the whole home is still rejected, for

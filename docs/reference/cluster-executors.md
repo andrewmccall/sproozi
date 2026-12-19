@@ -278,7 +278,7 @@ of a [full executor](#retention).
 | `stop` | `id`, `operationId` | The session after a graceful stop that waits for the current turn: `retained`, or `failed` when the agent exited with a failure. `stopping`, with a `problem`, while it still waits; repeat the request with the same operation, or `cancel`. |
 | `resume` | `id`, `operationId`, optional `maxDuration` | The session with a new execution (`executionId`) that continues from the last checkpoint, or from the starting workspace when it stopped before any conversation. |
 | `attach` | One line `{"id":"..."}`, then terminal frames | A stream of terminal frames (below). |
-| `remote-on`, `remote-off` | `id` | `state`, and `reason` or `link`: where the session's [remote control](#remote-control) stands. Repeat `remote-on` until it is no longer `connecting`. |
+| `remote-on`, `remote-off` | `id` | `state`, and `reason`, `link` or `pairing`: where the session's [remote control](#remote-control) stands. Repeat `remote-on` until it is no longer `connecting`. |
 | `remove` | `id`, optional `pullFinished` | `{"id":"..."}` once the executor keeps nothing of the session ([removing sessions](#removing-sessions)). Tasks too. |
 | `cancel`, `recover`, `info`, `list` | as for tasks | as for tasks |
 
@@ -377,14 +377,18 @@ allows](security-hardening.md#remote-control-lets-others-prompt-the-agent).
   [`clientConfig.signIn`](agentruntime.md#harness-sign-in), and the gateway in
   [workload mode](../guides/model-provider-auth.md).
 - Restart the executor to apply the change. Sessions that already run keep the
-  setting they started with; stop and resume them to change it.
+  setting they started with; stop and resume them to change it. A Codex
+  session also needs `--remote` when it starts or resumes.
 - The gateway serves the harness's remote-control requests only while the
   session's registration says that it is on. It reads the registration on each
   request. Taking the setting away and restarting the executor doesn't switch
   off a session that has it on; `sproozi remote ID --cluster --off`, or a stop,
   does.
 - The gateway's audit log has one record for each such request, with service
-  `remote-control` and the method, path and status.
+  `remote-control` and the method, path and status. A pairing code isn't in
+  it.
+- A Codex session that was launched with `--remote` has a Pod host name made
+  from its repository and session ID, because Codex gives its vendor that name.
 
 ### Retention
 

@@ -289,7 +289,8 @@ outside Sproozi:
   back into the terminal.
 - **Codex:** choose to sign in with ChatGPT using a device code, open the page
   it shows and enter the code. The browser sign-in that returns to
-  `localhost` can't reach the container.
+  `localhost` can't reach the container. If the device code is refused, turn it
+  on in ChatGPT under **Settings**, **Security**.
 - **Copilot:** type `/login` and choose **Sign in with a device code**. The
   browser flow returns to `127.0.0.1` inside the container, which your host
   browser cannot reach. If you selected it, cancel and choose device code.

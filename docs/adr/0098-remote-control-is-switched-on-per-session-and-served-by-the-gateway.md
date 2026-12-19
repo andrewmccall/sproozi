@@ -24,7 +24,7 @@ word remote for it. The constraints are:
 
 - **The person switches it on for each session.** `sproozi run --remote`,
   `sproozi resume --remote` and `sproozi remote [ID]` do. They wait until the
-  harness has connected, print the vendor's link and return. `--off` switches
+  harness has connected, print how to open it and return. `--off` switches
   it off. A task never has it, because nobody watches a task.
 - **An administrator decides for a cluster.** The cluster executor's
   `remoteControl` setting is off by default. The local service offers it,
@@ -44,17 +44,48 @@ word remote for it. The constraints are:
   harness's own sign-in, or the token that the vendor issued for the remote
   session, and never a credential that the gateway holds. It logs the method,
   path and status. These requests use no model budget.
+- **Codex gets one WebSocket.** Codex exchanges everything with a paired phone
+  over one WebSocket to `chatgpt.com`. The gateway serves an upgrade only to
+  that exact host and path, and only while the switch is on. It checks the
+  switch before it dials, dials a fixed address over verified TLS, and answers
+  the harness only after the vendor has accepted. One connection lasts at most
+  as long as a model call and carries at most 256 MiB each way. Codex then
+  connects again. Every other upgrade is still refused, including the one
+  Codex tries for its model. The gateway can't read what the WebSocket
+  carries: it logs the method, path and status.
 - **Two reads are served before the switch.** Claude Code reads its account's
   profile and roles when it starts, and has no remote-control command without
   them. The gateway serves these reads to every session that could be switched
   on. Otherwise switching on would need a restart.
-- **The supervisor operates the harness's own command.** It types the command
+- **The supervisor operates Claude Code's own command.** It types the command
   into the harness's terminal, as a person would. It waits until nobody has
   typed for two seconds, holds attached keys back while it types, puts a draft
   aside and waits until it is back, and types nothing while a dialog is open.
   It looks for a dialog again, and for the command in the harness's own menu,
   immediately before it presses Enter. When the harness isn't
   signed in, the supervisor waits for the sign-in and then connects.
+- **Codex runs as two processes when it is launched for remote control.** The
+  supervisor starts `codex app-server` on a Unix socket in the sandbox that
+  only the sandbox's user can open, and connects Codex's terminal to it. The
+  phone and the terminal then share one conversation. The supervisor asks the
+  app server over the same socket to connect or disconnect. Every other Codex
+  session runs as before. So a Codex session that was started without
+  `--remote` can't be switched on: stop it and resume it with `--remote`.
+  When either process ends, the visit ends and the other process is stopped.
+- **A pairing code is made for the person who asks.** Codex has no link. A
+  phone is paired once with a code from its vendor. `sproozi remote`, and
+  `run` and `resume` with `--remote`, make a new code each time and print it
+  with its expiry and a QR code. The code passes through the supervisor and
+  the placement and isn't logged or stored. The command builds the QR code's
+  address from a fixed prefix and a code in the registry's exact form.
+- **A login keeps Codex's installation IDs.** The vendor lists a device for
+  each installation ID, and a new home makes a new one. The login store
+  ([ADR 0049](0049-named-logins-share-a-live-store.md)) holds at most 16 IDs.
+  A session launched for remote control takes the first one that no running
+  session holds, and locks it while its app server runs. It adds an ID only
+  when all are in use. So a paired phone stays paired, and the vendor lists as
+  many devices as the login had such sessions at once. Without a writable
+  store or a lock, the session uses a new ID.
 - **A stop switches it off first.** The switch goes off before the stop waits
   for the turn, so no new prompt can arrive. A prompt from the phone that
   already runs is an ordinary turn, and the stop waits for it. If that stop
@@ -62,18 +93,22 @@ word remote for it. The constraints are:
 - **A resumed or moved session starts with it off.** The new visit is a new
   grant, perhaps on a machine whose administrator doesn't offer it. `resume
   --remote` or `sproozi remote ID` switches it on again.
-- **Links are checked.** The sandbox reports the link, so each registry entry
-  has the exact form of its vendor's address. The placement and the command
+- **Links and codes are checked.** The sandbox reports them, so each registry entry
+  has their exact form. The placement and the command
   refuse any other. A failure is one of a fixed list of reasons, which the
   command words itself. No text from the sandbox is printed.
 - **The vendor's list shows a recognisable name**: the repository and the
   first eight characters of the session's ID. It is fixed at launch, and a
   session launched without one can't be switched on. Only a harness with remote
-  control gets one.
+  control gets one. Codex gives its vendor the host name, so the Docker network
+  anchor or the Pod of a Codex session launched for remote control has that
+  name as its host name.
 
 A harness adds remote control with three things: a `Remote` fact in the
 harness registry, a route list for its provider, and a `remoteAdapter` in the
-supervisor. Guard tests require all three together.
+supervisor. The fact says whether the person gets a link or a pairing code,
+and whether the harness must be launched for it. Guard tests require all three
+together.
 
 ## Alternatives
 
@@ -96,6 +131,17 @@ supervisor. Guard tests require all three together.
   chooses that address, so each vendor's forms would have to be checked. The
   terminal already shows the link. Left out.
 
+- **Run every Codex session as two processes.** Then any of them could be
+  switched on. But it changes how every Codex session starts, signs in and
+  stops, for a feature that most don't use.
+- **Codex's own `codex remote-control` daemon.** It manages itself in the
+  background and can outlive the terminal. The supervisor couldn't settle a
+  stop, and the terminal would not share the phone's conversation.
+- **Read the frames of Codex's WebSocket.** The gateway could then refuse
+  single requests from a phone. But the protocol is private and changes with
+  the client. A wrong guess would break the session or pass what it should
+  refuse.
+
 ## Tradeoffs and consequences
 
 - While it is on, the conversation goes to the vendor's remote-control service
@@ -104,6 +150,14 @@ supervisor. Guard tests require all three together.
 - The agent's code can read the profile and roles of the account it is signed
   in to, which hold the email address and the organisation's name. It could
   already use that account's sign-in for model calls.
+- A paired phone can do more with Codex than send prompts. Codex's app server
+  also runs commands and reads and writes files for it, and can give it the
+  session's sign-in token. The sandbox's limits still apply.
+- The agent can reach Codex's app server, because it runs as the same user. It
+  could switch remote control on there, which the gateway refuses while the
+  switch is off. While it is on, the agent could make a pairing code itself.
+- Any session of a login can change the login's list of installation IDs. The
+  worst result is a new device in the vendor's list.
 - A sandbox can make the recorded requests itself while the switch is on, and
   so talk to the remote-control service in its own words. The sign-in already
   gives it a channel to the same vendor through the model API.
@@ -111,6 +165,9 @@ supervisor. Guard tests require all three together.
   Code's menu. A new client version can change them. Then switching on fails
   with a reason and the session keeps running. `TestStockClaudeRemoteControl`
   runs the pinned client against a fake service and fails first.
+- Codex's remote control and app server are experimental, and a new version can
+  change them. `TestStockCodexIsControlledFromAPhone` runs the pinned client
+  against a fake service.
 - Claude Code adds the session's link to commit messages and pull request
   texts that it writes while remote control is on.
 - A person who attaches while the supervisor types waits for up to a few
@@ -135,7 +192,9 @@ supervisor. Guard tests require all three together.
   [security hardening](../reference/security-hardening.md#remote-control-lets-others-prompt-the-agent)
 - `internal/harness/remote_control.go`,
   `internal/endpoints/model/remote_control.go`,
-  `cmd/native-session/remote.go`, `cmd/sproozi/remote_control.go`
+  `internal/endpoints/model/remote_relay.go`,
+  `cmd/native-session/remote.go`, `cmd/native-session/codex_remote.go`,
+  `cmd/native-session/codex_installation.go`, `cmd/sproozi/remote_control.go`
 - Builds on [ADR 0047](0047-harnesses-sign-in-to-their-own-model-providers.md),
   [ADR 0035](0035-bounded-graceful-stops-and-settled-input.md) and
   [ADR 0097](0097-cluster-says-where-remote-says-who-controls.md)

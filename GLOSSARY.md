@@ -663,8 +663,15 @@ It doesn't say where the session runs; that is [cluster](#cluster)
 A harness's own connection to its vendor, through which a person follows and
 prompts a running session from the vendor's phone or web app. The person
 switches it on for one session with `sproozi remote` or `--remote`, and the
-gateway then serves the harness's requests for it, for that visit only
+gateway then serves the harness's requests for it, for that visit only. Codex
+also needs a [pairing code](#pairing-code) once for each phone
 ([ADR 0098](docs/adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)).
+
+### Pairing code
+
+A short-lived code from a harness's vendor that lets one phone control a
+login's sessions. `sproozi remote` and `--remote` make and print a new one for
+Codex. It is a secret until it expires, and Sproozi doesn't store it.
 
 ### Visit
 
