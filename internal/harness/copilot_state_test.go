@@ -47,7 +47,7 @@ func lastTurnEnd(t *testing.T, state CopilotState) string {
 func TestCopilotActualJournalsCompleteTheirLastTurn(t *testing.T) {
 	for _, name := range []string{"turn.jsonl", "resumed-tool.jsonl"} {
 		state := copilotFixture(t, name, copilotFixtureSession)
-		turn, err := CompletedCopilotTurn(state, 1<<20)
+		turn, err := completedCopilotTurn(state, 1<<20)
 		if err != nil || turn != lastTurnEnd(t, state) {
 			t.Fatalf("%s: turn %q, err %v", name, turn, err)
 		}
@@ -68,7 +68,7 @@ func TestCopilotPrefixesCompleteOnlyAfterTheAnswer(t *testing.T) {
 		if len(prefix.Events) == 0 {
 			continue
 		}
-		turn, err := CompletedCopilotTurn(prefix, 1<<20)
+		turn, err := completedCopilotTurn(prefix, 1<<20)
 		last := lastTurnEnd(t, prefix)
 		resumed := bytes.Contains(prefix.Events, []byte(`"type":"session.resume"`))
 		resumedPrompt := resumed && bytes.Count(prefix.Events, []byte(`"type":"user.message"`)) == 2
@@ -98,7 +98,7 @@ func TestCopilotPrefixesCompleteOnlyAfterTheAnswer(t *testing.T) {
 
 func TestCopilotRefusedModelCallIsNotACompletedTurn(t *testing.T) {
 	state := copilotFixture(t, "error.jsonl", copilotErrorSession)
-	if _, err := CompletedCopilotTurn(state, 1<<20); !errors.Is(err, ErrCopilotTurnIncomplete) {
+	if _, err := completedCopilotTurn(state, 1<<20); !errors.Is(err, ErrCopilotTurnIncomplete) {
 		t.Fatalf("refused call completed: %v", err)
 	}
 	// A first visit whose only prompt was refused has nothing to keep.
@@ -123,22 +123,22 @@ func TestCopilotJournalOfAnotherOrBrokenSessionRejected(t *testing.T) {
 	state := copilotFixture(t, "turn.jsonl", copilotFixtureSession)
 	other := state
 	other.ThreadID = copilotErrorSession
-	if _, err := CompletedCopilotTurn(other, 1<<20); err == nil {
+	if _, err := completedCopilotTurn(other, 1<<20); err == nil {
 		t.Fatal("journal accepted for another session")
 	}
 	lines := bytes.SplitAfter(state.Events, []byte{'\n'})
 	orphan := bytes.Replace(lines[2], []byte(`"parentId":"`), []byte(`"parentId":"x`), 1)
 	broken := bytes.Join(append(append([][]byte{}, lines[:2]...), append([][]byte{orphan}, lines[3:]...)...), nil)
-	if _, err := CompletedCopilotTurn(CopilotState{ThreadID: copilotFixtureSession, Events: broken}, 1<<20); err == nil {
+	if _, err := completedCopilotTurn(CopilotState{ThreadID: copilotFixtureSession, Events: broken}, 1<<20); err == nil {
 		t.Fatal("event with an unknown parent accepted")
 	}
-	if _, err := CompletedCopilotTurn(CopilotState{ThreadID: copilotFixtureSession, Events: bytes.Join(lines[1:], nil)}, 1<<20); err == nil {
+	if _, err := completedCopilotTurn(CopilotState{ThreadID: copilotFixtureSession, Events: bytes.Join(lines[1:], nil)}, 1<<20); err == nil {
 		t.Fatal("journal without session.start accepted")
 	}
-	if _, err := CompletedCopilotTurn(state, int64(len(state.Events)-1)); err == nil {
+	if _, err := completedCopilotTurn(state, int64(len(state.Events)-1)); err == nil {
 		t.Fatal("oversized journal accepted")
 	}
-	if _, err := CompletedCopilotTurn(CopilotState{ThreadID: copilotFixtureSession, Events: bytes.TrimSuffix(state.Events, []byte("\n"))}, 1<<20); err == nil {
+	if _, err := completedCopilotTurn(CopilotState{ThreadID: copilotFixtureSession, Events: bytes.TrimSuffix(state.Events, []byte("\n"))}, 1<<20); err == nil {
 		t.Fatal("journal ending mid-line accepted")
 	}
 }
@@ -159,8 +159,9 @@ func TestCopilotCaptureAndFreshHomeRestore(t *testing.T) {
 	if _, err = CaptureCopilotState(home, copilotErrorSession, 1<<20); err == nil {
 		t.Fatal("captured a session that isn't there")
 	}
-	if err = RestoreCopilotState(testutil.PrivateDir(t), copilotFixture(t, "error.jsonl", copilotErrorSession), 1<<20); err == nil {
-		t.Fatal("restored a journal with no completed turn")
+	running := copilotEndedFixture(t, "running-tool")
+	if err = RestoreCopilotState(testutil.PrivateDir(t), running, 1<<20); !errors.Is(err, ErrCopilotTurnIncomplete) {
+		t.Fatalf("restored a journal with a running turn: %v", err)
 	}
 }
 

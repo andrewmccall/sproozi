@@ -32,7 +32,7 @@ func TestFinalTextRefusesAStateWithNoFinalTurn(t *testing.T) {
 				`","uuid":"22222222-2222-4222-8222-222222222222","parentUuid":"11111111-1111-4111-8111-111111111111",` +
 				`"isSidechain":false,"cwd":"/workspace","version":"2.1.318","message":{"role":"assistant","content":` +
 				`[{"type":"tool_use","id":"toolu_running","name":"Bash","input":{"command":"sleep 60"}}]}}` + "\n")},
-		"Copilot": copilotFixture(t, "error.jsonl", copilotErrorSession),
+		"Copilot": copilotEndedFixture(t, "retrying"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, turnErr := state.FinalTurn(1 << 20)

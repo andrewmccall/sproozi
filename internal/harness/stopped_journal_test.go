@@ -57,7 +57,7 @@ func journalFormats(t *testing.T) map[NativeKind]journalFormat {
 				return s.Events, err
 			},
 			validate: func(journal []byte) error {
-				_, err := CompletedCopilotTurn(CopilotState{ThreadID: copilotFixtureSession, Events: journal}, 1<<20)
+				_, _, err := EndedCopilotTurn(CopilotState{ThreadID: copilotFixtureSession, Events: journal}, 1<<20)
 				return err
 			}},
 	}

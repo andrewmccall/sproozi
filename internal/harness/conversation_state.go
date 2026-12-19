@@ -12,9 +12,9 @@ type ConversationState interface {
 	// Thread is the harness conversation ID (`threadId`).
 	Thread() string
 	// FinalTurn validates the state and returns the turn a stop may end at:
-	// its last completed turn, or the candidate settled leaf where the
-	// harness writes no completion event (Claude Code). Codex's may instead
-	// have ended on an error or an interruption (EndedCodexTurn). It is not
+	// its last one, which completed or ended on an error or an interruption
+	// (EndedCodexTurn, EndedCopilotTurn), or the candidate settled leaf where
+	// the harness writes no completion event (EndedClaudeTurn). It is not
 	// evidence that the writer stopped.
 	FinalTurn(maxBytes int64) (string, error)
 	// Size is the number of native bytes the state carries.

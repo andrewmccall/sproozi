@@ -84,7 +84,7 @@
       "waiting": {
         "claude-code": "Claude Code to report its conversation",
         "codex": "Codex's session journal to settle",
-        "copilot": "the current Copilot turn to complete",
+        "copilot": "Copilot's session journal to settle",
         "not-registered": ""
       }
     },
