@@ -5,9 +5,9 @@ package interrupted
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -89,10 +90,9 @@ type Sandbox struct {
 	// its two turns.
 	path, completed, cut string
 	// captures holds what each command returned: the sandbox is stopped, so a
-	// repeated one finds the same. texts is what File holds in each workspace.
+	// repeated one finds the same.
 	mu       sync.Mutex
 	captures map[string]captured
-	texts    map[[sha256.Size]byte]string
 	// Older: the helper predates the interrupted and files-only captures.
 	Older bool
 	// NoSpace: no capture has room for its copy of Git's objects.
@@ -115,11 +115,14 @@ func New(t *testing.T, kind harness.NativeKind, instructions string) *Sandbox {
 			"at its deadline, so add one to journals in internal/testutil/interrupted", kind)
 	}
 	s := &Sandbox{Kind: kind, Home: testutil.PrivateDir(t), Workspace: testutil.PrivateDir(t),
-		captures: map[string]captured{}, texts: map[[sha256.Size]byte]string{}}
-	s.git(t, "init", "--quiet", "--template=", "-b", "main")
-	s.Write(t, "before")
-	s.git(t, "add", ".")
-	s.git(t, "commit", "--quiet", "-m", "Fixture")
+		captures: map[string]captured{}}
+	files, err := repository(t)
+	if err == nil {
+		err = os.CopyFS(s.Workspace, files)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	path, first, second := build(s.Workspace, instructions)
 	s.Journal = filepath.Join(s.Home, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(s.Journal), 0o700); err != nil {
@@ -127,10 +130,15 @@ func New(t *testing.T, kind harness.NativeKind, instructions string) *Sandbox {
 	}
 	s.path, s.completed, s.cut = path, first, second
 	s.Rewrite(t, first)
-	var err error
-	if s.Start, _, err = checkpoint.CaptureStopped(t.Context(), kind, s.Home, s.Workspace, Thread, nil, maxBytes); err != nil {
+	start, _ := starts.LoadOrStore(string(kind)+"\n"+instructions, sync.OnceValues(func() ([]byte, error) {
+		data, _, err := checkpoint.CaptureStopped(t.Context(), kind, s.Home, s.Workspace, Thread, nil, maxBytes)
+		return data, err
+	}))
+	data, err := start.(func() ([]byte, error))()
+	if err != nil {
 		t.Fatalf("first turn: %v", err)
 	}
+	s.Start = slices.Clone(data)
 	s.Rewrite(t, first+second)
 	s.Write(t, "after")
 	return s
@@ -154,15 +162,42 @@ func (s *Sandbox) Write(t *testing.T, text string) {
 	}
 }
 
-func (s *Sandbox) git(t *testing.T, args ...string) {
+// starts holds the checkpoint of the first turn by harness and instructions,
+// repositories the workspace before it. Every sandbox begins with the same ones,
+// so each is made once for a test binary: they take most of a test's Git commands.
+var starts, repositories sync.Map
+
+// repository is the Git workspace every visit starts from.
+func repository(t *testing.T) (fstest.MapFS, error) {
 	t.Helper()
-	c := exec.Command("git", args...)
-	c.Dir = s.Workspace
-	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + s.Home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@invalid", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@invalid"}
-	if out, err := c.CombinedOutput(); err != nil {
-		t.Fatalf("git: %v %s", err, out)
-	}
+	found, _ := repositories.LoadOrStore("", sync.OnceValues(func() (fstest.MapFS, error) {
+		dir, home := testutil.PrivateDir(t), testutil.PrivateDir(t)
+		if err := os.WriteFile(filepath.Join(dir, File), []byte("before"), 0o600); err != nil {
+			return nil, err
+		}
+		for _, args := range [][]string{{"init", "--quiet", "--template=", "-b", "main"}, {"add", "."},
+			{"commit", "--quiet", "-m", "Fixture"}} {
+			c := exec.Command("git", args...)
+			c.Dir = dir
+			c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+				"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@invalid", "GIT_COMMITTER_NAME=Fixture",
+				"GIT_COMMITTER_EMAIL=fixture@invalid"}
+			if out, err := c.CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("git: %w %s", err, out)
+			}
+		}
+		files, from := fstest.MapFS{}, os.DirFS(dir)
+		return files, fs.WalkDir(from, ".", func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				files[path] = &fstest.MapFile{Mode: fs.ModeDir | 0o700}
+				return err
+			}
+			data, err := fs.ReadFile(from, path)
+			files[path] = &fstest.MapFile{Data: data, Mode: 0o600}
+			return err
+		})
+	}))
+	return found.(func() (fstest.MapFS, error))()
 }
 
 // ErrOlder is the failure of a command an older helper does not know.
