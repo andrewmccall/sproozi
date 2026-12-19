@@ -533,9 +533,6 @@ func (q *options) releaseImageNotice() {
 		return
 	}
 	l := localsetup.Layout{Root: filepath.Dir(q.configPath)}
-	if _, err := os.Stat(l.Installation()); err != nil || l.Config() != q.configPath {
-		return
-	}
 	if inst, err := localsetup.LoadInstallation(l); err == nil && localsetup.ReleaseImageChange(inst) != "" {
 		_, _ = fmt.Fprintln(plainStderr(), "This release of sproozi has another agent image; this session uses the "+
 			"earlier one. To change it: sproozi images prepare")
