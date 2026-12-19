@@ -237,6 +237,11 @@ Copilot uses `--allow-all` with its built-in GitHub MCP server disabled. All
 rely on the outer non-root, read-only, capability-restricted container and
 enforced gateway network boundary. Portable history cannot select these settings.
 
+Every managed Claude Code session also sets `attribution.sessionUrl` to
+`false`, so Claude Code leaves the link to a [remote
+control](session-commands.md#remote-control) session out of commits and pull
+requests.
+
 A Claude transcript that records a rate-limit (429) retry is supported once a
 later successful reply follows it. A Bash command that exits non-zero or an MCP
 tool that reports an error ends its call, as a successful call does; a call the

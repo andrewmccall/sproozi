@@ -41,7 +41,7 @@ type RemoteRoute struct {
 	// whether the account has remote control. It is served to every visit
 	// that can have it switched on, before anyone does.
 	Start bool
-	// Body checks and rebuilds the body; without it, none is sent.
+	// Body checks the body and returns what is sent; without it, none is.
 	Body remoteShape
 }
 
@@ -72,18 +72,18 @@ var claudeRemoteRoutes = []RemoteRoute{
 	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `$`), Methods: []string{http.MethodGet}},
 	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/bridge$`), Methods: []string{http.MethodPost}, Body: remoteNothing},
 	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/client/presence$`), Methods: []string{http.MethodPost},
-		Body: claudeRemotePresence},
+		Body: remoteReport},
 	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker$`), Methods: []string{http.MethodGet}},
 	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker$`), Methods: []string{http.MethodPut},
-		Body: claudeRemoteWorker},
+		Body: remoteReport},
 	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker/events/stream$`), Methods: []string{http.MethodGet},
 		Stream: true, Query: claudeRemoteStream},
 	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker/events$`), Methods: []string{http.MethodPost},
-		Body: claudeRemoteEvents},
+		Body: remoteReport},
 	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker/events/delivery$`), Methods: []string{http.MethodPost},
-		Body: claudeRemoteDelivery},
+		Body: remoteReport},
 	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker/heartbeat$`), Methods: []string{http.MethodPost},
-		Body: claudeRemoteHeartbeat},
+		Body: remoteReport},
 	// Switching off archives the remote session. A resumed conversation
 	// unarchives its own to continue it; refused, the client starts another
 	// without the earlier messages.

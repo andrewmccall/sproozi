@@ -82,6 +82,10 @@ entry.
 - The conversation goes to the vendor's remote-control service while it is on.
 - Anyone who is signed in to the same account can prompt the agent. The
   session's policy and allowance still apply.
+- An image or file that the app sends separately from your prompt doesn't
+  arrive. The agent gets your text with a note that the attachment is missing.
+- Sproozi keeps the session's link out of the commit messages and pull requests
+  that Claude Code writes.
 - A prompt from your phone is an ordinary turn. `sproozi stop` waits for it.
 - Nobody needs to be attached. The session runs until you stop it, the agent
   exits or its deadline passes.
@@ -108,8 +112,8 @@ to the vendor.
 
 An ID isn't a secret. Claude Code normally writes the session's link into the
 commit messages and pull requests that it makes under remote control, so an
-agent can find IDs in a repository's history. Sproozi turns that off for the
-sessions it runs. To turn it off in Claude Code on your own machines, set
+agent can find IDs in a repository's history. Sproozi turns that off in the
+Claude Code sessions that it runs. To turn it off in Claude Code on your own machines, set
 `attribution.sessionUrl` to `false` in its settings.
 
 If you don't trust what the agent works on, leave remote control off and use

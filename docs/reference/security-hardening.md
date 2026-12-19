@@ -570,10 +570,10 @@ While it is on:
   session's policy, network rules and allowance still apply. Protect that
   account as you protect access to the session.
 - The agent can make the same requests itself, because it holds the sign-in.
-  The gateway serves only the recorded methods and paths, with the recorded
-  query and members of the body. It refuses any other, such as a new session
-  that names another machine or carries a prompt. It never adds a credential
-  that it holds.
+  The gateway serves only the recorded methods, paths and query. Where a
+  request could reach further, such as one that makes a remote session, it also
+  sends only the recorded members of the body, so none can name another machine
+  or carry a prompt. It never adds a credential that it holds.
 - The agent can make those requests for another remote session of the same
   account, if it knows the ID. It could connect in place of the machine that
   runs that session, receive the prompts meant for it, read its reported state,

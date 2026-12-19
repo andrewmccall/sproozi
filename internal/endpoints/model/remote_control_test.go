@@ -49,6 +49,9 @@ var remoteBodies = []struct{ request, body string }{
 	{"POST " + remoteWorker + "/events/delivery", `{"worker_epoch":1,"updates":[{"event_id":"` + remoteKey +
 		`","status":"processed"}]}`},
 	{"POST " + remoteWorker + "/heartbeat", `{"session_id":"cse_01Fixture","worker_epoch":1}`},
+	// A report with members that a later client may add.
+	{"PUT " + remoteWorker, `{"worker_epoch":1,"battery":{"level":3}}`},
+	{"POST " + remoteWorker + "/events", `{"worker_epoch":1,"events":[{"payload":{},"priority":2}],"attachments":[]}`},
 	{"POST /v1/sessions/session_01Fixture/archive", "{}"},
 	{"POST /v1/sessions/session_01Fixture/unarchive", "{}"},
 }
@@ -197,7 +200,8 @@ func TestRemoteControlServesOnlyItsRecordedRequests(t *testing.T) {
 
 // The vendor serves more on the same paths than remote control uses, such as
 // starting work in an environment on another of the person's machines. Only
-// the recorded bodies pass, and what is sent holds nothing else.
+// the recorded bodies pass there. What the harness reports about its own
+// session passes with members nobody has seen yet.
 func TestRemoteControlSendsOnlyTheRecordedBodies(t *testing.T) {
 	var sent []byte
 	calls := 0
@@ -220,34 +224,33 @@ func TestRemoteControlSendsOnlyTheRecordedBodies(t *testing.T) {
 	with := func(body, member string) string { return strings.TrimSuffix(body, "}") + "," + member + "}" }
 	create, worker := "POST /v1/code/sessions", "PUT "+remoteWorker
 	for name, strange := range map[string]struct{ request, body string }{
-		"an environment":             {create, with(remoteCreate, `"environment_id":"env_01Other"`)},
-		"a bridge to an environment": {create, strings.Replace(remoteCreate, `"bridge":{}`, `"bridge":{"environment_id":"env_01Other"}`, 1)},
-		"events":                     {create, with(remoteCreate, `"events":[{"type":"user"}]`)},
-		"a first prompt":             {create, with(remoteCreate, `"initial_message":"`+remotePrompt+`"`)},
-		"a prompt in its settings":   {create, strings.Replace(remoteCreate, `"config":{`, `"config":{"prompt":"x",`, 1)},
-		"a member twice":             {create, with(remoteCreate, `"title":"again"`)},
-		"a setting twice":            {create, strings.Replace(remoteCreate, `"config":{`, `"config":{"cwd":"/other",`, 1)},
-		"an escaped member twice":    {create, with(remoteCreate, `"\u0074itle":"again"`)},
-		"another case":               {create, with(remoteCreate, `"Title":"again"`)},
-		"other tags":                 {create, strings.Replace(remoteCreate, "remote-control-repl", "teleport", 1)},
-		"a missing member":           {create, strings.Replace(remoteCreate, `"bridge":{},`, "", 1)},
-		"a long title":               {create, strings.Replace(remoteCreate, "fixture 0a7c5e1e", strings.Repeat("x", 513), 1)},
-		"a title of two lines":       {create, strings.Replace(remoteCreate, "fixture 0a7c5e1e", `x\ny`, 1)},
-		"a null title":               {create, strings.Replace(remoteCreate, `"fixture 0a7c5e1e"`, "null", 1)},
-		"a second value":             {create, remoteCreate + remoteCreate},
-		"a list":                     {create, "[" + remoteCreate + "]"},
-		"nothing":                    {create, ""},
-		"an unfinished body":         {create, strings.TrimSuffix(remoteCreate, "}")},
-		"a bridge with a body":       {"POST " + remoteSession + "/bridge", `{"environment_id":"env_01Other"}`},
-		"unarchive with a title":     {"POST /v1/sessions/session_01Fixture/unarchive", `{"title":"x"}`},
-		"unarchive without a body":   {"POST /v1/sessions/session_01Fixture/unarchive", ""},
-		"an unknown worker member":   {worker, `{"worker_epoch":1,"environment_id":"env_01Other"}`},
-		"a worker without its epoch": {worker, `{"worker_status":"idle"}`},
-		"an event with a target":     {"POST " + remoteWorker + "/events", `{"worker_epoch":1,"events":[{"payload":{},"session_id":"cse_01Other"}]}`},
-		"an event without a payload": {"POST " + remoteWorker + "/events", `{"worker_epoch":1,"events":[{}]}`},
-		"a delivery with more":       {"POST " + remoteWorker + "/events/delivery", `{"worker_epoch":1,"updates":[{"event_id":"a","status":"processed","result":1}]}`},
-		"another session's beat":     {"POST " + remoteWorker + "/heartbeat", `{"session_id":"cse_01Other","worker_epoch":1}`},
-		"presence both ways":         {"POST " + remoteSession + "/client/presence", `{"client_id":"` + remoteKey + `","connected_at":"2026","clear":true}`},
+		"an environment":              {create, with(remoteCreate, `"environment_id":"env_01Other"`)},
+		"a bridge to an environment":  {create, strings.Replace(remoteCreate, `"bridge":{}`, `"bridge":{"environment_id":"env_01Other"}`, 1)},
+		"events":                      {create, with(remoteCreate, `"events":[{"type":"user"}]`)},
+		"a first prompt":              {create, with(remoteCreate, `"initial_message":"`+remotePrompt+`"`)},
+		"a prompt in its settings":    {create, strings.Replace(remoteCreate, `"config":{`, `"config":{"prompt":"x",`, 1)},
+		"a member twice":              {create, with(remoteCreate, `"title":"again"`)},
+		"a setting twice":             {create, strings.Replace(remoteCreate, `"config":{`, `"config":{"cwd":"/other",`, 1)},
+		"an escaped member twice":     {create, with(remoteCreate, `"\u0074itle":"again"`)},
+		"another case":                {create, with(remoteCreate, `"Title":"again"`)},
+		"other tags":                  {create, strings.Replace(remoteCreate, "remote-control-repl", "teleport", 1)},
+		"a missing member":            {create, strings.Replace(remoteCreate, `"bridge":{},`, "", 1)},
+		"a long title":                {create, strings.Replace(remoteCreate, "fixture 0a7c5e1e", strings.Repeat("x", 513), 1)},
+		"a title of two lines":        {create, strings.Replace(remoteCreate, "fixture 0a7c5e1e", `x\ny`, 1)},
+		"a null title":                {create, strings.Replace(remoteCreate, `"fixture 0a7c5e1e"`, "null", 1)},
+		"a second value":              {create, remoteCreate + remoteCreate},
+		"a list":                      {create, "[" + remoteCreate + "]"},
+		"nothing":                     {create, ""},
+		"an unfinished body":          {create, strings.TrimSuffix(remoteCreate, "}")},
+		"a bridge with a body":        {"POST " + remoteSession + "/bridge", `{"environment_id":"env_01Other"}`},
+		"unarchive with a title":      {"POST /v1/sessions/session_01Fixture/unarchive", `{"title":"x"}`},
+		"unarchive without a body":    {"POST /v1/sessions/session_01Fixture/unarchive", ""},
+		"a report for an environment": {worker, `{"worker_epoch":1,"environment_id":"env_01Other"}`},
+		"a report that isn't whole":   {worker, `{"worker_epoch":1`},
+		"a report with more after it": {worker, `{"worker_epoch":1}{}`},
+		"events for another session":  {"POST " + remoteWorker + "/events", `{"worker_epoch":1,"events":[],"session_id":"cse_01Other"}`},
+		"a session named twice":       {"POST " + remoteWorker + "/heartbeat", `{"session_id":"cse_01Other","session_id":"cse_01Fixture"}`},
+		"another session's beat":      {"POST " + remoteWorker + "/heartbeat", `{"session_id":"cse_01Other","worker_epoch":1}`},
 	} {
 		response := remoteCall(t, server, strange.request, strange.body)
 		said, _ := io.ReadAll(response.Body)

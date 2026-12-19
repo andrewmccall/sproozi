@@ -7,13 +7,12 @@ import (
 	"io"
 	"net/url"
 	"regexp"
-	"slices"
 )
 
-// A remote-control body or query passes only in the shape that the harness
-// was recorded sending (ADR 0098). The vendor serves more on some of these
-// paths: the one that creates a remote session may also start work in another
-// place, on another of the person's machines.
+// A request that can widen what the sandbox reaches passes only with the body
+// that the harness was recorded sending (ADR 0098). The vendor serves more on
+// some of these paths: the one that creates a remote session may also start
+// work in another place, on another of the person's machines.
 
 // errRemoteShape reports a request of another shape. It quotes nothing of it.
 var errRemoteShape = errors.New("the request is not one that remote control is known to make")
@@ -100,24 +99,6 @@ func remoteValue(want string) remoteField {
 	return func(v json.RawMessage) bool { return string(v) == want }
 }
 
-// remoteList passes a list whose every entry passes.
-func remoteList(entry remoteField) remoteField {
-	return func(v json.RawMessage) bool {
-		var entries []json.RawMessage
-		return json.Unmarshal(v, &entries) == nil && entries != nil &&
-			!slices.ContainsFunc(entries, func(e json.RawMessage) bool { return !entry(e) })
-	}
-}
-
-// remoteState passes an object of the harness's own: what it reports about
-// the conversation, which Sproozi doesn't know the members of.
-func remoteState(v json.RawMessage) bool {
-	_, err := remoteObject(v)
-	return err == nil
-}
-
-func remoteStateOrNull(v json.RawMessage) bool { return string(v) == "null" || remoteState(v) }
-
 const (
 	remoteUUID = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
 	// remoteLine is text a person reads, on one line.
@@ -127,10 +108,6 @@ const (
 var (
 	remoteEmpty = remoteFixed(nil)
 	remoteID    = remoteText(remoteUUID)
-	// remoteEpoch numbers the lives of a remote session's worker.
-	remoteEpoch  = func(v json.RawMessage) bool { return remoteNumber.Match(v) }
-	remoteNumber = regexp.MustCompile(`^[0-9]{1,18}$`)
-	remoteStatus = remoteText(`[a-z_]{1,32}`)
 )
 
 // remoteNothing passes an empty object.
@@ -148,12 +125,7 @@ func remoteRebuilt(required, optional map[string]remoteField) remoteShape {
 		if err != nil {
 			return nil, err
 		}
-		var sent bytes.Buffer
-		e := json.NewEncoder(&sent)
-		// The conversation keeps its size.
-		e.SetEscapeHTML(false)
-		err = e.Encode(members)
-		return sent.Bytes(), err
+		return json.Marshal(members)
 	}
 }
 
@@ -171,48 +143,21 @@ var claudeRemoteCreate = remoteRebuilt(map[string]remoteField{
 	"idempotency_key": remoteID,
 })
 
-// claudeRemotePresence says that the harness is there, or no longer is.
-func claudeRemotePresence(_ string, body []byte) ([]byte, error) {
-	client := map[string]remoteField{"client_id": remoteID}
-	for name, field := range map[string]remoteField{
-		"connected_at": remoteText(`[0-9TZ:.-]{1,40}`), "clear": remoteValue("true")} {
-		shape := map[string]remoteField{name: field}
-		for k, v := range client {
-			shape[k] = v
-		}
-		if sent, err := remoteRebuilt(shape, nil)("", body); err == nil {
-			return sent, nil
-		}
+// remoteReport passes what the harness reports about the remote session of its
+// path: one JSON object with any members, so that a new one doesn't break a
+// running session. It may not name another session or an environment.
+func remoteReport(session string, body []byte) ([]byte, error) {
+	members, err := remoteObject(body)
+	if err != nil {
+		return nil, err
 	}
-	return nil, errRemoteShape
-}
-
-// claudeRemoteWorker is the state of the harness that the app shows.
-var claudeRemoteWorker = remoteRebuilt(map[string]remoteField{"worker_epoch": remoteEpoch}, map[string]remoteField{
-	"worker_status": remoteStatus, "connection_status": remoteStatus,
-	"external_metadata": remoteState, "internal_metadata": remoteState, "requires_action_details": remoteStateOrNull})
-
-// claudeRemoteEvents is the conversation as it goes on.
-var claudeRemoteEvents = remoteRebuilt(map[string]remoteField{
-	"worker_epoch": remoteEpoch,
-	"events": remoteList(func(v json.RawMessage) bool {
-		_, err := remoteMembers(v, map[string]remoteField{"payload": remoteState},
-			map[string]remoteField{"historical": remoteValue("true")})
-		return err == nil
-	}),
-}, nil)
-
-// claudeRemoteDelivery reports what became of the app's prompts.
-var claudeRemoteDelivery = remoteRebuilt(map[string]remoteField{
-	"worker_epoch": remoteEpoch,
-	"updates": remoteList(remoteFixed(map[string]remoteField{
-		"event_id": remoteText(`[A-Za-z0-9_-]{1,128}`), "status": remoteStatus})),
-}, nil)
-
-// claudeRemoteHeartbeat names the remote session of its path again.
-func claudeRemoteHeartbeat(session string, body []byte) ([]byte, error) {
-	return remoteRebuilt(map[string]remoteField{"worker_epoch": remoteEpoch,
-		"session_id": remoteText(regexp.QuoteMeta(session))}, nil)(session, body)
+	if named, ok := members["session_id"]; ok && string(named) != `"`+session+`"` {
+		return nil, errRemoteShape
+	}
+	if _, ok := members["environment_id"]; ok {
+		return nil, errRemoteShape
+	}
+	return body, nil
 }
 
 const (

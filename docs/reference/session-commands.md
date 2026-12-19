@@ -295,7 +295,7 @@ No failure ends the session.
 | `session ID started without remote control; ...` | `launch` | `stop`, then `resume` the session: it started before this release, or before the cluster offered it. |
 | `... its terminal wasn't at AGENT's prompt, ...` | `terminal` | `sproozi attach ID`, close the open dialog, then try again. |
 | `... AGENT couldn't connect remote control. ...` | `refused` | Check that your account includes it and your organisation allows it. The agent's terminal may say more. |
-| `... sproozi doesn't know the request that AGENT made for it ...` | `request` | The agent's client may have changed. Update sproozi, then `stop` and `resume` the session. |
+| `... the request that AGENT made for it wasn't accepted. ...` | `request` | The agent or its vendor's service may have changed. Update sproozi, then `stop` and `resume` the session. |
 | `... didn't connect remote control in time; ...` | `timeout` | Try again. |
 
 ## Stopping, removing and recovering

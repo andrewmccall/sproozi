@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -145,13 +146,17 @@ func (v *vendorFixture) asked(prompt string) int {
 
 // phone sends text as the vendor's app does. Without a platform Claude Code
 // takes it for another session's message and asks before it reads it.
-func (v *vendorFixture) phone(text string) {
+func (v *vendorFixture) phone(text string) { v.phoneSends(text, nil) }
+
+// phoneSends sends a prompt of this content, with more of the app's members.
+func (v *vendorFixture) phoneSends(content any, more map[string]any) {
 	id := fmt.Sprintf("11111111-1111-4111-8111-%012d", time.Now().UnixNano()%1e12)
+	payload := map[string]any{"type": vendorUser, "uuid": id, "session_id": "cse_" + vendorSession,
+		"client_platform": "ios", "parent_tool_use_id": nil,
+		stockMessage: map[string]any{"role": vendorUser, "content": content}}
+	maps.Copy(payload, more)
 	data, _ := json.Marshal(map[string]any{"event_id": id, "event_type": vendorUser, "sequence_num": time.Now().UnixNano(),
-		"source": "client", "client_platform": "ios", "created_at": "2026-12-19T00:00:00Z",
-		"payload": map[string]any{"type": vendorUser, "uuid": id, "session_id": "cse_" + vendorSession,
-			"client_platform": "ios", "parent_tool_use_id": nil,
-			stockMessage: map[string]any{"role": vendorUser, "content": text}}})
+		"source": "client", "client_platform": "ios", "created_at": "2026-12-19T00:00:00Z", "payload": payload})
 	event := "event: client_event\nid: 1\ndata: " + string(data) + "\n\n"
 	v.mu.Lock()
 	v.sent = append(v.sent, phoneEvent{id: id, data: event})
@@ -720,6 +725,33 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 		}
 		if !strings.Contains(v.opened[1], "from_sequence_num=1&") {
 			t.Fatalf("the streams were opened with %q: the gateway's check of the cursor may no longer be needed", v.opened)
+		}
+		v.on.Store(false)
+	})
+
+	t.Run("an image from the phone", func(t *testing.T) {
+		v, visit := startRemote(t, true)
+		visit.awaitRemote(t, harness.RemoteOn)
+		eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
+		const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+		v.phoneSends([]any{map[string]any{"type": "image", "source": map[string]any{"type": "base64",
+			"media_type": "image/png", "data": pixel}}, map[string]any{"type": "text", "text": phonePrompt}}, nil)
+		eventually(t, "the image's turn", func() bool { return completedTurns(visit.home) == 1 })
+		if v.asked(pixel) != 1 || v.asked(phonePrompt) != 1 {
+			t.Fatalf("the model was asked %q", v.prompts)
+		}
+		eventually(t, "the image in the app's conversation", func() bool {
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			return strings.Contains(strings.Join(v.told, "\n"), pixel)
+		})
+		// One that the app stored apart from the prompt needs a request that the
+		// gateway doesn't serve. The prompt still runs.
+		v.phoneSends(draftPrompt, map[string]any{"file_attachments": []any{map[string]any{
+			"file_uuid": "22222222-2222-4222-8222-222222222222", "file_name": "photo.png", "is_image": true}}})
+		eventually(t, "the attachment's turn", func() bool { return completedTurns(visit.home) == 2 })
+		if v.asked("could not be downloaded") != 1 || v.asked(draftPrompt) != 1 {
+			t.Fatalf("the model was asked %q", v.prompts)
 		}
 		v.on.Store(false)
 	})

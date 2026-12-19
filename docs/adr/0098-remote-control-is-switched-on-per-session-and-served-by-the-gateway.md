@@ -40,15 +40,21 @@ word remote for it. The constraints are:
   closes, also when the harness didn't answer or the caller has gone. The
   gateway also closes when switching on is reported as failed.
 - **The gateway serves only recorded requests.** Each provider lists the exact
-  methods and paths that the pinned client makes, and the members of each body
-  and query. The vendor serves more on some of these paths: Claude Code's
+  methods, paths and query parameters that the pinned client uses. The vendor
+  serves more on some of these paths: Claude Code's
   strings suggest that the one that creates a remote session can also start work
-  in an environment on another of the person's machines. So the gateway parses
-  each body and sends one that it writes again from the members it knows. It
-  refuses any other member, a member named twice and anything after the object.
-  Strings are bounded, and what can be fixed is fixed. It doesn't check inside a
-  conversation's events or the state that the harness reports. A refusal has a
-  status of its own, so that the command can say that the client has changed.
+  in an environment on another of the person's machines. So where a body
+  can widen what the sandbox reaches (create, register, archive and open
+  again), the gateway writes it again from the members it knows. It refuses any
+  other member, a member named twice and anything after the object. Strings are
+  bounded, and what can be fixed is fixed. A refusal has a status of its own, so
+  that the command can say that the client may have changed.
+- **What the harness reports passes with any members.** Events, deliveries,
+  state, presence and heartbeats go to the remote session of their path. The
+  gateway requires one whole JSON object within its size limit, and refuses one
+  that names an environment or another session. It lets other members through:
+  it doesn't check the conversation inside them either, and a member that the
+  vendor adds would otherwise break a running session without a word.
   The gateway forwards the
   harness's own sign-in, or the token that the vendor issued for the remote
   session, and never a credential that the gateway holds. It logs the method,
@@ -142,9 +148,10 @@ supervisor. Guard tests require all three together.
   the sessions or reads a session's answers. Whether the vendor accepts each of
   these, and whether it ever passes a worker's events on to a later worker, is
   not known: it was not tried.
-- A changed client can fail in the middle of a session, when it adds a member
-  that the gateway doesn't know. The app then misses events. The gateway's log
-  names the refused request.
+- The app can send a file or an image separately from its prompt. Claude Code
+  then downloads it from the account's files by its ID. The gateway doesn't
+  serve that request, which would let a sandbox read any file of the account
+  whose ID it knows. Claude Code gives the model the text and a note instead.
 - When a resumed conversation connects again, Claude Code doesn't say which
   events it has seen. Two things keep a prompt from running twice: Claude Code reports
   each prompt to the vendor as processed, and it skips a prompt whose ID its
