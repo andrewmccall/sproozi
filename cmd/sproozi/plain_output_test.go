@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
@@ -18,7 +19,7 @@ const (
 )
 
 // No text a sandbox controls reaches the terminal with a control character,
-// whichever command prints it, and it stays readable. JSON keeps the text.
+// whichever command prints it, and it stays readable.
 func TestSandboxTextIsPrintedWithoutControls(t *testing.T) {
 	check := func(t *testing.T, got, want string) {
 		t.Helper()
@@ -37,11 +38,6 @@ func TestSandboxTextIsPrintedWithoutControls(t *testing.T) {
 		serveFakeExecutor(t, view)
 		_, out, _ := runCLI(cmdStatus, remoteTestID, "--remote")
 		check(t, out, "\n\n"+hostilePlain+"\n")
-		_, out, _ = runCLI(cmdStatus, remoteTestID, "--remote", "--json")
-		var read work.View
-		if err := json.Unmarshal([]byte(out), &read); err != nil || read.Result != hostile {
-			t.Errorf("JSON result %q, %v", read.Result, err)
-		}
 	})
 	t.Run("remote exit output", func(t *testing.T) {
 		view := interactiveView(work.PhaseFailed)
@@ -75,6 +71,48 @@ func TestSandboxTextIsPrintedWithoutControls(t *testing.T) {
 		args := local(t, home.Response{Error: "docker fixed operation failed: exit status 1: " + hostile, Rejected: true})
 		_, _, errOut := runCLI(append([]string{cmdStop}, args...)...)
 		check(t, errOut, "exit status 1: "+hostilePlain)
+	})
+}
+
+// JSON holds the same text with every control character escaped, so that it
+// decodes to what the sandbox wrote, and leaves other text as it is, also
+// where its UTF-8 holds the byte 9D.
+func TestJSONEscapesControls(t *testing.T) {
+	const readable = "é £ Ý ❝ 🙂"
+	text := readable + hostile + "\u009b31m\\\x7f\u0080\u009f"
+	check := func(t *testing.T, got, decoded string, err error) {
+		t.Helper()
+		if err != nil || !strings.HasSuffix(decoded, text) {
+			t.Errorf("decoded %q, %v, want %q", decoded, err, text)
+		}
+		if !strings.Contains(got, readable) {
+			t.Errorf("printed %q, want it to hold %q unchanged", got, readable)
+		}
+		for _, r := range got {
+			if unicode.IsControl(r) && r != '\n' {
+				t.Errorf("printed control character %U: %q", r, got)
+			}
+		}
+	}
+	t.Run("task result", func(t *testing.T) {
+		view := interactiveView(work.PhaseRetained)
+		view.Mode, view.Result = "", text
+		serveFakeExecutor(t, view)
+		_, out, _ := runCLI(cmdStatus, remoteTestID, "--remote", "--json")
+		var read work.View
+		err := json.Unmarshal([]byte(out), &read)
+		check(t, out, read.Result, err)
+	})
+	t.Run("error", func(t *testing.T) {
+		root := shortTempDir(t)
+		writeTestConfig(t, root, false)
+		socket, _ := fakeService(t, func(home.Request) home.Response {
+			return home.Response{Error: text, Rejected: true}
+		})
+		_, _, errOut := runCLI(cmdStop, remoteTestID, "--config", root+"/config.json", testSocketFlag, socket, "--json")
+		var read struct{ Error string }
+		err := json.Unmarshal([]byte(errOut), &read)
+		check(t, errOut, read.Error, err)
 	})
 }
 

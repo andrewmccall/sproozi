@@ -228,7 +228,8 @@ within them. Control characters inside a sequence do not hide it.
 
 Outside attach, text from the sandbox, such as a task's result or an exited
 agent's last output, is printed with each control character except newline and
-tab replaced by `?`. `--json` keeps the text.
+tab replaced by `?`. `--json` escapes them instead, so the text it decodes to
+is unchanged.
 
 However the attachment ends (`Ctrl-]`, the session ending, a lost
 connection, an error or a signal), the CLI returns the terminal to the mode

@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -45,7 +44,7 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	}
 	if wantsJSON(args) {
 		message, next, _ := strings.Cut(explain(err), "; ")
-		_ = json.NewEncoder(stderr).Encode(struct {
+		_ = newJSONEncoder(stderr).Encode(struct {
 			Error    string `json:"error"`
 			Next     string `json:"next,omitempty"`
 			ExitCode int    `json:"exitCode"`

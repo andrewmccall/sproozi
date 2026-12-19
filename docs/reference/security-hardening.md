@@ -527,9 +527,9 @@ passes writes. See [Attaching](session-commands.md#attaching) and
 
 Outside attach, the CLI prints text a sandbox controls, such as a task's
 result, an exited agent's last output and errors, with each control character
-except newline and tab replaced by `?`. `--json` output is for a program: it
-keeps that text, and JSON does not escape DEL or the C1 controls (U+0080 to
-U+009F). Do not print a value taken from it to a terminal as it is.
+except newline and tab replaced by `?`. `--json` output
+escapes every control character in that text, and a program that decodes it
+gets the original. Do not print a decoded value to a terminal as it is.
 
 ## Model budgets are not hard spending ceilings
 

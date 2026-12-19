@@ -40,8 +40,8 @@ func livePhase(phase string) bool { return session.Phase(phase).Live() }
 // for a person, outside attach and help. Such a line can carry text a sandbox
 // controls, such as a task's result or what a stop waits for, so a control
 // character in it, which a terminal could act on, becomes "?". Newline and tab
-// pass, and CR LF becomes a newline. JSON goes to the writer inside: it is data
-// for a program.
+// pass, and CR LF becomes a newline. JSON goes through newJSONEncoder instead,
+// which keeps the text.
 type plainWriter struct{ w io.Writer }
 
 func (p plainWriter) Write(b []byte) (int, error) {
@@ -63,9 +63,33 @@ func (q *options) plain() io.Writer { return plainWriter{q.out} }
 // plainStderr is standard error for text a person reads.
 func plainStderr() io.Writer { return plainWriter{os.Stderr} }
 
+// newJSONEncoder is how the CLI writes JSON, which can also reach a terminal.
+// encoding/json escapes the C0 controls, and the writer under it DEL and the
+// C1 controls, so a document holds no control character but its own newlines
+// and decodes to the same values.
+func newJSONEncoder(w io.Writer) *json.Encoder { return json.NewEncoder(jsonWriter{w}) }
+
+type jsonWriter struct{ w io.Writer }
+
+func (j jsonWriter) Write(b []byte) (int, error) {
+	if _, err := jsonControls.WriteString(j.w, string(b)); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// jsonControls escapes U+007F to U+009F, which JSON allows only in strings.
+var jsonControls = func() *strings.Replacer {
+	var pairs []string
+	for r := rune(0x7f); r <= 0x9f; r++ {
+		pairs = append(pairs, string(r), fmt.Sprintf(`\u%04x`, r))
+	}
+	return strings.NewReplacer(pairs...)
+}()
+
 // writeJSON prints one indented JSON document.
 func writeJSON(w io.Writer, v any) error {
-	encoder := json.NewEncoder(w)
+	encoder := newJSONEncoder(w)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(v)
 }

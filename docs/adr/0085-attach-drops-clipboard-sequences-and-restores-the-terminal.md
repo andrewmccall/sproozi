@@ -97,8 +97,10 @@ person goes through one writer, `plainWriter` in
 [`cmd/sproozi/output.go`](../../cmd/sproozi/output.go), which replaces each
 control character except newline and tab with `?`, C1 controls included. Such
 text needs no terminal sequences, so none is passed and none has to be
-recognised. `--json` output does not go through it: it is data for a program.
-JSON escapes the C0 controls but not DEL or the C1 controls.
+recognised. `--json` output does not go through it, because a program needs the
+text as it was. It can reach a terminal too, so the CLI escapes DEL and the C1
+controls in it as `\u007f` to `\u009f`, as JSON already does the C0 controls.
+The decoded text is the same.
 
 Two values are also made plain where they enter, because they are stored or
 sent on: what a stop waits for becomes a generic description unless it is
