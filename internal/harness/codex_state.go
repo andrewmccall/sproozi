@@ -279,41 +279,47 @@ func ReadCodexThreadKind(home string, rollout CodexRollout) (kind CodexThreadKin
 // the row that ends a turn is the last or close to it.
 const codexTailBytes = 64 << 10
 
-// CodexThreadInTurn reports that a thread's last turn has not ended, or that
-// its rollout doesn't show it has.
-func CodexThreadInTurn(home string, rollout CodexRollout, maxBytes int64) (bool, error) {
+// CodexLastTurn reports when a thread's last turn began, zero if it had none,
+// and whether it still runs, which is so unless the rollout shows its end. A
+// turn with no date began when the rollout was last written.
+func CodexLastTurn(home string, rollout CodexRollout, maxBytes int64) (began time.Time, running bool, err error) {
 	file, err := os.Open(filepath.Join(home, filepath.FromSlash(rollout.Path)))
 	if err != nil {
-		return false, stateFileError(err)
+		return time.Time{}, false, stateFileError(err)
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
-		return false, stateFileError(err)
+		return time.Time{}, false, stateFileError(err)
 	}
 	for _, size := range []int64{codexTailBytes, maxBytes} {
 		from := max(0, info.Size()-size)
 		data, err := io.ReadAll(io.NewSectionReader(file, from, size))
 		if err != nil {
-			return false, stateFileError(err)
+			return time.Time{}, false, stateFileError(err)
 		}
 		if from > 0 {
 			_, data, _ = bytes.Cut(data, []byte{'\n'})
 		}
-		if seen, running := codexTailInTurn(data); seen || from == 0 {
-			return running, nil
+		started, date, running := codexTailTurn(data)
+		if started && date.IsZero() {
+			date = rollout.Written
+		}
+		if started || from == 0 {
+			return date, running, nil
 		}
 	}
-	return true, nil
+	return time.Time{}, true, nil
 }
 
-// codexTailInTurn reports whether rows, the end of a rollout, start or end a
-// turn, and whether the last turn is still running after them.
-func codexTailInTurn(rows []byte) (seen, running bool) {
+// codexTailTurn reads the end of a rollout: whether a turn starts in it, when
+// the last one did, and whether it still runs.
+func codexTailTurn(rows []byte) (started bool, date time.Time, running bool) {
 	for line := range bytes.SplitSeq(rows, []byte{'\n'}) {
 		var row struct {
-			Type    string `json:"type"`
-			Payload struct {
+			Timestamp string `json:"timestamp"`
+			Type      string `json:"type"`
+			Payload   struct {
 				Type string `json:"type"`
 			} `json:"payload"`
 		}
@@ -322,12 +328,13 @@ func codexTailInTurn(rows []byte) (seen, running bool) {
 		}
 		switch row.Payload.Type {
 		case codexTurnStarted:
-			seen, running = true, true
+			started, running = true, true
+			date, _ = time.Parse(time.RFC3339, row.Timestamp)
 		case codexTurnComplete, codexTurnAborted:
-			seen, running = true, false
+			running = false
 		}
 	}
-	return seen, running
+	return started, date, running
 }
 
 // captureCodex is Codex's Harness.CaptureState; Codex finds its rollout by

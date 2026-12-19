@@ -62,6 +62,9 @@ func (s *server) codexWaiting() string {
 		if errors.Is(err, errCodexSubagent) {
 			return "a Codex subagent to finish its turn"
 		}
+		if errors.Is(err, errCodexElsewhere) {
+			return "another Codex conversation to finish its turn"
+		}
 		if errors.Is(err, harness.ErrCodexThreads) {
 			return "Codex, whose home holds more threads than a stop can check"
 		}

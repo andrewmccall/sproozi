@@ -232,7 +232,7 @@ func TestCodexRolloutsAreCapped(t *testing.T) {
 
 // Whether a thread is in a turn is read from the end of its rollout, however
 // much it wrote since that turn started.
-func TestCodexThreadInTurn(t *testing.T) {
+func TestCodexLastTurn(t *testing.T) {
 	long := `{"type":"response_item","payload":{"text":"` + strings.Repeat("x", 2*codexTailBytes) + `"}}` + "\n"
 	for name, tc := range map[string]struct {
 		rows    string
@@ -248,7 +248,7 @@ func TestCodexThreadInTurn(t *testing.T) {
 	} {
 		home := testutil.PrivateDir(t)
 		writeRollout(t, home, codexForkPath(codexForkThread), codexForkOf(codexForkThread, nativeThread, 1, tc.rows))
-		running, err := CodexThreadInTurn(home, CodexRollout{Path: codexForkPath(codexForkThread)}, 1<<20)
+		_, running, err := CodexLastTurn(home, CodexRollout{Path: codexForkPath(codexForkThread)}, 1<<20)
 		if err != nil || running != tc.running {
 			t.Errorf("%s: %v, %v", name, running, err)
 		}
