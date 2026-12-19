@@ -168,7 +168,7 @@ func TestProjectApprovalsNameAnExecutor(t *testing.T) {
 	c := Config{Allowances: map[string]session.Allowance{"model.inference": {Units: session.Limit{Bounded: true, Value: 1}}}}
 	c.ProjectApprovals = []ProjectApproval{{Source: "engineering", Project: "sproozi-dev", Capabilities: []string{"model.inference"}}}
 	if err := validateProjectApprovals(c); err != nil {
-		t.Fatalf("Approval for a remote executor name was rejected: %v", err)
+		t.Fatalf("Approval for a cluster executor name was rejected: %v", err)
 	}
 	c.ProjectApprovals[0].Source = "Not A Name"
 	if err := validateProjectApprovals(c); err == nil {

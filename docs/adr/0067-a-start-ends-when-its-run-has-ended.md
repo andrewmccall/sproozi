@@ -332,7 +332,7 @@ What remains:
   `internal/work/decision_test.go`, `internal/session/profile/refused_test.go`,
   `internal/session/home/refused_test.go`
 - Reference: [session commands](../reference/session-commands.md),
-  [remote executors](../reference/remote-executors.md#placement-outcomes)
+  [remote executors](../reference/cluster-executors.md#placement-outcomes)
 - Related: [ADR 0056](0056-whoever-starts-work-sets-its-deadline.md),
   [ADR 0057](0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md),
   [ADR 0060](0060-no-state-waits-on-a-deadline-to-end.md),

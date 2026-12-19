@@ -200,7 +200,7 @@ It exercises production Go PTY attachment, detach/reconnect to the same PID,
 input rejection during a held actual provider turn, native completed-turn quit
 and production state capture/restore to a fresh home with the same UUID/history.
 It uses a credential-free loopback provider and tests text turns. It does not
-prove Docker/Kubernetes fencing, tool side effects or remote admission. Raw
+prove Docker/Kubernetes fencing, tool side effects or cluster admission. Raw
 requests/history remain in a temporary private evidence directory; the report
 contains outcomes, census and source/binary digests.
 

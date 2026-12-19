@@ -179,7 +179,7 @@ still ends its runs with `RuntimeNotFound`.
 
 - [AgentRuntime reference](../reference/agentruntime.md#runtime-class)
 - [AgentRun reasons](../reference/agentrun.md)
-- [Remote executor placement outcomes](../reference/remote-executors.md#placement-outcomes)
+- [Remote executor placement outcomes](../reference/cluster-executors.md#placement-outcomes)
 - [ADR 0027](0027-configurable-concurrent-admission.md),
   [ADR 0067](0067-a-start-ends-when-its-run-has-ended.md)
 - Implementation: `internal/controller/reconciler.go` (`resolveAdmission`,

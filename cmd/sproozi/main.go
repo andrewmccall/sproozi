@@ -160,7 +160,7 @@ func (q *options) dispatch(ctx context.Context) error {
 	case cmdSessions:
 		return q.sessions(ctx)
 	case cmdRun:
-		if q.remote {
+		if q.cluster {
 			return q.submitRemote(ctx)
 		}
 	}
@@ -244,7 +244,7 @@ type attachment func(ctx context.Context, input io.Reader, output io.Writer, siz
 // runs connect on it, passing the session's output through a terminalFilter
 // that drops clipboard sequences (allowClipboard passes writes). Afterwards it
 // restores the terminal and names the session's next commands, followed by
-// flags, such as --remote.
+// flags, such as --cluster.
 func attachTerminal(ctx context.Context, id, flags string, allowClipboard bool, connect attachment) error {
 	sizes := make(chan home.TerminalSize, 1)
 	fd := int(os.Stdin.Fd())

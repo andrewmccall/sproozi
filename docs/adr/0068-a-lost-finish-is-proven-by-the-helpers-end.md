@@ -226,7 +226,7 @@ command: they fence by deleting the Pod and observing its containers end.
   ignores the result of the same `finish` and then stops the helper
   container itself, so it has no such race)
 - Reference: [checkpoint helper](../../cmd/checkpoint/README.md),
-  [remote executors](../reference/remote-executors.md)
+  [remote executors](../reference/cluster-executors.md)
 - Related: [ADR 0010](0010-managed-session-authority-and-admission.md),
   [ADR 0057](0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md),
   [ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md),

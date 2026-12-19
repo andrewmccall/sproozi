@@ -33,7 +33,7 @@ def main():
     parser.add_argument("--request-id", help="Retained original submission UUID for recovery proof")
     parser.add_argument("--work-url", default="https://127.0.0.1:18444",
                         help="The executor's /work API for the Hermes-style caller, such as a port-forward to its Service")
-    parser.add_argument("--context", help="kubeconfig context name or file for the remote executor; default: the sproozi context")
+    parser.add_argument("--context", help="kubeconfig context name or file for the cluster executor; default: the sproozi context")
     parser.add_argument("--hermes-deployment", help="Deployed stock Hermes in sproozi-coordinators; enables native caller proof")
     parser.add_argument("--hermes-kubeconfig", type=Path, help="Explicit isolated Kind kubeconfig for the native Hermes caller")
     parser.add_argument("--home-ops", action="store_true", help="Exercise approved Pod read and prohibited Secrets read in each placement")
@@ -58,7 +58,7 @@ def main():
     task_token = (args.profile_config.parent / "work-token").read_text().strip()
     context = ["--context", str(args.context)] if args.context else []
     socket = Path(home["directory"]) / "control.sock"
-    check(not socket.exists(), "First remote task must run without the home daemon")
+    check(not socket.exists(), "First cluster task must run without the home daemon")
     report = {"passed": False, "scope": "genuine stock native task via authenticated MCP; remote retention and fresh local resume",
               "limitations": ["Deterministic provider; no paid inference or real engineering contribution claim",
                               "MCP caller emulates Hermes's supported native client, not a fresh Hermes harness proof",
@@ -131,7 +131,7 @@ def main():
     if args.request_id and (view["phase"] in ("unknown-stop", "unknown-usage") or
                             view["phase"] == "preparing" and view.get("problem")):
         recovered = subprocess.run([str(args.session_binary.resolve()), "recover", view["id"],
-                                    *(context or ["--remote"]), "--config", str(args.home_config.resolve()), "--json"],
+                                    *(context or ["--cluster"]), "--config", str(args.home_config.resolve()), "--json"],
                                    cwd=ROOT, capture_output=True, text=True, timeout=120)
         check(recovered.returncode == 0, "Exact retained request recovery failed: " + recovered.stderr[-1024:])
         report['recovery'] = json.loads(recovered.stdout)

@@ -90,7 +90,7 @@ func connect(ctx context.Context, e Executor) (*profile.Client, time.Time, error
 	}
 	if d.Placement != e.Name || d.Harness != e.Harness || d.MaxCheckpointBytes != e.MaxCheckpointBytes {
 		client.Close()
-		return nil, time.Time{}, fmt.Errorf("the remote executor reached by %s now describes itself as %q (%s, checkpoints up to %d bytes), "+
+		return nil, time.Time{}, fmt.Errorf("the cluster executor reached by %s now describes itself as %q (%s, checkpoints up to %d bytes), "+
 			"but home recorded %q (%s, %d bytes); it is not the executor this session used. Restore it, or select "+
 			"the right context and namespace", e.Selection, d.Placement, d.Harness, d.MaxCheckpointBytes,
 			e.Name, e.Harness, e.MaxCheckpointBytes)
@@ -110,7 +110,7 @@ func (c *Client) client(ctx context.Context) (*profile.Client, error) {
 	}
 	client, expires, err := c.open(ctx, c.executor)
 	if err != nil {
-		return nil, fmt.Errorf("remote executor %q: %w", c.executor.Name, err)
+		return nil, fmt.Errorf("cluster executor %q: %w", c.executor.Name, err)
 	}
 	client.SetProfileSource(c.profiles)
 	c.current, c.expires = client, expires

@@ -91,6 +91,6 @@ func TestExitWatcherStopsAnExitedRemoteVisitOverTheProtocol(t *testing.T) {
 	}
 	status, err := s.Status(id)
 	if err != nil || status.Phase != string(PhaseFailed) || status.Exit == nil || status.Exit.Code != 2 || remote.stops != stopsBefore+1 {
-		t.Fatalf("exited remote session: %+v %v, %d stops", status, err, remote.stops-stopsBefore)
+		t.Fatalf("exited cluster session: %+v %v, %d stops", status, err, remote.stops-stopsBefore)
 	}
 }

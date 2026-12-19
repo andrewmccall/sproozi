@@ -91,7 +91,7 @@ func (e Executor) CheckpointProblem(local int64) error {
 	if local == e.MaxCheckpointBytes {
 		return nil
 	}
-	return fmt.Errorf("the remote executor %q accepts checkpoints up to %d bytes, but local.maxCheckpointBytes is %d; "+
+	return fmt.Errorf("the cluster executor %q accepts checkpoints up to %d bytes, but local.maxCheckpointBytes is %d; "+
 		"they must be equal so a session can move both ways. Change local.maxCheckpointBytes, or ask the administrator "+
 		"to change the executor's maxCheckpointBytes", e.Name, e.MaxCheckpointBytes, local)
 }
@@ -172,9 +172,9 @@ func (c *cluster) mint(ctx context.Context) (string, error) {
 			Audiences: []string{TokenAudience}, ExpirationSeconds: &seconds,
 		}}, metav1.CreateOptions{})
 	if apierrors.IsNotFound(err) {
-		return "", fmt.Errorf("namespace %q has no ServiceAccount %s (%s), whose short-lived token the remote "+
+		return "", fmt.Errorf("namespace %q has no ServiceAccount %s (%s), whose short-lived token the cluster "+
 			"executor accepts; ask the administrator to apply config/cli-access there "+
-			"(docs/reference/remote-executors.md)", c.sel.Namespace, CLIServiceAccount, c.sel)
+			"(docs/reference/cluster-executors.md)", c.sel.Namespace, CLIServiceAccount, c.sel)
 	}
 	if err != nil {
 		return "", c.apiProblem("create a token for the ServiceAccount "+CLIServiceAccount, err)
@@ -198,7 +198,7 @@ func (c *cluster) service(ctx context.Context) (*corev1.Service, error) {
 	}
 	switch len(list.Items) {
 	case 0:
-		return nil, fmt.Errorf("no remote executor in namespace %q (%s): no Service there is labelled %s=true. "+
+		return nil, fmt.Errorf("no cluster executor in namespace %q (%s): no Service there is labelled %s=true. "+
 			"Pass --namespace with the executor's namespace, or ask the administrator to install the executor there "+
 			"(cmd/session-profile/README.md)", c.sel.Namespace, c.sel, ExecutorLabel)
 	case 1:
@@ -209,12 +209,12 @@ func (c *cluster) service(ctx context.Context) (*corev1.Service, error) {
 		}
 		slices.Sort(names)
 		return nil, fmt.Errorf("namespace %q (%s) has %d Services labelled %s=true (%v); a namespace holds one "+
-			"remote executor, so ask the administrator to remove the label from all but one", c.sel.Namespace, c.sel,
+			"cluster executor, so ask the administrator to remove the label from all but one", c.sel.Namespace, c.sel,
 			len(names), ExecutorLabel, names)
 	}
 	service := &list.Items[0]
 	if servicePort(service) == 0 {
-		return nil, fmt.Errorf("the remote executor Service %s/%s has no port named %q; ask the administrator to name "+
+		return nil, fmt.Errorf("the cluster executor Service %s/%s has no port named %q; ask the administrator to name "+
 			"its HTTPS port %q", c.sel.Namespace, service.Name, PortName, PortName)
 	}
 	return service, nil
@@ -242,7 +242,7 @@ func (c *cluster) mayForward(ctx context.Context) error {
 	}
 	if !review.Status.Allowed {
 		return fmt.Errorf("your Kubernetes user (%s) may not port-forward to Pods in namespace %q, which reaching the "+
-			"remote executor needs. Sign in as the ServiceAccount %s, whose Role %s grants it (docs/reference/remote-executors.md)",
+			"cluster executor needs. Sign in as the ServiceAccount %s, whose Role %s grants it (docs/reference/cluster-executors.md)",
 			c.sel, c.sel.Namespace, CLIServiceAccount, CLIRole)
 	}
 	return nil
@@ -252,8 +252,8 @@ func (c *cluster) mayForward(ctx context.Context) error {
 func (c *cluster) trust(ctx context.Context) (*x509.CertPool, error) {
 	published, err := c.kube.CoreV1().ConfigMaps(c.sel.Namespace).Get(ctx, TrustConfigMap, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("the remote executor in namespace %q publishes no CA: the ConfigMap %q is missing (%s); "+
-			"ask the administrator to create it with the key %q (docs/reference/remote-executors.md)",
+		return nil, fmt.Errorf("the cluster executor in namespace %q publishes no CA: the ConfigMap %q is missing (%s); "+
+			"ask the administrator to create it with the key %q (docs/reference/cluster-executors.md)",
 			c.sel.Namespace, TrustConfigMap, c.sel, CAKey)
 	}
 	if err != nil {
@@ -277,7 +277,7 @@ func (c *cluster) dial(ctx context.Context, service string) (net.Conn, error) {
 	}
 	pod, port := readyEndpoint(slicesList.Items)
 	if pod == "" {
-		return nil, fmt.Errorf("the remote executor Service %s/%s has no ready Pod; check it with "+
+		return nil, fmt.Errorf("the cluster executor Service %s/%s has no ready Pod; check it with "+
 			`"kubectl --context %s -n %s get pods" and ask the administrator if it is not running`,
 			c.sel.Namespace, service, c.sel.Context, c.sel.Namespace)
 	}
@@ -286,7 +286,7 @@ func (c *cluster) dial(ctx context.Context, service string) (net.Conn, error) {
 		if apierrors.IsForbidden(err) {
 			return nil, c.apiProblem("port-forward to the executor Pod", err)
 		}
-		return nil, fmt.Errorf("cannot open a port-forward to the remote executor Pod %s/%s (%s): %w",
+		return nil, fmt.Errorf("cannot open a port-forward to the cluster executor Pod %s/%s (%s): %w",
 			c.sel.Namespace, pod, c.sel, err)
 	}
 	return conn, nil
@@ -338,7 +338,7 @@ func (c *cluster) apiProblem(action string, err error) error {
 	case apierrors.IsForbidden(err):
 		return fmt.Errorf("your Kubernetes user (%s) may not %s in namespace %q: %w. If the executor is in another "+
 			"namespace, pass --namespace; otherwise sign in as the ServiceAccount %s, whose Role %s grants it "+
-			"(docs/reference/remote-executors.md)", c.sel, action, c.sel.Namespace, err, CLIServiceAccount, CLIRole)
+			"(docs/reference/cluster-executors.md)", c.sel, action, c.sel.Namespace, err, CLIServiceAccount, CLIRole)
 	case apierrors.IsUnauthorized(err):
 		return fmt.Errorf("the cluster rejected the credentials of %s: %w. Sign in again, or refresh the kubeconfig, "+
 			"then retry", c.sel, err)
@@ -352,27 +352,27 @@ func (c *cluster) describeProblem(err error) error {
 	if remote, ok := errors.AsType[*profile.RemoteError](err); ok {
 		switch {
 		case remote.Status == http.StatusUnauthorized:
-			return fmt.Errorf("the remote executor in namespace %q could not authenticate the %s token minted "+
+			return fmt.Errorf("the cluster executor in namespace %q could not authenticate the %s token minted "+
 				"through %s for audience %q; the ServiceAccount may have been re-created, or the executor may be "+
 				"older than this client and not accept that audience, so ask the administrator to upgrade it "+
-				"(docs/reference/remote-executors.md)", c.sel.Namespace, CLIServiceAccount, c.sel, TokenAudience)
+				"(docs/reference/cluster-executors.md)", c.sel.Namespace, CLIServiceAccount, c.sel, TokenAudience)
 		case remote.Status == http.StatusForbidden:
-			return fmt.Errorf("the remote executor in namespace %q refused your Kubernetes user (%s): it needs %q on %s.%s "+
+			return fmt.Errorf("the cluster executor in namespace %q refused your Kubernetes user (%s): it needs %q on %s.%s "+
 				"in that namespace, which the Role %s grants to the ServiceAccount %s", c.sel.Namespace, c.sel,
 				PermissionVerb, PermissionResource, PermissionGroup, CLIRole, CLIServiceAccount)
 		case remote.Status == http.StatusNotFound:
-			return fmt.Errorf("the remote executor in namespace %q does not support describe; it is older than this "+
+			return fmt.Errorf("the cluster executor in namespace %q does not support describe; it is older than this "+
 				"client, so ask the administrator to upgrade it", c.sel.Namespace)
 		case remote.Transport != nil:
 			var unknownAuthority x509.UnknownAuthorityError
 			var hostname x509.HostnameError
 			if errors.As(remote.Transport, &unknownAuthority) || errors.As(remote.Transport, &hostname) {
-				return fmt.Errorf("the remote executor's certificate is not trusted: %w. Its serving certificate must be "+
+				return fmt.Errorf("the cluster executor's certificate is not trusted: %w. Its serving certificate must be "+
 					"issued by the %q CA in the ConfigMap %s/%s and cover SERVICE.%s.svc",
 					remote.Transport, CAKey, c.sel.Namespace, TrustConfigMap, c.sel.Namespace)
 			}
-			return fmt.Errorf("cannot reach the remote executor in namespace %q (%s): %w", c.sel.Namespace, c.sel, remote.Transport)
+			return fmt.Errorf("cannot reach the cluster executor in namespace %q (%s): %w", c.sel.Namespace, c.sel, remote.Transport)
 		}
 	}
-	return fmt.Errorf("the remote executor in namespace %q (%s) did not describe itself: %w", c.sel.Namespace, c.sel, err)
+	return fmt.Errorf("the cluster executor in namespace %q (%s) did not describe itself: %w", c.sel.Namespace, c.sel, err)
 }

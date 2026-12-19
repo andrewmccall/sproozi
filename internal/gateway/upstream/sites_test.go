@@ -78,15 +78,15 @@ var outgoingSites = map[string]struct {
 	// HTTPS_PROXY included.
 	"internal/session/remote/tunnel.go: portForwarder": {map[string]int{
 		"k8s.io/client-go/transport/spdy.RoundTripperFor": 1, formClientLiteral: 1,
-	}, "the port-forward to a remote executor, built by client-go from the user's kubeconfig"},
+	}, "the port-forward to a cluster executor, built by client-go from the user's kubeconfig"},
 	"internal/session/remote/discover.go: openCluster": {map[string]int{
 		formClientset: 1,
-	}, "discovery of remote executors, built by client-go from the user's kubeconfig"},
+	}, "discovery of cluster executors, built by client-go from the user's kubeconfig"},
 	"internal/session/remote/discover.go: cluster.connection": {map[string]int{"Dial key in a literal": 1},
-		"the remote executor connection's dial: the kubeconfig port-forward to the executor's Service"},
+		"the cluster executor connection's dial: the kubeconfig port-forward to the executor's Service"},
 	"internal/session/profile/client.go: Connect": {map[string]int{
 		formTransportLiteral: 1, formClientLiteral: 2, "assignment to .DialContext": 1,
-	}, "the remote executor client: a transport whose only dial is the kubeconfig port-forward above, " +
+	}, "the cluster executor client: a transport whose only dial is the kubeconfig port-forward above, " +
 		"with the executor's own token and roots"},
 	// Test support.
 	"internal/gateway/routetest/routetest.go: Client": {map[string]int{formClientLiteral: 1},

@@ -39,7 +39,7 @@ type Selection struct {
 
 // DefaultContext is the kubeconfig context used when --context is omitted. It
 // signs in as the ServiceAccount CLIServiceAccount in the executor's namespace;
-// docs/reference/remote-executors.md shows how to create it.
+// docs/reference/cluster-executors.md shows how to create it.
 const DefaultContext = "sproozi"
 
 // Select resolves --context and --namespace in the caller's environment, without
@@ -67,12 +67,12 @@ func Select(context, namespace string) (Selection, error) {
 		}
 		if !slices.ContainsFunc(files, exists) {
 			return Selection{}, fmt.Errorf("there is no kubeconfig file at %s, so the default context %q does not "+
-				"exist; create it for the ServiceAccount %s as docs/reference/remote-executors.md shows, set KUBECONFIG, "+
+				"exist; create it for the ServiceAccount %s as docs/reference/cluster-executors.md shows, set KUBECONFIG, "+
 				"or pass --context FILE", describeFiles(files), DefaultContext, CLIServiceAccount)
 		}
 		if loaded.Contexts[DefaultContext] == nil {
-			return Selection{}, fmt.Errorf("the kubeconfig %s has no context named %q, which remote commands use by default; "+
-				"create it for the ServiceAccount %s as docs/reference/remote-executors.md shows, or pass --context NAME or --context FILE",
+			return Selection{}, fmt.Errorf("the kubeconfig %s has no context named %q, which cluster commands use by default; "+
+				"create it for the ServiceAccount %s as docs/reference/cluster-executors.md shows, or pass --context NAME or --context FILE",
 				describeFiles(files), DefaultContext, CLIServiceAccount)
 		}
 		return finish(files, loaded, DefaultContext, namespace, fmt.Sprintf("the default context %q in %s", DefaultContext, describeFiles(files)))

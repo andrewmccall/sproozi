@@ -195,7 +195,7 @@ so the first release is set up by hand in `release-please-config.json`:
   They keep the earlier rule: a `BREAKING CHANGE:` footer anywhere in their
   history covers them, and the publish step adds each such footer, in full,
   to the notes under "Breaking changes merged before this changelog". Since
-  v0.2.6 there are two: the per-namespace login claims and the remote
+  v0.2.6 there are two: the per-namespace login claims and the cluster
   executor's version-2 work records. The release pull request's
   `Breaking-change record` status names them. If none of those changes had a
   footer, publishing would refuse until the draft notes carry a record.

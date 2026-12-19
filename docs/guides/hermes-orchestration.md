@@ -10,7 +10,7 @@ GitHub writes.
 
 This guide uses the task service, which keeps each delegated run's status and
 final answer only. To save a delegated run's conversation and workspace for
-later resume, use [Hermes with remote work](retained-work-kubernetes.md).
+later resume, use [Hermes with cluster work](retained-work-kubernetes.md).
 
 The deployment follows the persistent-agent pattern in the upstream [Agent
 Sandbox Hermes

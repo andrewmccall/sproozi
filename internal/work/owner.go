@@ -297,7 +297,7 @@ func Open(c Config) (*Owner, error) {
 	if len(live) > 0 {
 		_ = o.Close()
 		return nil, fmt.Errorf("work: the catalogue holds unfinished sessions in the version 1 format: %s; "+
-			"run the previous release until each is retained or cancelled (\"sproozi cancel ID --remote\"), "+
+			"run the previous release until each is retained or cancelled (\"sproozi cancel ID --cluster\"), "+
 			"then start this release", strings.Join(live, ", "))
 	}
 	o.removeKeptUploads()

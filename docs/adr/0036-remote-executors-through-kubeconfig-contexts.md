@@ -7,9 +7,15 @@ executor records, the CLI wiring and both mobility fixtures. The `remote` and
 `workSources` configuration, `profile.ClientConfig` and the static home token
 are removed.
 
+Amended 2026-12-19: `--remote` is now `--cluster`, and a remote executor is
+called a cluster executor
+([ADR 0097](0097-cluster-says-where-remote-says-who-controls.md)). The label
+and the other names in manifests and protocols are unchanged. The text below
+keeps its words.
+
 ## Problem and constraints
 
-Home reached a [remote executor](../../GLOSSARY.md#remote-executor) through a
+Home reached a [remote executor](../../GLOSSARY.md#cluster-executor) through a
 hand-written `remote` (or `workSources`) entry: a fixed HTTPS `url`, a
 `tokenFile` holding the [home principal token](../../GLOSSARY.md#home-principal-token),
 a `caFile` and a `maxCheckpointBytes` that had to equal `local.maxCheckpointBytes`.
@@ -258,7 +264,7 @@ Decision, in two parts:
   container, unbounded without a deadline, now ends after a minute.
   `stop --remote` asks again after a dropped connection, up to three in a
   row, through a new connection. The
-  [reference](../reference/remote-executors.md#request-timeouts-and-dropped-connections)
+  [reference](../reference/cluster-executors.md#request-timeouts-and-dropped-connections)
   has the table.
 
 The invariant this relies on: once a stop has sent its quiesce, only
@@ -409,7 +415,7 @@ better shape.
 
 ## Links
 
-- [Remote executor access reference](../reference/remote-executors.md)
+- [Remote executor access reference](../reference/cluster-executors.md)
 - [Remote executor setup](../../cmd/session-profile/README.md)
 - `internal/session/remote/` (selection, discovery, tunnel, reviewer, client),
   `internal/session/profile/` (`describe`, `Authorizer`, `Connect`),

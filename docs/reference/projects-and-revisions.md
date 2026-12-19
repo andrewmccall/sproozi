@@ -57,7 +57,7 @@ query or fragment and are never used as authorization.
 ## Run and discover work
 
 ```sh
-sproozi run --remote --context engineering --project sproozi-dev --harness codex \
+sproozi run --cluster --context engineering --project sproozi-dev --harness codex \
   --task 'Investigate the failing package check and propose a change'
 sproozi sessions --context engineering --project sproozi-dev
 sproozi sessions --context engineering --project home-ops
@@ -74,23 +74,23 @@ also check current membership. Changing a submitted Project or revision source
 conflicts with the original operation's immutable intent.
 
 Project capability definitions select new submission grants. Editing a definition
-does not rewrite an already admitted remote visit; its saved grant remains
+does not rewrite an already admitted cluster visit; its saved grant remains
 subject to current placement policy. Configuration is loaded on service startup.
 After membership removal, public
 reads/admission are denied. The trusted owner still cancels unresolved writers
 on restart, independently of caller membership. A different template,
 instructions or placement does not reinterpret existing work: those sessions
 start no more work and can still be pulled or removed (see
-[changing the executor's binding](remote-executors.md#changing-the-executors-harness-placement-name-instructions-or-template)).
+[changing the executor's binding](cluster-executors.md#changing-the-executors-harness-placement-name-instructions-or-template)).
 Keep the principal: the executor refuses a catalogue of another one. Local resume, recovery and
 placement movement recheck current Project approval before preparing or activating
 a writer. If an interrupted execution's immutable grant exceeds narrowed approval,
 cancel it before starting a fresh resume. Recovering a stop or cancellation
 still stops the agent and finalizes usage, even without approval. Configuration removal
-is not a storage deletion or an accounting refund. A remote executor's
+is not a storage deletion or an accounting refund. A cluster executor's
 `retained`, `failed` or `cancelled` session of a Project that no longer admits
 it still counts towards the executor's session and retention bounds, and
-`sproozi rm ID --remote` still deletes it, and a `pulled` one when the machine
+`sproozi rm ID --cluster` still deletes it, and a `pulled` one when the machine
 that runs it holds the pull as finished. `sproozi sessions` no longer lists
 it and `status` is denied, so use the ID that `sproozi sessions` showed before
 the revocation.
@@ -120,7 +120,7 @@ using the exact configured source name:
 ```
 
 These capability subsets use the home's current usage limits. They do not copy
-the remote grant or remaining allowance. Missing approval produces an actionable
+the cluster's grant or remaining allowance. Missing approval produces an actionable
 resume error before preparing a sandbox. An approval for a different source with
 the same Project name does not match. Project/template/repository association
 remains visible after local resume and stop; `sproozi sessions --project ID`
@@ -148,7 +148,7 @@ Native resume restores the same conversation and complete supported unfinished
 workspace. To start a **fresh conversation** at the clean committed revision:
 
 ```sh
-sproozi run --remote --context engineering --project sproozi-dev --harness codex \
+sproozi run --cluster --context engineering --project sproozi-dev --harness codex \
   --workspace-from SOURCE_SESSION_UUID \
   --checkpoint-digest EXACT_STOPPED_CHECKPOINT_SHA256 \
   --revision FULL_RECORDED_GIT_HEAD \
@@ -173,4 +173,4 @@ to push them.
 
 See [ADR 0013](../adr/0013-configured-projects-and-workspace-revisions.md) for
 alternatives, accepted costs and revisit conditions, and the
-[Hermes with remote work](../guides/retained-work-kubernetes.md) guide for setup.
+[Hermes with cluster work](../guides/retained-work-kubernetes.md) guide for setup.

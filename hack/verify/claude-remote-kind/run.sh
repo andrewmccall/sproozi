@@ -221,7 +221,7 @@ kubectl --kubeconfig "$context" config use-context sproozi >/dev/null
 chmod 600 "$context"
 [[ "$(kubectl --kubeconfig "$context" -n "$sessions" auth can-i create pods --subresource=portforward)" == yes ]]
 
-# The CLI needs no installation for remote commands; this configuration only
+# The CLI needs no installation for cluster commands; this configuration only
 # places the profile it sends beside it.
 python3 - "$work/cli/config.json" "$work/cli/state" <<'PY'
 import json, os, sys

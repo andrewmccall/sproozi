@@ -22,7 +22,7 @@ func wantRefusedProblem(t *testing.T, r Response, id, reason string) {
 	}
 }
 
-// "sproozi move ID --remote" of a session whose executor refuses the start
+// "sproozi move ID --cluster" of a session whose executor refuses the start
 // for good, as one whose AgentRun failed before its sandbox started does,
 // ends at once with the reason, before the deadline: the session is
 // retained with the checkpoint its local stop committed, a replay of the

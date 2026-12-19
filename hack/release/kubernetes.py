@@ -9,7 +9,7 @@ The archive extracts to sproozi-release/:
   quickstart-self-managed-ca/   install + self-managed CA + kubernetes.read gateway
   quickstart-external-ca/       install + kubernetes.read gateway; you supply TLS
   first-check/                  provider-free AgentRun with permitted and denied paths
-  cli-access/                   the CLI's ServiceAccount and Role for a remote executor's namespace
+  cli-access/                   the CLI's ServiceAccount and Role for a cluster executor's namespace
                                 (sproozi-sessions by default; never sproozi-system)
   kind/                         a two-node Kind cluster configuration for trying the release
   README.md                     where to start

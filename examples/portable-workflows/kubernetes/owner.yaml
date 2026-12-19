@@ -1,8 +1,8 @@
-# The remote executor (sproozi-work), the owner of its remote work: see "Owner"
+# The cluster executor (sproozi-work), the owner of its cluster work: see "Owner"
 # in GLOSSARY.md. Install alongside the managed native runtime and shared
 # gateway. Set the native image to the reviewed digest; prepare profile config,
 # TLS and the Hermes work token. The CLI reaches it through a kubeconfig context
-# (docs/reference/remote-executors.md): the Service carries the
+# (docs/reference/cluster-executors.md): the Service carries the
 # sproozi.com/remote-executor label, the ConfigMap sproozi-remote-executor
 # publishes its CA, and it reviews the short-lived sproozi-cli token the CLI
 # mints for the audience sproozi-remote-executor, which the auth-delegator
@@ -201,7 +201,7 @@ spec:
       serviceAccountName: sproozi-work
       # A stop in flight at a rollout finishes: 10 seconds of shutdown, then up
       # to 9m43s for the stop and 15 seconds after interrupting it; a manifest
-      # test holds this above their sum (docs/reference/remote-executors.md).
+      # test holds this above their sum (docs/reference/cluster-executors.md).
       terminationGracePeriodSeconds: 620
       securityContext:
         runAsNonRoot: true

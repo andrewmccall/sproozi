@@ -1,16 +1,16 @@
-# Remote executor access through a kubeconfig context
+# Cluster executor access through a kubeconfig context
 
 The CLI and this machine's Sproozi service reach a
-[remote executor](../../GLOSSARY.md#remote-executor) through a kubeconfig
+[cluster executor](../../GLOSSARY.md#cluster-executor) through a kubeconfig
 [context](../../GLOSSARY.md#context): the developer's Kubernetes identity finds
 the executor in a namespace, opens a port-forward to its Pod and runs the
 executor's TLS protocol over it. No load balancer, hand-copied CA or token file
 is needed. [ADR 0036](../adr/0036-remote-executors-through-kubeconfig-contexts.md)
 records why.
 
-[Remote commands](session-commands.md#remote-commands) take `--context` and
-`--namespace`. `run --remote`, `sessions --remote`, `status`, `cancel` and
-`recover` reach the cluster from the CLI. `move --remote` and `pull` send the
+[Cluster commands](session-commands.md#cluster-commands) take `--context` and
+`--namespace`. `run --cluster`, `sessions --cluster`, `status`, `cancel` and
+`recover` reach the cluster from the CLI. `move --cluster` and `pull` send the
 selection to the service, which reaches the cluster from its own environment.
 The executor also runs [interactive sessions](#interactive-sessions) of its
 own.
@@ -37,7 +37,7 @@ or file points the record at that one.
 
 Several machines can reach one executor with the same credential. Each
 service names its pulls by a random ID it keeps in `service-id.json` beside
-`executors.json`, so [a session goes to one of them](session-commands.md#remote-commands).
+`executors.json`, so [a session goes to one of them](session-commands.md#cluster-commands).
 
 `move ID --local` needs no context: the service already knows where the
 session is. `pull ID` uses the default context unless `--context` names
@@ -64,17 +64,17 @@ client certificate. Whatever context you use, the executor sees the
 | `the kubeconfig … has no context named "sproozi"` | Create the context as shown [below](#create-the-sproozi-context), or pass `--context`. |
 | `--context "X" is neither a context in the kubeconfig … nor an existing kubeconfig file` | Pass a context from the listed names, or a path to a kubeconfig file. |
 | `--context "X" was read as the kubeconfig file …, which sets no current context` | Run the printed `kubectl --kubeconfig FILE config use-context NAME`. |
-| `no remote executor in namespace "NS"` | Pass `--namespace` with the executor's namespace, or ask the administrator to install it there. |
+| `no cluster executor in namespace "NS"` | Pass `--namespace` with the executor's namespace, or ask the administrator to install it there. |
 | `your Kubernetes user (…) may not …` | Pass `--namespace` if the executor is elsewhere; otherwise sign in as `sproozi-cli`, whose Role grants it. |
 | `the cluster rejected the credentials of …` | The context's token is invalid or expired; write a new token into it. |
-| `the remote executor … refused your Kubernetes user` | The identity lacks `use` on `remoteexecutors.sproozi.com`; bind the `sproozi-cli` Role. |
+| `the cluster executor … refused your Kubernetes user` | The identity lacks `use` on `remoteexecutors.sproozi.com`; bind the `sproozi-cli` Role. |
 | `your Kubernetes user (…) may not create a token for the ServiceAccount sproozi-cli` | Bind the `sproozi-cli` Role, which grants `create` on `serviceaccounts/token` for `sproozi-cli`, or use a context that has it. |
 | `namespace "NS" has no ServiceAccount sproozi-cli` | Ask the administrator to apply `cli-access` (`config/cli-access`, or `sproozi-release/cli-access/`) in that namespace. |
-| `the remote executor … could not authenticate the sproozi-cli token` | The executor's TokenReview rejected the minted token. An executor older than this client does not accept the `sproozi-remote-executor` audience; ask the administrator to upgrade it. |
+| `the cluster executor … could not authenticate the sproozi-cli token` | The executor's TokenReview rejected the minted token. An executor older than this client does not accept the `sproozi-remote-executor` audience; ask the administrator to upgrade it. |
 | `… has no ready Pod` | The executor is not running; check its Pods. |
-| `the remote executor's certificate is not trusted` | The executor's certificate must be issued by the published CA and cover `SERVICE.NAMESPACE.svc`. |
-| `the remote executor … accepts checkpoints up to N bytes, but local.maxCheckpointBytes is M` | Make the two limits equal. |
-| `the remote executor is named "local", which is this machine's own name` | Ask the administrator to give the executor another `placementName`. |
+| `the cluster executor's certificate is not trusted` | The executor's certificate must be issued by the published CA and cover `SERVICE.NAMESPACE.svc`. |
+| `the cluster executor … accepts checkpoints up to N bytes, but local.maxCheckpointBytes is M` | Make the two limits equal. |
+| `the cluster executor is named "local", which is this machine's own name` | Ask the administrator to give the executor another `placementName`. |
 | `the Sproozi service does not know which cluster holds session …` | Pass `--context` to `pull`. |
 
 ## Placement outcomes
@@ -128,7 +128,7 @@ administrator deleted the visit's registration or replaced its run
 | Service | Executor | What happens |
 | --- | --- | --- |
 | This release | This release | `abort-preparation`; the session ends `cancelled`. |
-| This release | Older | The executor answers `404 invalid_request`. The service inspects the visit as before: one never registered is `cancelled`, one already prepared is aborted, one active or in an unknown state is refused as not a preparation, and one still preparing stays `unknown-stop` with `the remote executor cannot abort a preparation that has not reported its Pod; it is older than this Sproozi`. Update the executor, then `recover`. |
+| This release | Older | The executor answers `404 invalid_request`. The service inspects the visit as before: one never registered is `cancelled`, one already prepared is aborted, one active or in an unknown state is refused as not a preparation, and one still preparing stays `unknown-stop` with `the cluster executor cannot abort a preparation that has not reported its Pod; it is older than this Sproozi`. Update the executor, then `recover`. |
 | Older | This release | The service never sends `abort-preparation`; nothing changes. |
 
 ### Noticing an exit
@@ -158,7 +158,7 @@ or not yet active. It answers `409 conflict` for another incarnation, and
 The executor serves two surfaces over one placement, and each execution has
 one [owner](../../GLOSSARY.md#owner). The placement actions (`/v1/ACTION`)
 are for the executions this machine's service owns, such as one that
-`move --remote` runs on the cluster. The
+`move --cluster` runs on the cluster. The
 [owner requests](#interactive-sessions) (`/work/ACTION`) are for the
 sessions the executor owns, which it drives through its own execution
 journal.
@@ -167,8 +167,8 @@ Every placement action except `describe` names an execution in its launch.
 When the executor's journal holds that execution, the action answers
 `409 conflict` and the executor takes no step, whatever the launch's
 deadline, allowances or instructions. Stop, attach, cancel, recover or pull
-such a session with its owner requests: `sproozi stop ID --remote` and the
-other `--remote` commands, and `sproozi pull ID`. An executor that cannot
+such a session with its owner requests: `sproozi stop ID --cluster` and the
+other `--cluster` commands, and `sproozi pull ID`. An executor that cannot
 read its journal answers `503 unavailable`. Owner requests name sessions,
 never launches, and reach only the executions the executor's own sessions
 started; for an execution this machine owns they answer
@@ -197,7 +197,7 @@ carries the stop on to its outcome, for at most the time in the table. The
 session meanwhile reads `unknown-stop` at home, or `stopping` on the
 executor. Repeat `stop`, or run `recover`, with the same operation: the retry
 waits for the stop in progress and returns its result, the same checkpoint an
-uninterrupted stop keeps. `stop --remote` does this by itself after up to
+uninterrupted stop keeps. `stop --cluster` does this by itself after up to
 three dropped connections in a row. `cancel` still interrupts the stop at
 once. Other requests end with their connection and are retried the same way;
 none loses state. A load balancer in front of the API server that cuts idle
@@ -240,8 +240,8 @@ session's `problem` names what changed and what to do:
 
 | Session | `problem` ends with | What works |
 | --- | --- | --- |
-| `retained` or `failed` | `pull or remove it` | `sproozi pull ID`, `sproozi rm ID --remote`. |
-| Never started (`preparing`, the coordinator never received it) | `cancel it` | `sproozi cancel ID --remote`. |
+| `retained` or `failed` | `pull or remove it` | `sproozi pull ID`, `sproozi rm ID --cluster`. |
+| Never started (`preparing`, the coordinator never received it) | `cancel it` | `sproozi cancel ID --cluster`. |
 | Started and not settled, after an instructions change | `cancel it`, or `stop or cancel it` for an interactive session | Its ends still check the visit against the instructions it started under. |
 | Started and not settled, after another change | `to end it, restore the previous <harness, placement name or template>, end the session, then change it again` | Nothing ends it under the new value: the placement refuses its visit (`conflict` for a template, `invalid_request` for a harness), and the executor has no placement under the old name. |
 
@@ -430,7 +430,7 @@ out and `info` answers `denied`, so its ID is the one `list` showed before.
 | Phase | `remove` |
 | --- | --- |
 | `retained`, `failed`, `cancelled` | Removed. |
-| `pulled` | Removed when `pullFinished` is `true`, otherwise `conflict`. Once removed, the executor answers neither `info` nor `claim` for it, so a home whose claim reply was lost could never finish its pull. `sproozi rm ID --remote` sends it only after this machine's service reports the session as its own. |
+| `pulled` | Removed when `pullFinished` is `true`, otherwise `conflict`. Once removed, the executor answers neither `info` nor `claim` for it, so a home whose claim reply was lost could never finish its pull. `sproozi rm ID --cluster` sends it only after this machine's service reports the session as its own. |
 | `preparing`, `activating`, `active`, `stopping` | `conflict`: wait for it to start or finish, or cancel it; an interactive session can also be stopped. A task is `active` while its turn runs and `stopping` only while its answer is recorded. |
 | `unknown-stop`, `unknown-usage`, `cancelling` | `conflict`: `recover` it first. |
 | `exporting` | `conflict`: finish the pull first. A pull not yet claimed is replaced by a `begin` with another operation, so a pull whose machine no longer holds it is started again with `sproozi pull ID`. Only the latest operation claims it, and once claimed the session is never pulled again. |
@@ -484,7 +484,7 @@ resumed one. A Codex conversation the capture helper refuses, such as a turn
 the agent left unfinished, is kept the same way, and the executor logs the
 discard. A capture that fails otherwise fails the stop and leaves the
 session stopping: the sweep acts only on active sessions, so
-`sproozi stop ID --remote` or `sproozi recover ID --remote` retries it.
+`sproozi stop ID --cluster` or `sproozi recover ID --cluster` retries it.
 With a runtime image older than the helper's result codes, a refused Codex
 conversation fails the stop on every such retry instead, as before; update
 the image, or `cancel` the session
@@ -496,7 +496,7 @@ a session stops it the same way and answers `conflict`. The executor needs
 
 ## What the executor publishes
 
-One remote executor per namespace. The administrator provides:
+One cluster executor per namespace. The administrator provides:
 
 | Object | Name | Content |
 | --- | --- | --- |
@@ -504,6 +504,10 @@ One remote executor per namespace. The administrator provides:
 | ConfigMap | `sproozi-remote-executor` | `ca.crt`: the CA that issued the executor's serving certificate. Created with `immutable: true`. |
 | Serving certificate | in the executor's own Secret | Covers `SERVICE.NAMESPACE.svc`. |
 | ClusterRoleBinding | any | Binds the executor's ServiceAccount to `system:auth-delegator`, for TokenReview and SubjectAccessReview. |
+
+The label, the ConfigMap and the RBAC resource say "remote" because they were
+named before `--cluster` was. They keep those names so that deployed executors
+and older CLIs still find each other.
 
 See [the executor setup](../../cmd/session-profile/README.md#create-private-configuration).
 The executor accepts a caller as its home principal when a TokenReview

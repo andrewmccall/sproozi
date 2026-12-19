@@ -203,7 +203,7 @@ fails, naming the file to change, unless:
   directories, such as verifiers under `hack/`; review those. Read a new
   fact from the registry entry, adding a field when it has none;
 - the [configured MCP reference](../reference/configured-mcp.md) names every
-  managed harness in its local session and remote executor rows, and the
+  managed harness in its local session and cluster executor rows, and the
   `RemoteExecutor` harnesses as those an executor starts tasks and
   interactive sessions for;
 - what each fact's readers return, for every registered selector and an
@@ -425,7 +425,7 @@ which runs it on a terminal. Follow the steps in order; after each, the
 7. Document its managed behaviour in the harness reference's managed section,
    and change its row in the selector table to Managed `yes`
    (`TestEveryHarnessHasAnExampleAndAReferenceRow`). Add its `DisplayName` to
-   the local session and remote executor rows of the
+   the local session and cluster executor rows of the
    [configured MCP reference](../reference/configured-mcp.md), and, when it
    sets `RemoteExecutor`, to the sentence after them that names the
    harnesses an executor starts tasks and interactive sessions for;

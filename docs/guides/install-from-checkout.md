@@ -93,7 +93,7 @@ export SPROOZI_TOOLS_IMAGE="$SPROOZI_IMAGE_PREFIX/sproozi-tools@sha256:<tools-di
 
 The runtime requires a digest-pinned image. The `localhost:5001` image that
 [the investigation-to-PR demo](pr-demo.md) builds is local to your computer and must
-not be used on remote cluster nodes.
+not be used on the nodes of a cluster elsewhere.
 
 ## 3. Create the namespaces and gateway certificate
 

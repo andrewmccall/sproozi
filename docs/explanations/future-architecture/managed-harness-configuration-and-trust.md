@@ -65,7 +65,7 @@ Users commonly maintain global instructions, agent skills and configuration for 
 
 Sproozi deliberately isolates the execution environment from the user's personal home directory. This prevents accidental exposure of credentials, settings and host resources, but also means useful configuration is unavailable inside the sandbox.
 
-Users need a safe way to import approved configuration and have it work consistently across local and remote executions.
+Users need a safe way to import approved configuration and have it work consistently across local and cluster executions.
 
 ### 2.4 Users cannot predict all required capabilities
 
@@ -656,7 +656,7 @@ Deliverables:
 - Configuration provenance and digests.
 - Documentation and CLI integration.
 
-**Exit criteria:** A globally configured skill appears in applicable local and remote sessions. Project configuration is scoped correctly. Reserved Sproozi components cannot be replaced.
+**Exit criteria:** A globally configured skill appears in applicable local and cluster sessions. Project configuration is scoped correctly. Reserved Sproozi components cannot be replaced.
 
 ### M3 — Gateway Diagnostics
 
@@ -768,7 +768,7 @@ The diagnostic journal should reuse gateway authorization decisions rather than 
 
 Existing portability and session-approval safeguards must remain authoritative.
 
-Current harness support is not uniform: ordinary runs, managed interactive sessions and remote task workflows have different supported feature sets. Implementation and documentation must distinguish these rather than claim identical behaviour.
+Current harness support is not uniform: ordinary runs, managed interactive sessions and cluster task workflows have different supported feature sets. Implementation and documentation must distinguish these rather than claim identical behaviour.
 
 ## 16. Success Criteria
 
@@ -798,7 +798,7 @@ Should global configuration be managed by each Sproozi installation initially, w
 
 Should every imported skill be snapshotted into immutable execution configuration?
 
-**Initial recommendation:** Yes, or pinned to a content-addressed artifact. Do not rely on mutable source paths during remote execution.
+**Initial recommendation:** Yes, or pinned to a content-addressed artifact. Do not rely on mutable source paths during cluster execution.
 
 ### Configuration updates during resume
 

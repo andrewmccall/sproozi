@@ -25,8 +25,8 @@ import (
 // executor starts, stops, resumes and attaches them; this machine keeps
 // nothing (ADR 0057).
 
-// remoteFlag selects the default cluster.
-const remoteFlag = "--remote"
+// clusterFlag selects the default cluster.
+const clusterFlag = "--cluster"
 
 // Phases of a cluster's session, as the coordinator names them.
 var (
@@ -48,7 +48,7 @@ var remoteStopRetry = 2 * time.Second
 
 // remoteFlags are the flags that reach this command's cluster again, for the
 // commands output suggests: --context and --namespace as given, otherwise
-// --remote.
+// --cluster.
 func (q *options) remoteFlags() string {
 	var flags []string
 	if q.context != "" {
@@ -58,7 +58,7 @@ func (q *options) remoteFlags() string {
 		flags = append(flags, "--namespace", shellQuote(q.namespace))
 	}
 	if len(flags) == 0 {
-		return remoteFlag
+		return clusterFlag
 	}
 	return strings.Join(flags, " ")
 }
@@ -69,10 +69,10 @@ func (q *options) remoteCommand(name, id string) string {
 }
 
 // pullCommand brings session id from this command's cluster; pull takes no
-// --remote, since it always reaches a cluster.
+// --cluster, since it always reaches a cluster.
 func (q *options) pullCommand(id string) string {
 	command := "sproozi pull " + shortID(id)
-	if flags := q.remoteFlags(); flags != remoteFlag {
+	if flags := q.remoteFlags(); flags != clusterFlag {
 		command += " " + flags
 	}
 	return command
@@ -82,7 +82,7 @@ func (q *options) pullCommand(id string) string {
 // the executor's checkpoint limit, for an interactive session to start from.
 func captureUpload(ctx context.Context, path string, includeIgnored []string, limit int64) ([]byte, error) {
 	if limit < 1 {
-		return nil, errors.New("the cluster's remote executor did not report its checkpoint limit, so nothing " +
+		return nil, errors.New("the cluster executor did not report its checkpoint limit, so nothing " +
 			"was uploaded; update the executor, or leave out PATH to start from the approved repository")
 	}
 	data, err := workspace.CaptureLocal(ctx, path, includeIgnored, limit)
@@ -423,8 +423,8 @@ func (q *options) removeError(target remoteTarget, err error) error {
 	}
 	switch {
 	case remote.Code == profile.CodeUnavailable && remote.Status == http.StatusNotFound:
-		return fmt.Errorf("the cluster's remote executor %s is older than remote rm; update the executor "+
-			"(docs/reference/remote-executors.md)", target.Name)
+		return fmt.Errorf("the cluster executor %s is older than \"sproozi rm --cluster\"; update the executor "+
+			"(docs/reference/cluster-executors.md)", target.Name)
 	case remote.Code == profile.CodeUnavailable:
 		return fmt.Errorf("%w; the outcome is unknown: run \"%s\" again", err, q.remoteCommand(cmdRemove, q.id))
 	}
@@ -480,8 +480,8 @@ func (q *options) remoteActionError(ctx context.Context, target remoteTarget, id
 	switch {
 	case remote.Code == profile.CodeUnavailable && remote.Status == http.StatusNotFound:
 		// An executor older than interactive sessions has no such route.
-		return fmt.Errorf("the cluster's remote executor %s is older than remote %s; update the executor "+
-			"(docs/reference/remote-executors.md), or bring the session here with \"%s\"", target.Name, action,
+		return fmt.Errorf("the cluster executor %s is older than \"sproozi %s --cluster\"; update the executor "+
+			"(docs/reference/cluster-executors.md), or bring the session here with \"%s\"", target.Name, action,
 			q.pullCommand(id))
 	case remote.Code == profile.CodeUnsupported:
 		return fmt.Errorf("session %s is a task, which stops by itself when it completes; see it with \"%s\", "+
@@ -535,7 +535,7 @@ func (q *options) phaseProblem(v work.View) error {
 		return fmt.Errorf("session %s failed; see \"%s\"", id, q.remoteCommand(cmdStatus, id))
 	case phaseCancelled:
 		return fmt.Errorf("session %s was cancelled, so it cannot be stopped or resumed; start new work with "+
-			"\"sproozi run --remote\"", id)
+			"\"sproozi run --cluster\"", id)
 	case string(work.PhaseExporting), string(work.PhasePulled):
 		return fmt.Errorf("session %s was pulled to a machine; continue it there with \"sproozi resume %s\"", id,
 			shortID(id))

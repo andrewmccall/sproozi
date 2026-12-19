@@ -337,8 +337,8 @@ func unknownFieldKey(data []byte, err error) error {
 		return err
 	}
 	if len(path) == 0 && (field == "remote" || field == "workSources") {
-		return fmt.Errorf("unknown key %q: remote executors are no longer configured here; remove it and reach "+
-			"the cluster with --context (docs/reference/remote-executors.md)", field)
+		return fmt.Errorf("unknown key %q: cluster executors are no longer configured here; remove it and reach "+
+			"the cluster with --context (docs/reference/cluster-executors.md)", field)
 	}
 	if len(path) == 0 {
 		return fmt.Errorf("unknown key %q", field)

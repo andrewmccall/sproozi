@@ -36,7 +36,7 @@ var mutations = []string{cmdRun, cmdStop, cmdResume, cmdCancel, cmdMove, cmdPull
 // session runs a session command: on a cluster when --context or --namespace
 // names one (pull always imports to this machine), otherwise on this machine.
 func (q *options) session(ctx context.Context) error {
-	if q.remote && q.action() != cmdPull && q.action() != cmdMove {
+	if q.cluster && q.action() != cmdPull && q.action() != cmdMove {
 		return q.remoteSession(ctx)
 	}
 	if err := q.load(); err != nil {
@@ -141,7 +141,7 @@ func (q *options) request(ctx context.Context) (home.Request, bool, error) {
 		// A pull the service already began continues from its own source, so
 		// a retry needs no context. Otherwise the selection names the cluster.
 		selection, err := selectRemote(q.context, q.namespace)
-		if err != nil && q.remote {
+		if err != nil && q.cluster {
 			return request, true, err
 		}
 		if err == nil {
@@ -208,7 +208,7 @@ func (q *options) homeError(err error) error {
 
 // clusterSessionHint follows a session command's "not on this machine": the
 // command looks no further, even for a session "sproozi ls" lists.
-const clusterSessionHint = "\"sproozi ls\" lists sessions, and a session in a cluster needs --remote or --context"
+const clusterSessionHint = "\"sproozi ls\" lists sessions, and a session in a cluster needs --cluster or --context"
 
 // resolveLocalID completes a session ID prefix from this machine's sessions.
 func (q *options) resolveLocalID(ctx context.Context) error {
@@ -296,7 +296,7 @@ func (q *options) matchID(ids []string) (string, error) {
 // listed with the command's own flags, which also work on a machine with no
 // installation, where a plain "sproozi ls" fails.
 func (q *options) listCommand() string {
-	if q.remote && q.action() != cmdMove {
+	if q.cluster && q.action() != cmdMove {
 		return "sproozi ls " + q.remoteFlags()
 	}
 	return "sproozi ls"
@@ -492,14 +492,14 @@ func (q *options) submitError(err error, target remoteTarget, kind harness.Nativ
 				"duration, or leave it out for the cluster's limit", err, q.maxDuration)
 		case interactive && remote.Code == profile.CodeInvalid:
 			// An executor older than interactive sessions refuses the mode.
-			return fmt.Errorf("%w: the cluster's remote executor %s refused an interactive session; an executor "+
+			return fmt.Errorf("%w: the cluster executor %s refused an interactive session; an executor "+
 				"older than this release does not know them, so update the executor "+
-				"(docs/reference/remote-executors.md), or give --task to submit a task", err, cluster)
+				"(docs/reference/cluster-executors.md), or give --task to submit a task", err, cluster)
 		case remote.Code == profile.CodeUnsupported:
 			return harnessRefused(err, target, kind, interactive)
 		case q.maxDuration != "" && remote.Code == profile.CodeInvalid:
 			// An executor older than --max-duration refuses the field.
-			return fmt.Errorf("%w: the cluster's remote executor may be too old for --max-duration; leave it out "+
+			return fmt.Errorf("%w: the cluster executor may be too old for --max-duration; leave it out "+
 				"or update the executor", err)
 		}
 	}
@@ -513,15 +513,15 @@ func (q *options) submitError(err error, target remoteTarget, kind harness.Nativ
 func harnessRefused(err error, target remoteTarget, kind harness.NativeKind, interactive bool) error {
 	switch {
 	case target.Harness != "" && target.Harness != kind:
-		return fmt.Errorf("%w: the cluster's remote executor %s runs %s, not %s; give --harness %s, or choose "+
-			"the executor for %s with --namespace (docs/reference/remote-executors.md)",
+		return fmt.Errorf("%w: the cluster executor %s runs %s, not %s; give --harness %s, or choose "+
+			"the executor for %s with --namespace (docs/reference/cluster-executors.md)",
 			err, target.Name, target.Harness, kind, target.Harness, kind)
 	case interactive:
-		return fmt.Errorf("%w: the cluster's remote executor %s does not run interactive sessions for %s; "+
+		return fmt.Errorf("%w: the cluster executor %s does not run interactive sessions for %s; "+
 			"update the executor, or give --task to submit a task", err, target.Name, kind)
 	default:
-		return fmt.Errorf("%w: the cluster's remote executor %s refused a %s task; an executor older than this "+
-			"release may run no %s tasks, so update the executor (docs/reference/remote-executors.md), or "+
+		return fmt.Errorf("%w: the cluster executor %s refused a %s task; an executor older than this "+
+			"release may run no %s tasks, so update the executor (docs/reference/cluster-executors.md), or "+
 			"leave out --task to start an interactive session", err, target.Name, kind, kind)
 	}
 }

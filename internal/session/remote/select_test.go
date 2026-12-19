@@ -103,7 +103,7 @@ func TestSelectExplainsEachFailure(t *testing.T) {
 		name, kubeconfig, context, namespace string
 		says                                 []string
 	}{
-		{"no sproozi context", noSproozi, "", "", []string{`no context named "sproozi"`, "docs/reference/remote-executors.md", "--context"}},
+		{"no sproozi context", noSproozi, "", "", []string{`no context named "sproozi"`, "docs/reference/cluster-executors.md", "--context"}},
 		{"no kubeconfig file", filepath.Join(dir, "absent"), "", "", []string{"there is no kubeconfig file at " +
 			filepath.Join(dir, "absent"), "--context FILE"}},
 		{"neither context nor file", defaults, "prod", "", []string{`--context "prod" is neither a context`, "admin, sproozi", "kubeconfig file"}},

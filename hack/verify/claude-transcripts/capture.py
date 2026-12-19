@@ -183,7 +183,7 @@ def drive(binary, root, args, env, task):
     """Run the client in a terminal until Stop, then kill its process group.
 
     Nothing is typed: the managed launch must submit its task and complete
-    the turn unattended, in a fresh home, as a remote task does.
+    the turn unattended, in a fresh home, as a cluster task does.
     """
     pid, fd = pty.fork()
     if pid == 0:

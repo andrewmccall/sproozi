@@ -77,7 +77,7 @@ type TerminalStream interface {
 // such as one to a remote executor: it converts input to terminal frames,
 // detaches on Ctrl-], writes the terminal's output and sends sizes. flags
 // follow the session ID in the commands its errors suggest, such as
-// "--remote".
+// "--cluster".
 func AttachStream(ctx context.Context, id, flags string, stream TerminalStream, input io.Reader, output io.Writer,
 	sizes <-chan TerminalSize) error {
 	defer func() { _ = stream.Close() }()

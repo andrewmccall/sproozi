@@ -38,7 +38,7 @@ func TestHomeNoticesAndStopsARemoteVisitWhoseHarnessExited(t *testing.T) {
 			}
 			r, err := coordinator.Recover(t.Context(), l.ExecutionID)
 			if err != nil || r.Phase != session.PhaseActive {
-				t.Fatalf("remote visit: %s %v", r.Phase, err)
+				t.Fatalf("cluster visit: %s %v", r.Phase, err)
 			}
 			var observer session.ExitObserver = client
 			if exited, err := observer.Exited(t.Context(), r.Active.Launch, r.Active.Incarnation); err != nil || exited {
@@ -53,7 +53,7 @@ func TestHomeNoticesAndStopsARemoteVisitWhoseHarnessExited(t *testing.T) {
 			}
 			r, err = coordinator.Finalize(t.Context(), l.ExecutionID, uuid.NewString())
 			if err != nil || r.Phase != session.PhaseIdle || len(r.Visits) != 1 || r.Visits[0].Exit == nil {
-				t.Fatalf("stop of an exited remote visit: %s %v", r.Phase, err)
+				t.Fatalf("stop of an exited cluster visit: %s %v", r.Phase, err)
 			}
 			want := l.CheckpointDigest
 			if test.captured {

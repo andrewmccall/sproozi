@@ -110,23 +110,23 @@ exact rules.
 ## Choose the next step
 
 The CLI runs sessions on this machine through a background service, and in
-Kubernetes through a remote executor. These guides use it:
+Kubernetes through a cluster executor. These guides use it:
 
 - [Local sessions](local-sessions.md) runs Codex, Claude Code or Copilot in local Docker
   after `sproozi init`. It needs no cluster and no checkout.
 - [Move a live session between Docker and Kubernetes](session-mobility.md)
   configures the service by hand and starts a session in local Docker.
-- [Run a task remotely, then resume it locally](portable-workflows.md) runs Codex in
+- [Run a task in a cluster, then resume it locally](portable-workflows.md) runs Codex in
   Kubernetes and continues its work locally.
-- [Hermes with remote work](retained-work-kubernetes.md) connects a persistent
-  Hermes assistant to that remote work.
+- [Hermes with cluster work](retained-work-kubernetes.md) connects a persistent
+  Hermes assistant to that cluster work.
 - On Windows, read [Use Sproozi on Windows](windows.md) before configuring the
   service.
 
 `sproozi init` pulls the release's agent image and prepares the
 network, certificates and credentials. To build the native and control images
 yourself instead, `sproozi images build` uses the release source without a
-checkout. The other guides build images and the remote executor from a checkout
+checkout. The other guides build images and the cluster executor from a checkout
 of this repository. Use the checkout of the
 same release as your CLI: `sproozi --version` prints the version, and its tag
 is that version with a `v` prefix, for example `git checkout v0.2.2`. The CLI

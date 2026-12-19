@@ -1,4 +1,4 @@
-"""Drive one managed session through the shipped remote executor example.
+"""Drive one managed session through the shipped cluster executor example.
 
 Static guards (test/manifests/rbac_test.go, the executor's startup preflight)
 check enumerated permissions. Each review round still found a change that was

@@ -426,7 +426,7 @@ func (s *Service) moveDestinationProblem(destination string) error {
 		return nil
 	}
 	return rejectedError(fmt.Sprintf("home: this service cannot move a session to %q; run "+
-		"\"sproozi move ID --local\" to bring it to this machine, or \"sproozi move ID --remote\" "+
+		"\"sproozi move ID --local\" to bring it to this machine, or \"sproozi move ID --cluster\" "+
 		"(add --context for another cluster)", destination))
 }
 

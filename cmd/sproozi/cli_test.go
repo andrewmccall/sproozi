@@ -113,7 +113,7 @@ func TestTopLevelHelpGroupsCommandsInPlainWords(t *testing.T) {
 			t.Errorf("%s listed=%v in help", c.name, listed)
 		}
 	}
-	for _, heading := range []string{"\nSessions:\n", "\nRemote:\n", "\nSetup:\n"} {
+	for _, heading := range []string{"\nSessions:\n", "\nCluster:\n", "\nSetup:\n"} {
 		if !strings.Contains(out, heading) {
 			t.Errorf("help lacks %q", heading)
 		}
@@ -169,10 +169,10 @@ func TestUsageErrorsExitTwoBeforeReadingAnything(t *testing.T) {
 		"sessions does not accept --jsn; did you mean --json?":      {"ls", "--jsn"},
 		"--harness must be " + harness.ManagedKindList():            {"run", "--harness", "bogus"},
 		"status needs a session ID":                                 {"status"},
-		"--task applies only to a --remote run":                     {"run", "--task", "x"},
-		"a --remote run does not take agent arguments":              {"run", "--context", "c", "--task", "x", "--", "-x"},
-		"move needs --local (to this machine) or --remote":          {"move", "abc"},
-		"move needs --local (to this machine) or --remote (to a":    {"move", "abc", "--local", "--context", "c"},
+		"--task applies only to a --cluster run":                    {"run", "--task", "x"},
+		"a --cluster run does not take agent arguments":             {"run", "--context", "c", "--task", "x", "--", "-x"},
+		"move needs --local (to this machine) or --cluster":         {"move", "abc"},
+		"move needs --local (to this machine) or --cluster (to a":   {"move", "abc", "--local", "--context", "c"},
 		`"notanid" is not a session ID`:                             {"stop", "notanid"},
 		`credentials does not support "sett"; did you mean "set"?`:  {"credentials", "sett"},
 		"service needs one of status, start, stop":                  {"service"},
@@ -203,14 +203,14 @@ func TestParseOperandsAndAgentArguments(t *testing.T) {
 	}
 	q, err = parse([]string{cmdRun, "repo", "--harness", "claude-code", "--", "--search"})
 	if wd, _ := os.Getwd(); err != nil || q.path != filepath.Join(wd, "repo") || q.harness != "claude-code" ||
-		!slices.Equal(q.harnessArgs, []string{"--search"}) || q.remote {
+		!slices.Equal(q.harnessArgs, []string{"--search"}) || q.cluster {
 		t.Fatalf("run: %+v %v", q, err)
 	}
 	q, err = parse([]string{cmdStop, "--id", id, "--operation", id, testSocketFlag, "/s/control.sock"})
 	if err != nil || q.id != id || q.operation != id || !q.socketGiven {
 		t.Fatalf("hidden flags: %+v %v", q, err)
 	}
-	if q, err = parse([]string{cmdStatus, "3f2b", "--context", "c"}); err != nil || !q.remote || q.id != "3f2b" {
+	if q, err = parse([]string{cmdStatus, "3f2b", "--context", "c"}); err != nil || !q.cluster || q.id != "3f2b" {
 		t.Fatalf("context implies remote: %+v %v", q, err)
 	}
 	if _, err = parse([]string{cmdStop, id, "--", "--search"}); err == nil {
@@ -355,27 +355,27 @@ func TestMissingInstallationNamesInit(t *testing.T) {
 }
 
 // On a machine with a sproozi context and no installation, a command about
-// existing sessions names --remote, which needs no installation, beside
+// existing sessions names --cluster, which needs no installation, beside
 // init. Commands that need this machine's Docker still name only init.
-func TestMissingInstallationNamesRemoteWhenAContextExists(t *testing.T) {
+func TestMissingInstallationNamesClusterWhenAContextExists(t *testing.T) {
 	root := filepath.Join(testutil.PrivateDir(t), "absent")
 	writeKubeconfig(t, "sproozi")
 	for _, args := range [][]string{{"sessions"}, {"status", "abcd"}, {"attach", "abcd"}, {"stop", "abcd"},
 		{"resume", "abcd"}, {"cancel", "abcd"}, {"rm", "abcd"}, {"recover", "abcd"}} {
 		code, _, stderr := runCLI(append(args, "--root", root)...)
-		if code != 1 || !strings.Contains(stderr, "no Sproozi installation at "+root+"; add --remote ") ||
+		if code != 1 || !strings.Contains(stderr, "no Sproozi installation at "+root+"; add --cluster ") ||
 			!strings.Contains(stderr, `"sproozi init"`) {
 			t.Errorf("%v exited %d: %q", args, code, stderr)
 		}
 	}
-	for _, args := range [][]string{{"run", "-d"}, {"move", "abcd", "--remote"}, {"pull", "abcd"}} {
-		if _, _, stderr := runCLI(append(args, "--root", root)...); strings.Contains(stderr, "add --remote") ||
+	for _, args := range [][]string{{"run", "-d"}, {"move", "abcd", "--cluster"}, {"pull", "abcd"}} {
+		if _, _, stderr := runCLI(append(args, "--root", root)...); strings.Contains(stderr, "add --cluster") ||
 			!strings.Contains(stderr, `run "sproozi init"`) {
 			t.Errorf("%v: %q", args, stderr)
 		}
 	}
 	writeKubeconfig(t, "other")
-	if _, _, stderr := runCLI("sessions", "--root", root); strings.Contains(stderr, "add --remote") {
+	if _, _, stderr := runCLI("sessions", "--root", root); strings.Contains(stderr, "add --cluster") {
 		t.Errorf("without a sproozi context: %q", stderr)
 	}
 }
@@ -385,9 +385,9 @@ func TestMissingInstallationNamesRemoteWhenAContextExists(t *testing.T) {
 func TestRemoteCommandsNameTheClustersListing(t *testing.T) {
 	for want, args := range map[string][]string{
 		`"sproozi ls" lists them`:                         {"status"},
-		`"sproozi ls --remote" lists them`:                {"status", "--remote"},
+		`"sproozi ls --cluster" lists them`:               {"status", "--cluster"},
 		`"sproozi ls --context work --namespace n" shows`: {"status", "XYZ", "--context", "work", "--namespace", "n"},
-		`"sproozi ls" shows`:                              {"move", "XYZ", "--remote"},
+		`"sproozi ls" shows`:                              {"move", "XYZ", "--cluster"},
 	} {
 		if code, _, stderr := runCLI(args...); code != 2 || !strings.Contains(stderr, want) {
 			t.Errorf("%v exited %d: %q lacks %q", args, code, stderr, want)
@@ -402,7 +402,7 @@ func TestHelpListsRecoverAndNamesTheExecutorsNamespace(t *testing.T) {
 		t.Errorf("help does not list recover: %q", out)
 	}
 	for _, name := range []string{cmdRun, cmdSessions, cmdRecover} {
-		if _, out, _ := runCLI("help", name); !strings.Contains(out, "namespace of the cluster's remote executor") {
+		if _, out, _ := runCLI("help", name); !strings.Contains(out, "namespace of the cluster executor") {
 			t.Errorf("%s help: %q", name, out)
 		}
 	}
@@ -430,7 +430,7 @@ func TestSessionPrefixesAndRetryHints(t *testing.T) {
 	}{
 		{home.Response{Error: "no session " + id + " on this machine", UnknownSession: true},
 			"no session " + id + ` on this machine; "sproozi ls" lists sessions, and a session in a cluster needs ` +
-				"--remote or --context", false},
+				"--cluster or --context", false},
 		{home.Response{Error: "home: session is not stopped", Rejected: true}, "session is not stopped", false},
 		{home.Response{Error: "home: docker fixed operation failed"}, "docker fixed operation failed", true},
 	} {
@@ -499,7 +499,7 @@ func TestMoveAndPullSendTheSelectionToTheService(t *testing.T) {
 		return home.Response{Status: &home.Status{ID: id, Phase: "retained", Placement: "engineering"}}
 	})
 	for _, args := range [][]string{
-		{"move", id, "--remote"},
+		{"move", id, "--cluster"},
 		{"move", id, "--context", "other", "--namespace", "team-b"},
 		{"move", id, "--local"},
 		{"pull", id},
@@ -713,8 +713,8 @@ func TestMisspeltCommandsAndVerbsAreSuggested(t *testing.T) {
 
 // Documentation paths in messages become links, since a CLI has no checkout.
 func TestDocumentationPathsBecomeLinks(t *testing.T) {
-	got := explain(errors.New("create it as docs/reference/remote-executors.md shows (docs/guides/install.md)"))
-	if !strings.Contains(got, "as "+docURL("docs/reference/remote-executors.md")+" shows") ||
+	got := explain(errors.New("create it as docs/reference/cluster-executors.md shows (docs/guides/install.md)"))
+	if !strings.Contains(got, "as "+docURL("docs/reference/cluster-executors.md")+" shows") ||
 		!strings.Contains(got, "("+docURL("docs/guides/install.md")+")") {
 		t.Fatalf("links: %s", got)
 	}

@@ -213,7 +213,7 @@ To drop the copy, delete its references:
 git for-each-ref --format='delete %(refname)' refs/remotes/sproozi-3f2b | git update-ref --stdin
 ```
 
-### Stopped and remote sessions
+### Stopped and cluster sessions
 
 A stopped session has no container. Resume it, copy, then stop it again; this
 sends the model nothing:
@@ -230,7 +230,7 @@ before `cancel` too, because nothing can resume a cancelled session.
 
 You can't copy from a session while it runs in a cluster: the `sproozi-cli`
 account may not run commands in its Pod. Bring the session to this machine
-first, with `sproozi stop ID --remote`, `sproozi pull ID` and `sproozi resume
+first, with `sproozi stop ID --cluster`, `sproozi pull ID` and `sproozi resume
 ID -d`, or with `sproozi move ID --local` for one you moved there. A pulled
 session then belongs to this machine and can't go on in the cluster.
 

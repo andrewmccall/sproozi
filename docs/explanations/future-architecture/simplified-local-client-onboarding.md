@@ -26,7 +26,7 @@ The CLI is already installable. The remaining work sits between installing it an
 
 The primary user is a developer who has Docker running and wants to use Codex or Claude Code in a controlled local environment. They understand native agent terminals, repositories and service credentials. They should not need Go, Python, OpenSSL, Kubernetes or a Sproozi source checkout to start locally.
 
-The secondary user is an operator who installs Sproozi in Kubernetes and publishes an approved remote executor to developers. They can review CRDs, RBAC, network enforcement and credential storage. They need a short, repeatable installation procedure and a usable certificate lifecycle.
+The secondary user is an operator who installs Sproozi in Kubernetes and publishes an approved cluster executor to developers. They can review CRDs, RBAC, network enforcement and credential storage. They need a short, repeatable installation procedure and a usable certificate lifecycle.
 
 ## 3. Goals and non-goals
 
@@ -154,7 +154,7 @@ sproozi certificates rotate-ca
 
 `--build` invokes the pinned release recipe through Docker. Publication requires an explicit registry destination and uses the user's registry authorisation. Setup does not publish to an external registry. Sproozi release automation publishes the standard images so normal onboarding pulls them.
 
-### 5.4 Adding an operator-installed remote executor
+### 5.4 Adding an operator-installed cluster executor
 
 Local setup works without a cluster or kubeconfig. A user can later register the HTTPS endpoint, public trust and principal credential supplied by an operator:
 
@@ -170,7 +170,7 @@ sproozi move SESSION_UUID --to remote
 sproozi move SESSION_UUID --to local
 ```
 
-Existing terms such as "profile service" name the current remote service architecture. They do not introduce user-selectable configuration profiles in this release. Remote moves still require compatible harnesses, approved instructions, current policy and checkpoint limits. Local shared state does not become remotely shared storage.
+Existing terms such as "profile service" name the current remote service architecture. They do not introduce user-selectable configuration profiles in this release. Cluster moves still require compatible harnesses, approved instructions, current policy and checkpoint limits. Local shared state does not become remotely shared storage.
 
 ## 6. Detailed requirements
 
@@ -254,7 +254,7 @@ Harness subdirectories avoid filename collisions. They are not configuration pro
 | AGT-05 | Before introducing mounts, implement an explicit allowlist of shared paths. Reject symlink/path traversal and unsafe host-file mappings. Agents may read or alter state made available in the shared root; the UI and docs MUST state this shared trust assumption. |
 | AGT-06 | Shared local state MUST NOT be interpreted as permission for another session. Bind every gateway request and allocation to the active execution. Agent-writable native history and configuration cannot grant capability, enlarge budgets or authorise service management. |
 | AGT-07 | The first release MAY serialize local native writers if harness state is unsafe under concurrency. It MUST fail or queue clearly rather than corrupt shared indexes. Profiles and concurrency isolation are deferred. |
-| AGT-08 | Checkpoints and remote moves MUST still select only the supported conversation and Git workspace. Never archive the entire agents root, local configuration, shared auth files or unrelated sessions. Imported state cannot overwrite shared settings or another conversation. |
+| AGT-08 | Checkpoints and cluster moves MUST still select only the supported conversation and Git workspace. Never archive the entire agents root, local configuration, shared auth files or unrelated sessions. Imported state cannot overwrite shared settings or another conversation. |
 | AGT-09 | Preserve stock terminal rendering, input, resize, signals and supported native resume. A Sproozi launcher may supervise the process; it MUST NOT replace the native loop with a headless prompt UI. Unsupported native features remain explicit support limits. |
 | AGT-10 | Adding a shared state path MUST NOT silently broaden what native configuration gets loaded compared with today's managed launches. Validate intended settings/skills independently from portability and retain fixed authority-critical settings. |
 
@@ -411,7 +411,7 @@ Required lifecycle behaviour:
 - On upgrade, validate the new image and configuration before switching new launches. Keep the old image and state format until active and retained sessions have a supported continuation or explicit migration path.
 - Shared-state migrations require a backup and exclusive native writer access. Downgrades must not open an incompatible shared native database silently.
 - Routine cleanup removes only owned stopped resources. Pending/uncertain operations retain the evidence required for recovery.
-- Sleep, Docker restart, service crash and TLS renewal failure are recoverable states with specific diagnostics. Local execution cannot continue while its host or engine is unavailable; remote independence applies only after a completed remote placement.
+- Sleep, Docker restart, service crash and TLS renewal failure are recoverable states with specific diagnostics. Local execution cannot continue while its host or engine is unavailable; remote independence applies only after a completed cluster placement.
 
 ## 12. Milestones and ownership
 

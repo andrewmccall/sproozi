@@ -836,7 +836,7 @@ func TestStartHarnessArgsAreCheckedAndKeptWithTheExecution(t *testing.T) {
 	}
 	_, err = s.Move(t.Context(), id, uuid.NewString(), testRemote)
 	if !errors.Is(err, ErrRejected) || !strings.Contains(err.Error(), "harness arguments") {
-		t.Fatalf("remote move with harness arguments: %v", err)
+		t.Fatalf("cluster move with harness arguments: %v", err)
 	}
 }
 

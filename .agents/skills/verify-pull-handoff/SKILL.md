@@ -1,12 +1,12 @@
 ---
 name: verify-pull-handoff
-description: Check a change to how Sproozi hands a session from a cluster to the machine that pulls it (the executor's begin, claim and remove; the service's pull, rm of an importing session and pull operation; the CLI's pull and rm --remote) against the TLA+ handoff model with `make verify-formal`. Use when a change touches a covered file below, or when two machines own one session or a pulled session is on none.
+description: Check a change to how Sproozi hands a session from a cluster to the machine that pulls it (the executor's begin, claim and remove; the service's pull, rm of an importing session and pull operation; the CLI's pull and rm --cluster) against the TLA+ handoff model with `make verify-formal`. Use when a change touches a covered file below, or when two machines own one session or a pulled session is on none.
 ---
 
 # Verify the pull handoff
 
 The model is [`PullHandoff.tla`](../../../hack/verify/formal/pull-handoff/PullHandoff.tla).
-It covers one stopped session on a remote executor and the machines (homes)
+It covers one stopped session on a cluster executor and the machines (homes)
 that pull it with one shared cluster credential. The promise it checks:
 
 > At most one machine ever holds the session as its own and runs it. A machine

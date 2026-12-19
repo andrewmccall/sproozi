@@ -418,9 +418,9 @@ func TestTerminalFailureNamesReasonAndNextStep(t *testing.T) {
 		t.Fatalf("got %v, want %q", err, want)
 	}
 	// A remote attachment's hints name the cluster's flags.
-	err = terminalFailure(id, "--remote", terminalFrame{Op: "attach", Error: "attachment unavailable"})
+	err = terminalFailure(id, "--cluster", terminalFrame{Op: "attach", Error: "attachment unavailable"})
 	want = "home: native terminal attach failed: attachment unavailable; run \"sproozi status " + id +
-		" --remote\" to see the session's phase"
+		" --cluster\" to see the session's phase"
 	if err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}

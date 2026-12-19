@@ -240,7 +240,7 @@ A model call while the gateway stops gets 503 `gateway_stopping` instead; see
 
 | Field | Default | Limits |
 | --- | --- | --- |
-| `spec.maxExecutionDuration` | None: no deadline | Optional. When set, greater than zero, with no upper limit; the API server rejects `0s`. Omit it for work its users start themselves and let run; set it on policies for work started on someone's behalf, such as Hermes workflows. A remote executor still applies its own `maxDuration`, and a session its own deadline. |
+| `spec.maxExecutionDuration` | None: no deadline | Optional. When set, greater than zero, with no upper limit; the API server rejects `0s`. Omit it for work its users start themselves and let run; set it on policies for work started on someone's behalf, such as Hermes workflows. A cluster executor still applies its own `maxDuration`, and a session its own deadline. |
 | `spec.retentionTTL` | `720h` (30 days) | Greater than zero. A terminal AgentRun is deleted this long after it finished. |
 
 Omit a field to take its default. A Go client using the API types also omits

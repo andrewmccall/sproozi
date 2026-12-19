@@ -48,7 +48,7 @@ Two paths sit outside them. A connection to a destination the gateway does not
 enable is refused and audited directly in `proxytransport`, and MCP tool calls would need their own site if
 tool latency mattered.
 
-The other binaries (controller, local service, remote executor, task service
+The other binaries (controller, local service, cluster executor, task service
 and supervisor) have no such shared seam. Each would need its own design.
 
 ## What must be decided first

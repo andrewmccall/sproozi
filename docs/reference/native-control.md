@@ -126,9 +126,9 @@ Docker placement reads the agent container's output. The Kubernetes placement
 reads the native container's output through `pods/log` (at most 64 KiB) when
 it stops a visit whose native container already ended. It reports the
 container as ended through `Exited` while the visit is still active, so the
-remote executor's exit sweep, or home's exit watcher through the placement
+cluster executor's exit sweep, or home's exit watcher through the placement
 protocol's `exited` action, can stop it
-([remote executors](remote-executors.md#noticing-an-exit)). A first visit of a
+([cluster executors](cluster-executors.md#noticing-an-exit)). A first visit of a
 harness whose state proves completion (Codex, Copilot) binds the thread a
 report names; the supervisor reports one only for Codex today. A Claude Code
 visit binds no thread from a report. The report is a workload diagnostic,

@@ -170,12 +170,12 @@ func OwnerOutcomeMessage(code Code) string {
 	case CodeUnsupported:
 		return "Work continuity is incompatible; check harness support and the retained checkpoint before retrying"
 	case CodeSessionsFull:
-		return "Remote executor full: it keeps its maximum number of sessions; remove sessions you no longer need " +
-			"with \"sproozi rm ID --remote\", then retry"
+		return "Cluster executor full: it keeps its maximum number of sessions; remove sessions you no longer need " +
+			"with \"sproozi rm ID --cluster\", then retry"
 	case CodeRetentionFull:
-		return "Remote executor full: what it keeps, plus the room its unfinished sessions and this request may " +
+		return "Cluster executor full: what it keeps, plus the room its unfinished sessions and this request may " +
 			"still need, would exceed its retainedBytes; remove sessions you no longer need with " +
-			"\"sproozi rm ID --remote\", stop running ones, or raise retainedBytes, then retry"
+			"\"sproozi rm ID --cluster\", stop running ones, or raise retainedBytes, then retry"
 	case CodeExecutionsFull:
 		return "This session has run its maximum number of executions, so it cannot be resumed again there; " +
 			"bring it to this machine with \"sproozi pull ID\", or start new work"

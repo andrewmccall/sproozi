@@ -1,13 +1,13 @@
-# Run a task remotely, then resume it locally
+# Run a task in a cluster, then resume it locally
 
 Start a Codex task in Kubernetes through Hermes or the CLI. Sproozi saves its
 conversation and Git workspace so you can resume it later in local Docker. The
-[remote executor](../../GLOSSARY.md#remote-executor) that runs the work in
+[cluster executor](../../GLOSSARY.md#cluster-executor) that runs the work in
 Kubernetes keeps going independently of your laptop.
 
 The workflow has four steps:
 
-1. Submit a task to an approved remote executor.
+1. Submit a task to an approved cluster executor.
 2. Wait for completion and inspect the saved result.
 3. Pull the stopped session to your local installation.
 4. Resume the same conversation with current local permissions.
@@ -18,7 +18,7 @@ for the difference between a session and an execution.
 
 This walkthrough uses Codex; a
 [Claude Code executor](#start-a-session-on-the-cluster-and-attach-from-anywhere)
-runs tasks the same way. Here the remote executor owns the task until you
+runs tasks the same way. Here the cluster executor owns the task until you
 pull it, and nobody attaches while it runs. To work interactively in a session
 the cluster owns, so it keeps running with your laptop closed, see
 [Start a session on the cluster and attach from anywhere](#start-a-session-on-the-cluster-and-attach-from-anywhere).
@@ -38,12 +38,12 @@ personal-session adoption are not part of this workflow.
 2. Build the selected native image and provision its managed runtime/template/policy
    using [the complete mobility setup](../../hack/verify/session-mobility/README.md).
    The image contains Git, the native supervisor, checkpoint helper and
-   `/usr/local/bin/session-profile`. The remote executor needs private durable
+   `/usr/local/bin/session-profile`. The cluster executor needs private durable
    storage and administrator-owned Kubernetes credentials; sandboxes and Hermes
    do not receive those credentials.
 3. Configure this machine's [service](../../cmd/sproozi/README.md) with one private JSON
    file. It selects local Docker images/network, gateway TLS/provider credential
-   files, finite allowances and named remote executors. Keep it outside any
+   files, finite allowances and named cluster executors. Keep it outside any
    transferred repository. Use `--config FILE` consistently or put it at the
    [default path](../reference/session-commands.md#command-flags). Your
    [profile](../reference/profile.md) is the `profile` folder beside it.
@@ -59,11 +59,11 @@ your local secret tooling and configure `providerTokenFile`; do not paste it int
 chat, put it in a task or commit it. Provider keys stay in the gateway. The test setup uses a placeholder credential. Replace it with your provider
 credential for normal use.
 
-## Enable retained remote tasks
+## Enable retained cluster tasks
 
 For tasks that compile Go code, also [prepare a Go development
 image](#prepare-a-go-development-image) before you configure the local and
-remote environments. The standard native image contains Git and the agent
+cluster environments. The standard native image contains Git and the agent
 clients, but no Go compiler.
 
 To use GitHub after local resume, merge the following into the full home configuration:
@@ -96,11 +96,11 @@ repository permissions and protected key file. The inspection certificate must a
 `github.com` and `api.github.com`, retaining its model and gateway-IP SANs.
 The local gateway always sends GitHub calls to `https://github.com` and
 `https://api.github.com`; it has no setting for another GitHub origin.
-For remote work, configure the same approved repository/base scope and finite
+For cluster work, configure the same approved repository/base scope and finite
 `github.pull_request` budget on the managed AgentPolicy, and provision the App
 credentials only in the shared gateway as described in that setup.
 
-Add `workTokenFile` and approved repositories to the remote executor's
+Add `workTokenFile` and approved repositories to the cluster executor's
 configuration:
 
 ```json
@@ -122,13 +122,13 @@ own CLI and service sign in as the `sproozi-cli` ServiceAccount instead, which
 also permits pull.
 
 An approved repository can instead specify an absolute `snapshot` path to a
-stopped ordinary Git checkout owned by the administrator. The remote executor
+stopped ordinary Git checkout owned by the administrator. The cluster executor
 captures it before dispatch. A URL source starts from a controlled seed repository and asks
 the harness to fetch that approved source through its GitHub capability.
 Repository files cannot supply trusted launch instructions or credential
 references.
 
-Deploy the remote executor in the cluster with the
+Deploy the cluster executor in the cluster with the
 [retained-work example](../../examples/portable-workflows/kubernetes/owner.yaml):
 one replica, a private persistent volume, its TLS and work-token Secret and its
 placement permissions, all in the `sproozi-sessions` namespace with its managed
@@ -138,11 +138,11 @@ using the same directory, and restarting it recovers the stored execution
 intents. Sandboxes cannot use it to execute arbitrary commands.
 
 You reach it through a kubeconfig context. Apply `cli-access` and create the
-`sproozi` context as [remote executor access](../reference/remote-executors.md)
+`sproozi` context as [cluster executor access](../reference/cluster-executors.md)
 shows; that page also lists what the executor must publish.
 
-For a persistent in-cluster remote executor and the exact Hermes `/work/mcp` configuration,
-use [Hermes with remote work](retained-work-kubernetes.md).
+For a persistent cluster executor and the exact Hermes `/work/mcp` configuration,
+use [Hermes with cluster work](retained-work-kubernetes.md).
 
 ## Run and inspect work
 
@@ -154,9 +154,9 @@ Create a task file describing a reproducible problem and observable checks. Then
 submit it; without `--context`, the `sproozi` context is used:
 
 ```sh
-sproozi run --remote --harness codex --repository sproozi --task-file task.txt
-sproozi sessions --remote
-sproozi status ID --remote
+sproozi run --cluster --harness codex --repository sproozi --task-file task.txt
+sproozi sessions --cluster
+sproozi status ID --cluster
 ```
 
 Add `--context NAME` or `--context FILE` to reach another cluster, and
@@ -167,21 +167,21 @@ same session and execution; changed intent is rejected. Public `id` addresses
 the stable session. `executionId`, `allocationId` and `incarnation` identify the
 execution, visit and exact writer separately. The session ID outlives the Pod.
 Status returns the task phase and a size-limited final answer marked as
-untrusted output. The remote executor reports `retained` only after compatible native
+untrusted output. The cluster executor reports `retained` only after compatible native
 completion, confirmed sandbox stop, finalized usage accounting and checkpoint
 storage. A task whose turn is still running shows `active`, with no problem,
 and `stopping` once its turn completed. `unknown-stop` and `unknown-usage` cannot be
 pulled or silently interpreted as stopped; the executor retries them by itself,
 and `recover` retries at once. The [command reference](../reference/session-commands.md#status-and-listing-output)
-lists every remote phase.
+lists every cluster phase.
 
-`sessions` without `--remote` lists this machine's sessions as well, and needs
+`sessions` without `--cluster` lists this machine's sessions as well, and needs
 an installation here. `sessions --json` returns one labelled catalogue. Check `executors` for
 unavailable owners and `truncated` for omitted results; a stopped local service
 does not hide the cluster's rows. The [command reference](../reference/session-commands.md)
 explains owner selection, JSON fields and safe error categories.
 
-For a known recoverable interruption, use `sproozi recover ID --remote`. Cancel uses a separate stable `--operation UUID` and
+For a known recoverable interruption, use `sproozi recover ID --cluster`. Cancel uses a separate stable `--operation UUID` and
 revokes before forced stop; it never waits for the task's turn. A `retained`
 task cannot be cancelled: its result is kept. Keep the original owner journals and accounting
 records; deleting resources or replacing a failed Run does not establish stop or
@@ -189,8 +189,8 @@ refund evidence.
 
 ## Start a session on the cluster and attach from anywhere
 
-Leave out `--task` and `run --remote` starts an interactive Codex or Claude
-Code session that the remote executor owns, then connects your terminal to it.
+Leave out `--task` and `run --cluster` starts an interactive Codex or Claude
+Code session that the cluster executor owns, then connects your terminal to it.
 The session runs in the cluster until you stop it, or until its deadline passes
 if it has one. Your laptop can sleep, change network or shut down; nothing on
 it needs to stay up.
@@ -209,7 +209,7 @@ workload mode for Anthropic, and you sign in once with `/login` in a session.
 Choose the executor with `--namespace` and its harness with `--harness`:
 
 ```sh
-sproozi run --remote --namespace sproozi-claude-sessions --harness claude-code --repository sproozi
+sproozi run --cluster --namespace sproozi-claude-sessions --harness claude-code --repository sproozi
 sproozi attach 3f2b8c1e --namespace sproozi-claude-sessions
 ```
 
@@ -217,7 +217,7 @@ Give `--task` to submit a task to either executor instead; a Claude Code
 task's result is Claude's final reply:
 
 ```sh
-sproozi run --remote --namespace sproozi-claude-sessions --harness claude-code --repository sproozi \
+sproozi run --cluster --namespace sproozi-claude-sessions --harness claude-code --repository sproozi \
   --task "Explain the failing test"
 ```
 
@@ -225,14 +225,14 @@ The session belongs to an approved repository or project, which sets its
 allowances. Start it from the approved snapshot:
 
 ```sh
-sproozi run --remote --repository sproozi
+sproozi run --cluster --repository sproozi
 ```
 
 or upload your working copy instead, as `sproozi run` copies it on this
 machine:
 
 ```sh
-sproozi run --remote --repository sproozi ~/src/sproozi --include-ignored .env
+sproozi run --cluster --repository sproozi ~/src/sproozi --include-ignored .env
 ```
 
 The upload carries the repository's history, index, staged and unstaged
@@ -257,27 +257,27 @@ Attached to the agent's terminal; Ctrl-] detaches
 with the same context:
 
 ```sh
-sproozi attach 3f2b8c1e --remote
-sproozi sessions --remote
+sproozi attach 3f2b8c1e --cluster
+sproozi sessions --cluster
 ```
 
 Stop it after the agent's current turn; the executor keeps the conversation
 and workspace:
 
 ```sh
-sproozi stop 3f2b8c1e --remote
+sproozi stop 3f2b8c1e --cluster
 ```
 
 If the turn is still running, `stop` says it is waiting and keeps asking with
 the same operation until the session stops. Run `sproozi cancel 3f2b8c1e
---remote` in another terminal to stop it at once instead. That discards the
+--cluster` in another terminal to stop it at once instead. That discards the
 session: it can't be resumed. If the agent exits by itself, the executor notices within about 15
-seconds and stops the session; `status --remote` then shows its exit.
+seconds and stops the session; `status --cluster` then shows its exit.
 
 Continue it later in the cluster, with a new deadline and allowance:
 
 ```sh
-sproozi resume 3f2b8c1e --remote
+sproozi resume 3f2b8c1e --cluster
 ```
 
 or bring it back to your laptop and continue there:
@@ -289,10 +289,10 @@ sproozi resume 3f2b8c1e
 
 A pull works as for a task (below): after it, this machine owns the session
 and the cluster reports it `pulled`. Every command for a cluster's session
-needs `--remote`, `--context` or `--namespace`; without one, the CLI looks
+needs `--cluster`, `--context` or `--namespace`; without one, the CLI looks
 only on this machine. The [command reference](../reference/session-commands.md#interactive-sessions-in-a-cluster)
 lists the messages and their fixes, and
-[remote executor access](../reference/remote-executors.md#interactive-sessions)
+[cluster executor access](../reference/cluster-executors.md#interactive-sessions)
 describes what the executor does.
 
 ## Connect Hermes
@@ -335,18 +335,18 @@ service reaches the cluster itself and remembers it. After the pull this machine
 owns the session, so `resume` needs no `--context`.
 
 Pull validates and saves the conversation and Git checkpoint without starting an
-agent. It then records the remote executor's one-way ownership transfer. If the
+agent. It then records the cluster executor's one-way ownership transfer. If the
 reply is lost, run the same command again: a pull the service already began
 continues from the same executor with its original operation. Downloading a
 checkpoint alone
-does not permit local execution. The remote catalogue now reports `pulled`
+does not permit local execution. The cluster catalogue now reports `pulled`
 and cannot reopen that task session.
 
 Several of your own machines can pull from one cluster. A session goes to the
 one that pulls it first; `pull` on another is refused, and
-`sproozi status ID --remote` shows `pulled`. A pull that a lost machine left
+`sproozi status ID --cluster` shows `pulled`. A pull that a lost machine left
 unfinished is replaced by `pull` on another machine. See
-[remote commands](../reference/session-commands.md#remote-commands), which
+[cluster commands](../reference/session-commands.md#cluster-commands), which
 also covers machines still on an earlier release.
 
 The home catalogue enforces `local.retainedBytes` and a finite file count for
@@ -400,7 +400,7 @@ its proposed fix is correct or merged.
 
 For Sproozi engineering tasks, prepare an image containing the Go toolchain and
 the repository's public module cache **before** provisioning the fixed local and
-remote placements. The stock native image contains Git and the clients, but no
+cluster placements. The stock native image contains Git and the clients, but no
 Go compiler. Build the [engineering image example](../../examples/portable-workflows/sproozi.Dockerfile)
 from this checkout with your resolved native image:
 
@@ -411,7 +411,7 @@ docker build --build-arg NATIVE_IMAGE=APPROVED_NATIVE_IMAGE \
 ```
 
 Resolve and retain the resulting Docker content ID for the local configuration
-and canonical registry digest for the remote runtime. Use this image for the
+and canonical registry digest for the cluster runtime. Use this image for the
 agent and existing compatible helper/anchor roles from the start of the
 installation; do not replace an existing execution's immutable image binding.
 The image inherits the harnesses and supervisor from its approved base. Go uses image-owned cached
@@ -419,7 +419,7 @@ modules with `GOPROXY=off`, a local toolchain and ephemeral writable build state
 Build state lives under `/workspace/sproozi-go-build`, outside the transferred
 `/workspace/session` pair; Docker's `/tmp` remains small and non-executable.
 Approve sufficient workspace and memory for compilation before installation:
-for example, a 2 GiB workspace and 3 GiB agent memory, with matching remote
+for example, a 2 GiB workspace and 3 GiB agent memory, with matching cluster
 runtime requests/limits and policy ceilings. The small session setup's defaults are intended for short conversations.
 Increase them before compiling the repository.
 Missing or changed dependencies require an operator-built image or separately
@@ -440,7 +440,7 @@ For the local gateway, add `gateway.kubernetes` with `upstreamURL`, private
 `tokenFile`, public `caFile` and `scope` containing approved namespaces/resources.
 Use a restricted read-only credential. The sandbox's regenerated kubeconfig points
 to the inspected `kubernetes.default.svc` authority with a placeholder token;
-the gateway supplies its own credential for the configured API. The remote
+the gateway supplies its own credential for the configured API. The cluster
 gateway's ordinary Kubernetes handler targets its configured execution cluster.
 For a different home-ops cluster, provision an explicitly reviewed target path
 instead of treating every kubeconfig context as available.
@@ -489,7 +489,7 @@ Use only the approved endpoint and namespaces in your home configuration.
 
 The [DeepWiki example](../../examples/mcp/servers.json)
 registers the real public HTTPS provider without credentials. Use that same
-authored registry file for `gateway.mcpRegistryFile` locally and the remote
+authored registry file for `gateway.mcpRegistryFile` locally and the cluster
 gateway's mounted registry ConfigMap. Set the local inspection authority and
 certificate SANs according to the [MCP reference](../reference/configured-mcp.md).
 `gateway.mcpAuthority` is required even without a registry: it also serves the

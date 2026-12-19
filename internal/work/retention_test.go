@@ -67,7 +67,7 @@ func TestFullExecutorReportsWhatIsFull(t *testing.T) {
 		t.Fatalf("submission beyond retainedBytes: %v", err)
 	}
 	message := outcomeMessage(err)
-	for _, want := range []string{"retainedBytes", `sproozi rm ID --remote`} {
+	for _, want := range []string{"retainedBytes", `sproozi rm ID --cluster`} {
 		if !strings.Contains(message, want) {
 			t.Errorf("retention refusal %q does not name %q", message, want)
 		}
@@ -96,7 +96,7 @@ func TestFullExecutorReportsWhatIsFull(t *testing.T) {
 		t.Fatalf("submission beyond the session count: %v", err)
 	}
 	message = outcomeMessage(err)
-	for _, want := range []string{"sessions", `sproozi rm ID --remote`} {
+	for _, want := range []string{"sessions", `sproozi rm ID --cluster`} {
 		if !strings.Contains(message, want) {
 			t.Errorf("count refusal %q does not name %q", message, want)
 		}

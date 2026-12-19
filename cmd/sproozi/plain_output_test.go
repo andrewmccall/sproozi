@@ -32,11 +32,11 @@ func TestSandboxTextIsPrintedWithoutControls(t *testing.T) {
 	}
 	indented := strings.ReplaceAll(hostilePlain, "\n", "\n           ")
 
-	t.Run("remote task result", func(t *testing.T) {
+	t.Run("cluster task result", func(t *testing.T) {
 		view := interactiveView(work.PhaseRetained)
 		view.Mode, view.Result = "", hostile
 		serveFakeExecutor(t, view)
-		_, out, _ := runCLI(cmdStatus, remoteTestID, "--remote")
+		_, out, _ := runCLI(cmdStatus, remoteTestID, "--cluster")
 		check(t, out, "\n\n"+hostilePlain+"\n")
 	})
 	t.Run("remote exit output", func(t *testing.T) {
@@ -45,7 +45,7 @@ func TestSandboxTextIsPrintedWithoutControls(t *testing.T) {
 		f := serveFakeExecutor(t, view)
 		f.reply("stop", f.answerView(view))
 		for _, action := range []string{cmdStatus, cmdStop} {
-			_, out, _ := runCLI(action, remoteTestID, "--remote")
+			_, out, _ := runCLI(action, remoteTestID, "--cluster")
 			check(t, out, indented)
 		}
 	})
@@ -98,7 +98,7 @@ func TestJSONEscapesControls(t *testing.T) {
 		view := interactiveView(work.PhaseRetained)
 		view.Mode, view.Result = "", text
 		serveFakeExecutor(t, view)
-		_, out, _ := runCLI(cmdStatus, remoteTestID, "--remote", "--json")
+		_, out, _ := runCLI(cmdStatus, remoteTestID, "--cluster", "--json")
 		var read work.View
 		err := json.Unmarshal([]byte(out), &read)
 		check(t, out, read.Result, err)

@@ -50,7 +50,7 @@ ASSUME AllowForced \in BOOLEAN /\ AllowNetDrop \in BOOLEAN
 
 VARIABLES
     kind,       \* "codex" quits, proves completion; "copilot" is killed, proves it; "claude" is killed, never proves it
-    remote,     \* the home reaches the placement through a remote executor
+    remote,     \* the home reaches the placement through a cluster executor
     turn,       \* the harness's turn: "running", "complete", or "ended" without completing
     hAlive,     \* the harness process runs
     hEnd,       \* what ended it: "none", "self", "stop" (quiesce's finish), "forced"

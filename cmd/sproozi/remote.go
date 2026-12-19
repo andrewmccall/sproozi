@@ -12,7 +12,7 @@ import (
 // This file is the one seam between the CLI and how a cluster is found.
 // Remote commands name a cluster with --context (a kubeconfig context name or
 // kubeconfig file) and --namespace; without --context they use the context
-// named "sproozi". See docs/reference/remote-executors.md.
+// named "sproozi". See docs/reference/cluster-executors.md.
 
 // remoteTarget is one cluster's remote executor: its own name, which session
 // rows show, and its remote work catalogue.

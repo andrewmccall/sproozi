@@ -1,4 +1,4 @@
-# The remote executor for Claude Code tasks and interactive sessions: the Codex
+# The cluster executor for Claude Code tasks and interactive sessions: the Codex
 # executor of ../owner.yaml, which explains each object, in its own namespace
 # sproozi-claude-sessions. Objects outside that namespace take the name
 # sproozi-claude-work so they do not replace the Codex executor's.
@@ -190,7 +190,7 @@ spec:
       serviceAccountName: sproozi-work
       # A stop in flight at a rollout finishes: 10 seconds of shutdown, then up
       # to 9m43s for the stop and 15 seconds after interrupting it; a manifest
-      # test holds this above their sum (docs/reference/remote-executors.md).
+      # test holds this above their sum (docs/reference/cluster-executors.md).
       terminationGracePeriodSeconds: 620
       securityContext:
         runAsNonRoot: true

@@ -12,7 +12,7 @@ session that has none; start or resume it with `--max-duration` to move it
 there. Each destination gets fresh identity and access. To hand a task to Kubernetes, let it
 finish there, and later take it over on your machine with a new deadline and
 allowance, use
-[Run a task remotely, then resume it locally](portable-workflows.md) instead.
+[Run a task in a cluster, then resume it locally](portable-workflows.md) instead.
 
 **This setup needs a provider API key**, for OpenAI with Codex or Anthropic
 with Claude Code. The local gateway does not use a ChatGPT or Claude plan
@@ -30,14 +30,14 @@ session is not supported.
 
 For local sessions only, `sproozi init` prepares everything in this section;
 see [local sessions](local-sessions.md). Use the steps below when you also need
-a remote executor or want to manage the configuration by hand.
+a cluster executor or want to manage the configuration by hand.
 
 ## Prepare the administrator-owned setup
 
 The trusted service owns a local Unix Docker socket, fixed image IDs, its TLS
 gateway, provider credentials and protected journals. Local start requires no
-cluster or kubeconfig. A developer can use the remote executor after an
-administrator provisions it. The remote executor holds its own Kubernetes
+cluster or kubeconfig. A developer can use the cluster executor after an
+administrator provisions it. The cluster executor holds its own Kubernetes
 credentials; the developer receives only a kubeconfig context for the
 `sproozi-cli` ServiceAccount, which can reach the executor and nothing else.
 
@@ -53,7 +53,7 @@ workspace data, so move it outside the source before capture.
 [Install the CLI](install.md) on the developer's machine. It provides
 `sproozi service run`, the service, and the session commands below.
 
-A release publishes the native image, which also contains the remote
+A release publishes the native image, which also contains the cluster
 executor, as `ghcr.io/andrewmccall/sproozi-native`; `sproozi version` prints
 its digest as `agent image`. This guide builds both from a checkout of this
 repository that matches your CLI instead. Run `sproozi --version`. Release
@@ -61,7 +61,7 @@ binaries print a version, so check out its tag, for example
 `git checkout v0.2.2`. A source build prints `dev` and a commit, so
 build the other components from that commit (`git checkout <commit>`). If it
 prints `source build`, use the checkout you built from. The service,
-remote executor and native supervisor reject messages they don't recognise, so
+cluster executor and native supervisor reject messages they don't recognise, so
 mixing releases can fail. From the repository root:
 
 ```sh
@@ -132,7 +132,7 @@ docker network create "$SPROOZI_NETWORK"
 
 The local configuration puts the `sha256:...` content ID in all three image
 fields: `nativeImageID`, `helperImageID` and `anchorImageID`. The local adapter
-does not pull images or create its bridge network. The remote runtime uses the
+does not pull images or create its bridge network. The cluster runtime uses the
 canonical registry digest and must make the image available to cluster nodes
 separately, so a session that moves to Kubernetes needs the registry path.
 
@@ -383,14 +383,14 @@ exhausted allowance and cannot activate another visit. Bounded model cost needs
 administrator pricing in `gateway.pricingFile`.
 
 If a setting is missing or invalid, `sproozi service run` names it by JSON key.
-Remote executors are not configured here: `move --remote` reaches one through
+Cluster executors are not configured here: `move --cluster` reaches one through
 the `sproozi` kubeconfig context, or `--context`. All placements must use the
 same checkpoint byte limit and approve the same initial instructions and native
 version; the service checks the executor's limit when it first reaches it. The original home duration must also fit the
-remote executor and live policy; Kubernetes policy currently permits at most one
+cluster executor and live policy; Kubernetes policy currently permits at most one
 hour. Moving does not restart the lifetime clock.
 
-## Provision the remote executor
+## Provision the cluster executor
 
 Follow [the profile setup](../../cmd/session-profile/README.md) to install the
 current controller/shared gateway and generated CRDs in an evaluation cluster
@@ -398,7 +398,7 @@ with a NetworkPolicy-enforcing CNI. The administrator supplies the managed nativ
 runtime, approved template/policy, immutable certificate-only sandbox trust bundle,
 shared gateway TLS and gateway-owned provider credentials.
 
-The remote executor runs in the cluster with its own ServiceAccount and the
+The cluster executor runs in the cluster with its own ServiceAccount and the
 documented scoped Run/registration/account/Pod permissions. It fixes the
 principal, Run namespace, template, ceilings and maximum duration in its
 configuration. Incoming move requests cannot select images, environment variables,
@@ -407,7 +407,7 @@ state directory. Run it under a service manager and retain the directory across
 restarts.
 
 Apply `cli-access` in the executor's namespace (`sproozi-sessions` in the
-example) and create the `sproozi` context, as [remote executor access](../reference/remote-executors.md) shows.
+example) and create the `sproozi` context, as [cluster executor access](../reference/cluster-executors.md) shows.
 The service reaches the executor through a port-forward, verifies its
 certificate against the CA it publishes, and sends the ServiceAccount token only
 to it. Never give the executor's own credentials to the developer, a sandbox or
@@ -493,13 +493,13 @@ attached reaches the harness. A reconnect replays a bounded terminal output tail
 native `/quit` when you intend to move; the placement owns graceful quit and the
 independent container stop/checkpoint boundary.
 
-Move to the remote executor, attach there, then return to local Docker.
-Without `--context`, `move --remote` uses the `sproozi` context; add
+Move to the cluster executor, attach there, then return to local Docker.
+Without `--context`, `move --cluster` uses the `sproozi` context; add
 `--context NAME` or `--context FILE` for another cluster. The service reaches
 the executor and remembers it, so `move --local` needs no context:
 
 ```sh
-sproozi move ID --remote
+sproozi move ID --cluster
 sproozi attach ID
 sproozi move ID --local
 sproozi attach ID
@@ -524,7 +524,7 @@ effect.
 
 This machine's service stays the [owner](../../GLOSSARY.md#owner) whichever
 placement runs the execution: `move` only changes the placement, which
-`sessions` and `status` show as `local` or the remote executor's name. `pull
+`sessions` and `status` show as `local` or the cluster executor's name. `pull
 ID` is different: it hands a session that a cluster owns over to
 this machine. Afterwards `sessions` lists it twice: a `local` row, and a
 read-only row from the cluster in phase `pulled`. See
@@ -553,13 +553,13 @@ retry explicitly, reuse the same session, operation and exact intent:
 ```sh
 sproozi run --id SESSION_UUID --operation START_OPERATION_UUID \
   /absolute/path/to/stopped-repository --include-ignored needed.bin
-sproozi move ID --operation MOVE_OPERATION_UUID --remote
+sproozi move ID --operation MOVE_OPERATION_UUID --cluster
 ```
 
 The start retry must repeat every original ignored-file flag. A changed operation
-or destination cannot supersede an unfinished move. Remote control requests
+or destination cannot supersede an unfinished move. Requests to the executor
 wait as long as the executor may take over them
-([timeouts](../reference/remote-executors.md#request-timeouts-and-dropped-connections)):
+([timeouts](../reference/cluster-executors.md#request-timeouts-and-dropped-connections)):
 a stop up to 10 minutes 43 seconds, and the executor finishes a stop even when
 the connection drops. Repeat the exact intent or recover after the backend can
 establish its retained state. Attachment disconnects do not cancel the native
@@ -569,13 +569,13 @@ If stop is unknown, the execution is unreachable or usage is missing, the visit
 stays open and its allowance stays held. The destination cannot start. A lost reply is not proof
 of absence or zero consumption. Keep the home and profile journals intact,
 restore backend connectivity, and recover the existing operation. Restart the
-service or remote executor with the same protected state and configuration; stopping those
+service or cluster executor with the same protected state and configuration; stopping those
 processes alone doesn't prove that the agent stopped. The native original
 deadline, if any, still applies.
 
-Managed remote Pods keep a Sproozi finalizer until the remote executor records
-that their harness container stopped. A stopped helper or lost remote executor
-can leave a Pod stuck terminating. Restart the same remote executor and run
+Managed Pods in the cluster keep a Sproozi finalizer until the cluster executor records
+that their harness container stopped. A stopped helper or lost cluster executor
+can leave a Pod stuck terminating. Restart the same cluster executor and run
 `recover` for the original operation, and keep its journal and checkpoint files.
 Don't remove the finalizer or force-delete the Pod: Sproozi then can't tell
 whether the agent stopped, so the allowance stays held and the session can't

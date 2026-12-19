@@ -114,7 +114,7 @@ spec:
 # The executor's instructionDigest (profile.json) is the SHA-256 of these
 # exact instructions; change both together. Sessions started before then
 # start no more work, but can still be stopped, cancelled, pulled and
-# removed (docs/reference/remote-executors.md).
+# removed (docs/reference/cluster-executors.md).
 apiVersion: sproozi.com/v1alpha1
 kind: AgentTemplate
 metadata:

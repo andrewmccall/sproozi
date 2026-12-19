@@ -1,6 +1,6 @@
 ---
 name: verify-stop-protocol
-description: Check a change to Sproozi's managed-session stop (native supervisor quiesce, conclude and exit; Kubernetes placement Stop and lost-reply handling; coordinator stop phases; the remote executor's turn_pending answer) against the TLA+ stop-protocol model with `make verify-formal`. Use when a change touches a covered file below, or when a stop ends in unknown-stop, loses a turn or hangs.
+description: Check a change to Sproozi's managed-session stop (native supervisor quiesce, conclude and exit; Kubernetes placement Stop and lost-reply handling; coordinator stop phases; the cluster executor's turn_pending answer) against the TLA+ stop-protocol model with `make verify-formal`. Use when a change touches a covered file below, or when a stop ends in unknown-stop, loses a turn or hangs.
 ---
 
 # Verify the managed-session stop protocol

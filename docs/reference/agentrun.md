@@ -111,7 +111,7 @@ them only once a live read shows the run is gone or was replaced by a new run
 of the same name. Until the Pod stops, it is outside AgentRun concurrency
 accounting: it counts against no cap, but still runs within its Pod limits and
 any ResourceQuota on `sproozi-agents`, and the gateway refuses its requests. A
-managed session's Pod keeps the remote executor's writer-fence finalizer until
+managed session's Pod keeps the cluster executor's writer-fence finalizer until
 the executor releases it
 ([ADR 0093](../adr/0093-the-controller-releases-sandbox-objects-of-deleted-runs.md)).
 
@@ -157,7 +157,7 @@ otherwise, with one exception: an `Admitted` or `Running` run whose sandbox Pod
 could not be created has `Ready` `False`, with reason `QuotaExceeded` or
 `SandboxNotCreated`, until the Pod is created.
 
-A remote executor's session whose run is terminal, cancelled or deleted
+A cluster executor's session whose run is terminal, cancelled or deleted
 before its sandbox Pod exists shows the run's phase, reason and message as
 its problem, `it can never start: AgentRun NAME failed
 before its sandbox started: REASON: MESSAGE`; a task is then cancelled and an
@@ -175,7 +175,7 @@ minutes and shows the executor's `unavailable` problem until `recover`
 | `Running` | `Running` | Run identity exists; the sandbox Pod is starting or running. | Nothing. |
 | `QuotaExceeded` | `Running` | A namespace ResourceQuota rejected the sandbox Pod. The run stays active and counts against the caps. The controller retries with a backoff from 5 seconds up to one minute until the Pod is created, the run is cancelled or, if it has one, the run passes its execution deadline. | Free quota in `sproozi-agents`, raise the quota, or cancel the run. The wait counts toward the run's execution duration. |
 | `SandboxNotCreated` | `Admitted`, `Running` | The sandbox Pod, or something it needs first, could not be created, for a cause that may clear; the message ends with the error. Examples are a gateway host that the controller cannot resolve, an API server error or timeout, an admission webhook that does not answer, a permission the controller lacks, and a terminating `sproozi-agents` namespace. The run stays active, counts against the caps and is retried as for `QuotaExceeded`. | Fix the cause the message names, or cancel the run. If the fix changes the `AgentRuntime` or `AgentTemplate`, create a new run: this one can then fail with `RuntimeInvalid`. The wait counts toward the run's execution duration. |
-| `SessionCancelled` | `Cancelled` | The remote executor aborted this managed run and cancelled its session registration. The run ends `Cancelled` even if the controller sees the cancelled registration before `spec.cancel`, including a run cancelled while it was queued, before the executor bound it to the registration. Once a run's phase is `Cancelled` it never gets a sandbox Pod. Setting `spec.cancel` alone does not promise that: a reconcile already past its check may still create the Pod before the run ends. | Start a new run or session. |
+| `SessionCancelled` | `Cancelled` | The cluster executor aborted this managed run and cancelled its session registration. The run ends `Cancelled` even if the controller sees the cancelled registration before `spec.cancel`, including a run cancelled while it was queued, before the executor bound it to the registration. Once a run's phase is `Cancelled` it never gets a sandbox Pod. Setting `spec.cancel` alone does not promise that: a reconcile already past its check may still create the Pod before the run ends. | Start a new run or session. |
 | `SessionStopped` | `Succeeded` | A managed session's stop completed: its checkpoint and finalized usage are in the session registration. The controller waits for the sandbox to finish before ending the run. The agent's exit code is not the outcome. | Resume the session to continue. |
 | `ExecutionSucceeded` | `Succeeded` | The `agent` container exited with code 0. | Review any proposed PR. |
 | `TemplateNotFound`, `PolicyNotFound`, `RuntimeNotFound` | `Failed` | A referenced `AgentTemplate`, `AgentPolicy` or `AgentRuntime` is missing from the namespace. Deleting an AgentPolicy fails every non-terminal run whose template currently references it, running ones included, with `PolicyNotFound`, and stops their sandboxes. | Create the named object, or fix the reference, then create a new run. |
@@ -184,7 +184,7 @@ minutes and shows the executor's `unavailable` problem until `recover`
 | `CapabilityNotAllowed`, `EgressProfileNotAllowed`, `ResourceLimitExceeded`, `PackageScopeInvalid`, `MCPScopeInvalid` | `Failed` | The policy denied the run, template or runtime; the message names the capability, profile or limit, and what is wrong with a scope. | Request fewer capabilities, or have an administrator change the policy or runtime. |
 | `GitHubScopeInvalid`, `EgressScopeInvalid` | `Failed` | The run requests a capability that could serve no request: `github.pull_request` with no entry in the policy's `githubPullRequest.repositories`, or `network.egress` with no entry in the template's `egressProfiles`. Checked only before a run is admitted: one that is already active keeps running, and the gateway refuses those requests. | Remove the capability from the run, or have an administrator fill the field the message names. |
 | `InvalidRunInput` | `Failed` | The run, its template and its runtime cannot form a valid [agent contract](agent-contract.md): for example a task or instructions containing a NUL character, or an event context whose JSON encoding is over 16 KiB. The API server already rejects an empty or oversized task or instructions and a repeated capability when the object is created. The controller checks this before admission, so the run never takes a place under a cap. | Fix the template or submit a corrected run. |
-| `SessionBindingRejected` | `Failed` | The run does not match the visit the remote executor registered for it, or that registration no longer exists. | Start the work again from the session command that created it. |
+| `SessionBindingRejected` | `Failed` | The run does not match the visit the cluster executor registered for it, or that registration no longer exists. | Start the work again from the session command that created it. |
 | `SessionDeadlineExceeded` | `TimedOut` | The run's execution passed its deadline, including while it waited in the queue. A move doesn't extend it. | Resume the session, which starts a new execution with a new deadline. |
 | `MaxExecutionDurationExceeded` | `TimedOut` | The run passed its execution deadline. | Narrow the task, or raise the policy's `maxExecutionDuration`. Omitting it sets no deadline from the policy. |
 | `SandboxGone` | `Failed` | The sandbox Pod disappeared before the `agent` container exited, for example after eviction or deletion. | Check node and Pod events, then retry. |

@@ -47,5 +47,5 @@ func TestLiveExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("remote work catalogue listed %d sessions as the home principal", len(sessions))
+	t.Logf("cluster work catalogue listed %d sessions as the home principal", len(sessions))
 }
