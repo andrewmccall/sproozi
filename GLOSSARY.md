@@ -765,7 +765,8 @@ and both kinds of owner drive them through the same execution journal
 ([ADR 0057](docs/adr/0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md)).
 The owner is not the placement: this machine stays the owner when `move
 --remote` runs an execution in Kubernetes. A successful `pull` transfers
-ownership from a remote executor to this machine, one way. Catalogue rows
+ownership from a remote executor to this machine, one way, and the remote
+executor then refuses every other machine's. Catalogue rows
 report it as `ownership`: `local` when this machine owns the session,
 `cluster` when the remote executor the row came from owns it, or `pulling`
 while a pull is unacknowledged. After a pull, the remote executor still lists a

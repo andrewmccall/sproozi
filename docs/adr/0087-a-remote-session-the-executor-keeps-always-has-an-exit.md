@@ -91,10 +91,36 @@ while it is not claimed. A repeat of the bound operation is the same pull.
 claimed the session is never pulled again. Only the home principal can call
 `begin`.
 
-The CLI derives a pull's operation from the session's ID, so a plain
-`sproozi pull ID` from any machine already repeated the same operation.
-Losing the operation needs `--operation`, or two operations from different
-callers.
+Amended 2026-12-19: the operation belongs to the installation as well as the
+session. Until v0.3.1 the CLI derived it from the session's ID alone, so a
+plain `sproozi pull ID` from any machine repeated the same operation. The
+executor therefore answered a second machine's `begin` and `claim` as a replay
+of the first's, and both machines owned and resumed the session. The service
+now derives the operation from the session and a random ID that it keeps in
+`service-id.json` in its state directory, made durable before its first use
+(`internal/session/home/pull_operation.go`). So:
+
+- A repeat from the same installation, after any lost reply or restart, is
+  still the same pull.
+- Another installation's pull is another operation. It replaces an unclaimed
+  one, and the existing check refuses it once the session is claimed.
+- An entry home already recorded keeps its own operation, so a pull that an
+  earlier release began finishes after an upgrade, and `rm` of it asks with
+  the recorded one.
+- The earlier shared operation, which an older CLI still sends, counts as
+  no operation, since it says nothing about who sends it. Any other
+  `--operation` is used as given.
+- A version 1 record now follows the same rule: a new operation replaces one
+  not yet claimed. Before, only the shared operation let another machine
+  continue a lost machine's pull of such a record.
+
+The executor cannot tell two machines apart that both still send the shared
+operation, so neither can be refused before one is upgraded. Refusing that
+operation on a claimed record would strand a pull whose claim reply was lost
+before the upgrade.
+
+A model of this handoff is checked by `make verify-formal`
+(`hack/verify/formal/pull-handoff`).
 
 ### 3. Removal does not check project membership
 
@@ -143,6 +169,15 @@ left for later.
   flag for one (2).** Each needs a new meaning or a new wire field, and
   `remove` would delete the work. Both leave the same home `importing` entry
   behind as the chosen rule.
+- **Use the installation ID that `sproozi init` records (2, 2026-12-19).** It
+  is 32 bits, belongs to setup, and a hand-written configuration has none.
+- **A new random operation for each pull, kept only in home's entry (2,
+  2026-12-19).** This needs no stored ID, but a `begin` whose reply was lost
+  would no longer be repeated, only replaced, and a claim that reached the
+  executor late could leave the session with an operation nobody holds.
+- **The executor identifies the caller's machine (2, 2026-12-19).** One
+  ServiceAccount serves all of a person's machines, so this needs a new wire
+  field that says no more than the operation already does.
 - **List a revoked project's sessions (3).** This would let the owner find
   them, but it changes the documented rule that an unavailable project lists
   nothing.
@@ -160,6 +195,12 @@ left for later.
   kept. Changing its template, harness or placement name strands an
   unsettled session until the previous value is restored, as before, but the
   executor starts and the session's problem says so.
+- A session claimed with the shared operation cannot be pulled again by
+  anyone on this release, also not by its own machine once that has removed
+  its copy. Pulling it again used to work by accident, from any machine.
+- A state directory copied to a second machine carries the ID with it, and
+  the executor takes both for one installation. The reference says so;
+  nothing detects it.
 - A machine that still holds a pull whose operation another pull replaced
   gets `conflict` on its claim. At home that `importing` entry refuses every
   command but `pull`. That is a gap at home, not on the executor.
@@ -181,10 +222,12 @@ left for later.
 
 - Implementation: `internal/work/catalogue.go` (`bindingChanged`,
   `bindingProblem`), `internal/work/driver.go`, `internal/work/interactive.go`,
-  `internal/work/export.go`, `internal/work/remove.go` (`releaseUnrecorded`)
+  `internal/work/export.go`, `internal/work/remove.go` (`releaseUnrecorded`),
+  `internal/session/home/pull_operation.go`
 - Tests: `internal/work/changed_binding_test.go`,
   `internal/runtime/kubernetes/placement/changed_binding_test.go`,
   `internal/work/abandoned_pull_test.go`,
+  `internal/session/home/handoff_test.go`,
   `internal/work/revoked_remove_test.go`, `internal/work/unrecorded_test.go`
 - Reference: [remote executors](../reference/remote-executors.md#changing-the-executors-harness-placement-name-instructions-or-template),
   [removing sessions](../reference/remote-executors.md#removing-sessions),
