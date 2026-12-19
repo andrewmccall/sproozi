@@ -57,6 +57,9 @@ type AgentPolicyReference struct {
 }
 
 // +kubebuilder:object:root=true
+// +kubebuilder:printcolumn:name="Runtime",type=string,JSONPath=`.spec.runtimeRef.name`
+// +kubebuilder:printcolumn:name="Policy",type=string,JSONPath=`.spec.policyRef.name`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // AgentTemplate is the Schema for the agenttemplates API
 type AgentTemplate struct {

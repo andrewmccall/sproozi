@@ -270,6 +270,9 @@ type ResourceBounds struct {
 }
 
 // +kubebuilder:object:root=true
+// +kubebuilder:printcolumn:name="Max Active",type=integer,JSONPath=`.spec.maxActiveRuns`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:printcolumn:name="Capabilities",type=string,JSONPath=`.spec.allowedCapabilities`,priority=1
 
 // AgentPolicy is the Schema for the agentpolicies API
 type AgentPolicy struct {

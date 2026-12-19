@@ -24,6 +24,9 @@ spec:
     - jsonPath: .spec.unitsUsed
       name: Units
       type: integer
+    - jsonPath: .spec.costMicros
+      name: Cost Micros
+      type: integer
     - jsonPath: .spec.finalized
       name: Finalized
       type: boolean
