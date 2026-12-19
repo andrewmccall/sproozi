@@ -297,7 +297,8 @@ func TestRemoteStopShowsTheWaitingNoticeAndRepeatsTheSameOperation(t *testing.T)
 		t.Fatalf("stop exited %d: %s %s", code, out, errOut)
 	}
 	if strings.Count(stderr, "Waiting for the agent's current turn in session 4215d7d1 to finish; "+
-		"run \"sproozi cancel 4215d7d1 --remote\" in another terminal to stop it now instead.") != 1 {
+		"run \"sproozi cancel 4215d7d1 --remote\" in another terminal to stop it now instead, "+
+		"which discards the session.") != 1 {
 		t.Fatalf("notice %q", stderr)
 	}
 	stops := f.recorded("stop")

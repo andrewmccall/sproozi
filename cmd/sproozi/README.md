@@ -396,7 +396,7 @@ sproozi cancel ID
 
 A command refused because an earlier operation is unfinished or cancelled
 names the command to run instead, such as `run "sproozi recover ID" to finish
-it, or "sproozi cancel ID" to stop it now`. The
+it, or "sproozi cancel ID" to stop and discard it now`. The
 [command reference](../../docs/reference/session-commands.md#stopping-removing-and-recovering)
 maps each reply to its command.
 

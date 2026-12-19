@@ -191,7 +191,7 @@ var nextSteps = map[step]next{
 		refuses: []string{ActionResume, ActionAttach, ActionRemove},
 		problem: func(id string, _ state) string {
 			return fmt.Sprintf("is still starting or moving; run \"sproozi recover %s\" to finish that first, or "+
-				"\"sproozi cancel %s\" to stop it now", id, id)
+				"\"sproozi cancel %s\" to stop and discard it now", id, id)
 		},
 	},
 	stepOverdue: {
@@ -207,21 +207,21 @@ var nextSteps = map[step]next{
 		refuses: []string{ActionResume, ActionRemove},
 		problem: func(id string, _ state) string {
 			return fmt.Sprintf("is running; attach to it with \"sproozi attach %s\", stop it with \"sproozi stop %s\", "+
-				"or force-stop it with \"sproozi cancel %s\"", id, id, id)
+				"or force-stop and discard it with \"sproozi cancel %s\"", id, id, id)
 		},
 	},
 	stepStopping: {
 		refuses: []string{ActionResume, ActionAttach, ActionRemove},
 		problem: func(id string, _ state) string {
 			return fmt.Sprintf("is still stopping; run \"sproozi stop %s\" to finish, or \"sproozi cancel %s\" to "+
-				"force-stop it", id, id)
+				"force-stop and discard it", id, id)
 		},
 	},
 	stepMoving: {
 		refuses: []string{ActionResume, ActionAttach, ActionRemove},
 		problem: func(id string, _ state) string {
 			return fmt.Sprintf("is still stopping to move; run \"sproozi recover %s\" to finish the move, or "+
-				"\"sproozi cancel %s\" to force-stop it", id, id)
+				"\"sproozi cancel %s\" to force-stop and discard it", id, id)
 		},
 	},
 	stepCancelling: {

@@ -220,7 +220,8 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 	// waiting for the turn, so say why it waits after stopNoticeAfter, as a
 	// local stop does (ADR 0035).
 	n := &stopNotice{out: plainStderr(), text: fmt.Sprintf("Waiting for the agent's current turn in session %s to "+
-		"finish; run \"%s\" in another terminal to stop it now instead.\n", shortID(q.id), q.remoteCommand(cmdCancel, q.id))}
+		"finish; run \"%s\" in another terminal to stop it now instead, which discards the session.\n",
+		shortID(q.id), q.remoteCommand(cmdCancel, q.id))}
 	notify, finish := n.notify, n.finish
 	timer := time.AfterFunc(stopNoticeAfter, notify)
 	defer timer.Stop()
@@ -519,7 +520,7 @@ func (q *options) phaseProblem(v work.View) error {
 		return fmt.Errorf("session %s is running; attach to it with \"%s\", or stop it with \"%s\" before "+
 			"resuming", id, q.remoteCommand(cmdAttach, id), q.remoteCommand(cmdStop, id))
 	case phaseStopping:
-		return fmt.Errorf("session %s is still stopping; run \"%s\" to keep waiting, or \"%s\" to force-stop it",
+		return fmt.Errorf("session %s is still stopping; run \"%s\" to keep waiting, or \"%s\" to force-stop and discard it",
 			id, q.remoteCommand(cmdStop, id), q.remoteCommand(cmdCancel, id))
 	case phaseUnknownStop, phaseUnknownUsage, phaseCancelling:
 		return fmt.Errorf("session %s has unfinished work (%s); run \"%s\" to finish it", id, v.Phase,
