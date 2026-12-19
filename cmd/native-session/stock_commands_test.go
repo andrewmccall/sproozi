@@ -365,6 +365,8 @@ func TestStockClientsKeepTheSessionPromptedLast(t *testing.T) {
 				}) {
 					t.Fatalf("%s opened no session", command)
 				}
+				// Copilot drops a prompt submitted while it still loads the session.
+				waitQuiet(t, v.s.native)
 				v.submitDrawn(t, stockThirdPrompt)
 				if !testutil.Eventually(60*time.Second, func() bool {
 					return v.s.copilotSession() != left && c.ended(v.s) == nil

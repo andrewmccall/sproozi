@@ -144,6 +144,11 @@ always blaming the current turn.
 - After a `/resume` inside Copilot, as inside Codex, the stop keeps the
   conversation prompted last until the person prompts in the one they went back
   to.
+- Copilot dates a prompt queued during a turn when it delivers it. One queued in
+  a conversation the person then left can make a stop keep that conversation
+  instead of the newer one. The journal looks the same if the person went back
+  and queued it there, when keeping that one is right. This is a known limit of
+  0.4.0.
 - If Copilot exits by itself, a session that a `copilot` run by the agent left
   behind during the last turn can be taken for the person's: its marks are gone,
   and it has the later prompt.
@@ -159,6 +164,12 @@ always blaming the current turn.
 
 Revisit if a client offers a supported way to ask which conversation is open and
 whether it is idle, or if people need more than the last conversation kept.
+
+After 0.4.0, revisit the assumption itself. Choosing the current conversation
+from the journals has gone wrong three times: a turn that ended late, Copilot's
+own prompts and a queued prompt. A stop should keep every conversation that was
+open in the visit, so a wrong guess decides only which one opens first and
+nothing is lost. That reverses the alternative rejected above.
 
 Evidence: `TestStockClientsStopAfterAnyCommand` types each command into the
 installed clients of the agent image, with and without another prompt, stops,

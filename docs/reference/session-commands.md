@@ -286,6 +286,11 @@ conversation you prompted last is kept. In Copilot, a turn or command still
 running in a session you left with `/new` or `/fork` holds the stop too, and so
 does a turn in another conversation open on the same Codex.
 
+If you queue a prompt in a Copilot conversation and then leave it with `/new` or
+`/fork`, a stop can keep that conversation instead of the newer one. Let the
+queued prompt run before you leave, or prompt again in the new conversation after
+it has run.
+
 Close any dialog in Claude Code, such as the one `/model` or `/status` opens,
 before you stop. An open one hides whether a command still runs, so the stop
 waits and says so. Input is paused by then, so the ways on are to keep waiting or
