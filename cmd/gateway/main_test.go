@@ -492,7 +492,8 @@ func TestProfileDestinationsWithoutARouteAreLoggedAtStartup(t *testing.T) {
 			t.Errorf("startup log %q does not name %s", logged.String(), want)
 		}
 	}
-	cfg.mcpRegistry, err = mcpgateway.LoadRegistry([]byte(`{"servers":{"docs":{"url":"https://mcp.example/mcp"}}}`), testutil.PrivateDir(t))
+	cfg.mcpRegistry, err = mcpgateway.LoadRegistry(
+		[]byte(`{"servers":{"docs":{"url":"https://mcp.example/mcp"}}}`), testutil.PrivateDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

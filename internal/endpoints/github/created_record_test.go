@@ -121,8 +121,12 @@ func TestAReadBackThatFailsIsRecordedAsUnverified(t *testing.T) {
 		"unreachable": func(*http.Request) (*http.Response, error) { return nil, errors.New("dial failed") },
 		"unreadable":  status(http.StatusOK, `{`),
 		"unanswered": func(r *http.Request) (*http.Response, error) {
-			<-r.Context().Done()
-			return nil, r.Context().Err()
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(time.Hour):
+				return status(http.StatusNotFound, `{"message":"Not Found"}`)(r)
+			}
 		},
 	}
 	for name, tc := range createCases(t) {
