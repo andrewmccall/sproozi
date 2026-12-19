@@ -39,6 +39,10 @@ type nativeAdapter struct {
 	// completion, optional, reports lifecycle diagnostics when the harness
 	// has them.
 	completion func(s *server) *harness.NativeCompletion
+	// dialog is what only the person can end and a stop begun now would wait
+	// for, with their input paused, or empty. Nil for a harness whose dialogs
+	// hold no stop.
+	dialog func(s *server) string
 	// finish ends the process once its turn ended.
 	finish func(n *nativepty.Supervisor, ctx context.Context) (nativepty.Exit, error)
 	// quits: finish asks the harness to quit rather than killing it.
@@ -83,6 +87,7 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 		turnless:   (*server).claudeTurnless,
 		waiting:    (*server).claudeWaiting,
 		completion: (*server).claudeCompletion,
+		dialog:     (*server).claudeDialog,
 		// Claude Code's hooks report each prompt, tool and stop.
 		observesHooks: true,
 		// The turn was observed to end; the supervisor stops Claude itself.
@@ -100,6 +105,7 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 		observe:      (*server).observeCopilotTurn,
 		turnless:     (*server).copilotTurnless,
 		waiting:      (*server).copilotWaiting,
+		dialog:       (*server).copilotDialog,
 		namesSession: true,
 		// The journal proved the turn's end; the supervisor stops Copilot itself.
 		finish: (*nativepty.Supervisor).Stop,

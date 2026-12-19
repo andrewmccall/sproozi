@@ -292,6 +292,48 @@ func TestClaudeStopWhenItsStatusRecordDoesNotSay(t *testing.T) {
 	}
 }
 
+// Before a stop pauses input, the supervisor reports a dialog that would hold
+// it. It reports none that a stop gets past, and none for a task, which no
+// person answers.
+func TestClaudeReportsADialogThatWouldHoldAStop(t *testing.T) {
+	inactive := false
+	finished := []claudeHook{{Event: claudeStop, StopActive: &inactive}}
+	for name, tc := range map[string]struct {
+		status      string
+		hooks       []claudeHook
+		typed, task bool
+		want        bool
+	}{
+		"menu opened after a turn": {status: claudeStatusWaiting, hooks: finished, typed: true, want: true},
+		"question during a turn":   {status: claudeStatusWaiting, want: true},
+		"prompt over a tool":       {status: claudeStatusWaiting, hooks: []claudeHook{claudeBashStarted}, want: true},
+		"nothing typed since":      {status: claudeStatusWaiting, hooks: finished},
+		"menu closed":              {status: claudeStatusIdle, hooks: finished, typed: true},
+		"turn running, no dialog":  {status: claudeStatusBusy, typed: true},
+		"a word this doesn't know": {status: "napping", hooks: finished, typed: true},
+		"task with an open dialog": {status: claudeStatusWaiting, typed: true, task: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, status := claudeVisit(t, "interrupted-then-completed", tc.hooks...)
+			status(tc.status, 30*time.Second)
+			s.lastInputAt = s.claude.lastPrompt
+			if tc.typed {
+				s.lastInputAt = s.lastInputAt.Add(10 * time.Second)
+			}
+			if tc.task {
+				s.config.Task = recordedTask
+			}
+			r := s.status()
+			if r.State != harness.NativeActive || (r.Waiting != "") != tc.want {
+				t.Fatalf("status: %+v", r)
+			}
+			if tc.want && (!strings.Contains(r.Waiting, "dialog") || harness.NativeWaiting(r.Waiting) != r.Waiting) {
+				t.Fatalf("the reason does not reach the person: %q", r.Waiting)
+			}
+		})
+	}
+}
+
 // appendClaudeRows adds rows to a conversation's transcript, which was last
 // written a minute ago.
 func appendClaudeRows(t *testing.T, id, rows string) {

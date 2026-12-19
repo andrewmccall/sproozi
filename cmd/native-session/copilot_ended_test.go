@@ -112,6 +112,30 @@ func TestCopilotStopWaitsForARunningTurn(t *testing.T) {
 	}
 }
 
+// Copilot's question to the person would hold a stop, which pauses the input
+// that answers it, so the supervisor reports it first. Another tool's call
+// holds a stop only until it ends.
+func TestCopilotReportsAQuestionThatWouldHoldAStop(t *testing.T) {
+	call := func(tool string) string {
+		return copilotEndedJournal(t, "interrupted-then-completed") +
+			`{"type":"tool.execution_start","data":{"toolCallId":"asked","toolName":"` + tool + `"}}` + "\n"
+	}
+	answered := call("ask_user") + `{"type":"tool.execution_complete","data":{"toolCallId":"asked"}}` + "\n"
+	for name, tc := range map[string]struct {
+		rows string
+		want bool
+	}{"question": {call("ask_user"), true}, "answered": {answered, false}, "command": {call("bash"), false}} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := copilotVisit(t, tc.rows, time.Minute)
+			r := s.status()
+			if r.State != harness.NativeActive || (r.Waiting != "") != tc.want ||
+				strings.Contains(r.Waiting, "question") != tc.want {
+				t.Fatalf("status: %+v", r)
+			}
+		})
+	}
+}
+
 // Copilot submits a prompt queued during a turn just after that turn ends.
 // The stop waits for the queued turn too.
 func TestCopilotStopWaitsForAPromptQueuedBehindTheEndedTurn(t *testing.T) {

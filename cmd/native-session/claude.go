@@ -171,6 +171,18 @@ func (s *server) claudeWaiting() string {
 	return "Claude Code's transcript to settle"
 }
 
+// claudeDialog is the open dialog a stop would wait for. Claude Code's record
+// then doesn't say whether anything runs behind it, so a stop can end only if
+// nothing was typed since the last prompt and the hooks show nothing running.
+func (s *server) claudeDialog() string {
+	v := s.claudeView()
+	running := v.lifecycle.turn == turnRunning || len(v.lifecycle.pending) != 0
+	if v.record.Status != claudeStatusWaiting || !v.typed && !running {
+		return ""
+	}
+	return "an open Claude Code dialog, such as the one /model opens, to be closed"
+}
+
 func (s *server) claudeHook(h *claudeHook) response {
 	s.mu.Lock()
 	defer s.mu.Unlock()

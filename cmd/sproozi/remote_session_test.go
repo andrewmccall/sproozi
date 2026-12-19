@@ -497,6 +497,18 @@ func TestRemoteResumeUsesANewOperation(t *testing.T) {
 	}
 }
 
+// A stop refused for an open dialog names the attach that closes it, and no
+// operation to repeat, as nothing began.
+func TestRemoteStopRefusedForAnOpenDialogNamesTheAttach(t *testing.T) {
+	f := serveFakeExecutor(t, interactiveView("active"))
+	f.reply("stop", answerStatus(http.StatusConflict, `{"error":"dialog_open"}`))
+	code, _, errOut := runCLI("stop", remoteTestID, "--cluster")
+	if code != 1 || !strings.Contains(errOut, `attach with "sproozi attach 4215d7d1 --cluster"`) ||
+		strings.Contains(errOut, "--operation") {
+		t.Fatalf("refused stop exited %d: %s", code, errOut)
+	}
+}
+
 // A cancel the cluster refused has a known outcome, so it gets no retry hint;
 // an unknown outcome's hint checks the same cluster, not this machine.
 func TestRemoteCancelRetriesOnlyAnUnknownOutcomeOnTheSameCluster(t *testing.T) {

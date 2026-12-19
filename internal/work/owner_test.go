@@ -83,6 +83,8 @@ type fixturePlacement struct {
 	// their stop reports.
 	exited map[string]bool
 	exit   *session.Exit
+	// dialog is what OpenDialog reports.
+	dialog string
 	// exitChecks counts the exit sweep's calls of Exited.
 	exitChecks int
 	// attached receives each attachment's input frames.
@@ -98,6 +100,12 @@ func (p *fixturePlacement) Exited(_ context.Context, l session.Launch, i session
 	p.exitChecks++
 	v, ok := p.visits[l.AllocationID]
 	return ok && v.state == session.PlacementActive && v.incarnation == i && p.exited[l.AllocationID], nil
+}
+
+func (p *fixturePlacement) OpenDialog(context.Context, session.Launch, session.Incarnation) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.dialog, nil
 }
 
 // Attach copies the attachment's frames to its output, as an echoing

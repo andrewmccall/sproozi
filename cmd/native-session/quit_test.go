@@ -13,7 +13,7 @@ import (
 
 // ignoresQuit is a harness that never reads its terminal, so it ignores the
 // quit typed into it, as one showing a modal prompt or hung would.
-const ignoresQuit = "while :; do sleep 1; done"
+const ignoresQuit = "stty -isig; echo ready; while :; do sleep 1; done"
 
 const completedTurnID = "turn-1"
 

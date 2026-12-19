@@ -96,6 +96,12 @@ func (o *Owner) stop(ctx context.Context, id, operation string) (View, error) {
 	o.interleaveAt(stepStopBound, id)
 	_, err = o.config.Coordinator.Finalize(ctx, execution, operation)
 	switch {
+	case errors.Is(err, harness.ErrNativeDialogOpen):
+		// Nothing began, so the operation is free again.
+		if err = o.unbind(id, operation); err != nil {
+			return View{}, err
+		}
+		return View{}, &profile.Rejection{Code: profile.CodeDialogOpen}
 	case errors.Is(err, harness.ErrNativeTurnPending):
 		o.setProblem(id, pendingProblem(err))
 		return o.Info(ctx, id)
@@ -146,6 +152,18 @@ func (o *Owner) bindStop(r *record, operation string) (string, error) {
 	}
 	r.Operations[operation] = boundOperation{Action: actionStop, Execution: r.Current}
 	return r.Current, o.save(*r)
+}
+
+// unbind forgets a bound operation that began nothing.
+func (o *Owner) unbind(id, operation string) error {
+	unlock := o.jobs.Lock(id)
+	defer unlock()
+	r, err := o.read(id)
+	if err != nil {
+		return err
+	}
+	delete(r.Operations, operation)
+	return o.save(r)
 }
 
 // setProblem records the owner's latest problem with the session, or clears it.

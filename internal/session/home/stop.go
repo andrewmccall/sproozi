@@ -74,7 +74,7 @@ func (s *Service) Stop(ctx context.Context, id, operation string) (Status, error
 	}
 	execution, err := s.coordinator.Finalize(ctx, r.Current, operation)
 	if err != nil {
-		return Status{}, err
+		return Status{}, s.unbindRefused(r.ID, operation, err)
 	}
 	if err = s.retire(&r, execution); err != nil {
 		return Status{}, err

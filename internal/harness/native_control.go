@@ -63,7 +63,9 @@ type NativeReply struct {
 	Turnless bool `json:"turnless,omitempty"`
 	// Waiting says, while a graceful stop waits for the native turn, what it
 	// waits for. A quiesce reply with it stopped waiting without stopping the
-	// harness, which keeps running with input gated.
+	// harness, which keeps running with input gated. An active status reply
+	// carries it when a stop begun now would wait for the person, whose input
+	// the stop itself pauses: an open dialog, or the agent's question.
 	Waiting string `json:"waiting,omitempty"`
 }
 
@@ -97,6 +99,22 @@ func (e *NativeTurnPending) Error() string {
 
 // Is makes errors.Is(err, ErrNativeTurnPending) hold.
 func (e *NativeTurnPending) Is(target error) bool { return target == ErrNativeTurnPending }
+
+// ErrNativeDialogOpen refuses a stop before it begins, because only the person
+// can end what it would wait for and the stop would pause their input. Nothing
+// changed: the session runs on and still takes input.
+var ErrNativeDialogOpen = errors.New("the stop was not started")
+
+// NativeDialogOpen is ErrNativeDialogOpen naming what the stop would wait for,
+// such as "an open Claude Code dialog to be closed".
+type NativeDialogOpen struct{ Waiting string }
+
+func (e *NativeDialogOpen) Error() string {
+	return fmt.Sprintf("%v: it would wait for %s", ErrNativeDialogOpen, e.Waiting)
+}
+
+// Is makes errors.Is(err, ErrNativeDialogOpen) hold.
+func (e *NativeDialogOpen) Is(target error) bool { return target == ErrNativeDialogOpen }
 
 // nativeWaitingMax bounds what a reply says a stop waits for.
 const nativeWaitingMax = 160
@@ -188,6 +206,18 @@ type NativeControl func(context.Context, NativeOp) ([]byte, error)
 // native turn may still have completed; only a backend's physical observation
 // of the stopped writer can resolve it, and Claude never accepts that shortcut.
 var ErrQuiesceUnacknowledged = errors.New("native quiesce reply unavailable")
+
+// NativeDialog asks the supervisor of a running visit what only its person can
+// end and a stop begun now would wait for. It is empty when there is nothing,
+// and for a supervisor that doesn't say.
+func NativeDialog(ctx context.Context, control NativeControl) (string, error) {
+	output, err := control(ctx, NativeStatus)
+	if err != nil {
+		return "", err
+	}
+	status, err := decodeNativeReply(output, NativeStatus, NativeActive)
+	return status.Waiting, err
+}
 
 // QuiesceNative is the shared graceful handoff: gate new input, wait for the
 // conversation the stop keeps and bind it when it is not thread, then stop the

@@ -143,7 +143,7 @@ func TestActivationDoesNotWaitForALockedLoginStore(t *testing.T) {
 // when asked, so its refreshed login is one the stop would save.
 func TestStopCompletesWhileTheLoginStoreIsLocked(t *testing.T) {
 	completedCodexTurn(t)
-	s, _ := stopping(t, harness.NativeCodex, "read -r line; exit 0", time.Time{})
+	s, _ := stopping(t, harness.NativeCodex, "stty -isig; echo ready; read -r line; exit 0", time.Time{})
 	s.login = running(t)
 	write(t, s.login.native, refreshedR3)
 	lockedByPeer(t, s.login.stored)

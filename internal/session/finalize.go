@@ -3,7 +3,35 @@ package session
 import (
 	"context"
 	"errors"
+	"time"
+
+	"github.com/andrewmccall/sproozi/internal/harness"
 )
+
+// dialogWait bounds the question a stop asks before it begins.
+const dialogWait = 10 * time.Second
+
+// refuseDialog refuses to begin a stop of r's active visit that would wait for
+// the person, whose input the stop pauses. The caller has recorded nothing
+// yet, so a refusal leaves the session as it was. The answer comes from the
+// sandbox and may be missing: the stop then goes on, and a deadline that has
+// passed or a cancellation never asks.
+func (c *Coordinator) refuseDialog(ctx context.Context, r Record) error {
+	if r.Active == nil || c.PastDeadline(r) {
+		return nil
+	}
+	p, _ := c.placement(r.Active.Launch.Placement)
+	observer, ok := p.(DialogObserver)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, dialogWait)
+	defer cancel()
+	if waiting, err := observer.OpenDialog(ctx, r.Active.Launch, r.Active.Incarnation); err == nil && waiting != "" {
+		return &harness.NativeDialogOpen{Waiting: harness.NativeWaiting(waiting)}
+	}
+	return nil
+}
 
 // Finalize retains an actual stopped writer, sealed usage and checkpoint without
 // activating a destination. Its durable operation uses the ordinary stop/recovery
@@ -69,6 +97,9 @@ func (c *Coordinator) Finalize(ctx context.Context, id, operationID string) (Rec
 	}
 	if len(r.Operations) >= maxOperations {
 		return r, errors.New("session: operation retention limit reached")
+	}
+	if err = c.refuseDialog(ctx, r); err != nil {
+		return r, err
 	}
 	r.Operations = append(r.Operations, Operation{ID: operationID, Finalize: true, Stage: stageStop})
 	r.PendingOperation = operationID
