@@ -97,6 +97,7 @@ access is not a supported path.
 
 - each run has a dedicated ServiceAccount and gateway-audience token; the gateway must bind namespace, name, and UID to the active run
 - `github.pull_request` should be paired with GitHub branch protection or rulesets; the proxy should not be treated as a generic protected-branch engine
+- `github.pull_request` can run agent-written code in the repository's CI; see [Treat agent branches as untrusted in CI](security-hardening.md#treat-agent-branches-as-untrusted-in-ci)
 - `model.inference` reservations survive gateway restarts, but output-only admission estimates can undercount total consumption; token and cost limits are not hard spending ceilings
 - for operator compensating controls, see [Security hardening](security-hardening.md)
 
