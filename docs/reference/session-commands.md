@@ -387,8 +387,10 @@ N; see "sproozi status ID", then "sproozi resume ID" to continue it or
 "sproozi rm ID" to remove it`. Code 0 leaves it `retained`. Codex keeps the
 conversation of a completed turn it reported before exiting; otherwise, or
 when the capture helper refuses it, as for a turn it left unfinished, the
-session keeps its previous checkpoint, or the workspace it started from, and
-the service logs `Discarded the captured state of stopped visit …`. A capture
+session keeps its previous checkpoint, or the workspace it started from. After
+such a refusal `stop` and `status` print `Lost       its work since it last
+started: the conversation could not be saved`, the JSON `exit` has `lost` set to
+`all`, and the service logs `Discarded the captured state of stopped visit …`. A capture
 that fails for any other reason fails the stop; `sproozi stop ID` tries
 again, and `sproozi cancel ID` ends a stop that cannot finish
 ([what a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps)).

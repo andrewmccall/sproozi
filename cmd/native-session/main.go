@@ -545,6 +545,9 @@ func (s *server) reportExit(n *nativepty.Supervisor, cause harness.NativeExitCau
 	// The person may have moved to another conversation before the exit.
 	if id, _, err := s.observeNativeTurn(); err == nil {
 		report.Thread = id
+	} else if unsaved, ok := errors.AsType[unsavedConversation](err); ok && unsaved.thread != "" {
+		// The placement tries to save it, or else records that it is lost.
+		report.Thread = unsaved.thread
 	}
 	data, err := json.Marshal(report)
 	if err == nil {

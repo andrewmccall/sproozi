@@ -939,6 +939,11 @@ func (p *Placement) keep(ctx context.Context, local retained, r registry.Record,
 		p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s it started from: %v",
 			local.Launch.AllocationID, local.Launch.ExecutionID, map[session.Kept]string{session.KeptInput: "checkpoint",
 				session.KeptWorkspace: "workspace"}[onFailure], err)
+		// Only an exited visit falls back.
+		local.Exited.Lost = session.LostAll
+		if err = p.save(local, &r); err != nil {
+			return local, err
+		}
 		keep = onFailure
 	}
 	if keep == session.KeptInput {

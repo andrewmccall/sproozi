@@ -80,7 +80,7 @@ func endedVisit(l Launch) Visit {
 	}
 	return Visit{
 		Exit: &Exit{Code: math.MinInt, Output: strings.Repeat("<", ExitOutputMax), Deadline: true,
-			Cause: harness.NativeExitTerminated},
+			Cause: harness.NativeExitTerminated, Lost: LostAll},
 		CheckpointDigest: "sha256:" + strings.Repeat("0", 64), ActualStopped: true,
 		Launch: l, Incarnation: incarnation, Receipt: &Receipt{Launch: l, Incarnation: incarnation, Usage: usage},
 	}

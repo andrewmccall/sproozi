@@ -93,7 +93,7 @@ A conversation with no turn yet, as straight after `/clear`, has nothing to
 keep, so the one used before it is kept. Otherwise the checkpoint holds only the
 conversation it names. A Codex fork stores only what came after it, so its
 checkpoint also carries the rollouts it continues (`Bases`), each under the same
-path, size and identity rules.
+path and identity rules. The checkpoint's size bounds them together.
 
 Codex also starts another rollout when the person goes back in a conversation
 (Esc twice, or the same from another device). The new one keeps the thread's ID,
@@ -106,6 +106,18 @@ back to the start and prompted nothing, the new rollout holds nothing, and the
 conversation is kept as it was before. Corrected 2026-12-19: this first took a
 thread to have one rollout and didn't recognise the second name, so a stop kept
 the conversation as it was before the person went back and lost what followed.
+
+Each time the person goes back adds a rollout to the chain, and a resumed
+session carries the chain on. So no count bounds ordinary use. Codex starts each
+rollout with its instructions, about 28 KiB, and the size limit comes first.
+4,096 rollouts bound a home of tiny ones, whose restore writes and syncs each
+file. Corrected 2026-12-19: the bound was 64, which a person can reach.
+
+A conversation that can't be saved, because it is too large or its files are
+damaged, holds a stop with that reason, not as a running turn. When the agent
+then ends, the session keeps what it started from
+([ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md)), and its exit
+says that the work since is lost.
 
 **The execution's harness conversation ID can change, at a stop only.** The
 supervisor names the conversation once nothing runs in it and input is gated.

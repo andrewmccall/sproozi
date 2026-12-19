@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io/fs"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -61,6 +62,13 @@ func (s *server) codexWaiting() string {
 		}
 		if errors.Is(err, harness.ErrCodexThreads) {
 			return "Codex, whose home holds more threads than a stop can check"
+		}
+		if errors.Is(err, harness.ErrCodexTooLarge) {
+			return "Codex, whose conversation is larger than a stop can save"
+		}
+		// Before the first turn there are no files.
+		if errors.Is(err, harness.ErrStateRefused) && !errors.Is(err, fs.ErrNotExist) {
+			return "Codex, whose conversation files are damaged"
 		}
 		if err == nil {
 			if _, _, err = harness.EndedCodexTurn(state, c.RolloutMaxBytes); err == nil {
