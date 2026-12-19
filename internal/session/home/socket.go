@@ -415,13 +415,14 @@ func needsRecovery(err error, id, continueWith string) error {
 	switch {
 	case errors.Is(err, harness.ErrNativeTurnPending):
 		return rejectedError(fmt.Sprintf("%v; the session keeps running with its terminal input paused: run "+
-			"\"sproozi %s %s\" to keep waiting, or \"sproozi cancel %s\" to force-stop it", err, continueWith, id, id))
+			"\"sproozi %s %s\" to keep waiting, or \"sproozi cancel %s\" to force-stop and discard it",
+			err, continueWith, id, id))
 	case errors.Is(err, session.ErrStopPending):
 		return rejectedError(fmt.Sprintf("session %s is still stopping; run \"sproozi stop %s\" to keep waiting, "+
-			"or \"sproozi cancel %s\" to force-stop it", id, id, id))
+			"or \"sproozi cancel %s\" to force-stop and discard it", id, id, id))
 	case errors.Is(err, session.ErrRecoveryRequired):
 		return rejectedError(fmt.Sprintf("%v; run \"sproozi recover %s\" to finish it, or \"sproozi cancel %s\" "+
-			"to stop it now", err, id, id))
+			"to stop and discard it now", err, id, id))
 	case errors.Is(err, session.ErrCancellationUnfinished):
 		return rejectedError(fmt.Sprintf("%v; run \"sproozi recover %s\" to finish the cancellation", err, id))
 	case errors.Is(err, session.ErrSessionCancelled):

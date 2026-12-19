@@ -248,11 +248,11 @@ reply to the agent's last query, so none of it reaches your shell.
 
 `stop` and `move` wait for the agent's current turn. After 30 seconds they
 print `Waiting for the agent's current turn in session ID to finish; run
-"sproozi cancel ID" in another terminal to stop it now instead.` After about
-two minutes without a finished turn they fail with, for example, `the stop is
+"sproozi cancel ID" in another terminal to stop it now instead, which discards
+the session.` After about two minutes without a finished turn they fail with, for example, `the stop is
 still waiting for the current Claude Code turn to finish; the session keeps
 running with its terminal input paused: run "sproozi stop ID" to keep waiting,
-or "sproozi cancel ID" to force-stop it` (a stuck `move` names `sproozi
+or "sproozi cancel ID" to force-stop and discard it` (a stuck `move` names `sproozi
 recover ID` instead). The session stays `stopping`, on this machine and on a
 remote executor alike. Running `stop` again, with
 any operation, continues the same stop, and `recover`, `attach` and `resume`
@@ -261,14 +261,18 @@ conversation yet stops within a few seconds; `resume` then starts a new
 conversation from the workspace it started from. A resumed session stopped
 without a new prompt stops at once and keeps its conversation.
 
-A Codex turn that ended without completing does not hold a stop: one that
-failed on a provider error, a rejected key or a spent allowance, one you
-interrupted with Esc, or a `!` shell command. `stop` keeps the workspace and
-the whole conversation, and `resume` continues it, with a new allowance. Claude
-Code and Copilot still need a completed turn after an earlier one: if their
-last turn failed or was interrupted, let one turn complete before you run
-`stop`, because the stop pauses input and then waits. `cancel` is the only way
-to end a stop that waits for such a turn, and it discards the session.
+A turn that ended without completing does not hold a stop: one that failed on a
+provider error, a rejected key or a spent allowance, one you interrupted with
+Esc, or a Codex `!` shell command. `stop` keeps the workspace and the whole
+conversation, and `resume` continues it, with a new allowance. Copilot takes a
+prompt you interrupted before any reply back out of the conversation. While
+the agent is still retrying a failed model call its turn is running, so `stop`
+waits: Claude Code repeats a refused call up to ten times, which takes about
+three minutes, and Copilot up to five, about one. Press Esc first to stop
+sooner. A first visit of Claude Code or Copilot whose only turns failed, or for
+Copilot were interrupted, has no conversation to keep.
+
+`cancel` ends a stop that still waits, and it discards the session.
 
 A stop keeps the workspace except the entries its checkpoint cannot hold,
 which it leaves out rather than failing: a symbolic link the agent made, a
@@ -400,11 +404,11 @@ session's current execution instead of the session gets the same reply:
 | `importing` | `resume`, `attach`, `stop`, `move`, `recover`, `cancel` | `session ID is still being pulled; finish with "sproozi pull ID" first` |
 | `retained` | `attach`, `move`, `recover`, `cancel` | `session ID is retained (stopped, with its work kept); "sproozi resume ID" continues it` |
 | `failed` | `attach`, `move`, `recover`, `cancel` | `session ID stopped because its agent exited with code N; see "sproozi status ID", then "sproozi resume ID" to continue it or "sproozi rm ID" to remove it` |
-| `preparing` or `activating` | `resume`, `attach`, `rm` | `session ID is still starting or moving; run "sproozi recover ID" to finish that first, or "sproozi cancel ID" to stop it now` |
+| `preparing` or `activating` | `resume`, `attach`, `rm` | `session ID is still starting or moving; run "sproozi recover ID" to finish that first, or "sproozi cancel ID" to stop and discard it now` |
 | `preparing` or `activating` after its deadline | `attach`, `rm` | `session ID reached its deadline before it started; "sproozi resume ID" ends that start and continues the session with a new deadline, or, if the placement cannot show that nothing runs there, "sproozi cancel ID" records the cancellation and finishes it once the placement can show that` |
-| `active` | `resume`, `rm` | `session ID is running; attach to it with "sproozi attach ID", stop it with "sproozi stop ID", or force-stop it with "sproozi cancel ID"` |
-| `stopping`, `unknown-stop` or `unknown-usage`, of a stop | `resume`, `attach`, `rm` | `session ID is still stopping; run "sproozi stop ID" to finish, or "sproozi cancel ID" to force-stop it` |
-| the same, of a move | `resume`, `attach`, `rm` | `session ID is still stopping to move; run "sproozi recover ID" to finish the move, or "sproozi cancel ID" to force-stop it` |
+| `active` | `resume`, `rm` | `session ID is running; attach to it with "sproozi attach ID", stop it with "sproozi stop ID", or force-stop and discard it with "sproozi cancel ID"` |
+| `stopping`, `unknown-stop` or `unknown-usage`, of a stop | `resume`, `attach`, `rm` | `session ID is still stopping; run "sproozi stop ID" to finish, or "sproozi cancel ID" to force-stop and discard it` |
+| the same, of a move | `resume`, `attach`, `rm` | `session ID is still stopping to move; run "sproozi recover ID" to finish the move, or "sproozi cancel ID" to force-stop and discard it` |
 | `cancelling`, or `unknown-stop` or `unknown-usage` of a cancellation | `resume`, `attach`, `rm` | `session ID is being cancelled; run "sproozi recover ID" to finish the cancellation, then "sproozi rm ID" to remove it` |
 | `cancelled` | `resume`, `attach`, `stop` | `session ID was cancelled, so it cannot be stopped or resumed; remove it with "sproozi rm ID", and start new work with "sproozi run"` |
 
@@ -466,14 +470,14 @@ hint. `ID` is the session and `OP` an operation.
 
 | Reply | Cause | Run |
 | --- | --- | --- |
-| `session: previous KIND requires recovery; run "sproozi recover ID" to finish it, or "sproozi cancel ID" to stop it now` | A `move` or `stop` while an earlier `start`, `resume` or `move` is unfinished, before its deadline. After the deadline, `stop` and `move` end it instead. | `sproozi recover ID`, or `sproozi cancel ID`. |
+| `session: previous KIND requires recovery; run "sproozi recover ID" to finish it, or "sproozi cancel ID" to stop and discard it now` | A `move` or `stop` while an earlier `start`, `resume` or `move` is unfinished, before its deadline. After the deadline, `stop` and `move` end it instead. | `sproozi recover ID`, or `sproozi cancel ID`. |
 | `session ID reached its deadline before it started, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID", which gives it a new deadline` | `recover`, `move`, or a retried `run` or `resume`, of a session whose start or move its deadline passed. The command ended it, and the session is `retained`. | `sproozi resume ID`. |
 | `session ID can never start at its destination: its allowance is spent, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID"` | A `move` whose stop used up the session's allowance of any capability. The move stopped the agent and kept its work, and the session is `retained`. | `sproozi resume ID`, which gives it a fresh allowance. |
 | `session: the execution's journal has no room for another visit; run "sproozi stop" and then "sproozi resume" for the session, which continues it in a new execution with its own journal` | A `move` of a session moved so many times that its execution's journal, at most 1 MiB, could not also keep the move and the stop or cancellation that may follow it: about 400 moves with one allowance, fewer with more allowances or with harness arguments. Nothing was recorded, and the session keeps running. | `sproozi stop ID`, then `sproozi resume ID`. |
 | `session: the execution's journal has no room for another visit; start it with fewer or shorter harness arguments` | A `run` or `resume` whose harness arguments are so large that the execution's journal could not keep its first visit and that visit's stop. Nothing was recorded. | The command again with fewer or shorter agent arguments. |
 | `session: journal exceeds bound` | A command on a session an earlier release moved to its journal's bound, whose stop, or the move that crossed the bound, could not be written. `stop` and `move` after such a move reply that the previous move requires recovery. | If `sproozi status ID` shows it `preparing`, `sproozi cancel ID` ends it, then `sproozi rm ID` removes it; it cannot be resumed. In another state no command of this release ends it. |
 | `session ID reached its deadline before it started, but the placement has not shown that nothing runs at the destination: WHAT; repeat the command once Docker or the cluster is reachable to end the start with the work kept, or run "sproozi cancel ID", which records the cancellation now and finishes it once the placement can show that nothing runs there` | `resume`, `recover`, `stop` or `move` of such a session while Docker or the cluster cannot show that no agent runs there. Nothing was recorded. | The same command once it is reachable, or `sproozi cancel ID`, then `sproozi recover ID` until it finishes. |
-| `session ID is still stopping; run "sproozi stop ID" to keep waiting, or "sproozi cancel ID" to force-stop it` | A `move` while a stop is unfinished. | `sproozi stop ID`, or `sproozi cancel ID`. |
+| `session ID is still stopping; run "sproozi stop ID" to keep waiting, or "sproozi cancel ID" to force-stop and discard it` | A `move` while a stop is unfinished. | `sproozi stop ID`, or `sproozi cancel ID`. |
 | `session: cancellation unfinished; run "sproozi recover ID" to finish the cancellation` | A `move` or `stop` while a cancellation hasn't yet proved the agent stopped and its usage settled. | `sproozi recover ID`. |
 | `session: the writer stopped, but its usage is not finalized yet; recover again once the placement can finalize it` | `recover` of a cancellation whose usage could not be settled yet. | `sproozi recover ID` again; the service log has the cause. |
 | `session: the placement has not yet proved the writer stopped; recover again once it is reachable` | `recover` of a cancellation that could not confirm the agent stopped. | Restore Docker or the cluster, then `sproozi recover ID`. |
@@ -619,7 +623,8 @@ the executor's per-attachment bounds of 8 MiB of input and 64 MiB of output.
 `stop ID --remote` waits for the agent's current turn. After 30 seconds, or
 when the executor answers that it still waits, the CLI prints `Waiting for the
 agent's current turn in session ID to finish; run "sproozi cancel ID --remote"
-in another terminal to stop it now instead.` once and asks again with the same
+in another terminal to stop it now instead, which discards the session.` once
+and asks again with the same
 operation, also after a request that timed out or, up to three times in a
 row, a dropped connection, through a new one, until the session stops. More
 drops in a row end the command with a retry hint naming the operation. The executor carries the stop on while the CLI is away

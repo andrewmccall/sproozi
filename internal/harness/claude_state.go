@@ -81,8 +81,8 @@ func ClaudeProjectPath(workspace, threadID string) (string, error) {
 }
 
 // CaptureClaudeState selects exact bounded transcript bytes after the caller
-// has independently stopped every native/workspace writer. It verifies a settled
-// primary chain and resolved foreground Bash tools, not a live turn completion.
+// has independently stopped every native/workspace writer. It verifies the
+// primary chain and resolved foreground Bash tools, not how the last turn ended.
 // A final row the stopped writer did not finish is left out (stoppedJournal).
 func CaptureClaudeState(home, workspace, threadID string, maxBytes int64) (ClaudeState, error) {
 	path, err := ClaudeProjectPath(workspace, threadID)
@@ -110,7 +110,7 @@ func CaptureClaudeState(home, workspace, threadID string, maxBytes int64) (Claud
 		return ClaudeState{}, stateFileError(errors.Join(readErr, closeErr))
 	}
 	state := ClaudeState{ThreadID: threadID, Workspace: workspace, Path: path, Transcript: stoppedJournal(data)}
-	if _, err = ClaudeTranscriptLeaf(state, maxBytes); err != nil {
+	if _, _, err = EndedClaudeTurn(state, maxBytes); err != nil {
 		return ClaudeState{}, refusedState(err)
 	}
 	return state, nil
@@ -131,10 +131,12 @@ func (s ClaudeState) Thread() string { return s.ThreadID }
 // Size is the transcript's length.
 func (s ClaudeState) Size() int { return len(s.Transcript) }
 
-// FinalTurn is ClaudeTranscriptLeaf: Claude Code writes no completion
-// event, so the settled leaf is the candidate turn.
+// FinalTurn is EndedClaudeTurn's row, whether or not its turn completed:
+// Claude Code resumes both. Claude Code writes no row for every end, so only
+// the supervisor's acknowledged stop shows that the turn ended.
 func (s ClaudeState) FinalTurn(maxBytes int64) (string, error) {
-	return ClaudeTranscriptLeaf(s, maxBytes)
+	row, _, err := EndedClaudeTurn(s, maxBytes)
+	return row, err
 }
 
 // Restore is RestoreClaudeState, at the destination workspace's project
@@ -156,7 +158,7 @@ func (s ClaudeState) ValidateContinuity(string, int64) error { return nil }
 // exact native project path. Configuration and approved instructions are supplied
 // independently by the destination. Existing transcripts are never overwritten.
 func RestoreClaudeState(home, workspace string, state ClaudeState, maxBytes int64) error {
-	if _, err := ClaudeTranscriptLeaf(state, maxBytes); err != nil {
+	if _, _, err := EndedClaudeTurn(state, maxBytes); err != nil {
 		return err
 	}
 	path, err := ClaudeProjectPath(workspace, state.ThreadID)
@@ -203,8 +205,13 @@ type claudeRecord struct {
 	RenderedRole string `json:"renderedRole"`
 	DurationMS   *int64 `json:"durationMs"`
 	MessageCount *int   `json:"messageCount"`
-	ToolUseID    string `json:"toolUseID"`
-	ParentTool   string `json:"parentToolUseID"`
+	// Denial is why a tool call has a result without having finished.
+	Denial string `json:"toolDenialKind"`
+	// Aborted marks the part of a reply that had arrived when the user
+	// interrupted it.
+	Aborted    bool   `json:"isAbortedMidStream"`
+	ToolUseID  string `json:"toolUseID"`
+	ParentTool string `json:"parentToolUseID"`
 	// IsMeta marks a row Claude Code adds rather than the user wrote, and
 	// SourceToolUseID names the tool call it belongs to.
 	IsMeta          *bool  `json:"isMeta"`
@@ -254,15 +261,23 @@ type claudeBlock struct {
 // claudeNoContent is the text Claude Code records for a reply with no content.
 const claudeNoContent = "(no content)"
 
-// ClaudeFinalText returns the reply that ends at the selected transcript leaf:
-// the text blocks of that final API message, in order, joined by newlines.
+// ClaudeFinalText returns the reply that ends at the selected transcript leaf,
+// or at the last completed turn's when the final turn did not complete (empty
+// when none did): the text blocks of that final API message, in order, joined by newlines.
 // Claude Code writes each content block of one reply as its own row with the
 // same message ID. A reply Claude recorded as having no content is empty. The
 // text is untrusted workload output, never completion or accounting evidence.
 func ClaudeFinalText(state ClaudeState, maxBytes int64) (string, error) {
-	leaf, err := ClaudeTranscriptLeaf(state, maxBytes)
+	chain, err := readClaudeChain(state, maxBytes)
 	if err != nil {
 		return "", err
+	}
+	leaf := chain.leaf
+	if leaf == "" {
+		leaf = chain.answer
+	}
+	if leaf == "" {
+		return "", nil
 	}
 	type reply struct {
 		message string
@@ -307,29 +322,56 @@ func ClaudeFinalText(state ClaudeState, maxBytes int64) (string, error) {
 	return "", errors.New("claude transcript has no settled final assistant leaf")
 }
 
-// ClaudeTranscriptLeaf returns a candidate settled assistant leaf UUID after
-// validating the selected primary chain and paired supported tools. This is NOT a
-// completed-turn observer: 2.1.27 writes assistant text with stop_reason:null,
-// and native prompt snapshots cannot establish the trusted launch configuration.
-func ClaudeTranscriptLeaf(state ClaudeState, maxBytes int64) (string, error) {
+// EndedClaudeTurn returns the UUID of the transcript's last primary row and
+// whether that row is a candidate completed turn's settled answer. Any other
+// last row, such as a provider error, an interruption or a prompt with no
+// answer, belongs to a turn that did not complete. Claude Code resumes it with
+// the earlier turns, that prompt and its settled tool calls (ADR 0035). A tool
+// call with no result is refused.
+//
+// This is NOT evidence that the turn ended: Claude Code writes no row when the
+// user interrupts it before any output or during an automatic retry, so a
+// turn still running can look the same. The supervisor decides that from the
+// client's own status record. Nor is the answer a completion: 2.1.27 writes
+// assistant text with stop_reason:null, and native prompt snapshots cannot
+// establish the trusted launch configuration.
+func EndedClaudeTurn(state ClaudeState, maxBytes int64) (row string, completed bool, err error) {
+	chain, err := readClaudeChain(state, maxBytes)
+	if err != nil {
+		return "", false, err
+	}
+	if chain.leaf != "" {
+		return chain.leaf, true, nil
+	}
+	return chain.last, false, nil
+}
+
+// errClaudeUnsettled reports a transcript with no message yet, or with a tool
+// call that has no result.
+var errClaudeUnsettled = errors.New("claude transcript has no settled final row")
+
+// readClaudeChain validates the selected primary chain and its paired
+// supported tools.
+func readClaudeChain(state ClaudeState, maxBytes int64) (*claudeChain, error) {
 	path, err := ClaudeProjectPath(state.Workspace, state.ThreadID)
 	if err != nil || path != state.Path || maxBytes <= 0 || len(state.Transcript) == 0 ||
 		int64(len(state.Transcript)) > maxBytes || !bytes.HasSuffix(state.Transcript, []byte{'\n'}) {
-		return "", errors.New("invalid or oversized Claude checkpoint")
+		return nil, errors.New("invalid or oversized Claude checkpoint")
 	}
-	chain := claudeChain{pending: map[string]string{}, tools: map[string]string{}, skills: map[string]string{}, stops: map[string]bool{}, seen: map[string]bool{}}
+	chain := &claudeChain{pending: map[string]string{}, tools: map[string]string{}, skills: map[string]string{},
+		stops: map[string]bool{}, seen: map[string]bool{}}
 	for line := range bytes.SplitSeq(state.Transcript, []byte{'\n'}) {
 		if len(line) == 0 {
 			continue
 		}
 		if err = chain.accept(line, state.ThreadID); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
-	if chain.leaf == "" || len(chain.pending) != 0 {
-		return "", errors.New("claude transcript has no settled final assistant leaf")
+	if chain.last == "" || len(chain.pending) != 0 {
+		return nil, errClaudeUnsettled
 	}
-	return chain.leaf, nil
+	return chain, nil
 }
 
 type claudeChain struct {
@@ -345,6 +387,9 @@ type claudeChain struct {
 	permissions    bool
 	stops, seen    map[string]bool
 	previous, leaf string
+	// last is the last message row; answer is the leaf of the last turn that
+	// Claude Code recorded as finished.
+	last, answer string
 }
 
 func (c *claudeChain) accept(line []byte, id string) error {
@@ -363,11 +408,7 @@ func (c *claudeChain) accept(line []byte, id string) error {
 		return err
 	}
 	if row.Type == "queue-operation" {
-		if row.Operation != "dequeue" {
-			return errors.New("unsupported Claude queue operation")
-		}
-		c.leaf = ""
-		return nil
+		return c.queue(row.Operation)
 	}
 	if err := validateClaudeRecord(row, c.previous, c.seen); err != nil {
 		return err
@@ -387,6 +428,10 @@ func (c *claudeChain) accept(line []byte, id string) error {
 			c.permissions = false
 			row.Attachment.Type = "session_context"
 		}
+		if row.Attachment.Type == "queued_command" {
+			// A prompt queued during the turn joins it.
+			c.leaf = ""
+		}
 		err = validateClaudeAttachment(row)
 	case claudeSystem:
 		switch row.Subtype {
@@ -395,12 +440,16 @@ func (c *claudeChain) accept(line []byte, id string) error {
 				err = errors.New("stop summary has no settled Claude assistant leaf")
 			} else {
 				err = validateClaudeSummary(row, c.stops)
+				c.answer = c.leaf
 			}
 		case "turn_duration":
 			if c.leaf == "" || len(c.pending) != 0 || row.DurationMS == nil || *row.DurationMS < 0 ||
 				row.MessageCount == nil || *row.MessageCount < 0 {
 				err = errors.New("unsupported Claude turn duration")
 			}
+		case "informational":
+			// A notice to the user, such as a cut response that Claude Code
+			// retries. It neither ends nor continues a turn.
 		case "api_error":
 			err = validateClaudeRetry(row, c.pending)
 			c.leaf = ""
@@ -414,6 +463,21 @@ func (c *claudeChain) accept(line []byte, id string) error {
 		return err
 	}
 	c.seen[row.UUID], c.previous = true, row.UUID
+	return nil
+}
+
+// queue accepts a change to the prompts typed while a turn runs. Claude Code
+// starts a dequeued prompt as the next turn, removes one that joined the
+// running turn, and hands them back for editing with popAll.
+func (c *claudeChain) queue(operation string) error {
+	switch operation {
+	case "dequeue":
+		// The prompt's own row follows.
+		c.leaf, c.last = "", ""
+	case "enqueue", "remove", "popAll":
+	default:
+		return errors.New("unsupported Claude queue operation")
+	}
 	return nil
 }
 
@@ -480,7 +544,7 @@ func validateClaudeAttachment(row claudeRecord) error {
 	// skill_listing appears once any plugin skill is loaded, as the Sproozi
 	// integration always loads one.
 	case "environment", "model", "total_tokens_reminder", "session_context", "date", "remote_session_change", "prompt_snapshot",
-		"skill_listing":
+		"skill_listing", "queued_command":
 		return nil
 	default:
 		return errors.New("unsupported Claude context attachment")
@@ -491,7 +555,7 @@ func (c *claudeChain) message(row claudeRecord) error {
 	if err != nil {
 		return err
 	}
-	c.leaf, c.permissions = "", false
+	c.leaf, c.permissions, c.last = "", false, row.UUID
 	if (row.IsMeta != nil && *row.IsMeta) || row.SourceToolUseID != "" || c.loading != "" {
 		return c.skillContent(row, blocks)
 	}
@@ -499,7 +563,9 @@ func (c *claudeChain) message(row claudeRecord) error {
 		if err = c.block(row, block); err != nil {
 			return err
 		}
-		if row.Type == claudeAssistant && block.Type == claudeText && block.Text != "" {
+		// Neither a provider error shown as a reply nor a reply the user cut
+		// short is an answer.
+		if row.Type == claudeAssistant && block.Type == claudeText && block.Text != "" && !row.APIError && !row.Aborted {
 			c.leaf = row.UUID
 		}
 	}
@@ -514,7 +580,7 @@ func validateClaudeRecord(row claudeRecord, previous string, seen map[string]boo
 	toolParent := row.Type == claudeUser && row.SourceTool != "" &&
 		parent == row.SourceTool && seen[parent]
 	message := row.Type == claudeUser || row.Type == claudeAssistant
-	if (message && row.Message.Role != row.Type) || row.APIError ||
+	if (message && row.Message.Role != row.Type) || (row.APIError && row.Type != claudeAssistant) ||
 		row.Version == "" || row.Sidechain == nil || *row.Sidechain ||
 		!claudeSessionID.MatchString(row.UUID) || seen[row.UUID] || (parent != previous && !toolParent) ||
 		(!posixpath.IsAbs(row.Cwd) && !filepath.IsAbs(row.Cwd)) || (previous == "" && row.Type != claudeUser) {
@@ -618,8 +684,8 @@ func claudeContent(row claudeRecord) ([]claudeBlock, error) {
 	return blocks, nil
 }
 
-// claudeInterrupted marks a tool call the user interrupted; an interrupted
-// turn is outside the supported lifecycle.
+// claudeInterrupted marks a tool call the user interrupted. Only the result
+// claudeRejectedResult accepts settles such a call.
 const claudeInterrupted = "[Request interrupted"
 
 // claudeSettledResult reports a supported tool's finished result. A successful
@@ -648,6 +714,14 @@ func claudeSettledResult(name string, block claudeBlock, raw json.RawMessage) bo
 		return true
 	}
 	return false
+}
+
+// claudeRejectedResult reports the result Claude Code records for a tool call
+// the user interrupted with Esc: the call is over, without its output.
+func claudeRejectedResult(row claudeRecord, block claudeBlock) bool {
+	var text string
+	return block.IsError && row.Denial == "user-rejected" &&
+		json.Unmarshal(row.ToolResult, &text) == nil && text == "User rejected tool use"
 }
 
 // claudeSkillInput returns the skill a Skill call loads. The captured call
@@ -719,6 +793,10 @@ func (c *claudeChain) block(row claudeRecord, block claudeBlock) error {
 		name := c.tools[block.ToolUseID]
 		if row.Type != claudeUser || c.pending[block.ToolUseID] == "" || row.SourceTool != c.pending[block.ToolUseID] {
 			return errors.New("unmatched or unsupported Claude tool result")
+		}
+		if claudeRejectedResult(row, block) {
+			delete(c.pending, block.ToolUseID)
+			return nil
 		}
 		if name == ClaudeSkill {
 			if !claudeSkillLaunched(c.skills[block.ToolUseID], block, row.ToolResult) {

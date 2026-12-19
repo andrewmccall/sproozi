@@ -87,7 +87,7 @@ func TestClaudeStockTranscriptWithMCPAndFailedToolsSettles(t *testing.T) {
 			"5bfcb40f2d3904d84a4cec82a4d165f07fb62bd772469eb039e8163f280d444b"), "7aa7a0c9-125b-4bbb-8f8b-d098c738684a"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			leaf, err := ClaudeTranscriptLeaf(tc.state, 1<<20)
+			leaf, err := claudeLeaf(tc.state, 1<<20)
 			if err != nil || leaf != tc.leaf {
 				t.Fatalf("stock transcript: leaf=%s error=%v", leaf, err)
 			}
@@ -113,7 +113,7 @@ func TestClaudeRequestRouteThroughTheGatewaySettles(t *testing.T) {
 	state := claudeMCPToolState(t)
 	state.Transcript = bytes.ReplaceAll(state.Transcript, []byte(`"provider":"customEndpoint","credential":"key"`),
 		[]byte(`"provider":"anthropic","credential":"login"`))
-	if leaf, err := ClaudeTranscriptLeaf(state, 1<<20); err != nil || leaf != "f8cdb247-f8dc-47b6-9b41-3abfb9097bf2" {
+	if leaf, err := claudeLeaf(state, 1<<20); err != nil || leaf != "f8cdb247-f8dc-47b6-9b41-3abfb9097bf2" {
 		t.Fatalf("signed-in route: leaf=%s error=%v", leaf, err)
 	}
 }
@@ -163,7 +163,7 @@ func TestClaudeUnsupportedOrUnsettledToolsRejected(t *testing.T) {
 				t.Fatal("negative control did not change the captured fixture")
 			}
 			state.Transcript = changed
-			if _, err := ClaudeTranscriptLeaf(state, 1<<20); err == nil {
+			if _, err := claudeLeaf(state, 1<<20); err == nil {
 				t.Fatal("unsupported or unsettled tool accepted")
 			}
 		})
@@ -172,7 +172,7 @@ func TestClaudeUnsupportedOrUnsettledToolsRejected(t *testing.T) {
 	state := claudeMCPToolState(t)
 	end := bytes.Index(state.Transcript, []byte(`"name":"mcp__fixture__verify"`))
 	state.Transcript = state.Transcript[:end+bytes.IndexByte(state.Transcript[end:], '\n')+1]
-	if _, err := ClaudeTranscriptLeaf(state, 1<<20); err == nil {
+	if _, err := claudeLeaf(state, 1<<20); err == nil {
 		t.Fatal("transcript with an MCP call still running settled")
 	}
 }

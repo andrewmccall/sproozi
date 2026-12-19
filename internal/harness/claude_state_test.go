@@ -209,7 +209,7 @@ func claudeProofState(t *testing.T) ClaudeState {
 
 func TestClaudeActualCapturedTranscriptLeaf(t *testing.T) {
 	state := claudeProofState(t)
-	leaf, err := ClaudeTranscriptLeaf(state, 8192)
+	leaf, err := claudeLeaf(state, 8192)
 	if err != nil || leaf != "96353baf-7fa3-49b3-8eb9-015a41b188c6" {
 		t.Fatalf("actual pinned transcript rejected: leaf=%q, error=%v", leaf, err)
 	}
@@ -288,10 +288,6 @@ func TestClaudeIncompleteForeignOrUnsupportedStateRejected(t *testing.T) {
 			s.Transcript = bytes.ReplaceAll(s.Transcript,
 				[]byte(`"parentUuid":"eef9de82-f31f-4d88-afe9-5c117626c025"`), []byte(`"parentUuid":null`))
 		},
-		"pending provider": func(s *ClaudeState) {
-			i := bytes.LastIndex(s.Transcript[:len(s.Transcript)-1], []byte{'\n'})
-			s.Transcript = s.Transcript[:i+1]
-		},
 		"partial final line": func(s *ClaudeState) { s.Transcript = s.Transcript[:len(s.Transcript)-1] },
 		"unknown record": func(s *ClaudeState) {
 			s.Transcript = bytes.Replace(s.Transcript, []byte(`"type":"queue-operation"`), []byte(`"type":"system"`), 1)
@@ -334,7 +330,7 @@ func TestClaudeIncompleteForeignOrUnsupportedStateRejected(t *testing.T) {
 			}
 		})
 	}
-	if _, err := ClaudeTranscriptLeaf(claudeProofState(t), 32); err == nil {
+	if _, err := claudeLeaf(claudeProofState(t), 32); err == nil {
 		t.Fatal("oversized transcript accepted")
 	}
 }
@@ -412,7 +408,7 @@ func claudeTUIState(t *testing.T) ClaudeState {
 
 func TestClaudeActualTUITranscriptCaptureAndFreshRestore(t *testing.T) {
 	state := claudeTUIState(t)
-	leaf, err := ClaudeTranscriptLeaf(state, 32768)
+	leaf, err := claudeLeaf(state, 32768)
 	if err != nil || leaf != "615526d8-792c-4c8b-bd53-e74739c5f541" {
 		t.Fatalf("actual TUI chain rejected: leaf=%q error=%v", leaf, err)
 	}
@@ -470,7 +466,7 @@ func TestClaudeTUIUnsupportedMetadataAndIncompleteChains(t *testing.T) {
 				t.Fatal("negative control did not change actual fixture")
 			}
 			state.Transcript = []byte(changed)
-			if _, err := ClaudeTranscriptLeaf(state, 32768); err == nil {
+			if _, err := claudeLeaf(state, 32768); err == nil {
 				t.Fatal("unsupported or incomplete TUI chain accepted")
 			}
 		})
@@ -635,7 +631,7 @@ func TestClaudeActualControlledStopFreshHomeResumeLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := ClaudeState{ThreadID: id, Workspace: workspace, Path: path, Transcript: []byte(claudeResumedTUITranscript)}
-	leaf, err := ClaudeTranscriptLeaf(state, 32768)
+	leaf, err := claudeLeaf(state, 32768)
 	if err != nil || leaf != "f85e025f-40ec-4f72-8cae-c80072a5313c" {
 		t.Fatalf("actual resumed leaf=%q error=%v", leaf, err)
 	}
@@ -644,7 +640,7 @@ func TestClaudeActualControlledStopFreshHomeResumeLeaf(t *testing.T) {
 func TestClaudeConversationCanSpanClientVersions(t *testing.T) {
 	state := claudeProofState(t)
 	state.Transcript = bytes.Replace(state.Transcript, []byte(`"version":"2.1.27"`), []byte(`"version":"upstream-default"`), 1)
-	if _, err := ClaudeTranscriptLeaf(state, 8192); err != nil {
+	if _, err := claudeLeaf(state, 8192); err != nil {
 		t.Fatal(err)
 	}
 	destination := testutil.PrivateDir(t)

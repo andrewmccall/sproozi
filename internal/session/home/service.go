@@ -277,7 +277,7 @@ func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, pat
 		// A new operation conflicts again; only the retained one continues it.
 		return Status{}, rejectedError(fmt.Sprintf("home: start intent conflicts with retained launch; %s was "+
 			"started with operation %s: to continue it, repeat the original run command with --operation %s, "+
-			"or run \"sproozi cancel %s\" to stop it now", id, first.OperationID, first.OperationID, id))
+			"or run \"sproozi cancel %s\" to stop and discard it now", id, first.OperationID, first.OperationID, id))
 	}
 	// Catalogue the session before its first visit starts, so stop, cancel
 	// and resume address it like any other home session.

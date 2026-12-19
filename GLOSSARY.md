@@ -676,9 +676,10 @@ and the Kubernetes session registration are lifecycle records. See
 
 A turn the harness's own state records as over: completed, failed (a provider
 error, a rejected key, a spent budget) or interrupted. A completed turn is an
-ended one without an error. `stop` waits for a Codex turn to end and for a
-Claude Code, Copilot or task turn to complete. See
-[ADR 0035](docs/adr/0035-bounded-graceful-stops-and-settled-input.md#amendment-an-ended-codex-turn-is-a-stop-boundary-2026-12-19).
+ended one without an error. A turn whose model call the harness is still
+retrying has not ended. `stop` waits for the turn to end, and for a task's to
+complete. See
+[ADR 0035](docs/adr/0035-bounded-graceful-stops-and-settled-input.md#amendment-an-ended-claude-code-or-copilot-turn-is-a-stop-boundary-2026-12-19).
 
 ### Turnless visit
 

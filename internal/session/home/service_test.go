@@ -751,7 +751,7 @@ func TestStartConflictNamesTheRetainedOperation(t *testing.T) {
 	_, err := s.Start(t.Context(), id, uuid.NewString(), repo, "", nil, nil)
 	want := "home: start intent conflicts with retained launch; " + id + " was started with operation " + operation +
 		": to continue it, repeat the original run command with --operation " + operation +
-		", or run \"sproozi cancel " + id + "\" to stop it now"
+		", or run \"sproozi cancel " + id + "\" to stop and discard it now"
 	if !errors.Is(err, ErrRejected) || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}
