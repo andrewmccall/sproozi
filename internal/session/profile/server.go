@@ -412,7 +412,7 @@ func (h *handler) fail(w http.ResponseWriter, action string, err error) {
 			waiting = pending.Waiting
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(response{Version: protocolVersion, Error: CodeTurnPending, Waiting: waitingText(waiting)})
+		_ = json.NewEncoder(w).Encode(response{Version: protocolVersion, Error: CodeTurnPending, Waiting: harness.NativeWaiting(waiting)})
 		return
 	}
 	var refused *session.StartRefused

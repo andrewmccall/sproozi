@@ -7,9 +7,9 @@ import (
 )
 
 // maxHeldSequence bounds what terminalFilter holds back while it decides
-// whether an OSC sequence writes or reads the clipboard: the introducer and
-// the start of its parameters. A sequence still undecided at this size is
-// dropped.
+// whether an OSC sequence writes or reads the clipboard: the introducer, the
+// start of its parameters and any control characters among them. A sequence
+// still undecided at this size is dropped.
 const maxHeldSequence = 256
 
 const (
@@ -17,6 +17,7 @@ const (
 	bel = 0x07
 	can = 0x18
 	sub = 0x1a
+	del = 0x7f
 	// c1Lead begins the UTF-8 encoding of a C1 control: C2 9D is OSC, C2 9B
 	// is CSI and C2 9C is ST.
 	c1Lead = 0xc2
@@ -27,10 +28,13 @@ type filterState uint8
 const (
 	// filterGround passes bytes.
 	filterGround filterState = iota
-	// filterIntroducer holds ESC or C2, which may begin a sequence.
+	// filterIntroducer holds ESC, and any control characters after it, or C2,
+	// which may begin a sequence.
 	filterIntroducer
 	// filterOSC holds an OSC introducer and the start of its parameters.
 	filterOSC
+	// filterOSCEnd also holds the ESC or C2 that may end it as ST.
+	filterOSCEnd
 	// filterDropping drops a clipboard sequence's parameters.
 	filterDropping
 	// filterDroppingEnd holds the ESC or C2 that may end it as ST.
@@ -69,6 +73,12 @@ var itermClipboard = []string{"CopyToClipboard", "EndCopy", "Copy"}
 // most maxHeldSequence bytes, so a sequence split across writes is
 // recognised, and an unterminated one costs no memory.
 //
+// It reads a sequence as a terminal does. A terminal acts on or ignores a
+// control character inside a sequence and reads on, so one there hides
+// nothing: ESC NUL ] 5 NUL 2 is OSC 52. tmux removes an ESC that begins
+// neither ESC ESC nor ST from what it passes through to the terminal outside
+// it, so an undecided sequence that such an ESC interrupts is dropped.
+//
 // It also follows the alternate screen: alternateScreen is the DEC private
 // mode (47, 1047 or 1049) that last switched the terminal to it, or 0 when
 // the session's output last left it or never entered it.
@@ -80,6 +90,8 @@ type terminalFilter struct {
 	state filterState
 	held  []byte
 	pass  []byte
+	// params are the held OSC's parameters, without control characters.
+	params []byte
 	// The control sequence being read: whether it is a DEC private mode
 	// sequence, the parameter being read and the last alternate screen
 	// parameter in it.
@@ -111,6 +123,8 @@ func (f *terminalFilter) step(b byte) {
 			again = f.introducer(b)
 		case filterOSC:
 			again = f.osc(b)
+		case filterOSCEnd:
+			again = f.oscEnd(b)
 		case filterDropping:
 			again = f.dropping(b)
 		case filterDroppingEnd:
@@ -131,19 +145,36 @@ func (f *terminalFilter) ground(b byte) bool {
 	return false
 }
 
+// skipped reports a control character that a terminal acts on or ignores
+// inside an escape or control sequence without leaving it: every C0 control
+// but CAN, SUB and ESC, and DEL. BEL is one, except in an OSC, which it ends.
+func skipped(b byte) bool {
+	return b < 0x20 && b != can && b != sub && b != esc || b == del
+}
+
 func (f *terminalFilter) introducer(b byte) bool {
+	escape := f.held[0] == esc
 	switch {
-	case f.held[0] == esc && b == ']' || f.held[0] == c1Lead && b == 0x9d:
+	case escape && skipped(b):
 		f.held = append(f.held, b)
+		if len(f.held) >= maxHeldSequence {
+			f.held = f.held[:0]
+			f.state = filterGround
+		}
+		return false
+	case escape && b == ']' || b == 0x9d:
+		// tmux passes C2 ESC 9D through as C2 9D, so 9D after ESC counts too.
+		f.held = append(f.held, b)
+		f.params = f.params[:0]
 		f.state = filterOSC
 		return false
-	case f.held[0] == esc && b == '[' || f.held[0] == c1Lead && b == 0x9b:
+	case escape && b == '[' || !escape && b == 0x9b:
 		f.held = append(f.held, b)
 		f.release()
 		f.state = filterCSI
 		f.private, f.invalid, f.first, f.param, f.alternate = false, false, true, 0, 0
 		return false
-	case f.held[0] == esc && b == 'c':
+	case escape && b == 'c':
 		// A full reset leaves the alternate screen.
 		f.alternateScreen = 0
 	}
@@ -152,12 +183,42 @@ func (f *terminalFilter) introducer(b byte) bool {
 }
 
 func (f *terminalFilter) osc(b byte) bool {
-	ending := b == bel || b == can || b == sub || b == esc || b == c1Lead
+	ending := b == bel || b == can || b == sub
 	if !ending {
 		f.held = append(f.held, b)
+		if b == esc || b == c1Lead {
+			f.state = filterOSCEnd
+			return false
+		}
+		if !skipped(b) {
+			f.params = append(f.params, b)
+		}
 	}
-	v := classifyOSC(f.held[2:], ending, f.allowClipboard)
-	if v == undecided && (ending || len(f.held) >= maxHeldSequence) {
+	f.decide(ending)
+	return ending
+}
+
+// oscEnd reads the byte after an ESC or C2 in an undecided OSC: the sequence
+// is complete if they are ST, and dropped if not.
+func (f *terminalFilter) oscEnd(b byte) bool {
+	lead := f.held[len(f.held)-1]
+	if stringTerminator(lead, b) {
+		f.decide(true)
+	} else {
+		f.state = filterDropping
+	}
+	if f.state == filterDropping {
+		f.held = append(f.held[:0], lead)
+		f.state = filterDroppingEnd
+	}
+	return true
+}
+
+// decide passes or drops the OSC being held, or holds it for more; complete
+// says no more will come.
+func (f *terminalFilter) decide(complete bool) {
+	v := classifyOSC(f.params, complete, f.allowClipboard)
+	if v == undecided && (complete || len(f.held) >= maxHeldSequence) {
 		v = drop
 	}
 	switch v {
@@ -167,7 +228,11 @@ func (f *terminalFilter) osc(b byte) bool {
 		f.held = f.held[:0]
 		f.state = filterDropping
 	}
-	return ending
+}
+
+// stringTerminator reports ST: ESC \ or the UTF-8 C1 control.
+func stringTerminator(lead, b byte) bool {
+	return lead == esc && b == '\\' || lead == c1Lead && b == 0x9c
 }
 
 func (f *terminalFilter) dropping(b byte) bool {
@@ -185,7 +250,7 @@ func (f *terminalFilter) dropping(b byte) bool {
 }
 
 func (f *terminalFilter) droppingEnd(b byte) bool {
-	if f.held[0] == esc && b == '\\' || f.held[0] == c1Lead && b == 0x9c {
+	if stringTerminator(f.held[0], b) {
 		f.held = f.held[:0]
 		f.state = filterGround
 		return false
@@ -208,6 +273,9 @@ func (f *terminalFilter) csi(b byte) bool {
 // controlSequence reads one byte of a control sequence that passes, and
 // records an alternate screen it switches.
 func (f *terminalFilter) controlSequence(b byte) {
+	if skipped(b) {
+		return
+	}
 	first := f.first
 	f.first = false
 	switch {
@@ -253,6 +321,9 @@ func (f *terminalFilter) release() {
 // classifyOSC decides an OSC sequence from its parameters so far; complete
 // says no more will come.
 func classifyOSC(params []byte, complete, allowClipboard bool) verdict {
+	if len(params) == 0 && !complete {
+		return undecided
+	}
 	digits := 0
 	for digits < len(params) && params[digits] >= '0' && params[digits] <= '9' {
 		digits++

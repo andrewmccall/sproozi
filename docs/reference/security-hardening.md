@@ -525,6 +525,12 @@ passes writes. See [Attaching](session-commands.md#attaching) and
 - With `--allow-clipboard`, read what you copied from a session before you
   paste it into a shell.
 
+Outside attach, the CLI prints text a sandbox controls, such as a task's
+result, an exited agent's last output and errors, with each control character
+except newline and tab replaced by `?`. `--json` output
+escapes every control character in that text, and a program that decodes it
+gets the original. Do not print a decoded value to a terminal as it is.
+
 ## Model budgets are not hard spending ceilings
 
 This section is the reference for how budget limits behave. Field syntax is in

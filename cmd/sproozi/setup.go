@@ -29,7 +29,7 @@ func (q *options) initLocal(ctx context.Context) error {
 	kind := harness.NativeKind(q.harness)
 	if kind == "" {
 		kind = harness.Default()
-		_, _ = fmt.Fprintf(os.Stderr, "No --harness given, so setting up %s; choose another with --harness %s\n",
+		_, _ = fmt.Fprintf(plainStderr(), "No --harness given, so setting up %s; choose another with --harness %s\n",
 			kind, harness.ManagedKindList())
 	}
 	executable, err := os.Executable()
@@ -64,16 +64,16 @@ func (q *options) initLocal(ctx context.Context) error {
 	}
 	switch {
 	case result.Warning != "":
-		_, err = fmt.Fprintf(q.out, "Saved. %s.\n", upperFirst(result.Warning))
+		_, err = fmt.Fprintf(q.plain(), "Saved. %s.\n", upperFirst(result.Warning))
 	case q.noService:
-		_, err = fmt.Fprintf(q.out, "Saved the configuration in %s. Start the service with: sproozi service start\n",
+		_, err = fmt.Fprintf(q.plain(), "Saved the configuration in %s. Start the service with: sproozi service start\n",
 			result.Root)
 	default:
 		login := ""
 		if q.login != "" && q.login != harness.DefaultLogin {
 			login = " --login " + q.login
 		}
-		_, err = fmt.Fprintln(q.out, "Ready. In a Git repository, start an agent with:\n  sproozi run"+
+		_, err = fmt.Fprintln(q.plain(), "Ready. In a Git repository, start an agent with:\n  sproozi run"+
 			harnessFlag(kind, result.Harnesses)+login)
 	}
 	return err
@@ -90,11 +90,11 @@ func (q *options) askSetup(ctx context.Context) error {
 	if root, err := localsetup.ResolveRoot(q.root); err == nil {
 		inst, _ = localsetup.LoadInstallation(localsetup.Layout{Root: root})
 	}
-	in, w := bufio.NewReader(os.Stdin), os.Stderr
+	in, w := bufio.NewReader(os.Stdin), plainStderr()
 	_, err := interruptible(ctx, func() (struct{}, error) { return struct{}{}, q.wizard(in, w, inst) })
 	if ctx.Err() != nil {
 		// End the question's line, which the terminal left after ^C.
-		_, _ = fmt.Fprintln(os.Stderr)
+		_, _ = fmt.Fprintln(plainStderr())
 		return errors.New("setup interrupted at a question; nothing was changed")
 	}
 	return err
@@ -143,9 +143,9 @@ func secret(ctx context.Context, label string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "%s (input hidden): ", label)
+	_, _ = fmt.Fprintf(plainStderr(), "%s (input hidden): ", label)
 	value, err := interruptible(ctx, func() ([]byte, error) { return term.ReadPassword(fd) })
-	_, _ = fmt.Fprintln(os.Stderr)
+	_, _ = fmt.Fprintln(plainStderr())
 	if ctx.Err() != nil {
 		// ReadPassword turns echo back on only when it returns.
 		_ = term.Restore(fd, state)
@@ -238,7 +238,7 @@ func (q *options) maintain(ctx context.Context) error {
 				return e
 			}
 		} else {
-			out.text(q.out)
+			out.text(q.plain())
 		}
 	}
 	return err
@@ -600,9 +600,9 @@ func (q *options) version() error {
 		return writeJSON(q.out, versionReport{Version: build.version, Commit: build.commit, Date: build.date,
 			NativeImage: localsetup.ReleaseImage()})
 	}
-	_, err := fmt.Fprintln(q.out, build)
+	_, err := fmt.Fprintln(q.plain(), build)
 	if image := localsetup.ReleaseImage(); err == nil && image != "" {
-		_, err = fmt.Fprintf(q.out, "agent image %s\n", image)
+		_, err = fmt.Fprintf(q.plain(), "agent image %s\n", image)
 	}
 	return err
 }

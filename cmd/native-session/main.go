@@ -18,6 +18,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -1006,6 +1007,17 @@ func control(op harness.NativeOp) error {
 	var r response
 	if err = json.NewDecoder(io.LimitReader(conn, 64<<10)).Decode(&r); err != nil {
 		return err
+	}
+	// The harness runs as this user and can serve the socket itself, and what
+	// this client prints reaches a person's terminal in an error.
+	r.Error = strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return '?'
+		}
+		return c
+	}, r.Error)
+	if r.Waiting != "" {
+		r.Waiting = harness.NativeWaiting(r.Waiting)
 	}
 	if op == opClaudeHook {
 		if r.Error != "" {

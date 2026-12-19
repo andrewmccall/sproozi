@@ -118,12 +118,12 @@ func (q *options) startedRemote(ctx context.Context, target remoteTarget, v work
 			line += fmt.Sprintf("\nConnect with: %s    Stop with: %s", q.remoteCommand(cmdAttach, v.ID),
 				q.remoteCommand(cmdStop, v.ID))
 		}
-		if _, err := fmt.Fprintln(q.out, line); err != nil {
+		if _, err := fmt.Fprintln(q.plain(), line); err != nil {
 			return err
 		}
 	}
 	if noTerminal {
-		_, _ = fmt.Fprintf(os.Stderr, "Standard input is not a terminal, so this command did not attach; "+
+		_, _ = fmt.Fprintf(plainStderr(), "Standard input is not a terminal, so this command did not attach; "+
 			"run \"%s\" from a terminal\n", q.remoteCommand(cmdAttach, v.ID))
 	}
 	if !attachNow {
@@ -167,7 +167,7 @@ func (q *options) waitActive(ctx context.Context, target remoteTarget, id string
 		}
 		if !waiting {
 			waiting = true
-			_, _ = fmt.Fprintf(os.Stderr, "Waiting for session %s to start in cluster %s; Ctrl-C stops waiting "+
+			_, _ = fmt.Fprintf(plainStderr(), "Waiting for session %s to start in cluster %s; Ctrl-C stops waiting "+
 				"and leaves it starting\n", shortID(id), target.Name)
 		}
 		select {
@@ -219,7 +219,7 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 	// The executor answers a stop when it ends or after about two minutes of
 	// waiting for the turn, so say why it waits after stopNoticeAfter, as a
 	// local stop does (ADR 0035).
-	n := &stopNotice{out: os.Stderr, text: fmt.Sprintf("Waiting for the agent's current turn in session %s to "+
+	n := &stopNotice{out: plainStderr(), text: fmt.Sprintf("Waiting for the agent's current turn in session %s to "+
 		"finish; run \"%s\" in another terminal to stop it now instead.\n", shortID(q.id), q.remoteCommand(cmdCancel, q.id))}
 	notify, finish := n.notify, n.finish
 	timer := time.AfterFunc(stopNoticeAfter, notify)
@@ -313,7 +313,7 @@ func (q *options) printStopped(cluster string, v work.View) error {
 	}
 	text += fmt.Sprintf("\nContinue it in cluster %s with: %s    Bring it here with: %s", cluster,
 		q.remoteCommand(cmdResume, v.ID), q.pullCommand(v.ID))
-	_, err := fmt.Fprintln(q.out, text)
+	_, err := fmt.Fprintln(q.plain(), text)
 	return err
 }
 
@@ -369,7 +369,7 @@ func (q *options) removeRemote(ctx context.Context, target remoteTarget) error {
 	if q.json {
 		return writeJSON(q.out, removal)
 	}
-	_, err = fmt.Fprintf(q.out, "Deleted session %s from cluster %s.\n", removal.ID, target.Name)
+	_, err = fmt.Fprintf(q.plain(), "Deleted session %s from cluster %s.\n", removal.ID, target.Name)
 	return err
 }
 

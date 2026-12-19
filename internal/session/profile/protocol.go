@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/deadline"
@@ -131,27 +129,6 @@ const (
 func OwnerFull(code Code) bool {
 	return code == CodeSessionsFull || code == CodeRetentionFull || code == CodeExecutionsFull ||
 		code == CodeOperationsFull
-}
-
-// waitingMax bounds what a turn_pending answer says the stop waits for.
-const waitingMax = 160
-
-// genericWaiting stands in for a waiting description that is not plain,
-// bounded text.
-const genericWaiting = "the native turn to complete"
-
-// waitingText is s when it is plain printable text within waitingMax bytes,
-// and genericWaiting otherwise.
-func waitingText(s string) string {
-	if s == "" || len(s) > waitingMax || !utf8.ValidString(s) {
-		return genericWaiting
-	}
-	for _, r := range s {
-		if !unicode.IsPrint(r) {
-			return genericWaiting
-		}
-	}
-	return s
 }
 
 // Rejection marks a backend's known semantic refusal. Ordinary errors remain
