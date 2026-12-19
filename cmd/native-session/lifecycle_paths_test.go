@@ -40,7 +40,7 @@ func TestHooksAndStatusFollowTheHarnessUntilItsEndIsForced(t *testing.T) {
 		claude := &server{config: config{Harness: harness.NativeClaude, ThreadID: selected},
 			life: lifecycle{phase: p}}
 		r := claude.claudeHook(&claudeHook{SessionID: selected, TranscriptPath: filepath.Join(claudeHome, path),
-			Cwd: workspace, Event: claudePromptSubmit, Prompt: "continue"})
+			Event: claudePromptSubmit, Prompt: "continue"})
 		if (r.Error == "") != observed {
 			t.Errorf("hook in %s: %+v", p, r)
 		}

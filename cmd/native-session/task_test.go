@@ -121,7 +121,7 @@ func claudeTaskServer(task string) (*server, func(event, prompt string) response
 	path, _ := harness.ClaudeProjectPath(workspace, id)
 	inactive := false
 	return s, func(event, prompt string) response {
-		h := &claudeHook{SessionID: id, TranscriptPath: claudeHome + "/" + path, Cwd: workspace,
+		h := &claudeHook{SessionID: id, TranscriptPath: claudeHome + "/" + path,
 			Event: event, Prompt: prompt}
 		if event == claudeStop {
 			h.StopActive = &inactive

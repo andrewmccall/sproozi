@@ -608,3 +608,47 @@ func TestStockClaudeShowsUsageWithoutRemoteControl(t *testing.T) {
 		}
 	}
 }
+
+// shell is a Bash call.
+func shell(command string) claudeCall {
+	return claudeCall{claudeBash, map[string]any{"command": command, stockDescription: "fixture"}}
+}
+
+// A command's cd moves the directory that Claude Code works in and reports.
+// A task still completes there, and the next session resumes in the workspace.
+func TestStockClaudeCompletesATaskFromASubdirectory(t *testing.T) {
+	calls := append([]claudeCall{shell("mkdir -p sub && cd sub"), shell("pwd > here.txt")}, claudeToolCalls()[toolEdit]...)
+	m := newToolModel(t, map[string][]claudeCall{stockFirstPrompt: calls,
+		stockResumedPrompt: {shell("pwd > resumed.txt")}})
+	visit, client := toolSession(t, m, "", "")
+	home, next := testutil.PrivateDir(t), testutil.PrivateDir(t)
+	client.task = stockFirstPrompt
+	binary, _ := exec.LookPath("claude")
+	v := client.visit(t, binary, &stockModel{Server: m.Server}, home, "")
+	awaitTurnEnd(t, v)
+	r := v.s.quiesce()
+	if r.State != harness.NativeStopped || r.Error != "" {
+		t.Fatalf("stop: %+v", r)
+	}
+	state, err := client.capture(home, r.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err := state.FinalText(8 << 20); err != nil || text != "STOCK_ANSWER" {
+		t.Fatalf("result %q, %v", text, err)
+	}
+	if err = state.Restore(next, workspace, 8<<20); err != nil {
+		t.Fatal(err)
+	}
+	v = visit(next, r.ThreadID)
+	v.submit(t, stockResumedPrompt)
+	awaitTurnEnd(t, v)
+	for path, want := range map[string]string{"sub/here.txt": workspace + "/sub", "resumed.txt": workspace} {
+		if data, err := os.ReadFile(filepath.Join(workspace, path)); err != nil || strings.TrimSpace(string(data)) != want {
+			t.Errorf("%s: %q, %v; want %q", path, data, err, want)
+		}
+	}
+	if r = v.s.quiesce(); r.State != harness.NativeStopped || r.Error != "" {
+		t.Fatalf("stop of the resumed visit: %+v", r)
+	}
+}

@@ -51,7 +51,6 @@ const opClaudeHook harness.NativeOp = "observe-claude"
 type claudeHook struct {
 	SessionID      string `json:"session_id"`
 	TranscriptPath string `json:"transcript_path"`
-	Cwd            string `json:"cwd"`
 	Event          string `json:"hook_event_name"`
 	ToolID         string `json:"tool_use_id"`
 	ToolName       string `json:"tool_name"`
@@ -182,7 +181,9 @@ func (s *server) claudeHook(h *claudeHook) response {
 		return r
 	}
 	relative, err := harness.ClaudeProjectPath(workspace, h.SessionID)
-	if err != nil || h.Cwd != workspace || h.TranscriptPath != filepath.Join(claudeHome, relative) {
+	// The transcript's path says whose hook it is. The directory a hook reports
+	// doesn't: a command's cd moves it.
+	if err != nil || h.TranscriptPath != filepath.Join(claudeHome, relative) {
 		r.Error = "Claude lifecycle identity conflicts with selected native state"
 		s.claude.rejected = "identity_conflict"
 		return r

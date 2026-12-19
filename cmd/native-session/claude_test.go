@@ -94,7 +94,7 @@ func TestClaudeFailedTurnAcceptsNoToolOrStopUntilANewPrompt(t *testing.T) {
 func TestClaudeHookBoundToExactNativeSelection(t *testing.T) {
 	s := server{config: config{Harness: harness.NativeClaude, ThreadID: selected}, life: lifecycle{phase: phaseActive}}
 	path, _ := harness.ClaudeProjectPath(workspace, selected)
-	h := &claudeHook{SessionID: selected, TranscriptPath: claudeHome + "/" + path, Cwd: workspace,
+	h := &claudeHook{SessionID: selected, TranscriptPath: claudeHome + "/" + path,
 		Event: claudePromptSubmit}
 	if got := s.claudeHook(h); got.Error != "" {
 		t.Fatal(got.Error)
@@ -269,7 +269,7 @@ func TestClaudeStatusExplainsCompletionBarrierWithoutPayloads(t *testing.T) {
 	s := server{config: config{Harness: harness.NativeClaude, ThreadID: selected},
 		life: lifecycle{phase: phaseGated}, threadID: selected}
 	path, _ := harness.ClaudeProjectPath(workspace, selected)
-	h := &claudeHook{SessionID: selected, TranscriptPath: claudeHome + "/" + path, Cwd: workspace,
+	h := &claudeHook{SessionID: selected, TranscriptPath: claudeHome + "/" + path,
 		Event: claudePromptSubmit}
 	s.inputGeneration = 2
 	if got := s.claudeHook(h); got.Error != "" {
@@ -431,5 +431,19 @@ func TestClaudeLifecycleSettlesFailedToolsButNotInterruptedOnes(t *testing.T) {
 		if err := c.accept(claudeHook{Event: claudeStop, StopActive: &inactive}, 1); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A command's cd changes the directory a hook reports, not whose hook it is.
+func TestClaudeHookFromASubdirectoryIsAccepted(t *testing.T) {
+	s := server{config: config{Harness: harness.NativeClaude, ThreadID: selected}, life: lifecycle{phase: phaseActive}}
+	path, _ := harness.ClaudeProjectPath(workspace, selected)
+	h, err := readClaudeHook(strings.NewReader(`{"session_id":"` + selected + `","transcript_path":"` + claudeHome + "/" +
+		path + `","cwd":"` + workspace + `/sub","hook_event_name":"UserPromptSubmit"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.claudeHook(h); got.Error != "" || s.claude.turn != turnRunning {
+		t.Fatalf("%+v, %+v", got, s.claude)
 	}
 }
