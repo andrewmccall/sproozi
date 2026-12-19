@@ -692,13 +692,17 @@ func TestStockCodexTakesPhotosFromAPhone(t *testing.T) {
 		v.mu.Unlock()
 		t.Logf("SHOWN %s", harness.NativeExitOutput(visit.s.native.Tail(6<<10), 30))
 	}
-	ask("SEVEN", big, big, big, big, big, big, big)
+	for i := range 6 {
+		ask(fmt.Sprint("BIG_", i), big)
+	}
 	ask("AFTER")
 	r, err := p.call("thread/compact/start", map[string]any{codexThreadID: thread})
 	t.Logf("compact %s %v", r, err)
-	testutil.Eventually(30*time.Second, func() bool { return ended() > 9 })
+	compacted := ended()
+	testutil.Eventually(30*time.Second, func() bool { return ended() > compacted })
+	t.Logf("SHOWN %s", harness.NativeExitOutput(visit.s.native.Tail(6<<10), 30))
 	ask("AFTER_COMPACT")
-	r, err = p.call("thread/rollback", map[string]any{codexThreadID: thread, "numTurns": 4})
+	r, err = p.call("thread/rollback", map[string]any{codexThreadID: thread, "numTurns": 3})
 	t.Logf("rollback %.300s %v", r, err)
 	ask("AFTER_ROLLBACK")
 }

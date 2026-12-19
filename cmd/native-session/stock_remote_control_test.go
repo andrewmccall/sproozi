@@ -1162,13 +1162,15 @@ func TestStockClaudeTakesPhotosFromAPhone(t *testing.T) {
 		for _, p := range v.prompts {
 			images = append(images, strings.Count(p, `"type":"image"`))
 		}
-		t.Logf("ASK %s: turns %d; images %v last %.300s; calls %v; refused %q", text, completedTurns(visit.home), images, v.prompts[max(0, len(v.prompts)-1)], v.sizes, v.other)
+		t.Logf("ASK %s: turns %d; images %v last %.60s; calls %v", text, completedTurns(visit.home), images, v.prompts[max(0, len(v.prompts)-1)], v.sizes)
 		v.mu.Unlock()
 		t.Logf("SHOWN %s", harness.NativeExitOutput(visit.s.native.Tail(6<<10), 30))
 	}
 	ask("ONE", 1)
 	ask("SEVEN", 7)
-	ask("SEVEN_MORE", 7)
+	ask("SEVEN_2", 7)
+	ask("SEVEN_3", 7)
+	ask("SEVEN_4", 7)
 	ask("AFTER", 0)
 	ask("AFTER_2", 0)
 }
