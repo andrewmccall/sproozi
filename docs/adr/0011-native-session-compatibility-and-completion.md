@@ -319,6 +319,16 @@ with 2.1.337 timed out at the first stop before the change, as CI did on the
 Renovate bump. The sandbox's `native-session status` showed the accepted
 `Stop` and the rejected transcript.
 
+Corrected 2026-12-19: with newer models, such as Claude Sonnet 5.5, Claude Code
+2.1.348 writes two more context attachments. `deferred_tools_delta` names the
+MCP servers still connecting and the tools that came or went, and
+`deferred_tools_record` keeps those tools' definitions. The adapter refused
+both, so a finished task ran until its deadline, and an interactive session
+whose first prompt came before its MCP server connected could not be stopped.
+Both are now accepted as context: they neither answer a turn nor settle a tool.
+`TestStockClaudeCompletesATask` runs the agent image's client through a task on
+each current model. Any other unknown attachment is still refused.
+
 An unattended task also has to start. In a fresh home Claude Code 2.1.318 and
 2.1.325 show a confirmation of `bypassPermissions` mode before submitting the
 launch's prompt, and nobody answers it on a remote task. They ignore and drop

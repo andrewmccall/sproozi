@@ -68,6 +68,23 @@ func claudePreviousPinState(t *testing.T, scenario, id, sum string) ClaudeState 
 	return claudeToolsFixture(t, "claude-2.1.318-"+scenario+".jsonl", id, sum)
 }
 
+// With Claude Sonnet 5.5 the pinned client (2.1.348) also records the MCP
+// servers it is waiting for and the tools they bring. Refusing those rows kept
+// a finished task running until its deadline.
+func TestClaudeTaskWithDeferredToolsSettles(t *testing.T) {
+	state := claudeToolsFixture(t, "claude-2.1.348-sonnet-5.5-task.jsonl", "a5a52070-bfd6-40f8-a72f-da610cf37f48",
+		"828704026516c91ddc00f65c1e04aad63032405750d32706981a14fa3729ffa2")
+	for _, attachment := range []string{"deferred_tools_delta", "deferred_tools_record"} {
+		if !bytes.Contains(state.Transcript, []byte(`"attachment":{"type":"`+attachment+`"}`)) {
+			t.Fatalf("the fixture has no %s", attachment)
+		}
+	}
+	leaf, completed, err := EndedClaudeTurn(state, 1<<20)
+	if err != nil || !completed || leaf != "fccb4c5f-050a-4d27-bddc-3f89d989de44" {
+		t.Fatalf("leaf %q completed %v: %v", leaf, completed, err)
+	}
+}
+
 func TestClaudeStockTranscriptWithMCPAndFailedToolsSettles(t *testing.T) {
 	for name, tc := range map[string]struct {
 		state ClaudeState

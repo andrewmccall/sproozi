@@ -207,8 +207,10 @@ func streamResponses(w http.ResponseWriter, r *http.Request, answer respond) {
 // stockClient is what the two clients differ in.
 type stockClient struct {
 	kind harness.NativeKind
+	// task and model are a task launch's; empty for an interactive one.
+	task, model string
 	// start returns the launch of one visit in home.
-	start func(t *testing.T, m *stockModel, home, thread string) (args, env []string)
+	start func(t *testing.T, c stockClient, m *stockModel, home, thread string) (args, env []string)
 	// journal is the glob, under the home, of the conversation's journal.
 	journal string
 	// completed marks each turn that completed in the journal, and failed
@@ -247,7 +249,7 @@ func stockClaude(t *testing.T) stockClient {
 		capture: func(home, thread string) (harness.ConversationState, error) {
 			return harness.CaptureClaudeState(home, workspace, thread, 8<<20)
 		},
-		start: func(t *testing.T, m *stockModel, home, thread string) ([]string, []string) {
+		start: func(t *testing.T, client stockClient, m *stockModel, home, thread string) ([]string, []string) {
 			dir, err := os.MkdirTemp(root, "visit")
 			if err != nil {
 				t.Fatal(err)
@@ -268,7 +270,7 @@ func stockClaude(t *testing.T) stockClient {
 			if err = installClaudeJSON(filepath.Join(home, ".claude.json"), claudePreferences(env)); err != nil {
 				t.Fatal(err)
 			}
-			c := config{Instructions: instructions, ThreadID: thread,
+			c := config{Instructions: instructions, ThreadID: thread, Task: client.task, Model: client.model,
 				ClientConfig: &harness.NativeClientConfig{MCPGateway: controlServer(t).URL}}
 			args := fixedPath(claudeArguments(c, testProfile, false), claudeSettings, settings)
 			return fixedPath(args, claudePlugin, plugin), env
@@ -286,7 +288,7 @@ func stockCopilot() stockClient {
 		capture: func(home, thread string) (harness.ConversationState, error) {
 			return harness.CaptureCopilotState(home, thread, 8<<20)
 		},
-		start: func(t *testing.T, m *stockModel, _, thread string) ([]string, []string) {
+		start: func(t *testing.T, _ stockClient, m *stockModel, _, thread string) ([]string, []string) {
 			// The launch files of the visit before name its control server.
 			if err := os.RemoveAll(filepath.Dir(copilotMCP)); err != nil {
 				t.Fatal(err)
@@ -317,7 +319,7 @@ func (c stockClient) visit(t *testing.T, binary string, m *stockModel, home, thr
 	t.Helper()
 	c.set(home)
 	launched := thread
-	s := newServer(config{Harness: c.kind, RolloutMaxBytes: 8 << 20, ThreadID: thread}, false)
+	s := newServer(config{Harness: c.kind, RolloutMaxBytes: 8 << 20, ThreadID: thread, Task: c.task}, false)
 	if nativeAdapters[c.kind].namesSession {
 		launched = cmp.Or(thread, "0a7c5e1e-3b2d-4c4f-9a8b-1f2e3d4c5b6a")
 		s.launchID = launched
@@ -337,7 +339,7 @@ func (c stockClient) visit(t *testing.T, binary string, m *stockModel, home, thr
 			go s.handle(conn)
 		}
 	}()
-	args, env := c.start(t, m, home, launched)
+	args, env := c.start(t, c, m, home, launched)
 	native, err := nativepty.Start(nativepty.Launch{Executable: binary, Args: args, Dir: workspace,
 		Env: append([]string{"HOME=" + agentHome, "PATH=" + os.Getenv("PATH"), "TERM=xterm-256color", "LANG=C.UTF-8"},
 			env...), Size: nativepty.Size{Rows: 45, Columns: 150}})
@@ -587,6 +589,39 @@ func TestStockClientsAreNotStoppedDuringATurn(t *testing.T) {
 				case <-v.s.native.Done():
 					t.Fatal("the stop ended the client during its turn")
 				default:
+				}
+			})
+		}
+	}
+}
+
+// The installed Claude Code completes a task on each current model. What it
+// records differs by model, and by whether its MCP server connected before the
+// prompt, so a client update that adds a record fails here rather than leaving
+// a finished task running.
+func TestStockClaudeCompletesATask(t *testing.T) {
+	client := stockClients(t)["claude"]
+	binary, err := exec.LookPath("claude")
+	if err != nil {
+		t.Skip("stock Claude Code not installed")
+	}
+	for _, model := range []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"} {
+		for name, tc := range map[string]struct {
+			task   string
+			second respond
+		}{
+			"answer": {task: stockFirstPrompt},
+			// The MCP server connects while the tool runs.
+			"tool": {task: stockSecondPrompt, second: respond{tool: &stockTool{"sleep 2"}}},
+		} {
+			t.Run(model+"/"+name, func(t *testing.T) {
+				client.task, client.model = tc.task, model
+				v := client.visit(t, binary, newStockModel(t, tc.second), testutil.PrivateDir(t), "")
+				if !testutil.Eventually(60*time.Second, func() bool {
+					_, _, err = v.s.observeClaudeTurn()
+					return err == nil
+				}) {
+					t.Fatalf("the task did not complete: %v; %+v", err, *v.s.claudeCompletion())
 				}
 			})
 		}
