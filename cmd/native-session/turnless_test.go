@@ -388,7 +388,7 @@ func TestEveryAdapterSetsEveryRequiredFunction(t *testing.T) {
 				"optionalAdapterFields", kind, name)
 		}
 	}
-	want := []string{"prepare", "observe", "turnless", "waiting", "finish", "settle"}
+	want := []string{"prepare", "observe", "turnless", "open", "waiting", "finish", "settle"}
 	if got := adapterProblems(nativeAdapter{}); !slices.Equal(got, want) {
 		t.Errorf("an empty adapter misses %v; want the required functions %v", got, want)
 	}

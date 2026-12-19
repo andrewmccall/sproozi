@@ -422,7 +422,7 @@ func (s *server) claudeView() claudeView {
 	v := claudeView{record: record, lifecycle: c, task: s.config.Task != "",
 		idle: found && record.Status == claudeStatusIdle, busy: found && record.Status == claudeStatusBusy,
 		conversations: claudeConversations{current: hooked, kept: cmp.Or(c.kept, s.config.ThreadID), last: c.id,
-			maxBytes: s.config.RolloutMaxBytes},
+			interrupted: s.interrupted, maxBytes: s.config.RolloutMaxBytes},
 		settled: s.inputSettled(), untouched: s.inputGeneration == 0, moved: s.inputGeneration != c.input,
 		ready: s.claudeTurnReady(), restored: s.claudeRestoredUnchanged()}
 	v.unclear = err != nil || found && !v.idle && !v.busy
@@ -484,7 +484,9 @@ type claudeConversations struct {
 	// current is the open conversation, kept the last one with a completed
 	// turn, and last the last one that reported a hook.
 	current, kept, last string
-	maxBytes            int64
+	// interrupted is the restored conversation's unended turn, if any.
+	interrupted string
+	maxBytes    int64
 }
 
 // turn is the last turn of the conversation to keep, and when its transcript
@@ -509,6 +511,21 @@ func (c claudeConversations) turn() (id string, turn harness.ClaudeTurn, written
 	return id, turn, written, err
 }
 
+// claudeOpen is the open conversation, or the one before it when that has no
+// message yet.
+func (s *server) claudeOpen() string {
+	c := s.claudeView().conversations
+	for _, id := range []string{c.current, c.kept, c.last} {
+		if id == "" {
+			continue
+		}
+		if _, _, err := c.read(id); !errors.Is(err, harness.ErrClaudeNoMessage) && !errors.Is(err, os.ErrNotExist) {
+			return id
+		}
+	}
+	return ""
+}
+
 func (c claudeConversations) read(id string) (harness.ClaudeTurn, time.Time, error) {
 	path, err := harness.ClaudeProjectPath(workspace, id)
 	if err != nil {
@@ -519,7 +536,7 @@ func (c claudeConversations) read(id string) (harness.ClaudeTurn, time.Time, err
 		return harness.ClaudeTurn{}, time.Time{}, err
 	}
 	turn, err := harness.ReadClaudeTurn(harness.ClaudeState{ThreadID: id, Workspace: workspace, Path: path,
-		Transcript: data}, c.maxBytes)
+		Transcript: data, InterruptedTurn: c.interrupted}, c.maxBytes)
 	return turn, written, err
 }
 

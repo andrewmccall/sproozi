@@ -167,6 +167,13 @@ fails, naming the file to change, unless:
   `internal/checkpoint/conformance_test.go`, and
   `TestEveryManagedKindHasACheckpointFormat`); a state type missing a method
   fails to compile at its `CaptureState`;
+- every managed kind keeps its files and conversation at a deadline in the
+  middle of a turn, marked as interrupted
+  (`TestEveryManagedKindKeepsAnInterruptedTurn` in `internal/checkpoint`,
+  `TestEveryManagedHarnessIsSavedAtItsDeadline` in both placements and
+  `TestEveryAdapterNamesTheOpenConversationAtADeadline` in
+  `cmd/native-session`); `TestStockClientsAreSavedAtTheirDeadline`, run in the
+  agent image, shows that the installed client resumes it;
 - every managed kind has a supervisor adapter that sets every required
   function (`TestEveryManagedKindHasAnAdapter`,
   `TestEveryAdapterSetsEveryRequiredFunction` in
@@ -372,6 +379,13 @@ which runs it on a terminal. Follow the steps in order; after each, the
    - Set the entry's `CaptureState` to a function that returns
      `capturedState(CaptureAcmeState(...))`; a missing method then fails to
      compile there.
+   - Accept a last turn without an end when `CaptureState` is told it may be one
+     (`UnendedTurn`), and return it from `Interrupted`. A session of every
+     managed harness is saved in the middle of a turn when its deadline passes
+     ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). Add a
+     conversation with a running tool to `journals` in
+     `internal/testutil/interrupted`; the tests of both placements, the format
+     and the supervisor then run it.
    - In [`internal/checkpoint/artifact.go`](../../internal/checkpoint/artifact.go),
      add a field for the state to `nativeArtifact`, a case to `setState` and a
      line to `state`. Never change an existing field: an artifact's bytes are
@@ -390,9 +404,11 @@ which runs it on a terminal. Follow the steps in order; after each, the
      registry, to `cmd/native-session/homes.go`.
    - Add its entry to `nativeAdapters` in
      [`cmd/native-session/launch.go`](../../cmd/native-session/launch.go),
-     keyed by its kind constant, with its `executable` and the six required
-     functions: `prepare` (its launch arguments and files), `observe` (its
-     selected conversation and the turn a stop may end at), `turnless`, `waiting` (what a
+     keyed by its kind constant, with its `executable`, its `home` and the seven
+     required functions: `prepare` (its launch arguments and files), `observe` (its
+     selected conversation and the turn a stop may end at), `turnless`, `open`
+     (the conversation the person has open at the deadline, whatever its last
+     turn's state), `waiting` (what a
      graceful stop waits for, in fixed words), `finish` and `settle`.
      `TestEveryAdapterSetsEveryRequiredFunction` fails on an unset one.
      `completion` is optional; `optionalAdapterFields` in

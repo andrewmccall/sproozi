@@ -38,12 +38,15 @@ type nativeArtifact struct {
 
 // Metadata describes continuity data, never a placement's stop or usage receipt.
 type Metadata struct {
-	Harness   harness.NativeKind `json:"harness"`
-	ThreadID  string             `json:"threadId"`
-	TurnID    string             `json:"turnId"`
-	SHA256    string             `json:"sha256"`
-	Bytes     int                `json:"bytes"`
-	Workspace workspace.Metadata `json:"workspace"`
+	Harness  harness.NativeKind `json:"harness"`
+	ThreadID string             `json:"threadId"`
+	TurnID   string             `json:"turnId"`
+	// Interrupted: the deadline stopped that turn before it ended, so it is
+	// not a completed one (ADR 0101).
+	Interrupted bool               `json:"interrupted,omitempty"`
+	SHA256      string             `json:"sha256"`
+	Bytes       int                `json:"bytes"`
+	Workspace   workspace.Metadata `json:"workspace"`
 }
 
 // CaptureStopped must run after the placement independently confirms all
@@ -51,12 +54,21 @@ type Metadata struct {
 // check, not that fence. Ignored files are included only by explicit selection.
 func CaptureStopped(ctx context.Context, kind harness.NativeKind, home, repository, threadID string,
 	selectedIgnored []string, maxBytes int64) ([]byte, Metadata, error) {
+	return CaptureInterrupted(ctx, kind, home, repository, threadID, "", selectedIgnored, maxBytes)
+}
+
+// CaptureInterrupted is CaptureStopped for a conversation whose final turn may
+// lack its end, as unended says. Only a placement that knows the execution's
+// deadline passed, or that an earlier visit's checkpoint was interrupted, asks
+// for one.
+func CaptureInterrupted(ctx context.Context, kind harness.NativeKind, home, repository, threadID string,
+	unended harness.UnendedTurn, selectedIgnored []string, maxBytes int64) ([]byte, Metadata, error) {
 	artifact := nativeArtifact{Version: formatVersion, Harness: kind}
 	h, err := harness.Managed(kind)
 	if err != nil || h.CaptureState == nil {
 		return nil, Metadata{}, errUnsupported
 	}
-	state, err := h.CaptureState(home, repository, threadID, maxBytes)
+	state, err := h.CaptureState(home, repository, threadID, unended, maxBytes)
 	if err != nil {
 		return nil, Metadata{}, err
 	}
@@ -77,12 +89,48 @@ func CaptureStopped(ctx context.Context, kind harness.NativeKind, home, reposito
 	if err != nil {
 		return nil, Metadata{}, err
 	}
-	data, err := json.Marshal(artifact)
+	return artifact.encode(maxBytes)
+}
+
+func (a nativeArtifact) encode(maxBytes int64) ([]byte, Metadata, error) {
+	data, err := json.Marshal(a)
 	if err != nil {
 		return nil, Metadata{}, err
 	}
 	meta, _, err := inspect(data, maxBytes)
 	return data, meta, RefuseState(err)
+}
+
+// UnendedTurn is the turn the checkpoint data holds interrupted, or none. A
+// visit that started from it may stop without running another, so its capture
+// accepts that turn as it was.
+func UnendedTurn(data []byte, maxBytes int64) (harness.UnendedTurn, error) {
+	meta, err := Inspect(data, maxBytes)
+	if err != nil || !meta.Interrupted {
+		return "", err
+	}
+	return harness.UnendedTurn(meta.TurnID), nil
+}
+
+// CaptureFiles captures only a fenced visit's Git workspace, for a visit whose
+// conversation cannot be kept or that had none.
+func CaptureFiles(ctx context.Context, repository string, selectedIgnored []string, maxBytes int64) ([]byte, error) {
+	data, err := workspace.CaptureStopped(ctx, repository, selectedIgnored, maxBytes)
+	if errors.Is(err, workspace.ErrByteLimit) {
+		return nil, RefuseState(err)
+	}
+	return data, err
+}
+
+// WithFiles returns the checkpoint data with its workspace replaced by files:
+// the conversation a visit started from with the files it left.
+func WithFiles(data, files []byte, maxBytes int64) ([]byte, Metadata, error) {
+	_, artifact, err := inspect(data, maxBytes)
+	if err != nil {
+		return nil, Metadata{}, err
+	}
+	artifact.Workspace = files
+	return artifact.encode(maxBytes)
 }
 
 // Inspect validates native identity and candidate settled state, and reports the exact artifact
@@ -241,7 +289,8 @@ func inspect(data []byte, maxBytes int64) (Metadata, nativeArtifact, error) {
 		return Metadata{}, artifact, err
 	}
 	return Metadata{Harness: artifact.Harness, ThreadID: state.Thread(), TurnID: turn,
-		SHA256: hex.EncodeToString(digest[:]), Bytes: len(data), Workspace: workspaceMeta}, artifact, nil
+		Interrupted: turn != "" && state.Interrupted() == turn,
+		SHA256:      hex.EncodeToString(digest[:]), Bytes: len(data), Workspace: workspaceMeta}, artifact, nil
 }
 
 // Restore publishes an inert placement directory containing "workspace" and

@@ -488,6 +488,11 @@ func (o *Owner) view(r record, rec *session.Record) View {
 	v.Incarnation = incarnation
 	if rec.Phase == session.PhaseIdle {
 		v.Exit = lastExit(*rec)
+		if v.Exit != nil && v.Exit.Deadline && v.CheckpointInfo == nil && v.CheckpointDigest != "" {
+			// Whether the deadline interrupted the last turn.
+			info := rec.Checkpoint.Metadata
+			v.CheckpointInfo = &info
+		}
 	}
 	if v.Problem == "" {
 		v.Problem = executionProblem(*rec, r.Intent.Mode == ModeInteractive)

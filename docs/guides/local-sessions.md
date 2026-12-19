@@ -93,11 +93,11 @@ deadline unless you give it one: `run --max-duration 8h` for this session, or
 choose. The session keeps its choice when resumed; `resume --max-duration`
 changes it, and `--max-duration none` removes it. A deadline is wall-clock
 time, so time the computer spends asleep counts. At the deadline the agent
-stops and the session is `retained`; `sproozi resume` continues it with a
-new deadline, from the last checkpoint. Codex and Copilot keep a conversation
-whose last turn ended: completed, failed or interrupted. Claude Code keeps
-only what a `sproozi stop` before the deadline saved, so stop it yourself to
-keep its latest conversation. `run -d` starts without opening the terminal.
+stops, its files and conversation are saved, and the session is `retained`;
+`sproozi resume` continues both with a new deadline. If the agent was in the
+middle of a turn, the files are saved as they are on disk and the conversation
+up to that point, and `status` says the turn is unfinished. A reply the agent
+was still writing is lost. `run -d` starts without opening the terminal.
 
 ```sh
 sproozi ls            # list sessions

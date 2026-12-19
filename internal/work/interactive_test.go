@@ -242,7 +242,10 @@ func TestExitSweepStopsSessionsBesideOneWhoseStopIsSlow(t *testing.T) {
 	p.heldStop, p.stopStarted = nil, nil
 	p.exited[other.AllocationID] = true
 	p.mu.Unlock()
-	waitPhase(t, o, other.ID, PhaseRetained)
+	// Its status can say whether the deadline interrupted the last turn.
+	if saved := waitPhase(t, o, other.ID, PhaseRetained); saved.Exit == nil || !saved.Exit.Deadline || saved.CheckpointInfo == nil {
+		t.Errorf("saved at its deadline: %+v", saved)
+	}
 	close(release)
 	waitPhase(t, o, slow.ID, PhaseRetained)
 }

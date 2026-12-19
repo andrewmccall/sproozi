@@ -7,7 +7,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 )
 
-// The checkpoint helper's capture-stopped command ends with one of these codes
+// The checkpoint helper's capture commands end with one of these codes
 // when it fails, so the placement that runs it can tell a stopped state it
 // refused from a capture it could not carry out (ADR 0083). They are a
 // contract between the helper and the placements, which both import them.
@@ -46,7 +46,7 @@ func RefuseState(err error) error {
 	return fmt.Errorf("%w: %w", ErrStateRefused, err)
 }
 
-// CaptureExitCode is the code capture-stopped ends with for err: 0, or which
+// CaptureExitCode is the code a capture command ends with for err: 0, or which
 // of the two failures it is.
 func CaptureExitCode(err error) int {
 	switch {

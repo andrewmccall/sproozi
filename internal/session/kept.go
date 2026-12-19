@@ -3,6 +3,9 @@ package session
 import (
 	"context"
 	"errors"
+	"time"
+
+	"github.com/andrewmccall/sproozi/internal/deadline"
 )
 
 // ErrUncapturable marks a capture failure that is the fenced visit's own
@@ -34,6 +37,10 @@ const (
 	// KeptWorkspace is no checkpoint at all: a first visit leaves the
 	// workspace it started from, which the execution retains.
 	KeptWorkspace
+	// KeptFiles is what a visit its deadline stopped leaves when its
+	// conversation cannot be kept or it had none: the workspace as it was on
+	// disk, with the conversation it started from, if any (ADR 0101).
+	KeptFiles
 )
 
 // VisitEnd is what a placement knows, once a visit's writer is fenced, about
@@ -54,6 +61,9 @@ type VisitEnd struct {
 	// Conversation is a native conversation the visit is known to have: the
 	// resumed one, or the one a first visit bound.
 	Conversation bool
+	// Deadline is an exited visit of a session that its deadline stopped, as
+	// the placement's own clock confirms (Exit.AtDeadline).
+	Deadline bool
 }
 
 // StopKeeps decides what a stopped visit keeps, the same way for every
@@ -70,12 +80,20 @@ type VisitEnd struct {
 // ever. The capture helper reports such a refusal, such as of a turn the
 // harness left unfinished, with its own exit code, which each placement maps
 // onto ErrUncapturable.
+//
+// A visit its deadline stopped is captured whatever its harness, and its last
+// turn may lack an end. When its conversation does not validate, it keeps its
+// files all the same.
 func StopKeeps(e VisitEnd) (keep, onCaptureFailure Kept) {
 	start := KeptInput
 	if e.First {
 		start = KeptWorkspace
 	}
 	switch {
+	case e.Exited && e.Deadline && e.Conversation:
+		return KeptCapture, KeptFiles
+	case e.Exited && e.Deadline:
+		return KeptFiles, start
 	case e.Turnless:
 		return start, 0
 	case e.Exited && (!e.ProvesCompletion || !e.Conversation):
@@ -84,4 +102,68 @@ func StopKeeps(e VisitEnd) (keep, onCaptureFailure Kept) {
 		return KeptCapture, start
 	}
 	return KeptCapture, 0
+}
+
+// Keep captures what a fenced visit keeps, by StopKeeps and FallsBack, and
+// returns it. capture is called with KeptCapture or KeptFiles; what is left is
+// what the visit started from, which needs no capture. discarded hears of each
+// capture the stop gives up for next.
+func Keep(ctx context.Context, e VisitEnd, capture func(Kept) error, discarded func(next Kept, err error)) (Kept, error) {
+	for {
+		keep, next := StopKeeps(e)
+		if keep != KeptCapture && keep != KeptFiles {
+			return keep, nil
+		}
+		err := capture(keep)
+		if err == nil {
+			return keep, nil
+		}
+		if !FallsBack(ctx, err, next) {
+			return 0, err
+		}
+		discarded(next, err)
+		if next != KeptFiles {
+			return next, nil
+		}
+		e.Conversation = false
+	}
+}
+
+// String names k for a log line.
+func (k Kept) String() string {
+	switch k {
+	case KeptCapture:
+		return "conversation and files"
+	case KeptInput:
+		return "checkpoint it started from"
+	case KeptWorkspace:
+		return "workspace it started from"
+	case KeptFiles:
+		return "files it left"
+	}
+	return "nothing"
+}
+
+// deadlineSkew is how far the clock of the machine that ran a visit may be
+// ahead of the placement's when it says the deadline passed.
+const deadlineSkew = time.Minute
+
+// AtDeadline reports that the deadline of l, an interactive session's launch,
+// stopped its harness. The harness's own report alone never proves it: the
+// placement's clock, now, must agree.
+func (e *Exit) AtDeadline(l Launch, now time.Time) bool {
+	return e != nil && e.Deadline && l.Task == "" && deadline.At(l.Deadline).Passed(now.Add(deadlineSkew))
+}
+
+// Kept records on an exit at a deadline what its session lost. none: the
+// visit is known to have had no conversation, so its files are all there was.
+func (e *Exit) Kept(k Kept, none bool) {
+	switch k {
+	case KeptFiles:
+		if !none {
+			e.Lost = LostConversation
+		}
+	case KeptInput, KeptWorkspace:
+		e.Lost = LostAll
+	}
 }

@@ -17,6 +17,9 @@ type ConversationState interface {
 	// the harness writes no completion event (EndedClaudeTurn). It is not
 	// evidence that the writer stopped.
 	FinalTurn(maxBytes int64) (string, error)
+	// Interrupted is the final turn when the execution's deadline stopped it
+	// before it ended, and empty otherwise. Such a turn is never completed.
+	Interrupted() string
 	// Size is the number of native bytes the state carries.
 	Size() int
 	// Restore publishes the state in an owned, prepared native home, for a
@@ -34,6 +37,21 @@ type ConversationState interface {
 	// digest's form is checked by checkpoint.ValidateContinuity for every
 	// kind, not here.
 	ValidateContinuity(instructionDigest string, maxBytes int64) error
+}
+
+// UnendedTurn is the turn a capture accepts although the conversation's
+// journal records no end of it: none for an ordinary stop, AnyTurn for a visit
+// its deadline stopped, or the ID of a turn an earlier visit's deadline
+// interrupted, which nothing can still be running. The trusted side chooses
+// it; the state never does (ADR 0101).
+type UnendedTurn string
+
+// AnyTurn accepts whatever turn the deadline interrupted.
+const AnyTurn UnendedTurn = "*"
+
+// accepts reports whether the final turn may lack its end.
+func (u UnendedTurn) accepts(turn string) bool {
+	return turn != "" && (u == AnyTurn || string(u) == turn)
 }
 
 // capturedState returns a captured state as a ConversationState, and no

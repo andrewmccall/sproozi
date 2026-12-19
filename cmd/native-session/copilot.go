@@ -273,6 +273,7 @@ func (s *server) observeCopilotTurn() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	state.InterruptedTurn = s.interrupted
 	turn, completed, err := harness.EndedCopilotTurn(state, maxBytes)
 	if err != nil {
 		return "", "", err
@@ -312,6 +313,15 @@ func (s *server) copilotWaiting() string {
 		return "Copilot's session journal to settle"
 	}
 	return turnWaiting(harness.NativeCopilot, !errors.Is(err, os.ErrNotExist))
+}
+
+// copilotOpen is the open session, or none when it has no journal.
+func (s *server) copilotOpen() string {
+	id := s.copilotSession()
+	if _, err := copilotJournalWritten(id); err != nil {
+		return ""
+	}
+	return id
 }
 
 // copilotTurnless reports a first visit with no Copilot conversation to keep.

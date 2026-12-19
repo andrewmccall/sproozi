@@ -146,22 +146,13 @@ func (r placementRecord) writerKnown() bool {
 	return validUUID(r.thread()) || r.Turnless || r.Exited != nil
 }
 
-// kept is what the stop keeps, by the rule every placement shares
+// end is how the visit ended, which decides what the stop keeps, by the rule every placement shares
 // (session.StopKeeps, ADR 0083). On Docker, keeping the input and keeping the
 // workspace both leave the record with no checkpoint: the session keeps the
 // one it had, or the workspace it started from.
-func (r placementRecord) kept(provesCompletion bool) (keep, onCaptureFailure session.Kept) {
-	return session.StopKeeps(session.VisitEnd{First: r.fresh(), Turnless: r.Turnless, Exited: r.Exited != nil,
-		ProvesCompletion: provesCompletion, Conversation: r.thread() != ""})
-}
-
-// needsCapture reports whether the stop must still capture a checkpoint. A
-// turnless visit keeps the workspace it started from. An exited harness keeps
-// a checkpoint only when its state proves completion and it reported a
-// thread; otherwise the session keeps its previous checkpoint.
-func (r placementRecord) needsCapture(provesCompletion bool) bool {
-	keep, _ := r.kept(provesCompletion)
-	return r.CheckpointDigest == "" && keep == session.KeptCapture
+func (r placementRecord) end(provesCompletion bool, now time.Time) session.VisitEnd {
+	return session.VisitEnd{First: r.fresh(), Turnless: r.Turnless, Exited: r.Exited != nil,
+		ProvesCompletion: provesCompletion, Conversation: r.thread() != "", Deadline: r.Exited.AtDeadline(r.Launch, now)}
 }
 
 // stoppingOrLater are the phases in which a stop or abort has begun.
@@ -208,7 +199,7 @@ func checkStop(r placementRecord) string {
 		return string(r.Phase) + " without an actual stop"
 	case r.Phase == phaseStopped && r.Receipt == nil:
 		return "stopped without a usage receipt"
-	case !inStop && (r.NativeQuiet || r.Turnless || r.Exited != nil || r.Thread != "" || r.Receipt != nil || r.CheckpointDigest != ""):
+	case !inStop && (r.NativeQuiet || r.Turnless || r.Exited != nil || r.Thread != "" || r.Receipt != nil || r.CheckpointDigest != "" || r.FilesDigest != ""):
 		return string(r.Phase) + " carries stop state"
 	}
 	return ""
@@ -240,6 +231,10 @@ func checkReceipt(r placementRecord) string {
 	}
 	if r.CheckpointDigest != "" && (r.Receipt == nil || r.Turnless || !objectID.MatchString(r.CheckpointDigest)) {
 		return "checkpoint without a receipt, on a turnless visit or with a malformed digest"
+	}
+	if r.FilesDigest != "" && (r.Receipt == nil || !r.fresh() || r.Exited == nil || r.CheckpointDigest != "" ||
+		!objectID.MatchString(r.FilesDigest)) {
+		return "files that are not a first visit's, kept after its receipt"
 	}
 	return ""
 }

@@ -20,6 +20,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 
@@ -70,6 +71,8 @@ type fakeContainer struct {
 	logs []byte
 }
 type fakeDocker struct {
+	// helper, when set, answers the checkpoint helper's captures.
+	helper     func(ctx context.Context, args []string) ([]byte, error)
 	containers map[string]*fakeContainer
 	volumes    map[string]map[string]any
 	next       int
@@ -323,10 +326,13 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		return nil, nil
 	}
 	if args[3] == checkpointCommandPath {
+		if f.helper != nil && strings.HasPrefix(op, "capture-") {
+			return f.helper(ctx, args[4:])
+		}
 		switch op {
 		case prepareCommand, "prepare-workspace":
 			return json.Marshal(map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256(input)), "bytes": len(input)})
-		case "capture-stopped":
+		case "capture-stopped", "capture-interrupted":
 			if f.failCapture {
 				return nil, errors.New("capture failed")
 			}
@@ -437,7 +443,7 @@ func (a *fakeAuthority) Revoke(context.Context, session.Launch, session.Incarnat
 	return nil
 }
 func (a *fakeAuthority) BindNative(_ context.Context, l session.Launch, _ session.Incarnation, id string) error {
-	if l.ThreadID != "" || id != fixtureThread {
+	if l.ThreadID != "" || id != fixtureThread && id != interrupted.Thread {
 		return errors.New("invalid first binding")
 	}
 	a.bound = true

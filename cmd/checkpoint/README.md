@@ -85,9 +85,19 @@ capture; the artifact's workspace manifest counts and lists what was left out
 (`omitted`), and `checkpoint.Omitted` reads it. Anything else unsafe, in the
 working tree as a whole or in Git's history and index, fails capture.
 
+A session stopped at its deadline is captured with one of two other commands,
+which take the same options except as noted
+([ADR 0101](../../docs/adr/0101-a-deadline-saves-the-work-as-it-was.md)):
+
+- `capture-interrupted` also takes `--unended-turn`. With `'*'` the
+  conversation's last turn may lack an end, and the checkpoint marks it as
+  interrupted. With a turn ID only that turn may, for a visit that resumed an
+  interrupted conversation and had no turn of its own.
+- `capture-files` takes no `--thread`. It captures the workspace alone.
+
 ### Capture results
 
-`capture-stopped` says why it failed with its exit code, defined in
+Each capture command says why it failed with its exit code, defined in
 `internal/checkpoint` (`exit_codes.go`), which the placements import
 ([ADR 0083](../../docs/adr/0083-a-stop-leaves-out-what-its-capture-refuses.md)):
 

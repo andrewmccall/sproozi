@@ -163,6 +163,9 @@ an unknown record blocks a stop, and ADR 0048's rule that the supervisor never
 follows a session Copilot opened itself: a stop waits only for evidence of
 unfinished work, and keeps the conversation the person is in.
 
+ADR 0101 changes what ADR 0083 keeps of a visit stopped at its deadline: its
+files and conversation, for every managed harness and in the middle of a turn.
+
 | Decision | Topic |
 | --- | --- |
 | [0001](0001-mcp-capabilities-through-shared-gateway.md) | MCP access through the shared gateway. |
@@ -245,6 +248,7 @@ unfinished work, and keeps the conversation the person is in.
 | [0097](0097-cluster-says-where-remote-says-who-controls.md) | Amends ADRs 0036 and 0037. "Cluster" is where a session runs and "remote" is controlling it from a phone or browser: `--cluster` replaces `--remote` with no alias, a remote executor is called a cluster executor, and the label, JSON fields, stored records and Go names are unchanged. |
 | [0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md) | A stop waits only for evidence of unfinished work, never for a row it does not know, keeps the conversation the person is in after commands such as `/clear`, and says why when it can't finish. |
 | [0100](0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md) | Amends ADRs 0056 and 0060 for interactive sessions on Kubernetes. The deadline ends the agent and its gateway access; the controller then keeps the sandbox up to 5 minutes, counted from the registration's deadline, so the executor can save the work, and ends it at once if the agent is not proven stopped within 30 seconds or can no longer be captured. The checkpoint helper shares the bound. A session whose sandbox ended unsaved ends `failed`, says so and resumes from its last checkpoint. Tasks are unchanged. |
+| [0101](0101-a-deadline-saves-the-work-as-it-was.md) | Amends ADR 0083 for an interactive session stopped at its deadline, on Docker and Kubernetes and for every managed harness. The agent is killed at the deadline and its work saved afterwards: files as they are on disk, and the conversation up to the interruption with its cut turn marked as interrupted. Only a deadline the placement's own clock confirms allows that. A conversation that cannot be read does not take the files with it, and `status` says what was lost. |
 
 ## Reserved numbers
 

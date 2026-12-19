@@ -114,7 +114,7 @@ sproozi-native-exit {"code":2,"cause":"exited","thread":"<id>","output":"<last l
 | --- | --- |
 | `code` | The harness's own exit code; `-1` when a signal ended it. |
 | `cause` | Why the harness ended, decided once by the supervisor (below). Required. |
-| `thread` | The conversation of an ended turn, when the supervisor observed one; a task's must have completed. Codex only; the placement still validates it. |
+| `thread` | The conversation of an ended turn, when the supervisor observed one; a task's must have completed. At the deadline, the conversation the person had open, whatever its last turn's state. The placement still validates it. |
 | `output` | At most the last 20 terminal lines as plain text, at most 2,048 bytes. |
 
 | `cause` | Decided when | Session after the stop |
@@ -138,8 +138,7 @@ cluster executor's exit sweep, or home's exit watcher through the placement
 protocol's `exited` action, can stop it
 ([cluster executors](cluster-executors.md#noticing-an-exit)). A visit of a
 harness whose state proves completion (Codex, Copilot) binds the thread a
-report names; the supervisor reports one only for Codex today. A Claude Code
-visit binds no thread from a report. The report is a workload diagnostic,
+report names. A Claude Code visit binds one only from a deadline's report. The report is a workload diagnostic,
 never a writer fence or accounting fact.
 
 A stop whose quiesce reply was lost, of a harness whose state proves
@@ -161,13 +160,22 @@ no checkpoint: the session keeps the workspace the visit started from.
 | How the visit ended | Kept | If the stopped state is refused | If the capture fails otherwise |
 | --- | --- | --- | --- |
 | Graceful stop, with a conversation | A new checkpoint | The stop fails | The stop fails |
+| Stopped at its deadline, with a conversation | A new checkpoint; its last turn may be unfinished | Its files, with the conversation it started from, if any | The stop fails |
+| Stopped at its deadline, without one | Its files, as the session's workspace | What it started from | The stop fails |
 | Turnless first visit | What it started from | Nothing is captured | Nothing is captured |
 | Harness exited, its state proves completion (Codex, Copilot) and it has a conversation | A new checkpoint | What it started from; the stop finishes | The stop fails |
 | Harness exited, and its state does not prove completion (Claude Code) | What it started from, even when the visit bound a conversation before it exited | Nothing is captured | Nothing is captured |
 | Harness exited before any conversation | What it started from | Nothing is captured | Nothing is captured |
 | Kubernetes sandbox ended, checkpoint helper included, before a capture | What it started from; the session is `failed` and says the work is lost | Nothing is captured | Nothing is captured |
 
-The stopped state is refused when the checkpoint helper's `capture-stopped`
+The two deadline rows hold for every managed harness and only for an
+interactive session whose deadline the placement's own clock confirms; a task
+keeps the other rows. The placement then asks the helper for
+`capture-interrupted` or `capture-files` instead of `capture-stopped`
+([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). An
+older helper that does not know them keeps what it kept before.
+
+The stopped state is refused when the checkpoint helper's capture command
 exits 65, or when what it returned does not validate in the placement's own
 checks. The writer is fenced, so capturing again would be refused the same
 way. The helper's exit codes

@@ -50,18 +50,7 @@ func readCodexJournal(home, selected string, maxBytes int64) (harness.CodexState
 	if err != nil {
 		return harness.CodexState{}, time.Time{}, err
 	}
-	people := slices.DeleteFunc(slices.Clone(rollouts), func(r harness.CodexRollout) bool {
-		return r.Kind != harness.CodexPerson
-	})
-	slices.SortStableFunc(people, func(a, b harness.CodexRollout) int {
-		if order := b.Written.Compare(a.Written); order != 0 || a.ThreadID == b.ThreadID {
-			return order
-		}
-		if a.ThreadID == selected {
-			return -1
-		}
-		return 1
-	})
+	people := codexPeople(rollouts, selected)
 	for i, rollout := range people {
 		if rollout.ThreadID == "" {
 			// The last used one has no first row yet.
@@ -87,6 +76,24 @@ func readCodexJournal(home, selected string, maxBytes int64) (harness.CodexState
 		return state, info.ModTime(), codexSubagentsEnded(home, rollouts, maxBytes)
 	}
 	return harness.CodexState{}, time.Time{}, fs.ErrNotExist
+}
+
+// codexPeople are the rollouts of a person's conversations, the one used last
+// first.
+func codexPeople(rollouts []harness.CodexRollout, selected string) []harness.CodexRollout {
+	people := slices.DeleteFunc(slices.Clone(rollouts), func(r harness.CodexRollout) bool {
+		return r.Kind != harness.CodexPerson
+	})
+	slices.SortStableFunc(people, func(a, b harness.CodexRollout) int {
+		if order := b.Written.Compare(a.Written); order != 0 || a.ThreadID == b.ThreadID {
+			return order
+		}
+		if a.ThreadID == selected {
+			return -1
+		}
+		return 1
+	})
+	return people
 }
 
 // codexSubagentsEnded reports whether every thread Codex started itself ended

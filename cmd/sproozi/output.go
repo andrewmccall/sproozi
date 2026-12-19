@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -140,8 +141,8 @@ func statusText(action string, s home.Status, detached bool) string {
 	switch action {
 	case cmdStop:
 		if s.Exit != nil && s.Exit.Deadline {
-			return fmt.Sprintf("Session %s had already stopped at its deadline.%s\n"+
-				"Continue it with: sproozi resume %s", id, left, short)
+			return fmt.Sprintf("Session %s had already stopped at its deadline.%s%s\n"+
+				"Continue it with: sproozi resume %s", id, savedText(s.Exit, s.CheckpointInfo), left, short)
 		}
 		if s.Exit.Failed() {
 			return fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s%s\n"+
@@ -178,6 +179,7 @@ func statusText(action string, s home.Status, detached bool) string {
 			"and finishes it once the placement can", short, short)
 	case s.Exit != nil && s.Exit.Deadline:
 		text += "\nStopped    at its deadline (--max-duration, or maxDuration in config.json)"
+		text += savedText(s.Exit, s.CheckpointInfo)
 		text += fmt.Sprintf("\nContinue it with: sproozi resume %s", short)
 	case s.Exit.Failed():
 		text += fmt.Sprintf("\nExited     code %d%s", s.Exit.Code, exitOutput(s.Exit))
@@ -192,6 +194,19 @@ func statusText(action string, s home.Status, detached bool) string {
 		text += "\nExited     code 0: the agent quit by itself"
 	}
 	return text
+}
+
+// savedText says what a stop at the deadline cut short or could not save.
+func savedText(e *session.Exit, c *checkpoint.Metadata) string {
+	switch {
+	case e.Lost == session.LostConversation:
+		return "\nLost       its conversation since the last save: it could not be read. Its files are saved"
+	case e.Lost == session.LostAll:
+		return "\nLost       its work since the last save, which could not be read"
+	case c != nil && c.Interrupted:
+		return "\nUnfinished its last turn, which the deadline interrupted; its files and conversation are saved"
+	}
+	return ""
 }
 
 // exitOutput indents the last lines an exited agent printed.
@@ -261,6 +276,8 @@ func (q *options) printView(cluster string, v work.View) error {
 	}
 	if v.Exit.Failed() {
 		text += fmt.Sprintf("\nExited     code %d%s", v.Exit.Code, exitOutput(v.Exit))
+	} else if v.Exit != nil && v.Exit.Deadline {
+		text += "\nStopped    at its deadline" + savedText(v.Exit, v.CheckpointInfo)
 	}
 	if v.Result != "" {
 		text += "\n\n" + v.Result

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"time"
 
@@ -30,11 +31,34 @@ func (s *server) observeCodexTurn() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	state.InterruptedTurn = s.interrupted
 	thread, turn, err := endedCodexTurn(state, c.InstructionDigest, c.RolloutMaxBytes, c.Task)
 	if err == nil && gated && (typed || time.Since(written).Abs() < inputSettle) {
 		return "", "", errCodexUnsettled
 	}
 	return thread, turn, err
+}
+
+// codexOpen is the conversation a person used last, past any fork that has no
+// turn of its own.
+func (s *server) codexOpen() string {
+	s.mu.Lock()
+	id, maxBytes := s.threadID, s.config.RolloutMaxBytes
+	s.mu.Unlock()
+	rollouts, err := harness.CodexRollouts(codexHome)
+	if err != nil {
+		return id
+	}
+	for _, rollout := range codexPeople(rollouts, id) {
+		if rollout.ThreadID == "" {
+			continue
+		}
+		state, err := harness.ReadCodexState(codexHome, rollout.ThreadID, maxBytes)
+		if err != nil || bytes.Contains(state.Rollout, []byte(`"task_started"`)) {
+			return rollout.ThreadID
+		}
+	}
+	return id
 }
 
 // codexTurnless reports a first visit with no Codex conversation to keep:
@@ -57,6 +81,7 @@ func (s *server) codexWaiting() string {
 			return "a Codex subagent to finish its turn"
 		}
 		if err == nil {
+			state.InterruptedTurn = s.interrupted
 			if _, _, err = harness.EndedCodexTurn(state, c.RolloutMaxBytes); err == nil {
 				return "Codex's session journal to settle"
 			}

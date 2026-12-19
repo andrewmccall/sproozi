@@ -337,6 +337,17 @@ its JSON `exit` has `"deadline": true`. The deadline is wall-clock time. If the
 computer slept past it, the service stops the agent within about five seconds
 of waking.
 
+The agent's files and conversation are saved as they were at the deadline, with
+every managed harness, on this machine and on a cluster, and `resume` continues
+both ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). `status`
+adds a line when something was cut short or lost:
+
+| Line | Meaning | In JSON |
+| --- | --- | --- |
+| `Unfinished its last turn` | The deadline stopped the agent in the middle of a turn. The conversation is saved up to there, without any reply text the agent had not yet written down. | `checkpointInfo.interrupted` |
+| `Lost       its conversation since the last save` | The conversation could not be read. The files are saved, with the conversation as last saved. | `exit.lost` is `conversation` |
+| `Lost       its work since the last save` | Nothing could be saved, as with a sandbox image from an earlier Sproozi. | `exit.lost` is `all` |
+
 On a cluster the agent and its gateway access end at the deadline, and the
 executor then has 5 minutes to save the work. If it can't, for example because
 it was down, or if the sandbox Pod was evicted or deleted first, the session is

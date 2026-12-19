@@ -32,10 +32,19 @@ func main() {
 	}
 }
 
-// captureStopped captures a fenced visit's checkpoint.
-const captureStopped = "capture-stopped"
+// The commands that capture a fenced visit. A helper older than the last two
+// fails them with 1, as any unknown command.
+const (
+	// captureStopped captures its checkpoint.
+	captureStopped = "capture-stopped"
+	// captureInterrupted captures its checkpoint when its final turn may lack
+	// its end: --unended-turn names which.
+	captureInterrupted = "capture-interrupted"
+	// captureFiles captures its Git workspace alone.
+	captureFiles = "capture-files"
+)
 
-// exitCode is the code the helper ends with after err. Only capture-stopped
+// exitCode is the code the helper ends with after err. Only a capture
 // says why it failed (checkpoint.ExitStateRefused or ExitCaptureFailed),
 // because only its failure decides what a stop keeps; every other command
 // fails with 1, as every command of an older helper does.
@@ -43,7 +52,7 @@ func exitCode(args []string, err error) int {
 	switch {
 	case err == nil:
 		return 0
-	case len(args) > 0 && args[0] == captureStopped:
+	case len(args) > 0 && (args[0] == captureStopped || args[0] == captureInterrupted || args[0] == captureFiles):
 		return checkpoint.CaptureExitCode(err)
 	}
 	return 1
@@ -77,8 +86,13 @@ func run(args []string, input io.Reader, output io.Writer) error {
 		return c.prepare(ctx, input, output)
 	case "prepare-workspace":
 		return c.prepareWorkspace(ctx, input, output)
-	case captureStopped:
+	case captureStopped, captureInterrupted:
+		if (c.unended != "") != (args[0] == captureInterrupted) {
+			return fmt.Errorf("only capture-interrupted names an unended turn")
+		}
 		return c.capture(ctx, output)
+	case captureFiles:
+		return c.captureFiles(ctx, output)
 	case "restore":
 		return c.restore(ctx, input)
 	default:
@@ -92,6 +106,7 @@ type command struct {
 	limit                                          int64
 	timeout                                        time.Duration
 	ignored                                        selections
+	unended                                        harness.UnendedTurn
 }
 
 func parseCommand(operation string, args []string) (command, error) {
@@ -103,6 +118,7 @@ func parseCommand(operation string, args []string) (command, error) {
 	thread := flags.String("thread", "", "exact native UUID")
 	instructions := flags.String("instruction-digest", "", "trusted approved instruction digest for managed admission")
 	target := flags.String("destination", "", "absent inert destination directory")
+	unended := flags.String("unended-turn", "", "final turn that may lack its end: an ID, or * for any")
 	limit := flags.Int64("max-bytes", 64<<20, "maximum encoded checkpoint bytes")
 	timeout := flags.Duration("timeout", time.Minute, "maximum checkpoint operation duration")
 	var ignored selections
@@ -114,7 +130,7 @@ func parseCommand(operation string, args []string) (command, error) {
 		return command{}, fmt.Errorf("invalid checkpoint limits or arguments")
 	}
 	return command{harness.NativeKind(*kind), *home, *repository, *thread, *instructions,
-		*target, *limit, *timeout, ignored}, nil
+		*target, *limit, *timeout, ignored, harness.UnendedTurn(*unended)}, nil
 }
 
 func (c command) fixedDestination() bool {
@@ -153,7 +169,7 @@ func (c command) capture(ctx context.Context, output io.Writer) error {
 	if err := requireRestored(); err != nil {
 		return err
 	}
-	data, _, err := checkpoint.CaptureStopped(ctx, c.kind, c.home, c.repository, c.thread, c.ignored, c.limit)
+	data, _, err := checkpoint.CaptureInterrupted(ctx, c.kind, c.home, c.repository, c.thread, c.unended, c.ignored, c.limit)
 	if err != nil {
 		return err
 	}
@@ -161,6 +177,20 @@ func (c command) capture(ctx context.Context, output io.Writer) error {
 		if err = checkpoint.ValidateContinuity(data, c.kind, c.instructions, c.limit); err != nil {
 			return checkpoint.RefuseState(err)
 		}
+	}
+	_, err = io.Copy(output, bytes.NewReader(data))
+	return err
+}
+func (c command) captureFiles(ctx context.Context, output io.Writer) error {
+	if c.repository == "" || c.home != "" || c.thread != "" || c.target != "" || c.unended != "" {
+		return fmt.Errorf("capture-files requires only the source workspace and limits")
+	}
+	if err := requireRestored(); err != nil {
+		return err
+	}
+	data, err := checkpoint.CaptureFiles(ctx, c.repository, c.ignored, c.limit)
+	if err != nil {
+		return err
 	}
 	_, err = io.Copy(output, bytes.NewReader(data))
 	return err

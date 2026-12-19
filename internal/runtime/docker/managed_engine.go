@@ -323,7 +323,7 @@ func (e *Engine) NativeOperation(ctx context.Context, i Instance, op harness.Nat
 	}
 	return e.exec(ctx, i, []string{nativeCommandPath, string(op)}, input, 64<<10)
 }
-func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, includeIgnored []string, maxBytes int64) ([]byte, error) {
+func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, maxBytes int64) ([]byte, error) {
 	if err := workspace.ValidateIgnoredPaths(includeIgnored); err != nil {
 		return nil, err
 	}
@@ -331,7 +331,29 @@ func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, kind harness
 	if kindErr != nil || !resourceName.MatchString(thread) || maxBytes <= 0 || maxBytes > 1<<30 {
 		return nil, errors.New("invalid checkpoint capture selection")
 	}
-	args := []string{checkpointCommandPath, "capture-stopped", harnessFlag, string(kind), "--home", "/workspace/session/" + dir, "--workspace", "/workspace/session/workspace", "--thread", thread, maxBytesFlag, strconv.FormatInt(maxBytes, 10)}
+	operation := "capture-stopped"
+	if unended != "" {
+		operation = "capture-interrupted"
+	}
+	args := []string{checkpointCommandPath, operation, harnessFlag, string(kind), "--home", "/workspace/session/" + dir, "--workspace", "/workspace/session/workspace", "--thread", thread, maxBytesFlag, strconv.FormatInt(maxBytes, 10)}
+	if unended != "" {
+		args = append(args, "--unended-turn", string(unended))
+	}
+	for _, name := range includeIgnored {
+		args = append(args, "--include-ignored", name)
+	}
+	return e.exec(ctx, i, args, nil, int(maxBytes))
+}
+
+// CaptureFiles captures only the stopped visit's Git workspace.
+func (e *Engine) CaptureFiles(ctx context.Context, i Instance, includeIgnored []string, maxBytes int64) ([]byte, error) {
+	if err := workspace.ValidateIgnoredPaths(includeIgnored); err != nil {
+		return nil, err
+	}
+	if maxBytes <= 0 || maxBytes > 1<<30 {
+		return nil, errors.New("invalid workspace capture bound")
+	}
+	args := []string{checkpointCommandPath, "capture-files", "--workspace", "/workspace/session/workspace", maxBytesFlag, strconv.FormatInt(maxBytes, 10)}
 	for _, name := range includeIgnored {
 		args = append(args, "--include-ignored", name)
 	}

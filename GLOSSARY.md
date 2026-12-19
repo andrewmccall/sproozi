@@ -641,7 +641,10 @@ Kubernetes an interactive session's sandbox stays up to 5 minutes longer, with
 its agent stopped, so its work can be saved
 ([ADR 0100](docs/adr/0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md)). See
 [ADR 0056](docs/adr/0056-whoever-starts-work-sets-its-deadline.md) and
-[ADR 0060](docs/adr/0060-no-state-waits-on-a-deadline-to-end.md). Also seen
+[ADR 0060](docs/adr/0060-no-state-waits-on-a-deadline-to-end.md). A
+session stopped at its deadline keeps its files and conversation, with an
+unfinished last turn marked as interrupted
+([ADR 0101](docs/adr/0101-a-deadline-saves-the-work-as-it-was.md)). Also seen
 as: original deadline, session deadline.
 
 ### Placement

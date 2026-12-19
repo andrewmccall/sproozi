@@ -132,7 +132,23 @@ type Stopped struct {
 	Receipt          *Receipt    `json:"receipt,omitempty"`
 	Checkpoint       []byte      `json:"-"`
 	CheckpointDigest string      `json:"checkpointDigest"`
+	// Workspace is what a first visit with no conversation to keep left on
+	// disk at its deadline; the session then starts again from it. Only a
+	// visit that resumed a conversation runs on another machine's placement,
+	// so it never crosses the profile protocol.
+	Workspace []byte `json:"-"`
 }
+
+// Lost is what an exit at the deadline could not save.
+type Lost string
+
+const (
+	// LostConversation: the visit's conversation did not validate. Its files
+	// were saved, with the conversation as last saved before the visit.
+	LostConversation Lost = "conversation"
+	// LostAll: nothing the visit did was saved.
+	LostAll Lost = "all"
+)
 
 // Exit describes a harness that ended without a graceful stop: its exit code,
 // the last lines of its terminal, a bounded diagnostic from the workload, and
@@ -146,6 +162,9 @@ type Exit struct {
 	// Cause is why the supervisor reports the harness ended. Empty means no
 	// report was read, and the code alone describes the exit.
 	Cause harness.NativeExitCause `json:"cause,omitempty"`
+	// Lost is set, for an exit at the deadline, when not all of the visit's
+	// work was saved. Executors older than it never set it.
+	Lost Lost `json:"lost,omitempty"`
 }
 
 // Failed reports an exit that is the agent's own failure: a nonzero code

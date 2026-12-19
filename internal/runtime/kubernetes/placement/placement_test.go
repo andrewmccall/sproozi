@@ -30,6 +30,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -262,6 +263,8 @@ func (c *admissionClient) Delete(ctx context.Context, obj client.Object, options
 }
 
 type protocolExecutor struct {
+	// helperCaptures, when set, answers the checkpoint helper's captures.
+	helperCaptures             func(ctx context.Context, args []string) ([]byte, error)
 	kube                       client.Client
 	data                       []byte
 	meta                       checkpoint.Metadata
@@ -331,6 +334,14 @@ func (e *protocolExecutor) Execute(ctx context.Context, namespace, pod, containe
 // helper answers the fixed capture helper's commands, and reports false for
 // any other command.
 func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, args []string, input io.Reader, output io.Writer) (bool, error) {
+	if e.helperCaptures != nil && strings.HasPrefix(args[1], "capture-") {
+		e.captures++
+		data, err := e.helperCaptures(ctx, args[1:])
+		if err == nil {
+			_, err = output.Write(data)
+		}
+		return true, err
+	}
 	switch args[1] {
 	case helperPrepareWorkspace:
 		if slices.Contains(args, "--instruction-digest") {
@@ -347,7 +358,7 @@ func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, ar
 			return true, errors.New("invalid input")
 		}
 		return true, json.NewEncoder(output).Encode(e.meta)
-	case helperCapture:
+	case helperCapture, helperCaptureInterrupted:
 		e.captureArgs = append([]string(nil), args...)
 		e.captures++
 		if e.captureErr != nil {
@@ -753,6 +764,14 @@ func cachedFixtureArtifact(t *testing.T, kind harness.NativeKind, note string) (
 
 func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note, thread string) ([]byte, checkpoint.Metadata) {
 	t.Helper()
+	if kind == harness.NativeCopilot {
+		data := interrupted.New(t, kind, "").Start
+		meta, err := checkpoint.Inspect(data, fixtureMax)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data, meta
+	}
 	repo := testutil.PrivateDir(t)
 	git := func(args ...string) {
 		t.Helper()

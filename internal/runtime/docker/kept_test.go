@@ -13,7 +13,7 @@ import (
 
 // The Docker stop decides what it keeps by the shared rule
 // (session.StopKeeps, ADR 0083) with the outcome of the rule it had before:
-// it captures exactly when the earlier needsCapture did, and only an exited
+// it captures exactly when the earlier rule did, and only an exited
 // harness's capture may keep what the visit started from instead of failing
 // the stop. Which failures do is session.FallsBack's, below.
 func TestNeedsCaptureKeepsTheEarlierDockerRule(t *testing.T) {
@@ -37,12 +37,13 @@ func TestNeedsCaptureKeepsTheEarlierDockerRule(t *testing.T) {
 		// The rule as it was before the shared one.
 		exitedWithout := r.Exited != nil && (!proves || r.thread() == "")
 		before := r.CheckpointDigest == "" && !r.Turnless && !exitedWithout
-		if got := r.needsCapture(proves); got != before {
-			t.Fatalf("record %d (proves %v): needsCapture %v, before %v", bits, proves, got, before)
+		keep, onFailure := session.StopKeeps(r.end(proves, time.Now()))
+		if got := r.CheckpointDigest == "" && keep == session.KeptCapture; got != before {
+			t.Fatalf("record %d (proves %v): captures %v, before %v", bits, proves, got, before)
 		}
 		// Before, a failed capture failed the stop exactly when nothing
 		// exited; now only an exited one may fall back.
-		if _, onFailure := r.kept(proves); before && (onFailure != 0) != (r.Exited != nil) {
+		if before && (onFailure != 0) != (r.Exited != nil) {
 			t.Fatalf("record %d: a failed capture falls back to %v", bits, onFailure)
 		}
 	}

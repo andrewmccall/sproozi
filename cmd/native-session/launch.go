@@ -24,6 +24,8 @@ import (
 // partly filled adapter fails a test rather than panicking in a sandbox.
 type nativeAdapter struct {
 	executable string
+	// home is the harness's native home.
+	home *string
 	// prepare installs launch-generated files for a native process resuming
 	// thread ("" for a new conversation) and returns its arguments and
 	// environment, extending env.
@@ -33,6 +35,10 @@ type nativeAdapter struct {
 	// turnless reports that a gated first visit has no native conversation
 	// to keep: none started, or its only turn ended without completing.
 	turnless func(s *server) bool
+	// open names the conversation the person had open when the deadline ended
+	// the harness, whatever its last turn's state, or none when there is
+	// nothing to save. Only the deadline's exit report asks (ADR 0101).
+	open func(s *server) string
 	// waiting describes, in fixed words, what a graceful stop that has not
 	// yet observed an ended turn waits for.
 	waiting func(s *server) string
@@ -58,9 +64,11 @@ type nativeAdapter struct {
 var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 	harness.NativeCodex: {
 		executable: codexExecutable,
+		home:       &codexHome,
 		prepare:    prepareCodexLaunch,
 		observe:    (*server).observeCodexTurn,
 		turnless:   (*server).codexTurnless,
+		open:       (*server).codexOpen,
 		waiting:    (*server).codexWaiting,
 		// Codex quits itself after the ended turn and must exit cleanly.
 		finish: (*nativepty.Supervisor).QuitAfterCompletedTurn,
@@ -78,9 +86,11 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 	},
 	harness.NativeClaude: {
 		executable: claudeExecutable,
+		home:       &claudeHome,
 		prepare:    prepareClaudeLaunch,
 		observe:    (*server).observeClaudeTurn,
 		turnless:   (*server).claudeTurnless,
+		open:       (*server).claudeOpen,
 		waiting:    (*server).claudeWaiting,
 		completion: (*server).claudeCompletion,
 		// Claude Code's hooks report each prompt, tool and stop.
@@ -96,9 +106,11 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 	},
 	harness.NativeCopilot: {
 		executable:   copilotExecutable,
+		home:         &copilotHome,
 		prepare:      prepareCopilotLaunch,
 		observe:      (*server).observeCopilotTurn,
 		turnless:     (*server).copilotTurnless,
+		open:         (*server).copilotOpen,
 		waiting:      (*server).copilotWaiting,
 		namesSession: true,
 		// The journal proved the turn's end; the supervisor stops Copilot itself.
