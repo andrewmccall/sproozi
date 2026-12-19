@@ -411,7 +411,7 @@ func (a *Authenticator) find(ctx context.Context, reader client.Client, serviceA
 		Template:     gateway.TemplateSnapshot{Name: tmpl.Name, UID: string(tmpl.UID), Generation: tmpl.Generation, Spec: *tmpl.Spec.DeepCopy()},
 	}
 	if record != nil {
-		grant.Managed = true
+		grant.Managed, grant.RemoteName = true, record.RemoteName
 		grant.Allocations = make(map[sprooziv1alpha1.CapabilityKind]gateway.Allocation, len(record.Ceilings))
 		for capability, ceiling := range record.Ceilings {
 			grant.Allocations[capability] = gateway.Allocation{AccountKey: budget.Account(record.RunUID, string(capability)), Ceiling: ceiling}

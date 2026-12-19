@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -24,13 +23,6 @@ const codexRemotePath = "/backend-api/wham/remote/control/server"
 // codexRemoteRelay is the WebSocket that carries everything between Codex and
 // a paired phone.
 const codexRemoteRelay = codexRemotePath
-
-// codexRemoteRoutes are the other requests Codex was recorded making for
-// remote control: it enrols or refreshes its host, and makes and follows a
-// pairing code.
-var codexRemoteRoutes = []RemoteRoute{
-	{Path: regexp.MustCompile(`^` + codexRemotePath + `/(enroll|refresh|pair|pair/status)$`), Methods: []string{http.MethodPost}},
-}
 
 // maxRelayBytes bounds what one relay connection carries each way. The gateway
 // copies it through a fixed buffer and never holds it; a harness that reaches
@@ -67,12 +59,17 @@ func (h *RemoteControl) serveRelay(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, r, e, http.StatusBadRequest, "an invalid WebSocket request")
 		return
 	}
+	header, err := codexRelayRequest(grant.RemoteName, r.Header)
+	if err != nil {
+		h.refuse(w, r, e, http.StatusBadRequest, err.Error())
+		return
+	}
 	// The relay may last as long as a model call; the harness then reconnects.
 	extended, end := proxytransport.ExtendModelCall(r.Context(), 0)
 	defer end()
 	ctx, stop := context.WithCancel(h.whileOn(extended, grant))
 	defer stop()
-	resp, err := h.dialRelay(ctx, r)
+	resp, err := h.dialRelay(ctx, header)
 	if err != nil {
 		status, reason := http.StatusBadGateway, "the remote control connection failed"
 		if errors.Is(err, gateway.ErrCredentialLeak) {
@@ -137,15 +134,14 @@ func (h *RemoteControl) serveRelay(w http.ResponseWriter, r *http.Request) {
 	copies.Wait()
 }
 
-// dialRelay sends the harness's WebSocket request to the vendor with the
-// harness's own credential. The transport removed every header of the
-// harness's connection to the gateway.
-func (h *RemoteControl) dialRelay(ctx context.Context, r *http.Request) (*http.Response, error) {
+// dialRelay sends the harness's WebSocket request to the vendor with header,
+// which has the harness's own credential.
+func (h *RemoteControl) dialRelay(ctx context.Context, header http.Header) (*http.Response, error) {
 	upstream, err := http.NewRequestWithContext(ctx, http.MethodGet, h.UpstreamURL+h.RelayPath, http.NoBody)
 	if err != nil {
 		return nil, err
 	}
-	copyRelayedHeaders(upstream.Header, r.Header)
+	upstream.Header = header
 	upstream.Header.Set("Connection", "Upgrade")
 	upstream.Header.Set("Upgrade", websocketName)
 	client := *h.HTTPClient

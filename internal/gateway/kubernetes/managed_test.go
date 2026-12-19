@@ -59,7 +59,7 @@ func managedExecution(t *testing.T, register bool) *managedFixture {
 		t.Fatal(err)
 	}
 	if register {
-		record, err := f.store.Create(t.Context(), registry.Registration{Harness: harness.NativeCodex, Principal: "operator", SessionID: "session-1", Epoch: 1, OperationID: "move-1", NativeUUID: "12345678-1234-1234-1234-123456789abc", InstructionDigest: registry.InstructionsDigest(f.template.Spec.Instructions), OriginalDeadline: time.Now().Add(time.Hour), TemplateName: f.template.Name, Ceilings: map[api.CapabilityKind]api.EndpointBudget{cap: {MaxUnits: 2}}, CheckpointDigest: strings.Repeat("b", 64), IntendedRunName: f.run.Name})
+		record, err := f.store.Create(t.Context(), registry.Registration{Harness: harness.NativeCodex, Principal: "operator", SessionID: "session-1", Epoch: 1, OperationID: "move-1", NativeUUID: "12345678-1234-1234-1234-123456789abc", InstructionDigest: registry.InstructionsDigest(f.template.Spec.Instructions), OriginalDeadline: time.Now().Add(time.Hour), TemplateName: f.template.Name, Ceilings: map[api.CapabilityKind]api.EndpointBudget{cap: {MaxUnits: 2}}, CheckpointDigest: strings.Repeat("b", 64), IntendedRunName: f.run.Name, RemoteName: "repository 0a7c5e1e"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,7 +84,7 @@ func TestManagedRunFinderResolvesConcreteExecutionAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := grant.Allocations[api.CapabilityModelInference]
-	if !grant.Managed || grant.Execution.Backend != gateway.BackendKubernetes || grant.Execution.UID != fixtureExecutionUID || a.AccountKey != "run-uid/model.inference" || a.Ceiling.MaxUnits != 2 {
+	if !grant.Managed || grant.RemoteName != "repository 0a7c5e1e" || grant.Execution.Backend != gateway.BackendKubernetes || grant.Execution.UID != fixtureExecutionUID || a.AccountKey != "run-uid/model.inference" || a.Ceiling.MaxUnits != 2 {
 		t.Fatalf("resolved grant: %+v allocation: %+v", grant, a)
 	}
 	if err := f.finder.Revalidate(t.Context(), grant); err != nil {

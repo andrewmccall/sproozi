@@ -586,7 +586,7 @@ func (o *Owner) Remote(_ context.Context, grant *gateway.ExecutionGrant) modelga
 }
 
 func (o *Owner) grant(r record) *gateway.ExecutionGrant {
-	g := (&gateway.ExecutionGrant{Execution: gateway.Reference{Backend: gateway.BackendDocker, Name: r.Incarnation.ExecutionID, UID: r.Incarnation.ResourceUID}, Policy: o.policy, Template: o.template, Managed: true, Allocations: map[api.CapabilityKind]gateway.Allocation{}}).Clone()
+	g := (&gateway.ExecutionGrant{Execution: gateway.Reference{Backend: gateway.BackendDocker, Name: r.Incarnation.ExecutionID, UID: r.Incarnation.ResourceUID}, Policy: o.policy, Template: o.template, Managed: true, RemoteName: r.Launch.RemoteName, Allocations: map[api.CapabilityKind]gateway.Allocation{}}).Clone()
 	g.Capabilities = make([]api.CapabilityKind, 0, len(r.Launch.Allowances))
 	for name, a := range r.Launch.Allowances {
 		cap := api.CapabilityKind(name)

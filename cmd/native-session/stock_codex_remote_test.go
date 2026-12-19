@@ -322,8 +322,10 @@ func codexGateway(t *testing.T, v *codexVendor) (string, []byte) {
 	}
 	grant := &gateway.ExecutionGrant{
 		Execution: gateway.Reference{Backend: gateway.BackendDocker, UID: "stock-codex-remote"},
-		Policy:    gateway.PolicySnapshot{Name: "fixture"},
-		Template:  gateway.TemplateSnapshot{Name: "fixture"}}
+		// The container's host name is this one's (harness.RemoteHostname).
+		RemoteName: "fixture-repo 0a7c5e1e",
+		Policy:     gateway.PolicySnapshot{Name: "fixture"},
+		Template:   gateway.TemplateSnapshot{Name: "fixture"}}
 	transport, err := proxytransport.New(proxytransport.Config{Certificates: certificates,
 		Authenticate: func(_ context.Context, token string) (*gateway.ExecutionGrant, error) {
 			if token != codexProxyPass {

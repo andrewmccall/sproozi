@@ -34,6 +34,9 @@ const (
 	relayToken   = "fixture-relay-token"
 	relayPrompt  = "fixture phone prompt"
 	relaySession = "fixture-relay-host"
+	// relayName is the host name of a session named repository 0a7c5e1e.
+	relayName         = "repository-0a7c5e1e"
+	relayInstallation = "0b0d5f0e-6f0b-4f3e-9a51-6c1f6f1f7a11"
 )
 
 // lockedBuffer holds an audit stream that requests write at once.
@@ -163,11 +166,18 @@ func (g *relayGateway) set(t *testing.T, on bool) {
 	}
 }
 
+func installationHeader(id string) string { return "X-Codex-Installation-Id: " + id + "\r\n" }
+
+func nameHeader(name string) string {
+	return "X-Codex-Name: " + base64.StdEncoding.EncodeToString([]byte(name)) + "\r\n"
+}
+
 func upgradeTo(host, path string) string {
 	return "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: Upgrade, X-Private\r\nUpgrade: websocket\r\n" +
 		"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nX-Private: hop\r\n" +
 		"Authorization: Bearer " + relayToken + "\r\nProxy-Authorization: Basic c2VjcmV0\r\nCookie: browser\r\n" +
-		"X-Codex-Server-Id: " + relaySession + "\r\n\r\n"
+		"X-Codex-Server-Id: " + relaySession + "\r\nX-Codex-Protocol-Version: 3\r\n" + installationHeader(relayInstallation) +
+		nameHeader(relayName) + "X-Codex-Role: controller\r\n\r\n"
 }
 
 // send writes raw inside a new inspected connection to host.
@@ -241,7 +251,7 @@ func TestRelayIsServedOnlyWhileRemoteControlIsOn(t *testing.T) {
 		sent.Header.Get("X-Codex-Server-Id") != relaySession {
 		t.Errorf("the vendor was sent %s %s %v", sent.Host, sent.URL, sent.Header)
 	}
-	for _, name := range []string{"Proxy-Authorization", "Cookie", "X-Private"} {
+	for _, name := range []string{"Proxy-Authorization", "Cookie", "X-Private", "X-Codex-Role"} {
 		if sent.Header.Get(name) != "" {
 			t.Errorf("the vendor was sent %s", name)
 		}
@@ -264,9 +274,24 @@ func TestRelayIsServedOnlyWhileRemoteControlIsOn(t *testing.T) {
 		"a body":           {"X-Private: hop", "X-Private: hop\r\nContent-Length: 5", "hello"},
 		"a chunked body":   {"X-Private: hop", "X-Private: hop\r\nTransfer-Encoding: chunked", "0\r\n\r\n"},
 		"no key":           {"Sec-WebSocket-Key", "X-Key"},
+		// Only as the session's own device, in the protocol Codex speaks.
+		"another name":        {nameHeader(relayName), nameHeader("Persons-Mac")},
+		"no name":             {nameHeader(relayName), ""},
+		"two names":           {nameHeader(relayName), nameHeader(relayName) + nameHeader("Persons-Mac")},
+		"a name in clear":     {nameHeader(relayName), "X-Codex-Name: " + relayName + "\r\n"},
+		"another version":     {"Protocol-Version: 3", "Protocol-Version: 4"},
+		"no device":           {"X-Codex-Server-Id", "X-Other"},
+		"two devices":         {"X-Codex-Server-Id", "X-Codex-Server-Id: other\r\nX-Codex-Server-Id"},
+		"a bad installation":  {relayInstallation, "x"},
+		"no credential":       {"\r\nAuthorization", "\r\nX-Authorization"},
+		"another credential":  {"Authorization: Bearer", "Authorization: Basic"},
+		"a long device":       {relaySession, strings.Repeat("a", 300)},
+		"a long subscription": {"X-Private: hop", "X-Codex-Subscribe-Cursor: " + strings.Repeat("a", 600)},
 	} {
 		raw := strings.Replace(upgradeTo(relayHost, relayPath), change[0], change[1], 1) + change[2]
-		if _, _, response := g.send(t, relayHost, raw); response == nil || response.StatusCode < 400 {
+		connection, _, response := g.send(t, relayHost, raw)
+		_ = connection.Close()
+		if response == nil || response.StatusCode < 400 {
 			t.Errorf("%s answered %+v", name, response)
 		}
 	}
@@ -341,40 +366,125 @@ func TestRelayThatDoesNotOpenEndsTheConnection(t *testing.T) {
 	}
 }
 
+// relayBodies are the recorded bodies of the requests Codex makes beside the
+// relay.
+var relayBodies = map[string]string{
+	"/enroll": `{"name":"` + relayName + `","os":"linux","arch":"aarch64","app_server_version":"0.178.0","installation_id":"` +
+		relayInstallation + `"}`,
+	"/refresh": `{"server_id":"` + relaySession + `","installation_id":"` + relayInstallation + `"}`,
+	"/pair":    `{"manual_code":true}`,
+}
+
+// post makes a remote-control request, with more headers, and returns its
+// status.
+func (g *relayGateway) post(t *testing.T, path, more, body string) int {
+	t.Helper()
+	connection, _, response := g.send(t, relayHost, "POST "+path+" HTTP/1.1\r\nHost: "+relayHost+"\r\nAuthorization: Bearer "+relayToken+
+		"\r\nContent-Type: application/json\r\n"+more+"Content-Length: "+fmt.Sprint(len(body))+"\r\n\r\n"+body)
+	_ = connection.Close()
+	if response == nil {
+		return 0
+	}
+	return response.StatusCode
+}
+
 // Beside the relay Codex enrols its host and makes pairing codes. Their
 // answers hold secrets, which the audit stream never has.
 func TestCodexRemoteControlRequestsFollowTheSwitch(t *testing.T) {
 	g := newRelayGateway(t, 0)
 	g.answers("not upgraded")
-	call := func(method, path string) int {
-		_, _, response := g.send(t, relayHost, method+" "+path+" HTTP/1.1\r\nHost: "+relayHost+"\r\nAuthorization: Bearer "+relayToken+
-			"\r\nContent-Length: "+fmt.Sprint(len(relayPrompt))+"\r\n\r\n"+relayPrompt)
-		if response == nil {
-			return 0
-		}
-		return response.StatusCode
-	}
-	paths := []string{"/enroll", "/refresh", "/pair", "/pair/status"}
+	own := installationHeader(relayInstallation)
 	for _, on := range []bool{false, true, false} {
 		g.set(t, on)
-		for _, path := range paths {
-			if served := call(http.MethodPost, relayPath+path) == http.StatusOK; served != on {
+		for path, body := range relayBodies {
+			if served := g.post(t, relayPath+path, own, body) == http.StatusOK; served != on {
 				t.Errorf("on %v: %s served %v", on, path, served)
 			}
 		}
 	}
-	g.set(t, true)
-	for _, request := range [][2]string{{"DELETE", "/enroll"}, {"POST", ""}, {"POST", "/revoke"}, {"POST", "/pair?x=1"}} {
-		if call(request[0], relayPath+request[1]) == http.StatusOK {
-			t.Errorf("%v was served", request)
-		}
-	}
-	if len(g.reached()) != len(paths) {
+	if len(g.reached()) != len(relayBodies) {
 		t.Errorf("%d requests reached the vendor", len(g.reached()))
 	}
-	for _, private := range []string{relayToken, relayPrompt, "x=1"} {
+	g.set(t, true)
+	g.answers("not upgraded")
+	// What manages the account's other devices, its tasks and its
+	// conversations isn't served, nor is another form of a served path.
+	control := strings.TrimSuffix(relayPath, "/server")
+	for _, path := range []string{relayPath, relayPath + "/revoke", relayPath + "/pair?x=1", relayPath + "/pair/status",
+		control + "/environments", control + "/environments/env/clients", control + "/environments/env/clients/phone",
+		control + "/client", control + "/clients", control + "/client/enroll", "/backend-api/wham/tasks",
+		"/backend-api/wham/environments", "/backend-api/conversations"} {
+		for _, body := range relayBodies {
+			for _, method := range []string{"GET", "POST", "DELETE", "PATCH"} {
+				connection, _, response := g.send(t, relayHost, method+" "+path+" HTTP/1.1\r\nHost: "+relayHost+"\r\nAuthorization: Bearer "+
+					relayToken+"\r\n"+own+"Content-Length: "+fmt.Sprint(len(body))+"\r\n\r\n"+body)
+				_ = connection.Close()
+				if response == nil || response.StatusCode < 400 {
+					t.Errorf("%s %s answered %+v", method, path, response)
+				}
+			}
+		}
+	}
+	if len(g.reached()) != 0 {
+		t.Errorf("%d refused requests reached the vendor", len(g.reached()))
+	}
+	for _, private := range []string{relayToken, relayInstallation, relaySession, "x=1"} {
 		if strings.Contains(g.logs.String(), private) {
 			t.Errorf("the audit stream holds %q", private)
+		}
+	}
+}
+
+// An agent may make any request while remote control is on, so the gateway
+// passes on only those Codex makes, for a device with the session's own name.
+func TestCodexRemoteControlRequestsAreExact(t *testing.T) {
+	g := newRelayGateway(t, 0)
+	g.set(t, true)
+	g.answers("not upgraded")
+	own, other := installationHeader(relayInstallation), "0b0d5f0e-6f0b-4f3e-9a51-6c1f6f1f7a12"
+	for name, request := range map[string]struct{ path, headers, from, to string }{
+		"another name":             {"/enroll", own, relayName, "Persons-Mac"},
+		"another session's name":   {"/enroll", own, relayName, "repository-0a7c5e1f"},
+		"no name":                  {"/enroll", own, `"name":"` + relayName + `",`, ""},
+		"another system":           {"/enroll", own, "linux", "macos"},
+		"another architecture":     {"/enroll", own, "aarch64", "arm"},
+		"a long version":           {"/enroll", own, "0.178.0", strings.Repeat("1", 64)},
+		"another field":            {"/enroll", own, `"os"`, `"role":"controller","os"`},
+		"another installation":     {"/enroll", own, relayInstallation, other},
+		"a bad installation":       {"/enroll", installationHeader("x"), relayInstallation, "x"},
+		"no installation header":   {"/enroll", "", "", ""},
+		"two installation headers": {"/enroll", own + installationHeader(other), "", ""},
+		"a second value":           {"/enroll", own, "}", "}{}"},
+		"a list":                   {"/enroll", own, "{", "[{"},
+		"a long body":              {"/enroll", own, "{", "{" + strings.Repeat(" ", 8<<10)},
+		"refresh with a name":      {"/refresh", own, "{", `{"name":"` + relayName + `",`},
+		"refresh of a long device": {"/refresh", own, relaySession, strings.Repeat("a", 300)},
+		"refresh of no device":     {"/refresh", own, relaySession, ""},
+		"refresh of another":       {"/refresh", own, relayInstallation, other},
+		"pair for another device":  {"/pair", "", "{", `{"server_id":"other",`},
+		"pair without a code":      {"/pair", "", "true", "false"},
+		"pair with nothing":        {"/pair", "", `"manual_code":true`, ""},
+		"pair with text":           {"/pair", "", "true", `"true"`},
+	} {
+		body := strings.Replace(relayBodies[request.path], request.from, request.to, 1)
+		if status := g.post(t, relayPath+request.path, request.headers, body); status != http.StatusBadRequest {
+			t.Errorf("%s answered %d", name, status)
+		}
+	}
+	if reached := g.reached(); len(reached) != 0 {
+		t.Errorf("%d inexact requests reached the vendor", len(reached))
+	}
+	// What is passed on has only the headers Codex sends.
+	if status := g.post(t, relayPath+"/enroll", own+"Originator: codex_cli_rs\r\nChatgpt-Account-Id: fixture-account\r\n"+
+		"X-Codex-Role: controller\r\nX-Forwarded-For: 192.0.2.1\r\n", relayBodies["/enroll"]); status != http.StatusOK {
+		t.Fatalf("Codex's own request answered %d", status)
+	}
+	sent := g.reached()[0].Header
+	for name, want := range map[string]string{"Authorization": "Bearer " + relayToken, "Originator": "codex_cli_rs",
+		"Chatgpt-Account-Id": "fixture-account", "X-Codex-Installation-Id": relayInstallation, "Content-Type": "application/json",
+		"X-Codex-Role": "", "X-Forwarded-For": ""} {
+		if sent.Get(name) != want {
+			t.Errorf("the vendor was sent %s %q, want %q", name, sent.Get(name), want)
 		}
 	}
 }

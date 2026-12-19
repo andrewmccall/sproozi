@@ -64,7 +64,10 @@ type ExecutionGrant struct {
 	Template     TemplateSnapshot
 	Capabilities []api.CapabilityKind
 	Managed      bool
-	Allocations  map[api.CapabilityKind]Allocation
+	// RemoteName is the name a managed session has in its vendor's list while
+	// remote control is on, or empty if it can't be switched on (ADR 0098).
+	RemoteName  string
+	Allocations map[api.CapabilityKind]Allocation
 }
 
 func (g *ExecutionGrant) Validate() error {

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -36,6 +37,10 @@ type RemoteRoute struct {
 	// whether the account has remote control. It is served to every visit
 	// that can have it switched on, before anyone does.
 	Start bool
+	// Narrow, if set, returns the headers and body to send for a request of
+	// the session with this remote name, or refuses it. Without it the
+	// harness's own are sent.
+	Narrow func(remoteName string, header http.Header, body io.Reader) (http.Header, []byte, error)
 }
 
 // RemoteAccess is what the gateway serves an execution of its harness's
@@ -132,6 +137,17 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 {
 		body = http.MaxBytesReader(w, r.Body, maxRemoteBytes)
 	}
+	header, length := http.Header{}, r.ContentLength
+	if route.Narrow != nil {
+		narrowed, data, err := route.Narrow(grant.RemoteName, r.Header, body)
+		if err != nil {
+			h.refuse(w, r, e, http.StatusBadRequest, err.Error())
+			return
+		}
+		header, body, length = narrowed, io.NopCloser(bytes.NewReader(data)), int64(len(data))
+	} else {
+		copyRelayedHeaders(header, r.Header)
+	}
 	ctx := r.Context()
 	if route.Stream {
 		// Claude Code gives up after its connection dropped more than 72
@@ -145,8 +161,7 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, r, e, http.StatusInternalServerError, "failed to build the remote control request")
 		return
 	}
-	upstream.ContentLength = r.ContentLength
-	copyRelayedHeaders(upstream.Header, r.Header)
+	upstream.ContentLength, upstream.Header = length, header
 	client := *h.HTTPClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(upstream)
