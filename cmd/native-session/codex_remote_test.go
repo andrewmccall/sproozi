@@ -1,0 +1,389 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/gorilla/websocket"
+)
+
+const codexRemoteName = "repository 0a7c5e1e"
+
+func TestCodexLaunchedForRemoteControlRunsAnAppServer(t *testing.T) {
+	c := config{Harness: harness.NativeCodex, Instructions: "be brief", Model: "gpt-fixture", Options: []string{`a="resume"`},
+		Args: []string{"--enable", "one", "--disable=two", "-cb=3", "--config", "c=4", "--search"}}
+	plain := codexArguments(c, "thread")
+	if !slices.Contains(plain, "--no-daemon") || slices.Contains(plain, "--remote") {
+		t.Fatalf("a launch without remote control changed: %q", plain)
+	}
+	if server, err := startCodexServer(c, plain, nil, nil); server != nil || err != nil {
+		t.Fatalf("a launch without remote control has an app server: %v", err)
+	}
+	c.RemoteName = codexRemoteName
+	terminal := codexArguments(c, "thread")
+	for _, refused := range []string{"--no-daemon", "--sandbox", "--ask-for-approval"} {
+		if slices.Contains(terminal, refused) {
+			t.Errorf("the terminal has %s, which Codex refuses with --remote", refused)
+		}
+	}
+	if terminal[0] != "--remote" || !strings.HasSuffix(strings.Join(terminal, " "), "--search resume thread") {
+		t.Errorf("terminal: %q", terminal)
+	}
+	var settings []string
+	server := codexServerArguments(terminal)
+	for i, arg := range server {
+		if arg == codexConfigFlag {
+			settings = append(settings, server[i+1])
+		}
+	}
+	want := []string{`developer_instructions="be brief"`, "check_for_update_on_startup=false",
+		"features.omit_skill_descriptions=false", `a="resume"`, `model="gpt-fixture"`, "features.one=true", "features.two=false",
+		"b=3", "c=4", `sandbox_mode="danger-full-access"`, `approval_policy="never"`}
+	if !slices.Equal(settings, want) || strings.Join(server[:2], " ") != "app-server --listen" ||
+		len(server) != 3+2*len(want) {
+		t.Errorf("app server: %q", server)
+	}
+}
+
+// fakeCodex is an app server on the private socket. Its status is connected
+// once it was enabled, or stays at stuck.
+type fakeCodex struct {
+	mu      sync.Mutex
+	stuck   string
+	code    string
+	enabled bool
+	codes   int
+	methods []string
+	clients []any
+}
+
+func newFakeCodex(t *testing.T) *fakeCodex {
+	t.Helper()
+	// A socket's path has a short bound, which the test's own directory can
+	// exceed.
+	directory, err := os.MkdirTemp("/tmp", "cx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousSocket, previousHome := socketPath, codexHome
+	socketPath, codexHome = filepath.Join(directory, "control.sock"), testutil.PrivateDir(t)
+	f := &fakeCodex{}
+	listener, err := net.Listen("unix", codexSocket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: f, ReadHeaderTimeout: time.Second}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() {
+		_ = server.Close()
+		socketPath, codexHome = previousSocket, previousHome
+		_ = os.RemoveAll(directory)
+	})
+	return f
+}
+
+func (f *fakeCodex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	for {
+		var q struct {
+			ID     *int           `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		if conn.ReadJSON(&q) != nil {
+			return
+		}
+		if q.ID == nil {
+			continue
+		}
+		_ = conn.WriteJSON(map[string]any{"method": "remoteControl/status/changed", "params": map[string]any{}})
+		_ = conn.WriteJSON(map[string]any{"id": *q.ID, "result": f.answer(q.Method, q.Params)})
+	}
+}
+
+func (f *fakeCodex) answer(method string, params map[string]any) any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.methods = append(f.methods, method)
+	switch method {
+	case "initialize":
+		f.clients = append(f.clients, params["clientInfo"].(map[string]any)["name"])
+	case "remoteControl/enable", "remoteControl/disable":
+		if params["ephemeral"] != true {
+			f.methods = append(f.methods, "kept the switch")
+		}
+		f.enabled = method == "remoteControl/enable"
+	case "remoteControl/pairing/start":
+		f.codes++
+		code := f.code
+		if code == "" {
+			code = fmt.Sprintf("AAAA-%04d", f.codes)
+		}
+		return map[string]any{"pairingCode": "0410", "manualPairingCode": code, "expiresAt": time.Now().Add(time.Hour).Unix()}
+	case "remoteControl/status/read":
+		switch {
+		case f.stuck != "" && f.enabled:
+			return map[string]any{"status": f.stuck}
+		case f.enabled:
+			return map[string]any{"status": "connected"}
+		}
+		return map[string]any{"status": "disabled"}
+	}
+	return map[string]any{}
+}
+
+func (f *fakeCodex) called(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, m := range f.methods {
+		if m == method {
+			n++
+		}
+	}
+	return n
+}
+
+// remoteCodex is an active visit of a Codex launched for remote control.
+func remoteCodex(t *testing.T) *server {
+	t.Helper()
+	poll, wait := remotePoll, remoteLinkWait
+	remotePoll, remoteLinkWait = 5*time.Millisecond, time.Second
+	t.Cleanup(func() { remotePoll, remoteLinkWait = poll, wait })
+	s := watched(startIdleNative(t))
+	s.config = config{Harness: harness.NativeCodex, RemoteName: codexRemoteName, SignInDirectory: "/sign-in",
+		RolloutMaxBytes: 1 << 20}
+	return s
+}
+
+// switchOn asks as the command line does, until the status is settled.
+func switchOn(t *testing.T, s *server) harness.RemoteStatus {
+	t.Helper()
+	var status harness.RemoteStatus
+	if !testutil.Eventually(10*time.Second, func() bool {
+		r := s.remoteOn()
+		if r.Remote == nil {
+			t.Fatalf("remote-on: %+v", r)
+		}
+		status = *r.Remote
+		return status.Settled() && status.State != harness.RemoteSignIn
+	}) {
+		t.Fatalf("still %s", status.State)
+	}
+	return status
+}
+
+func TestCodexRemoteControlMakesACodeForEachRequest(t *testing.T) {
+	f := newFakeCodex(t)
+	s := remoteCodex(t)
+	if r := s.remoteOn(); r.Remote == nil || r.Remote.State != harness.RemoteSignIn {
+		t.Fatalf("before the sign-in: %+v", r)
+	}
+	if f.called("remoteControl/enable") != 0 {
+		t.Fatal("switched on without a sign-in")
+	}
+	write(t, filepath.Join(codexHome, "auth.json"), `{"auth_mode":"chatgpt","tokens":{"access_token":"fixture"}}`)
+	for _, want := range []string{"AAAA-0001", "AAAA-0002"} {
+		status := switchOn(t, s)
+		if status.State != harness.RemoteOn || status.Pairing == nil || status.Pairing.Code != want ||
+			status.Pairing.Scan != "0410" || status.Validate(harness.NativeCodex) != nil {
+			t.Fatalf("status %s, pairing %+v, want %s", status.State, status.Pairing, want)
+		}
+	}
+	// A code that nobody collected is not given out later.
+	s.remoteOn()
+	testutil.Eventually(10*time.Second, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.remote.cancel != nil {
+			return false
+		}
+		s.remote.at = time.Now().Add(-time.Hour)
+		return true
+	})
+	if status := switchOn(t, s); status.Pairing == nil || status.Pairing.Code != "AAAA-0004" {
+		t.Fatalf("after an uncollected code: %+v", status.Pairing)
+	}
+	if r := s.remoteOff(); r.Error != "" || r.Remote.State != harness.RemoteOff || f.called("remoteControl/disable") != 1 {
+		t.Fatalf("off: %+v", r)
+	}
+	if f.called("kept the switch") != 0 || slices.ContainsFunc(f.clients, func(c any) bool { return c != codexClientName }) {
+		t.Errorf("calls %q from %v", f.methods, f.clients)
+	}
+}
+
+func TestCodexRemoteControlRefusals(t *testing.T) {
+	const signedIn = `{"tokens":{"access_token":"fixture"}}`
+	for name, tc := range map[string]struct {
+		auth, stuck, code string
+		state             harness.RemoteState
+		reason            harness.RemoteReason
+	}{
+		"an API key": {auth: `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-fixture"}`, state: harness.RemoteUnavailable,
+			reason: harness.RemoteReasonCredential},
+		"refused by OpenAI":      {auth: signedIn, stuck: "errored", state: harness.RemoteFailed, reason: harness.RemoteReasonRefused},
+		"never connected":        {auth: signedIn, stuck: "connecting", state: harness.RemoteFailed, reason: harness.RemoteReasonTimeout},
+		"a code of another form": {auth: signedIn, code: "AAAA-1111\x1b[2J", state: harness.RemoteOn},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeCodex(t)
+			f.stuck, f.code = tc.stuck, tc.code
+			s := remoteCodex(t)
+			write(t, filepath.Join(codexHome, "auth.json"), tc.auth)
+			if status := switchOn(t, s); status.State != tc.state || status.Reason != tc.reason || status.Pairing != nil {
+				t.Fatalf("%+v", status)
+			}
+		})
+	}
+	s := remoteCodex(t)
+	s.config.RemoteName = ""
+	if status := switchOn(t, s); status.State != harness.RemoteUnavailable || status.Reason != harness.RemoteReasonLaunch {
+		t.Fatalf("a session started without it: %+v", status)
+	}
+}
+
+// threadJournal is a conversation's journal: its source and its turns' events.
+func threadJournal(t *testing.T, home, id, source string, age time.Duration, events ...string) {
+	t.Helper()
+	rows := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"source":%s}}`+"\n", id, source)
+	for _, event := range events {
+		kind, turn, _ := strings.Cut(event, " ")
+		rows += fmt.Sprintf(`{"type":"event_msg","payload":{"type":%q,"turn_id":%q}}`+"\n", kind, turn)
+	}
+	directory := filepath.Join(home, "sessions", "2026")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(directory, "rollout-"+id+".jsonl")
+	write(t, name, rows)
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(name, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAStopWithAPhoneKeepsTheLastConversation(t *testing.T) {
+	home := testutil.PrivateDir(t)
+	expect := func(when, selected, want string, settled bool) {
+		t.Helper()
+		id, err := settledCodexThread(home, selected, 1<<20)
+		if id != want || (err == nil) != settled {
+			t.Fatalf("%s: %q %v", when, id, err)
+		}
+	}
+	expect("no conversation", "", "", true)
+	threadJournal(t, home, "terminal", `"vscode"`, time.Hour, "task_started 1", "task_complete 1")
+	threadJournal(t, home, "phone", `"vscode"`, time.Minute, "task_started 2", "turn_aborted 2")
+	threadJournal(t, home, "opened", `"vscode"`, time.Second)
+	threadJournal(t, home, "subagent", `{"subagent":"review"}`, time.Second, "task_started 3", "task_complete 3")
+	expect("several", "", "phone", true)
+	expect("resumed", "terminal", "terminal", true)
+	threadJournal(t, home, "terminal", `"vscode"`, time.Hour, "task_started 1", "task_complete 1", "task_started 4", "task_complete 1")
+	expect("another runs", "", "", false)
+	expect("the resumed one runs", "phone", "", false)
+}
+
+// visitWithCompanion is an active visit whose terminal and second process run
+// the two scripts.
+func visitWithCompanion(t *testing.T, terminal, second string) (*server, *companion) {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", "-c", second)
+	c, err := startCompanion(cmd, nil, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.kill(); <-c.done })
+	native := startNative(t, terminal, time.Time{})
+	s := &server{native: native, companion: c, life: lifecycle{phase: phaseActive}, threadID: selected,
+		done: make(chan struct{}), config: config{Harness: harness.NativeCodex}, reports: &firstBytes{}, diagnostics: &firstBytes{}}
+	go s.watchCompanion(c)
+	go s.watch(native, s.endLogin)
+	return s, c
+}
+
+func gone(c *companion) bool {
+	return c.exited(10*time.Second) && syscall.Kill(-c.cmd.Process.Pid, 0) != nil
+}
+
+// Whatever ends the visit ends both processes, and neither outlives the other.
+func TestTheTerminalAndItsCompanionEndTogether(t *testing.T) {
+	previous := companionExit
+	companionExit = 200 * time.Millisecond
+	t.Cleanup(func() { companionExit = previous })
+	const stubborn = "trap '' TERM; while :; do sleep 1; done"
+	for name, tc := range map[string]struct {
+		terminal, second string
+		drive            func(*server)
+		cause            exitCause
+	}{
+		"the terminal exits":       {terminal: "sleep 0.3", second: stubborn, drive: func(*server) {}, cause: causeSelf},
+		"the second process exits": {terminal: ignoresQuit, second: "sleep 0.3", drive: func(*server) {}, cause: causeFailed},
+		"a cancel": {terminal: ignoresQuit, second: stubborn, drive: func(s *server) { s.stop(evTerminate) },
+			cause: causeTerminated},
+		"the deadline": {terminal: ignoresQuit, second: stubborn, drive: func(s *server) { s.stop(evDeadline) },
+			cause: causeDeadline},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := visitWithCompanion(t, tc.terminal, tc.second)
+			tc.drive(s)
+			select {
+			case <-s.done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the visit did not end")
+			}
+			if !gone(c) {
+				t.Error("the second process still runs")
+			}
+			select {
+			case <-s.native.Done():
+			default:
+				t.Error("the terminal still runs")
+			}
+			if s.life.cause != tc.cause {
+				t.Errorf("cause %d, want %d", s.life.cause, tc.cause)
+			}
+		})
+	}
+	t.Run("a stop", func(t *testing.T) {
+		completedCodexTurn(t)
+		setQuitWait(t, 300*time.Millisecond)
+		s, c := visitWithCompanion(t, ignoresQuit, stubborn)
+		if r := quiesceWithin(t, s, 10*time.Second); r.State != harness.NativeStopped || r.Error != "" ||
+			r.Exit.Reason != string(nativepty.ForcedStop) {
+			t.Fatalf("%+v", r)
+		}
+		if !gone(c) {
+			t.Error("the second process still runs after a stop")
+		}
+	})
+}
+
+func TestACompanionThatFailsToStartSaysWhy(t *testing.T) {
+	_, err := startCompanion(exec.Command("/bin/sh", "-c", "echo no such option; exit 2"), nil, func() bool { return false })
+	if err == nil || !strings.Contains(err.Error(), "no such option") {
+		t.Fatalf("%v", err)
+	}
+	previous := companionStart
+	companionStart = 200 * time.Millisecond
+	t.Cleanup(func() { companionStart = previous })
+	if _, err = startCompanion(exec.Command("/bin/sh", "-c", ignoresQuit), nil, func() bool { return false }); err == nil {
+		t.Fatal("a companion that never became ready started")
+	}
+}

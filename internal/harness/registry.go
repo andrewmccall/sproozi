@@ -258,6 +258,8 @@ const mcpServersField = "mcpServers"
 var registry = []Harness{
 	{Selector: string(NativeCodex), Native: NativeCodex, NativeDirectory: string(NativeCodex), Protocol: ProtocolOpenAI,
 		SignInFile: "auth.json", StateProvesCompletion: true,
+		// The installation IDs of the login's sessions (cmd/native-session).
+		SignInItems: []SignInItem{{Store: "installations"}},
 		DisplayName: "Codex", Product: "OpenAI Codex CLI", Executable: "/usr/local/bin/codex", InstructionsFile: "AGENTS.md",
 		KeyEnv: nativeOpenAIKey, RunKeyEnv: nativeOpenAIKey, RefusedFlags: codexControlled, ReservedEnv: []string{"CODEX_HOME"},
 		ModelFlag: codexModelFlag, ConfigOverride: codexConfigOverride,

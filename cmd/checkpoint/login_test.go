@@ -82,6 +82,20 @@ func TestInitLoginPreparesTheSignInItems(t *testing.T) {
 	}
 }
 
+// Codex's item is a directory for its own supervisor.
+func TestInitLoginPreparesCodexsInstallations(t *testing.T) {
+	codex, err := harness.Managed(harness.NativeCodex)
+	if err != nil || len(codex.SignInItems) != 1 {
+		t.Fatalf("Codex's items: %+v %v", codex.SignInItems, err)
+	}
+	dir := testutil.PrivateDir(t)
+	prepareItems(filepath.Join(dir, codex.SignInFile), os.Getuid(), os.Getgid())
+	info, err := os.Lstat(filepath.Join(dir, codex.SignInItems[0].Store))
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the installations: %v %v", info, err)
+	}
+}
+
 func TestPrepareLoginRefusesALinkOrAWiderMode(t *testing.T) {
 	dir := filepath.Join(testutil.PrivateDir(t), "login")
 	if err := os.Mkdir(dir, 0o700); err != nil {

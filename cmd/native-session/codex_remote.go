@@ -70,9 +70,19 @@ func startCodexServer(c config, args, env []string, login *loginSync) (*companio
 	}
 	cmd := exec.Command(codexExecutable, codexServerArguments(args)...)
 	cmd.Env, cmd.Dir = env, workspace
+	held := useInstallation(c)
 	server, err := startCompanion(cmd, login, codexServes)
 	if err != nil {
+		if held != nil {
+			_ = held.Close()
+		}
 		return nil, fmt.Errorf("start Codex's app server: %w", err)
+	}
+	if held != nil {
+		go func() {
+			<-server.done
+			_ = held.Close()
+		}()
 	}
 	return server, nil
 }
