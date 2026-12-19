@@ -50,7 +50,7 @@ func (h *RemoteControl) serveRelay(w http.ResponseWriter, r *http.Request) {
 	e.Service = "remote-control"
 	grant, identified := gateway.IdentityFromContext(r.Context())
 	if h.RelayPath == "" || r.URL.Path != h.RelayPath || r.URL.RawPath != "" || r.URL.RawQuery != "" || !identified ||
-		h.Access(r.Context(), grant) != RemoteOn {
+		h.access(r.Context(), grant) != RemoteOn {
 		h.refuse(w, r, e, http.StatusForbidden, "remote control is not switched on for this session")
 		return
 	}

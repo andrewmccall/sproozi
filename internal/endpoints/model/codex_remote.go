@@ -3,149 +3,162 @@ package model
 import (
 	"encoding/base64"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"regexp"
-	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 )
 
-// maxCodexRemoteBody bounds one of Codex's remote-control requests, which hold
-// a few short fields.
-const maxCodexRemoteBody = 4 << 10
-
-// maxCodexEnrolments bounds the devices one visit adds to the account. Codex
-// enrols once, and again only if OpenAI no longer knows the device.
-const maxCodexEnrolments = 8
-
-// The forms of the values Codex 0.178.0 sends for remote control. OpenAI's own
-// IDs are opaque, so only their size is bounded.
-var (
-	codexInstallationForm = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
-	codexIDForm           = regexp.MustCompile(`^[!-~]{1,128}$`)
-	codexVersionForm      = regexp.MustCompile(`^[0-9A-Za-z.+-]{1,32}$`)
-	codexArchForm         = regexp.MustCompile(`^(x86_64|aarch64)$`)
-	codexTextForm         = regexp.MustCompile(`^[ -~]{1,512}$`)
-	codexTokenForm        = regexp.MustCompile(`^Bearer [!-~]+$`)
+const (
+	// maxCodexRemoteBody bounds one of Codex's remote-control requests, which
+	// hold a few short fields.
+	maxCodexRemoteBody = 4 << 10
+	// maxCodexUsageBody bounds one that asks what conversations cost.
+	maxCodexUsageBody = 1 << 20
+	// maxCodexEnrolments bounds the devices one visit adds to the account.
+	// Codex enrols once, and again only if OpenAI no longer knows the device.
+	maxCodexEnrolments = 8
 )
 
 const (
-	codexCredentialHeader   = "Authorization"
+	credentialHeader        = "Authorization"
 	codexInstallationHeader = "X-Codex-Installation-Id"
 	codexNameHeader         = "X-Codex-Name"
 )
 
-// codexRemoteRoutes are the requests Codex was recorded making for remote
-// control beside the relay: it enrols or refreshes its device, and makes a
-// pairing code. The requests with which an app lists, controls or removes an
-// account's devices are others, which no session is served.
-var codexRemoteRoutes = []RemoteRoute{
-	codexRemoteRoute("/enroll", codexHostHeaders, maxCodexEnrolments, func() codexRemoteBody { return new(codexEnroll) }),
-	codexRemoteRoute("/refresh", codexHostHeaders, 0, func() codexRemoteBody { return new(codexRefresh) }),
-	codexRemoteRoute("/pair", codexPairHeaders, 0, func() codexRemoteBody { return new(codexPair) }),
+// codexRoutes are the requests that Codex 0.178.0 makes on chatgpt.com for a
+// person who signed in, beside the model, its start (chatgpt_backend.go) and
+// the relay (remote_relay.go). Read them from its source again when the
+// pinned version changes. Left out, whatever the setting: a request that
+// starts work in the cloud or on another machine, controls or removes another
+// device, changes the account, its billing or what it shares, or makes a
+// credential.
+var codexRoutes = []RemoteRoute{
+	// Remote control: its device, its pairing codes and the phones paired with
+	// a device.
+	{Path: codexPath(`/remote/control/server/enroll`), Methods: post, Headers: codexHostHeaders, Body: codexEnroll,
+		MaxBody: maxCodexRemoteBody, Own: codexOwnDevice, PerVisit: maxCodexEnrolments},
+	{Path: codexPath(`/remote/control/server/refresh`), Methods: post, Headers: codexHostHeaders, Body: codexRefresh,
+		MaxBody: maxCodexRemoteBody, Own: codexOwnDevice},
+	{Path: codexPath(`/remote/control/server/pair`), Methods: post, Headers: codexPairHeaders, Body: codexPair,
+		MaxBody: maxCodexRemoteBody},
+	{Path: codexPath(`/remote/control/server/pair/status`), Methods: post, Headers: codexPairHeaders, Body: codexPairStatus,
+		MaxBody: maxCodexRemoteBody},
+	{Path: codexPath(`/remote/control/environments/[A-Za-z0-9_-]{1,128}/clients`), Methods: get, Query: codexClientsQuery},
+
+	// The account: its limits, use and profile, and its workspace's messages.
+	{Path: codexPath(`/usage`), Methods: get, Ordinary: true, Account: true},
+	{Path: codexPath(`/rate-limit-reset-credits`), Methods: get, Ordinary: true, Account: true},
+	{Path: codexPath(`/profiles/me`), Methods: get, Ordinary: true, Account: true},
+	{Path: codexPath(`/workspace-messages`), Methods: get, Ordinary: true, Account: true},
+	{Path: codexPath(`/security-setup`), Methods: get, Ordinary: true, Account: true},
+	{Path: codexPath(`/usage/plan_limit_history`), Methods: get, Ordinary: true, Account: true, Query: codexHistoryQuery},
+	{Path: codexPath(`/usage/(?:daily-token-usage-breakdown|credit-usage-events|daily-workspace-user-(?:token-usage-breakdown|credit-usage))`),
+		Methods: get, Ordinary: true, Account: true, Query: codexReportQuery},
+	{Path: codexPath(`/analytics/daily-(?:workspace-usage-counts|plugin-usage-metrics|skill-usage-metrics)`),
+		Methods: get, Ordinary: true, Account: true, Query: codexReportQuery},
+
+	// What its conversations used. These only read.
+	{Path: codexPath(`/usage/thread_usage/query`), Methods: post, Ordinary: true, Account: true, Body: codexThreadUsage,
+		MaxBody: maxCodexUsageBody},
+	{Path: codexPath(`/usage/thread_usage/query_v2`), Methods: post, Ordinary: true, Account: true, Body: codexTaskUsage,
+		MaxBody: maxCodexUsageBody},
+	{Path: codexPath(`/usage/thread-estimates/query`), Methods: post, Ordinary: true, Account: true, Body: codexTurnCosts,
+		MaxBody: maxCodexUsageBody},
 }
 
-// codexHeaders are the headers a request may carry, each with its form. Any
-// other is left out: Codex works without it, and OpenAI might read it as
-// something nobody here knows about.
-type codexHeaders map[string]*regexp.Regexp
+var (
+	get  = []string{http.MethodGet}
+	post = []string{http.MethodPost}
+)
 
-var codexPairHeaders = codexHeaders{codexCredentialHeader: codexTokenForm, "Originator": codexTextForm, "User-Agent": codexTextForm}
-
-var codexHostHeaders = codexHeaders{codexCredentialHeader: codexTokenForm, "Originator": codexTextForm, "User-Agent": codexTextForm,
-	"Chatgpt-Account-Id": codexIDForm, codexInstallationHeader: codexInstallationForm}
-
-var codexRelayHeaders = codexHeaders{codexCredentialHeader: codexTokenForm, codexInstallationHeader: codexInstallationForm,
-	"X-Codex-Server-Id": codexIDForm, codexNameHeader: codexTextForm, "X-Codex-Protocol-Version": regexp.MustCompile(`^3$`),
-	"X-Codex-Subscribe-Cursor": codexTextForm, websocketKey: codexTextForm, websocketVersion: regexp.MustCompile(`^13$`)}
-
-var errCodexRemote = errors.New("a remote control request that Codex doesn't make")
-
-// keep returns the headers of source that a request may carry.
-func (allowed codexHeaders) keep(source http.Header) (http.Header, error) {
-	kept := http.Header{}
-	for name, form := range allowed {
-		values := source.Values(name)
-		if len(values) == 0 {
-			continue
-		}
-		if len(values) != 1 || !form.MatchString(values[0]) {
-			return nil, errCodexRemote
-		}
-		kept.Set(name, values[0])
-	}
-	if kept.Get(codexCredentialHeader) == "" {
-		return nil, errCodexRemote
-	}
-	return kept, nil
+func codexPath(pattern string) *regexp.Regexp {
+	return regexp.MustCompile(`^/backend-api/wham` + pattern + `$`)
 }
 
-// codexEnroll makes a device of the session in the account's list. Its name is
-// the session's own, so an agent can't add a device that passes for another of
-// the person's machines.
-type codexEnroll struct {
-	Name         string `json:"name"`
-	OS           string `json:"os"`
-	Arch         string `json:"arch"`
-	Version      string `json:"app_server_version"`
-	Installation string `json:"installation_id"`
-}
+// The forms of the values in these requests. OpenAI's own IDs are opaque, so
+// only their size is bounded.
+const (
+	codexID     = `[!-~]{1,128}`
+	codexText   = `[ -~]{1,512}`
+	codexThread = `[ -~]{1,512}`
+	codexBearer = `Bearer [!-~]+`
+)
 
-func (q *codexEnroll) valid(name, installation string) bool {
-	return name != "" && q.Name == name && q.OS == "linux" && codexArchForm.MatchString(q.Arch) &&
-		codexVersionForm.MatchString(q.Version) && installation != "" && q.Installation == installation
-}
+func whole(pattern string) *regexp.Regexp { return regexp.MustCompile(`^(?:` + pattern + `)$`) }
+
+var codexPairHeaders = remoteHeaders{credentialHeader: whole(codexBearer), "Originator": whole(codexText), "User-Agent": whole(codexText),
+	contentTypeHeader: whole(`application/json`)}
+
+// codexHostHeaders name the account and, for some, where its data may be.
+var codexHostHeaders = remoteHeaders{credentialHeader: whole(codexBearer), "Originator": whole(codexText), "User-Agent": whole(codexText),
+	contentTypeHeader: whole(`application/json`), "Chatgpt-Account-Id": whole(codexID), codexInstallationHeader: whole(remoteUUID),
+	"X-Openai-Fedramp": whole(`true`), "X-Openai-Internal-Codex-Residency": whole(`us`)}
+
+var codexRelayHeaders = remoteHeaders{credentialHeader: whole(codexBearer), codexInstallationHeader: whole(remoteUUID),
+	"X-Codex-Server-Id": whole(codexID), codexNameHeader: whole(codexText), "X-Codex-Protocol-Version": whole(`3`),
+	"X-Codex-Subscribe-Cursor": whole(codexText), websocketKey: whole(codexText), websocketVersion: whole(`13`)}
+
+var (
+	codexClientsQuery = map[string]*regexp.Regexp{"cursor": whole(codexText), "limit": whole(`[1-9][0-9]?|100`), "order": whole(`asc|desc`)}
+	codexHistoryQuery = map[string]*regexp.Regexp{"days": whole(`7`)}
+	codexReportQuery  = map[string]*regexp.Regexp{"start_date": whole(codexDate), "end_date": whole(codexDate), "group_by": whole(`day`),
+		"breakdown": whole(`product|model|speed|reasoning_effort`), "breakdown_by": whole(`model`), "modes": whole(`codex(?:&work)?`),
+		"workspace_user": whole(`true`), "top_plugin_limit": whole(codexTop), "top_skill_limit": whole(codexTop)}
+)
+
+const (
+	codexDate = `20[0-9]{2}-[01][0-9]-[0-3][0-9]`
+	codexTop  = `[1-9][0-9]{0,2}`
+)
+
+const codexInstallationField, codexServerField = "installation_id", "server_id"
+
+// codexEnroll makes a device of the session in the account's list.
+var codexEnroll = remoteRebuilt(map[string]remoteField{
+	"name": remoteText(codexText), "os": remoteValue(`"linux"`), "arch": remoteText(`x86_64|aarch64`),
+	"app_server_version": remoteText(`[0-9A-Za-z.+-]{1,32}`), codexInstallationField: remoteID}, nil)
 
 // codexRefresh renews the device's token.
-type codexRefresh struct {
-	Server       string `json:"server_id"`
-	Installation string `json:"installation_id"`
-}
-
-func (q *codexRefresh) valid(_, installation string) bool {
-	return codexIDForm.MatchString(q.Server) && installation != "" && q.Installation == installation
-}
+var codexRefresh = remoteRebuilt(map[string]remoteField{codexServerField: remoteText(codexID), codexInstallationField: remoteID}, nil)
 
 // codexPair makes a pairing code for the device that its token names.
-type codexPair struct {
-	Manual bool `json:"manual_code"`
-}
+var codexPair = remoteRebuilt(map[string]remoteField{"manual_code": remoteBool}, nil)
 
-func (q *codexPair) valid(string, string) bool { return q.Manual }
-
-type codexRemoteBody interface {
-	// valid: name is the session's host name, and installation what the
-	// request's header says.
-	valid(name, installation string) bool
-}
-
-// codexRemoteRoute is a request that forwards only the headers in headers and a
-// body with exactly the fields of the type that body returns. The body is
-// written again from them, so OpenAI can't read it differently.
-func codexRemoteRoute(path string, headers codexHeaders, perVisit int, body func() codexRemoteBody) RemoteRoute {
-	narrow := func(remoteName string, header http.Header, sent io.Reader) (http.Header, []byte, error) {
-		kept, err := headers.keep(header)
-		if err != nil {
-			return nil, nil, err
+// codexPairStatus asks whether a phone has used one of the two codes.
+func codexPairStatus(session string, body []byte) ([]byte, error) {
+	for _, code := range []string{"pairing_code", "manual_pairing_code"} {
+		if sent, err := remoteRebuilt(map[string]remoteField{code: remoteText(codexText)}, nil)(session, body); err == nil {
+			return sent, nil
 		}
-		data, err := io.ReadAll(io.LimitReader(sent, maxCodexRemoteBody+1))
-		if err != nil || len(data) > maxCodexRemoteBody {
-			return nil, nil, errCodexRemote
-		}
-		fields := body()
-		decoder := json.NewDecoder(strings.NewReader(string(data)))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(fields) != nil || decoder.Decode(new(any)) != io.EOF ||
-			!fields.valid(harness.RemoteHostname(harness.NativeCodex, remoteName), kept.Get(codexInstallationHeader)) {
-			return nil, nil, errCodexRemote
-		}
-		kept.Set(contentTypeHeader, jsonMediaType)
-		data, err = json.Marshal(fields)
-		return kept, data, err
 	}
-	return RemoteRoute{Path: regexp.MustCompile(`^` + codexRemotePath + path + `$`), Methods: []string{http.MethodPost}, Narrow: narrow, PerVisit: perVisit}
+	return nil, errRemoteShape
+}
+
+var (
+	codexThreadUsage = remoteRebuilt(map[string]remoteField{"thread_ids": remoteList(100, remoteText(codexThread))}, nil)
+	codexTaskUsage   = remoteRebuilt(map[string]remoteField{"threads": remoteList(100, remoteFixed(map[string]remoteField{
+		"thread_id": remoteText(codexThread), "created_at": remoteMaybe(remoteText(codexText)),
+		"descendant_thread_ids": remoteMaybe(remoteList(1000, remoteText(codexThread)))}))}, nil)
+	codexTurnCosts = remoteRebuilt(map[string]remoteField{"include_settled_response_ids": remoteValue("true"),
+		"threads": remoteList(100, remoteFixed(map[string]remoteField{"thread_id": remoteText(codexThread),
+			"turn_ids": remoteList(100, remoteText(codexThread))}))}, nil)
+)
+
+// codexOwnDevice reports whether the request is for the session's own device:
+// the one of the installation that its header names and, where it gives a name,
+// with the session's host name. So an agent can't add a device that passes for
+// another of the person's machines.
+func codexOwnDevice(remoteName string, header http.Header, body []byte) bool {
+	var device struct {
+		Name         *string `json:"name"`
+		Installation string  `json:"installation_id"`
+	}
+	if json.Unmarshal(body, &device) != nil || device.Installation != header.Get(codexInstallationHeader) {
+		return false
+	}
+	own := harness.RemoteHostname(harness.NativeCodex, remoteName)
+	return device.Name == nil || own != "" && *device.Name == own
 }
 
 // codexRelayRequest is the header of the WebSocket's request. Codex repeats
@@ -157,11 +170,11 @@ func codexRelayRequest(remoteName string, header http.Header) (http.Header, erro
 	}
 	name, err := base64.StdEncoding.DecodeString(kept.Get(codexNameHeader))
 	if own := harness.RemoteHostname(harness.NativeCodex, remoteName); err != nil || own == "" || string(name) != own {
-		return nil, errCodexRemote
+		return nil, errRemoteShape
 	}
 	for _, required := range []string{"X-Codex-Server-Id", "X-Codex-Protocol-Version", codexInstallationHeader} {
 		if kept.Get(required) == "" {
-			return nil, errCodexRemote
+			return nil, errRemoteShape
 		}
 	}
 	return kept, nil

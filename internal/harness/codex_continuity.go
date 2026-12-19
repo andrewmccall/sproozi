@@ -10,13 +10,18 @@ import (
 )
 
 // ValidateCodexContinuity validates the supported ended-turn shape, initial
-// approved developer block and resolved supported tool activity. It supplies no
-// authority and is never evidence that every native/workspace writer stopped.
+// approved developer block and that no tool call of the last turn is without its
+// result. It supplies no authority and is never evidence that every
+// native/workspace writer stopped.
 func ValidateCodexContinuity(state CodexState, instructionDigest string, maxBytes int64) error {
 	if _, _, err := EndedCodexTurn(state, maxBytes); err != nil {
 		return err
 	}
-	return validateCodexToolsAndInstructions(state.Rollout, instructionDigest)
+	history, err := state.history()
+	if err != nil {
+		return err
+	}
+	return validateCodexToolsAndInstructions(history, instructionDigest)
 }
 
 const codexMessage = "message"
@@ -90,8 +95,10 @@ func validateCodexToolsAndInstructions(data []byte, digest string) error {
 			Type    string    `json:"type"`
 			Payload codexItem `json:"payload"`
 		}
-		if err := json.Unmarshal(line, &row); err != nil {
-			return err
+		if json.Unmarshal(line, &row) != nil {
+			// A row of another shape is no tool call and no instruction:
+			// inspectCodexState checked that it is whole JSON.
+			continue
 		}
 		p := row.Payload
 		if row.Type == "response_item" {
@@ -103,14 +110,7 @@ func validateCodexToolsAndInstructions(data []byte, digest string) error {
 				}
 				pending["response:"+p.CallID] = true
 			case "function_call_output", "custom_tool_call_output":
-				if p.CallID == "" || !pending["response:"+p.CallID] {
-					return errors.New("unmatched native tool output")
-				}
 				delete(pending, "response:"+p.CallID)
-			default:
-				if strings.HasSuffix(p.Type, "_call") {
-					return errors.New("unsupported native tool call")
-				}
 			}
 		}
 		if row.Type == "turn_context" {
@@ -118,15 +118,15 @@ func validateCodexToolsAndInstructions(data []byte, digest string) error {
 		}
 		if row.Type == "event_msg" {
 			switch p.Type {
+			case "task_started":
+				// Nothing of the turn before still runs.
+				clear(pending)
 			case "exec_command_begin", "mcp_tool_call_begin", "patch_apply_begin":
 				if p.CallID == "" {
 					return errors.New("native tool activity has no identity")
 				}
 				pending["event:"+p.CallID] = true
 			case "exec_command_end", "mcp_tool_call_end", "patch_apply_end":
-				if p.CallID == "" || !pending["event:"+p.CallID] {
-					return errors.New("unmatched native tool activity")
-				}
 				delete(pending, "event:"+p.CallID)
 			}
 		}

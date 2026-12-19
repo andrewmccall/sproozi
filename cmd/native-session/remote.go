@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -21,15 +21,22 @@ import (
 type remoteAdapter struct {
 	// signedIn reports that the harness's own sign-in is stored.
 	signedIn func() bool
+	// knowsAccount reports that the harness has read the account it is signed
+	// in to, which decides whether it offers remote control.
+	knowsAccount func() bool
 	// dialog reports that, by the harness's own record, process pid waits
 	// for an answer, so nothing is typed. connect and disconnect still check
 	// what the terminal shows.
-	dialog     func(pid int) bool
+	dialog func(pid int) bool
+	// busy reports that process pid runs a turn.
+	busy       func(pid int) bool
 	connect    func(context.Context, *nativepty.Typist) error
 	disconnect func(context.Context, *nativepty.Typist) error
 	// refused reads the harness's report, in what it printed since connect,
 	// that it could not connect.
 	refused func(output []byte) bool
+	// unknown reads there that the gateway answered RemoteUnknownStatus.
+	unknown func(output []byte) bool
 	// link is the vendor's address of the session that process pid has
 	// connected, or empty.
 	link func(pid int) string
@@ -43,6 +50,13 @@ type remoteAdapter struct {
 // errNotAtPrompt reports a terminal that shows something else than the
 // harness's prompt, such as a dialog.
 var errNotAtPrompt = errors.New("harness is not at its prompt")
+
+// errTurnRuns reports a harness that can't look again before its turn ends.
+var errTurnRuns = errors.New("harness runs a turn")
+
+// errNotOffered reports a harness that doesn't offer remote control at its
+// prompt. connect has made it look again, so one more try tells.
+var errNotOffered = errors.New("harness does not offer remote control")
 
 // remoteControl is the running execution's remote control. server.mu guards
 // it; remoteAction serialises the operations that change it.
@@ -67,6 +81,9 @@ var (
 	// remoteQuiet is how long the person must not have typed before the
 	// supervisor does.
 	remoteQuiet = 2 * time.Second
+	// remoteAccountWait bounds the wait for the harness to read its account. It
+	// ends while the caller still asks, so the caller learns the reason.
+	remoteAccountWait = 30 * time.Second
 	// remotePromptWait bounds the wait for the harness's prompt after the
 	// sign-in, and remoteLinkWait the wait for the vendor's answer.
 	remotePromptWait = 5 * time.Minute
@@ -172,19 +189,37 @@ func (s *server) connectRemote(ctx context.Context, r *remoteAdapter, n *nativep
 	s.mu.Lock()
 	s.remote.status = harness.RemoteStatus{State: harness.RemoteConnecting}
 	s.mu.Unlock()
+	for until := time.Now().Add(remoteAccountWait); !r.knowsAccount(); {
+		if time.Now().After(until) {
+			return failed(harness.RemoteReasonTimeout)
+		}
+		if !pause() {
+			return harness.RemoteStatus{State: harness.RemoteOff}
+		}
+	}
 	var typed uint64
+	lookedAgain, awaitTurn := false, false
 	for until := time.Now().Add(remotePromptWait); ; {
 		// The person may have switched it on in the terminal.
 		if link := r.link(n.PID()); link != "" {
 			return harness.RemoteStatus{State: harness.RemoteOn, Link: link}
 		}
 		err := errNotAtPrompt
-		if s.quietFor(remoteQuiet) && !r.dialog(n.PID()) {
+		if s.quietFor(remoteQuiet) && !r.dialog(n.PID()) && (!awaitTurn || !r.busy(n.PID())) {
 			typed = n.Offset()
 			err = n.Compose(func(t *nativepty.Typist) error { return r.connect(ctx, t) })
 		}
 		if err == nil {
 			break
+		}
+		if errors.Is(err, errTurnRuns) {
+			awaitTurn, err = true, errNotAtPrompt
+		}
+		if errors.Is(err, errNotOffered) && !lookedAgain {
+			lookedAgain, err = true, errNotAtPrompt
+		}
+		if errors.Is(err, errNotOffered) {
+			return failed(harness.RemoteReasonRefused)
 		}
 		if !errors.Is(err, errNotAtPrompt) && !errors.Is(err, nativepty.ErrInputBusy) || time.Now().After(until) {
 			return failed(harness.RemoteReasonTerminal)
@@ -198,6 +233,13 @@ func (s *server) connectRemote(ctx context.Context, r *remoteAdapter, n *nativep
 			return harness.RemoteStatus{State: harness.RemoteOn, Link: link}
 		}
 		if r.refused(n.Since(typed)) {
+			// The harness may still draw the line that says why.
+			if !pause() {
+				return harness.RemoteStatus{State: harness.RemoteOff}
+			}
+			if r.unknown(n.Since(typed)) {
+				return failed(harness.RemoteReasonRequest)
+			}
 			return failed(harness.RemoteReasonRefused)
 		}
 		if !pause() {
@@ -315,11 +357,20 @@ func shows(texts ...string) func([]byte) bool {
 // prompt, so the launch names the session instead (--name).
 const claudeRemoteCommand = "/remote-control"
 
-// What the command's menu entry says while remote control is off, and while
-// it is on or failed.
+// What the command's menu entry says while remote control is off, while it is
+// on or failed, and when Claude Code has no such command.
 const (
 	claudeRemoteOffered   = "Control this session from"
 	claudeRemoteConnected = "Disconnect Remote Control"
+	claudeRemoteUnknown   = `No commands match "` + claudeRemoteCommand + `"`
+)
+
+// Claude Code's command that makes it list its commands again, what its menu
+// entry says and what it prints. It sends the model nothing.
+const (
+	claudeReloadCommand = "/reload-skills"
+	claudeReloadOffered = "Pick up skills added or changed"
+	claudeReloaded      = "Reloaded skills"
 )
 
 // What Claude Code shows after a submission about the draft Ctrl-S put aside.
@@ -337,18 +388,21 @@ const (
 )
 
 var claudeRemote = &remoteAdapter{
-	signedIn:   claudeSignedIn,
-	dialog:     claudeDialog,
-	connect:    claudeConnect,
-	disconnect: claudeDisconnect,
-	refused:    shows("/rc failed", "Remote Control requires", "Session creation failed"),
-	link:       claudeRemoteLink,
+	signedIn:     claudeSignedIn,
+	knowsAccount: claudeKnowsAccount,
+	busy:         claudeRunsTurn,
+	dialog:       claudeDialog,
+	connect:      claudeConnect,
+	disconnect:   claudeDisconnect,
+	refused:      shows("/rc failed", "Remote Control requires", "Session creation failed"),
+	unknown:      shows(fmt.Sprintf("Session creation failed (server %d)", harness.RemoteUnknownStatus)),
+	link:         claudeRemoteLink,
 }
 
 // claudeSignedIn reports a claude.ai sign-in in Claude Code's own file.
 func claudeSignedIn() bool {
 	claude, _ := harness.Managed(harness.NativeClaude)
-	data, err := readAgentFile(filepath.Join(claudeHome, claude.SignInFile), maxSignInBytes)
+	data, _, err := readNativeFile(claudeHome, claude.SignInFile, maxSignInBytes)
 	if err != nil {
 		return false
 	}
@@ -360,10 +414,34 @@ func claudeSignedIn() bool {
 	return json.Unmarshal(data, &stored) == nil && stored.Account.AccessToken != ""
 }
 
+// claudeKnowsAccount reports that Claude Code has read its account's profile,
+// which it then records in .claude.json.
+func claudeKnowsAccount() bool {
+	data, _, err := readNativeFile(claudeHome, ".claude.json", claudePreferencesMaxBytes)
+	if err != nil {
+		return false
+	}
+	var recorded struct {
+		Account struct {
+			Organization string `json:"organizationUuid"`
+		} `json:"oauthAccount"`
+	}
+	return json.Unmarshal(data, &recorded) == nil && recorded.Account.Organization != ""
+}
+
+// claudePreferencesMaxBytes bounds .claude.json, which is a few KiB here.
+const claudePreferencesMaxBytes = 1 << 20
+
 // claudeDialog reports a status record that names an open dialog.
 func claudeDialog(pid int) bool {
 	record, err := claudeStatusOf(claudeHome, pid)
 	return err == nil && record.Status == claudeStatusWaiting
+}
+
+// claudeRunsTurn reports a status record that names a running turn.
+func claudeRunsTurn(pid int) bool {
+	record, err := claudeStatusOf(claudeHome, pid)
+	return err == nil && record.Status == claudeStatusBusy
 }
 
 // claudeRemoteLink is the address of the remote session process pid reports
@@ -378,14 +456,21 @@ func claudeRemoteLink(pid int) string {
 
 var claudeRemoteID = regexp.MustCompile(`^session_[A-Za-z0-9]{1,64}$`)
 
-// claudeMenu reports that Claude Code's menu offers the remote-control
-// command as entry: the command with the entry's text beside it, and the
-// command on the prompt that the menu belongs to. The text alone may be
-// anything the agent printed.
-func claudeMenu(output []byte, entry string) bool {
+// claudeMenu reports that Claude Code's menu offers command as entry: the
+// command with the entry's text beside it, and the command on the prompt that
+// the menu belongs to. The text alone may be anything the agent printed.
+func claudeMenu(output []byte, command, entry string) bool {
 	shown := shownText(output)
-	return strings.Contains(shown, shownText([]byte(claudeRemoteCommand+entry))) &&
-		strings.Count(shown, claudeRemoteCommand) > 1
+	return strings.Contains(shown, shownText([]byte(command+entry))) && strings.Count(shown, command) > 1
+}
+
+// claudePaste pastes command at the prompt; claudeTakeBack deletes it.
+func claudePaste(t *nativepty.Typist, command string) error {
+	return t.Send("\x1b[200~" + command + "\x1b[201~")
+}
+
+func claudeTakeBack(t *nativepty.Typist, command string) error {
+	return t.Send(strings.Repeat(keyBackspace, len(command)))
 }
 
 // claudeCommand puts the person's draft aside, pastes the remote-control
@@ -400,27 +485,56 @@ func claudeCommand(ctx context.Context, t *nativepty.Typist) (entry string, draf
 	if drafted, err = t.Expect(ctx, 0, anything); err != nil {
 		return "", false, err
 	}
-	if err = t.Send("\x1b[200~" + claudeRemoteCommand + "\x1b[201~"); err != nil {
+	if err = claudePaste(t, claudeRemoteCommand); err != nil {
 		return "", false, err
 	}
 	found, err := t.Expect(ctx, remoteKeyWait, func(output []byte) bool {
 		for _, entry = range []string{claudeRemoteConnected, claudeRemoteOffered} {
-			if claudeMenu(output, entry) {
+			if claudeMenu(output, claudeRemoteCommand, entry) {
 				return true
 			}
 		}
-		return false
+		entry = claudeRemoteUnknown
+		return shows(entry)(output)
 	})
 	// A dialog may have opened since the caller looked. Enter would answer it.
 	if found && err == nil && !claudeDialog(t.PID()) {
 		return entry, drafted, nil
 	}
-	return "", false, errors.Join(err, claudeTakeBack(t), errNotAtPrompt)
+	return "", false, errors.Join(err, claudeTakeBack(t, claudeRemoteCommand), errNotAtPrompt)
 }
 
-// claudeTakeBack deletes the pasted command.
-func claudeTakeBack(t *nativepty.Typist) error {
-	return t.Send(strings.Repeat(keyBackspace, len(claudeRemoteCommand)))
+// claudeLookAgain makes Claude Code list its commands again, in place of the
+// remote-control command on the prompt. It lists them as it starts, and has no
+// remote control in the list when the vendor says later than that who is
+// signed in. During a turn Claude Code would only queue the command, so this
+// takes back what was pasted instead.
+func claudeLookAgain(ctx context.Context, t *nativepty.Typist, drafted bool) error {
+	if err := errors.Join(claudeTakeBack(t, claudeRemoteCommand), pauseKeys(ctx)); err != nil {
+		return err
+	}
+	if claudeRunsTurn(t.PID()) {
+		if drafted {
+			return errors.Join(claudeRestore(ctx, t), errTurnRuns)
+		}
+		return errTurnRuns
+	}
+	if err := claudePaste(t, claudeReloadCommand); err != nil {
+		return err
+	}
+	found, err := t.Expect(ctx, remoteKeyWait, func(output []byte) bool {
+		return claudeMenu(output, claudeReloadCommand, claudeReloadOffered)
+	})
+	if !found || err != nil || claudeDialog(t.PID()) {
+		return errors.Join(err, claudeTakeBack(t, claudeReloadCommand), errNotAtPrompt)
+	}
+	if err = t.Send(keyEnter); err != nil {
+		return err
+	}
+	if _, err = t.Expect(ctx, remoteKeyWait, shows(claudeReloaded)); err == nil && drafted {
+		err = claudeSettled(ctx, t, drafted)
+	}
+	return errors.Join(err, errNotOffered)
 }
 
 // claudeSettled waits after Enter until Claude Code has taken the command and
@@ -454,8 +568,11 @@ func claudeConnect(ctx context.Context, t *nativepty.Typist) error {
 	if err != nil {
 		return err
 	}
-	if entry == claudeRemoteOffered {
+	switch entry {
+	case claudeRemoteOffered:
 		return errors.Join(t.Send(keyEnter), claudeSettled(ctx, t, drafted))
+	case claudeRemoteUnknown:
+		return claudeLookAgain(ctx, t, drafted)
 	}
 	// An earlier attempt failed: end it, so that the next try connects.
 	return errors.Join(claudeEnd(ctx, t, drafted), errNotAtPrompt)
@@ -470,7 +587,7 @@ func claudeDisconnect(ctx context.Context, t *nativepty.Typist) error {
 		return claudeEnd(ctx, t, drafted)
 	}
 	// Already off.
-	if err = errors.Join(claudeTakeBack(t), pauseKeys(ctx)); err != nil || !drafted {
+	if err = errors.Join(claudeTakeBack(t, claudeRemoteCommand), pauseKeys(ctx)); err != nil || !drafted {
 		return err
 	}
 	return claudeRestore(ctx, t)

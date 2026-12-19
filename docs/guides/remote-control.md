@@ -39,6 +39,10 @@ In a cluster, add `--cluster` and the options your cluster needs:
 sproozi run --cluster --repository NAME --harness claude-code --remote
 ```
 
+Remote control is off unless you ask for it. While it is on, the agent can also
+reach your account's other remote sessions: see
+[what the agent can do](#what-the-agent-can-do).
+
 The command starts the session, waits until the agent has connected, prints how
 to open it, with a QR code, and returns. The session's name there is the
 repository and the start of the session's ID.
@@ -85,9 +89,21 @@ sproozi remote 3f2b --off
 
 The command gives the agent two seconds to disconnect. The gateway then refuses
 the agent's remote-control requests and cuts an open connection. The session
-keeps running. Stopping the session also switches it off. A session that you
-resume or move starts with it off; use `sproozi resume ID --remote`, or for
-Claude Code `sproozi remote ID`.
+keeps running. Stopping the session also switches it off.
+
+## Resume with it
+
+A session that you resume or move starts with it off. Use
+`sproozi resume ID --remote`, or for Claude Code `sproozi remote ID`.
+
+Claude Code continues the same entry in the app's list when the same account
+is signed in. After `--off` it makes a new entry, with the earlier messages.
+
+If the app says that earlier messages aren't shown because they may be from a
+different account, Claude Code couldn't continue the entry or the account
+differs. The messages are still in the session. If the account is the same,
+`sproozi remote ID --off` and then `sproozi remote ID` sends them to a new
+entry.
 
 ## What to know
 
@@ -111,12 +127,42 @@ Claude Code `sproozi remote ID`.
 - The ChatGPT app lists a device for each Codex session that your login had
   open with remote control at the same time. A later session uses one of them
   again, so you don't pair again.
+- An image or file that the app sends separately from your prompt doesn't
+  arrive. The agent gets your text with a note that the attachment is missing.
+- Sproozi keeps the session's link out of the commit messages and pull requests
+  that Claude Code writes.
 - A prompt from your phone is an ordinary turn. `sproozi stop` waits for it.
-- Claude Code adds the session's link to commit messages and pull requests that
-  it writes while remote control is on. Remove it if you don't want to publish
-  it.
 - Nobody needs to be attached. The session runs until you stop it, the agent
   exits or its deadline passes.
+
+## What the agent can do
+
+The agent holds your account's sign-in. While remote control is on, its code
+can make remote control's requests itself, also for another remote session of
+the same account. It needs that session's ID, which is the last part of its
+link. With it, the agent could:
+
+- connect in place of the machine that runs the session, which may disconnect
+  that machine;
+- receive the prompts that you send to that session, and perhaps earlier ones;
+- read what the session reports about itself, such as its title, its state and
+  a summary of the last turn;
+- show you false answers, or a false question, in the app;
+- archive the session or open an archived one again.
+
+Sproozi serves no request that sends a prompt to another session, lists your
+sessions, reads the agent's answers in another one or starts work somewhere
+else. What the vendor allows within the requests that Sproozi does serve is up
+to the vendor.
+
+An ID isn't a secret. Claude Code normally writes the session's link into the
+commit messages and pull requests that it makes under remote control, so an
+agent can find IDs in a repository's history. Sproozi turns that off in the
+Claude Code sessions that it runs. To turn it off in Claude Code on your own machines, set
+`attribution.sessionUrl` to `false` in its settings.
+
+If you don't trust what the agent works on, leave remote control off and use
+`sproozi attach`.
 
 ## When it doesn't come on
 

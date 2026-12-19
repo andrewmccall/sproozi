@@ -195,10 +195,14 @@ type NativeControl func(context.Context, NativeOp) ([]byte, error)
 // of the stopped writer can resolve it, and Claude never accepts that shortcut.
 var ErrQuiesceUnacknowledged = errors.New("native quiesce reply unavailable")
 
-// QuiesceNative is the shared graceful handoff: gate new input, bind the
-// genuine native thread when the launch had none, then wait for the completed
-// turn. bind records the observed thread with the trusted owner before quiesce
-// reports it. The returned thread is the bound native UUID.
+// QuiesceNative is the shared graceful handoff: gate new input, wait for the
+// conversation the stop keeps and bind it when it is not thread, then stop the
+// harness. That conversation is the one the person was looking at, which a
+// command such as /clear can have changed since the launch (ADR 0099); with
+// input gated it no longer changes. bind records it with the trusted owner
+// before quiesce reports it, so a lost reply can't keep another. It only names
+// a conversation in the visit's own home, and grants nothing. The returned
+// thread is the bound native UUID.
 //
 // A first visit whose supervisor reports it turnless has no conversation to
 // bind or keep: quiesce stops its harness and QuiesceNative returns an empty
@@ -212,22 +216,23 @@ func QuiesceNative(ctx context.Context, control NativeControl, thread string, ex
 	if err != nil {
 		return "", err
 	}
-	if _, err = DecodeInitialNativeReply(output, NativeGate, NativeStopping, thread); err != nil {
+	if _, err = decodeNativeReply(output, NativeGate, NativeStopping); err != nil {
 		return "", err
 	}
-	if thread == "" {
-		until := deadline.At(executionDeadline)
-		observed, err := observeNativeThread(ctx, control, until.Bound(time.Now(), NativeQuiesceWait), until)
-		if err != nil {
+	until := deadline.At(executionDeadline)
+	observed, err := observeNativeThread(ctx, control, until.Bound(time.Now(), NativeQuiesceWait), until)
+	if err != nil {
+		return "", err
+	}
+	if observed == "" && thread != "" {
+		return "", errors.New("native supervisor reports a resumed visit turnless")
+	}
+	if observed != thread {
+		if err = bind(ctx, observed); err != nil {
 			return "", err
 		}
-		if observed != "" {
-			if err = bind(ctx, observed); err != nil {
-				return "", err
-			}
-		}
-		thread = observed
 	}
+	thread = observed
 	output, err = control(ctx, NativeQuiesce)
 	if err != nil {
 		return thread, fmt.Errorf("%w: %w", ErrQuiesceUnacknowledged, err)
@@ -242,10 +247,10 @@ func QuiesceNative(ctx context.Context, control NativeControl, thread string, ex
 	return thread, err
 }
 
-// observeNativeThread waits for the genuine native UUID of a first visit. It
-// returns an empty UUID when the supervisor reports the visit turnless, and
-// ErrNativeTurnPending with what it waits for once wait passes before the
-// execution deadline.
+// observeNativeThread waits for the native UUID of the conversation the stop
+// keeps. It returns an empty UUID when the supervisor reports the visit
+// turnless, and ErrNativeTurnPending with what it waits for once wait passes
+// before the execution deadline.
 func observeNativeThread(ctx context.Context, control NativeControl, wait time.Time, until deadline.Deadline) (string, error) {
 	waiting := genericNativeWaiting
 	ticker := time.NewTicker(100 * time.Millisecond)

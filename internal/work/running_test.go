@@ -92,7 +92,8 @@ func TestOwnerStopWaitingForTheTurnReportsStopping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Phase != phaseStopping || got.Problem != problemTurnPending {
+	if got.Phase != phaseStopping || got.Problem != "the stop waits for the task's turn to complete"+
+		"; run stop again to keep waiting, or cancel to force-stop and discard the session" {
 		t.Fatalf("owner stop waiting for the turn reported %s with problem %q", got.Phase, got.Problem)
 	}
 	if got, err = o.Stop(t.Context(), v.ID, op); err != nil || got.Phase != phaseRetained {

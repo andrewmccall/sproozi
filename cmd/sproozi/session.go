@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -356,17 +357,22 @@ func (q *options) ensureService(ctx context.Context) error {
 // stopNoticeAfter is how long stop or move waits before saying why it waits.
 var stopNoticeAfter = 30 * time.Second
 
-// waitNotice tells the user, once stop or move has waited a while for the
-// agent's current turn, what it waits for and how to stop it now instead, which discards the session.
-// The returned function cancels the notice.
+// stopNoticeText says that a stop waits, and how to end the session now
+// instead. What exactly it waits for comes with the reply, once the wait is
+// over.
+func stopNoticeText(id, cancel string) string {
+	return fmt.Sprintf("Waiting for the agent in session %s to finish its current turn or command; run \"%s\" in "+
+		"another terminal to stop it now instead, which discards the session.\n", id, cancel)
+}
+
+// waitNotice prints stopNoticeText once stop or move has waited a while. The
+// returned function cancels the notice.
 func waitNotice(q *options) func() {
 	if q.action() != cmdStop && q.action() != cmdMove {
 		return func() {}
 	}
 	timer := time.AfterFunc(stopNoticeAfter, func() {
-		_, _ = fmt.Fprintf(plainStderr(), "Waiting for the agent's current turn in session %s to finish; "+
-			"run \"sproozi cancel %s\" in another terminal to stop it now instead, which discards the session.\n",
-			shortID(q.id), shortID(q.id))
+		_, _ = io.WriteString(plainStderr(), stopNoticeText(shortID(q.id), "sproozi cancel "+shortID(q.id)))
 	})
 	return func() { timer.Stop() }
 }

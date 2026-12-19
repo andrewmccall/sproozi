@@ -550,7 +550,8 @@ runs, global cap.
 
 A Sproozi record that tracks one harness conversation and its Git workspace
 across executions. Its `id` is stable. The harness's own conversation ID
-(`threadId`) is separate. Also seen as: Sproozi session. When "native
+(`threadId`) is separate, and can change at a stop when the person opened
+another one, as with `/clear`. Also seen as: Sproozi session. When "native
 session" means the harness's own conversation, write "harness conversation".
 
 ### Managed session

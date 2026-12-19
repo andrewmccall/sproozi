@@ -570,9 +570,18 @@ While it is on:
   session's policy, network rules and allowance still apply. Protect that
   account as you protect access to the session.
 - The agent can make the same requests itself, because it holds the sign-in.
-  The gateway serves only the recorded methods and paths, and never adds a
-  credential that it holds.
-- Claude Code writes the session's link into commit messages and pull requests.
+  The gateway serves only the recorded methods, paths and query. Where a
+  request could reach further, such as one that makes a remote session, it also
+  sends only the recorded members of the body, so none can name another machine
+  or carry a prompt. It never adds a credential that it holds.
+- The agent can make those requests for another remote session of the same
+  account, if it knows the ID. It could connect in place of the machine that
+  runs that session, receive the prompts meant for it, read its reported state,
+  show false answers in the app, and archive or open it. No served request
+  sends a prompt to another session or lists the sessions.
+- IDs aren't secret. Claude Code can write them into commit messages and pull
+  requests, where an agent can find them. Sproozi turns that off
+  (`attribution.sessionUrl`) in the sessions that it runs, not in others.
 - Codex exchanges everything with a paired phone over one WebSocket. The
   gateway serves it only to `chatgpt.com`, on one path, and can't read what it
   carries. The audit log shows that it was opened, not what was done.

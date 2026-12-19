@@ -73,7 +73,9 @@ type server struct {
 	// companion is the harness's second process, if its launch has one.
 	companion *companion
 	// life is the supervisor's lifecycle; only apply changes it.
-	life     lifecycle
+	life lifecycle
+	// threadID is the conversation the visit resumed, and once a graceful
+	// stop ended the harness, the one it kept.
 	threadID string
 	// launchID is the conversation a new visit's supervisor named itself,
 	// for a harness that takes its ID at launch (Copilot).
@@ -531,10 +533,9 @@ func (s *server) reportExit(n *nativepty.Supervisor, cause harness.NativeExitCau
 	s.mu.Lock()
 	report.Thread = s.threadID
 	s.mu.Unlock()
-	if report.Thread == "" {
-		if id, _, err := s.observeNativeTurn(); err == nil {
-			report.Thread = id
-		}
+	// The person may have moved to another conversation before the exit.
+	if id, _, err := s.observeNativeTurn(); err == nil {
+		report.Thread = id
 	}
 	data, err := json.Marshal(report)
 	if err == nil {
@@ -545,6 +546,11 @@ func (s *server) reportExit(n *nativepty.Supervisor, cause harness.NativeExitCau
 		_, _ = fmt.Fprintln(out, harness.NativeExitReportPrefix+string(data))
 	}
 }
+
+// status reports the supervisor's state. While a stop waits, its thread is the
+// conversation the stop will keep, named only once nothing runs in it: a
+// command such as /clear can have moved the person from the one the visit
+// resumed.
 func (s *server) status() response {
 	s.mu.Lock()
 	p := s.life.phase
@@ -552,16 +558,9 @@ func (s *server) status() response {
 	n := s.native
 	kind := s.config.Harness
 	s.mu.Unlock()
-	if id == "" && p.running() {
-		observed, _, err := s.observeNativeTurn()
-		if err == nil {
-			s.mu.Lock()
-			if s.threadID == "" {
-				s.threadID = observed
-			}
-			id = s.threadID
-			s.mu.Unlock()
-		}
+	if p == phaseGated || id == "" && p.running() {
+		// An error leaves id empty.
+		id, _, _ = s.observeNativeTurn()
 	}
 	r := response{Op: harness.NativeStatus, State: p.wire(), ThreadID: id}
 	if id == "" && p.stopping() {
@@ -588,10 +587,9 @@ func (s *server) gate() response {
 		s.mu.Unlock()
 		return r
 	}
-	thread := s.threadID
 	s.mu.Unlock()
 	n.GateInput()
-	return response{Op: harness.NativeGate, State: harness.NativeStopping, ThreadID: thread}
+	return response{Op: harness.NativeGate, State: harness.NativeStopping}
 }
 func (s *server) quiesce() response {
 	s.action.Lock()

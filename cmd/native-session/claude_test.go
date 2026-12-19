@@ -105,8 +105,17 @@ func TestClaudeHookBoundToExactNativeSelection(t *testing.T) {
 	}
 	h.TranscriptPath = claudeHome + "/" + path
 	h.SessionID = "00000000-0000-0000-0000-000000000000"
-	if got := s.claudeHook(h); got.Error == "" {
-		t.Fatal("foreign native hook ID accepted")
+	if got := s.claudeHook(h); got.Error == "" || s.claude.id != selected {
+		t.Fatal("hook whose transcript is another conversation's accepted")
+	}
+	// /clear and /resume move the person to another conversation, whose hooks
+	// say nothing of the turn or tool before.
+	s.claude.pending["toolu_before"] = claudeBash
+	moved, _ := harness.ClaudeProjectPath(workspace, h.SessionID)
+	h.TranscriptPath = claudeHome + "/" + moved
+	if got := s.claudeHook(h); got.Error != "" || s.claude.id != h.SessionID || len(s.claude.pending) != 0 ||
+		s.claude.turn != turnRunning || s.claude.queued {
+		t.Fatalf("hook of the conversation the person moved to: %+v, %+v", got, s.claude)
 	}
 	s.life.phase = phasePrepared
 	if got := s.claudeHook(h); got.Error == "" {
@@ -310,15 +319,16 @@ func TestClaudeStatusExplainsCompletionBarrierWithoutPayloads(t *testing.T) {
 }
 
 func TestClaudeJournalDiagnosticsExposeOnlyFixedCategories(t *testing.T) {
-	for _, tc := range []struct{ message, category string }{
-		{"unsupported Claude stop hook summary", "journal_stop_summary_invalid"},
-		{"incompatible Claude primary transcript chain", "journal_primary_chain_invalid"},
-		{"unmatched Claude post-tool hook progress", "journal_hook_progress_invalid"},
-		{"claude transcript has no settled final row", "journal_leaf_unsettled"},
-		{"unsupported Claude content block private-provider-content", journalUnavailable},
-		{"open /private/native/file: denied", journalUnavailable},
+	for _, tc := range []struct {
+		err      error
+		category string
+	}{
+		{claudeUnfinished(pendingTools), pendingTools},
+		{harness.ErrClaudeUnsettled, claudeLeafOpen},
+		{harness.ErrClaudeNoMessage, claudeLeafOpen},
+		{errors.New("open /private/native/file: denied"), journalUnavailable},
 	} {
-		if got := claudeJournalDiagnostic(errors.New(tc.message)); got != tc.category {
+		if got := claudeObservation(tc.err); got != tc.category {
 			t.Fatalf("fixed diagnostic category: got %s, want %s", got, tc.category)
 		}
 	}

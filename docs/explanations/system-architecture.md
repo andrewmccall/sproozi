@@ -209,8 +209,8 @@ flowchart LR
     Checkpoint --> Home
 ```
 
-During a live move, the [execution](../../GLOSSARY.md#execution) keeps its
-harness conversation ID, original deadline and total
+During a live move, the [execution](../../GLOSSARY.md#execution) keeps the
+harness conversation the person is in, its original deadline and total
 [allowance](../../GLOSSARY.md#allowance). Each [visit](../../GLOSSARY.md#visit)
 gets fresh admission and placement identity. A checkpoint carries the supported conversation and Git
 workspace. It carries no credentials or permission to spend.

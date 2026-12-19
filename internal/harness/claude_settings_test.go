@@ -34,7 +34,8 @@ func TestClaudeManagedSettingsSkipTheBypassConfirmation(t *testing.T) {
 		t.Fatalf("hooks: %s", data)
 	}
 	var keys map[string]json.RawMessage
-	if err = json.Unmarshal(data, &keys); err != nil || len(keys) != 2 {
-		t.Fatalf("settings carry only hooks and the confirmation: %s", data)
+	if err = json.Unmarshal(data, &keys); err != nil || len(keys) != 3 ||
+		string(keys["attribution"]) != `{"sessionUrl":false}` {
+		t.Fatalf("settings carry only hooks, the confirmation and no session link: %s", data)
 	}
 }

@@ -98,6 +98,10 @@ type Registration struct {
 	// names it in the vendor's list (ADR 0098). Set only by an executor whose
 	// administrator offers remote control.
 	RemoteName string `json:"remoteName,omitempty"`
+	// NoAccountAccess refuses the execution what the person keeps in the
+	// account that the harness signed in to. Set by an executor whose
+	// administrator turned accountAccess off.
+	NoAccountAccess bool `json:"noAccountAccess,omitempty"`
 }
 
 // StopReceipt contains only trusted ledger seals and checkpoint identity.
@@ -211,9 +215,9 @@ func replay(cm *corev1.ConfigMap, registration Registration) (Record, error) {
 	if actual.WorkspaceDigest != "" && registration.NativeUUID == "" {
 		actual.NativeUUID = ""
 	}
-	// Whether the executor offers remote control can change between a Create
-	// and its replay; what was retained stands.
-	actual.RemoteName = registration.RemoteName
+	// Whether the executor offers remote control or account access can change
+	// between a Create and its replay; what was retained stands.
+	actual.RemoteName, actual.NoAccountAccess = registration.RemoteName, registration.NoAccountAccess
 	if !reflect.DeepEqual(actual, registration) {
 		return Record{}, ErrConflict
 	}

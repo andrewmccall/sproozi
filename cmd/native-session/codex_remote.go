@@ -130,7 +130,7 @@ const (
 
 func codexSignedInAs() codexSignIn {
 	codex, _ := harness.Managed(harness.NativeCodex)
-	data, err := readAgentFile(filepath.Join(codexHome, codex.SignInFile), maxSignInBytes)
+	data, _, err := readNativeFile(codexHome, codex.SignInFile, maxSignInBytes)
 	if err != nil {
 		return codexSignedOut
 	}
@@ -258,7 +258,11 @@ func codexThreads(home string, maxBytes int64) ([]codexThread, error) {
 		if entry.IsDir() || filepath.Ext(name) != ".jsonl" {
 			return nil
 		}
-		data, err := readAgentFile(name, maxBytes)
+		relative, err := filepath.Rel(home, name)
+		if err != nil {
+			return err
+		}
+		data, _, err := readNativeFile(home, relative, maxBytes)
 		if err != nil {
 			return err
 		}

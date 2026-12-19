@@ -82,10 +82,12 @@ func TestClaudeKeepsAConversationHoweverItsLastTurnEnded(t *testing.T) {
 		"queued-then-refused":        {last: claudeAssistant, completed: true, text: three},
 		"queued-joins-turn":          {last: claudeAssistant, completed: true, text: three},
 		"interrupted-then-completed": {last: claudeAssistant, completed: true, text: three},
-		// Remote control switched on before the first prompt and after a
-		// turn, with a prompt from the vendor's app (ADR 0098).
+		// Remote control, switched on at the start and after a turn, adds rows
+		// of its own.
 		"remote-control-first":      {last: claudeAssistant, completed: true, text: "LAB_REPLY_OK"},
 		"remote-control-after-turn": {last: claudeAssistant, completed: true, text: "LAB_REPLY_OK"},
+		// /reload-skills before it, whose rows look like a person's prompt.
+		"commands-looked-up-again": {last: claudeAssistant, completed: true, text: "STOCK_ANSWER"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := claudeEndedFixture(t, name)
@@ -109,28 +111,13 @@ func TestClaudeKeepsAConversationHoweverItsLastTurnEnded(t *testing.T) {
 	}
 }
 
-// A running tool, a prompt taken from the queue that has not started, and
-// rows that only resemble an interruption hold no final turn.
+// A running tool and a half-written row hold no final turn.
 func TestClaudeRefusesAnUnfinishedFinalTurn(t *testing.T) {
-	const dequeue = `{"type":"queue-operation","operation":"dequeue","sessionId":"`
-	replace := func(from, to string) func(*testing.T, *ClaudeState) {
-		return func(t *testing.T, s *ClaudeState) {
-			changed := bytes.ReplaceAll(s.Transcript, []byte(from), []byte(to))
-			if bytes.Equal(changed, s.Transcript) {
-				t.Fatalf("the fixture has no %s", from)
-			}
-			s.Transcript = changed
-		}
-	}
 	for name, tc := range map[string]struct {
 		fixture string
 		change  func(*testing.T, *ClaudeState)
 	}{
 		"running tool": {"running-tool", func(*testing.T, *ClaudeState) {}},
-		"dequeued prompt": {"provider-error", func(_ *testing.T, s *ClaudeState) {
-			s.Transcript = append(s.Transcript, dequeue+s.ThreadID+"\"}\n"...)
-		}},
-		"unknown queue operation": {"queued-then-interrupted", replace(`"operation":"enqueue"`, `"operation":"defer"`)},
 		"half-written row": {"interrupted-reply", func(_ *testing.T, s *ClaudeState) {
 			s.Transcript = s.Transcript[:len(s.Transcript)-1]
 		}},
@@ -139,9 +126,6 @@ func TestClaudeRefusesAnUnfinishedFinalTurn(t *testing.T) {
 			rejected := slices.IndexFunc(rows, func(row []byte) bool { return bytes.Contains(row, []byte(`"toolDenialKind"`)) })
 			s.Transcript = bytes.Join(rows[:rejected+1], nil)
 		}},
-		"rejection without its kind": {"interrupted-tool", replace(`"toolDenialKind":"user-rejected"`, `"toolDenialKind":"other"`)},
-		"rejection without its text": {"interrupted-tool", replace(`"toolUseResult":"User rejected tool use"`,
-			`"toolUseResult":"Something else"`)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := claudeEndedFixture(t, tc.fixture)

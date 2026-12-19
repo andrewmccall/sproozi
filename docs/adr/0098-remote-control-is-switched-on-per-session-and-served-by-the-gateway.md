@@ -40,7 +40,22 @@ word remote for it. The constraints are:
   closes, also when the harness didn't answer or the caller has gone. The
   gateway also closes when switching on is reported as failed.
 - **The gateway serves only recorded requests.** Each provider lists the exact
-  methods and paths that the pinned client makes. The gateway forwards the
+  methods, paths and query parameters that the pinned client uses. The vendor
+  serves more on some of these paths: Claude Code's
+  strings suggest that the one that creates a remote session can also start work
+  in an environment on another of the person's machines. So where a body
+  can widen what the sandbox reaches (create, register, archive and open
+  again), the gateway writes it again from the members it knows. It refuses any
+  other member, a member named twice and anything after the object. Strings are
+  bounded, and what can be fixed is fixed. A refusal has a status of its own, so
+  that the command can say that the client may have changed.
+- **What the harness reports passes with any members.** Events, deliveries,
+  state, presence and heartbeats go to the remote session of their path. The
+  gateway requires one whole JSON object within its size limit, and refuses one
+  that names an environment or another session. It lets other members through:
+  it doesn't check the conversation inside them either, and a member that the
+  vendor adds would otherwise break a running session without a word.
+  The gateway forwards the
   harness's own sign-in, or the token that the vendor issued for the remote
   session, and never a credential that the gateway holds. It logs the method,
   path and status. These requests use no model budget.
@@ -72,7 +87,10 @@ word remote for it. The constraints are:
   typed for two seconds, holds attached keys back while it types, puts a draft
   aside and waits until it is back, and types nothing while a dialog is open.
   It looks for a dialog again, and for the command in the harness's own menu,
-  immediately before it presses Enter. When the harness isn't
+  immediately before it presses Enter. Claude Code lists its commands as it
+  starts, without remote control when its account's profile comes later. The
+  supervisor waits for the profile and then, between turns, types
+  `/reload-skills` once, which lists them again. When the harness isn't
   signed in, the supervisor waits for the sign-in and then connects.
 - **Codex runs as two processes when it is launched for remote control.** The
   supervisor starts `codex app-server` on a Unix socket in the sandbox that
@@ -105,6 +123,18 @@ word remote for it. The constraints are:
 - **A resumed or moved session starts with it off.** The new visit is a new
   grant, perhaps on a machine whose administrator doesn't offer it. `resume
   --remote` or `sproozi remote ID` switches it on again.
+- **A resumed conversation continues its remote session.** The vendor's list
+  keeps one entry. Claude Code saves its remote session and account with the
+  conversation. It asks the vendor to open that session again when the same
+  account is signed in, and the gateway serves that request. If it is refused,
+  Claude Code starts a new entry and withholds the earlier messages. A stop
+  closes the gateway first, so it doesn't archive the remote session; the
+  vendor shows it as disconnected. `--off` does archive it, and switching on
+  again makes a new entry. Sproozi never writes or changes the saved account:
+  under another account Claude Code withholds the earlier messages, rightly.
+- **The link stays out of commits.** Claude Code tells its model to add the
+  remote session's link to commit messages and pull requests. Its setting
+  `attribution.sessionUrl` turns that off, and each managed launch sets it.
 - **Links and codes are checked.** The sandbox reports them, so each registry entry
   has their exact form. The placement and the command
   refuse any other. A failure is one of a fixed list of reasons, which the
@@ -182,6 +212,46 @@ together.
 - A sandbox can make the recorded requests itself while the switch is on, and
   so talk to the remote-control service in its own words. The sign-in already
   gives it a channel to the same vendor through the model API.
+- Those requests can name another remote session of the same account, when the
+  sandbox knows its ID. IDs aren't secret: Claude Code writes them into commit
+  messages outside Sproozi. By the requests that the gateway serves, a sandbox
+  could then register as that session's worker, which may disconnect the machine
+  that runs it; receive its prompts, and earlier ones if the vendor sends them
+  again; read its record and its worker's reported state; post false events that
+  the person sees in the app; and archive or open it. The gateway serves none
+  of the app's own requests, so none sends a prompt to another session, lists
+  the sessions or reads a session's answers. Whether the vendor accepts each of
+  these, and whether it ever passes a worker's events on to a later worker, is
+  not known: it was not tried.
+- The app can send a file or an image separately from its prompt. Claude Code
+  then downloads it from the account's files by its ID. The gateway doesn't
+  serve that request, which would let a sandbox read any file of the account
+  whose ID it knows. Claude Code gives the model the text and a note instead.
+- When a resumed conversation connects again, Claude Code doesn't say which
+  events it has seen. Two things keep a prompt from running twice: Claude Code reports
+  each prompt to the vendor as processed, and it skips a prompt whose ID its
+  conversation already has. A conversation whose earlier messages were
+  withheld has only the first. If a stop closes the gateway before the report
+  and the vendor sends the prompt again, that conversation runs it again.
+- The gateway ends the event stream at the model call deadline, 20 minutes by
+  default, and Claude Code opens it again about a second later. Claude Code
+  gives up after more than 72 drops in 24 hours, but doesn't count a stream
+  that it can open again at once: the pinned client did so 160 times in five
+  minutes and stayed connected. So the stream needs no longer bound. Within one
+  run it asks to go on after the last event it had, in the query and again in a
+  header. The gateway takes only a positive number and writes the header from
+  it. A sandbox can still ask for an earlier event of its own choice.
+- A sandbox can open another archived remote session of the same account while
+  the switch is on, if it knows its ID. Claude Code writes IDs into commit
+  messages, so they aren't secret. The entry then shows in the vendor's list
+  again.
+- The gateway can't tell which remote session belongs to a conversation. Only
+  the sandbox reports the ID, and the gateway on Kubernetes has no permission to
+  record what it saw created. Recording it would also need state that follows
+  the session through a resume and a move. Remembering only what one gateway
+  process saw created was left out: a resumed conversation names an older
+  session, and after a restart the gateway would know none, so it would have to
+  let unknown IDs through, and a hostile sandbox would name one.
 - The supervisor depends on words in the harness's terminal, such as Claude
   Code's menu. A new client version can change them. Then switching on fails
   with a reason and the session keeps running. `TestStockClaudeRemoteControl`
@@ -189,8 +259,6 @@ together.
 - Codex's remote control and app server are experimental, and a new version can
   change them. `TestStockCodexIsControlledFromAPhone` runs the pinned client
   against a fake service.
-- Claude Code adds the session's link to commit messages and pull request
-  texts that it writes while remote control is on.
 - A person who attaches while the supervisor types waits for up to a few
   seconds for their keys.
 - A local service with this change can't move a session whose harness has
@@ -204,6 +272,8 @@ together.
 - A pinned client makes other requests for it, or needs none at its start.
 - People ask for it to stay on across a resume.
 - A vendor accepts a credential that the gateway can hold.
+- A vendor offers a credential limited to one remote session. The sandbox would
+  then no longer reach the account's others.
 
 ## Links
 

@@ -77,3 +77,44 @@ func TestRemoteControlNeedsALaunchThatCanHaveIt(t *testing.T) {
 		t.Fatal("a launch without remote control was switched on")
 	}
 }
+
+// The setting covers every active visit of the service, and no other one.
+func TestAccountAccessIsTheServicesSetting(t *testing.T) {
+	f := newOwner(t)
+	token := f.initialized(t)
+	if err := f.owner.Activate(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := f.owner.Authenticate(t.Context(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := *grant
+	other.Execution.UID = "another-container"
+	if !f.owner.Account(t.Context(), grant) || f.owner.Account(t.Context(), &other) || f.owner.Account(t.Context(), nil) {
+		t.Fatal("by default the active visit, and only it, has account access")
+	}
+	if err = f.owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.config.NoAccountAccess = true
+	if f.owner, err = gatewaydocker.Open(f.config); err != nil {
+		t.Fatal(err)
+	}
+	if f.owner.Account(t.Context(), grant) {
+		t.Fatal("the setting is off and the visit still has account access")
+	}
+	if err = f.owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.config.NoAccountAccess = false
+	if f.owner, err = gatewaydocker.Open(f.config); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.owner.Revoke(t.Context(), f.launch, f.instance); err != nil {
+		t.Fatal(err)
+	}
+	if f.owner.Account(t.Context(), grant) {
+		t.Fatal("a revoked visit has account access")
+	}
+}

@@ -11,13 +11,17 @@ const (
 	chatGPTBackendModels     = "/backend-api/codex/models"
 	chatGPTBackendAccounts   = "/backend-api/wham/accounts/check"
 	chatGPTBackendUserConfig = "/backend-api/wham/settings/user"
+	// chatGPTBackendBundle is the configuration a workspace's administrator
+	// manages. Codex doesn't start without it on a workspace's account.
+	chatGPTBackendBundle = "/backend-api/wham/config/bundle"
 )
 
 // chatGPTBackend serves the ChatGPT backend a Codex signed in with ChatGPT
 // calls. Model calls pass through the model handler, which inspects and counts
 // them; the account and model metadata Codex needs before a session pass
 // through a Relay; everything else, including ChatGPT's own plugins and
-// connector MCP, analytics and usage, is refused.
+// connector MCP, is refused. What Codex asks of the account while it runs is
+// served before this handler (codexRoutes).
 type chatGPTBackend struct {
 	model *Handler
 	relay *Relay
@@ -40,6 +44,7 @@ func NewChatGPTBackendHandler(config HandlerConfig) http.Handler {
 			{Method: http.MethodGet, Path: chatGPTBackendModels, Query: true},
 			{Method: http.MethodGet, Path: chatGPTBackendAccounts, Query: true},
 			{Method: http.MethodGet, Path: chatGPTBackendUserConfig, Query: true},
+			{Method: http.MethodGet, Path: chatGPTBackendBundle},
 		}}
 	return &chatGPTBackend{model: model, relay: relay}
 }

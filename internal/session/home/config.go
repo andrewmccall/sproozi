@@ -46,6 +46,10 @@ type Config struct {
 	// Logins lists each harness's named logins besides harness.DefaultLogin,
 	// for a harness that signs in itself (ADR 0049).
 	Logins map[harness.NativeKind][]string `json:"logins,omitempty"`
+	// AccountAccess lets the sessions of a harness that signs in itself use
+	// what the person keeps in that account, such as files, as the harness does
+	// outside Sproozi (ADR 0098). Omitted allows it.
+	AccountAccess *bool `json:"accountAccess,omitempty"`
 }
 
 // LocalHarness is another native harness beside the primary local placement.

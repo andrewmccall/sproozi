@@ -156,7 +156,7 @@ func modelRoutes(owner *Owner, config GatewayConfig, modelConfig modelgateway.Ha
 	}
 	dispatch := gateway.Dispatcher{}
 	for _, served := range provider.Routes(modelConfig.ProviderAuth,
-		modelgateway.RouteConfig{Handler: modelConfig, Upstreams: upstreams, SignIn: config.SignIn, Remote: owner.Remote}) {
+		modelgateway.RouteConfig{Handler: modelConfig, Upstreams: upstreams, SignIn: config.SignIn, Remote: owner.Remote, Account: owner.Account}) {
 		route := served.Route
 		route.Budgets, route.AuditLogger = tracker, config.AuditLogger
 		if served.Prefix != "" {

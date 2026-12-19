@@ -119,8 +119,9 @@ type Receipt struct {
 // Stopped separates the independently observed writer fence from accounting.
 // Nil Receipt means usage is unknown and all allowance stays encumbered.
 // Launch and Receipt.Launch are the exact launch the visit started from.
-// ThreadID is the genuine native thread a first visit bound; a placement may
-// omit it when it equals Launch.ThreadID. It is empty for a visit from the
+// ThreadID is the native thread the visit's stop kept: a first visit's, or the
+// one the person moved to, as with /clear. A placement may omit it when it
+// equals Launch.ThreadID. It is empty for a visit from the
 // retained workspace only when the visit was cancelled before its thread was
 // observed, or stopped turnless: with no native conversation to keep, so with
 // no Checkpoint either.
@@ -462,8 +463,9 @@ func (o Operation) done() bool { return o.Stage == stageComplete || o.Stage == s
 // The first operation starts the first visit. Its input is the committed
 // Checkpoint when the execution resumes a conversation, or the retained Git
 // Workspace for a new one; ThreadID and Checkpoint are then empty until a
-// stop binds the genuine thread. A turnless stop keeps neither, so the next
-// visit starts again from the retained workspace. Session names the durable session that
+// stop binds the genuine thread. Each later stop sets both to the conversation
+// it kept. A turnless stop keeps neither, so the next visit starts again from
+// the retained workspace. Session names the durable session that
 // owns the execution; it is empty when the execution is the session itself.
 // PendingOperation names the one unfinished operation, always the last one.
 type Record struct {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
 )
 
@@ -31,17 +33,31 @@ const remoteRecheck = time.Second
 type RemoteRoute struct {
 	Path    *regexp.Regexp
 	Methods []string
-	// Stream marks a request whose answer stays open to carry prompts. It
-	// takes a query string, which no other request may have.
+	// Stream marks a request whose answer stays open to carry prompts.
 	Stream bool
+	// Query holds the parameters the request may have; without it, it may
+	// have no query string at all.
+	Query map[string]*regexp.Regexp
 	// Start marks an account read the harness makes as it starts, to learn
 	// whether the account has remote control. It is served to every visit
 	// that can have it switched on, before anyone does.
 	Start bool
-	// Narrow, if set, returns the headers and body to send for a request of
-	// the session with this remote name, or refuses it. Without it the
-	// harness's own are sent.
-	Narrow func(remoteName string, header http.Header, body io.Reader) (http.Header, []byte, error)
+	// Ordinary marks a request that the harness also makes in a session
+	// without remote control. It needs no switch.
+	Ordinary bool
+	// Account marks a request for what the person keeps in their account. It
+	// is also refused while the accountAccess setting is off.
+	Account bool
+	// Body checks the body and returns what is sent; without it, none is.
+	Body remoteShape
+	// Headers, if set, are the only headers sent. Without it the harness's own
+	// are.
+	Headers remoteHeaders
+	// Own, if set, reports whether a request with these headers and this body is
+	// for the device of the session with this remote name.
+	Own func(remoteName string, header http.Header, body []byte) bool
+	// MaxBody bounds the body; zero selects maxRemoteBytes.
+	MaxBody int64
 	// PerVisit, if set, is how many of these requests a vendor may accept
 	// from one visit. Each gateway process counts its own.
 	PerVisit int
@@ -60,38 +76,52 @@ const (
 	RemoteOn
 )
 
-const claudeRemoteSession = `(cse|session)_[A-Za-z0-9]{1,64}`
+// claudeRemoteSession is a remote session's ID on these paths. The archive
+// paths name the same session with another prefix.
+const claudeRemoteSession = `/v1/code/sessions/(cse_[A-Za-z0-9]{1,64})`
 
 // claudeRemoteRoutes are the requests stock Claude Code 2.1.348 was recorded
 // making on api.anthropic.com for remote control, with the two account reads
 // it makes first.
 var claudeRemoteRoutes = []RemoteRoute{
-	{Path: regexp.MustCompile(`^/api/oauth/(profile|claude_cli/roles)$`), Methods: []string{http.MethodGet}, Start: true},
-	{Path: regexp.MustCompile(`^/v1/code/sessions$`), Methods: []string{http.MethodPost}},
+	{Path: regexp.MustCompile(`^/api/oauth/(?:profile|claude_cli/roles)$`), Methods: []string{http.MethodGet}, Start: true},
+	{Path: regexp.MustCompile(`^/v1/code/sessions$`), Methods: []string{http.MethodPost}, Body: claudeRemoteCreate},
 	// Read before reconnecting to an earlier remote session.
-	{Path: regexp.MustCompile(`^/v1/code/sessions/` + claudeRemoteSession + `$`), Methods: []string{http.MethodGet}},
-	{Path: regexp.MustCompile(`^/v1/code/sessions/` + claudeRemoteSession + `/(bridge|client/presence)$`),
-		Methods: []string{http.MethodPost}},
-	{Path: regexp.MustCompile(`^/v1/code/sessions/` + claudeRemoteSession + `/worker$`),
-		Methods: []string{http.MethodGet, http.MethodPut}},
-	{Path: regexp.MustCompile(`^/v1/code/sessions/` + claudeRemoteSession + `/worker/events/stream$`),
-		Methods: []string{http.MethodGet}, Stream: true},
-	{Path: regexp.MustCompile(`^/v1/code/sessions/` + claudeRemoteSession + `/worker/(events|events/delivery|heartbeat)$`),
-		Methods: []string{http.MethodPost}},
-	{Path: regexp.MustCompile(`^/v1/sessions/` + claudeRemoteSession + `/archive$`), Methods: []string{http.MethodPost}},
+	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `$`), Methods: []string{http.MethodGet}},
+	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/bridge$`), Methods: []string{http.MethodPost}, Body: remoteNothing},
+	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/client/presence$`), Methods: []string{http.MethodPost},
+		Body: remoteReport},
+	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker$`), Methods: []string{http.MethodGet}},
+	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker$`), Methods: []string{http.MethodPut},
+		Body: remoteReport},
+	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker/events/stream$`), Methods: []string{http.MethodGet},
+		Stream: true, Query: claudeRemoteStream},
+	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker/events$`), Methods: []string{http.MethodPost},
+		Body: remoteReport},
+	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker/events/delivery$`), Methods: []string{http.MethodPost},
+		Body: remoteReport},
+	{Path: regexp.MustCompile(`^` + claudeRemoteSession + `/worker/heartbeat$`), Methods: []string{http.MethodPost},
+		Body: remoteReport},
+	// Switching off archives the remote session. A resumed conversation
+	// unarchives its own to continue it; refused, the client starts another
+	// without the earlier messages.
+	{Path: regexp.MustCompile(`^/v1/sessions/session_[A-Za-z0-9]{1,64}/(?:archive|unarchive)$`),
+		Methods: []string{http.MethodPost}, Body: remoteNothing},
 }
 
 // RemoteControl serves a vendor's remote-control requests beside its model
 // API, only to a visit a person switched remote control on for, and forwards
 // only the credential the harness sends: its own sign-in, or the token the
-// vendor issued it for the remote session. Every other request, and every
+// vendor issued it for the remote session. A request whose body or query
+// isn't of the recorded shape is refused. Every other request, and every
 // other visit's, reaches Next, which refuses what it does not serve. It
 // charges no budget and records a request's method, path and status, never its
 // query, headers or body (ADR 0098).
 type RemoteControl struct {
-	Next   http.Handler
-	Access func(context.Context, *gateway.ExecutionGrant) RemoteAccess
-	Routes []RemoteRoute
+	Next    http.Handler
+	Access  func(context.Context, *gateway.ExecutionGrant) RemoteAccess
+	Account func(context.Context, *gateway.ExecutionGrant) bool
+	Routes  []RemoteRoute
 	// RelayPath is the one path where the vendor's WebSocket is served, if
 	// the harness opens one (remote_relay.go).
 	RelayPath   string
@@ -118,6 +148,15 @@ func (h *RemoteControl) count(visit string, n, limit int) bool {
 	return true
 }
 
+// access is what the visit that holds grant is served: nothing of remote
+// control where a gateway doesn't offer it.
+func (h *RemoteControl) access(ctx context.Context, grant *gateway.ExecutionGrant) RemoteAccess {
+	if h.Access == nil {
+		return RemoteNone
+	}
+	return h.Access(ctx, grant)
+}
+
 // route is the route that serves r, if any.
 func (h *RemoteControl) route(r *http.Request) (RemoteRoute, bool) {
 	// An unusually encoded path could read differently upstream.
@@ -126,7 +165,7 @@ func (h *RemoteControl) route(r *http.Request) (RemoteRoute, bool) {
 	}
 	i := slices.IndexFunc(h.Routes, func(route RemoteRoute) bool {
 		return route.Path.MatchString(r.URL.Path) && slices.Contains(route.Methods, r.Method) &&
-			(route.Stream || r.URL.RawQuery == "" && !r.URL.ForceQuery)
+			(route.Query != nil || r.URL.RawQuery == "" && !r.URL.ForceQuery)
 	})
 	if i < 0 {
 		return RemoteRoute{}, false
@@ -142,48 +181,45 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route, ok := h.route(r)
 	grant, identified := gateway.IdentityFromContext(r.Context())
 	needs := RemoteOn
-	if route.Start {
+	switch {
+	case route.Ordinary:
+		needs = RemoteNone
+	case route.Start:
 		needs = RemoteOffered
 	}
-	if !ok || !identified || h.Access(r.Context(), grant) < needs {
+	if !ok || !identified || h.access(r.Context(), grant) < needs ||
+		route.Account && (h.Account == nil || !h.Account(r.Context(), grant)) {
 		h.Next.ServeHTTP(w, r)
 		return
 	}
 	e := gateway.AuditEvent(r.Context(), r.Method+" "+r.URL.Path)
 	e.Service = "remote-control"
+	if route.Ordinary {
+		e.Service = "account"
+	}
+	header, query, body, err := route.checked(w, r, grant.RemoteName)
+	if err != nil {
+		h.refuse(w, r, e, harness.RemoteUnknownStatus, remoteUnknown)
+		return
+	}
 	target := h.UpstreamURL + r.URL.Path
-	if r.URL.RawQuery != "" {
-		target += "?" + r.URL.RawQuery
-	}
-	body := io.ReadCloser(http.NoBody)
-	if r.ContentLength != 0 {
-		body = http.MaxBytesReader(w, r.Body, maxRemoteBytes)
-	}
-	header, length := http.Header{}, r.ContentLength
-	if route.Narrow != nil {
-		narrowed, data, err := route.Narrow(grant.RemoteName, r.Header, body)
-		if err != nil {
-			h.refuse(w, r, e, http.StatusBadRequest, err.Error())
-			return
-		}
-		header, body, length = narrowed, io.NopCloser(bytes.NewReader(data)), int64(len(data))
-	} else {
-		copyRelayedHeaders(header, r.Header)
+	if len(query) != 0 {
+		target += "?" + query.Encode()
 	}
 	ctx := r.Context()
 	if route.Stream {
-		// Claude Code gives up after its connection dropped more than 72
-		// times in 24 hours, so the stream may last as long as a model call.
+		// The stream may last as long as a model call. Claude Code then opens
+		// it again, which doesn't count towards the drops it gives up after.
 		extended, end := proxytransport.ExtendModelCall(ctx, 0)
 		defer end()
 		ctx = h.whileOn(extended, grant)
 	}
-	upstream, err := http.NewRequestWithContext(ctx, r.Method, target, body)
+	upstream, err := http.NewRequestWithContext(ctx, r.Method, target, bytes.NewReader(body))
 	if err != nil {
 		h.refuse(w, r, e, http.StatusInternalServerError, "failed to build the remote control request")
 		return
 	}
-	upstream.ContentLength, upstream.Header = length, header
+	upstream.Header = header
 	if route.PerVisit != 0 && !h.count(grant.Execution.UID, 1, route.PerVisit) {
 		h.refuse(w, r, e, http.StatusTooManyRequests, "too many of these remote control requests in this session")
 		return
@@ -223,6 +259,58 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(flushingWriter{w, control}, resp.Body)
 }
 
+// remoteUnknown is for the gateway's log and a harness that shows it. Claude
+// Code shows only the status, which the supervisor reads for the person.
+const remoteUnknown = "Sproozi did not send this request, because it is not one that the agent is known to make. " +
+	"If the agent was updated, update Sproozi too."
+
+// checked returns the header, the query and the body that r sends, rebuilt from
+// what the route knows, for the session with this remote name.
+func (route RemoteRoute) checked(w http.ResponseWriter, r *http.Request, remoteName string) (http.Header, url.Values, []byte, error) {
+	query, err := remoteQuery(r.URL.RawQuery, route.Query)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	header, err := route.header(r, query)
+	if err != nil || route.Body == nil {
+		return header, query, nil, err
+	}
+	if r.Header.Get("Content-Encoding") != "" {
+		return nil, nil, nil, errRemoteShape
+	}
+	limit := route.MaxBody
+	if limit == 0 {
+		limit = maxRemoteBytes
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	session := ""
+	if named := route.Path.FindStringSubmatch(r.URL.Path); len(named) > 1 {
+		session = named[1]
+	}
+	body, err := route.Body(session, data)
+	if err != nil || route.Own != nil && !route.Own(remoteName, header, body) {
+		return nil, nil, nil, errRemoteShape
+	}
+	return header, query, body, nil
+}
+
+// header returns the headers that r sends.
+func (route RemoteRoute) header(r *http.Request, query url.Values) (http.Header, error) {
+	if route.Headers != nil {
+		return route.Headers.keep(r.Header)
+	}
+	header := http.Header{}
+	copyRelayedHeaders(header, r.Header)
+	header.Del(remoteCursorHeader)
+	if cursor := query.Get(claudeRemoteCursor); cursor != "" {
+		header.Set(remoteCursorHeader, cursor)
+	}
+	return header, nil
+}
+
 // whileOn ends ctx soon after remote control is switched off for grant.
 func (h *RemoteControl) whileOn(ctx context.Context, grant *gateway.ExecutionGrant) context.Context {
 	on, off := context.WithCancel(ctx)
@@ -235,7 +323,7 @@ func (h *RemoteControl) whileOn(ctx context.Context, grant *gateway.ExecutionGra
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if h.Access(ctx, grant) != RemoteOn {
+				if h.access(ctx, grant) != RemoteOn {
 					return
 				}
 			}

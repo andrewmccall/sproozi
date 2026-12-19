@@ -94,9 +94,11 @@ var providers = []Provider{
 			{Method: http.MethodPost, Path: "/oauth/token"},
 			{Method: http.MethodPost, Path: "/api/accounts/deviceauth/usercode"},
 			{Method: http.MethodPost, Path: "/api/accounts/deviceauth/token"},
+			// Signing out, which ends the sign-in wherever the login is used.
+			{Method: http.MethodPost, Path: "/oauth/revoke"},
 		},
 		APIKey:          func(key string) modelauth.Authenticator { return modelauth.APIKey{Key: key} },
-		RemoteAuthority: ChatGPTBackendAuthority, Remote: codexRemoteRoutes, RemoteRelay: codexRemoteRelay},
+		RemoteAuthority: ChatGPTBackendAuthority, Remote: codexRoutes, RemoteRelay: codexRemoteRelay},
 	{Name: ProviderAnthropic,
 		Models: []ModelRoute{
 			{Authority: AnthropicAuthority, UpstreamURL: AnthropicUpstreamURL,
@@ -182,6 +184,10 @@ type RouteConfig struct {
 	// Remote reports what the execution that holds the grant may use of its
 	// harness's remote control now. Nil serves none of it.
 	Remote func(context.Context, *gateway.ExecutionGrant) RemoteAccess
+	// Account reports whether the execution that holds the grant may use the
+	// account its harness signed in to, beyond the model: the accountAccess
+	// setting. Nil allows none of it.
+	Account func(context.Context, *gateway.ExecutionGrant) bool
 }
 
 // HasAPIAuthority reports whether the provider's first model authority is an
@@ -223,9 +229,9 @@ func (p Provider) Routes(auth modelauth.Authenticator, c RouteConfig) []ServedRo
 			config.UpstreamURL = upstream
 		}
 		handler, relay := m.New(config), ""
-		if forwards && c.Remote != nil && m.Authority == p.RemoteAuthority {
+		if forwards && (c.Remote != nil || c.Account != nil) && m.Authority == p.RemoteAuthority {
 			relay = p.RemoteRelay
-			handler = &RemoteControl{Next: handler, Access: c.Remote, Routes: p.Remote, RelayPath: relay,
+			handler = &RemoteControl{Next: handler, Access: c.Remote, Account: c.Account, Routes: p.Remote, RelayPath: relay,
 				UpstreamURL: config.UpstreamURL, HTTPClient: config.HTTPClient, AuditLogger: config.AuditLogger}
 		}
 		r := route(handler, forwards)

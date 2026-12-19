@@ -273,56 +273,38 @@ func TestClaudeExactTranscriptCaptureAndFreshProjectRestore(t *testing.T) {
 	}
 }
 
-func TestClaudeIncompleteForeignOrUnsupportedStateRejected(t *testing.T) {
+func TestClaudeIncompleteOrForeignStateRejected(t *testing.T) {
 	cases := map[string]func(*ClaudeState){
 		"path traversal": func(s *ClaudeState) { s.Path = "../" + s.Path },
 		"wrong project":  func(s *ClaudeState) { s.Workspace = "/other/workspace" },
 		"foreign ID":     func(s *ClaudeState) { s.ThreadID = "00000000-0000-0000-0000-000000000000" },
-		"missing version": func(s *ClaudeState) {
-			s.Transcript = bytes.ReplaceAll(s.Transcript, []byte("2.1.27"), []byte(""))
+		"another conversation's message": func(s *ClaudeState) {
+			s.Transcript = bytes.Replace(s.Transcript, []byte(`"sessionId":"`+claudeProofID+`","version"`),
+				[]byte(`"sessionId":"00000000-0000-0000-0000-000000000000","version"`), 1)
 		},
-		"sidechain": func(s *ClaudeState) {
+		"only a subagent's messages": func(s *ClaudeState) {
 			s.Transcript = bytes.ReplaceAll(s.Transcript, []byte(`"isSidechain":false`), []byte(`"isSidechain":true`))
 		},
-		"broken parent": func(s *ClaudeState) {
-			s.Transcript = bytes.ReplaceAll(s.Transcript,
-				[]byte(`"parentUuid":"eef9de82-f31f-4d88-afe9-5c117626c025"`), []byte(`"parentUuid":null`))
-		},
 		"partial final line": func(s *ClaudeState) { s.Transcript = s.Transcript[:len(s.Transcript)-1] },
-		"unknown record": func(s *ClaudeState) {
-			s.Transcript = bytes.Replace(s.Transcript, []byte(`"type":"queue-operation"`), []byte(`"type":"system"`), 1)
+		"line that is not a JSON object": func(s *ClaudeState) {
+			s.Transcript = append([]byte("[]\n"), s.Transcript...)
 		},
-		"unmatched tool result": func(s *ClaudeState) {
-			s.Transcript = bytes.ReplaceAll(s.Transcript,
-				[]byte(`"tool_use_id":"toolu_claude_fixture"`), []byte(`"tool_use_id":"unknown"`))
-		},
-		"wrong tool source": func(s *ClaudeState) {
-			s.Transcript = bytes.ReplaceAll(s.Transcript,
-				[]byte(`"sourceToolAssistantUUID":"53571eff-32d2-4ea3-b323-6f2645ccb87d"`),
-				[]byte(`"sourceToolAssistantUUID":"unknown"`))
-		},
-		"background tool": func(s *ClaudeState) {
-			s.Transcript = bytes.ReplaceAll(s.Transcript,
-				[]byte(`"input":{"command"`), []byte(`"input":{"run_in_background":true,"command"`))
-		},
-		"unproven tool": func(s *ClaudeState) {
-			s.Transcript = bytes.ReplaceAll(s.Transcript, []byte(`"name":"Bash"`), []byte(`"name":"Task"`))
-		},
-		"interrupted tool": func(s *ClaudeState) {
-			s.Transcript = bytes.ReplaceAll(s.Transcript, []byte(`"interrupted":false`), []byte(`"interrupted":true`))
-		},
-		"new queued turn": func(s *ClaudeState) {
-			s.Transcript = append(s.Transcript,
-				[]byte(`{"type":"queue-operation","operation":"dequeue","sessionId":"`+claudeProofID+`"}`+"\n")...)
+		"tool with no result": func(s *ClaudeState) {
+			end := bytes.Index(s.Transcript, []byte(`"type":"tool_use"`))
+			s.Transcript = s.Transcript[:end+bytes.IndexByte(s.Transcript[end:], '\n')+1]
 		},
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
 			state := claudeProofState(t)
 			change(&state)
+			if bytes.Equal(state.Transcript, []byte(claudeProofTranscript)) && state.Path == claudeProofState(t).Path &&
+				state.Workspace == claudeProofWorkspace && state.ThreadID == claudeProofID {
+				t.Fatal("negative control did not change the fixture")
+			}
 			home := testutil.PrivateDir(t)
 			if err := RestoreClaudeState(home, "/workspace", state, 8192); err == nil {
-				t.Fatal("unsupported transcript restored")
+				t.Fatal("unfinished or foreign transcript restored")
 			}
 			files, err := os.ReadDir(home)
 			if err != nil || len(files) != 0 {
@@ -332,6 +314,32 @@ func TestClaudeIncompleteForeignOrUnsupportedStateRejected(t *testing.T) {
 	}
 	if _, err := claudeLeaf(claudeProofState(t), 32); err == nil {
 		t.Fatal("oversized transcript accepted")
+	}
+}
+
+// What a row holds beside its place in the conversation doesn't matter: a
+// later reply proves that every call before it has its result, whatever the
+// tool and however the result is recorded.
+func TestClaudeRowDetailsDoNotHoldAnEndedConversation(t *testing.T) {
+	for name, change := range map[string][2]string{
+		"no client version":     {"2.1.27", ""},
+		"broken parent":         {`"parentUuid":"eef9de82-f31f-4d88-afe9-5c117626c025"`, `"parentUuid":null`},
+		"unknown record":        {`"type":"queue-operation"`, `"type":"system"`},
+		"unmatched tool result": {`"tool_use_id":"toolu_claude_fixture"`, `"tool_use_id":"unknown"`},
+		"background tool":       {`"input":{"command"`, `"input":{"run_in_background":true,"command"`},
+		"another tool":          {`"name":"Bash"`, `"name":"Task"`},
+		"interrupted tool":      {`"interrupted":false`, `"interrupted":true`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := claudeProofState(t)
+			state.Transcript = bytes.ReplaceAll(state.Transcript, []byte(change[0]), []byte(change[1]))
+			if bytes.Equal(state.Transcript, []byte(claudeProofTranscript)) {
+				t.Fatal("the change did not match")
+			}
+			if leaf, err := claudeLeaf(state, 8192); err != nil || leaf != "96353baf-7fa3-49b3-8eb9-015a41b188c6" {
+				t.Fatalf("leaf %q: %v", leaf, err)
+			}
+		})
 	}
 }
 
@@ -433,43 +441,15 @@ func TestClaudeActualTUITranscriptCaptureAndFreshRestore(t *testing.T) {
 	}
 }
 
-func TestClaudeTUIUnsupportedMetadataAndIncompleteChains(t *testing.T) {
-	for name, change := range map[string]func(string) string{
-		"unknown-progress": func(s string) string {
-			return strings.Replace(s, `"type":"hook_progress"`, `"type":"unknown_progress"`, 1)
-		},
-		"unproven-file-backup": func(s string) string {
-			return strings.Replace(s, `"trackedFileBackups":{}`, `"trackedFileBackups":{"a":{"backupFileName":"outside"}}`, 1)
-		},
-		"snapshot-update": func(s string) string {
-			return strings.Replace(s, `"isSnapshotUpdate":false`, `"isSnapshotUpdate":true`, 1)
-		},
-		"prevented-stop": func(s string) string {
-			return strings.Replace(s, `"preventedContinuation":false`, `"preventedContinuation":true`, 1)
-		},
-		"hook-error": func(s string) string { return strings.Replace(s, `"hookErrors":[]`, `"hookErrors":["failed"]`, 1) },
-		"unknown-tool-hook": func(s string) string {
-			return strings.Replace(s, `"hookName":"PreToolUse:Bash"`, `"hookName":"PreToolUse:Task"`, 1)
-		},
-		"api-error": func(s string) string {
-			return strings.Replace(s, `"type":"assistant"`, `"isApiErrorMessage":true,"type":"assistant"`, 1)
-		},
-		"missing-assistant-leaf": func(s string) string {
-			lines := strings.SplitAfter(s, "\n")
-			return strings.Join(append(lines[:12], lines[13:]...), "")
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			state := claudeTUIState(t)
-			changed := change(string(state.Transcript))
-			if changed == string(state.Transcript) {
-				t.Fatal("negative control did not change actual fixture")
-			}
-			state.Transcript = []byte(changed)
-			if _, err := claudeLeaf(state, 32768); err == nil {
-				t.Fatal("unsupported or incomplete TUI chain accepted")
-			}
-		})
+func TestClaudeTUITranscriptWithoutItsAnswerIsNotCompleted(t *testing.T) {
+	state := claudeTUIState(t)
+	lines := strings.SplitAfter(string(state.Transcript), "\n")
+	state.Transcript = []byte(strings.Join(append(lines[:12], lines[13:]...), ""))
+	if row, completed, err := EndedClaudeTurn(state, 32768); err != nil || completed {
+		t.Fatalf("turn with no answer: row %q, completed %v, %v", row, completed, err)
+	}
+	if text, err := state.FinalText(32768); err != nil || text != "CLAUDE_FIRST_COMPLETE" {
+		t.Fatalf("final text %q, %v", text, err)
 	}
 }
 

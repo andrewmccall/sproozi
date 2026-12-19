@@ -59,8 +59,8 @@ func RemoteAction(on bool) string {
 
 // How long the executor and its client take over each placement action (ADR
 // 0036, amendment of 2026-11-16). A stop's graceful handoff lasts at most
-// stopHandoffBound: a first visit waits up to harness.NativeQuiesceWait for
-// its conversation ID and as long again for its turn (ADR 0035), then the
+// stopHandoffBound: it waits up to harness.NativeQuiesceWait for the
+// conversation to keep and as long again for its turn (ADR 0035), then the
 // supervisor waits harness.NativeQuitWait for the harness to exit after its
 // quit, harness.NativeForcedStopWait after killing it, and
 // harness.NativeQuiesceReplyGrace for its reply to be read.

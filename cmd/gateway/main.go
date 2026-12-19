@@ -662,12 +662,13 @@ func providerModes(cfg *startupConfig) map[string]string {
 func modelRoutes(cfg *startupConfig, auditLogger audit.Writer, modelClient *http.Client,
 	drain *modelgateway.Drain, chatGPT modelauth.SessionStore,
 	remote func(context.Context, *gateway.ExecutionGrant) modelgateway.RemoteAccess,
+	account func(context.Context, *gateway.ExecutionGrant) bool,
 ) []modelgateway.ServedRoute {
 	if !cfg.enabled[sprooziv1alpha1.CapabilityModelInference] {
 		return nil
 	}
 	config := modelgateway.RouteConfig{
-		Remote: remote,
+		Remote: remote, Account: account,
 		Handler: modelgateway.HandlerConfig{Pricing: cfg.pricing, AuditLogger: auditLogger, HTTPClient: modelClient,
 			Drain: drain},
 		// The administrator's API origins; every other model authority keeps
@@ -793,6 +794,9 @@ type gatewayDeps struct {
 	// remote reports what a session may use of remote control; nil serves
 	// none.
 	remote func(context.Context, *gateway.ExecutionGrant) modelgateway.RemoteAccess
+	// account reports whether a session may use its harness's account beyond
+	// the model; nil allows none of it.
+	account func(context.Context, *gateway.ExecutionGrant) bool
 }
 
 // composeGateway builds every handler, composes the dispatcher, attaches
@@ -804,7 +808,7 @@ func composeGateway(cfg *startupConfig, deps gatewayDeps) (gateway.Dispatcher, e
 		MaxResponseBytes: 8 << 20,
 		AuditLogger:      deps.journal})
 	handlers := map[sprooziv1alpha1.CapabilityKind]http.Handler{sprooziv1alpha1.CapabilityKubernetesRead: kube}
-	models := modelRoutes(cfg, deps.journal, deps.model, deps.drain, deps.chatGPT, deps.remote)
+	models := modelRoutes(cfg, deps.journal, deps.model, deps.drain, deps.chatGPT, deps.remote, deps.account)
 	if cfg.enabled[sprooziv1alpha1.CapabilityGitHubPullRequest] {
 		handlers[sprooziv1alpha1.CapabilityGitHubPullRequest] = &githubgateway.Handler{Config: githubgateway.HandlerConfig{
 			TokenProvider: deps.githubTokens,
@@ -949,7 +953,7 @@ func main() {
 	warnSystemConfigWrites(context.Background(), clientset, os.Stderr)
 	dispatcher, err := composeGateway(cfg, gatewayDeps{journal: auditLogger, budgets: budgets, drain: drain,
 		upstream: httpClient, model: modelClient, kubeURL: kubeURL, kube: kubeClient,
-		githubTokens: tokenProvider, chatGPT: chatGPT, remote: authenticator.Remote})
+		githubTokens: tokenProvider, chatGPT: chatGPT, remote: authenticator.Remote, account: authenticator.Account})
 	if err != nil {
 		log.Fatal(err)
 	}

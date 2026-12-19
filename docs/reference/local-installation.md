@@ -108,6 +108,7 @@ service with `sproozi service stop` and `sproozi service start`.
 | Maximum checkpoint (`local.maxCheckpointBytes`) | 32 MiB; it also bounds the workspace's expanded Git objects at `run`. The highest value home accepts is 64 MiB. |
 | Retained checkpoint storage (`local.retainedBytes`) | 256 MiB; at least twice the maximum checkpoint |
 | Model | None: each harness uses its own default model unless `--model` names one |
+| Account access (`accountAccess`) | `true`: an agent that uses your own sign-in can reach what you keep in that account, as it can outside Sproozi. `false` limits it to the model, the sign-in and [remote control](session-commands.md#remote-control). It applies to every agent |
 | Model allowance | No limit; usage is still counted. Set `allowances.model.inference.units` to `{"bounded": true, "value": N}` for one. A bound must be positive; leave an allowance out to forbid its capability |
 | Monetary allowance | Unbounded; a bound needs administrator pricing |
 | External services | Model inference only |

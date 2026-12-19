@@ -169,7 +169,7 @@ func remoteCodex(t *testing.T) *server {
 	poll, wait := remotePoll, remoteLinkWait
 	remotePoll, remoteLinkWait = 5*time.Millisecond, time.Second
 	t.Cleanup(func() { remotePoll, remoteLinkWait = poll, wait })
-	s := watched(startIdleNative(t))
+	s := watched(t, startIdleNative(t))
 	s.config = config{Harness: harness.NativeCodex, RemoteName: codexRemoteName, SignInDirectory: "/sign-in",
 		RolloutMaxBytes: 1 << 20}
 	return s

@@ -71,7 +71,7 @@ type relayGateway struct {
 	ended chan string
 }
 
-func newRelayGateway(t *testing.T, maxCall time.Duration) *relayGateway {
+func newRelayGateway(t *testing.T, maxCall time.Duration, configure ...func(*gatewaydocker.Config)) *relayGateway {
 	t.Helper()
 	g := &relayGateway{fixture: newOwner(t), ended: make(chan string, 8)}
 	g.launch.RemoteName = "repository 0a7c5e1e"
@@ -80,6 +80,9 @@ func newRelayGateway(t *testing.T, maxCall time.Duration) *relayGateway {
 	}
 	g.config.Policy.Spec.Budgets[api.CapabilityModelInference] = api.EndpointBudget{MaxUnits: 1}
 	g.launch.Allowances[modelCapability] = session.Allowance{Units: session.Limit{Bounded: true, Value: 1}}
+	for _, change := range configure {
+		change(&g.config)
+	}
 	var err error
 	if g.owner, err = gatewaydocker.Open(g.config); err != nil {
 		t.Fatal(err)
@@ -371,8 +374,9 @@ func TestRelayThatDoesNotOpenEndsTheConnection(t *testing.T) {
 var relayBodies = map[string]string{
 	"/enroll": `{"name":"` + relayName + `","os":"linux","arch":"aarch64","app_server_version":"0.178.0","installation_id":"` +
 		relayInstallation + `"}`,
-	"/refresh": `{"server_id":"` + relaySession + `","installation_id":"` + relayInstallation + `"}`,
-	"/pair":    `{"manual_code":true}`,
+	"/refresh":     `{"server_id":"` + relaySession + `","installation_id":"` + relayInstallation + `"}`,
+	"/pair":        `{"manual_code":true}`,
+	"/pair/status": `{"manual_pairing_code":"FIXT-CODE"}`,
 }
 
 // post makes a remote-control request, with more headers, and returns its
@@ -410,8 +414,8 @@ func TestCodexRemoteControlRequestsFollowTheSwitch(t *testing.T) {
 	// What manages the account's other devices, its tasks and its
 	// conversations isn't served, nor is another form of a served path.
 	control := strings.TrimSuffix(relayPath, "/server")
-	for _, path := range []string{relayPath, relayPath + "/revoke", relayPath + "/pair?x=1", relayPath + "/pair/status",
-		control + "/environments", control + "/environments/env/clients", control + "/environments/env/clients/phone",
+	for _, path := range []string{relayPath, relayPath + "/revoke", relayPath + "/pair?x=1", relayPath + "/pair/status/",
+		control + "/environments", control + "/environments/env/clients/phone",
 		control + "/client", control + "/clients", control + "/client/enroll", "/backend-api/wham/tasks",
 		"/backend-api/wham/environments", "/backend-api/conversations"} {
 		for _, body := range relayBodies {
@@ -462,18 +466,26 @@ func TestCodexRemoteControlRequestsAreExact(t *testing.T) {
 		"refresh of no device":     {"/refresh", own, relaySession, ""},
 		"refresh of another":       {"/refresh", own, relayInstallation, other},
 		"pair for another device":  {"/pair", "", "{", `{"server_id":"other",`},
-		"pair without a code":      {"/pair", "", "true", "false"},
+		"status of two codes":      {"/pair/status", "", "{", `{"pairing_code":"other",`},
+		"status of no code":        {"/pair/status", "", `"manual_pairing_code":"FIXT-CODE"`, ""},
+		"status of a device":       {"/pair/status", "", "{", `{"server_id":"other",`},
 		"pair with nothing":        {"/pair", "", `"manual_code":true`, ""},
 		"pair with text":           {"/pair", "", "true", `"true"`},
 	} {
 		body := strings.Replace(relayBodies[request.path], request.from, request.to, 1)
-		if status := g.post(t, relayPath+request.path, request.headers, body); status != http.StatusBadRequest {
+		if status := g.post(t, relayPath+request.path, request.headers, body); status != harness.RemoteUnknownStatus {
 			t.Errorf("%s answered %d", name, status)
 		}
 	}
 	if reached := g.reached(); len(reached) != 0 {
 		t.Errorf("%d inexact requests reached the vendor", len(reached))
 	}
+	for path, body := range map[string]string{"/pair": `{"manual_code":false}`, "/pair/status": `{"pairing_code":"fixture"}`} {
+		if status := g.post(t, relayPath+path, "", body); status != http.StatusOK {
+			t.Errorf("%s with the app's code answered %d", path, status)
+		}
+	}
+	g.answers("not upgraded")
 	// What is passed on has only the headers Codex sends.
 	if status := g.post(t, relayPath+"/enroll", own+"Originator: codex_cli_rs\r\nChatgpt-Account-Id: fixture-account\r\n"+
 		"X-Codex-Role: controller\r\nX-Forwarded-For: 192.0.2.1\r\n", relayBodies["/enroll"]); status != http.StatusOK {

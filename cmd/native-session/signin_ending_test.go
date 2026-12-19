@@ -57,7 +57,7 @@ func TestOrdinaryEndingsDoNotWaitForTheLoginBound(t *testing.T) {
 				s := &server{native: native, life: lifecycle{phase: phaseActive}, threadID: selected, done: make(chan struct{}),
 					config: config{Harness: harness.NativeCodex, ThreadID: selected}, reports: &bytes.Buffer{},
 					login: l}
-				go s.watch(native, l.stop)
+				watching(t, native, func() { s.watch(native, l.stop) })
 				<-native.Done()
 				exited := time.Now()
 				select {

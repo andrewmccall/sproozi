@@ -65,3 +65,34 @@ func TestRemoteControlNeedsARegistrationThatOffersIt(t *testing.T) {
 		t.Fatal("a registration without remote control was switched on")
 	}
 }
+
+func TestAccountAccessBelongsToTheActiveRegistration(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		s, kube := registry(t, nil)
+		s.now = time.Now
+		q := registration()
+		q.NoAccountAccess, q.OriginalDeadline = off, time.Now().Add(time.Hour)
+		r, err := s.Create(t.Context(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		access := func(uid string) bool {
+			return AccountAccess(t.Context(), kube, fixtureNamespace, fixtureRunName, uid)
+		}
+		if _, err = s.BindRun(t.Context(), r.Reference, fixtureRunUID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.Prepared(t.Context(), r.Reference, "pod-uid"); err != nil {
+			t.Fatal(err)
+		}
+		if access(fixtureRunUID) {
+			t.Fatal("a registration that isn't active has account access")
+		}
+		if _, err = s.Activate(t.Context(), r.Reference); err != nil {
+			t.Fatal(err)
+		}
+		if access(fixtureRunUID) == off || access("other-uid") {
+			t.Fatalf("turned off %v: access %v, another run's %v", off, access(fixtureRunUID), access("other-uid"))
+		}
+	}
+}

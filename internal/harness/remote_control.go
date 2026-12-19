@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"errors"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -114,9 +115,16 @@ const (
 	RemoteReasonTerminal RemoteReason = "terminal"
 	// RemoteReasonRefused: the harness or its vendor refused to connect.
 	RemoteReasonRefused RemoteReason = "refused"
+	// RemoteReasonRequest: the harness's request wasn't accepted as one that
+	// remote control makes, by the gateway or perhaps by the vendor.
+	RemoteReasonRequest RemoteReason = "request"
 	// RemoteReasonTimeout: the harness did not connect in time.
 	RemoteReasonTimeout RemoteReason = "timeout"
 )
+
+// RemoteUnknownStatus is how the gateway answers a remote-control request of a
+// shape it doesn't know. A vendor seldom answers so.
+const RemoteUnknownStatus = http.StatusUnprocessableEntity
 
 // RemoteStatus is a session's remote control as a placement reports it.
 type RemoteStatus struct {
@@ -155,7 +163,7 @@ func (s RemoteStatus) Validate(kind NativeKind) error {
 	invalid := errors.New("invalid remote control status")
 	switch s.Reason {
 	case "", RemoteReasonHarness, RemoteReasonCredential, RemoteReasonNotOffered, RemoteReasonLaunch,
-		RemoteReasonTerminal, RemoteReasonRefused, RemoteReasonTimeout:
+		RemoteReasonTerminal, RemoteReasonRefused, RemoteReasonRequest, RemoteReasonTimeout:
 	default:
 		return invalid
 	}
