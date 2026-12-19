@@ -27,7 +27,7 @@ provider after the deadline.
 - The supervisor stops the agent at the deadline, and the gateway refuses the
   expired registration from then on, as before.
 - The controller leaves the run `Running` and its Pod in place for at most
-  `registry.SaveGrace`, 5 minutes, while the executor stops the visit. It ends
+  `session.SaveGrace`, 5 minutes, while the executor stops the visit. It ends
   the run at once when the stop completes.
 - The checkpoint helper's own deadline is the session's plus the same constant.
   It holds no credential and runs no workload.
@@ -54,7 +54,9 @@ that proof leaves the session `unknown-stop`, never `active`
 
 **The executor has time to save.** Its exit sweep bounds only its check at 30
 seconds; the stop it starts has an ordinary stop's bound. Sessions are settled
-at the same time, so one slow stop does not use up another's 5 minutes.
+at the same time, so one slow stop does not use up another's 5 minutes. A stop
+that fails after the deadline, whoever began it, is repeated by every sweep until
+the bound, also by a restarted executor, and once more after it to end honestly.
 
 Tasks and unmanaged runs are unchanged: their deadline ends the run at once.
 
@@ -88,7 +90,7 @@ real controller, placement and coordinator past a deadline.
 `TestASessionWhoseSandboxEndedUnsavedEndsFailedAndResumable` the honest end.
 
 Implementation: [controller](../../internal/controller/session.go),
-[bounds](../../internal/runtime/kubernetes/registry/binding.go),
+[bound](../../internal/session/kept.go),
 [placement](../../internal/runtime/kubernetes/placement/lifecycle.go) and
 [exit sweep](../../internal/work/interactive.go).
 References: [session commands](../reference/session-commands.md),

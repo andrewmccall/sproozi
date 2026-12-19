@@ -122,15 +122,32 @@ func (s *Service) noteProblem(key string, err error, failure, recovery string) {
 }
 
 // settleExit stops a catalogued session whose current active visit's harness
-// exited on its own. It reports whether it did.
+// exited on its own, or repeats its unfinished stop once its deadline has
+// passed: on every sweep while what the stop needs is held, and once more after
+// that, for this process, to end it without. It reports whether it did.
 func (s *Service) settleExit(ctx context.Context, id string) (bool, error) {
 	r, err := s.readCatalog(id)
 	if err != nil {
 		return false, err
 	}
 	st, execution, err := s.sessionState(r)
-	if err != nil || st.phase != Phase(session.PhaseActive) {
+	if err != nil {
 		return false, err
+	}
+	if execution == nil {
+		return false, nil
+	}
+	if due, held := execution.StopDue(time.Now()); due {
+		if !held {
+			if _, tried := s.lateStops.LoadOrStore(execution.ID, struct{}{}); tried {
+				return false, nil
+			}
+		}
+		_, err = s.Recover(ctx, id)
+		return err == nil, err
+	}
+	if st.phase != Phase(session.PhaseActive) {
+		return false, nil
 	}
 	// The Docker placement and a remote executor's client observe exits; a
 	// remote executor older than the exited action reports none.

@@ -167,19 +167,32 @@ type ManagedSpec struct {
 	Login                       *LoginMount
 	MemoryBytes, CPUMilli, PIDs int64
 	Deadline                    string
-	GatewayIPv4                 string
-	GatewayPort                 uint16
+	// SaveBy is when the checkpoint helper ends by itself (session.SaveBy).
+	SaveBy      string
+	GatewayIPv4 string
+	GatewayPort uint16
 }
 
 // deadlineFlag passes a container its execution deadline, or "none".
 const deadlineFlag = "--deadline"
+
+// holdCommand keeps the checkpoint helper, and the workspace it mounts, until
+// its deadline.
+const holdCommand = "hold"
+
+// launchedWith reports that a container's arguments are the spec's, or, for a
+// checkpoint helper, those v0.3.2 and earlier gave it: the visit's own deadline.
+func (s ManagedSpec) launchedWith(args, want []string) bool {
+	return slices.Equal(args, want) ||
+		s.Role == roleHelper && slices.Equal(args, []string{holdCommand, deadlineFlag, s.Deadline})
+}
 
 func (s ManagedSpec) command() ([]string, error) {
 	switch s.Role {
 	case roleAgent:
 		return []string{nativeCommandPath, "serve", "--bootstrap", deadlineFlag, s.Deadline}, nil
 	case roleHelper:
-		return []string{checkpointCommandPath, "hold", deadlineFlag, s.Deadline}, nil
+		return []string{checkpointCommandPath, holdCommand, deadlineFlag, s.SaveBy}, nil
 	case roleAnchor:
 		ip, err := netip.ParseAddr(s.GatewayIPv4)
 		if err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() || s.GatewayPort == 0 {
@@ -546,7 +559,7 @@ func matchesManagedLaunch(r managedInspection, i Instance, s ManagedSpec, cmd []
 			(r.HostConfig.CapAdd[0] == "NET_ADMIN" || r.HostConfig.CapAdd[0] == canonicalNetAdmin)
 	}
 	return r.ID == i.ID && r.Config.Labels[launchLabel] == s.IntentDigest && r.Image == s.ImageID &&
-		r.Name == "/"+s.Name && r.Config.User == user && reflect.DeepEqual(r.Config.Cmd, cmd[1:]) &&
+		r.Name == "/"+s.Name && r.Config.User == user && s.launchedWith(r.Config.Cmd, cmd[1:]) &&
 		reflect.DeepEqual(r.Config.Entrypoint, cmd[:1]) && r.HostConfig.ReadonlyRootfs && !r.HostConfig.Privileged &&
 		r.HostConfig.NetworkMode == s.NetworkMode && reflect.DeepEqual(r.HostConfig.CapDrop, []string{allCapabilities}) &&
 		capsMatch && len(r.HostConfig.Binds) == 0

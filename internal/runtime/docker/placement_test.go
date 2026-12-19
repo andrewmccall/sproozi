@@ -22,6 +22,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 
+	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
@@ -81,6 +82,9 @@ type fakeDocker struct {
 	// launch's, as after /clear.
 	moved                                    string
 	failStop, failCapture, failActivationAck bool
+	// now is the engine's clock, the placement's, by which a checkpoint helper
+	// ends itself as the real one does.
+	now func() time.Time
 	// captureExit makes the capture helper end with that code;
 	// captureFrom runs the helper's capture on a fixture state instead.
 	captureExit int
@@ -116,6 +120,7 @@ func (f *fakeDocker) running(id string) bool {
 }
 func (f *fakeDocker) run(ctx context.Context, input []byte, _ int, args []string) ([]byte, error) {
 	f.calls = append(f.calls, strings.Join(args, " "))
+	f.endHelpers()
 	switch args[0] {
 	case volumeCommand:
 		return f.volumeCommand(args)
@@ -129,6 +134,18 @@ func (f *fakeDocker) run(ctx context.Context, input []byte, _ int, args []string
 		return nil, nil
 	}
 	return nil, errors.New("unexpected Docker command")
+}
+
+// endHelpers ends each checkpoint helper whose own deadline has passed.
+func (f *fakeDocker) endHelpers() {
+	for _, c := range f.containers {
+		if f.now == nil || !c.State.Running || len(c.Config.Cmd) != 3 || c.Config.Cmd[0] != holdCommand {
+			continue
+		}
+		if until, err := deadline.Parse(c.Config.Cmd[2]); err != nil || until.Passed(f.now()) {
+			c.State.Running, c.State.Pid, c.State.Status = false, 0, exitedStatus
+		}
+	}
 }
 func (f *fakeDocker) volumeCommand(args []string) ([]byte, error) {
 	if args[1] == createCommand {
@@ -558,6 +575,7 @@ func openFixtureWith(t *testing.T, dir string, f *fakeDocker, a *fakeAuthority, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
+	f.now = func() time.Time { return p.now() }
 	return p
 }
 

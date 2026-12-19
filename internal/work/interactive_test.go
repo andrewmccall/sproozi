@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
@@ -250,8 +251,72 @@ func TestExitSweepStopsSessionsBesideOneWhoseStopIsSlow(t *testing.T) {
 	waitPhase(t, o, slow.ID, PhaseRetained)
 }
 
-// An interactive session the coordinator could not settle waits for
-// "recover"; the executor never retries it by itself.
+// A save that failed at the deadline is repeated while the sandbox is held for
+// it, by this executor or the next, and once more after that.
+func TestAFailedSaveAtTheDeadlineIsRepeated(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		restart bool
+		after   time.Duration
+		// failing is whether saving still fails at first after the deadline.
+		failing bool
+		want    Phase
+	}{
+		{"within the hold", false, time.Minute, false, PhaseRetained},
+		{"by a restarted executor", true, time.Minute, false, PhaseRetained},
+		{"more than once within the hold", false, time.Minute, true, PhaseRetained},
+		{"once after the hold", false, time.Hour, false, PhaseRetained},
+		{"not twice after the hold", false, time.Hour, true, phaseUnknownStop},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				c, p := fixture(t)
+				c.MaxDuration = time.Hour
+				o := openOwner(t, c)
+				q := interactiveRequest()
+				q.MaxDuration = "10m"
+				v, err := o.SubmitAs(t.Context(), CallerHome, q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				fails := func(fail bool) {
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					p.missingFence = fail
+				}
+				fails(true)
+				if _, err := o.Stop(t.Context(), v.ID, uuid.NewString()); err == nil {
+					t.Fatal("an unproven stop succeeded")
+				}
+				if test.restart {
+					if err := o.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				fails(test.failing)
+				time.Sleep(time.Until(v.Deadline) + test.after)
+				if test.restart {
+					o = openOwner(t, c)
+				}
+				synctest.Wait()
+				time.Sleep(2 * exitWatchInterval)
+				synctest.Wait()
+				fails(false)
+				time.Sleep(2 * exitWatchInterval)
+				synctest.Wait()
+				if got, err := o.Info(t.Context(), v.ID); err != nil || got.Phase != test.want {
+					t.Fatalf("phase %s, want %s: %v", got.Phase, test.want, err)
+				}
+			})
+		})
+	}
+}
+
+// An interactive session the coordinator could not settle before its deadline
+// waits for "recover"; the executor does not retry it by itself.
 func TestInteractiveSessionIsNotRecoveredAutomatically(t *testing.T) {
 	t.Parallel()
 	c, p := fixture(t)

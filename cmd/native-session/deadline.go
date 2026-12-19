@@ -71,6 +71,15 @@ func (s *server) endedByItself() bool {
 	}
 }
 
+// terminate stops the harness for a signal. One that comes after the deadline,
+// before watchDeadline's next look at the clock, is the deadline's: the host
+// stops a late sandbox itself.
+func (s *server) terminate() {
+	if !s.expireIfPassed() {
+		s.stop(evTerminate)
+	}
+}
+
 // expireIfPassed raises the deadline if it has passed, and reports whether
 // it did.
 func (s *server) expireIfPassed() bool { return s.pastDeadline() && s.expire() }

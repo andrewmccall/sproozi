@@ -159,7 +159,7 @@ func deadlineClock(l session.Launch) (clock func() time.Time, pastDeadline func(
 	var past atomic.Bool
 	return func() time.Time {
 		if past.Load() {
-			return l.Deadline.Add(time.Second)
+			return l.Deadline.Add(10 * time.Second)
 		}
 		return l.Deadline.Add(-time.Hour)
 	}, func() { past.Store(true) }

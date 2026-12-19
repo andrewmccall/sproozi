@@ -221,7 +221,7 @@ func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 			network = "container:" + r.Anchor.ID
 		}
 	}
-	spec := ManagedSpec{Name: r.Execution + "-" + role, Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: deadline.At(r.Launch.Deadline).String(), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
+	spec := ManagedSpec{Name: r.Execution + "-" + role, Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: deadline.At(r.Launch.Deadline).String(), SaveBy: session.SaveBy(r.Launch.Deadline, r.Launch.Task).String(), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
 	encoded, _ := json.Marshal(r.Launch)
 	spec.IntentDigest = fmt.Sprintf("%x", sha256.Sum256(append(encoded, []byte(r.ConfigDigest+r.InputDigest)...)))
 	if role != roleAnchor {
@@ -583,7 +583,16 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		return stopped, errors.Join(fmt.Errorf("%w: %w", session.ErrUsageUnsealed, err), stoppedErr)
 	}
 	if r.CheckpointDigest == "" && r.FilesDigest == "" {
-		if err = p.keep(ctx, &r); err != nil {
+		helper, err := p.engine.Observe(ctx, *r.Helper)
+		if err != nil {
+			return session.Stopped{}, err
+		}
+		if helper.Status == exitedStatus {
+			err = p.keepWithoutHelper(&r)
+		} else {
+			err = p.keep(ctx, &r)
+		}
+		if err != nil {
 			return session.Stopped{}, err
 		}
 	}
@@ -1063,10 +1072,23 @@ func (p *Placement) keep(ctx context.Context, r *placementRecord) error {
 		p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s: %v",
 			r.Launch.AllocationID, r.Launch.ExecutionID, next, err)
 	})
-	if err != nil || !end.Deadline {
+	if err != nil || kept != session.KeptInput && kept != session.KeptWorkspace {
 		return err
 	}
-	r.Exited.Kept(kept, !end.Conversation && r.Exited.Cause != "")
+	r.Exited.Kept(r.Launch, kept, false)
+	return p.save(*r)
+}
+
+// keepWithoutHelper retains what a fenced visit keeps once its checkpoint
+// helper has ended, as at the end of session.SaveGrace: nothing restarts it and
+// the workspace it held is gone. The session keeps what the visit started from
+// and, unless the visit had nothing else to keep, its exit says so, as on the
+// Kubernetes placement.
+func (p *Placement) keepWithoutHelper(r *placementRecord) error {
+	if r.Turnless && (r.Exited == nil || !r.Exited.Deadline) {
+		return nil
+	}
+	r.Exited = r.Exited.Unsaved()
 	return p.save(*r)
 }
 
@@ -1106,6 +1128,8 @@ func (p *Placement) captureFiles(ctx context.Context, r *placementRecord) error 
 	if err != nil {
 		return captureFailure(err)
 	}
+	// What is lost is saved with what is kept, so a crash between cannot hide it.
+	r.Exited.Kept(r.Launch, session.KeptFiles, r.thread() == "" && r.Exited.Cause != "")
 	if r.fresh() {
 		digest := fmt.Sprintf("%x", sha256.Sum256(files))
 		if err = p.retain("out-"+digest+".workspace", files); err != nil {
@@ -1164,6 +1188,11 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord, atDeadline 
 	return p.save(*r)
 }
 
+// supervisorGrace is how long after the deadline the host leaves the agent to
+// its supervisor, which looks at its clock every second and knows which
+// conversation is open.
+const supervisorGrace = 3 * time.Second
+
 // Exited reports whether an active visit's agent container has stopped
 // without a stop being requested: its harness exited on its own, or reached
 // its deadline, when Exited stops the container itself.
@@ -1184,8 +1213,8 @@ func (p *Placement) Exited(ctx context.Context, l session.Launch, i session.Inca
 	if err != nil {
 		return false, err
 	}
-	if state.Running && deadline.At(r.Launch.Deadline).Passed(p.now()) {
-		// The supervisor ends its harness at the deadline, but its timer can
+	if state.Running && deadline.At(r.Launch.Deadline).Passed(p.now().Add(-supervisorGrace)) {
+		// The supervisor ends its harness at the deadline, but its clock can
 		// run late after the host slept; the host's clock decides.
 		if err = p.engine.Stop(ctx, *r.Agent); err != nil {
 			return false, err

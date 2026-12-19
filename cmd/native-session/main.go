@@ -222,7 +222,7 @@ func serve(c config, bootstrap bool) error {
 	go func() {
 		select {
 		case <-ctx.Done():
-			s.stop(evTerminate)
+			s.terminate()
 		case <-s.done:
 		}
 	}()

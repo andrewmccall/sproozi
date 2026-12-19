@@ -144,6 +144,54 @@ func (k Kept) String() string {
 	return "nothing"
 }
 
+// SaveGrace is how long after its deadline an interactive session's checkpoint
+// helper, and on a cluster its sandbox, is kept so its work can be saved (ADR
+// 0100, ADR 0101). The helper, every placement and the cluster's controller use
+// it. It is counted from the deadline, so nothing restarts or extends it.
+const SaveGrace = 5 * time.Minute
+
+// SaveBy is when the checkpoint helper of a visit with that deadline ends by
+// itself: never without one, SaveGrace after an interactive session's, and at a
+// task's own deadline.
+func SaveBy(until time.Time, task string) deadline.Deadline {
+	if until.IsZero() || task != "" {
+		return deadline.At(until)
+	}
+	return deadline.At(until.Add(SaveGrace))
+}
+
+// saveSettle is how long after SaveBy the helper is certain to be seen ended,
+// so that a stop finishes without it.
+const saveSettle = 30 * time.Second
+
+// StopDue reports that r's visit passed its deadline with a stop begun that has
+// not finished, which the owner's sweep then repeats whoever began it. While
+// held, what the stop needs is still kept and each sweep repeats it; after that
+// one more attempt ends it without the helper.
+func (r Record) StopDue(now time.Time) (due, held bool) {
+	if r.Active == nil || r.PendingOperation == "" || r.CancelOperation != "" || r.Active.Launch.Task != "" ||
+		!deadline.At(r.Active.Launch.Deadline).Passed(now) {
+		return false, false
+	}
+	return true, !SaveBy(r.Active.Launch.Deadline, "").Passed(now.Add(-saveSettle))
+}
+
+// unsavedText tells the person what a visit whose sandbox ended before its work
+// was saved leaves them.
+const unsavedText = "The sandbox ended before its work was saved. Work since the session's last save is lost; " +
+	"resume continues from that save."
+
+// Unsaved is the exit of a visit whose checkpoint helper ended before its work
+// was saved: a failed exit that says so, with no cause, which older executors
+// and homes read too. e is the exit its harness reported, if any.
+func (e *Exit) Unsaved() *Exit {
+	lost := Exit{Code: 1, Output: unsavedText}
+	if e != nil && e.Code != 0 {
+		lost.Code = e.Code
+	}
+	return &lost
+}
+
 // deadlineSkew is how far the clock of the machine that ran a visit may be
 // ahead of the placement's when it says the deadline passed.
 const deadlineSkew = time.Minute
@@ -155,9 +203,14 @@ func (e *Exit) AtDeadline(l Launch, now time.Time) bool {
 	return e != nil && e.Deadline && l.Task == "" && deadline.At(l.Deadline).Passed(now.Add(deadlineSkew))
 }
 
-// Kept records on an exit at a deadline what its session lost. none: the
-// visit is known to have had no conversation, so its files are all there was.
-func (e *Exit) Kept(k Kept, none bool) {
+// Kept records on the exit of l's visit what its session lost, when the exit
+// says its deadline ended it, also when the placement's clock did not confirm
+// that and so kept less. none: the visit is known to have had no conversation,
+// so its files are all there was. The caller saves it with what it kept.
+func (e *Exit) Kept(l Launch, k Kept, none bool) {
+	if e == nil || !e.Deadline || l.Task != "" {
+		return
+	}
 	switch k {
 	case KeptFiles:
 		if !none {

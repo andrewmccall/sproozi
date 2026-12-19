@@ -120,8 +120,8 @@ func TestOnlyAPassedDeadlineSavesARunningTurn(t *testing.T) {
 			v := newDeadlineVisit(t, harness.NativeCodex, false, report)
 			v.p.now = func() time.Time { return v.l.Deadline.Add(-10 * time.Minute) }
 			if stopped := v.stop(t); stopped.CheckpointDigest != "" || slices.Contains(v.s.Operations, "capture-interrupted") ||
-				slices.Contains(v.s.Operations, "capture-files") {
-				t.Fatalf("kept %q with %v", stopped.CheckpointDigest, v.s.Operations)
+				slices.Contains(v.s.Operations, "capture-files") || stopped.Exit.Deadline != (stopped.Exit.Lost == session.LostAll) {
+				t.Fatalf("kept %q with %v, exit %+v", stopped.CheckpointDigest, v.s.Operations, stopped.Exit)
 			}
 		})
 	}
@@ -169,5 +169,83 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 				interrupted.CheckCheckpoint(t, stopped.Checkpoint, test.text, false)
 			}
 		})
+	}
+}
+
+// helper is the visit's checkpoint helper container.
+func (v deadlineVisit) helper(t *testing.T) *fakeContainer {
+	t.Helper()
+	for _, c := range v.f.containers {
+		if c.Config.Cmd[0] == holdCommand {
+			return c
+		}
+	}
+	t.Fatal("the visit has no checkpoint helper")
+	return nil
+}
+
+// The helper has ended by the time the service stops the visit: as the service
+// was down for the whole of session.SaveGrace, or a v0.3.2 service made the
+// helper to end at the deadline itself. The stop finishes, says work is lost
+// and leaves what the visit started from, whatever the harness.
+func TestAVisitWhoseHelperEndedUnsavedEndsHonestly(t *testing.T) {
+	t.Parallel()
+	for _, kind := range harness.ManagedKinds() {
+		for _, first := range []bool{true, false} {
+			for _, older := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/first=%v/older=%v", kind, first, older), func(t *testing.T) {
+					t.Parallel()
+					v := newDeadlineVisit(t, kind, first, deadlineReport)
+					if older {
+						v.helper(t).Config.Cmd = []string{"hold", "--deadline", v.l.Deadline.Format(time.RFC3339Nano)}
+						v.past()
+					} else {
+						v.p.now = func() time.Time { return v.l.Deadline.Add(session.SaveGrace) }
+					}
+					stopped := v.stop(t)
+					if !stopped.Exit.Failed() || stopped.Exit.Output != (*session.Exit)(nil).Unsaved().Output ||
+						stopped.CheckpointDigest != "" || len(stopped.Workspace) != 0 || len(v.s.Operations) != 0 {
+						t.Fatalf("stopped %+v, exit %+v, captures %v", stopped, stopped.Exit, v.s.Operations)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A container whose command is neither this version's nor the older one is not
+// the visit's helper.
+func TestAHelperWithAnotherDeadlineIsRefused(t *testing.T) {
+	t.Parallel()
+	v := newDeadlineVisit(t, harness.NativeCodex, false, deadlineReport)
+	v.helper(t).Config.Cmd[2] = v.l.Deadline.Add(time.Hour).Format(time.RFC3339Nano)
+	v.past()
+	if _, err := v.p.Stop(t.Context(), v.l, v.i); err == nil {
+		t.Fatal("captured through a container with another deadline")
+	}
+}
+
+// A service that fails once the files are kept still reports the conversation
+// as lost when the stop is repeated.
+func TestWhatADeadlineLostSurvivesACrash(t *testing.T) {
+	t.Parallel()
+	v := newDeadlineVisit(t, harness.NativeClaude, false, deadlineReport)
+	v.s.Rewrite(t, "{damaged}\n{}\n")
+	v.past()
+	capture := v.f.helper
+	v.f.helper = func(context.Context, []string) ([]byte, error) { return nil, exitCoded(137) }
+	if _, err := v.p.Stop(t.Context(), v.l, v.i); err == nil {
+		t.Fatal("a broken capture finished the stop")
+	}
+	v.f.helper = capture
+	r, err := v.p.bound(v.l, v.i)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = v.p.captureFiles(t.Context(), &r); err != nil {
+		t.Fatal(err)
+	}
+	if stopped := v.stop(t); stopped.Exit.Lost != session.LostConversation {
+		t.Fatalf("new files with the old conversation: lost %q", stopped.Exit.Lost)
 	}
 }

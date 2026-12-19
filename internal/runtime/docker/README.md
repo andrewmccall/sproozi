@@ -46,7 +46,9 @@ The agent runs as UID/GID 1000 with a read-only root filesystem, dropped
 capabilities, no-new-privileges, bounded PID/memory/CPU and private bounded tmpfs
 for its control socket and fresh HOME. Its only shared mount is a named local
 driver tmpfs volume, with an explicit size limit and no host bind. The helper
-mounts that volume continuously through agent stop and capture, has no network
+mounts that volume continuously through agent stop and capture, until at most 5
+minutes after an interactive session's deadline
+([ADR 0101](../../../docs/adr/0101-a-deadline-saves-the-work-as-it-was.md)), has no network
 or gateway credentials, and retains restore metadata in its own private tmpfs.
 The helper publishes `/workspace/session/workspace` and the selected native
 home, `/workspace/session/codex` or `/workspace/session/claude`, as one restored

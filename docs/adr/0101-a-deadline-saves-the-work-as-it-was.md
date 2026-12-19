@@ -31,9 +31,14 @@ the writer is fenced, the placement captures the files as they are on disk and
 the conversation up to the interruption.
 
 **Only a deadline the trusted side confirms reaches this capture.** The
-placement needs the exit report's `deadline`, its own clock past the launch's
-deadline (allowing one minute of skew), and a session rather than a task. Any
-other stop uses `capture-stopped`, which refuses a turn without an end.
+placement needs its own clock past the launch's deadline (allowing one minute of
+skew), a session rather than a task, and an agent that ended without a graceful
+stop and did not exit by itself: its exit report says `deadline`, or says
+`terminated` or is missing, as when the host stopped a late container, and the
+clock alone decides. Any other stop uses `capture-stopped`, which refuses a turn
+without an end. The report alone never allows the capture, because the sandbox
+could write it: with the placement's clock more than a minute behind, the visit
+keeps what any exit keeps, and `lost` says so.
 
 **The helper marks the cut turn.** `capture-interrupted` accepts a final turn
 without an end and records it as interrupted in the conversation state and in
@@ -44,7 +49,16 @@ the checkpoint it started from; any other running turn still holds the stop.
 **What cannot be saved does not take the rest with it.** If the conversation
 does not validate, the checkpoint has the new files and the conversation as last
 saved. A visit that never had a turn keeps its files as the session's workspace.
-The exit's `lost` field says `conversation` or `all`, and `status` says so.
+The exit's `lost` field says `conversation` or `all`, and `status` says so. It is
+recorded with the files, so a crash between cannot hide it.
+
+**Docker holds the checkpoint helper for the same 5 minutes.** The helper ends
+itself at `session.SaveGrace` after the deadline, as on a cluster. The service's
+exit sweep saves the work in that time and repeats a save that fails. When the
+helper has ended first, the workspace it held is gone, and the session ends as an
+unsaved one does on a cluster: `failed`, with a message, and resumable from the
+last save. A helper that v0.3.2 or earlier created ends at the deadline itself.
+The placement accepts its command, so such a session ends the same way.
 
 **One rule, one fact per harness.** Both placements run the same loop
 (`session.Keep`). A harness supplies its adapter's `open`, which names the open
@@ -70,6 +84,9 @@ fail for a managed harness without either.
   None of the three harnesses writes part of an answer.
 - A tool that was running is cut off; its files are saved in whatever state it
   left them.
+- A service that is down, or a computer that sleeps, from the deadline until more
+  than 5 minutes after it loses the work since the last save. The helper reads the
+  wall clock, so it ends when the computer wakes.
 - A task's deadline still ends it with nothing to resume.
 - An older helper does not know the new commands. The placement falls back to
   `capture-stopped`, which saves a conversation whose last turn ended. A cut
@@ -87,6 +104,10 @@ Evidence: `TestEveryManagedHarnessIsSavedAtItsDeadline`,
 both placements; `TestEveryManagedKindKeepsAnInterruptedTurn` for the format;
 and `TestStockClientsAreSavedAtTheirDeadline`, which kills the installed clients
 while idle, in a dialog, streaming, waiting and running a tool, and resumes them.
+`TestAVisitWhoseHelperEndedUnsavedEndsHonestly` covers the helper's end and
+`TestAFailedSaveAtTheDeadlineIsRepeated` the repeated save.
+`make verify-session-deadline` runs the stock clients past real deadlines on
+Docker, with the service running, away for a while, and away too long.
 
 Implementation: [the rule](../../internal/session/kept.go),
 [capture](../../internal/checkpoint/artifact.go),

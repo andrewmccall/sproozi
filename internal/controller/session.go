@@ -9,6 +9,7 @@ import (
 	k8sresources "github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
+	"github.com/andrewmccall/sproozi/internal/session"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -75,7 +76,7 @@ func (r *AgentRunReconciler) savingLeft(ctx context.Context, run *api.AgentRun, 
 		return 0, nil
 	}
 	passed := time.Since(record.OriginalDeadline)
-	if passed >= registry.SaveGrace {
+	if passed >= session.SaveGrace {
 		return 0, nil
 	}
 	var pod corev1.Pod
@@ -93,5 +94,5 @@ func (r *AgentRunReconciler) savingLeft(ctx context.Context, run *api.AgentRun, 
 	if !seen.Agent.Ended() {
 		return max(registry.AgentStopGrace-passed, 0), nil
 	}
-	return registry.SaveGrace - passed, nil
+	return session.SaveGrace - passed, nil
 }

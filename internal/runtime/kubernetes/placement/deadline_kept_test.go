@@ -19,11 +19,22 @@ import (
 // The stop follows the deadline only when expired.
 func stopAtDeadline(t *testing.T, s *interrupted.Sandbox, first, expired bool, report string) session.Stopped {
 	t.Helper()
-	var p *Placement
+	p, _, l, i := reachDeadline(t, s, first, expired, report)
+	stopped, err := p.Stop(t.Context(), l, i)
+	if err != nil || stopped.Exit == nil {
+		t.Fatalf("stop: exit %+v: %v", stopped.Exit, err)
+	}
+	again, err := p.Stop(t.Context(), l, i)
+	if err != nil || again.CheckpointDigest != stopped.CheckpointDigest || len(again.Workspace) != len(stopped.Workspace) {
+		t.Fatalf("the stop's replay differs: %v", err)
+	}
+	return stopped
+}
+
+// reachDeadline is the visit stopAtDeadline stops.
+func reachDeadline(t *testing.T, s *interrupted.Sandbox, first, expired bool, report string) (p *Placement, e *protocolExecutor, l session.Launch, i session.Incarnation) {
+	t.Helper()
 	var kube *admissionClient
-	var e *protocolExecutor
-	var l session.Launch
-	var i session.Incarnation
 	setUp := func(ahead time.Duration) (time.Time, error) {
 		p, kube, e, l, _ = setupKind(t, s.Kind)
 		meta, err := checkpoint.Inspect(s.Start, fixtureMax)
@@ -59,15 +70,7 @@ func stopAtDeadline(t *testing.T, s *interrupted.Sandbox, first, expired bool, r
 	}
 	endNative(t, p, kube, l, 137)
 	e.logs = []byte(harness.NativeExitReportPrefix + report + "\n")
-	stopped, err := p.Stop(t.Context(), l, i)
-	if err != nil || stopped.Exit == nil {
-		t.Fatalf("stop: exit %+v: %v", stopped.Exit, err)
-	}
-	again, err := p.Stop(t.Context(), l, i)
-	if err != nil || again.CheckpointDigest != stopped.CheckpointDigest || len(again.Workspace) != len(stopped.Workspace) {
-		t.Fatalf("the stop's replay differs: %v", err)
-	}
-	return stopped
+	return p, e, l, i
 }
 
 const deadlineReport = `{"code":-1,"cause":"deadline","thread":"` + interrupted.Thread + `"}`
@@ -142,4 +145,35 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An executor that fails once the files are kept still reports the conversation
+// as lost when the stop is repeated.
+func TestWhatADeadlineLostSurvivesACrash(t *testing.T) {
+	t.Parallel()
+	s := interrupted.New(t, harness.NativeClaude, fixtureInstruction)
+	s.Rewrite(t, "{damaged}\n{}\n")
+	p, e, l, i := reachDeadline(t, s, false, true, deadlineReport)
+	capture := e.helperCaptures
+	e.helperCaptures = func(context.Context, []string) ([]byte, error) { return nil, exitStatus(137) }
+	if _, err := p.Stop(t.Context(), l, i); err == nil {
+		t.Fatal("a broken capture finished the stop")
+	}
+	e.helperCaptures = capture
+	local, r, err := p.retained(t.Context(), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, err := p.exactPod(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = p.captureFiles(t.Context(), local, r, pod); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := p.Stop(t.Context(), l, i)
+	if err != nil || stopped.Exit.Lost != session.LostConversation {
+		t.Fatalf("new files with the old conversation: exit %+v: %v", stopped.Exit, err)
+	}
+	interrupted.CheckCheckpoint(t, stopped.Checkpoint, "after", false)
 }

@@ -949,6 +949,8 @@ func (p *Placement) captureFiles(ctx context.Context, local retained, r registry
 	if err != nil {
 		return local, captureFailure(err)
 	}
+	// What is lost is saved with what is kept, so a crash between cannot hide it.
+	local.Exited.Kept(l, session.KeptFiles, local.thread(r) == "" && local.Exited.Cause != "")
 	if local.fresh() {
 		if err = p.atomic(p.artifactPath(l.AllocationID, "files"), files); err != nil {
 			return local, err
@@ -1061,8 +1063,8 @@ func (p *Placement) keep(ctx context.Context, local retained, r registry.Record,
 	if err != nil {
 		return local, err
 	}
-	if end.Deadline {
-		local.Exited.Kept(kept, !end.Conversation && local.Exited.Cause != "")
+	if kept == session.KeptInput || kept == session.KeptWorkspace {
+		local.Exited.Kept(local.Launch, kept, false)
 		if err = p.save(local, &r); err != nil {
 			return local, err
 		}
@@ -1073,25 +1075,15 @@ func (p *Placement) keep(ctx context.Context, local retained, r registry.Record,
 	return local, nil
 }
 
-// lostWork tells the person what a visit whose sandbox ended before its work
-// was saved leaves them.
-const lostWork = "The sandbox ended before its work was saved. Work since the session's last save is lost; " +
-	"resume continues from that save."
-
 // keepWithoutHelper retains what a fenced visit keeps once its checkpoint
 // helper has ended, which nothing restarts. Output an earlier attempt captured
 // stands. Otherwise the visit keeps what it started from and, unless it had
-// nothing else to keep, reports a failed exit that says so: an exit with no
-// cause, which older executors and homes read too.
+// nothing else to keep, its exit says so (Exit.Unsaved).
 func (p *Placement) keepWithoutHelper(local retained, r registry.Record) (retained, error) {
 	if local.OutputDigest != "" || local.FilesDigest != "" || local.Turnless && !local.Exited.AtDeadline(local.Launch, time.Now()) {
 		return local, nil
 	}
-	lost := session.Exit{Code: 1, Output: lostWork}
-	if local.Exited != nil && local.Exited.Code != 0 {
-		lost.Code = local.Exited.Code
-	}
-	local.Exited = &lost
+	local.Exited = local.Exited.Unsaved()
 	if local.fresh() {
 		return local, p.save(local, &r)
 	}

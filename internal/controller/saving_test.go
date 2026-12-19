@@ -12,6 +12,7 @@ import (
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
 	k8sresources "github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
+	"github.com/andrewmccall/sproozi/internal/session"
 )
 
 // How long an expired managed run keeps its sandbox (ADR 0100). Every row uses
@@ -41,9 +42,9 @@ func TestExpiredSessionKeepsItsSandboxOnlyWhileItCanBeSaved(t *testing.T) {
 		"agent still stopping":            with(func(r *row) { r.agent, r.passed = running, 5*time.Second }),
 		"agent not stopped in time":       with(func(r *row) { r.agent, r.want = running, timedOut }),
 		"agent end made up by a kubelet":  with(func(r *row) { r.agent, r.want = madeUp, timedOut }),
-		"just inside the bound":           with(func(r *row) { r.passed = registry.SaveGrace - 20*time.Second }),
-		"past the bound":                  with(func(r *row) { r.passed, r.want = registry.SaveGrace+time.Second, timedOut }),
-		"stop in progress past the bound": with(func(r *row) { r.phase, r.passed, r.want = registry.Stopping, registry.SaveGrace+time.Second, timedOut }),
+		"just inside the bound":           with(func(r *row) { r.passed = session.SaveGrace - 20*time.Second }),
+		"past the bound":                  with(func(r *row) { r.passed, r.want = session.SaveGrace+time.Second, timedOut }),
+		"stop in progress past the bound": with(func(r *row) { r.phase, r.passed, r.want = registry.Stopping, session.SaveGrace+time.Second, timedOut }),
 		"helper ended":                    with(func(r *row) { r.helper, r.want = ended("h"), timedOut }),
 		"never active":                    with(func(r *row) { r.phase, r.want = registry.Prepared, timedOut }),
 		"task":                            with(func(r *row) { r.task, r.want = true, timedOut }),
@@ -98,7 +99,7 @@ func TestExpiredSessionKeepsItsSandboxOnlyWhileItCanBeSaved(t *testing.T) {
 				ready := getRun(t, c, managedRunName).Status.Conditions
 				t.Fatalf("phase = %s, want %s (%+v)", phase, tc.want, ready)
 			}
-			if tc.want == held && (result.RequeueAfter <= 0 || result.RequeueAfter > registry.SaveGrace-tc.passed) {
+			if tc.want == held && (result.RequeueAfter <= 0 || result.RequeueAfter > session.SaveGrace-tc.passed) {
 				t.Fatalf("wakes after %s, not within the bound", result.RequeueAfter)
 			}
 		})

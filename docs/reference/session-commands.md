@@ -330,7 +330,8 @@ again, and `sproozi cancel ID` ends a stop that cannot finish
 A stop that fails leaves the session `stopping` or `unknown-stop`. The
 service on this machine does not repeat it by itself, unlike a cluster
 executor, which retries its own: run `sproozi stop ID` or `sproozi recover
-ID` to try again, or `sproozi cancel ID`.
+ID` to try again, or `sproozi cancel ID`. Once the session's deadline passes,
+both repeat it while its work can still be saved, and once more after that.
 This holds on this machine and for a session moved to a cluster: the service
 asks the cluster executor, and an executor older than this Sproozi reports no
 exits, so its sessions stay `active` until `stop`.
@@ -353,11 +354,12 @@ adds a line when something was cut short or lost:
 | `Lost       its conversation since the last save` | The conversation could not be read. The files are saved, with the conversation as last saved. | `exit.lost` is `conversation` |
 | `Lost       its work since the last save` | Nothing could be saved, as with a sandbox image from an earlier Sproozi. | `exit.lost` is `all` |
 
-On a cluster the agent and its gateway access end at the deadline, and the
-executor then has 5 minutes to save the work. If it can't, for example because
-it was down, or if the sandbox Pod was evicted or deleted first, the session is
+The agent ends at the deadline, and the service on this machine, or the cluster
+executor, then has 5 minutes to save the work. If it can't, the session is
 `failed`, its message says the work since the last save is lost, and `resume`
-continues from that save
+continues from that save. That happens when the service or the executor was down
+for all of that time, when this computer slept until more than 5 minutes after
+the deadline, or when the sandbox Pod was evicted or deleted first
 ([ADR 0100](../adr/0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md)).
 
 A deadline can also pass before the session starts at its destination: a

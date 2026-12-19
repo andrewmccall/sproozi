@@ -97,7 +97,9 @@ stops, its files and conversation are saved, and the session is `retained`;
 `sproozi resume` continues both with a new deadline. If the agent was in the
 middle of a turn, the files are saved as they are on disk and the conversation
 up to that point, and `status` says the turn is unfinished. A reply the agent
-was still writing is lost. `run -d` starts without opening the terminal.
+was still writing is lost. The service has 5 minutes after the deadline to save
+the work: if it isn't running then, or the computer sleeps through them, the work
+since the last save is lost, and `status` says so. `run -d` starts without opening the terminal.
 
 ```sh
 sproozi ls            # list sessions

@@ -637,8 +637,9 @@ otherwise none. A cluster executor's `maxDuration` and an AgentPolicy's
 move keeps it. A set deadline is reached at its instant, not after it. Once
 it passes, nothing starts, but no state waits on it to end: a start or move it
 overtakes ends with the execution idle and its last checkpoint kept. On
-Kubernetes an interactive session's sandbox stays up to 5 minutes longer, with
-its agent stopped, so its work can be saved
+Kubernetes an interactive session's sandbox, and on Docker its checkpoint
+helper, stays up to 5 minutes longer, with its agent stopped, so its work can be
+saved
 ([ADR 0100](docs/adr/0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md)). See
 [ADR 0056](docs/adr/0056-whoever-starts-work-sets-its-deadline.md) and
 [ADR 0060](docs/adr/0060-no-state-waits-on-a-deadline-to-end.md). A

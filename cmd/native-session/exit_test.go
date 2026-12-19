@@ -123,6 +123,20 @@ func TestExecutionDeadlineIsReportedAsDeadline(t *testing.T) {
 	}
 }
 
+// The host stops a late sandbox with a signal, which can come between the
+// deadline and the supervisor's next look at its clock. That stop is the
+// deadline's too, so it names the open conversation.
+func TestASignalAfterTheDeadlineIsReportedAsDeadline(t *testing.T) {
+	for want, left := range map[harness.NativeExitCause]time.Duration{
+		harness.NativeExitDeadline: -time.Millisecond, harness.NativeExitTerminated: time.Hour} {
+		s := watched(t, startIdleNative(t))
+		s.deadline = time.Now().Add(left)
+		if reports := ended(t, s, s.terminate); len(reports) != 1 || reports[0].Cause != want {
+			t.Errorf("signal %s before the deadline: %+v, want %s", left, reports, want)
+		}
+	}
+}
+
 // A harness that dies after input is gated, with no graceful stop in flight,
 // still ends the supervisor.
 func TestHarnessThatDiesWhileStoppingReachesStopped(t *testing.T) {

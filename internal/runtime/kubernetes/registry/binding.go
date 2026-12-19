@@ -12,6 +12,7 @@ import (
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
+	"github.com/andrewmccall/sproozi/internal/session"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -21,25 +22,14 @@ import (
 // A Run annotation cannot opt an execution out of required registration.
 const ManagedTemplateAnnotation = "sessions.sproozi.com/managed"
 
-// SaveGrace is how long after its deadline an interactive session's sandbox is
-// kept so the executor can save its work (ADR 0100). The controller, which
-// deletes the Pod, and the checkpoint helper's own lifetime both use it. It is
-// counted from the registration's deadline, so nothing restarts or extends it.
-const SaveGrace = 5 * time.Minute
-
 // AgentStopGrace is how long after the deadline the agent container may take to
 // be seen ended. Its supervisor ends it at the deadline; one that has not ended
-// by then loses the rest of SaveGrace.
+// by then loses the rest of session.SaveGrace.
 const AgentStopGrace = 30 * time.Second
 
-// HelperDeadline is when a visit's checkpoint helper ends by itself: none
-// without a deadline, SaveGrace after an interactive session's, and a task's
-// own deadline.
+// HelperDeadline is when a visit's checkpoint helper ends by itself.
 func (r Registration) HelperDeadline() deadline.Deadline {
-	if r.OriginalDeadline.IsZero() || r.Task != "" {
-		return deadline.At(r.OriginalDeadline)
-	}
-	return deadline.At(r.OriginalDeadline.Add(SaveGrace))
+	return session.SaveBy(r.OriginalDeadline, r.Task)
 }
 
 var ErrBindingPending = errors.New("session registration awaits exact Run binding")
