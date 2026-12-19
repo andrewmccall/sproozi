@@ -200,15 +200,54 @@ func writePrivate(path string, data []byte) error {
 	return os.Rename(temporary.Name(), path)
 }
 
-// copilotSession is the session this visit runs: the restored one, or the
-// one the supervisor named at launch.
+// copilotSession is the session a stop keeps: the one the person has open. A
+// command such as /clear, /new or /fork opens another, which Copilot marks in
+// use by its process; a copilot the agent runs with a tool marks its own with
+// another process. A fork leaves both open and goes on in the new one, so the
+// journal written last decides. A session without a prompt yet has no journal
+// and nothing to keep: the one used before it is kept. Until a journal exists
+// it is the session the visit resumed, or the one the supervisor named.
 func (s *server) copilotSession() string {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.config.ThreadID != "" {
-		return s.config.ThreadID
+	named, native := cmp.Or(s.config.ThreadID, s.launchID), s.native
+	s.mu.Unlock()
+	entries, err := os.ReadDir(filepath.Join(copilotHome, "session-state"))
+	if err != nil || native == nil {
+		return named
 	}
-	return s.launchID
+	type session struct {
+		id      string
+		open    bool
+		written time.Time
+	}
+	var sessions []session
+	for _, entry := range entries {
+		written, err := copilotJournalWritten(entry.Name())
+		if err != nil {
+			continue
+		}
+		_, err = os.Lstat(filepath.Join(copilotHome, "session-state", entry.Name(),
+			fmt.Sprintf("inuse.%d.lock", native.PID())))
+		sessions = append(sessions, session{entry.Name(), err == nil, written})
+	}
+	if len(sessions) == 0 {
+		return named
+	}
+	return slices.MaxFunc(sessions, func(a, b session) int {
+		if a.open != b.open {
+			if a.open {
+				return 1
+			}
+			return -1
+		}
+		if order := a.written.Compare(b.written); order != 0 || a.id == b.id {
+			return order
+		}
+		if a.id == named {
+			return 1
+		}
+		return -1
+	}).id
 }
 
 // errCopilotUnsettled reports a journal that shows no running turn but may be

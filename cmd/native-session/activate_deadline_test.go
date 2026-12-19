@@ -138,4 +138,7 @@ func TestActivationLaunchesTheHarness(t *testing.T) {
 	if r := s.activate(); r.Error != "" || r.State != harness.NativeActive || !started.Load() {
 		t.Fatalf("activate: %+v, started %v", r, started.Load())
 	}
+	// The exit watcher reads the harnesses' homes, which the next test sets.
+	_, _ = s.native.Stop(t.Context())
+	<-s.done
 }

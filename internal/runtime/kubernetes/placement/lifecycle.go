@@ -679,13 +679,9 @@ func (p *Placement) quietSource(ctx context.Context, local retained, r registry.
 		}
 		local.Turnless = local.thread(r) == ""
 	default:
-		bind := func(ctx context.Context, thread string) error {
-			bound, err := p.registry.BindNative(ctx, r.Reference, thread)
-			if err != nil {
-				return semantic(err)
-			}
-			r = bound
-			return nil
+		bind := func(ctx context.Context, thread string) (err error) {
+			local, r, err = p.bindThread(ctx, local, r, thread)
+			return err
 		}
 		thread, err := harness.QuiesceNative(ctx, p.native(pod), local.thread(r), local.Launch.Deadline, bind)
 		switch {
@@ -781,9 +777,8 @@ func (p *Placement) endsWithin(ctx context.Context, r registry.Record, wait time
 // without a graceful stop, as the Docker placement does: the report in the
 // native container's last output lines, or the container's exit code when
 // there is none, with the deadline then decided by this host's clock. A
-// first visit of a harness whose state proves completion binds the thread of
-// a completed turn it reported, so the stop can still checkpoint that
-// conversation.
+// visit of a harness whose state proves completion binds the thread of an
+// ended turn it reported, so the stop can still checkpoint that conversation.
 func (p *Placement) recordExit(ctx context.Context, local retained, r registry.Record, code int32, logs []byte, logErr error) (retained, registry.Record, error) {
 	report := harness.NativeExitReport{Code: int(code)}
 	if logErr == nil {
@@ -799,14 +794,29 @@ func (p *Placement) recordExit(ctx context.Context, local retained, r registry.R
 	default:
 		exit.Deadline = deadline.At(local.Launch.Deadline).Passed(time.Now())
 	}
-	if harness.ProvesCompletion(r.Harness) && local.thread(r) == "" && report.Thread != "" {
-		bound, err := p.registry.BindNative(ctx, r.Reference, report.Thread)
+	if harness.ProvesCompletion(r.Harness) && report.Thread != "" && report.Thread != local.thread(r) {
+		var err error
+		if local, r, err = p.bindThread(ctx, local, r, report.Thread); err != nil {
+			return local, r, err
+		}
+	}
+	local.Exited = exit
+	return local, r, p.save(local, &r)
+}
+
+// bindThread records the conversation this visit's own stop or exit reported.
+// Nothing else may change it. A first visit's is bound in its registration; a
+// resumed visit's registration keeps the launch's, and the retained record
+// names the one it ended in.
+func (p *Placement) bindThread(ctx context.Context, local retained, r registry.Record, thread string) (retained, registry.Record, error) {
+	if local.fresh() {
+		bound, err := p.registry.BindNative(ctx, r.Reference, thread)
 		if err != nil {
 			return local, r, semantic(err)
 		}
-		r = bound
+		return local, bound, nil
 	}
-	local.Exited = exit
+	local.Thread = thread
 	return local, r, p.save(local, &r)
 }
 

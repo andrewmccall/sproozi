@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -57,4 +58,25 @@ func stateDirectories(home, relative string, create bool, unsafe string) error {
 		}
 	}
 	return nil
+}
+
+// journalRow is one row of a harness's own journal. A field that is absent or
+// of another type reads as its zero value, so a row's shape never refuses the
+// journal: only rows that bear on a turn do, and any client release or
+// ordinary command can add others (ADR 0099).
+type journalRow map[string]json.RawMessage
+
+func (r journalRow) text(key string) (value string) {
+	_ = json.Unmarshal(r[key], &value)
+	return value
+}
+
+func (r journalRow) flag(key string) (value bool) {
+	_ = json.Unmarshal(r[key], &value)
+	return value
+}
+
+func (r journalRow) object(key string) (value journalRow) {
+	_ = json.Unmarshal(r[key], &value)
+	return value
 }

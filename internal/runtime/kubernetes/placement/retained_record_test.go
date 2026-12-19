@@ -33,6 +33,7 @@ const (
 	factExited   = "exited"
 	factOutput   = "output"
 	factFenced   = "fenced"
+	factThread   = "thread"
 	kindFirst    = "first"
 )
 
@@ -58,7 +59,8 @@ func describeRetained(r retained) string {
 		set  bool
 	}{{"reference", r.Reference.UID != ""}, {recordedWorkspace, r.WorkspaceDigest != ""}, {factQuiet, r.NativeQuiet},
 		{factTurnless, r.Turnless}, {factExited, r.Exited != nil}, {factOutput, r.OutputDigest != ""},
-		{factFenced, r.WriterFenced}, {"aborted", r.PreparationAborted}} {
+		{factFenced, r.WriterFenced}, {"aborted", r.PreparationAborted},
+		{factThread, idValid(r.Thread)}, {"path-as-thread", r.Thread != "" && !idValid(r.Thread)}} {
 		if fact.set {
 			facts = append(facts, fact.name)
 		}
@@ -260,10 +262,16 @@ func TestRetainedRecordsMatchTheRecordedTable(t *testing.T) {
 	first := resumed
 	first.ThreadID, first.CheckpointDigest = "", ""
 	var cases []func() string
-	for _, launch := range []struct {
+	launches := []struct {
 		name string
 		l    session.Launch
-	}{{"resumed", resumed}, {kindFirst, first}} {
+	}{{"resumed", resumed}, {kindFirst, first}}
+	record := func(name string, l session.Launch, facts retained, phase recordedPhase) {
+		cases = append(cases, func() string {
+			return fmt.Sprintf("%s %s | %s | %s", name, describeRetained(facts), phase, recordedOutcome(t, p, l, facts, phase))
+		})
+	}
+	for _, launch := range launches {
 		for mask := range 1 << len(recordedFacts) {
 			var facts retained
 			for i, fact := range recordedFacts {
@@ -272,10 +280,16 @@ func TestRetainedRecordsMatchTheRecordedTable(t *testing.T) {
 				}
 			}
 			for _, phase := range recordedPhases(launch.l.CheckpointDigest == "") {
-				cases = append(cases, func() string {
-					return fmt.Sprintf("%s %s | %s | %s", launch.name, describeRetained(facts), phase,
-						recordedOutcome(t, p, launch.l, facts, phase))
-				})
+				record(launch.name, launch.l, facts, phase)
+			}
+		}
+	}
+	// The thread a stop reported is recorded beside the one fact that comes
+	// with it, not with every combination.
+	for _, launch := range launches {
+		for _, thread := range []string{"87654321-4321-4321-4321-cba987654321", "../elsewhere"} {
+			for _, phase := range recordedPhases(launch.l.CheckpointDigest == "") {
+				record(launch.name, launch.l, retained{NativeQuiet: true, Thread: thread}, phase)
 			}
 		}
 	}

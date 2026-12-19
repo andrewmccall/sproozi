@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -41,9 +42,9 @@ func copilotEndedFixture(t *testing.T, name string) CopilotState {
 // copilotEvents are the types of the journal's events and their IDs.
 func copilotEvents(state CopilotState) (types, ids []string) {
 	for line := range bytes.SplitSeq(state.Events, []byte{'\n'}) {
-		var e copilotEvent
+		var e journalRow
 		if json.Unmarshal(line, &e) == nil {
-			types, ids = append(types, e.Type), append(ids, e.ID)
+			types, ids = append(types, e.text("type")), append(ids, e.text("id"))
 		}
 	}
 	return types, ids
@@ -131,7 +132,7 @@ func TestCopilotTurnEndsOnlyAtItsErrorOrAbort(t *testing.T) {
 }
 
 // An abort ends the turn's tools. One that reports its end afterwards is
-// accepted once, and a turn after the abort is followed as any other.
+// accepted, however often, and a turn after the abort is followed as any other.
 func TestCopilotAbortedToolMayStillReportItsEnd(t *testing.T) {
 	state := copilotEndedFixture(t, "interrupted-tool")
 	types, ids := copilotEvents(state)
@@ -162,8 +163,66 @@ func TestCopilotAbortedToolMayStillReportItsEnd(t *testing.T) {
 		t.Fatalf("turn started after the abort: %v", err)
 	}
 	state.Events = append(state.Events, event("later", "tool.execution_complete")...)
-	if _, _, err := EndedCopilotTurn(state, 1<<20); err == nil {
-		t.Fatal("an aborted tool ended twice")
+	if turn, completed, err := EndedCopilotTurn(state, 1<<20); err != nil || completed || turn != last {
+		t.Fatalf("second late tool end: %q, %v, %v", turn, completed, err)
+	}
+}
+
+// A "!" command the user ran is no turn: it leaves the one before as it ended,
+// and holds the stop only while it runs.
+func TestCopilotShellCommandAfterATurn(t *testing.T) {
+	state := copilotFixture(t, "turn.jsonl", copilotFixtureSession)
+	before, _, err := EndedCopilotTurn(state, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Events = append(state.Events, `{"id":"shell","type":"tool.user_requested","data":{"toolCallId":"user-one","toolName":"bash"}}`+"\n"...)
+	if _, _, err = EndedCopilotTurn(state, 1<<20); !errors.Is(err, ErrCopilotTurnIncomplete) {
+		t.Fatalf("with the command running: %v", err)
+	}
+	state.Events = append(state.Events, `{"id":"ended","type":"tool.execution_complete","data":{"toolCallId":"user-one","isUserRequested":true}}`+"\n"...)
+	if turn, completed, err := EndedCopilotTurn(state, 1<<20); err != nil || !completed || turn != before {
+		t.Fatalf("once the command ended: %q, %v, %v", turn, completed, err)
+	}
+}
+
+// Rows of other kinds and shapes, at any position after the first, change
+// nothing: which turn ended, whether it completed and its answer.
+func TestCopilotRowsThatDoNotBearOnATurn(t *testing.T) {
+	state := copilotFixture(t, "resumed-tool.jsonl", copilotFixtureSession)
+	wantTurn, wantCompleted, err := EndedCopilotTurn(state, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := state.FinalText(1 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.SplitAfter(bytes.TrimSpace(state.Events), []byte{'\n'})
+	lines[len(lines)-1] = append(lines[len(lines)-1], '\n')
+	for _, row := range []string{
+		`{"type":"session.of_a_later_release","data":{"nested":[1,{"a":null}]}}`,
+		`{"id":7,"parentId":["x"],"type":{"a":1},"data":"text"}`,
+		`{"type":"tool.execution_complete","data":{"toolCallId":"never-started"}}`,
+		`{"id":"fork","parentId":"unseen","type":"session.info","data":{"infoType":"fork"}}`,
+		`{}`,
+	} {
+		for at := 1; at <= len(lines); at++ {
+			with := state
+			with.Events = bytes.Join(slices.Insert(slices.Clone(lines), at, []byte(row+"\n")), nil)
+			turn, completed, err := EndedCopilotTurn(with, 1<<20)
+			if err != nil || turn != wantTurn || completed != wantCompleted {
+				t.Fatalf("%s at %d: %q, %v, %v", row, at, turn, completed, err)
+			}
+			if text, err := with.FinalText(1 << 20); err != nil || text != want {
+				t.Fatalf("%s at %d: answer %q, %v", row, at, text, err)
+			}
+		}
+	}
+	cut := state
+	cut.Events = append(bytes.Clone(state.Events), `{"type":"session.info"`...)
+	if _, _, err = EndedCopilotTurn(cut, 1<<20); err == nil {
+		t.Fatal("a half-written last row was accepted from a running client")
 	}
 }
 

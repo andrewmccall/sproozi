@@ -15,7 +15,7 @@ const codexApproved = "Only the fixture is approved."
 // The rows Codex 0.178.0 writes around a turn, recorded from the pinned client
 // against a loopback provider and reduced to the fields Sproozi reads.
 const (
-	codexMeta = `{"type":"session_meta","payload":{"id":"` + nativeThread + `","cli_version":"0.178.0","cwd":"/workspace"}}` + "\n"
+	codexMetaRow = `{"type":"session_meta","payload":{"id":"` + nativeThread + `","cli_version":"0.178.0","cwd":"/workspace"}}` + "\n"
 	// codexContext is what the first model turn writes before its prompt.
 	codexContext = `{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"` +
 		codexApproved + `"}]}}
@@ -55,7 +55,7 @@ const (
 
 func codexJournal(rows ...string) CodexState {
 	state := completedNativeState()
-	state.Rollout = []byte(codexMeta + strings.Join(rows, ""))
+	state.Rollout = []byte(codexMetaRow + strings.Join(rows, ""))
 	return state
 }
 

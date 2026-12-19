@@ -30,12 +30,34 @@ func startNative(t *testing.T, script string, deadline time.Time) *nativepty.Sup
 	return native
 }
 
+// watching runs watch, native's exit watcher, and ends both with the test: the
+// watcher's exit report reads the harnesses' homes, which the next test sets.
+func watching(t *testing.T, native *nativepty.Supervisor, watch func()) {
+	t.Helper()
+	finished := make(chan struct{})
+	go func() {
+		watch()
+		close(finished)
+	}()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, _ = native.Stop(ctx)
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			t.Error("the exit watcher did not finish")
+		}
+	})
+}
+
 // watched is an active supervisor whose exit watcher runs, as activate
 // leaves it.
-func watched(native *nativepty.Supervisor) *server {
+func watched(t *testing.T, native *nativepty.Supervisor) *server {
+	t.Helper()
 	s := &server{native: native, life: lifecycle{phase: phaseActive}, threadID: selected, done: make(chan struct{}),
 		config: config{Harness: harness.NativeCodex, ThreadID: selected}, reports: &bytes.Buffer{}}
-	go s.watch(native, func() {})
+	watching(t, native, func() { s.watch(native, func() {}) })
 	return s
 }
 
@@ -60,7 +82,7 @@ func ended(t *testing.T, s *server, drive func()) []harness.NativeExitReport {
 
 func TestSelfExitIsReportedOnce(t *testing.T) {
 	native := startNative(t, "exit 3", time.Now().Add(time.Minute))
-	s := watched(native)
+	s := watched(t, native)
 	reports := ended(t, s, func() {})
 	if len(reports) != 1 || reports[0].Cause != harness.NativeExitSelf || reports[0].Code != 3 {
 		t.Fatalf("self exit reports: %+v", reports)
@@ -76,7 +98,7 @@ func TestSupervisorStopsAreNotReportedAsSelfExits(t *testing.T) {
 	for name, stop := range map[string]event{"deadline": evDeadline, "terminated": evTerminate,
 		"failed": evFail} {
 		t.Run(name, func(t *testing.T) {
-			s := watched(startIdleNative(t))
+			s := watched(t, startIdleNative(t))
 			reports := ended(t, s, func() { s.stop(stop) })
 			want, _ := causeOf(stop).reported()
 			if len(reports) != 1 || reports[0].Cause != want {
@@ -93,7 +115,7 @@ func TestSupervisorStopsAreNotReportedAsSelfExits(t *testing.T) {
 // terminal has no deadline of its own; the supervisor's stops it.
 func TestExecutionDeadlineIsReportedAsDeadline(t *testing.T) {
 	native := startNative(t, "exec sleep 30", time.Time{})
-	s := watched(native)
+	s := watched(t, native)
 	s.deadline = time.Now().Add(300 * time.Millisecond)
 	reports := ended(t, s, func() { go s.watchDeadline() })
 	if len(reports) != 1 || reports[0].Cause != harness.NativeExitDeadline {
@@ -105,7 +127,7 @@ func TestExecutionDeadlineIsReportedAsDeadline(t *testing.T) {
 // still ends the supervisor.
 func TestHarnessThatDiesWhileStoppingReachesStopped(t *testing.T) {
 	native := startIdleNative(t)
-	s := watched(native)
+	s := watched(t, native)
 	if r := s.gate(); r.Error != "" || r.State != harness.NativeStopping {
 		t.Fatalf("gate: %+v", r)
 	}
@@ -127,7 +149,7 @@ func TestTurnlessStopWritesNoReport(t *testing.T) {
 	setTurnlessSettle(t, 0)
 	native := startIdleNative(t)
 	deadline := time.Now().Add(time.Minute)
-	s := watched(native)
+	s := watched(t, native)
 	s.config, s.threadID, s.deadline = config{Harness: harness.NativeCodex, Deadline: deadline}, "", deadline
 	var r response
 	reports := ended(t, s, func() {
