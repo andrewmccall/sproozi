@@ -119,9 +119,26 @@ supervisor. Guard tests require all three together.
 - A sandbox can make the recorded requests itself while the switch is on, and
   so talk to the remote-control service in its own words. The sign-in already
   gives it a channel to the same vendor through the model API.
-- When Claude Code opens a remote session again, it asks for that session's
-  events from the start. It skips a prompt that its conversation already has,
-  and it tells the vendor about each prompt that it has handled.
+- When Claude Code opens a remote session again, it doesn't say which events it
+  has seen. Two things keep a prompt from running twice: Claude Code reports
+  each prompt to the vendor as processed, and it skips a prompt whose ID its
+  conversation already has. A conversation whose earlier messages were
+  withheld has only the first. If a stop closes the gateway before the report
+  and the vendor sends the prompt again, that conversation runs it again.
+- The gateway ends the event stream at the model call deadline, 20 minutes by
+  default, and Claude Code opens it again about a second later. Claude Code
+  gives up after more than 72 drops in 24 hours, but doesn't count a stream
+  that it can open again at once: the pinned client did so 160 times in five
+  minutes and stayed connected. So the stream needs no longer bound.
+- A sandbox can open another archived remote session of the same account while
+  the switch is on, if it knows its ID. Claude Code writes IDs into commit
+  messages, so they aren't secret. The entry then shows in the vendor's list
+  again, and the sandbox can connect to it as it already could to one that
+  isn't archived. The gateway can't tell which remote session belongs to a
+  conversation. Only the sandbox reports the ID, and the gateway on Kubernetes
+  has no permission to record what it saw created. Recording it would also
+  need state that follows the session through a resume and a move. So the
+  gateway limits the request to its exact method and path and an empty object.
 - The supervisor depends on words in the harness's terminal, such as Claude
   Code's menu. A new client version can change them. Then switching on fails
   with a reason and the session keeps running. `TestStockClaudeRemoteControl`

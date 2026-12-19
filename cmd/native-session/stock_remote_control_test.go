@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,9 +65,13 @@ type vendorFixture struct {
 	release chan struct{}
 	// account is who is signed in, organization their organisation.
 	account, organization string
-	// sent holds every event of the remote session from the phone, which the
-	// vendor sends again to a client that connects to it again.
-	sent []string
+	// sent holds the remote session's prompts from the phone. A client that
+	// opens a stream gets those it hasn't reported as processed, or with
+	// replaysAll every one.
+	sent       []phoneEvent
+	replaysAll bool
+	// gone refuses to open the remote session again.
+	gone bool
 	// continued counts the requests to open the remote session again, and
 	// told holds the events that the client sent the vendor.
 	continued int
@@ -77,6 +82,38 @@ type vendorFixture struct {
 	login *loginSync
 	// profile, when set, holds back who is signed in until it closes.
 	profile chan struct{}
+}
+
+type phoneEvent struct {
+	id, data  string
+	processed bool
+}
+
+// processed reports that the client has reported every prompt as processed.
+func (v *vendorFixture) processed() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return !slices.ContainsFunc(v.sent, func(e phoneEvent) bool { return !e.processed })
+}
+
+// delivered takes the client's reports of what became of the phone's prompts.
+func (v *vendorFixture) delivered(body []byte) {
+	var q struct {
+		Updates []struct {
+			Event  string `json:"event_id"`
+			Status string `json:"status"`
+		} `json:"updates"`
+	}
+	_ = json.Unmarshal(body, &q)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, update := range q.Updates {
+		for i := range v.sent {
+			if v.sent[i].id == update.Event && update.Status == "processed" {
+				v.sent[i].processed = true
+			}
+		}
+	}
 }
 
 func (v *vendorFixture) note(list *[]string, text string) {
@@ -107,7 +144,9 @@ func (v *vendorFixture) phone(text string) {
 			"client_platform": "ios", "parent_tool_use_id": nil,
 			stockMessage: map[string]any{"role": vendorUser, "content": text}}})
 	event := "event: client_event\nid: 1\ndata: " + string(data) + "\n\n"
-	v.note(&v.sent, event)
+	v.mu.Lock()
+	v.sent = append(v.sent, phoneEvent{id: id, data: event})
+	v.mu.Unlock()
 	v.events <- event
 }
 
@@ -155,7 +194,14 @@ func (v *vendorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(body, &q)
 		v.note(&v.titles, q.Title)
-		answer(200, map[string]any{"session": map[string]any{"id": "cse_" + vendorSession, "status": "active"}})
+		v.mu.Lock()
+		v.sent = nil
+		id := "cse_" + vendorSession
+		if len(v.titles) > 1 {
+			id += strconv.Itoa(len(v.titles))
+		}
+		v.mu.Unlock()
+		answer(200, map[string]any{"session": map[string]any{"id": id, "status": "active"}})
 	case strings.HasSuffix(path, "/bridge"):
 		answer(200, map[string]any{"worker_jwt": "eyJGSVhUVVJF.eyJzdWIiOiJmaXh0dXJlIn0.sig", "expires_in": 3600,
 			"api_base_url": "https://api.anthropic.com", "worker_epoch": "1"})
@@ -164,7 +210,15 @@ func (v *vendorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(path, "/unarchive"):
 		v.mu.Lock()
 		v.continued++
+		gone := v.gone
 		v.mu.Unlock()
+		if gone {
+			answer(404, map[string]any{"error": map[string]any{"type": "not_found_error", stockMessage: "fixture"}})
+			return
+		}
+		answer(200, map[string]any{})
+	case strings.HasSuffix(path, "/worker/events/delivery"):
+		v.delivered(body)
 		answer(200, map[string]any{})
 	case strings.HasSuffix(path, "/worker/events"):
 		v.note(&v.told, string(body))
@@ -182,7 +236,12 @@ func (v *vendorFixture) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	control := http.NewResponseController(w)
 	v.mu.Lock()
-	_, _ = io.WriteString(w, strings.Join(v.sent, ""))
+	for i := range v.sent {
+		if !v.sent[i].processed || v.replaysAll {
+			v.sent[i].processed = false
+			_, _ = io.WriteString(w, v.sent[i].data)
+		}
+	}
 	v.mu.Unlock()
 	_ = control.Flush()
 	v.streams.Add(1)
@@ -675,13 +734,16 @@ func TestStockClaudeRemoteControlAfterAResume(t *testing.T) {
 		eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
 		v.phone(phonePrompt)
 		eventually(t, "the phone's turn", func() bool { return completedTurns(visit.home) == 2 })
-		for range 2 {
+		for _, all := range []bool{false, true} {
+			eventually(t, "the report of the phone's prompt", v.processed)
+			v.replaysAll = all
 			// The gateway refuses first, so the remote session isn't archived.
 			v.on.Store(false)
 			state := stoppedRemote(t, visit)
 			streams := v.streams.Load()
 			visit = resume(t, v, state)
 			eventually(t, "the next event stream", func() bool { return v.streams.Load() > streams })
+			eventually(t, "the next report of the phone's prompt", v.processed)
 			waitQuiet(t, visit.s.native)
 		}
 		if len(v.titles) != 1 || v.continued != 2 {
@@ -692,6 +754,55 @@ func TestStockClaudeRemoteControlAfterAResume(t *testing.T) {
 		}
 		if v.asked(phonePrompt) != 1 || completedTurns(visit.home) != 2 {
 			t.Fatalf("a resume ran the phone's prompt again: %q", v.prompts)
+		}
+		v.on.Store(false)
+	})
+
+	// The stop closes the gateway before the client can report the prompt, so
+	// the vendor sends it again. The conversation has it already.
+	t.Run("a stop before the phone's prompt is reported", func(t *testing.T) {
+		v, visit := startRemote(t, true)
+		visit.awaitRemote(t, harness.RemoteOn)
+		eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
+		v.phone(slowPrompt)
+		eventually(t, "the phone's prompt", func() bool { return v.asked(slowPrompt) == 1 })
+		v.on.Store(false)
+		close(v.release)
+		eventually(t, "the phone's turn", func() bool { return completedTurns(visit.home) == 1 })
+		state := stoppedRemote(t, visit)
+		if v.processed() {
+			t.Fatal("the report passed a closed gateway")
+		}
+		visit = resume(t, v, state)
+		eventually(t, "the report of the phone's prompt", v.processed)
+		waitQuiet(t, visit.s.native)
+		if v.asked(slowPrompt) != 1 {
+			t.Fatal("a resume ran the phone's prompt again")
+		}
+		v.on.Store(false)
+	})
+
+	// The client withholds the earlier messages from a new remote session when
+	// the old one is gone. Such a conversation relies on its reports.
+	t.Run("a remote session that withholds earlier messages", func(t *testing.T) {
+		v, visit := startRemote(t, true)
+		talk(t, visit)
+		visit.awaitRemote(t, harness.RemoteOn)
+		v.on.Store(false)
+		v.gone = true
+		streams := v.streams.Load()
+		visit = resume(t, v, stoppedRemote(t, visit))
+		eventually(t, "the notice", func() bool { return strings.Contains(told(v), vendorWithheld) })
+		v.gone = false
+		eventually(t, "the next event stream", func() bool { return v.streams.Load() > streams })
+		v.phone(phonePrompt)
+		eventually(t, "the phone's turn", func() bool { return completedTurns(visit.home) == 2 })
+		eventually(t, "the report of the phone's prompt", v.processed)
+		v.on.Store(false)
+		visit = resume(t, v, stoppedRemote(t, visit))
+		waitQuiet(t, visit.s.native)
+		if v.asked(phonePrompt) != 1 || len(v.titles) != 2 {
+			t.Fatalf("created %q; the model was asked %q", v.titles, v.prompts)
 		}
 		v.on.Store(false)
 	})

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/audit"
@@ -36,6 +37,8 @@ type RemoteRoute struct {
 	// whether the account has remote control. It is served to every visit
 	// that can have it switched on, before anyone does.
 	Start bool
+	// Body is the only body the request may have, when set.
+	Body string
 }
 
 // RemoteAccess is what the gateway serves an execution of its harness's
@@ -72,8 +75,8 @@ var claudeRemoteRoutes = []RemoteRoute{
 	// Switching off archives the remote session. A resumed conversation
 	// unarchives its own to continue it; refused, the client starts another
 	// without the earlier messages.
-	{Path: regexp.MustCompile(`^/v1/sessions/` + claudeRemoteSession + `/(archive|unarchive)$`),
-		Methods: []string{http.MethodPost}},
+	{Path: regexp.MustCompile(`^/v1/sessions/session_[A-Za-z0-9]{1,64}/(archive|unarchive)$`),
+		Methods: []string{http.MethodPost}, Body: "{}"},
 }
 
 // RemoteControl serves a vendor's remote-control requests beside its model
@@ -129,10 +132,19 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 {
 		body = http.MaxBytesReader(w, r.Body, maxRemoteBytes)
 	}
+	length := r.ContentLength
+	if route.Body != "" {
+		got, err := io.ReadAll(io.LimitReader(r.Body, int64(len(route.Body))+1))
+		if err != nil || string(got) != route.Body {
+			h.refuse(w, r, e, http.StatusBadRequest, "the remote control request has an unexpected body")
+			return
+		}
+		body, length = io.NopCloser(strings.NewReader(route.Body)), int64(len(route.Body))
+	}
 	ctx := r.Context()
 	if route.Stream {
-		// Claude Code gives up after its connection dropped more than 72
-		// times in 24 hours, so the stream may last as long as a model call.
+		// The stream may last as long as a model call. Claude Code then opens
+		// it again, which doesn't count towards the drops it gives up after.
 		extended, end := proxytransport.ExtendModelCall(ctx, 0)
 		defer end()
 		ctx = h.whileOn(extended, grant)
@@ -142,7 +154,7 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, r, e, http.StatusInternalServerError, "failed to build the remote control request")
 		return
 	}
-	upstream.ContentLength = r.ContentLength
+	upstream.ContentLength = length
 	copyRelayedHeaders(upstream.Header, r.Header)
 	client := *h.HTTPClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

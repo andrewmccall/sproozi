@@ -126,6 +126,9 @@ func TestRemoteControlServesOnlyItsRecordedRequests(t *testing.T) {
 		if !strings.HasPrefix(request, "GET ") {
 			body = remotePrompt
 		}
+		if strings.HasPrefix(request, "POST /v1/sessions/") {
+			body = "{}"
+		}
 		response := remoteCall(t, server, request, body)
 		got, _ := io.ReadAll(response.Body)
 		if response.StatusCode != http.StatusOK || string(got) != body || response.Header.Get("Set-Cookie") != "" {
@@ -139,10 +142,18 @@ func TestRemoteControlServesOnlyItsRecordedRequests(t *testing.T) {
 		"DELETE /v1/code/sessions", "GET /v1/code/sessions", "POST /v1/code/sessions?x=1", "DELETE " + remoteSession,
 		"POST " + remoteWorker + "/events/stream", "GET /v1/code/sessions/../../api/oauth/profile/worker",
 		"POST /v1/code/sessions/cse_01Fixture%2Fbridge", "POST /v1/code/sessions/other/bridge",
+		"GET /v1/sessions/session_01Fixture/unarchive", "POST /v1/sessions/cse_01Fixture/unarchive",
+		"POST /v1/sessions/session_01Fixture/unarchive?x=1", "POST /v1/sessions/session_01Fixture",
 		"POST /v1/files", "GET /api/oauth/profile?x=1", "POST /api/event_logging/batch", "GET /v1/sessions",
 	} {
 		if response := remoteCall(t, server, request, ""); response.StatusCode != http.StatusForbidden {
 			t.Errorf("%s answered %d", request, response.StatusCode)
+		}
+	}
+	for _, body := range []string{"", "{} ", `{"title":"x"}`} {
+		response := remoteCall(t, server, "POST /v1/sessions/session_01Fixture/unarchive", body)
+		if response.StatusCode != http.StatusBadRequest {
+			t.Errorf("unarchive with body %q answered %d", body, response.StatusCode)
 		}
 	}
 	if len(reached) != len(remoteRequests) {
