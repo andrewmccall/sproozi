@@ -81,25 +81,9 @@ func TestStockClientsAreSavedAtTheirDeadline(t *testing.T) {
 					v.enter(t, tc.typed)
 				}
 				if tc.shell != "" {
-					for _, part := range []string{"!", pasted(tc.shell), "\r"} {
-						waitQuiet(t, v.s.native)
-						v.press(part)
-					}
-					if !testutil.Eventually(60*time.Second, func() bool {
-						_, err := os.Stat(started)
-						return err == nil && (name != "copilot" || c.wrote(v, started))
-					}) {
-						t.Fatal("the command did not start")
-					}
+					c.startShell(t, v, tc.shell, started)
 				} else if tc.cut {
-					v.submit(t, stockSecondPrompt)
-					if !testutil.Eventually(60*time.Second, func() bool {
-						_, err := os.Stat(started)
-						return c.asked() && c.wrote(v, stockSecondPrompt) &&
-							(tc.second.tool == nil || err == nil && c.wrote(v, "_stock"))
-					}) {
-						t.Fatal("the second turn did not start")
-					}
+					c.startTurn(t, v, tc.second, started)
 				}
 				state, thread := saveAtDeadline(t, v, homes[1])
 				if cut := state.Interrupted() != ""; cut != tc.cut {
@@ -132,7 +116,8 @@ func TestStockClientsAreSavedAtTheirDeadline(t *testing.T) {
 				v = resumeStock(t, c, homes[2], thread)
 				c.turnOver(t, v, stockResumedPrompt)
 				request := c.resumed()
-				for text, want := range map[string]bool{stockFirstPrompt: true, "STOCK_ANSWER": true, stockSecondPrompt: tc.cut && tc.shell == ""} {
+				for text, want := range map[string]bool{stockFirstPrompt: true, "STOCK_ANSWER": true,
+					stockSecondPrompt: tc.cut && tc.shell == ""} {
 					if strings.Contains(request, text) != want {
 						t.Errorf("the resumed model request has %q: %v, want %v", text, !want, want)
 					}
@@ -156,6 +141,36 @@ func TestStockClientsAreSavedAtTheirDeadline(t *testing.T) {
 				t.Fatalf("reported conversation %q, which has no turn", thread)
 			}
 		})
+	}
+}
+
+// startTurn submits the second prompt and waits until its turn runs, with its
+// tool if it has one, which creates started.
+func (c stockSession) startTurn(t *testing.T, v stockVisit, answer respond, started string) {
+	t.Helper()
+	v.submit(t, stockSecondPrompt)
+	if !testutil.Eventually(60*time.Second, func() bool {
+		_, err := os.Stat(started)
+		return c.asked() && c.wrote(v, stockSecondPrompt) &&
+			(answer.tool == nil || err == nil && c.wrote(v, "_stock"))
+	}) {
+		t.Fatal("the second turn did not start")
+	}
+}
+
+// startShell runs command, which creates started, as a person's "!" command.
+// The client redraws while it runs, so the terminal is not quiet after it.
+func (c stockSession) startShell(t *testing.T, v stockVisit, command, started string) {
+	t.Helper()
+	for _, part := range []string{"!", pasted(command), "\r"} {
+		waitQuiet(t, v.s.native)
+		v.press(part)
+	}
+	if !testutil.Eventually(60*time.Second, func() bool {
+		_, err := os.Stat(started)
+		return err == nil && (v.s.config.Harness != harness.NativeCopilot || c.wrote(v, started))
+	}) {
+		t.Fatal("the command did not start")
 	}
 }
 
