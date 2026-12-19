@@ -15,7 +15,16 @@ import (
 // The sessions of a login have as many installation IDs as ran at once, never
 // one together, and later sessions use them again.
 func TestInstallationIDsAreHeldByOneSessionAndReused(t *testing.T) {
-	c := config{Harness: harness.NativeCodex, SignInDirectory: testutil.PrivateDir(t)}
+	store := testutil.PrivateDir(t)
+	if err := os.Mkdir(filepath.Join(store, "installations"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// On Docker the agent can pass through the store, but not open it.
+	if err := os.Chmod(store, 0o111); err != nil { //nolint:gosec // the mode the store has.
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(store, 0o700) }) //nolint:gosec // a private test directory.
+	c := config{Harness: harness.NativeCodex, SignInDirectory: store}
 	hold := func() (string, *os.File) {
 		t.Helper()
 		id, held := holdInstallation(c)

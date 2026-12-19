@@ -34,21 +34,25 @@ func holdInstallation(c config) (string, *os.File) {
 	if c.SignInDirectory == "" || len(codex.SignInItems) == 0 {
 		return "", nil
 	}
-	store, err := os.OpenRoot(c.SignInDirectory)
-	if err != nil {
+	// On Docker the store is root's and can't be opened, only passed through,
+	// and the helper made the directory in it.
+	name := filepath.Join(c.SignInDirectory, codex.SignInItems[0].Store)
+	if err := os.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return "", nil
 	}
-	defer func() { _ = store.Close() }()
-	name := codex.SignInItems[0].Store
-	// The helper makes it on Docker, where the store is not the agent's.
-	if err = store.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	// Another session could have left a link that leads out of the store.
+	named, err := os.Lstat(name)
+	if err != nil || !named.IsDir() {
 		return "", nil
 	}
-	directory, err := store.OpenRoot(name)
+	directory, err := os.OpenRoot(name)
 	if err != nil {
 		return "", nil
 	}
 	defer func() { _ = directory.Close() }()
+	if opened, err := directory.Stat("."); err != nil || !os.SameFile(named, opened) {
+		return "", nil
+	}
 	// Two sessions that start together can want the same ID.
 	for range maxInstallations {
 		known, ok := installationIDs(directory)
