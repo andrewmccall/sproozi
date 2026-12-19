@@ -30,6 +30,20 @@ func codexSocket() string { return filepath.Join(filepath.Dir(socketPath), "code
 // codexConfigFlag is Codex's configuration override.
 const codexConfigFlag = "-c"
 
+// codexEnableFlag switches on one of Codex's features.
+const codexEnableFlag = "--enable"
+
+// codexEventRow is the type of a journal row that reports a turn's progress.
+const codexEventRow = "event_msg"
+
+// Words of the app server's protocol.
+const (
+	codexConnected = "connected"
+	codexErrored   = "errored"
+	codexEphemeral = "ephemeral"
+	codexThreadID  = "threadId"
+)
+
 // codexServerArguments start the app server with every setting in args, the
 // terminal's arguments, so a conversation that a phone starts has the same
 // instructions and connections. Permissions are the server's alone: a
@@ -44,12 +58,12 @@ func codexServerArguments(args []string) []string {
 		}
 		var setting func(string) string
 		switch name {
-		case codexConfigFlag, "--config":
+		case codexConfigFlag, configFlag:
 			setting = func(v string) string { return v }
 		case "-m", "--model":
 			setting = func(v string) string { return "model=" + strconv.Quote(v) }
-		case "--enable", "--disable":
-			setting = func(v string) string { return "features." + v + "=" + strconv.FormatBool(name == "--enable") }
+		case codexEnableFlag, "--disable":
+			setting = func(v string) string { return "features." + v + "=" + strconv.FormatBool(name == codexEnableFlag) }
 		default:
 			continue
 		}
@@ -176,14 +190,14 @@ func (s *server) codexConnect(ctx context.Context) harness.RemoteStatus {
 			return failed
 		}
 		switch status.Status {
-		case "connected":
+		case codexConnected:
 			return harness.RemoteStatus{State: harness.RemoteOn, Pairing: codexPairing(client)}
 		case "connecting":
 		default:
 			// Codex may not have read a sign-in that just arrived, so a
 			// refusal is final only at the bound.
-			err = client.call("remoteControl/enable", map[string]any{"ephemeral": true}, nil)
-			if err != nil || status.Status == "errored" {
+			err = client.call("remoteControl/enable", map[string]any{codexEphemeral: true}, nil)
+			if err != nil || status.Status == codexErrored {
 				failed.Reason = harness.RemoteReasonRefused
 			}
 		}
@@ -219,7 +233,7 @@ func codexDetach(ctx context.Context) {
 		return
 	}
 	defer client.close()
-	_ = client.call("remoteControl/disable", map[string]any{"ephemeral": true}, nil)
+	_ = client.call("remoteControl/disable", map[string]any{codexEphemeral: true}, nil)
 }
 
 // codexThread is a conversation in Codex's home, by its journal.
@@ -289,7 +303,7 @@ func codexThreadOf(journal []byte) codexThread {
 			// that Codex started itself has an object here.
 			source := string(p.Source)
 			thread.id, thread.person = p.ID, source == "" || source == `"cli"` || source == `"vscode"`
-		case row.Type != "event_msg":
+		case row.Type != codexEventRow:
 		case p.Type == "task_started":
 			thread.turn, thread.running = p.Turn, true
 		case (p.Type == "task_complete" || p.Type == "turn_aborted") && p.Turn == thread.turn:
@@ -339,7 +353,7 @@ func (s *server) interruptCodex() {
 		for _, thread := range threads {
 			if thread.running {
 				running = true
-				_ = client.call("turn/interrupt", map[string]any{"threadId": thread.id, "turnId": thread.turn}, nil)
+				_ = client.call("turn/interrupt", map[string]any{codexThreadID: thread.id, "turnId": thread.turn}, nil)
 			}
 		}
 		if !running {

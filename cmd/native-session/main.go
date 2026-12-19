@@ -32,6 +32,7 @@ var socketPath = "/tmp/sproozi-native/control.sock"
 
 const (
 	configPath    = "/etc/sproozi/native/config.json"
+	configFlag    = "--config"
 	workspace     = harness.NativeSessionRoot + "/workspace"
 	agentHome     = "/home/agent"
 	inactiveError = "native execution is not active"
@@ -145,7 +146,7 @@ func main() {
 	}
 }
 func run(args []string) error {
-	if len(args) == 3 && args[0] == serveCommand && args[1] == "--config" && args[2] == configPath {
+	if len(args) == 3 && args[0] == serveCommand && args[1] == configFlag && args[2] == configPath {
 		c, err := loadConfig(configPath)
 		if err != nil {
 			return err

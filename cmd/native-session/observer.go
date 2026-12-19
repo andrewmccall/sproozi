@@ -133,7 +133,7 @@ func taskInTurn(rollout []byte, turn, task string) bool {
 		if json.Unmarshal(line, &row) != nil {
 			continue
 		}
-		if row.Type == "event_msg" && row.Payload.Type == "task_started" {
+		if row.Type == codexEventRow && row.Payload.Type == "task_started" {
 			active, matched = row.Payload.TurnID, false
 		}
 		if active == turn && row.Type == "response_item" && row.Payload.Type == "message" && row.Payload.Role == "user" {

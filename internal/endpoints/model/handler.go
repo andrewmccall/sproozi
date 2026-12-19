@@ -41,11 +41,12 @@ import (
 )
 
 const (
-	modelsPath       = "/v1/models"
-	errorEventType   = "error"
-	serviceTierField = "service_tier"
-	errorField       = "error"
-	jsonMediaType    = "application/json"
+	modelsPath        = "/v1/models"
+	errorEventType    = "error"
+	serviceTierField  = "service_tier"
+	errorField        = "error"
+	jsonMediaType     = "application/json"
+	contentTypeHeader = "Content-Type"
 )
 
 const maxModelBodyBytes = 1 << 20

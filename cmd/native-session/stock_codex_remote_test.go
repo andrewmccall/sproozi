@@ -157,7 +157,7 @@ func (v *codexVendor) relay(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = conn.Close(); v.open.Add(-1) }()
 	p := &codexPhone{conn: conn, stream: fmt.Sprint("stream-", v.relays.Add(1)), waiting: map[int]chan json.RawMessage{}}
 	go func() {
-		_, _ = p.call("initialize", map[string]any{"clientInfo": map[string]any{"name": "fixture-phone", "version": "1"},
+		_, _ = p.call("initialize", map[string]any{"clientInfo": map[string]any{stockName: "fixture-phone", "version": "1"},
 			"capabilities": map[string]any{"experimentalApi": true}})
 		p.send(map[string]any{"method": "initialized"})
 		v.mu.Lock()
@@ -268,8 +268,9 @@ func (v *codexVendor) prompt(t *testing.T, text string) string {
 		t.Fatalf("the phone sees no conversation: %s %v", listed, err)
 	}
 	id := list.Data[0].ID
-	if _, err = p.call("thread/resume", map[string]any{"threadId": id}); err == nil {
-		_, err = p.call("turn/start", map[string]any{"threadId": id, "input": []any{map[string]any{"type": "text", "text": text}}})
+	if _, err = p.call("thread/resume", map[string]any{codexThreadID: id}); err == nil {
+		_, err = p.call("turn/start", map[string]any{codexThreadID: id,
+			"input": []any{map[string]any{"type": "text", "text": text}}})
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -319,8 +320,10 @@ func codexGateway(t *testing.T, v *codexVendor) (string, []byte) {
 	for _, host := range provider.Hosts(true) {
 		certificates[host] = certificate
 	}
-	grant := &gateway.ExecutionGrant{Execution: gateway.Reference{Backend: gateway.BackendDocker, UID: "stock-codex-remote"},
-		Policy: gateway.PolicySnapshot{Name: "fixture"}, Template: gateway.TemplateSnapshot{Name: "fixture"}}
+	grant := &gateway.ExecutionGrant{
+		Execution: gateway.Reference{Backend: gateway.BackendDocker, UID: "stock-codex-remote"},
+		Policy:    gateway.PolicySnapshot{Name: "fixture"},
+		Template:  gateway.TemplateSnapshot{Name: "fixture"}}
 	transport, err := proxytransport.New(proxytransport.Config{Certificates: certificates,
 		Authenticate: func(_ context.Context, token string) (*gateway.ExecutionGrant, error) {
 			if token != codexProxyPass {
@@ -360,8 +363,9 @@ func codexSignInFile() string {
 		data, _ := json.Marshal(v)
 		return base64.RawURLEncoding.EncodeToString(data)
 	}
-	token := part(map[string]any{"alg": "none", "typ": "JWT"}) + "." + part(map[string]any{"email": "fixture@example.invalid",
-		"exp": 4102444800, "https://api.openai.com/auth": map[string]any{"chatgpt_account_id": codexAccount,
+	token := part(map[string]any{"alg": "none", "typ": "JWT"}) + "." + part(map[string]any{
+		"email": "fixture@example.invalid",
+		"exp":   4102444800, "https://api.openai.com/auth": map[string]any{"chatgpt_account_id": codexAccount,
 			"chatgpt_user_id": "user-fixture", "user_id": "user-fixture", "chatgpt_plan_type": "plus"}}) + ".fixture"
 	data, _ := json.Marshal(map[string]any{"auth_mode": "chatgpt", "OPENAI_API_KEY": nil, "tokens": map[string]any{
 		"id_token": token, "access_token": token, "refresh_token": "fixture", "account_id": codexAccount},
@@ -388,8 +392,9 @@ func codexRemoteVisit(t *testing.T, v *codexVendor, store string, state *harness
 			t.Fatal(err)
 		}
 	}
-	c := config{Harness: harness.NativeCodex, RolloutMaxBytes: 8 << 20, Instructions: instructions, InstructionDigest: digest(),
-		SignInDirectory: store, ClientConfig: &harness.NativeClientConfig{MCPGateway: controlServer(t).URL}}
+	c := config{Harness: harness.NativeCodex, RolloutMaxBytes: 8 << 20, Instructions: instructions,
+		InstructionDigest: digest(),
+		SignInDirectory:   store, ClientConfig: &harness.NativeClientConfig{MCPGateway: controlServer(t).URL}}
 	if state != nil {
 		if err := harness.RestoreCodexState(codexHome, *state, 8<<20); err != nil {
 			t.Fatal(err)
@@ -444,25 +449,7 @@ func TestStockCodexIsControlledFromAPhone(t *testing.T) {
 	visit := codexRemoteVisit(t, v, store, nil, true)
 	s := visit.s
 
-	// Anything in the sandbox can ask the app server. The gateway refuses.
-	agent, err := dialCodex(t.Context(), codexSocket())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = agent.call("remoteControl/enable", map[string]any{"ephemeral": true}, nil)
-	var status struct {
-		Status string `json:"status"`
-	}
-	for range 10 {
-		if err = agent.call("remoteControl/status/read", nil, &status); err != nil || status.Status == "connected" {
-			t.Fatalf("the agent switched it on: %+v %v", status, err)
-		}
-		time.Sleep(300 * time.Millisecond)
-	}
-	agent.close()
-	if len(v.control) != 0 {
-		t.Fatalf("requests left the gateway while it was off: %q", v.control)
-	}
+	expectTheAgentRefused(t, v)
 
 	v.on.Store(true)
 	expectPairing(t, switchOn(t, s))
@@ -546,6 +533,40 @@ func TestStockCodexIsControlledFromAPhone(t *testing.T) {
 	if again := v.prompt(t, "PHONE_SIX"); again != thread {
 		t.Fatalf("the resumed conversation is %s, want %s", again, thread)
 	}
+	v.expectOneDevice(t, store)
+}
+
+// expectTheAgentRefused has the app server asked as anything in the sandbox
+// can ask it. The gateway refuses what it then sends.
+func expectTheAgentRefused(t *testing.T, v *codexVendor) {
+	t.Helper()
+	agent, err := dialCodex(t.Context(), codexSocket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.close()
+	_ = agent.call("remoteControl/enable", map[string]any{codexEphemeral: true}, nil)
+	var status struct {
+		Status string `json:"status"`
+	}
+	if testutil.Eventually(3*time.Second, func() bool {
+		err = agent.call("remoteControl/status/read", nil, &status)
+		return err != nil || status.Status == codexConnected
+	}) {
+		t.Fatalf("the agent switched it on: %+v %v", status, err)
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.control) != 0 {
+		t.Fatalf("requests left the gateway while it was off: %q", v.control)
+	}
+}
+
+// expectOneDevice: every enrolment was with the one installation in store.
+func (v *codexVendor) expectOneDevice(t *testing.T, store string) {
+	t.Helper()
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	host, _ := os.Hostname()
 	if len(v.installations) < 2 || len(slices.Compact(slices.Clone(v.installations))) != 1 || v.installations[0] == "" ||
 		v.names[0] != host {
@@ -570,8 +591,13 @@ func TestStockCodexQuitDuringAPhonesTurn(t *testing.T) {
 	visit.awaitTurns(t, "completed")
 	thread := v.prompt(t, "SLOW_PHONE_TWO")
 	waited := time.Now()
+	typed := visit.s.native.Offset()
 	visit.press("/quit")
-	time.Sleep(500 * time.Millisecond)
+	if !testutil.Eventually(10*time.Second, func() bool {
+		return strings.Contains(harness.StripTerminalControl(string(visit.s.native.Since(typed))), "/quit")
+	}) {
+		t.Fatal("the terminal does not show the command")
+	}
 	visit.press("\r")
 	select {
 	case <-visit.s.done:

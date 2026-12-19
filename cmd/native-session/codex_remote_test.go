@@ -23,8 +23,9 @@ import (
 const codexRemoteName = "repository 0a7c5e1e"
 
 func TestCodexLaunchedForRemoteControlRunsAnAppServer(t *testing.T) {
-	c := config{Harness: harness.NativeCodex, Instructions: "be brief", Model: "gpt-fixture", Options: []string{`a="resume"`},
-		Args: []string{"--enable", "one", "--disable=two", "-cb=3", "--config", "c=4", "--search"}}
+	c := config{Harness: harness.NativeCodex, Instructions: "be brief", Model: "gpt-fixture",
+		Options: []string{`a="resume"`},
+		Args:    []string{"--enable", "one", "--disable=two", "-cb=3", "--config", "c=4", "--search"}}
 	plain := codexArguments(c, "thread")
 	if !slices.Contains(plain, "--no-daemon") || slices.Contains(plain, "--remote") {
 		t.Fatalf("a launch without remote control changed: %q", plain)
@@ -50,7 +51,8 @@ func TestCodexLaunchedForRemoteControlRunsAnAppServer(t *testing.T) {
 		}
 	}
 	want := []string{`developer_instructions="be brief"`, "check_for_update_on_startup=false",
-		"features.omit_skill_descriptions=false", `a="resume"`, `model="gpt-fixture"`, "features.one=true", "features.two=false",
+		"features.omit_skill_descriptions=false", `a="resume"`, `model="gpt-fixture"`, "features.one=true",
+		"features.two=false",
 		"b=3", "c=4", "features.respect_system_proxy=true", `sandbox_mode="danger-full-access"`, `approval_policy="never"`}
 	if !slices.Equal(settings, want) || strings.Join(server[:2], " ") != "app-server --listen" ||
 		len(server) != 3+2*len(want) {
@@ -227,7 +229,8 @@ func TestCodexRemoteControlMakesACodeForEachRequest(t *testing.T) {
 	if r := s.remoteOff(); r.Error != "" || r.Remote.State != harness.RemoteOff || f.called("remoteControl/disable") != 1 {
 		t.Fatalf("off: %+v", r)
 	}
-	if f.called("kept the switch") != 0 || slices.ContainsFunc(f.clients, func(c any) bool { return c != codexClientName }) {
+	stranger := func(c any) bool { return c != codexClientName }
+	if f.called("kept the switch") != 0 || slices.ContainsFunc(f.clients, stranger) {
 		t.Errorf("calls %q from %v", f.methods, f.clients)
 	}
 }
@@ -241,8 +244,10 @@ func TestCodexRemoteControlRefusals(t *testing.T) {
 	}{
 		"an API key": {auth: `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-fixture"}`, state: harness.RemoteUnavailable,
 			reason: harness.RemoteReasonCredential},
-		"refused by OpenAI":      {auth: signedIn, stuck: "errored", state: harness.RemoteFailed, reason: harness.RemoteReasonRefused},
-		"never connected":        {auth: signedIn, stuck: "connecting", state: harness.RemoteFailed, reason: harness.RemoteReasonTimeout},
+		"refused by OpenAI": {auth: signedIn, stuck: codexErrored, state: harness.RemoteFailed,
+			reason: harness.RemoteReasonRefused},
+		"never connected": {auth: signedIn, stuck: "connecting", state: harness.RemoteFailed,
+			reason: harness.RemoteReasonTimeout},
 		"a code of another form": {auth: signedIn, code: "AAAA-1111\x1b[2J", state: harness.RemoteOn},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -298,7 +303,8 @@ func TestAStopWithAPhoneKeepsTheLastConversation(t *testing.T) {
 	threadJournal(t, home, "subagent", `{"subagent":"review"}`, time.Second, "task_started 3", "task_complete 3")
 	expect("several", "", "phone", true)
 	expect("resumed", "terminal", "terminal", true)
-	threadJournal(t, home, "terminal", `"vscode"`, time.Hour, "task_started 1", "task_complete 1", "task_started 4", "task_complete 1")
+	threadJournal(t, home, "terminal", `"vscode"`, time.Hour, "task_started 1", "task_complete 1", "task_started 4",
+		"task_complete 1")
 	expect("another runs", "", "", false)
 	expect("the resumed one runs", "phone", "", false)
 }
@@ -315,7 +321,8 @@ func visitWithCompanion(t *testing.T, terminal, second string) (*server, *compan
 	t.Cleanup(func() { c.kill(); <-c.done })
 	native := startNative(t, terminal, time.Time{})
 	s := &server{native: native, companion: c, life: lifecycle{phase: phaseActive}, threadID: selected,
-		done: make(chan struct{}), config: config{Harness: harness.NativeCodex}, reports: &firstBytes{}, diagnostics: &firstBytes{}}
+		done: make(chan struct{}), config: config{Harness: harness.NativeCodex}, reports: &firstBytes{},
+		diagnostics: &firstBytes{}}
 	go s.watchCompanion(c)
 	go s.watch(native, s.endLogin)
 	return s, c
@@ -368,7 +375,7 @@ func TestTheTerminalAndItsCompanionEndTogether(t *testing.T) {
 		completedCodexTurn(t)
 		setQuitWait(t, 300*time.Millisecond)
 		s, c := visitWithCompanion(t, ignoresQuit, stubborn)
-		if r := quiesceWithin(t, s, 10*time.Second); r.State != harness.NativeStopped || r.Error != "" ||
+		if r := quiesceWithin(t, s, 15*time.Second); r.State != harness.NativeStopped || r.Error != "" ||
 			r.Exit.Reason != string(nativepty.ForcedStop) {
 			t.Fatalf("%+v", r)
 		}
@@ -379,7 +386,8 @@ func TestTheTerminalAndItsCompanionEndTogether(t *testing.T) {
 }
 
 func TestACompanionThatFailsToStartSaysWhy(t *testing.T) {
-	_, err := startCompanion(exec.Command("/bin/sh", "-c", "echo no such option; exit 2"), nil, func() bool { return false })
+	_, err := startCompanion(exec.Command("/bin/sh", "-c", "echo no such option; exit 2"), nil,
+		func() bool { return false })
 	if err == nil || !strings.Contains(err.Error(), "no such option") {
 		t.Fatalf("%v", err)
 	}

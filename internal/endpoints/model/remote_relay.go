@@ -115,14 +115,15 @@ func (h *RemoteControl) serveRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	e.Allowed, e.Outcome = true, audit.Served
 	h.record(r, e)
-	answer := fmt.Sprintf("HTTP/1.1 101 Switching Protocols\r\nUpgrade: %s\r\nConnection: Upgrade\r\n%s: %s\r\n",
+	var answer strings.Builder
+	fmt.Fprintf(&answer, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: %s\r\nConnection: Upgrade\r\n%s: %s\r\n",
 		websocketName, websocketAccept, acceptFor(key[0]))
 	for _, name := range []string{"Sec-Websocket-Protocol", "Sec-Websocket-Extensions"} {
 		if value := resp.Header.Get(name); value != "" {
-			answer += name + ": " + value + "\r\n"
+			answer.WriteString(name + ": " + value + "\r\n")
 		}
 	}
-	if _, err = io.WriteString(client, answer+"\r\n"); err != nil {
+	if _, err = io.WriteString(client, answer.String()+"\r\n"); err != nil {
 		return
 	}
 	var copies sync.WaitGroup
@@ -163,7 +164,7 @@ const maxRemoteAnswer = 64 << 10
 
 // copyAnswer passes on a vendor's refusal of a WebSocket.
 func copyAnswer(w http.ResponseWriter, resp *http.Response, limit int64) {
-	for _, name := range []string{"Content-Type", "Retry-After"} {
+	for _, name := range []string{contentTypeHeader, "Retry-After"} {
 		if value := resp.Header.Get(name); value != "" {
 			w.Header().Set(name, value)
 		}

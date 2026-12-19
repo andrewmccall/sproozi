@@ -209,12 +209,19 @@ func migrationNotice(catalog []byte) (string, error) {
 
 var modelSlug = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 
+// codexNoDaemonFlag runs Codex in one process.
+const codexNoDaemonFlag = "--no-daemon"
+
+// codexInlineFlag keeps Codex's output in the terminal's scrollback.
+const codexInlineFlag = "--no-alt-screen"
+
 func codexArguments(c config, id string) []string {
 	encoded, _ := json.Marshal(c.Instructions)
-	args := []string{"--no-daemon", "--no-alt-screen", "--sandbox", "danger-full-access",
-		"--ask-for-approval", "never", "--cd", workspace}
+	const permissionFlag, sandboxFlag = "--ask-for-approval", "--sandbox"
+	args := []string{codexNoDaemonFlag, codexInlineFlag, sandboxFlag, "danger-full-access",
+		permissionFlag, "never", "--cd", workspace}
 	if c.RemoteName != "" {
-		args = []string{"--remote", "unix://" + codexSocket(), "--no-alt-screen", "--cd", workspace}
+		args = []string{"--remote", "unix://" + codexSocket(), codexInlineFlag, "--cd", workspace}
 	}
 	args = append(args, "-c", "developer_instructions="+string(encoded),
 		"-c", "check_for_update_on_startup=false",

@@ -225,10 +225,10 @@ func (s *Service) executionDeadline(choice string) (time.Time, error) {
 // StartWithMaxDuration is StartWithLogin with the session's choice of
 // deadline (ADR 0056): "none" for no deadline, a positive Go duration, or
 // empty for the home's maxDuration. The session keeps the choice for later
-// resumes. remote launches the harness for remote control, where that needs a
+// resumes. controlled launches the harness for remote control, where that needs a
 // launch of its own (harness.LaunchesRemote).
 func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, path string, kind harness.NativeKind,
-	includeIgnored, harnessArgs []string, login, maxDuration string, remote bool) (Status, error) {
+	includeIgnored, harnessArgs []string, login, maxDuration string, controlled bool) (Status, error) {
 	until, err := s.executionDeadline(maxDuration)
 	if err != nil {
 		return Status{}, err
@@ -264,7 +264,7 @@ func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, pat
 	r, err := s.coordinator.Inspect(id)
 	if os.IsNotExist(err) {
 		r, err = s.createWorkspaceExecution(ctx, id, operationID, path, local, includeIgnored, harnessArgs, login,
-			harness.RemoteName(local.Harness, filepath.Base(path), id, remote), until)
+			harness.RemoteName(local.Harness, filepath.Base(path), id, controlled), until)
 	}
 	if err != nil {
 		return Status{}, err

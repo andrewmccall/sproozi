@@ -165,8 +165,8 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.AuditLogger != nil {
 		gateway.Record(r.Context(), h.AuditLogger, e)
 	}
-	if contentType := resp.Header.Get("Content-Type"); contentType != "" {
-		w.Header().Set("Content-Type", contentType)
+	if contentType := resp.Header.Get(contentTypeHeader); contentType != "" {
+		w.Header().Set(contentTypeHeader, contentType)
 	}
 	if after := resp.Header.Get("Retry-After"); after != "" {
 		w.Header().Set("Retry-After", after)

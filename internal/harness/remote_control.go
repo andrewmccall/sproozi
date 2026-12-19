@@ -270,7 +270,7 @@ func RemoteName(kind NativeKind, repository, sessionID string, asked bool) strin
 	kept = strings.TrimLeft(kept, "._-")
 	kept = kept[:min(len(kept), 64)]
 	if kept == "" {
-		kept = "sproozi"
+		kept = nativeContextName
 	}
 	return kept + " " + sessionID[:min(len(sessionID), 8)]
 }

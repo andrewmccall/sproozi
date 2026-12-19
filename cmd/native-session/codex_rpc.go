@@ -41,15 +41,32 @@ func dialCodex(ctx context.Context, socket string) (*codexClient, error) {
 	}
 	conn.SetReadLimit(codexMessageMax)
 	c := &codexClient{conn: conn, stop: context.AfterFunc(ctx, func() { _ = conn.Close() })}
-	if err = c.call("initialize", map[string]any{"clientInfo": map[string]any{"name": codexClientName, "version": "1"},
-		"capabilities": map[string]any{"experimentalApi": true}}, nil); err == nil {
-		err = conn.WriteJSON(map[string]any{"method": "initialized"})
+	if err = c.call("initialize", codexInitialize{Client: codexClientInfo{Name: codexClientName, Version: "1"},
+		Capabilities: map[string]bool{"experimentalApi": true}}, nil); err == nil {
+		err = conn.WriteJSON(codexRequest{Method: "initialized"})
 	}
 	if err != nil {
 		c.close()
 		return nil, err
 	}
 	return c, nil
+}
+
+type codexInitialize struct {
+	Client       codexClientInfo `json:"clientInfo"`
+	Capabilities map[string]bool `json:"capabilities"`
+}
+
+type codexClientInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// codexRequest without an ID is a notification, which has no answer.
+type codexRequest struct {
+	ID     int    `json:"id,omitempty"`
+	Method string `json:"method"`
+	Params any    `json:"params,omitempty"`
 }
 
 func (c *codexClient) close() {
@@ -62,15 +79,11 @@ func (c *codexClient) close() {
 var errCodexRefused = errors.New("codex refused")
 
 // call sends one request and reads past notifications to its answer.
-func (c *codexClient) call(method string, params map[string]any, result any) error {
+func (c *codexClient) call(method string, params, result any) error {
 	c.id++
 	until := time.Now().Add(15 * time.Second)
 	_, _ = c.conn.SetWriteDeadline(until), c.conn.SetReadDeadline(until)
-	request := map[string]any{"id": c.id, "method": method}
-	if params != nil {
-		request["params"] = params
-	}
-	if err := c.conn.WriteJSON(request); err != nil {
+	if err := c.conn.WriteJSON(codexRequest{ID: c.id, Method: method, Params: params}); err != nil {
 		return err
 	}
 	for {
