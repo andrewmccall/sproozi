@@ -44,8 +44,8 @@ const (
 	damaged   State = "damaged"
 	// tooLarge fits the limit as it is, but not in a checkpoint.
 	tooLarge State = "too large"
-	// noSpace is endedTurn with no space left for the copy that its capture
-	// makes. The files alone still fit.
+	// noSpace is endedTurn with no room left for the copy of Git's objects that
+	// every capture makes, so the files can't be saved either.
 	noSpace State = "no space"
 	// olderHelper is cutTurn with a helper that can't save one, nor files alone.
 	olderHelper State = "older helper"
@@ -64,8 +64,11 @@ func (s *Sandbox) Leave(t *testing.T, state State) {
 // started from kept, whose agent ended as it was asked to.
 func (s *Sandbox) CheckGraceful(t *testing.T, state State, stopped session.Stopped) {
 	t.Helper()
-	saved := state == endedTurn || state == cutTurn
-	if saved == (stopped.Exit != nil) || !saved && (!stopped.Exit.Stopped() || stopped.Exit.Lost != session.LostConversation) {
+	saved, lost, file := state == endedTurn || state == cutTurn, session.LostConversation, "after"
+	if state == noSpace {
+		lost, file = session.LostAll, "before"
+	}
+	if saved == (stopped.Exit != nil) || !saved && (!stopped.Exit.Stopped() || stopped.Exit.Lost != lost) {
 		t.Fatalf("exit %+v", stopped.Exit)
 	}
 	meta, err := checkpoint.Inspect(stopped.Checkpoint, maxBytes)
@@ -77,7 +80,7 @@ func (s *Sandbox) CheckGraceful(t *testing.T, state State, stopped session.Stopp
 	if err != nil {
 		t.Fatal(err)
 	}
-	CheckFile(t, files, "after")
+	CheckFile(t, files, file)
 }
 
 // Ending is one way for a visit to end without a graceful stop.
@@ -110,7 +113,7 @@ func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
 			for _, state := range append(States, olderHelper) {
 				e.State = state
 				e := e
-				if e.Open == openNone && e.State != endedTurn {
+				if e.Open == openNone && e.State != endedTurn && e.State != noSpace {
 					continue
 				}
 				t.Run(fmt.Sprintf("%s/first=%v/%s/%s", kind, e.First, e.Open, e.State), func(t *testing.T) {
@@ -170,10 +173,13 @@ func (e Ending) thread() string {
 func (e Ending) moved() bool { return !e.First && e.Open != openSame }
 
 // keeps is what the stop must keep, whatever ended the visit: the files, and the
-// conversation if it was named, can be read and fits. Then lost is what the
+// conversation if it was named, can be read and fits. Without room to copy Git's
+// objects nothing can be saved. Then lost is what the
 // session must be told.
 func (e Ending) keeps() (conversation, files bool, lost session.Lost) {
 	switch {
+	case e.State == noSpace:
+		return false, false, session.LostAll
 	case e.Open == openNone && e.Cause != "":
 		return false, true, ""
 	case e.State == olderHelper && e.Open == openUnknown && !e.First:
@@ -181,7 +187,7 @@ func (e Ending) keeps() (conversation, files bool, lost session.Lost) {
 		return false, true, session.LostConversation
 	case e.State == olderHelper && e.Open != openNone:
 		return false, false, session.LostAll
-	case e.Open == openNone, e.Open == openUnknown, e.Cause == "" && e.First, e.State == damaged, e.State == tooLarge, e.State == noSpace:
+	case e.Open == openNone, e.Open == openUnknown, e.Cause == "" && e.First, e.State == damaged, e.State == tooLarge:
 		return false, true, session.LostConversation
 	}
 	return true, true, ""
@@ -208,6 +214,7 @@ func (e Ending) Report() string {
 // end leaves the sandbox as the visit did.
 func (s *Sandbox) end(t *testing.T, e Ending) {
 	t.Helper()
+	s.NoSpace = e.State == noSpace
 	if e.Open == openNone {
 		if err := os.Remove(s.Journal); err != nil {
 			t.Fatal(err)
@@ -215,7 +222,6 @@ func (s *Sandbox) end(t *testing.T, e Ending) {
 		return
 	}
 	rows := s.completed
-	s.NoSpace = e.State == noSpace
 	switch e.State {
 	case cutTurn, olderHelper:
 		rows += s.cut

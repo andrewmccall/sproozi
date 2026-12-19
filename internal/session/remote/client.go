@@ -26,6 +26,7 @@ type Client struct {
 	now      func() time.Time
 
 	mu       sync.Mutex
+	homeMax  int64
 	current  *profile.Client
 	expires  time.Time
 	profiles func(digest string) ([]byte, error)
@@ -125,6 +126,14 @@ func (c *Client) client(ctx context.Context) (*profile.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cluster executor %q: %w", c.executor.Name, err)
 	}
+	if described := c.executor; c.homeMax != 0 {
+		// The administrator can raise the executor's limit after it was recorded.
+		described.MaxCheckpointBytes = client.MaxCheckpointBytes()
+		if err = described.CheckpointProblem(c.homeMax); err != nil {
+			client.Close()
+			return nil, err
+		}
+	}
 	client.SetProfileSource(c.profiles)
 	c.current, c.expires = client, expires
 	return client, nil
@@ -144,6 +153,14 @@ func (c *Client) settle(used *profile.Client, err error) error {
 	}
 	c.mu.Unlock()
 	return err
+}
+
+// SetHomeLimit refuses, from now on, an executor whose checkpoint limit is above
+// home's own (Executor.CheckpointProblem).
+func (c *Client) SetHomeLimit(maxCheckpointBytes int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.homeMax = maxCheckpointBytes
 }
 
 // SetProfileSource supplies retained profile archives for launches that name one.

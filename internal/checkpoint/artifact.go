@@ -52,15 +52,16 @@ type Metadata struct {
 // CaptureStopped must run after the placement independently confirms all
 // native and workspace writers stopped. The native marker is a compatibility
 // check, not that fence. Ignored files are included only by explicit selection.
+// scratch is where workspace.CaptureStopped may copy Git's objects.
 func CaptureStopped(ctx context.Context, kind harness.NativeKind, home, repository, threadID string,
-	selectedIgnored []string, maxBytes int64) ([]byte, Metadata, error) {
-	return CaptureInterrupted(ctx, kind, home, repository, threadID, "", selectedIgnored, maxBytes)
+	selectedIgnored []string, maxBytes int64, scratch ...string) ([]byte, Metadata, error) {
+	return CaptureInterrupted(ctx, kind, home, repository, threadID, "", selectedIgnored, maxBytes, scratch...)
 }
 
 // CaptureInterrupted is CaptureStopped for a conversation whose final turn may
 // lack its end, as unended says. It is then marked as interrupted.
 func CaptureInterrupted(ctx context.Context, kind harness.NativeKind, home, repository, threadID string,
-	unended harness.UnendedTurn, selectedIgnored []string, maxBytes int64) ([]byte, Metadata, error) {
+	unended harness.UnendedTurn, selectedIgnored []string, maxBytes int64, scratch ...string) ([]byte, Metadata, error) {
 	artifact := nativeArtifact{Version: formatVersion, Harness: kind}
 	h, err := harness.Managed(kind)
 	if err != nil || h.CaptureState == nil {
@@ -79,11 +80,7 @@ func CaptureInterrupted(ctx context.Context, kind harness.NativeKind, home, repo
 	}
 	// The workspace keeps what it can: an entry capture refuses for its own
 	// content is left out and listed (Omitted), not a failed stop.
-	artifact.Workspace, err = workspace.CaptureStopped(ctx, repository, selectedIgnored, maxBytes-int64(native.Size()))
-	if errors.Is(err, workspace.ErrByteLimit) {
-		// The workspace with the conversation exceeds the bound.
-		return nil, Metadata{}, RefuseState(err)
-	}
+	artifact.Workspace, err = captureFiles(ctx, repository, selectedIgnored, maxBytes-int64(native.Size()), scratch)
 	if err != nil {
 		return nil, Metadata{}, err
 	}
@@ -101,12 +98,23 @@ func (a nativeArtifact) encode(maxBytes int64) ([]byte, Metadata, error) {
 
 // CaptureFiles captures only a fenced visit's Git workspace, for a visit whose
 // conversation cannot be kept or that had none.
-func CaptureFiles(ctx context.Context, repository string, selectedIgnored []string, maxBytes int64) ([]byte, error) {
-	data, err := workspace.CaptureStopped(ctx, repository, selectedIgnored, maxBytes)
-	if errors.Is(err, workspace.ErrByteLimit) {
-		return nil, RefuseState(err)
+func CaptureFiles(ctx context.Context, repository string, selectedIgnored []string, maxBytes int64, scratch ...string) ([]byte, error) {
+	return captureFiles(ctx, repository, selectedIgnored, maxBytes, scratch)
+}
+
+func captureFiles(ctx context.Context, repository string, selectedIgnored []string, maxBytes int64, scratch []string) ([]byte, error) {
+	data, err := workspace.CaptureStopped(ctx, repository, selectedIgnored, maxBytes, scratch...)
+	return data, refuseFiles(err)
+}
+
+// refuseFiles refuses a workspace that exceeds the bound, or whose Git history
+// the visit left no room to copy. Nothing writes any more, so a retry would find
+// the same.
+func refuseFiles(err error) error {
+	if errors.Is(err, workspace.ErrByteLimit) || errors.Is(err, workspace.ErrNoRoom) {
+		return RefuseState(err)
 	}
-	return data, err
+	return err
 }
 
 // WithFiles returns the checkpoint data with its workspace replaced by files:

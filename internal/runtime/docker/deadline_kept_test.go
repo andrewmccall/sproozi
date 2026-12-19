@@ -142,6 +142,7 @@ func TestEveryEndingIsToldAsItIs(t *testing.T) {
 		func(t *testing.T, s *interrupted.Sandbox, e interrupted.Ending) session.Stopped {
 			v := newDeadlineVisitIn(t, s, e.First, e.Report())
 			v.p.now = func() time.Time { return v.l.Deadline.Add(e.Past) }
+			v.f.noRoom = s.NoSpace // a check would hold the stop
 			if e.Crash {
 				v.crash(t)
 			}

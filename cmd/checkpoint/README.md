@@ -104,18 +104,20 @@ Each capture command says why it failed with its exit code, defined in
 | Code | Meaning |
 | --- | --- |
 | 0 | The artifact is on stdout, including when it left working-tree entries out. |
-| 65 | The stopped state was refused: it is a property of the fenced bytes, so capturing again fails the same way. The conversation file has no completed turn, names another conversation, is not a plain file, is absent, or cannot be read because of its own permissions; a native directory fails the safety checks; the state exceeds `--max-bytes`; or the continuity check against `--instruction-digest` fails. |
+| 65 | The stopped state was refused: it is a property of the fenced bytes, so capturing again fails the same way. The conversation file has no completed turn, names another conversation, is not a plain file, is absent, or cannot be read because of its own permissions; a native directory fails the safety checks; the state exceeds `--max-bytes`; neither `/tmp` nor the volume has room for a copy of Git's objects; or the continuity check against `--instruction-digest` fails. |
 | 74 | The capture could not be carried out: an I/O error from the volume, a Git failure, anything else. Repeating it may succeed. |
 
 `check-stopped` takes the same flags and `--most-bytes`, the highest limit a
 person can set. It runs beside the agent and prints, as a JSON string, what
 `capture-stopped` would find: `saves`, `over_limit` (only a limit above
-`--max-bytes`, up to `--most-bytes`, saves it), `too_large` or `damaged`.
+`--max-bytes`, up to `--most-bytes`, saves it), `no_room` (neither place below has
+room for Git's objects), `too_large` or `damaged`.
 
 The helper limits its own memory use to about 256 MiB beyond what a checkpoint
 itself needs. With a 63 MiB checkpoint it peaks below 400 MB, so give it at least
-512 MiB. The capture commands copy Git's objects to the session's volume;
-`check-stopped` copies them to `/tmp`, or adds up their sizes when they don't fit.
+512 MiB. The capture commands copy Git's objects to `/tmp`, or to the session's
+volume when they don't fit. `check-stopped` chooses the same place, but only adds up
+their sizes when that is the volume, which the running agent can write to.
 
 Every other command exits 1 on any failure, as every command of a helper
 older than these codes does. The reason is on stderr either way, after the

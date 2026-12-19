@@ -14,12 +14,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 const (
@@ -95,7 +95,7 @@ type Sandbox struct {
 	texts    map[[sha256.Size]byte]string
 	// Older: the helper predates the interrupted and files-only captures.
 	Older bool
-	// NoSpace: there is room to capture the files, but not the conversation too.
+	// NoSpace: no capture has room for its copy of Git's objects.
 	NoSpace bool
 	// Operations are the captures asked for.
 	Operations []string
@@ -195,8 +195,8 @@ func (s *Sandbox) capture(ctx context.Context, args []string) ([]byte, error) {
 		return ""
 	}
 	switch {
-	case s.NoSpace && args[0] != "capture-files":
-		return nil, checkpoint.RefuseState(syscall.ENOSPC)
+	case s.NoSpace:
+		return nil, checkpoint.RefuseState(workspace.ErrNoRoom)
 	case args[0] == "capture-stopped":
 	case s.Older:
 		return nil, ErrOlder

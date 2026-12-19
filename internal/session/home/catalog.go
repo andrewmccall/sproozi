@@ -639,7 +639,10 @@ func (s *Service) checkpointInfo(stopped session.Stopped) (*checkpoint.Metadata,
 	data := stopped.Checkpoint
 	if data == nil {
 		var err error
-		if data, err = s.catalogArtifact(stopped.CheckpointDigest); err != nil {
+		if data, err = s.catalogArtifact(stopped.CheckpointDigest); errors.Is(err, privatefs.ErrTooLarge) {
+			return nil, nil, fmt.Errorf("a saved session is larger than local.maxCheckpointBytes, %d bytes; "+
+				"set it back to the earlier value: %w", s.config.Local.MaxCheckpointBytes, err)
+		} else if err != nil {
 			return nil, nil, err
 		}
 	}

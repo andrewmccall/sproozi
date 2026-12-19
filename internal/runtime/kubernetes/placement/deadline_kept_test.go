@@ -73,6 +73,7 @@ func reachDeadline(t *testing.T, s *interrupted.Sandbox, first bool, past time.D
 		}
 		return data, nil
 	}
+	e.noRoom = s.NoSpace // a check would hold the stop
 	endNative(t, p, kube, l, 137)
 	if report != "" {
 		e.logs = []byte(harness.NativeExitReportPrefix + report + "\n")

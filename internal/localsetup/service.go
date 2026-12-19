@@ -35,7 +35,8 @@ type ServiceStatus struct {
 	// RestartPending says why the running service still uses earlier
 	// settings, until it restarts.
 	RestartPending string `json:"restartPending,omitempty"`
-	// Error is a problem reaching the service other than its not running.
+	// Error is why the service could not list its sessions, when it answered
+	// (Running), or else a problem reaching it other than its not running.
 	Error string `json:"error,omitempty"`
 	// Proxy is the running service's outgoing proxy, by scheme, host and
 	// port only, from the environment of the command that started it.
@@ -60,7 +61,9 @@ func ServiceState(ctx context.Context, l Layout, c home.Config) ServiceStatus {
 		if !errors.Is(err, home.ErrControlUnavailable) {
 			status.Error = err.Error()
 		}
-		return status
+		if response.PID == 0 {
+			return status
+		}
 	}
 	status.Running = true
 	status.PID = cmp.Or(response.PID, readPID(l))
@@ -84,11 +87,24 @@ func running(phase string) bool {
 	return true
 }
 
+// notReady is why a service that has the control socket can't be used, or nil.
+func (s ServiceStatus) notReady() error {
+	if s.Error == "" {
+		return nil
+	}
+	if !s.Running {
+		return fail("service", fmt.Errorf("a service has the control socket %s but does not answer: %s", s.Socket, s.Error),
+			"try again in a minute; if it still does not answer, end its process, sproozi service run")
+	}
+	return fail("service", fmt.Errorf("the service (process %d) runs but cannot list its sessions: %s", s.PID, s.Error),
+		"fix that, then run sproozi service stop --leave-running and sproozi service start")
+}
+
 // StartService runs `sproozi service run` detached from the terminal, appending to
 // the private log, then waits until the control socket answers.
 func StartService(ctx context.Context, l Layout, c home.Config, executable string, timeout time.Duration) (ServiceStatus, error) {
-	if status := ServiceState(ctx, l, c); status.Running {
-		return status, nil
+	if status := ServiceState(ctx, l, c); status.Running || status.Error != "" {
+		return status, status.notReady()
 	}
 	if err := privatefs.EnsureDir(l.Logs()); err != nil {
 		return ServiceStatus{}, err
@@ -123,8 +139,9 @@ func StartService(ctx context.Context, l Layout, c home.Config, executable strin
 	go func() { exited <- cmd.Wait() }()
 	deadline := time.Now().Add(timeout)
 	for {
-		if status := ServiceState(ctx, l, c); status.Running {
-			return status, nil
+		status := ServiceState(ctx, l, c)
+		if status.Running {
+			return status, status.notReady()
 		}
 		select {
 		case err := <-exited:
@@ -134,7 +151,7 @@ func StartService(ctx context.Context, l Layout, c home.Config, executable strin
 		case <-time.After(200 * time.Millisecond):
 		}
 		if time.Now().After(deadline) {
-			return ServiceStatus{}, fail("service", errors.New("the service did not become ready"), "read "+l.ServiceLog())
+			return ServiceStatus{}, fail("service", errors.New(strings.TrimSuffix("the service did not become ready: "+status.Error, ": ")), "read "+l.ServiceLog())
 		}
 	}
 }
@@ -145,7 +162,11 @@ func StartService(ctx context.Context, l Layout, c home.Config, executable strin
 func StopService(ctx context.Context, l Layout, c home.Config, leaveRunning bool, timeout time.Duration) (ServiceStatus, error) {
 	status := ServiceState(ctx, l, c)
 	if !status.Running {
-		return status, nil
+		return status, status.notReady()
+	}
+	if status.Error != "" && !leaveRunning {
+		return status, fail("service", fmt.Errorf("the service can't say which sessions are active: %s", status.Error),
+			"pass --leave-running to keep any running without the service")
 	}
 	if len(status.Active) > 0 && !leaveRunning {
 		return status, fail("service", fmt.Errorf("%d session(s) are active: %s", len(status.Active), strings.Join(status.Active, ", ")),
@@ -162,9 +183,9 @@ func StopService(ctx context.Context, l Layout, c home.Config, leaveRunning bool
 	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if after := ServiceState(ctx, l, c); !after.Running {
+		if after := ServiceState(ctx, l, c); !after.Running && after.Error == "" {
 			_ = os.Remove(l.ServicePID())
-			after.PID, after.Error = 0, ""
+			after.PID = 0
 			return after, nil
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -218,8 +239,8 @@ func (e *SessionsActiveError) Error() string {
 // sessions; it reports that the restart is still needed instead.
 func RestartIdle(ctx context.Context, l Layout, c home.Config, executable string) (bool, error) {
 	status := ServiceState(ctx, l, c)
-	if !status.Running {
-		return false, nil
+	if !status.Running || status.Error != "" {
+		return false, status.notReady()
 	}
 	if len(status.Active) > 0 {
 		active := &SessionsActiveError{Count: len(status.Active)}

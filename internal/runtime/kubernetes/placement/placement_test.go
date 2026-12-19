@@ -300,6 +300,8 @@ type protocolExecutor struct {
 	// needs is how large a checkpoint of the visit's work is, 0 for one that
 	// any limit saves.
 	needs int64
+	// noRoom says that the session's volume is full.
+	noRoom bool
 	// finishOutcome, when set, carries out finish in place of the helper
 	// ending with code 0 and the exec reporting success: it changes the Pod
 	// as the helper's end would and returns what the exec reports.
@@ -347,6 +349,8 @@ func (e *protocolExecutor) fit(args []string) checkpoint.Fit {
 		return n
 	}
 	switch {
+	case e.noRoom:
+		return checkpoint.FitNoRoom
 	case e.needs <= limit("--max-bytes"):
 		return checkpoint.FitSaves
 	case e.needs <= limit("--most-bytes"):

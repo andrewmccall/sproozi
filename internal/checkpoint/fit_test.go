@@ -43,8 +43,7 @@ func TestCheckAgreesWithTheCapture(t *testing.T) {
 					}
 				}
 				// What stands in for it without room for Git's objects.
-				if !s.needsMore(t.Context(), size/2, 64<<20) || s.needsMore(t.Context(), 2*size+1<<20, 64<<20) ||
-					s.needsMore(t.Context(), size/4, size/2) {
+				if tooLarge(s.estimate(t.Context(), 0, 2*size+1<<20)) || large == "workspace" && !tooLarge(s.estimate(t.Context(), 0, size/2)) {
 					t.Error("measured another size")
 				}
 			})

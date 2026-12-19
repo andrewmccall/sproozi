@@ -113,9 +113,9 @@ func TestStopKeepsOverEveryInput(t *testing.T) {
 }
 
 // A stop waits before it ends the harness only when a person can save the work
-// by raising the limit. A check that fails, or that the sandbox makes last,
+// by raising the limit or making room. A check that fails, or that the sandbox makes last,
 // never holds it, and neither does a task.
-func TestHoldOverLimit(t *testing.T) {
+func TestHoldUntilItSaves(t *testing.T) {
 	t.Parallel()
 	answers := func(fit checkpoint.Fit, err error) func(context.Context) (checkpoint.Fit, error) {
 		return func(context.Context) (checkpoint.Fit, error) { return fit, err }
@@ -123,25 +123,27 @@ func TestHoldOverLimit(t *testing.T) {
 	for name, tc := range map[string]struct {
 		task  string
 		check func(context.Context) (checkpoint.Fit, error)
-		holds bool
+		waits string
 	}{
-		"fits":                  {"", answers(checkpoint.FitSaves, nil), false},
-		"a higher limit saves":  {"", answers(checkpoint.FitOverLimit, nil), true},
-		"a task over the limit": {"do it", answers(checkpoint.FitOverLimit, nil), false},
-		"no limit saves":        {"", answers(checkpoint.FitTooLarge, nil), false},
-		"damaged":               {"", answers(checkpoint.FitDamaged, nil), false},
-		"the check failed":      {"", answers("", errors.New("older helper")), false},
+		"fits":                  {"", answers(checkpoint.FitSaves, nil), ""},
+		"a higher limit saves":  {"", answers(checkpoint.FitOverLimit, nil), "a higher limit"},
+		"more room saves":       {"", answers(checkpoint.FitNoRoom, nil), "room"},
+		"a task without room":   {"do it", answers(checkpoint.FitNoRoom, nil), ""},
+		"a task over the limit": {"do it", answers(checkpoint.FitOverLimit, nil), ""},
+		"no limit saves":        {"", answers(checkpoint.FitTooLarge, nil), ""},
+		"damaged":               {"", answers(checkpoint.FitDamaged, nil), ""},
+		"the check failed":      {"", answers("", errors.New("older helper")), ""},
 		"the check never ends": {"", func(ctx context.Context) (checkpoint.Fit, error) {
 			<-ctx.Done()
 			return checkpoint.FitOverLimit, ctx.Err()
-		}, false},
+		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				err := HoldOverLimit(t.Context(), Launch{Task: tc.task}, "a higher limit", tc.check)
+				err := HoldUntilItSaves(t.Context(), Launch{Task: tc.task}, Remedies{Limit: "a higher limit", Room: "room"}, tc.check)
 				pending, held := errors.AsType[*harness.NativeTurnPending](err)
-				if held != tc.holds || !held && err != nil || held && pending.Waiting != "a higher limit" {
-					t.Fatalf("got %v, want held %v", err, tc.holds)
+				if held != (tc.waits != "") || !held && err != nil || held && pending.Waiting != tc.waits {
+					t.Fatalf("got %v, want %q", err, tc.waits)
 				}
 			})
 		})

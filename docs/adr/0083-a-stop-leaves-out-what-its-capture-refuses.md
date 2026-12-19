@@ -107,6 +107,7 @@ before it asks the agent to quit, the placement runs the helper's
 | --- | --- | --- |
 | `saves` | A capture would save it. | Goes on. |
 | `over_limit` | Only a higher limit, up to 64 MiB, would save it. | Waits, with the agent running, and says which setting to raise. The next stop under the higher limit saves the work. |
+| `no_room` | The capture would have no room for its copy of Git's objects. | Waits, with the agent running, and says where to delete files. The next stop saves the work. |
 | `too_large` | No limit a person can set would save it. | Goes on, and reports the loss. |
 | `damaged` | The conversation does not validate. | Goes on, and reports the loss. |
 
@@ -116,17 +117,26 @@ helper, the stop goes on without it. A task has nobody to raise a limit, and a
 deadline holds nothing, so neither waits. The answer is a forecast; the capture
 of the fenced state decides.
 
-The check runs beside the agent, so its copy of Git's objects stays in the
-helper's own 16 MiB `/tmp`, where the agent can't change it. When they don't fit
-it adds up their sizes instead, which can count objects that a capture leaves
-out, so it can ask for a higher limit that the work didn't need. The capture
-makes its copy on the session's volume, because the agent is gone by then;
-before 2026-12-19 a history over 16 MiB failed every capture.
+A capture copies Git's objects to the helper's own 16 MiB `/tmp`, or, when they
+don't fit there, to the session's volume, where the agent is gone by then. Before
+2026-12-19 it used only `/tmp`, so a history over 16 MiB failed every capture.
+The check chooses with the same code (`workspace.ScratchFor`), so it knows before
+the agent ends that neither has room. A capture that still finds no room, because
+something filled it since, is refused: the session ends and reports the loss. No
+later try could end otherwise, because nothing writes any more.
+
+The check runs beside the agent, which could change a copy on the volume. So when
+the capture would use the volume, the check copies nothing and adds up the
+objects' sizes. That can count objects that a capture leaves out, so it can ask
+for a higher limit that the work didn't need.
 
 For the hold to have a way out, the Docker placement opens with a higher
 `maxCheckpointBytes`, or another `retainedBytes`, while visits made under the
 earlier ones exist: no container was made with either. Every other setting stays
-bound to them, and so does a lower limit.
+bound to them. So does a checkpoint limit below the last one in effect, because a
+checkpoint made under that one could not be read; the placement records it in
+`storage-limits` beside its `config.json`. For `no_room` the way out is the
+person's own access to the agent's container, as the terminal's input is paused.
 
 A helper that the kernel kills during a capture, as when it runs out of memory,
 is tried once more. If it is killed again the state counts as refused, because a
