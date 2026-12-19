@@ -207,10 +207,12 @@ var procDir = "/proc"
 // copilotSession is the session a stop keeps: the one the person has open. A
 // command such as /clear, /new or /fork opens another, which Copilot marks in
 // use by its process; a copilot the agent runs with a tool marks its own with
-// another process (copilotOwns). A fork leaves both open and goes on in the new one, so the
-// journal written last decides. A session without a prompt yet has no journal
-// and nothing to keep: the one used before it is kept. Until a journal exists
-// it is the session the visit resumed, or the one the supervisor named.
+// another process (copilotOwns). /new and /fork leave both open, and what ran
+// in the older one goes on, so the session with the person's latest prompt
+// decides, not the one written last. A session with no prompt of its own, or
+// only refused ones, has nothing to keep: the one used before it is kept. Until
+// a journal exists it is the session the visit resumed, or the one the
+// supervisor named.
 func (s *server) copilotSession() string {
 	kept, _ := s.copilotSessions()
 	return kept
@@ -220,42 +222,70 @@ func (s *server) copilotSession() string {
 // process has open: what ran in one when the person left it goes on.
 func (s *server) copilotSessions() (kept string, others []string) {
 	s.mu.Lock()
-	named, native := cmp.Or(s.config.ThreadID, s.launchID), s.native
+	named, native, maxBytes := cmp.Or(s.config.ThreadID, s.launchID), s.native, s.config.RolloutMaxBytes
+	wasOpen := s.copilotOpen
 	s.mu.Unlock()
 	entries, err := os.ReadDir(filepath.Join(copilotHome, "session-state"))
 	if err != nil || native == nil {
 		return named, nil
 	}
+	exited := false
+	select {
+	case <-native.Done():
+		// Its marks are gone, and it wrote to every session it had open.
+		exited = true
+	default:
+	}
 	type session struct {
-		id      string
-		open    bool
-		written time.Time
+		id             string
+		open, prompted bool
+		at, written    time.Time
 	}
 	var sessions []session
+	open := map[string]bool{}
 	for _, entry := range entries {
 		written, err := copilotJournalWritten(entry.Name())
 		if err != nil {
 			continue
 		}
-		sessions = append(sessions, session{entry.Name(), s.copilotOwns(entry.Name(), native.PID()), written})
+		one := session{id: entry.Name(), open: wasOpen[entry.Name()], written: written}
+		if !exited {
+			one.open = copilotOwns(one.id, native.PID())
+		}
+		if one.open {
+			open[one.id] = true
+		}
+		if state, err := harness.ReadCopilotState(copilotHome, one.id, maxBytes); err == nil {
+			one.at, one.prompted = harness.CopilotPrompted(state, maxBytes)
+		}
+		sessions = append(sessions, one)
+	}
+	if !exited {
+		s.mu.Lock()
+		s.copilotOpen = open
+		s.mu.Unlock()
 	}
 	if len(sessions) == 0 {
 		return named, nil
 	}
-	kept = slices.MaxFunc(sessions, func(a, b session) int {
-		if a.open != b.open {
-			if a.open {
-				return 1
-			}
-			return -1
-		}
-		if order := a.written.Compare(b.written); order != 0 || a.id == b.id {
-			return order
-		}
-		if a.id == named {
+	first := func(a, b bool) int {
+		switch {
+		case a == b:
+			return 0
+		case a:
 			return 1
 		}
 		return -1
+	}
+	kept = slices.MaxFunc(sessions, func(a, b session) int {
+		order := cmp.Or(first(a.open && a.prompted, b.open && b.prompted), first(a.prompted, b.prompted))
+		// Of sessions let go before the stop, one may be a copilot's that the
+		// agent ran in the last turn: it has the later prompt, but was written
+		// before that turn ended.
+		if a.open && b.open || exited {
+			order = cmp.Or(order, a.at.Compare(b.at))
+		}
+		return cmp.Or(order, a.written.Compare(b.written), first(a.id == named, b.id == named))
 	}).id
 	for _, other := range sessions {
 		if other.open && other.id != kept {
@@ -267,27 +297,14 @@ func (s *server) copilotSessions() (kept string, others []string) {
 
 // copilotOwns reports a session marked in use by the supervised Copilot: by the
 // process launched, or by its child, as the installed copilot is a launcher
-// that runs the client. That child is remembered, for when it has exited. A
-// copilot that the agent runs descends from the client and a shell.
-func (s *server) copilotOwns(session string, launched int) bool {
+// that runs the client. A copilot that the agent runs descends from the client
+// and a shell.
+func copilotOwns(session string, launched int) bool {
 	locks, _ := filepath.Glob(filepath.Join(copilotHome, "session-state", session, "inuse.*.lock"))
-	for _, lock := range locks {
+	return slices.ContainsFunc(locks, func(lock string) bool {
 		pid, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(lock), "inuse."), ".lock"))
-		if err != nil {
-			continue
-		}
-		child := parentOf(pid) == launched
-		s.mu.Lock()
-		if child {
-			s.copilotPID = pid
-		}
-		owned := pid == launched || pid == s.copilotPID
-		s.mu.Unlock()
-		if owned {
-			return true
-		}
-	}
-	return false
+		return err == nil && (pid == launched || parentOf(pid) == launched)
+	})
 }
 
 // parentOf is the process that started pid, or 0 when that is not known.

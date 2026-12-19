@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -296,25 +299,13 @@ func TestStockClientsAreNotStoppedDuringAShellCommand(t *testing.T) {
 					waitQuiet(t, v.s.native)
 					v.press(part)
 				}
-				sleeps := func() bool {
-					names, _ := filepath.Glob("/proc/[0-9]*/cmdline")
-					return slices.ContainsFunc(names, func(name string) bool {
-						line, _ := os.ReadFile(name)
-						return string(line) == "sleep\x00600\x00"
-					})
-				}
+				sleeps := func() bool { return sleeping("600") }
 				if !testutil.Eventually(20*time.Second, sleeps) {
 					t.Fatal("the shell command did not start")
 				}
 				if command != "" {
 					// Its clock keeps the terminal from going quiet.
-					v.press(pasted(command))
-					if !testutil.Eventually(20*time.Second, func() bool {
-						return strings.Contains(string(v.s.native.Tail(16<<10)), command)
-					}) {
-						t.Fatalf("%s was not drawn", command)
-					}
-					v.press("\r")
+					v.submitDrawn(t, command)
 				}
 				if name == "claude" && command != "" && command != "/clear" && !testutil.Eventually(20*time.Second, func() bool {
 					record, _, _ := v.s.claudeStatus()
@@ -332,4 +323,161 @@ func TestStockClientsAreNotStoppedDuringAShellCommand(t *testing.T) {
 			})
 		}
 	}
+}
+
+// submitDrawn submits text once the client has drawn it. Work in progress keeps some
+// clients' terminals from going quiet.
+func (v stockVisit) submitDrawn(t *testing.T, text string) {
+	t.Helper()
+	word, _, _ := strings.Cut(text, " ")
+	v.press(pasted(text))
+	if !testutil.Eventually(20*time.Second, func() bool {
+		return strings.Contains(string(v.s.native.Tail(16<<10)), word)
+	}) {
+		t.Fatalf("%s was not drawn", text)
+	}
+	v.press("\r")
+}
+
+// sleeping reports whether a command "sleep seconds" runs.
+func sleeping(seconds string) bool {
+	names, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	return slices.ContainsFunc(names, func(name string) bool {
+		line, _ := os.ReadFile(name)
+		return string(line) == "sleep\x00"+seconds+"\x00"
+	})
+}
+
+// What a person started in one Copilot session can end after they were answered
+// in the next. The stop then keeps the session they prompted last, although the
+// other was written last.
+func TestStockClientsKeepTheSessionPromptedLast(t *testing.T) {
+	boundQuiesce(t, 45*time.Second)
+	for _, command := range []string{"/new", "/fork"} {
+		for _, run := range []copilotRun{byTool, byShell, byAutopilot} {
+			t.Run(fmt.Sprintf("copilot%s/%s", command, run), func(t *testing.T) {
+				c, v := stockCopilotSleeping(t, testutil.PrivateDir(t), "12", run)
+				left := v.s.copilotSession()
+				v.submitDrawn(t, command)
+				if !testutil.Eventually(20*time.Second, func() bool {
+					opened, _ := filepath.Glob(filepath.Join(v.home, "session-state", "*", "inuse.*.lock"))
+					return len(opened) == 2
+				}) {
+					t.Fatalf("%s opened no session", command)
+				}
+				v.submitDrawn(t, stockThirdPrompt)
+				if !testutil.Eventually(60*time.Second, func() bool {
+					return v.s.copilotSession() != left && c.ended(v.s) == nil
+				}) {
+					t.Fatal("the prompt in the new session was not answered")
+				}
+				ended := func() bool {
+					state, err := harness.ReadCopilotState(copilotHome, left, 8<<20)
+					return err == nil && harness.CopilotIdle(state, 8<<20) && !sleeping("12") &&
+						(run != byAutopilot || bytes.Contains(state.Events, []byte(`"isAutopilotContinuation":true`)))
+				}
+				if !testutil.Eventually(40*time.Second, ended) {
+					t.Fatal("the command left running did not end")
+				}
+				r := stopAsked(v.s)
+				if r.State != harness.NativeStopped || r.Error != "" || r.ThreadID == left {
+					t.Fatalf("stop: %+v, after leaving %s", r, left)
+				}
+				state, err := c.capture(v.home, r.ThreadID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if turn, err := state.FinalTurn(8 << 20); err != nil || turn != r.TurnID {
+					t.Fatalf("captured turn %q, %v; the stop reported %q", turn, err, r.TurnID)
+				}
+			})
+		}
+	}
+}
+
+// A Copilot that died during a turn or a "!" command records no end of it. Once
+// its session is reopened and prompted, the stop doesn't wait for what died.
+func TestStockClientsStopAfterACrash(t *testing.T) {
+	boundQuiesce(t, 45*time.Second)
+	for _, run := range []copilotRun{byTool, byShell} {
+		t.Run(fmt.Sprintf("copilot/%s", run), func(t *testing.T) {
+			home := testutil.PrivateDir(t)
+			c, v := stockCopilotSleeping(t, home, "600", run)
+			id := v.s.copilotSession()
+			if err := syscall.Kill(-v.s.native.PID(), syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			<-v.s.native.Done()
+			reopened := c.visit(t, home, id)
+			c.turnOver(t, reopened, stockThirdPrompt)
+			if r := stopAsked(reopened.s); r.State != harness.NativeStopped || r.Error != "" || r.ThreadID != id {
+				t.Fatalf("stop: %+v, want %s", r, id)
+			}
+		})
+	}
+}
+
+// copilotRun is how Copilot comes to run a command: with a tool, as a person's
+// "!" command, or with a tool in Autopilot, where Copilot then prompts itself.
+type copilotRun string
+
+const (
+	byTool      copilotRun = "tool"
+	byShell     copilotRun = "shell"
+	byAutopilot copilotRun = "autopilot"
+)
+
+// copilotNextMode, Shift-Tab, goes from Interactive to Plan, to Autopilot and
+// back to Interactive.
+const copilotNextMode = "\x1b[Z"
+
+// stockCopilotSleeping starts Copilot in home and has it run "sleep seconds"
+// after a first turn.
+func stockCopilotSleeping(t *testing.T, home, seconds string, run copilotRun) (stockSession, stockVisit) {
+	t.Helper()
+	client := stockClients(t)["copilot"]
+	binary, err := exec.LookPath("copilot")
+	if err != nil {
+		t.Skip("stock Copilot not installed")
+	}
+	m := newStockModel(t, respond{tool: &stockTool{"sleep " + seconds}})
+	c := stockSession{journals: client.journal, capture: client.capture,
+		ended: func(s *server) error {
+			state, err := harness.ReadCopilotState(copilotHome, s.copilotSession(), 8<<20)
+			if err == nil {
+				_, _, err = harness.EndedCopilotTurn(state, 8<<20)
+			}
+			return err
+		},
+		visit: func(t *testing.T, home, thread string) stockVisit { return client.visit(t, binary, m, home, thread) }}
+	v := c.visit(t, home, "")
+	c.turnOver(t, v, stockFirstPrompt)
+	if run != byTool {
+		waitQuiet(t, v.s.native)
+	}
+	switch run {
+	case byShell:
+		v.press("!")
+		v.submitDrawn(t, "sleep "+seconds)
+	case byAutopilot:
+		for _, mode := range []string{"Plan", "Autopilot"} {
+			v.press(copilotNextMode)
+			if !testutil.Eventually(10*time.Second, func() bool {
+				return strings.Contains(harness.NativeExitOutput(v.s.native.Tail(2<<10), 4), mode+" ·")
+			}) {
+				t.Fatalf("Copilot did not enter %s mode", mode)
+			}
+		}
+		fallthrough
+	default:
+		v.submitDrawn(t, stockSecondPrompt)
+	}
+	if !testutil.Eventually(20*time.Second, func() bool {
+		// Copilot records it a moment after it starts.
+		state, err := harness.ReadCopilotState(copilotHome, v.s.copilotSession(), 8<<20)
+		return err == nil && !harness.CopilotIdle(state, 8<<20) && sleeping(seconds)
+	}) {
+		t.Fatal("the command did not start")
+	}
+	return c, v
 }

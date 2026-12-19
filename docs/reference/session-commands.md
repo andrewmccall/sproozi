@@ -336,9 +336,10 @@ after its turn doesn't: it ends with the container. After `/clear` or `/new`,
 `resume` opens the new conversation and the older one isn't kept, unless the new
 one has no turn yet: then the older one is kept. After `/resume`, `/fork` or
 `/branch`, `resume` likewise opens the conversation you were in, except that
-Codex doesn't record a `/resume` until you prompt again. In Copilot, a turn or
-command still running in a session you left with `/new` or `/fork` holds the stop
-too.
+Codex and Copilot don't record a `/resume` until you prompt again: until then the
+conversation you prompted last is kept. In Copilot, a turn or command still
+running in a session you left with `/new` or `/fork` holds the stop too, and so
+does a turn in another conversation open on the same Codex.
 
 Close any dialog in Claude Code, such as the one `/model` or `/status` opens,
 before you stop. An open one hides whether a command still runs, so the stop

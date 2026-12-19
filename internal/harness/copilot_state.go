@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -219,17 +220,47 @@ func CopilotIdle(state CopilotState, maxBytes int64) bool {
 // yet, or every prompt ended on an error or abort before any turn completed.
 // A journal that doesn't parse is not turnless, so a stop keeps waiting for it.
 func CopilotTurnless(state CopilotState, maxBytes int64) bool {
-	if int64(len(state.Events)) > maxBytes || len(state.Events) != 0 && !bytes.HasSuffix(state.Events, []byte{'\n'}) {
+	_, turnless := followCopilotJournal(state, maxBytes)
+	return turnless
+}
+
+// copilotPersonPrompt reports a user.message that a person sent, at once or
+// queued, from the terminal or from elsewhere. Copilot writes the same row for
+// prompts of its own: Autopilot's, a schedule's, an automation's or another
+// agent's. A source this version doesn't know counts as one of those, as
+// Copilot asks of readers.
+func copilotPersonPrompt(data journalRow) bool {
+	if data.flag("isAutopilotContinuation") || data.flag("agentAuthored") {
 		return false
 	}
-	o := newCopilotObserver()
+	source := data.text("source")
+	return source == "" || source == "user" ||
+		// A command the person gave, whose objective Autopilot then pursues.
+		strings.HasPrefix(source, "command-") || source == "autopilot-objective"
+}
+
+// CopilotPrompted reports whether a session has a conversation of its own to
+// keep, and when the person last sent it a prompt, zero if that has no date. A
+// fork without a prompt adds nothing to the session it continues.
+func CopilotPrompted(state CopilotState, maxBytes int64) (at time.Time, prompted bool) {
+	o, turnless := followCopilotJournal(state, maxBytes)
+	return o.promptedAt, o.ownPrompt && !turnless
+}
+
+// followCopilotJournal follows the turns of a journal as far as it parses.
+func followCopilotJournal(state CopilotState, maxBytes int64) (o *copilotObserver, turnless bool) {
+	o = newCopilotObserver()
+	if int64(len(state.Events)) > maxBytes {
+		return o, false
+	}
+	whole := len(state.Events) == 0 || bytes.HasSuffix(state.Events, []byte{'\n'})
 	for line := range bytes.SplitSeq(state.Events, []byte{'\n'}) {
 		if len(line) != 0 && o.accept(line, state.ThreadID) != nil {
-			return false
+			return o, false
 		}
 	}
 	o.endCopied()
-	return !o.prompted && o.idle() || !o.everCompleted && o.ended() && o.failed != ""
+	return o, whole && (!o.prompted && o.idle() || !o.everCompleted && o.ended() && o.failed != "")
 }
 
 // The journal events that end a main turn. The last two follow the first when
@@ -267,6 +298,10 @@ type copilotObserver struct {
 	began    time.Time
 	copying  bool
 	copiedID string
+	// ownPrompt: a person's prompt came after the copied ones; promptedAt is
+	// the date of the last such one.
+	ownPrompt  bool
+	promptedAt time.Time
 }
 
 func newCopilotObserver() *copilotObserver {
@@ -290,9 +325,15 @@ func (o *copilotObserver) endCopied() {
 		return
 	}
 	o.copying = false
+	o.cutShort(o.copiedID)
+}
+
+// cutShort ends whatever still runs, at the event id: its process is another
+// one, or has gone.
+func (o *copilotObserver) cutShort(id string) {
 	clear(o.tools)
 	if !o.idle() {
-		o.open, o.answered, o.completed, o.failed = false, false, "", o.copiedID
+		o.open, o.answered, o.completed, o.failed = false, false, "", id
 	}
 }
 
@@ -324,6 +365,11 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 	case "tool.execution_complete":
 		delete(o.tools, data.text("toolCallId"))
 		return nil
+	case "session.resume":
+		// A new process opened the session. Copilot records no end for a "!"
+		// command or a model turn that the one before it left running.
+		o.cutShort(row.text("id"))
+		return nil
 	}
 	if data.text("parentToolCallId") != "" {
 		// A subagent's messages are not the conversation's.
@@ -332,6 +378,10 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 	switch kind {
 	case "user.message":
 		o.prompted, o.answered, o.completed, o.failed = true, false, "", ""
+		if !o.copying && copilotPersonPrompt(data) {
+			o.ownPrompt = true
+			o.promptedAt, _ = time.Parse(time.RFC3339, row.text("timestamp"))
+		}
 	case "assistant.turn_start":
 		o.open, o.completed, o.failed = true, "", ""
 	case "assistant.message":
