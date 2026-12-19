@@ -162,11 +162,14 @@ func validateQuery(q url.Values, op *Operation) error {
 			return fmt.Errorf("kubernetes: unsupported query parameter %q", key)
 		}
 	}
-	if v := q.Get("watch"); v != "" {
-		if v != "true" && v != "1" && v != "false" && v != "0" {
+	if q.Has("watch") {
+		switch q.Get("watch") {
+		case "true", "1", "": // The API server reads a bare watch as true.
+			op.Watch = true
+		case "false", "0":
+		default:
 			return fmt.Errorf("kubernetes: invalid watch")
 		}
-		op.Watch = v == "true" || v == "1"
 	}
 	if v := q.Get("timeoutSeconds"); v != "" {
 		n, err := strconv.Atoi(v)

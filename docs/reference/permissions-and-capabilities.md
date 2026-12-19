@@ -35,10 +35,14 @@ Query parameters are bounded:
 
 | Parameter | Allowed | Denial body (HTTP 403) |
 | --- | --- | --- |
+| `watch` | `true`, `1` or no value for a watch, `false` or `0` for a list, as the API server reads them | `kubernetes request denied` |
 | `timeoutSeconds`, for example on a watch | 1 to 300 | `kubernetes request denied: timeoutSeconds must be an integer from 1 to 300` |
 | `limit` on a list | 1 to 5000 | `kubernetes request denied: limit must be an integer from 1 to 5000` |
 | `continue` | at most 2048 characters | `kubernetes request denied` |
 | `labelSelector`, `fieldSelector` | at most 2048 characters each | `kubernetes request denied` |
+
+A parameter given twice, and any parameter the gateway does not know, such as
+`follow` or `dryRun`, is denied.
 
 Named watches are not permitted; watch a collection with a field selector
 instead.
