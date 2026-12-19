@@ -99,3 +99,16 @@ func TestConfigMaxDurationIsOptional(t *testing.T) {
 		t.Fatalf("omitted maxDuration = %v, %v", d, err)
 	}
 }
+
+func TestConfigAccountAccessDefaultsToAllowed(t *testing.T) {
+	t.Parallel()
+	for value, off := range map[string]bool{"": false, `,"accountAccess":true`: false, `,"accountAccess":false`: true} {
+		c, err := readTestConfig(t, value)
+		if err != nil || (c.AccountAccess != nil && !*c.AccountAccess) != off {
+			t.Errorf("%q: %v, %v", value, c.AccountAccess, err)
+		}
+	}
+	if _, err := readTestConfig(t, `,"accountAccess":"no"`); err == nil || !strings.Contains(err.Error(), "accountAccess") {
+		t.Errorf("a word instead of true or false: %v", err)
+	}
+}

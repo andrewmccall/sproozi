@@ -73,6 +73,9 @@ type Config struct {
 	// RemoteControl offers remote control to the interactive sessions of a
 	// harness that signs in itself (ADR 0098). Off by default.
 	RemoteControl bool
+	// NoAccountAccess keeps the sessions of a harness that signs in itself
+	// from using its account beyond the model (accountAccess).
+	NoAccountAccess bool
 	// Log, when set, receives a line for each stop that discards what its
 	// visit's harness did (ADR 0083).
 	Log io.Writer
@@ -357,7 +360,7 @@ func (p *Placement) registration(l session.Launch, ceilings map[api.CapabilityKi
 	if p.config.RemoteControl {
 		remoteName = l.RemoteName
 	}
-	return registry.Registration{RemoteName: remoteName, Harness: p.config.Harness, Principal: p.config.Principal, SessionID: l.ExecutionID, Epoch: l.Epoch, OperationID: l.OperationID, NativeUUID: l.ThreadID, InstructionDigest: l.InstructionDigest, OriginalDeadline: l.Deadline.UTC(), TemplateName: p.config.TemplateName, Ceilings: ceilings, Task: l.Task, CheckpointDigest: l.CheckpointDigest, IncludeIgnored: append([]string(nil), l.IncludeIgnored...), IntendedRunName: runName(l), ProfileDigest: l.ProfileDigest, Login: l.Login}
+	return registry.Registration{RemoteName: remoteName, NoAccountAccess: p.config.NoAccountAccess, Harness: p.config.Harness, Principal: p.config.Principal, SessionID: l.ExecutionID, Epoch: l.Epoch, OperationID: l.OperationID, NativeUUID: l.ThreadID, InstructionDigest: l.InstructionDigest, OriginalDeadline: l.Deadline.UTC(), TemplateName: p.config.TemplateName, Ceilings: ceilings, Task: l.Task, CheckpointDigest: l.CheckpointDigest, IncludeIgnored: append([]string(nil), l.IncludeIgnored...), IntendedRunName: runName(l), ProfileDigest: l.ProfileDigest, Login: l.Login}
 }
 
 // Prepare restores the launch's input inertly: the checkpoint it names, or,

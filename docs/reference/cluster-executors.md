@@ -386,6 +386,21 @@ allows](security-hardening.md#remote-control-lets-others-prompt-the-agent).
 - The gateway's audit log has one record for each such request, with service
   `remote-control` and the method, path and status.
 
+### Account access
+
+A harness that uses a person's own sign-in can reach what they keep in that
+account, as it can outside Sproozi. To limit it to the model, the sign-in and
+remote control, set:
+
+```json
+"accountAccess": false
+```
+
+- Omitted or `true` allows it.
+- Restart the executor to apply the change. Sessions that already run keep the
+  setting they started with; stop and resume them to change it.
+- It has no effect on a harness whose key or token the gateway holds.
+
 ### Retention
 
 `retainedBytes` bounds what the executor keeps under `directory/work` and

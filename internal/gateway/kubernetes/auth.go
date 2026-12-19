@@ -437,6 +437,14 @@ func (a *Authenticator) Remote(ctx context.Context, grant *gateway.ExecutionGran
 	return modelgateway.RemoteNone
 }
 
+// Account reports whether the managed session that holds grant may use the
+// account its harness signed in to beyond the model. A run that isn't a
+// managed session has nobody's account to act for.
+func (a *Authenticator) Account(ctx context.Context, grant *gateway.ExecutionGrant) bool {
+	return grant != nil && grant.Managed && grant.Execution.Backend == gateway.BackendKubernetes &&
+		registry.AccountAccess(ctx, a.live, grant.Execution.Namespace, grant.Execution.Name, grant.Execution.UID)
+}
+
 // requireSandboxPod checks that the token's Pod is the run's sandbox Pod and
 // has not ended. Authentication and every live revalidation use it, so an open
 // session keeps the run's authority only while its Pod does. The Pod is read

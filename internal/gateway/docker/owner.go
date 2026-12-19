@@ -155,6 +155,9 @@ type Config struct {
 	Policy             gateway.PolicySnapshot
 	Template           gateway.TemplateSnapshot
 	NativeCapabilities []api.CapabilityKind
+	// NoAccountAccess refuses every session the requests for what the person
+	// keeps in the account that its harness signed in to (accountAccess).
+	NoAccountAccess bool
 }
 
 // Owner retains one private registry writer and fixed administrator snapshots.
@@ -169,6 +172,7 @@ type Owner struct {
 	profileDigest      string
 	instructionDigest  string
 	nativeCapabilities []api.CapabilityKind
+	noAccountAccess    bool
 	// now is the clock deadlines are checked against.
 	now func() time.Time
 }
@@ -222,7 +226,7 @@ func Open(config Config) (*Owner, error) {
 		return nil, err
 	}
 	return &Owner{files: files, ledger: config.Ledger, observer: config.Observer, policy: profile.Policy, template: profile.Template,
-		profileDigest: fmt.Sprintf("%x", sha256.Sum256(data)), instructionDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(profile.Template.Spec.Instructions))), nativeCapabilities: slices.Clone(config.NativeCapabilities), now: time.Now}, nil
+		profileDigest: fmt.Sprintf("%x", sha256.Sum256(data)), instructionDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(profile.Template.Spec.Instructions))), nativeCapabilities: slices.Clone(config.NativeCapabilities), noAccountAccess: config.NoAccountAccess, now: time.Now}, nil
 }
 
 func (o *Owner) Close() error { o.mu.Lock(); defer o.mu.Unlock(); return o.files.close() }
@@ -583,6 +587,17 @@ func (o *Owner) Remote(_ context.Context, grant *gateway.ExecutionGrant) modelga
 		return modelgateway.RemoteOn
 	}
 	return modelgateway.RemoteOffered
+}
+
+// Account reports whether the active visit that holds grant may use the
+// account its harness signed in to beyond the model.
+func (o *Owner) Account(_ context.Context, grant *gateway.ExecutionGrant) bool {
+	if o.noAccountAccess || grant == nil || grant.Execution.Backend != gateway.BackendDocker ||
+		!identifier.MatchString(grant.Execution.Name) {
+		return false
+	}
+	r, err := o.activeRecord(grant.Execution.Name)
+	return err == nil && r.Incarnation.ResourceUID == grant.Execution.UID
 }
 
 func (o *Owner) grant(r record) *gateway.ExecutionGrant {

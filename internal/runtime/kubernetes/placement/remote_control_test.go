@@ -113,3 +113,18 @@ func TestSwitchingOffWithoutAPodClosesTheGateway(t *testing.T) {
 		t.Fatalf("off: %+v %v", status, err)
 	}
 }
+
+// An executor passes its setting to the gateway with each registration.
+func TestAccountAccessIsRegistered(t *testing.T) {
+	t.Parallel()
+	for _, off := range []bool{false, true} {
+		p, _, _, l, data := setupKind(t, harness.NativeClaude)
+		p.config.NoAccountAccess = off
+		if _, err := p.Prepare(t.Context(), l, data); err != nil {
+			t.Fatal(err)
+		}
+		if _, r, err := p.retained(t.Context(), l); err != nil || r.NoAccountAccess != off {
+			t.Fatalf("turned off %v: registered %v, %v", off, r.NoAccountAccess, err)
+		}
+	}
+}

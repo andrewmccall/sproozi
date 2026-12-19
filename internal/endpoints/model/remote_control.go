@@ -41,6 +41,12 @@ type RemoteRoute struct {
 	// whether the account has remote control. It is served to every visit
 	// that can have it switched on, before anyone does.
 	Start bool
+	// Ordinary marks a request that the harness also makes in a session
+	// without remote control. It needs no switch.
+	Ordinary bool
+	// Account marks a request for what the person keeps in their account. It
+	// is also refused while the accountAccess setting is off.
+	Account bool
 	// Body checks the body and returns what is sent; without it, none is.
 	Body remoteShape
 }
@@ -102,6 +108,7 @@ var claudeRemoteRoutes = []RemoteRoute{
 type RemoteControl struct {
 	Next        http.Handler
 	Access      func(context.Context, *gateway.ExecutionGrant) RemoteAccess
+	Account     func(context.Context, *gateway.ExecutionGrant) bool
 	Routes      []RemoteRoute
 	UpstreamURL string
 	HTTPClient  *http.Client
@@ -128,10 +135,14 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route, ok := h.route(r)
 	grant, identified := gateway.IdentityFromContext(r.Context())
 	needs := RemoteOn
-	if route.Start {
+	switch {
+	case route.Ordinary:
+		needs = RemoteNone
+	case route.Start:
 		needs = RemoteOffered
 	}
-	if !ok || !identified || h.Access(r.Context(), grant) < needs {
+	if !ok || !identified || h.Access(r.Context(), grant) < needs ||
+		route.Account && (h.Account == nil || !h.Account(r.Context(), grant)) {
 		h.Next.ServeHTTP(w, r)
 		return
 	}

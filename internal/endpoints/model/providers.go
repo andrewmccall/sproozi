@@ -178,6 +178,10 @@ type RouteConfig struct {
 	// Remote reports what the execution that holds the grant may use of its
 	// harness's remote control now. Nil serves none of it.
 	Remote func(context.Context, *gateway.ExecutionGrant) RemoteAccess
+	// Account reports whether the execution that holds the grant may use the
+	// account its harness signed in to, beyond the model: the accountAccess
+	// setting. Nil allows none of it.
+	Account func(context.Context, *gateway.ExecutionGrant) bool
 }
 
 // HasAPIAuthority reports whether the provider's first model authority is an
@@ -220,7 +224,7 @@ func (p Provider) Routes(auth modelauth.Authenticator, c RouteConfig) []ServedRo
 		}
 		handler := m.New(config)
 		if forwards && c.Remote != nil && m.Authority == p.RemoteAuthority {
-			handler = &RemoteControl{Next: handler, Access: c.Remote, Routes: p.Remote, UpstreamURL: config.UpstreamURL,
+			handler = &RemoteControl{Next: handler, Access: c.Remote, Account: c.Account, Routes: p.Remote, UpstreamURL: config.UpstreamURL,
 				HTTPClient: config.HTTPClient, AuditLogger: config.AuditLogger}
 		}
 		served = append(served, ServedRoute{Authority: m.Authority, Route: route(handler, forwards)})

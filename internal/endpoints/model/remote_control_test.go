@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -376,5 +377,44 @@ func TestRemoteControlServesOnlyTheStartReadsBeforeTheSwitch(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("%d requests reached the vendor, want the two account reads", calls)
+	}
+}
+
+// What the person keeps in their account needs the accountAccess setting as
+// well as whatever else the request needs.
+func TestAccountRequestsNeedTheSetting(t *testing.T) {
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
+	defer upstream.Close()
+	routes := []model.RemoteRoute{
+		{Path: regexp.MustCompile(`^/kept$`), Methods: []string{http.MethodGet}, Account: true},
+		{Path: regexp.MustCompile(`^/always$`), Methods: []string{http.MethodGet}, Account: true, Ordinary: true}}
+	allow := func(v bool) func(context.Context, *gateway.ExecutionGrant) bool {
+		return func(context.Context, *gateway.ExecutionGrant) bool { return v }
+	}
+	for name, c := range map[string]struct {
+		account          func(context.Context, *gateway.ExecutionGrant) bool
+		access           model.RemoteAccess
+		want, ordinarily int
+	}{
+		"allowed":                {allow(true), model.RemoteOn, 200, 200},
+		"turned off":             {allow(false), model.RemoteOn, 403, 403},
+		"no setting":             {nil, model.RemoteOn, 403, 403},
+		"without remote control": {allow(true), model.RemoteNone, 403, 200},
+	} {
+		h := &model.RemoteControl{Routes: routes, Account: c.account, HTTPClient: http.DefaultClient, UpstreamURL: upstream.URL,
+			Access: func(context.Context, *gateway.ExecutionGrant) model.RemoteAccess { return c.access },
+			Next:   http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })}
+		for path, want := range map[string]int{"/kept": c.want, "/always": c.ordinarily} {
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r.WithContext(gateway.WithIdentity(r.Context(), testExecutionGrant())))
+			if w.Code != want {
+				t.Errorf("%s: %s answered %d, want %d", name, path, w.Code, want)
+			}
+		}
+	}
+	if calls != 3 {
+		t.Errorf("%d requests reached the vendor", calls)
 	}
 }
