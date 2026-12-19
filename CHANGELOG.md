@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.4.0](https://github.com/andrewmccall/sproozi/compare/v0.3.2...v0.4.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** the CLI's `--remote` flag is removed. Use `--cluster` instead in scripts and commands, for example `sproozi run --cluster`; `--remote` now fails as an unknown flag. Installed manifests need no change.
+* **cli:** the CLI's --remote flag is removed. Replace it with --cluster in scripts and commands, for example "sproozi run --cluster"; --remote now fails as an unknown flag.
+* some stored policies and runs are now refused. Before you upgrade, rewrite any AgentPolicy `arguments` schema that uses a keyword its dialect ignores or one with no value, as listed in docs/reference/configured-mcp.md; until then runs that request that capability are denied. Give every AgentPolicy that allows `github.pull_request` a repository, and every one that allows `network.egress` a profile. Apply the release's manifests again, because the controller now needs `get` on persistentvolumeclaims in sproozi-agents. Update the executor, checkpoint helper and agent image together.
+
+### Features
+
+* **cli:** rename --remote to --cluster ([32df491](https://github.com/andrewmccall/sproozi/commit/32df4917f359ab9385e28d42e56fa037db66b7cc))
+* **cli:** rename --remote to --cluster ([#183](https://github.com/andrewmccall/sproozi/issues/183)) ([41ebfa0](https://github.com/andrewmccall/sproozi/commit/41ebfa0701295918d93433c41195bb90793fb5df))
+
+
+### Bug Fixes
+
+* **cli:** say that cancel discards the session wherever it is offered ([11f55fd](https://github.com/andrewmccall/sproozi/commit/11f55fd7f51925c49c60f4aba816e226612e88ff))
+* correct session stops and removal, image changes, policies and gateway limits ([#180](https://github.com/andrewmccall/sproozi/issues/180)) ([5c2153d](https://github.com/andrewmccall/sproozi/commit/5c2153d9da4a6f92eefc8daf5941bc2719f0fa94))
+* **sessions:** stop Claude Code after a turn that did not complete ([36a8f24](https://github.com/andrewmccall/sproozi/commit/36a8f247b76aab0d3fceba93e85c545f5a14c474))
+* **sessions:** stop Claude Code and Copilot after a failed or interrupted turn ([#182](https://github.com/andrewmccall/sproozi/issues/182)) ([dd3a112](https://github.com/andrewmccall/sproozi/commit/dd3a112a16686ecdf34198b493412844fb2960a5))
+* **sessions:** stop Copilot after a turn that did not complete ([3ac521c](https://github.com/andrewmccall/sproozi/commit/3ac521cc0b67b659b7626e865961cae8ced49b8e))
+
 ## [0.3.2](https://github.com/andrewmccall/sproozi/compare/v0.3.1...v0.3.2) (2026-12-19)
 
 
