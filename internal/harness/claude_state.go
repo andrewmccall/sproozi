@@ -131,9 +131,9 @@ func (s ClaudeState) Thread() string { return s.ThreadID }
 // Size is the transcript's length.
 func (s ClaudeState) Size() int { return len(s.Transcript) }
 
-// CompletedTurn is ClaudeTranscriptLeaf: Claude Code writes no completion
+// FinalTurn is ClaudeTranscriptLeaf: Claude Code writes no completion
 // event, so the settled leaf is the candidate turn.
-func (s ClaudeState) CompletedTurn(maxBytes int64) (string, error) {
+func (s ClaudeState) FinalTurn(maxBytes int64) (string, error) {
 	return ClaudeTranscriptLeaf(s, maxBytes)
 }
 

@@ -161,7 +161,7 @@ func transferCheckpoint(s *nativepty.Supervisor, q request) (response, error) {
 	if err != nil {
 		return r, err
 	}
-	if _, err = harness.CompletedCodexTurn(state, 8<<20); err != nil {
+	if _, _, err = harness.EndedCodexTurn(state, 8<<20); err != nil {
 		return r, err
 	}
 	if err = harness.RestoreCodexState(q.RestoreHome, state, 8<<20); err != nil {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 )
@@ -17,14 +18,27 @@ import (
 // yet: a writer is appending it, or a kill cut it short.
 var errJournalRowIncomplete = errors.New("native journal row is incomplete")
 
-// observeTaskTurn reads a bounded native journal while input is gated. It is
-// neither capture nor a writer fence. The workload can modify this journal; a
-// successful observation only permits graceful quit before the runtime
-// independently stops and observes the entire container. For a launch with a
-// task, the completed turn must carry the task's prompt. A task launch never
-// resumes a conversation (NativeLaunch.Validate), so the turn is the task's own.
+// observeTaskTurn returns the thread and final turn of a Codex journal whose
+// final turn ended, completed or not. It is neither capture nor a writer
+// fence. The workload can modify this journal; a successful observation only
+// permits graceful quit before the runtime independently stops and observes
+// the entire container. A task's stop is its completion, so for a launch with
+// a task the turn must have completed and must carry the task's prompt. A
+// task launch never resumes a conversation (NativeLaunch.Validate), so the
+// turn is the task's own.
 func observeTaskTurn(home, selected, instructionDigest string, maxBytes int64, task string) (string, string, error) {
+	state, _, err := readCodexJournal(home, selected, maxBytes)
+	if err != nil {
+		return "", "", err
+	}
+	return endedCodexTurn(state, instructionDigest, maxBytes, task)
+}
+
+// readCodexJournal reads the bounded journal of the selected conversation, or
+// of the only one, and when it was last written.
+func readCodexJournal(home, selected string, maxBytes int64) (harness.CodexState, time.Time, error) {
 	var state harness.CodexState
+	var written time.Time
 	err := filepath.WalkDir(filepath.Join(home, "sessions"), func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -71,20 +85,27 @@ func observeTaskTurn(home, selected, instructionDigest string, maxBytes int64, t
 		if json.Unmarshal(line, &first) != nil || first.Type != "session_meta" || first.Payload.ID == "" {
 			return errors.New("native journal metadata is unavailable")
 		}
+		// Read after the rows, so a later row is never missed as quiet.
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
 		state = harness.CodexState{ThreadID: first.Payload.ID, Path: filepath.ToSlash(relative), Rollout: data}
+		written = info.ModTime()
 		return nil
 	})
-	if err != nil {
-		return "", "", err
-	}
-	turn, err := harness.CompletedCodexTurn(state, maxBytes)
+	return state, written, err
+}
+
+func endedCodexTurn(state harness.CodexState, instructionDigest string, maxBytes int64, task string) (string, string, error) {
+	turn, completed, err := harness.EndedCodexTurn(state, maxBytes)
 	if err != nil {
 		return "", "", err
 	}
 	if err = harness.ValidateCodexContinuity(state, instructionDigest, maxBytes); err != nil {
 		return "", "", err
 	}
-	if task != "" && !taskInTurn(state.Rollout, turn, task) {
+	if task != "" && (!completed || !taskInTurn(state.Rollout, turn, task)) {
 		return "", "", errors.New("submitted native task has no new completed turn")
 	}
 	return state.ThreadID, turn, nil

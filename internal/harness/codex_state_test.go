@@ -36,7 +36,7 @@ func TestCodexConversationCaptureAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := CompletedCodexTurn(captured, 8192)
+	turn, _, err := EndedCodexTurn(captured, 8192)
 	if err != nil || turn != "turn-one" || captured.Workspace != "/workspace" || string(captured.Rollout) != string(state.Rollout) {
 		t.Fatalf("unexpected checkpoint: %+v, turn=%q, err=%v", captured, turn, err)
 	}
@@ -63,12 +63,6 @@ func TestCodexIncompleteAndIncompatibleStateRejected(t *testing.T) {
 		func(s *CodexState) {
 			s.Rollout = append(s.Rollout, []byte(`{"type":"event_msg","payload":{"type":"task_started","turn_id":"pending"}}`)...)
 		},
-		func(s *CodexState) {
-			s.Rollout = []byte(strings.ReplaceAll(string(s.Rollout), `"type":"task_complete"`, `"type":"turn_aborted"`))
-		},
-		func(s *CodexState) {
-			s.Rollout = []byte(strings.ReplaceAll(string(s.Rollout), `"type":"task_complete"`, `"error":{"message":"provider failed"},"type":"task_complete"`))
-		},
 		func(s *CodexState) { s.Workspace = "/different" },
 		func(s *CodexState) { s.ThreadID = "00000000-0000-0000-0000-000000000000" },
 	} {
@@ -83,7 +77,7 @@ func TestCodexIncompleteAndIncompatibleStateRejected(t *testing.T) {
 		}
 	}
 	state := completedNativeState()
-	if _, err := CompletedCodexTurn(state, 32); err == nil {
+	if _, _, err := EndedCodexTurn(state, 32); err == nil {
 		t.Fatal("oversized state accepted")
 	}
 }

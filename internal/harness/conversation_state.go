@@ -11,10 +11,12 @@ type ConversationState interface {
 	Kind() NativeKind
 	// Thread is the harness conversation ID (`threadId`).
 	Thread() string
-	// CompletedTurn validates the state and returns its last completed turn,
-	// or the candidate settled leaf where the harness writes no completion
-	// event (Claude Code). It is not evidence that the writer stopped.
-	CompletedTurn(maxBytes int64) (string, error)
+	// FinalTurn validates the state and returns the turn a stop may end at:
+	// its last completed turn, or the candidate settled leaf where the
+	// harness writes no completion event (Claude Code). Codex's may instead
+	// have ended on an error or an interruption (EndedCodexTurn). It is not
+	// evidence that the writer stopped.
+	FinalTurn(maxBytes int64) (string, error)
 	// Size is the number of native bytes the state carries.
 	Size() int
 	// Restore publishes the state in an owned, prepared native home, for a
@@ -23,8 +25,8 @@ type ConversationState interface {
 	Restore(home, workspace string, maxBytes int64) error
 	// FinalText is the conversation's last answer, untrusted workload
 	// output; empty when the harness recorded none. It validates the state
-	// as CompletedTurn does first, and returns that error for a state with
-	// no completed turn.
+	// as FinalTurn does first, and returns that error for a state with
+	// no such turn.
 	FinalText(maxBytes int64) (string, error)
 	// ValidateContinuity compares the state's native evidence of approved
 	// instructions with the trusted launch's digest. A harness whose state

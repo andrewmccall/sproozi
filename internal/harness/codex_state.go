@@ -26,7 +26,7 @@ type CodexState struct {
 }
 
 // CaptureCodexState selects one native rollout after the supervisor has stopped
-// every native writer. A completed-turn marker alone does not prove process stop.
+// every native writer. An ended-turn marker alone does not prove process stop.
 // Only the selected native session file is selected; no home or index DB is copied.
 // A final row the stopped writer did not finish is left out (stoppedJournal).
 func CaptureCodexState(home, threadID string, maxBytes int64) (CodexState, error) {
@@ -70,7 +70,7 @@ func CaptureCodexState(home, threadID string, maxBytes int64) (CodexState, error
 			return err
 		}
 		result = CodexState{ThreadID: threadID, Path: filepath.ToSlash(relative), Rollout: stoppedJournal(data)}
-		workspace, _, err := inspectCodexState(result, maxBytes)
+		workspace, _, _, err := inspectCodexState(result, maxBytes)
 		result.Workspace = workspace
 		return refusedState(err)
 	})
@@ -99,9 +99,10 @@ func (s CodexState) Thread() string { return s.ThreadID }
 // Size is the rollout's length.
 func (s CodexState) Size() int { return len(s.Rollout) }
 
-// CompletedTurn is CompletedCodexTurn.
-func (s CodexState) CompletedTurn(maxBytes int64) (string, error) {
-	return CompletedCodexTurn(s, maxBytes)
+// FinalTurn is EndedCodexTurn's turn, completed or not: Codex resumes both.
+func (s CodexState) FinalTurn(maxBytes int64) (string, error) {
+	turn, _, err := EndedCodexTurn(s, maxBytes)
+	return turn, err
 }
 
 // Restore is RestoreCodexState; the rollout's path does not depend on the
@@ -120,9 +121,9 @@ func (s CodexState) ValidateContinuity(instructionDigest string, maxBytes int64)
 const codexEvent = "event_msg"
 
 // FinalText is the last_agent_message of the rollout's last task_complete
-// event.
+// event without an error: a turn that failed gave no answer.
 func (s CodexState) FinalText(maxBytes int64) (string, error) {
-	if _, err := CompletedCodexTurn(s, maxBytes); err != nil {
+	if _, err := s.FinalTurn(maxBytes); err != nil {
 		return "", err
 	}
 	var text string
@@ -130,29 +131,43 @@ func (s CodexState) FinalText(maxBytes int64) (string, error) {
 		var row struct {
 			Type    string `json:"type"`
 			Payload struct {
-				Type string `json:"type"`
-				Last string `json:"last_agent_message"`
+				Type  string          `json:"type"`
+				Last  string          `json:"last_agent_message"`
+				Error json.RawMessage `json:"error"`
 			} `json:"payload"`
 		}
-		if json.Unmarshal(line, &row) == nil && row.Type == codexEvent && row.Payload.Type == "task_complete" {
+		if json.Unmarshal(line, &row) == nil && row.Type == codexEvent && row.Payload.Type == "task_complete" &&
+			!codexTurnFailed(row.Payload.Error) {
 			text = row.Payload.Last
 		}
 	}
 	return text, nil
 }
 
-// CompletedCodexTurn observes the native completion event. The supervisor
-// must separately block input and confirm native process/descendant termination.
-func CompletedCodexTurn(state CodexState, maxBytes int64) (string, error) {
-	_, turn, err := inspectCodexState(state, maxBytes)
-	return turn, err
+// codexTurnFailed reports a task_complete event's error: the turn ended, as
+// on a provider error or a spent budget, without completing.
+func codexTurnFailed(failure json.RawMessage) bool {
+	return len(failure) > 0 && !bytes.Equal(bytes.TrimSpace(failure), []byte("null"))
+}
+
+// EndedCodexTurn returns the rollout's final turn once a row records its end,
+// and whether it completed. Codex ends a turn with task_complete, which
+// carries an error when the turn failed, or with turn_aborted when the user
+// interrupted it. It resumes a rollout that ends in any of them, with the
+// turn's prompt and settled tool calls in its history (ADR 0097). A turn with
+// none of these rows is still running, whatever else follows its start. The
+// supervisor must separately block input and confirm native
+// process/descendant termination.
+func EndedCodexTurn(state CodexState, maxBytes int64) (turn string, completed bool, err error) {
+	_, turn, completed, err = inspectCodexState(state, maxBytes)
+	return turn, completed, err
 }
 
 // RestoreCodexState installs only conversation data into a prepared native home.
 // The caller owns that home exclusively until activation and supplies fresh
 // trusted configuration separately. Existing conversation files are never replaced.
 func RestoreCodexState(home string, state CodexState, maxBytes int64) error {
-	if _, _, err := inspectCodexState(state, maxBytes); err != nil {
+	if _, _, _, err := inspectCodexState(state, maxBytes); err != nil {
 		return err
 	}
 	info, err := os.Lstat(home)
@@ -180,12 +195,13 @@ func RestoreCodexState(home string, state CodexState, maxBytes int64) error {
 	return writeStateFile(filepath.Join(home, filepath.FromSlash(state.Path)), state.Rollout)
 }
 
-func inspectCodexState(state CodexState, maxBytes int64) (string, string, error) {
+// inspectCodexState returns the rollout's workspace, its final turn, which
+// has ended, and whether that turn completed.
+func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string, completed bool, err error) {
 	if err := validateCodexSelection(state, maxBytes); err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
-	var workspace, active, complete string
-	meta := false
+	meta, ended := false, false
 	for line := range bytes.SplitSeq(state.Rollout, []byte{'\n'}) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
@@ -195,7 +211,7 @@ func inspectCodexState(state CodexState, maxBytes int64) (string, string, error)
 			Payload json.RawMessage `json:"payload"`
 		}
 		if err := json.Unmarshal(line, &event); err != nil {
-			return "", "", fmt.Errorf("malformed native rollout: %w", err)
+			return "", "", false, fmt.Errorf("malformed native rollout: %w", err)
 		}
 		switch event.Type {
 		case "session_meta":
@@ -205,7 +221,7 @@ func inspectCodexState(state CodexState, maxBytes int64) (string, string, error)
 				Cwd     string `json:"cwd"`
 			}
 			if err := json.Unmarshal(event.Payload, &value); err != nil || meta || value.ID != state.ThreadID || value.Version == "" || (!path.IsAbs(value.Cwd) && !filepath.IsAbs(value.Cwd)) {
-				return "", "", fmt.Errorf("incompatible native session metadata")
+				return "", "", false, fmt.Errorf("incompatible native session metadata")
 			}
 			workspace, meta = value.Cwd, true
 		case "event_msg":
@@ -215,29 +231,26 @@ func inspectCodexState(state CodexState, maxBytes int64) (string, string, error)
 				Error json.RawMessage `json:"error"`
 			}
 			if err := json.Unmarshal(event.Payload, &value); err != nil {
-				return "", "", fmt.Errorf("malformed native event")
+				return "", "", false, fmt.Errorf("malformed native event")
 			}
 			switch value.Type {
 			case "task_started":
-				active, complete = value.Turn, ""
+				turn, ended, completed = value.Turn, false, false
 			case "task_complete":
-				if active == "" || value.Turn != active {
-					return "", "", fmt.Errorf("unmatched native turn completion")
+				if turn == "" || value.Turn != turn {
+					return "", "", false, fmt.Errorf("unmatched native turn completion")
 				}
-				if len(value.Error) > 0 && !bytes.Equal(bytes.TrimSpace(value.Error), []byte("null")) {
-					complete = ""
-				} else {
-					complete = value.Turn
-				}
+				ended, completed = true, !codexTurnFailed(value.Error)
 			case "turn_aborted":
-				complete = ""
+				// An abort that doesn't name the turn proves no end of it.
+				ended, completed = turn != "" && value.Turn == turn, false
 			}
 		}
 	}
-	if !meta || complete == "" || (state.Workspace != "" && state.Workspace != workspace) {
-		return "", "", fmt.Errorf("native state has no completed final turn")
+	if !meta || !ended || (state.Workspace != "" && state.Workspace != workspace) {
+		return "", "", false, fmt.Errorf("native state has no ended final turn")
 	}
-	return workspace, complete, nil
+	return workspace, turn, completed, nil
 }
 
 func validateCodexSelection(state CodexState, maxBytes int64) error {
