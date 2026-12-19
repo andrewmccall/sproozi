@@ -422,10 +422,10 @@ Prices are integer millionths of a US dollar per million tokens:
 
 The example uses illustrative administrator-supplied rates. The installed table
 prices `gpt-6.1-sol`, `gpt-5.3-codex` and the Claude Code example model
-`claude-sonnet-4-5-20250929`. The Anthropic row uses Anthropic's published list
-price for Claude Sonnet 4.5 (USD 3 input and USD 15 output per million tokens,
-cache reads at 0.1 times and five-minute cache writes at 1.25 times the input
-rate). Review the checked-in table against provider pricing when selecting a model. It does not model every
+`claude-sonnet-5-5`. The Anthropic row uses Anthropic's published list
+price for Claude Sonnet 5.5 (USD 2 input and USD 10 output per million tokens,
+cache reads at 0.05 times, five-minute cache writes at 1.25 times and one-hour
+cache writes at 2 times the input rate). Review the checked-in table against provider pricing when selecting a model. It does not model every
 billing tier or surcharge. ChatGPT mode uses token-only budgets rather than API
 dollar prices. Model admission can underestimate total consumption; see
 [security hardening](security-hardening.md).

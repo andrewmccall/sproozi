@@ -21,7 +21,7 @@ spec:
   clientConfig:
     harness: claude-code
     nativeSession:
-      model: claude-sonnet-4-5
+      model: claude-sonnet-5-5
     signIn:
       claims: {}
     # The same gateway, so the Codex runtime's bundle in sproozi-agents.
