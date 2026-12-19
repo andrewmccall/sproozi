@@ -140,14 +140,28 @@ interrupted call stays pending. A task launch passes its task as the one
 positional prompt and counts only a `Stop` after the `UserPromptSubmit` whose
 prompt is that task. `UserPromptSubmit` clears
 earlier completion; accepted attachment writes after that prompt's generation
-prevent reuse of its Stop. A `StopFailure` ends the turn as failed: only a new
-`UserPromptSubmit` starts another, and a tool start or `Stop` before it is
-rejected, so a turn is never both failed and completed. The parser checks the exact UUID, primary
+prevent reuse of its Stop. A `StopFailure` ends the turn as failed, unless a
+prompt was queued during it: only a new `UserPromptSubmit` starts another, and a
+tool start or `Stop` before it is rejected, so a turn is never both failed and
+completed. Claude Code reports no hook when the user interrupts a turn, and
+writes no transcript row when that comes before any output or during a retry.
+A turn without a `Stop` therefore ends only when the client's own status record,
+`sessions/<pid>.json`, has been `idle` for two seconds, since after the last
+prompt, with terminal input settled and every tool call in the transcript
+resolved. That record stays `busy` through tools, automatic retries and queued
+prompts, so a `busy` one also holds a stop after a `Stop`. A missing,
+unreadable or ambiguous record ends nothing, and a task needs its `Stop`. The
+parser checks the exact UUID, primary
 chain and supported tool pairs. The observed bounded recovered 429 record clears
 the previous assistant leaf and needs a later successful assistant response.
 Other native error shapes, subagents, compaction and background/parallel work are
 unsupported. A displayed answer or provider response alone does not satisfy the
-gate. Draft input and late terminal replies can conservatively prevent reuse of
+gate.
+For Copilot, the journal's `assistant.turn_end` after an answer without tool
+requests completes the turn, and a `session.error` or `abort` after it ends one
+that did not complete; an `abort` also ends the turn's tools. Copilot writes
+nothing while it retries. The journal must then have been quiet for three
+seconds, as for Codex. Draft input and late terminal replies can conservatively prevent reuse of
 an earlier completion observation.
 
 These are read-only turn observations, not checkpoint capture. A journal is
@@ -159,7 +173,7 @@ does not include tools that escape into other groups or sessions.
 
 Once Codex's observed turn has ended, the supervisor sends native `/quit` and
 requires normal exit. Claude instead uses controlled process-group shutdown
-after its completed-turn gate; the `/quit` input was not a reliable native
+after its ended-turn gate; the `/quit` input was not a reliable native
 shutdown operation. The supervisor returns the selected UUID/turn and exit,
 then exits PID 1. Forced deadline/signal stops do not establish graceful completion.
 Every end other than a graceful stop writes one exit report naming its cause
@@ -171,8 +185,8 @@ acknowledgement cannot be replaced by a terminated container or a settled
 transcript: that graceful move remains unconfirmed and can require cancellation.
 Never restart or relaunch a container to infer successful quiescence. Pending
 input admitted just before gating can race native journal emission. Final
-post-stop native checkpoint validation must reject an incomplete/aborted last
-turn; the earlier turn observation is insufficient by itself. Whole-container
+post-stop native checkpoint validation must reject a transcript or journal with
+an unresolved tool call; the earlier turn observation is insufficient by itself. Whole-container
 fencing and finalized usage remain the placement's responsibility.
 
 The stock TUI fixture is separate from container containment:

@@ -327,7 +327,7 @@ func TestRecoveryRequiredNamesRecoverAndCancel(t *testing.T) {
 	id := "6f0f4f3e-0f6b-4bd8-9a39-3f1c1f2b8b8e"
 	err := needsRecovery(fmt.Errorf("session: previous move requires recovery: %w", session.ErrRecoveryRequired), id, "recover")
 	want := "session: previous move requires recovery: session: recovery required; run \"sproozi recover " + id +
-		"\" to finish it, or \"sproozi cancel " + id + "\" to stop it now"
+		"\" to finish it, or \"sproozi cancel " + id + "\" to stop and discard it now"
 	if !errors.Is(err, ErrRejected) || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}

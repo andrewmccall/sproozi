@@ -9,7 +9,8 @@ message for a stuck stop. [ADR 0036](0036-remote-executors-through-kubeconfig-co
 (2026-11-16) sizes remote request timeouts from these bounds and has a remote
 executor finish a stop whose request ended.
 Amended [below](#amendment-an-ended-codex-turn-is-a-stop-boundary-2026-12-19)
-(2026-12-19): a stop of Codex no longer needs the last turn to have completed.
+and [again for the other harnesses](#amendment-an-ended-claude-code-or-copilot-turn-is-a-stop-boundary-2026-12-19)
+(2026-12-19): a stop no longer needs the last turn to have completed.
 
 ## Problem and constraints
 
@@ -163,10 +164,8 @@ leaves a session that cannot stop until a turn completes, which a spent budget
 or a rejected key prevents. `stop` and then `resume`, with its new allowance,
 is now the way out of both.
 
-Claude Code and Copilot have the same trap after a completed turn: a later one
-that fails or is interrupted leaves no boundary the stop accepts. This change
-does not cover them, because what they record for such a turn, and whether they
-resume it, differs and is not established. `cancel` remains the way out there.
+Claude Code and Copilot had the same trap after a completed turn; the next
+amendment covers them.
 
 An older executor, checkpoint helper or runtime image refuses a checkpoint
 whose last Codex turn did not complete, and an older supervisor still waits as
@@ -175,6 +174,57 @@ before. Update them together.
 Revisit if Codex records queued prompts or changes how it ends a turn;
 `TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete` runs the installed
 client through it.
+
+## Amendment: an ended Claude Code or Copilot turn is a stop boundary (2026-12-19)
+
+The pinned Claude Code 2.1.348 and Copilot 1.0.127 were run against a loopback
+provider through each way a turn can end. Both resumed every resulting
+conversation in a new home, with the earlier turns in the next request. What
+they record differs:
+
+| The last turn | Claude Code | Copilot |
+| --- | --- | --- |
+| Refused: provider error, rejected key, spent budget, cut response | After its last retry, a `StopFailure` hook and an `isApiErrorMessage` row | After its last retry, `assistant.turn_end`, then `session.error` |
+| Interrupted while text streams | No hook; the partial reply and an interruption row | `assistant.turn_end`, then `abort` |
+| Interrupted while a tool runs | No hook; a rejected result for each call and an interruption row | `assistant.turn_end`, then `abort`; the call gets no end |
+| Interrupted before any output, or during a retry | No hook and no row | `abort` or nothing, and the prompt is taken back out of the journal |
+| Running, or retrying | No hook and no row | No row |
+
+So Claude Code's transcript cannot tell the last two apart. Its status record
+can: `sessions/<pid>.json` in its home is `busy` from a prompt to the end of its
+turn, through tools, retries and queued prompts, and `idle` otherwise. It is
+Claude Code's own record of the turn, not elapsed time. Therefore:
+
+- Copilot's journal decides, as Codex's does. A `session.error` or `abort` after
+  the turn's end is a boundary, an `abort` ends the turn's tools, and the
+  journal and terminal input must have been quiet for three seconds.
+- A Claude Code turn the hooks saw complete is a boundary as before, unless the
+  status record shows another running: a queued prompt starts with no hook.
+- Without that completion, Claude Code's turn ended when the status record has
+  been `idle` for two seconds, since after the last prompt. The record changes
+  up to 0.1 s before the turn's last rows are written, hence the wait. Every
+  tool call in the transcript must have a result. A record that is missing, half
+  written or ambiguous ends nothing, and the stop waits as before.
+- A task still needs its own turn to have completed.
+- The transcript rules accept the rows above, the notice of a cut response and
+  every change of the prompt queue. They refused all of these before, so even a
+  turn completed after one of them could not be stopped.
+- A checkpoint of a Claude Code transcript no longer implies a completed last
+  turn. It never proved one: both placements capture Claude Code only after the
+  supervisor's acknowledged stop.
+
+Considered and rejected: accepting a Claude Code transcript that has been quiet
+for long enough. A retry waits up to about 40 seconds and a tool has no bound,
+so that guesses. Accepting only the cases its transcript records would have left
+a stop trapped after the commonest interruption, Esc on a slow reply.
+
+As above, update the executor, checkpoint helper and runtime image together.
+
+Revisit if Claude Code drops or renames its status record, which is not a
+documented interface: an interrupted turn would then hold a stop again.
+`TestStockClientsStopAndResumeAfterATurnThatDidNotComplete` and
+`TestStockClientsAreNotStoppedDuringATurn` run the installed clients of the
+agent image through these cases.
 
 Implementation: [native supervisor](../../cmd/native-session/main.go),
 [Claude lifecycle](../../cmd/native-session/claude.go),

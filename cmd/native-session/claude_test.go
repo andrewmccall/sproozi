@@ -314,7 +314,7 @@ func TestClaudeJournalDiagnosticsExposeOnlyFixedCategories(t *testing.T) {
 		{"unsupported Claude stop hook summary", "journal_stop_summary_invalid"},
 		{"incompatible Claude primary transcript chain", "journal_primary_chain_invalid"},
 		{"unmatched Claude post-tool hook progress", "journal_hook_progress_invalid"},
-		{"claude transcript has no settled final assistant leaf", "journal_leaf_unsettled"},
+		{"claude transcript has no settled final row", "journal_leaf_unsettled"},
 		{"unsupported Claude content block private-provider-content", journalUnavailable},
 		{"open /private/native/file: denied", journalUnavailable},
 	} {

@@ -28,18 +28,18 @@ type nativeAdapter struct {
 	// thread ("" for a new conversation) and returns its arguments and
 	// environment, extending env.
 	prepare func(c config, thread string, env []string) ([]string, []string, error)
-	// observe reports the selected native thread and its completed turn.
+	// observe reports the selected native thread and the turn a stop may end at.
 	observe func(s *server) (string, string, error)
 	// turnless reports that a gated first visit has no native conversation
 	// to keep: none started, or its only turn ended without completing.
 	turnless func(s *server) bool
 	// waiting describes, in fixed words, what a graceful stop that has not
-	// yet observed a completed turn waits for.
+	// yet observed an ended turn waits for.
 	waiting func(s *server) string
 	// completion, optional, reports lifecycle diagnostics when the harness
 	// has them.
 	completion func(s *server) *harness.NativeCompletion
-	// finish ends the process once its turn completed.
+	// finish ends the process once its turn ended.
 	finish func(n *nativepty.Supervisor, ctx context.Context) (nativepty.Exit, error)
 	// quits: finish asks the harness to quit rather than killing it.
 	quits bool
@@ -62,7 +62,7 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 		observe:    (*server).observeCodexTurn,
 		turnless:   (*server).codexTurnless,
 		waiting:    (*server).codexWaiting,
-		// Codex quits itself after the completed turn and must exit cleanly.
+		// Codex quits itself after the ended turn and must exit cleanly.
 		finish: (*nativepty.Supervisor).QuitAfterCompletedTurn,
 		quits:  true,
 		settle: func(exit nativepty.Exit) (int, string) {
@@ -85,8 +85,7 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 		completion: (*server).claudeCompletion,
 		// Claude Code's hooks report each prompt, tool and stop.
 		observesHooks: true,
-		// The observed lifecycle hooks proved completion; the supervisor
-		// stops Claude itself.
+		// The turn was observed to end; the supervisor stops Claude itself.
 		finish: (*nativepty.Supervisor).Stop,
 		settle: func(exit nativepty.Exit) (int, string) {
 			if exit.Reason != nativepty.ForcedStop {
@@ -102,7 +101,7 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 		turnless:     (*server).copilotTurnless,
 		waiting:      (*server).copilotWaiting,
 		namesSession: true,
-		// The journal proved completion; the supervisor stops Copilot itself.
+		// The journal proved the turn's end; the supervisor stops Copilot itself.
 		finish: (*nativepty.Supervisor).Stop,
 		settle: func(exit nativepty.Exit) (int, string) {
 			if exit.Reason != nativepty.ForcedStop {

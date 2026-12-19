@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 )
@@ -210,14 +211,21 @@ func (s *server) copilotSession() string {
 	return s.launchID
 }
 
-// observeCopilotTurn reports the session's last completed turn from its
-// journal. Terminal input must have settled first, so a prompt submitted
-// just before a stop has reached the journal; an exited process has none.
+// errCopilotUnsettled reports a journal that shows no running turn but may be
+// about to: a turn ended less than inputSettle ago.
+var errCopilotUnsettled = errors.New("copilot journal has not settled after its final turn")
+
+// observeCopilotTurn reports the session's last turn from its journal once
+// that turn ended. Terminal input must have settled first, so a prompt
+// submitted just before a stop has reached the journal; an exited process has
+// none. For a gated stop the journal must have settled too, as a prompt queued
+// during a turn starts just after it. A task needs its turn to complete.
 func (s *server) observeCopilotTurn() (string, string, error) {
 	id := s.copilotSession()
 	s.mu.Lock()
 	settled := s.inputGeneration == 0 || s.inputSettled() || s.life.phase.over()
-	maxBytes := s.config.RolloutMaxBytes
+	gated := s.life.phase == phaseGated
+	task, maxBytes := s.config.Task, s.config.RolloutMaxBytes
 	s.mu.Unlock()
 	if id == "" || !settled {
 		return "", "", harness.ErrCopilotTurnIncomplete
@@ -226,14 +234,44 @@ func (s *server) observeCopilotTurn() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	turn, err := harness.CompletedCopilotTurn(state, maxBytes)
-	return id, turn, err
+	turn, completed, err := harness.EndedCopilotTurn(state, maxBytes)
+	if err != nil {
+		return "", "", err
+	}
+	if task != "" && !completed {
+		return "", "", harness.ErrCopilotTurnIncomplete
+	}
+	// Read after the rows, so a later row is never missed as quiet.
+	written, err := copilotJournalWritten(id)
+	if err != nil {
+		return "", "", err
+	}
+	if gated && time.Since(written).Abs() < inputSettle {
+		return "", "", errCopilotUnsettled
+	}
+	return id, turn, nil
+}
+
+// copilotJournalWritten is when the session's journal was last written.
+func copilotJournalWritten(id string) (time.Time, error) {
+	relative, err := harness.CopilotEventsPath(id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	info, err := os.Lstat(filepath.Join(copilotHome, filepath.FromSlash(relative)))
+	if err != nil {
+		return time.Time{}, err
+	}
+	return info.ModTime(), nil
 }
 
 // copilotWaiting is what a graceful stop of Copilot waits for: its first turn
 // until the session's journal exists, then the current one.
 func (s *server) copilotWaiting() string {
 	_, _, err := s.observeCopilotTurn()
+	if errors.Is(err, errCopilotUnsettled) {
+		return "Copilot's session journal to settle"
+	}
 	return turnWaiting(harness.NativeCopilot, !errors.Is(err, os.ErrNotExist))
 }
 

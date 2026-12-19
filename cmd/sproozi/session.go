@@ -328,7 +328,7 @@ func (q *options) ensureService(ctx context.Context) error {
 var stopNoticeAfter = 30 * time.Second
 
 // waitNotice tells the user, once stop or move has waited a while for the
-// agent's current turn, what it waits for and how to stop it now instead.
+// agent's current turn, what it waits for and how to stop it now instead, which discards the session.
 // The returned function cancels the notice.
 func waitNotice(q *options) func() {
 	if q.action() != cmdStop && q.action() != cmdMove {
@@ -336,7 +336,8 @@ func waitNotice(q *options) func() {
 	}
 	timer := time.AfterFunc(stopNoticeAfter, func() {
 		_, _ = fmt.Fprintf(plainStderr(), "Waiting for the agent's current turn in session %s to finish; "+
-			"run \"sproozi cancel %s\" in another terminal to stop it now instead.\n", shortID(q.id), shortID(q.id))
+			"run \"sproozi cancel %s\" in another terminal to stop it now instead, which discards the session.\n",
+			shortID(q.id), shortID(q.id))
 	})
 	return func() { timer.Stop() }
 }

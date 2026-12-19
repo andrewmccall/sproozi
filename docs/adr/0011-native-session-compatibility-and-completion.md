@@ -12,8 +12,8 @@ records. Identity, completion, writer-fencing and accounting rules remain in eff
 [ADR 0032](0032-stopping-a-visit-with-no-native-conversation.md) adds a stop for a
 first visit with no conversation at all, and Claude's `StopFailure` hook to
 recognize a failed-only first turn; every other conversation needs a completed
-turn, except that a Codex turn may have ended on an error or an interruption
-since 2026-12-19 (ADR 0035).
+turn, except that since 2026-12-19 it may have ended on an error or an
+interruption (ADR 0035).
 [ADR 0035](0035-bounded-graceful-stops-and-settled-input.md) lets gated input
 that stays quiet for three seconds stop blocking an earlier completion, bounds
 each graceful wait, and accepts Claude's `system` request caches.

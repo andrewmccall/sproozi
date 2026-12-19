@@ -35,7 +35,7 @@ func TestCopilotCheckpointCarriesOnlyTheSessionJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, _ := harness.CompletedCopilotTurn(harness.CopilotState{ThreadID: id, Events: events}, checkpointLimit)
+	turn, _, _ := harness.EndedCopilotTurn(harness.CopilotState{ThreadID: id, Events: events}, checkpointLimit)
 	if meta.Harness != harness.NativeCopilot || meta.ThreadID != id || meta.TurnID != turn || turn == "" {
 		t.Fatalf("continuity metadata: %+v", meta)
 	}

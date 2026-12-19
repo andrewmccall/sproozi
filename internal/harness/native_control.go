@@ -67,7 +67,7 @@ type NativeReply struct {
 	Waiting string `json:"waiting,omitempty"`
 }
 
-// NativeQuiesceWait bounds each graceful wait for a completed native turn:
+// NativeQuiesceWait bounds each graceful wait for a native turn to end:
 // observing the first visit's thread, and the supervisor's quiesce. When it
 // passes the stop reports what it waits for instead of waiting silently.
 const NativeQuiesceWait = 2 * time.Minute

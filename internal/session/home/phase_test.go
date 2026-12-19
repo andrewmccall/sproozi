@@ -358,16 +358,16 @@ const (
 	replyFailed   = `home: session ID stopped because its agent exited with code 2; see "sproozi status ID", ` +
 		`then "sproozi resume ID" to continue it or "sproozi rm ID" to remove it`
 	replyStarting = `home: session ID is still starting or moving; run "sproozi recover ID" to finish that ` +
-		`first, or "sproozi cancel ID" to stop it now`
+		`first, or "sproozi cancel ID" to stop and discard it now`
 	replyOverdue = `home: session ID reached its deadline before it started; "sproozi resume ID" ends that ` +
 		`start and continues the session with a new deadline, or, if the placement cannot show that nothing ` +
 		`runs there, "sproozi cancel ID" records the cancellation and finishes it once the placement can show that`
 	replyRunning = `home: session ID is running; attach to it with "sproozi attach ID", stop it with ` +
-		`"sproozi stop ID", or force-stop it with "sproozi cancel ID"`
+		`"sproozi stop ID", or force-stop and discard it with "sproozi cancel ID"`
 	replyStopping = `home: session ID is still stopping; run "sproozi stop ID" to finish, or ` +
-		`"sproozi cancel ID" to force-stop it`
+		`"sproozi cancel ID" to force-stop and discard it`
 	replyMoving = `home: session ID is still stopping to move; run "sproozi recover ID" to finish the move, ` +
-		`or "sproozi cancel ID" to force-stop it`
+		`or "sproozi cancel ID" to force-stop and discard it`
 	replyCancelling = `home: session ID is being cancelled; run "sproozi recover ID" to finish the ` +
 		`cancellation, then "sproozi rm ID" to remove it`
 	replyCancelled = `home: session ID was cancelled, so it cannot be stopped or resumed; remove it with ` +
@@ -378,11 +378,11 @@ const (
 	replyNoConversation = `home: ID has no saved conversation yet; finish a turn before moving it to remote, ` +
 		`or continue it at home`
 	replyStartUnfinished = `session: previous start requires recovery; run "sproozi recover ID" to finish it, ` +
-		`or "sproozi cancel ID" to stop it now`
+		`or "sproozi cancel ID" to stop and discard it now`
 	replyMoveUnfinished = `session: previous move requires recovery; run "sproozi recover ID" to finish it, ` +
-		`or "sproozi cancel ID" to stop it now`
+		`or "sproozi cancel ID" to stop and discard it now`
 	replyStopPending = `session ID is still stopping; run "sproozi stop ID" to keep waiting, or ` +
-		`"sproozi cancel ID" to force-stop it`
+		`"sproozi cancel ID" to force-stop and discard it`
 	replyCancelUnfinished = `session: cancellation unfinished; run "sproozi recover ID" to finish the cancellation`
 )
 
