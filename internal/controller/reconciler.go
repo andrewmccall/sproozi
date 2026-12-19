@@ -91,7 +91,7 @@ const (
 // +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=pods;serviceaccounts,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,namespace=sproozi-agents,resources=networkpolicies,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=configmaps,verbs=get;create;delete
-// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=persistentvolumeclaims,verbs=create
+// +kubebuilder:rbac:groups="",namespace=sproozi-agents,resources=persistentvolumeclaims,verbs=get;create
 
 // Every sandbox object (Pods, ServiceAccounts, NetworkPolicies, contract
 // ConfigMaps and login claims) is in sproozi-agents, and cmd/main.go scopes

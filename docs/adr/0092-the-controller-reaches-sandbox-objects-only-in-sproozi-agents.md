@@ -6,6 +6,16 @@ Date: 2026-12-05
 Replaces [ADR 0023](README.md#removed), which kept the controller's sandbox
 writes in `sproozi-agents` but granted their reads in every namespace.
 
+Amended 2026-12-19: the Role also grants `get` on PersistentVolumeClaims in
+`sproozi-agents`, and no other new verb. The controller creates a login's claim
+again for every run, and admission answers before the API server sees that the
+claim exists, so a used-up quota or a LimitRange blocked every later run of
+that login. When the create fails, the controller now reads that one claim by
+name, uncached, and uses it if it carries the login's labels and is not being
+deleted. Reading before every create was not chosen: it would need the same
+permission and add a request to every run. Where the Role is not yet updated,
+the read is refused and the run reports the create's refusal, as before.
+
 ## Problem and constraints
 
 The controller parses untrusted input: AgentRun specs and sandbox termination
@@ -37,7 +47,7 @@ from every other writer.
   Pods, ServiceAccounts and NetworkPolicies beside the writes ADR 0023 put
   there: create and delete on Pods and ServiceAccounts, create, update and
   delete on NetworkPolicies, get, create and delete on contract ConfigMaps,
-  and create on login claims (ADR 0049).
+  and get and create on login claims (ADR 0049; get since 2026-12-19).
 - **The cluster-wide role keeps Sproozi's own resources and one read.**
   `controller-manager-role` grants `get`, `list`, `watch`, `update` and
   `delete` on AgentRuns, `update` on their status, `get`, `list` and `watch`

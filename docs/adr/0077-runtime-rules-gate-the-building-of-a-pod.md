@@ -38,6 +38,11 @@ A failure whose class is unclear is retried, because a visible wait costs less
 than ending a run that could have started. Failing only after some number of
 refusals was rejected: it needs a stored count and delays every real refusal.
 
+A refused login claim is sorted this way only if the login has no claim yet.
+Admission refuses the create of a claim that exists too, so the controller then
+reads it and uses it
+([ADR 0092](0092-the-controller-reaches-sandbox-objects-only-in-sproozi-agents.md)).
+
 Partly supersedes [ADR 0027](0027-configurable-concurrent-admission.md): its
 rule that "a later edit that breaks the runtime of an active run fails that
 run". The rest of ADR 0027 stands, including that a policy tightening fails
