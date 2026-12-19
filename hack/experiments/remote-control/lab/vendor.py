@@ -4,7 +4,8 @@
 usage: vendor.py ADDRESS PORT CERTIFICATE KEY
 
 /lab/state, /lab/phone and /lab/release let prove.py read what it saw, send a
-prompt as a phone would, and end a turn whose prompt holds SLOW. A prompt that
+prompt as a phone would, and end a turn whose prompt holds SLOW.
+/lab/profile-delay sets the seconds that the account's profile takes. A prompt that
 holds RUN-HOSTNAME makes the model run hostname and records what it printed.
 """
 import json, queue, ssl, sys, threading, time, uuid
@@ -14,7 +15,7 @@ ADDRESS, PORT, CERT, KEY = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[
 TOKEN = "sk-ant-oat01-lab-fixture"
 SESSION = "0123456789abcdefghijABCD"
 LOCK = threading.Lock()
-STATE = {"requests": [], "prompts": [], "titles": [], "streams": 0, "wrongCredential": 0, "hostnames": []}
+STATE = {"requests": [], "prompts": [], "titles": [], "streams": 0, "wrongCredential": 0, "hostnames": [], "profileDelay": 0}
 EVENTS, RELEASE = queue.Queue(), threading.Event()
 
 
@@ -46,6 +47,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/lab/release":
             RELEASE.set()
             return self.answer(200, {})
+        if path == "/lab/profile-delay":
+            STATE["profileDelay"] = float(body)
+            return self.answer(200, {})
         credential = self.headers.get("Authorization", "")
         with LOCK:
             STATE["requests"].append([round(time.time(), 1), self.command, path])
@@ -55,6 +59,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/messages":
             return self.model(json.loads(body))
         if path == "/api/oauth/profile":
+            time.sleep(STATE["profileDelay"])
             return self.answer(200, {"account": {"uuid": account, "email": "fixture@example.invalid", "full_name": "Fixture",
                 "display_name": "Fixture", "has_claude_max": True, "created_at": "2025-01-01T00:00:00Z"},
                 "organization": {"uuid": org, "name": "Fixture", "organization_type": "claude_max",
