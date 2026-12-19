@@ -192,7 +192,9 @@ func remoteCodex(t *testing.T) *server {
 func switchOn(t *testing.T, s *server) harness.RemoteStatus {
 	t.Helper()
 	var status harness.RemoteStatus
-	if !testutil.Eventually(10*time.Second, func() bool {
+	// As long as an attempt lasts: after one that the gateway refused, Codex
+	// waits for seconds before it tries again.
+	if !testutil.Eventually(remoteLinkWait+5*time.Second, func() bool {
 		r := s.remoteOn()
 		if r.Remote == nil {
 			t.Fatalf("remote-on: %+v", r)
