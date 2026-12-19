@@ -31,8 +31,13 @@ func Compile(raw []byte) (*Constraint, error) {
 	if len(raw) == 0 || len(raw) > 32<<10 {
 		return nil, fmt.Errorf("MCP argument schema exceeds bounds")
 	}
-	if _, err := DecodeObject(raw); err != nil {
+	object, err := DecodeObject(raw)
+	if err != nil {
 		return nil, fmt.Errorf("MCP argument schema must be an unambiguous object")
+	}
+	// Before the library parses the schema, which loses these.
+	if err := checkValues(object); err != nil {
+		return nil, err
 	}
 	var schema jsonschema.Schema
 	if err := json.Unmarshal(raw, &schema); err != nil {
@@ -226,9 +231,9 @@ func ignoredKeyword(s *jsonschema.Schema, draft07 bool) error {
 		ignored          bool
 		keyword, instead string
 	}{
-		{!draft07 && len(s.DependencyStrings)+len(s.DependencySchemas) != 0, "dependencies",
+		{!draft07 && len(s.DependencyStrings)+len(s.DependencySchemas) != 0, dependenciesKeyword,
 			`use "dependentRequired" for lists of names and "dependentSchemas" for schemas`},
-		{!draft07 && len(s.ItemsArray) != 0, "items",
+		{!draft07 && len(s.ItemsArray) != 0, itemsKeyword,
 			`write the list as "prefixItems", and "additionalItems" as "items"`},
 		{!draft07 && restricts(s.AdditionalItems), "additionalItems",
 			`use "items", which applies to the items after "prefixItems"`},
@@ -238,8 +243,8 @@ func ignoredKeyword(s *jsonschema.Schema, draft07 bool) error {
 			`write the list as "items", and the schema for later items as "additionalItems"`},
 		{s.ContentEncoding != "", "contentEncoding", `use "pattern" to restrict the text`},
 		{s.ContentMediaType != "", "contentMediaType", `use "pattern" to restrict the text`},
-		{draft07 && restricts(s.AdditionalItems) && s.ItemsArray == nil && s.Items == nil, "additionalItems",
-			`it needs a list in "items"; use "items" to restrict every item`},
+		{draft07 && restricts(s.AdditionalItems) && s.ItemsArray == nil, "additionalItems",
+			`it applies only after a list in "items"; write "items" as a list, or drop it and use "items" for every item`},
 		{s.MinContains != nil && *s.MinContains > 0 && s.Contains == nil, "minContains", `it needs "contains"`},
 		{s.MaxContains != nil && s.Contains == nil, "maxContains", `it needs "contains"`},
 		{restricts(s.Then) && s.If == nil, "then", `it needs "if"`},
@@ -269,9 +274,9 @@ func besideRef(s *jsonschema.Schema) string {
 	case rest.Type != "" || rest.Types != nil:
 		return "type"
 	case rest.Items != nil || rest.ItemsArray != nil:
-		return "items"
+		return itemsKeyword
 	case rest.DependencySchemas != nil || rest.DependencyStrings != nil:
-		return "dependencies"
+		return dependenciesKeyword
 	}
 	v := reflect.ValueOf(rest)
 	for i := range v.NumField() {

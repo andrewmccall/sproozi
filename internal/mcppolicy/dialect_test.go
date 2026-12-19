@@ -54,6 +54,8 @@ var keywordCases = map[string]keywordCase{
 	"items list":  {schema: `{"items":[{"const":1}]}`, good: `[1]`, bad: `[2]`, draft2020: `"prefixItems"`},
 	"additionalItems": {schema: `{"items":[true],"additionalItems":false}`, good: `[1]`, bad: `[1,2]`,
 		draft2020: `"prefixItems"`},
+	"additionalItems beside one schema": {schema: `{"items":{"const":1},"additionalItems":{"const":2}}`, bad: `[1]`,
+		draft07: `"items" as a list`, draft2020: `"items"`},
 	"additionalItems alone": {schema: `{"additionalItems":false}`, bad: `[1]`,
 		draft07: `"items"`, draft2020: `"items"`},
 	"minItems":          {schema: `{"minItems":1}`, good: `[1]`, bad: `[]`},
@@ -114,6 +116,12 @@ func TestEveryKeywordIsEnforcedOrRefused(t *testing.T) {
 		if _, ok := keywordCases[name]; !ok && name != "-" && !slices.Contains(annotations, name) {
 			t.Errorf("the schema library knows %q; add it to keywordCases or annotations", name)
 		}
+		// These fields have no JSON name of their own; "type", "items" and
+		// "dependencies" have cases above.
+		if name == "-" && !slices.Contains([]string{"DependencySchemas", "DependencyStrings", "Type", "Types", "Items",
+			"ItemsArray", "Extra", "PropertyOrder"}, field.Name) {
+			t.Errorf("the schema library has a new field %q; check which keyword fills it", field.Name)
+		}
 	}
 	for name, tc := range keywordCases {
 		// The root's "$schema" decides, whatever the restriction itself declares.
@@ -125,6 +133,72 @@ func TestEveryKeywordIsEnforcedOrRefused(t *testing.T) {
 			checkKeyword(t, name+", draft-07", `"$schema":"`+draft07Dialect+`",`, schema, "draft-07", tc.draft07, tc)
 			checkKeyword(t, name+", draft 2020-12", `"$schema":"`+draft2020+`",`, schema, "draft 2020-12", tc.draft2020, tc)
 			checkKeyword(t, name+", no dialect", ``, schema, "draft 2020-12", tc.draft2020, tc)
+		}
+	}
+}
+
+// A blank keyword, such as "enum:" in YAML, is refused and not taken as absent.
+func TestKeywordsWithoutAValueAreRefused(t *testing.T) {
+	keywords := []string{"type", "items", "dependencies", "allowedValues"}
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[jsonschema.Schema]()) {
+		if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); name != "-" && name != "const" && !slices.Contains(annotations, name) {
+			keywords = append(keywords, name)
+		}
+	}
+	positions := []string{`%s`, `{"properties":{"enum":%s}}`, `{"patternProperties":{"^a":%s}}`, `{"$defs":{"type":%s}}`,
+		`{"definitions":{"a":%s}}`, `{"dependentSchemas":{"a":%s}}`, `{"dependencies":{"a":%s}}`, `{"items":%s}`,
+		`{"items":[true,%s]}`, `{"prefixItems":[%s]}`, `{"additionalItems":%s}`, `{"unevaluatedItems":%s}`, `{"contains":%s}`,
+		`{"additionalProperties":%s}`, `{"unevaluatedProperties":%s}`, `{"propertyNames":%s}`, `{"allOf":[%s]}`,
+		`{"anyOf":[true,%s]}`, `{"oneOf":[%s]}`, `{"not":%s}`, `{"if":%s}`, `{"then":%s}`, `{"else":%s}`,
+		`{"contentSchema":%s}`, `{"properties":{"a":{"items":{"anyOf":[%s]}}}}`}
+	for _, root := range []string{``, `"$schema":"` + draft07Dialect + `",`, `"$schema":"` + draft2020 + `",`} {
+		compile := func(schema string) error {
+			_, err := mcppolicy.Compile([]byte(`{` + root + schema[1:]))
+			return err
+		}
+		for _, keyword := range keywords {
+			for _, position := range positions {
+				schema := strings.Replace(position, "%s", `{"`+keyword+`":null}`, 1)
+				if err := compile(schema); err == nil || !strings.Contains(err.Error(), `"`+keyword+`" has no value;`) {
+					t.Errorf("{%s%s: got %v", root, schema[1:], err)
+				}
+			}
+		}
+		for _, keyword := range []string{"$ref", "$dynamicRef", "type", "pattern", "format", "contentEncoding", "contentMediaType"} {
+			if err := compile(`{"` + keyword + `":""}`); err == nil || !strings.Contains(err.Error(), `"`+keyword+`" has no value;`) {
+				t.Errorf("{%s an empty %s: got %v", root, keyword, err)
+			}
+		}
+		for _, position := range positions[1:] {
+			err := compile(strings.Replace(position, "%s", "null", 1))
+			if err == nil || !strings.Contains(err.Error(), "no value") {
+				t.Errorf("{%s null schema in %s: got %v", root, position, err)
+			}
+		}
+		if err := compile(`{"dependentRequired":{"a":null}}`); err == nil || !strings.Contains(err.Error(), `no value for "a"`) {
+			t.Errorf("{%s null list of names: got %v", root, err)
+		}
+	}
+}
+
+// Null is a value for const and inside the user's own data, and the names a
+// user chooses are not keywords.
+func TestNullInUserValuesIsKept(t *testing.T) {
+	for _, dialect := range []string{"", draft07Dialect, draft2020} {
+		for _, tc := range []keywordCase{
+			{schema: `{"const":null}`, good: `null`, bad: `1`},
+			{schema: `{"const":""}`, good: `""`, bad: `"a"`},
+			{schema: `{"const":{"enum":null,"not":[null]}}`, good: `{"enum":null,"not":[null]}`, bad: `{}`},
+			{schema: `{"enum":["a",null,{"type":null,"pattern":""}]}`, good: `null`, bad: `"b"`},
+			{schema: `{"const":1,"default":null,"examples":[null,{"enum":null}],"title":null,"description":""}`, good: `1`, bad: `2`},
+			{schema: `{"const":1,"default":{"enum":null,"$ref":""}}`, good: `1`, bad: `2`},
+			{schema: `{"required":["enum"],"properties":{"enum":{"const":null},"$ref":{"const":1}}}`, good: `{"enum":null}`, bad: `{"enum":1}`},
+		} {
+			root := ""
+			if dialect != "" {
+				root = `"$schema":"` + dialect + `",`
+			}
+			checkKeyword(t, "null in user values", root, tc.schema, "", "", tc)
 		}
 	}
 }
@@ -166,10 +240,6 @@ func checkKeyword(t *testing.T, name, root, schema, dialect, refusal string, tc 
 
 // What an ignored keyword would not restrict is no reason to refuse a policy.
 func TestKeywordsThatRestrictNothingAreAccepted(t *testing.T) {
-	// "items" already covers every item, so "additionalItems" adds nothing.
-	if _, err := mcppolicy.Compile([]byte(`{"$schema":"` + draft07Dialect + `","items":{"const":1},"additionalItems":false}`)); err != nil {
-		t.Errorf("refused additionalItems beside a single items schema: %v", err)
-	}
 	for _, dialect := range []string{"", draft07Dialect, draft2020} {
 		root := `{`
 		if dialect != "" {
