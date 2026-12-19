@@ -22,6 +22,8 @@ const recordSuffix = ".json"
 
 // retained keeps the launch exactly as prepared. A first visit's genuine
 // native UUID is bound in the registry record (NativeUUID), never in Launch.
+// Thread is the one a resumed visit's own stop or exit reported, when the
+// person moved from the launch's with a command such as /clear.
 type retained struct {
 	WorkspaceDigest string             `json:"workspaceDigest,omitempty"`
 	Launch          session.Launch     `json:"launch"`
@@ -36,6 +38,7 @@ type retained struct {
 	// supervisor's exit report or the container's exit code. It is a
 	// workload diagnostic, never a writer fence or accounting fact.
 	Exited *session.Exit `json:"exited,omitempty"`
+	Thread string        `json:"thread,omitempty"`
 	// PreparationAborted records that AbortPreparation fenced this launch:
 	// Prepare refuses it and nothing creates its registration again.
 	PreparationAborted bool `json:"preparationAborted,omitempty"`
@@ -183,6 +186,9 @@ var retainedRules = []struct {
 			return r.OutputDigest != "" && (!r.NativeQuiet || !r.WriterFenced)
 		},
 		func(r *retained, _ *registry.Record) { r.OutputDigest = "" }},
+	{"names a conversation that is not a native UUID, or a first visit's, which its registration names",
+		func(r retained, _ *registry.Record) bool { return r.Thread != "" && (r.fresh() || !idValid(r.Thread)) },
+		func(r *retained, _ *registry.Record) { r.Thread = "" }},
 	{"is turnless, but the launch resumes a checkpoint",
 		func(r retained, _ *registry.Record) bool { return r.Turnless && !r.fresh() },
 		func(r *retained, _ *registry.Record) { r.Turnless = false }},
@@ -206,11 +212,11 @@ func stoppedReceipt(registration *registry.Record) *registry.StopReceipt {
 
 // stopRecorded reports any fact a stop records.
 func (r retained) stopRecorded() bool {
-	return r.NativeQuiet || r.Turnless || r.Exited != nil || r.WriterFenced || r.OutputDigest != ""
+	return r.NativeQuiet || r.Turnless || r.Exited != nil || r.WriterFenced || r.OutputDigest != "" || r.Thread != ""
 }
 
 func forgetStop(r *retained, _ *registry.Record) {
-	r.NativeQuiet, r.Turnless, r.Exited, r.WriterFenced, r.OutputDigest = false, false, nil, false, ""
+	r.NativeQuiet, r.Turnless, r.Exited, r.WriterFenced, r.OutputDigest, r.Thread = false, false, nil, false, "", ""
 }
 
 // contradiction is a retained record whose facts contradict each other or
@@ -264,10 +270,10 @@ func (r retained) check(registration *registry.Record) (retained, error) {
 // fresh reports a first visit started from a Git workspace rather than a checkpoint.
 func (r retained) fresh() bool { return r.Launch.CheckpointDigest == "" }
 
-// thread is the native thread the visit runs: the launch's, or the genuine one
-// a first visit bound in the registry.
+// thread is the native thread the visit keeps: the one its own stop reported,
+// else the launch's, or the genuine one a first visit bound in the registry.
 func (r retained) thread(record registry.Record) string {
-	return cmp.Or(r.Launch.ThreadID, record.NativeUUID)
+	return cmp.Or(r.Thread, r.Launch.ThreadID, record.NativeUUID)
 }
 
 // save retains r, which must be valid beside registration, the session

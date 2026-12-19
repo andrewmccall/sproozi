@@ -50,6 +50,7 @@ func TestCorruptPlacementRecordFailsClosed(t *testing.T) {
 		"active without its volume":        func(r *placementRecord) { r.Volume = nil },
 		"active marked stopped":            func(r *placementRecord) { r.ActualStopped = true },
 		"active marked quiet":              func(r *placementRecord) { r.NativeQuiet = true },
+		"active naming another thread":     func(r *placementRecord) { r.Thread = uuid.NewString() },
 		"active with an exit":              func(r *placementRecord) { r.Exited = &session.Exit{Code: 1} },
 		"active with a receipt":            func(r *placementRecord) { r.Receipt = fixtureReceipt(*r, i) },
 		"active marked removing":           func(r *placementRecord) { r.Removing = true },
@@ -66,8 +67,8 @@ func TestCorruptPlacementRecordFailsClosed(t *testing.T) {
 		"malformed checkpoint digest": func(r *placementRecord) {
 			r.Phase, r.ActualStopped, r.Receipt, r.CheckpointDigest = phaseStopping, true, fixtureReceipt(*r, i), "not-a-digest"
 		},
-		"turnless resumed visit":      func(r *placementRecord) { r.Phase, r.NativeQuiet, r.Turnless = phaseStopping, true, true },
-		"bound thread on resumed run": func(r *placementRecord) { r.Phase, r.Thread = phaseStopping, uuid.NewString() },
+		"turnless resumed visit":  func(r *placementRecord) { r.Phase, r.NativeQuiet, r.Turnless = phaseStopping, true, true },
+		"bound thread not a UUID": func(r *placementRecord) { r.Phase, r.Thread = phaseStopping, "../elsewhere" },
 		"turnless and exited": func(r *placementRecord) {
 			r.Phase, r.NativeQuiet, r.Turnless, r.Exited = phaseStopping, true, true, &session.Exit{Code: 1}
 		},

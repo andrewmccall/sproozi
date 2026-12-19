@@ -159,6 +159,11 @@ ADR 0097 changes a word in ADRs 0036 and 0037: `--cluster` replaces `--remote`.
 ADR 0098 builds the remote control that ADR 0097 reserved the word for.
 Earlier records keep `--remote` and "remote executor" where they were written.
 
+ADR 0099 replaces ADR 0011's strict transcript contract, ADR 0035's rule that
+an unknown record blocks a stop, and ADR 0048's rule that the supervisor never
+follows a session Copilot opened itself: a stop waits only for evidence of
+unfinished work, and keeps the conversation the person is in.
+
 | Decision | Topic |
 | --- | --- |
 | [0001](0001-mcp-capabilities-through-shared-gateway.md) | MCP access through the shared gateway. |
@@ -240,6 +245,7 @@ Earlier records keep `--remote` and "remote executor" where they were written.
 | [0096](0096-renovate-proposes-dependency-updates.md) | Partly replaces ADR 0021, whose pins and code-owner review stand. The Renovate app proposes dependency updates as pull requests, configured in `renovate.json`. Minor and patch updates of Go modules and agent clients merge themselves once seven days old and green, and security fixes skip the wait; a person merges the rest. Titles are conventional: `fix(deps)` for what a release ships (root Go modules, the `hack/clients` pins and the native image's base), `ci(deps)` for actions and `chore(deps)` otherwise. Actions stay pinned by SHA and images by digest. The Go toolchain pin moves by hand. Renovate never touches `api/`, `config/` or `examples/`. npm releases wait seven days. |
 | [0097](0097-cluster-says-where-remote-says-who-controls.md) | Amends ADRs 0036 and 0037. "Cluster" is where a session runs and "remote" is controlling it from a phone or browser: `--cluster` replaces `--remote` with no alias, a remote executor is called a cluster executor, and the label, JSON fields, stored records and Go names are unchanged. |
 | [0098](0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md) | A person switches on a harness's own remote control for one running session with `sproozi remote` or `--remote`; a cluster offers it only when its administrator sets `remoteControl`. The switch is trusted state that the gateway reads on each request, so `--off` and a stop close it whatever the sandbox does. The gateway serves only the recorded requests and forwards only the harness's own sign-in. The supervisor types the harness's own command. A resumed or moved session starts with it off. |
+| [0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md) | A stop waits only for evidence of unfinished work, never for a row it does not know, keeps the conversation the person is in after commands such as `/clear`, and says why when it can't finish. |
 
 ## Reserved numbers
 

@@ -135,7 +135,9 @@ func TestClaudeRequestRouteThroughTheGatewaySettles(t *testing.T) {
 	}
 }
 
-func TestClaudeUnsupportedOrUnsettledToolsRejected(t *testing.T) {
+// Whatever a tool is and however its result is recorded, the reply after it
+// proves that it finished.
+func TestClaudeToolDetailsDoNotHoldAnEndedConversation(t *testing.T) {
 	for name, tc := range map[string]struct {
 		state    func(*testing.T) ClaudeState
 		old, new string
@@ -148,11 +150,11 @@ func TestClaudeUnsupportedOrUnsettledToolsRejected(t *testing.T) {
 		"mcp result for another call": {claudeMCPToolState, `"tool_use_id":"toolu_`, `"tool_use_id":"other_`},
 		"mcp result with no content": {claudeMCPToolState, `"toolUseResult":[{"type":"text","text":"FIXTURE_MARKER"}]`,
 			`"toolUseResult":{"interrupted":true}`},
-		"interrupted failure": {claudeFailedToolsState, `"content":"FIXTURE_FAILED"`,
+		"interrupted call": {claudeFailedToolsState, `"content":"FIXTURE_FAILED"`,
 			`"content":"[Request interrupted by user for tool use]"`},
 		"failure without its error text": {claudeFailedToolsState, `"toolUseResult":"Error: FIXTURE_FAILED"`,
 			`"toolUseResult":"FIXTURE_FAILED"`},
-		"unsupported tool used": {claudeMCPToolState, `"tools":["Bash","mcp__fixture__verify"]`,
+		"another tool used": {claudeMCPToolState, `"tools":["Bash","mcp__fixture__verify"]`,
 			`"tools":["Bash","Agent"]`},
 		"no tools used": {claudeMCPToolState, `"tools":["Bash"]`, `"tools":[]`},
 		"skill outside the managed plugins": {claudeProfileSkillState, `"input":{"skill":"profile:fixture-skill"}`,
@@ -177,14 +179,21 @@ func TestClaudeUnsupportedOrUnsettledToolsRejected(t *testing.T) {
 			state := tc.state(t)
 			changed := bytes.Replace(state.Transcript, []byte(tc.old), []byte(tc.new), 1)
 			if bytes.Equal(changed, state.Transcript) {
-				t.Fatal("negative control did not change the captured fixture")
+				t.Fatal("the change did not match the captured fixture")
 			}
 			state.Transcript = changed
-			if _, err := claudeLeaf(state, 1<<20); err == nil {
-				t.Fatal("unsupported or unsettled tool accepted")
+			want, err := claudeLeaf(tc.state(t), 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if leaf, err := claudeLeaf(state, 1<<20); err != nil || leaf != want {
+				t.Fatalf("leaf %q, want %q: %v", leaf, want, err)
 			}
 		})
 	}
+}
+
+func TestClaudeRunningToolIsUnfinished(t *testing.T) {
 	// The pending MCP call: the transcript ends at its tool_use row.
 	state := claudeMCPToolState(t)
 	end := bytes.Index(state.Transcript, []byte(`"name":"mcp__fixture__verify"`))

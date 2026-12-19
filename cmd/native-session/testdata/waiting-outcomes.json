@@ -123,7 +123,7 @@
       "situation": "journals, restored conversation",
       "waiting": {
         "claude-code": "Claude Code to stop",
-        "codex": "the current Codex turn to complete",
+        "codex": "Codex's session journal to settle",
         "copilot": "the current Copilot turn to complete",
         "not-registered": ""
       }

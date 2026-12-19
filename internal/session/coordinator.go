@@ -1,7 +1,6 @@
 package session
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -460,17 +459,16 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 	return r, nil
 }
 
-// commitStopped commits a stop's checkpoint. The first one also binds the
-// execution's genuine native thread; later ones must name the same thread.
-// A stop without a checkpoint keeps the previous one.
+// commitStopped commits a stop's checkpoint and the native thread it holds,
+// which the next visit resumes. The checkpoint must be of the thread the stop
+// reported. A stop without a checkpoint keeps the previous one.
 func (c *Coordinator) commitStopped(r Record, s Stopped) (string, Checkpoint, error) {
 	if len(s.Checkpoint) == 0 {
 		return r.ThreadID, r.Checkpoint, nil
 	}
-	observed := stoppedThread(s)
-	thread := cmp.Or(r.ThreadID, observed)
-	if !validUUID(thread) || observed != thread {
-		return "", Checkpoint{}, errors.New("session: stopped native thread conflicts with the execution")
+	thread := stoppedThread(s)
+	if !validUUID(thread) {
+		return "", Checkpoint{}, errors.New("session: stopped visit names no native thread")
 	}
 	cp, err := c.commitCheckpoint(r.ID, s.Checkpoint, r.Harness, thread, s.CheckpointDigest)
 	return thread, cp, err

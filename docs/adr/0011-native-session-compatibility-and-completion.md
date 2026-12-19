@@ -83,6 +83,11 @@ completion to the input generation at prompt submission. A prior Stop cannot
 satisfy a move after more input was accepted, even if the next prompt hook has
 not arrived yet.
 
+[ADR 0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md)
+(2026-12-19) replaces the strict transcript validation described below and in
+the amendments: rows that don't bear on the last turn are kept and decide
+nothing.
+
 Claude quiescence requires both a matching Stop observation with no pending
 supported tools and a settled selected transcript. Transcript validation checks
 the pinned primary chain, paired foreground Bash calls/results and a final

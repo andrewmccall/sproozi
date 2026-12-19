@@ -57,7 +57,7 @@ func killable(t *testing.T, kind harness.NativeKind, until time.Time, watched bo
 		config: config{Harness: kind, ThreadID: selected, Deadline: until}, deadline: until,
 		reports: &bytes.Buffer{}, diagnostics: &bytes.Buffer{}, login: l}
 	if watched {
-		go s.watch(native, l.stop)
+		watching(t, native, func() { s.watch(native, l.stop) })
 	}
 	write(t, l.native, unsavedLogin)
 	return s, l

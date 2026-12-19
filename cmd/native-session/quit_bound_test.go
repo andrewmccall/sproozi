@@ -38,7 +38,7 @@ func neverConfirmed(t *testing.T) {
 // deadline and its diagnostics kept.
 func stopping(t *testing.T, kind harness.NativeKind, script string, until time.Time) (*server, *bytes.Buffer) {
 	t.Helper()
-	s := watched(startNative(t, script, time.Time{}))
+	s := watched(t, startNative(t, script, time.Time{}))
 	s.config.Harness, s.config.Deadline, s.deadline = kind, until, until
 	diagnostics := &bytes.Buffer{}
 	s.diagnostics = diagnostics
@@ -83,8 +83,9 @@ func TestChangedTurnAfterTheKillFailsTheStop(t *testing.T) {
 	s, _ := stopping(t, harness.NativeCodex, ignoresQuit, time.Time{})
 	r, reports := stopOnce(t, s)
 	failedOnce(t, r, reports, harness.NativeExitFailed)
-	if calls.Load() != 2 {
-		t.Fatalf("turn observed %d times, want 2", calls.Load())
+	// Once before the quit, once after the kill, and once for the exit report.
+	if calls.Load() != 3 {
+		t.Fatalf("turn observed %d times, want 3", calls.Load())
 	}
 }
 

@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,67 +34,78 @@ func observeTaskTurn(home, selected, instructionDigest string, maxBytes int64, t
 	return endedCodexTurn(state, instructionDigest, maxBytes, task)
 }
 
-// readCodexJournal reads the bounded journal of the selected conversation, or
-// of the only one, and when it was last written.
+// errCodexSubagent reports a thread Codex started itself that still runs a
+// turn, after the conversation's own turn ended.
+var errCodexSubagent = errors.New("codex subagent has not ended its turn")
+
+// readCodexJournal reads the bounded rollout of the conversation a stop keeps,
+// and when it was last written. That is the one a person used last: a command
+// such as /new or /clear starts another thread, whose rollout appears with its
+// first turn. A thread of Codex's own, such as a subagent or a review, or of a
+// codex exec the agent ran, is never it. selected is the conversation the
+// visit resumed, if any: it decides between two written at the same time, as a
+// restored fork and its base are.
 func readCodexJournal(home, selected string, maxBytes int64) (harness.CodexState, time.Time, error) {
-	var state harness.CodexState
-	var written time.Time
-	err := filepath.WalkDir(filepath.Join(home, "sessions"), func(name string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	rollouts, err := harness.CodexRollouts(home)
+	if err != nil {
+		return harness.CodexState{}, time.Time{}, err
+	}
+	people := slices.DeleteFunc(slices.Clone(rollouts), func(r harness.CodexRollout) bool {
+		return r.Kind != harness.CodexPerson
+	})
+	slices.SortStableFunc(people, func(a, b harness.CodexRollout) int {
+		if order := b.Written.Compare(a.Written); order != 0 || a.ThreadID == b.ThreadID {
+			return order
 		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return errors.New("native journal symlink is unsupported")
+		if a.ThreadID == selected {
+			return -1
 		}
-		if entry.IsDir() || filepath.Ext(name) != ".jsonl" {
-			return nil
+		return 1
+	})
+	for i, rollout := range people {
+		if rollout.ThreadID == "" {
+			// The last used one has no first row yet.
+			return harness.CodexState{}, time.Time{}, errJournalRowIncomplete
 		}
-		if selected != "" && !strings.HasSuffix(filepath.Base(name), "-"+selected+".jsonl") {
-			return nil
-		}
-		if state.ThreadID != "" {
-			return errors.New("ambiguous native journal")
-		}
-		f, err := os.Open(name)
+		state, err := harness.ReadCodexState(home, rollout.ThreadID, maxBytes)
 		if err != nil {
-			return err
-		}
-		defer func() { _ = f.Close() }()
-		data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-		if err != nil {
-			return err
-		}
-		if int64(len(data)) > maxBytes {
-			return errors.New("native journal exceeds limit")
+			return harness.CodexState{}, time.Time{}, err
 		}
 		// A writer may have appended a partial final row. Retry after the next poll.
-		if !bytes.HasSuffix(data, []byte{'\n'}) {
-			return errJournalRowIncomplete
+		if !bytes.HasSuffix(state.Rollout, []byte{'\n'}) {
+			return harness.CodexState{}, time.Time{}, errJournalRowIncomplete
 		}
-		relative, err := filepath.Rel(home, name)
+		// A fork with no turn of its own adds nothing to the one before it.
+		if i < len(people)-1 && !bytes.Contains(state.Rollout, []byte(`"task_started"`)) {
+			continue
+		}
+		// Listed before the rows were read, so check that none came since.
+		info, err := os.Stat(filepath.Join(home, filepath.FromSlash(state.Path)))
+		if err != nil {
+			return harness.CodexState{}, time.Time{}, err
+		}
+		return state, info.ModTime(), codexSubagentsEnded(home, rollouts, maxBytes)
+	}
+	return harness.CodexState{}, time.Time{}, fs.ErrNotExist
+}
+
+// codexSubagentsEnded reports whether every thread Codex started itself ended
+// its last turn: one can outlive the turn that started it.
+func codexSubagentsEnded(home string, rollouts []harness.CodexRollout, maxBytes int64) error {
+	for _, rollout := range rollouts {
+		if rollout.Kind != harness.CodexSubagent {
+			continue
+		}
+		state, err := harness.ReadCodexState(home, rollout.ThreadID, maxBytes)
 		if err != nil {
 			return err
 		}
-		var first struct {
-			Type    string `json:"type"`
-			Payload struct {
-				ID string `json:"id"`
-			} `json:"payload"`
+		if _, _, err = harness.EndedCodexTurn(state, maxBytes); err != nil &&
+			bytes.Contains(state.Rollout, []byte(`"task_started"`)) {
+			return errCodexSubagent
 		}
-		line, _, _ := bytes.Cut(data, []byte{'\n'})
-		if json.Unmarshal(line, &first) != nil || first.Type != "session_meta" || first.Payload.ID == "" {
-			return errors.New("native journal metadata is unavailable")
-		}
-		// Read after the rows, so a later row is never missed as quiet.
-		info, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		state = harness.CodexState{ThreadID: first.Payload.ID, Path: filepath.ToSlash(relative), Rollout: data}
-		written = info.ModTime()
-		return nil
-	})
-	return state, written, err
+	}
+	return nil
 }
 
 func endedCodexTurn(state harness.CodexState, instructionDigest string, maxBytes int64,

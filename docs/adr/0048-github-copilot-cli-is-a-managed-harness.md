@@ -39,7 +39,8 @@ pinned version is in `hack/clients/copilot/package.json`.
 - **The supervisor names each session.** A new visit passes
   `--session-id <uuid>` that the supervisor chose, and a resumed one passes
   the session's ID, so the supervisor never adopts a session Copilot chose,
-  such as one opened with `/new`.
+  such as one opened with `/new`. ([ADR 0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md)
+  replaces that last part: a stop keeps the session the person opened.)
 - **Completion comes from the journal.** Copilot writes each session's events
   to `$COPILOT_HOME/session-state/<id>/events.jsonl`, live. A turn has
   completed when the main agent's last `assistant.turn_end` after the last

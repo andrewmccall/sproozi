@@ -69,8 +69,6 @@ func TestCompletedTurnObserver(t *testing.T) {
 `, digest()},
 		{"different instructions", journal(""), strings.Repeat("0", 64)},
 		{"partial row", strings.TrimSuffix(journal(""), "\n"), digest()},
-		{"unknown tool", journal(`{"type":"response_item","payload":{"type":"new_tool_call","call_id":"unknown"}}
-`), digest()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, _, err := observeTaskTurn(writeJournal(t, tc.data), selected, tc.hash, 8192, ""); err == nil {
@@ -82,6 +80,9 @@ func TestCompletedTurnObserver(t *testing.T) {
 {"type":"event_msg","payload":{"type":"exec_command_begin","call_id":"exec-one"}}
 {"type":"event_msg","payload":{"type":"exec_command_end","call_id":"exec-one"}}
 {"type":"response_item","payload":{"type":"function_call_output","call_id":"tool-one"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"never-started"}}
+{"type":"response_item","payload":{"type":"new_tool_call","call_id":"unknown"}}
+{"type":"a_later_release","payload":["of another shape"]}
 `)
 	if _, _, err := observeTaskTurn(writeJournal(t, resolved), selected, digest(), 8192, ""); err != nil {
 		t.Fatal(err)
@@ -201,7 +202,7 @@ func TestFixedAttachmentReconnectAndGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = harness.DecodeNativeReply(gate, harness.NativeGate, harness.NativeStopping, selected); err != nil {
+	if _, err = harness.DecodeNativeReply(gate, harness.NativeGate, harness.NativeStopping, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.NewEncoder(client).Encode(request{Op: opWrite, Data: []byte("rejected\r")}); err != nil {

@@ -83,7 +83,7 @@ func (l *loginSync) shareItems(ctx context.Context, replaced bool) {
 }
 
 func (l *loginSync) shareItem(ctx context.Context, item *sharedItem, replaced bool) error {
-	document, err := readAgentFile(item.native, maxSignInBytes)
+	document, _, err := readNativeFile(filepath.Dir(item.native), filepath.Base(item.native), maxSignInBytes)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

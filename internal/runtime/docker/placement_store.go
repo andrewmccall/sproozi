@@ -28,8 +28,9 @@ type placementRecord struct {
 	Version      int            `json:"version"`
 	ConfigDigest string         `json:"configDigest"`
 	Launch       session.Launch `json:"launch"`
-	// Thread is the genuine native thread a first visit bound; resumed
-	// launches name theirs in Launch.ThreadID.
+	// Thread is the native thread the visit's own stop or exit reported,
+	// when Launch.ThreadID doesn't name it: a first visit's, or the one the
+	// person moved to with a command such as /clear.
 	Thread                string      `json:"thread,omitempty"`
 	InputDigest           string      `json:"inputDigest"`
 	Execution             string      `json:"execution"`
@@ -300,7 +301,7 @@ func (p *Placement) save(r placementRecord) error {
 func (r placementRecord) fresh() bool { return r.Launch.CheckpointDigest == "" }
 
 // thread is the native thread the visit runs, once known.
-func (r placementRecord) thread() string { return cmp.Or(r.Launch.ThreadID, r.Thread) }
+func (r placementRecord) thread() string { return cmp.Or(r.Thread, r.Launch.ThreadID) }
 
 func (p *Placement) retain(name string, data []byte) error {
 	p.storageMu.Lock()

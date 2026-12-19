@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -353,7 +352,7 @@ var claudeRemote = &remoteAdapter{
 // claudeSignedIn reports a claude.ai sign-in in Claude Code's own file.
 func claudeSignedIn() bool {
 	claude, _ := harness.Managed(harness.NativeClaude)
-	data, err := readAgentFile(filepath.Join(claudeHome, claude.SignInFile), maxSignInBytes)
+	data, _, err := readNativeFile(claudeHome, claude.SignInFile, maxSignInBytes)
 	if err != nil {
 		return false
 	}
@@ -368,7 +367,7 @@ func claudeSignedIn() bool {
 // claudeKnowsAccount reports that Claude Code has read its account's profile,
 // which it then records in .claude.json.
 func claudeKnowsAccount() bool {
-	data, err := readAgentFile(filepath.Join(claudeHome, ".claude.json"), claudePreferencesMaxBytes)
+	data, _, err := readNativeFile(claudeHome, ".claude.json", claudePreferencesMaxBytes)
 	if err != nil {
 		return false
 	}
