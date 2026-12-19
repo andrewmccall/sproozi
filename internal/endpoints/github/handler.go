@@ -401,60 +401,126 @@ func (h *Handler) forwardPRCreate(w http.ResponseWriter, r *http.Request, e audi
 	if !h.charge(w, r, e) {
 		return
 	}
-	response, err := h.doUpstream(r, upstreamURL, token)
-	if err != nil {
+	response, body, err := h.sendCreate(r, upstreamURL, token)
+	if response == nil {
 		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "upstream request failed")
 		return
 	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil {
-		h.deny(r.Context(), w, e, http.StatusBadGateway, "could not read upstream response")
-		return
-	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if err != nil {
+			h.deny(r.Context(), w, e, http.StatusBadGateway, "could not read upstream response")
+			return
+		}
 		h.copyResponse(w, response, body)
 		h.auditAllowed(r.Context(), e, response.StatusCode)
 		return
 	}
+	// GitHub has created a pull request: from here the record allows the
+	// request, and says when the gateway could not verify what was created.
+	e.UpstreamStatus = response.StatusCode
 	var created upstreamPullRequest
-	if err := json.Unmarshal(body, &created); err != nil || created.Number <= 0 {
-		h.deny(r.Context(), w, e, http.StatusBadGateway, "upstream pull request response was invalid")
+	if err != nil || json.Unmarshal(body, &created) != nil || created.Number <= 0 {
+		h.withholdCreated(r.Context(), w, e, http.StatusBadGateway, created.HTMLURL, "upstream pull request response was invalid")
 		return
 	}
-	readbackURL, err := url.JoinPath(h.Config.APIBaseURL, "repos", strings.Split(repo, "/")[0], strings.Split(repo, "/")[1], "pulls", fmt.Sprint(created.Number))
+	verified, err := h.readBackPR(r.Context(), token, repo, created.Number)
 	if err != nil {
-		h.deny(r.Context(), w, e, http.StatusInternalServerError, "failed to build pull request read-back URL")
+		h.relayUnverified(r.Context(), w, e, response, body, created.HTMLURL)
 		return
 	}
-	readbackReq, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, readbackURL, nil)
-	readback, err := h.doUpstream(readbackReq, readbackURL, token)
-	if err != nil || readback.StatusCode != http.StatusOK {
-		if readback != nil {
-			_ = readback.Body.Close()
-		}
-		h.denyFailure(r.Context(), w, e, err, http.StatusBadGateway, "pull request read-back failed")
-		return
-	}
-	readbackBody, err := io.ReadAll(io.LimitReader(readback.Body, 1<<20))
-	_ = readback.Body.Close()
-	var verified upstreamPullRequest
 	expectedURL := fmt.Sprintf("https://github.com/%s/pull/%d", repo, created.Number)
-	if err != nil || json.Unmarshal(readbackBody, &verified) != nil || verified.Number != created.Number || verified.HTMLURL != expectedURL || verified.Head.Ref == "" || !graphqlHexSHA.MatchString(verified.Head.SHA) || verified.Base.Ref == "" || verified.Base.Repo.FullName != repo {
-		h.deny(r.Context(), w, e, http.StatusBadGateway, "pull request read-back was invalid")
+	if verified.Number != created.Number || verified.HTMLURL != expectedURL || verified.Head.Ref == "" || !graphqlHexSHA.MatchString(verified.Head.SHA) || verified.Base.Ref == "" || verified.Base.Repo.FullName != repo {
+		h.withholdCreated(r.Context(), w, e, http.StatusBadGateway, created.HTMLURL, "pull request read-back was invalid")
 		return
 	}
 	if !policyBranch(verified.Base.Ref, identity.Policy.Spec.GitHubPullRequest.AllowedBaseBranches) {
-		h.deny(r.Context(), w, e, http.StatusForbidden, "pull request base branch not permitted by policy")
+		h.withholdCreated(r.Context(), w, e, http.StatusForbidden, created.HTMLURL, "pull request base branch not permitted by policy")
 		return
 	}
 	if !runOwnedBranch(verified.Head.Ref, identity.Execution.UID) {
-		h.deny(r.Context(), w, e, http.StatusForbidden, "pull request head branch is not owned by this run")
+		h.withholdCreated(r.Context(), w, e, http.StatusForbidden, created.HTMLURL, "pull request head branch is not owned by this run")
 		return
 	}
 	e.ArtifactURL = verified.HTMLURL
 	h.copyResponse(w, response, body)
 	h.auditAllowed(r.Context(), e, response.StatusCode)
+}
+
+// A create and its read-back do not depend on the workload's connection, so
+// each has its own bound.
+const (
+	createTimeout   = time.Minute
+	readBackTimeout = 15 * time.Second
+)
+
+// sendCreate sends a pull request create and reads GitHub's reply. GitHub may
+// act on a create as soon as it is sent, so a workload that leaves after that
+// does not cancel it; for one that has already left, nothing is sent. The
+// response is nil when GitHub did not answer. With a response, err says that
+// its body could not be read.
+func (h *Handler) sendCreate(r *http.Request, upstreamURL, token string) (*http.Response, []byte, error) {
+	if err := r.Context().Err(); err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), createTimeout)
+	defer cancel()
+	response, err := h.doUpstream(r.WithContext(ctx), upstreamURL, token)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxCreateReply+1))
+	if err == nil && len(body) > maxCreateReply {
+		err = fmt.Errorf("upstream response is too large")
+	}
+	return response, body, err
+}
+
+// maxCreateReply bounds GitHub's reply to a pull request create.
+const maxCreateReply = 1 << 20
+
+// readBackPR reads the pull request GitHub created, for the checks that it is
+// the one the policy allowed. An error means that the gateway could not read
+// it, not that it is wrong.
+func (h *Handler) readBackPR(ctx context.Context, token, repo string, number int64) (upstreamPullRequest, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readBackTimeout)
+	defer cancel()
+	var verified upstreamPullRequest
+	readbackURL, err := url.JoinPath(h.Config.APIBaseURL, "repos", repo, "pulls", fmt.Sprint(number))
+	if err != nil {
+		return verified, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, readbackURL, nil)
+	if err != nil {
+		return verified, err
+	}
+	response, err := h.doUpstream(request, readbackURL, token)
+	if err != nil {
+		return verified, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return verified, fmt.Errorf("pull request read-back was answered %d", response.StatusCode)
+	}
+	return verified, json.NewDecoder(io.LimitReader(response.Body, maxCreateReply)).Decode(&verified)
+}
+
+// relayUnverified answers with GitHub's reply to a create whose pull request,
+// artifact, the gateway could not read back, and records it as unverified.
+func (h *Handler) relayUnverified(ctx context.Context, w http.ResponseWriter, e audit.Event, response *http.Response, body []byte, artifact string) {
+	e.UnverifiedArtifactURL, e.UnverifiedReason = artifact, "pull request read-back failed"
+	h.copyResponse(w, response, body)
+	h.auditAllowed(ctx, e, response.StatusCode)
+}
+
+// withholdCreated answers status and reason in place of GitHub's reply to a
+// create whose pull request, artifact, failed the gateway's checks. GitHub
+// has created it all the same, so the record allows the request.
+func (h *Handler) withholdCreated(ctx context.Context, w http.ResponseWriter, e audit.Event, status int, artifact, reason string) {
+	e.Allowed, e.Outcome = true, gateway.RefusalOutcome(status)
+	e.UnverifiedArtifactURL, e.UnverifiedReason = artifact, reason
+	gateway.Record(ctx, h.Config.AuditLogger, e)
+	http.Error(w, reason, status)
 }
 
 func runOwnedBranch(branch, runUID string) bool {

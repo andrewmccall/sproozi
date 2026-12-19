@@ -13,6 +13,7 @@ const (
 	anthropicMessagesPath = "/v1/messages"
 	eventStreamMediaType  = "text/event-stream"
 	anthropicOutputTokens = "output_tokens"
+	cacheControlField     = "cache_control"
 	// anthropicCompaction is the type of a summary's usage iteration and the
 	// stop reason of a reply that is only a summary.
 	anthropicCompaction = "compaction"
@@ -45,21 +46,20 @@ func validateAnthropicRequest(r *http.Request, body []byte, costCapped bool) err
 		(r.URL.RawQuery != "" && r.URL.RawQuery != "beta=true") {
 		return fmt.Errorf("unsupported Anthropic operation")
 	}
-	var request map[string]json.RawMessage
-	if err := json.Unmarshal(body, &request); err != nil || request == nil {
+	if !isObject(body) {
 		return fmt.Errorf("invalid Anthropic request")
 	}
-	var model string
-	if json.Unmarshal(request["model"], &model) != nil || strings.TrimSpace(model) == "" {
+	if strings.TrimSpace(modelField(body)) == "" {
 		return fmt.Errorf("anthropic: model is required")
 	}
-	maxTokens, err := anthropicCount(request[maxTokensField], true)
+	bound, _ := member(body, maxTokensField)
+	maxTokens, err := anthropicCount(bound, true)
 	if err != nil || maxTokens <= 0 {
 		return fmt.Errorf("positive Anthropic max_tokens is required")
 	}
-	if stream, ok := request["stream"]; ok {
+	if stream, ok := member(body, "stream"); ok {
 		var streaming bool
-		if bytes.Equal(bytes.TrimSpace(stream), []byte("null")) || json.Unmarshal(stream, &streaming) != nil {
+		if absent(stream) || json.Unmarshal(stream, &streaming) != nil {
 			return fmt.Errorf("invalid Anthropic stream selector")
 		}
 	}
@@ -69,28 +69,30 @@ func validateAnthropicRequest(r *http.Request, body []byte, costCapped bool) err
 	if longContextBeta(r.Header) {
 		return fmt.Errorf("anthropic: long-context beta has no administrator pricing")
 	}
-	for key, allowed := range map[string]string{"service_tier": "standard_only", "speed": "standard", "inference_geo": "global"} {
-		if raw, present := request[key]; present {
-			var value string
-			if json.Unmarshal(raw, &value) != nil || value != allowed {
+	for key, allowed := range map[string]string{serviceTierField: "standard_only", "speed": "standard", "inference_geo": "global"} {
+		if raw, present := member(body, key); present {
+			if value, ok := text(raw); !ok || value != allowed {
 				return fmt.Errorf("anthropic: request has unsupported billable options")
 			}
 		}
 	}
 	for _, key := range []string{"container", "mcp_servers", "fallback"} {
-		if _, present := request[key]; present {
+		if _, present := member(body, key); present {
 			return fmt.Errorf("anthropic: request has unsupported billable options")
 		}
 	}
-	if raw, present := request["tools"]; present {
-		var tools []map[string]json.RawMessage
-		if json.Unmarshal(raw, &tools) != nil {
+	if tools, _ := member(body, "tools"); !absent(tools) {
+		c := cursor{data: tools}
+		if !c.enter('[') {
 			return fmt.Errorf("invalid Anthropic tools")
 		}
-		for _, tool := range tools {
-			if rawType, present := tool["type"]; present {
-				var toolType string
-				if json.Unmarshal(rawType, &toolType) != nil || toolType != customToolType {
+		for c.next() {
+			tool := c.skip()
+			if tool[0] != '{' {
+				return fmt.Errorf("invalid Anthropic tools")
+			}
+			if raw, present := member(tool, typeField); present {
+				if kind, _ := text(raw); kind != customToolType {
 					return fmt.Errorf("anthropic: server tools have no administrator pricing")
 				}
 			}
@@ -117,74 +119,114 @@ func longContextBeta(header http.Header) bool {
 
 // Inspect protocol metadata only. Tool input and JSON schemas may contain
 // arbitrary keys named cache_control; those do not select provider caching.
+// Names match whatever their case, so no spelling escapes the check.
 func validateAnthropicCacheControls(body []byte) error {
-	var request struct {
-		CacheControl json.RawMessage `json:"cache_control"`
-		System       json.RawMessage `json:"system"`
-		Tools        json.RawMessage `json:"tools"`
-		Messages     []struct {
-			Content json.RawMessage `json:"content"`
-		} `json:"messages"`
-	}
-	if json.Unmarshal(body, &request) != nil {
+	c := cursor{data: body}
+	if !isObject(body) || !c.enter('{') {
 		return fmt.Errorf("invalid Anthropic request")
 	}
-	if err := validateAnthropicCacheControl(request.CacheControl); err != nil {
-		return err
-	}
-	for _, blocks := range []json.RawMessage{request.System, request.Tools} {
-		if err := validateAnthropicCacheBlocks(blocks); err != nil {
+	for c.next() {
+		var err error
+		switch key := string(c.key()); {
+		case strings.EqualFold(key, cacheControlField):
+			err = validateAnthropicCacheControl(c.skip())
+		case strings.EqualFold(key, systemField), strings.EqualFold(key, "tools"):
+			err = validateAnthropicCacheBlocks(&c)
+		case strings.EqualFold(key, messagesField):
+			err = validateAnthropicMessages(&c)
+		default:
+			c.skip()
+		}
+		if err != nil {
 			return err
 		}
 	}
-	for _, message := range request.Messages {
-		if err := validateAnthropicCacheBlocks(message.Content); err != nil {
-			return err
+	return nil
+}
+
+func validateAnthropicMessages(c *cursor) error {
+	if !c.enter('[') {
+		if absent(c.skip()) {
+			return nil
+		}
+		return fmt.Errorf("invalid Anthropic request")
+	}
+	for c.next() {
+		if !c.enter('{') {
+			if absent(c.skip()) {
+				continue
+			}
+			return fmt.Errorf("invalid Anthropic request")
+		}
+		for c.next() {
+			if !strings.EqualFold(string(c.key()), contentField) {
+				c.skip()
+			} else if err := validateAnthropicCacheBlocks(c); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
 func validateAnthropicCacheControl(raw json.RawMessage) error {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	if absent(raw) {
 		return nil
 	}
-	var control map[string]json.RawMessage
-	if json.Unmarshal(raw, &control) != nil || control == nil {
+	if raw[0] != '{' {
 		return fmt.Errorf("invalid Anthropic cache control")
 	}
-	if ttl, present := control["ttl"]; present {
-		var value string
-		if json.Unmarshal(ttl, &value) != nil || value != "5m" {
+	if ttl, present := member(raw, "ttl"); present {
+		if value, _ := text(ttl); value != "5m" {
 			return fmt.Errorf("anthropic: cache TTL is unsupported under cost caps")
 		}
 	}
 	return nil
 }
 
-func validateAnthropicCacheBlocks(raw json.RawMessage) error {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || bytes.HasPrefix(bytes.TrimSpace(raw), []byte("\"")) {
-		return nil
-	}
-	var blocks []struct {
-		Type         string          `json:"type"`
-		CacheControl json.RawMessage `json:"cache_control"`
-		Content      json.RawMessage `json:"content"`
-	}
-	if json.Unmarshal(raw, &blocks) != nil {
+// validateAnthropicCacheBlocks reads the next value, which holds content
+// blocks or tools. Only a tool result nests blocks, and its type can follow
+// them, so what is wrong with nested blocks counts once the type is known.
+func validateAnthropicCacheBlocks(c *cursor) error {
+	if !c.enter('[') {
+		if raw := c.skip(); absent(raw) || raw[0] == '"' {
+			return nil
+		}
 		return fmt.Errorf("invalid Anthropic content blocks")
 	}
-	for _, block := range blocks {
-		if err := validateAnthropicCacheControl(block.CacheControl); err != nil {
-			return err
+	var invalid error
+	for c.next() {
+		if !c.enter('{') {
+			if !absent(c.skip()) {
+				invalid = fmt.Errorf("invalid Anthropic content blocks")
+			}
+			continue
 		}
-		if block.Type == "tool_result" {
-			if err := validateAnthropicCacheBlocks(block.Content); err != nil {
-				return err
+		var kind string
+		var nested error
+		for c.next() {
+			switch key := string(c.key()); {
+			case strings.EqualFold(key, typeField):
+				raw := c.skip()
+				var ok bool
+				if kind, ok = text(raw); !ok && !absent(raw) {
+					invalid = fmt.Errorf("invalid Anthropic content blocks")
+				}
+			case strings.EqualFold(key, cacheControlField):
+				if err := validateAnthropicCacheControl(c.skip()); err != nil {
+					invalid = err
+				}
+			case strings.EqualFold(key, contentField):
+				nested = validateAnthropicCacheBlocks(c)
+			default:
+				c.skip()
 			}
 		}
+		if kind == "tool_result" && nested != nil {
+			invalid = nested
+		}
 	}
-	return nil
+	return invalid
 }
 
 // decodeAnthropicUsage reads the usage of a whole Messages JSON response.
@@ -226,11 +268,11 @@ func validAnthropicStopReason(reason string) bool {
 }
 
 func anthropicCount(raw json.RawMessage, required bool) (int64, error) {
-	if !required && (len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))) {
+	if !required && absent(raw) {
 		return 0, nil
 	}
 	var value int64
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &value) != nil || value < 0 {
+	if absent(raw) || json.Unmarshal(raw, &value) != nil || value < 0 {
 		return 0, fmt.Errorf("invalid Anthropic token count")
 	}
 	return value, nil
@@ -361,7 +403,7 @@ func parseAnthropicCounts(fields map[string]json.RawMessage) (anthropicUsage, er
 		}
 		*target = value
 	}
-	if rawCreation, present := fields["cache_creation"]; present && !bytes.Equal(bytes.TrimSpace(rawCreation), []byte("null")) {
+	if rawCreation, present := fields["cache_creation"]; present && !absent(rawCreation) {
 		var creation map[string]json.RawMessage
 		if json.Unmarshal(rawCreation, &creation) != nil || creation == nil {
 			return anthropicUsage{}, fmt.Errorf("invalid Anthropic cache creation")
@@ -551,7 +593,7 @@ func mergeAnthropicUsage(previous anthropicUsage, retained map[string]json.RawMe
 		return anthropicUsage{}, fmt.Errorf("invalid cumulative Anthropic output usage")
 	}
 	for key, value := range fields {
-		if key != anthropicOutputTokens && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+		if key != anthropicOutputTokens && absent(value) {
 			continue
 		}
 		retained[key] = value

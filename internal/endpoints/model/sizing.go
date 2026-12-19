@@ -1,8 +1,8 @@
 package model
 
 import (
-	"encoding/json"
 	"slices"
+	"strings"
 )
 
 // operation is what the gateway knows about one model operation's request
@@ -93,48 +93,89 @@ var operations = map[string]operation{
 
 // textSized reports whether every content entry and tool of the request is
 // a kind the operation's schema lists as text, and whether it carries tools.
-func (o operation) textSized(request map[string]json.RawMessage) (sized, tools bool) {
+func (o operation) textSized(request []byte) (sized, tools bool) {
 	for _, key := range o.content {
-		var content any
-		if raw, present := request[key]; present && (json.Unmarshal(raw, &content) != nil || !o.textContent(content)) {
+		content, _ := member(request, key)
+		if !o.textContent(&cursor{data: content}) {
 			return false, false
 		}
 	}
-	var entries []map[string]any
-	if raw, present := request["tools"]; present && json.Unmarshal(raw, &entries) != nil {
+	entries, _ := member(request, "tools")
+	if absent(entries) {
+		return true, false
+	}
+	c := cursor{data: entries}
+	if !c.enter('[') {
 		return false, false
 	}
-	for _, tool := range entries {
-		kind, typed := tool[typeField].(string)
-		if _, present := tool[typeField]; present && !typed || !slices.Contains(o.tools, kind) {
+	for c.next() {
+		tool := c.skip()
+		value, typed := member(tool, typeField)
+		kind, named := text(value)
+		if tool[0] != '{' || typed && !named || !slices.Contains(o.tools, kind) {
 			return false, false
 		}
+		tools = true
 	}
-	return true, len(entries) > 0
+	return true, tools
 }
 
-func (o operation) textContent(value any) bool {
-	switch v := value.(type) {
-	case []any:
-		return !slices.ContainsFunc(v, func(child any) bool { return !o.textContent(child) })
-	case map[string]any:
-		nested := o.untyped
-		if kind, typed := v[typeField]; typed {
-			name, _ := kind.(string)
-			var known bool
-			if nested, known = o.kinds[name]; !known {
-				return false
-			}
-		} else if slices.ContainsFunc(o.refused, func(key string) bool { return v[key] != nil }) {
-			return false
+// textContent reads the next value, which holds content, and reports whether
+// all of it is text. A block's type can follow the fields it decides about,
+// so a nested field that is not text counts once the type is known.
+func (o operation) textContent(c *cursor) bool {
+	if c.enter('[') {
+		sized := true
+		for c.next() {
+			sized = o.textContent(c) && sized
 		}
-		for _, key := range nested {
-			if !o.textContent(v[key]) {
-				return false
+		return sized
+	}
+	if !c.enter('{') {
+		// A string, number, boolean or null is text, or a field the schema
+		// does not read as content, such as a tool call's input.
+		c.skip()
+		return true
+	}
+	var kind string
+	var typed, refused bool
+	var unsized []string
+	for c.next() {
+		switch key := string(c.key()); {
+		case key == typeField:
+			kind, _ = text(c.skip())
+			typed = true
+		case slices.Contains(o.refused, key):
+			refused = !absent(c.skip()) || refused
+		case o.nests(key):
+			if !o.textContent(c) {
+				unsized = append(unsized, strings.Clone(key))
 			}
+		default:
+			c.skip()
 		}
 	}
-	// A string, number, boolean or null is text, or a field the schema
-	// does not read as content, such as a tool call's input.
-	return true
+	nested := o.untyped
+	if typed {
+		var known bool
+		if nested, known = o.kinds[kind]; !known {
+			return false
+		}
+	} else if refused {
+		return false
+	}
+	return !slices.ContainsFunc(unsized, func(key string) bool { return slices.Contains(nested, key) })
+}
+
+// nests reports whether some kind of entry holds content in the field.
+func (o operation) nests(key string) bool {
+	if slices.Contains(o.untyped, key) {
+		return true
+	}
+	for _, nested := range o.kinds {
+		if slices.Contains(nested, key) {
+			return true
+		}
+	}
+	return false
 }

@@ -12,7 +12,7 @@ I want to give an AI agent a job and let it get on with it. No approving every s
 
 But I don't want to give it my personal credentials, let it delete my home directory, or discover that an innocent-looking task turned into something much less innocent. I'd rather it didn't hack Hugging Face or turn the world into paperclips, either.
 
-Sproozi runs **existing AI agents in isolated environments**, controls what they can access outside those environments, and lets you continue their conversations and unfinished work in a session on your own machine. There's no command yet to copy that work into your own checkout.
+Sproozi runs **existing AI agents in isolated environments**, controls what they can access outside those environments, and lets you continue their conversations and unfinished work in a session on your own machine. There's no single command yet to copy that work into your own checkout; a [few Git and Docker commands](docs/guides/local-sessions.md#copy-a-sessions-work-into-your-repository) do it.
 
 It's not another agent or coding assistant. It's a way to run the agents you already use with more freedom **inside boundaries you choose**.
 
@@ -87,6 +87,9 @@ directory isn't changed. To try it without a repository of your own, run
   for `sproozi attach ID` and `sproozi stop ID`.
 - A stopped session shows as `retained`. `sproozi resume ID` carries on and
   reconnects your terminal (`-d` skips that).
+- The agent's commits and files stay in the session. [Copy them into your
+  repository](docs/guides/local-sessions.md#copy-a-sessions-work-into-your-repository)
+  before `sproozi rm ID` deletes them.
 
 The agents show expected warnings because the gateway refuses their own
 services: Codex may show `⚠ 1 warning` (refused telemetry), Claude Code a 403 on

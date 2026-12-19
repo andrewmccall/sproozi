@@ -212,6 +212,20 @@ permitted the request and `denyReason` why not. Model calls add `model`,
 `tokenBudget` and `tokensRemaining`. A record never contains request or
 response bodies, headers, credentials or query strings.
 
+`artifactURL` names a pull request only after the gateway has read it back from
+GitHub and matched it to the policy. When GitHub created a pull request that
+the gateway could not verify, the record has `unverifiedArtifactURL`, the URL
+GitHub returned if it gave one, and `unverifiedReason` instead. `allowed` is
+`true`, because the write happened. Check that pull request yourself:
+
+| `unverifiedReason` | What happened | The workload got |
+| --- | --- | --- |
+| `pull request read-back failed` | GitHub did not answer the read-back within 15 seconds, or not usefully. The requested head and base were checked before the create. `outcome` is `served`. | GitHub's reply to the create |
+| Any other | GitHub's reply could not be read, or the pull request does not match the request or the policy. `outcome` is `refused_policy` or `upstream_failed`. | A 403 or 502 with the reason |
+
+Once the gateway has sent a create, a workload that disconnects changes neither
+the create nor its record.
+
 `outcome` says how the request ended
 ([ADR 0070](../adr/0070-gateway-routes-declare-admission-and-requests-record-one-decision.md)):
 

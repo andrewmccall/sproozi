@@ -11,6 +11,13 @@ the supervisor keeps in step with each running session, logins have names,
 the controller creates a missing claim and never deletes it, and Docker
 volumes are as before.
 
+Amended 2026-12-19: the controller may now also `get` claims in
+`sproozi-agents`, for the reason in
+[ADR 0092](0092-the-controller-reaches-sandbox-objects-only-in-sproozi-agents.md).
+It uses the labels below to check a claim whose create was refused. It still
+does not adopt old claims: the reason against that, that nothing records whose
+they are, has not changed.
+
 ## Problem and constraints
 
 `AgentRuntime`, `AgentTemplate` and `AgentPolicy` are namespaced, and
@@ -30,7 +37,7 @@ The owner decided on 2026-12-05 that a namespace is a boundary for sign-ins.
 Constraints:
 
 - The controller's role must not grow. It may only create claims in
-  `sproozi-agents` and cannot read Secrets anywhere
+  `sproozi-agents` (and, since the amendment, get them) and cannot read Secrets anywhere
   ([ADR 0092](0092-the-controller-reaches-sandbox-objects-only-in-sproozi-agents.md)).
 - The part of a name that identifies the namespace must come from the
   API server, not from a field a run's, template's or registration's author

@@ -475,8 +475,8 @@ that pulled it still holds it: remove the cluster's record first.
 Every 15 seconds the executor checks each active interactive session's Pod.
 When the agent's native container has ended, the executor stops the session
 through the ordinary stop, which reads the
-[exit report](native-control.md#exit-reports) and keeps the conversation of a
-completed Codex turn. A stopped container never proves a completed Claude Code
+[exit report](native-control.md#exit-reports) and keeps a Codex
+conversation whose last turn ended. A stopped container never proves a completed Claude Code
 turn, so a Claude Code session keeps no turns from that visit, even one whose
 earlier stop bound its conversation and was waiting for its turn: the
 workspace it started from after a first visit, its previous checkpoint after a

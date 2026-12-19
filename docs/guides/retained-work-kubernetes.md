@@ -238,7 +238,7 @@ approved native instructions and byte limits locally.
 complete command sequence:
 
 ```sh
-sproozi sessions
+sproozi sessions --remote
 sproozi status ID --remote
 sproozi pull ID
 sproozi resume ID

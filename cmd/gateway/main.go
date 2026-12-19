@@ -385,7 +385,7 @@ func loadStartupConfig() (*startupConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &startupConfig{
+	cfg := &startupConfig{
 		enabled: enabled,
 		host:    host, listenerCert: certificate, certificates: perHost, certFile: certFile, keyFile: keyFile,
 		profiles: profiles, pricing: pricing, openAIKey: openAIKey, anthropicKey: anthropicKey, modelAuthMode: modelAuthMode,
@@ -401,7 +401,11 @@ func loadStartupConfig() (*startupConfig, error) {
 		apiBaseURL:          apiBaseURL,
 		modelDiagnostics:    os.Getenv(modelDiagnosticsEnv) == "true",
 		proxy:               proxy,
-	}, nil
+	}
+	for _, problem := range unroutedDestinations(cfg) {
+		log.Print(problem)
+	}
+	return cfg, nil
 }
 
 // checkInspectedHostLimit refuses more inspected hosts than the transport
@@ -682,6 +686,36 @@ func modelRoutes(cfg *startupConfig, auditLogger audit.Writer, modelClient *http
 		}
 	}
 	return routes
+}
+
+// unroutedDestinations explains each egress profile destination that
+// composeDispatcher creates no route for, because a built-in service or a
+// registered MCP server owns its address. Such a destination has never been
+// served, so it is reported rather than refused: refusing it would stop an
+// installation that works without it.
+func unroutedDestinations(cfg *startupConfig) []string {
+	if !cfg.enabled[sprooziv1alpha1.CapabilityNetworkEgress] {
+		return nil
+	}
+	var unrouted []string
+	for _, dest := range cfg.profiles.Destinations() {
+		authority := net.JoinHostPort(dest.Host, strconv.Itoa(dest.Port))
+		owner := string(endpoints.SemanticAuthorities[authority])
+		if owner == "" && cfg.mcpRegistry != nil && slices.Contains(cfg.mcpRegistry.Authorities(), authority) {
+			owner = "mcp.<name> of the MCP server registered there"
+		}
+		if owner == "" {
+			continue
+		}
+		names := cfg.profiles.ProfilesWith(dest)
+		for i, name := range names {
+			names[i] = strconv.Quote(name)
+		}
+		unrouted = append(unrouted, fmt.Sprintf("Created no egress route for %s in egress profile %s: only capability %s "+
+			"reaches it; grant that capability and remove the destination from the profile",
+			authority, strings.Join(names, ", "), owner))
+	}
+	return unrouted
 }
 
 func composeDispatcher(

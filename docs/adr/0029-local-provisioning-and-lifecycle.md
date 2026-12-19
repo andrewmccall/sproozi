@@ -190,6 +190,8 @@ not what it can reach.
 
 - Changing the image, network, gateway address or approved instructions of an
   installation with retained sessions is refused rather than migrated.
+  Corrected 2026-12-19: see [changing the agent image](#amendment-changing-the-agent-image);
+  the network and gateway address never change.
 - Several local installations on one computer contend for the default port;
   the error names the port.
 - Rotation can wait indefinitely for a consumer that never stops; `certificates
@@ -286,6 +288,41 @@ changed source takes effect only when setup copies it again.
 the supervisor already omitted `--model` for an empty value; `--model` remains
 an optional override. Pricing keys on the model each request names, not on
 this setting, so cost accounting is unchanged.
+
+## Amendment: changing the agent image
+
+Added 2026-12-19. The refusal above tested for a placement settings file that
+the service writes at its first start and never removes, so an installation that
+had once run could never change its image, even with no session left. Setup also
+recorded the new image before the configuration step refused it. `doctor` then
+passed on the recorded image while sessions ran the earlier one.
+
+**Sessions bind the image, not files.** A session binds it while its containers
+run or may run it, and when it stopped on this machine, because its conversation
+was written by that image's harness client. A cancelled session never runs
+again. An unfinished pull, and a session stopped in a cluster, hold a
+conversation another image wrote, and resuming them here already crosses
+images, so they do not bind; requiring their removal could destroy the only
+copy. The placement's records of visits that are not removed also bind, since
+the service refuses changed settings while it has any.
+
+**The change holds the state directory.** The CLI stops an idle service, takes
+the service's own owner locks, checks the sessions again, and only then writes.
+A service that read the configuration before the change reads it again once it
+holds the directory, so none serves the earlier image.
+
+**The journal is the intent.** The image goes to `installation.json` first and
+`config.json` second, by one function that every command uses. Any difference
+between them is repaired in that direction, which also covers installations an
+earlier release left half changed. `doctor` fails on a difference.
+
+**An upgraded CLI does not change the image by itself.** It prints one line when
+a session starts; `images prepare`, or `init`, changes it. Alternatives
+rejected: changing it at service start, which pulls gigabytes and changes agent
+versions without being asked; and a notice on every command, which is noise in
+scripts. An image chosen with `--image` or `--build` gets no notice.
+
+A drained migration of retained sessions is still the revisit condition above.
 
 ## Links
 

@@ -12,9 +12,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
@@ -304,5 +306,34 @@ func TestInstalledSourceFollowsPackageLayout(t *testing.T) {
 	setVersion(t, "0.3.0")
 	if _, ok := installedSource(link); ok {
 		t.Fatal("installed source for another version was used")
+	}
+}
+
+type closedService struct{ closed *int }
+
+func (c closedService) Close() error { *c.closed++; return nil }
+
+// A service that read the configuration before setup changed the image opens
+// again with the new one instead of serving the earlier image.
+func TestServiceOpensTheConfigurationSavedWhileItOpened(t *testing.T) {
+	root := shortTempDir(t)
+	writeTestConfig(t, root, false)
+	path := filepath.Join(root, "config.json")
+	var images []string
+	closed := 0
+	_, err := openCurrent(path, func(c home.Config) (closedService, error) {
+		images = append(images, c.Local.NativeImageID)
+		if len(images) == 1 {
+			c.Local.NativeImageID = "sha256:new"
+			data, err := json.Marshal(c)
+			if err != nil {
+				return closedService{}, err
+			}
+			return closedService{&closed}, testutil.WriteFile(path, data, 0o600)
+		}
+		return closedService{&closed}, nil
+	})
+	if err != nil || !slices.Equal(images, []string{"", "sha256:new"}) || closed != 1 {
+		t.Fatalf("opened with %q, closed %d: %v", images, closed, err)
 	}
 }

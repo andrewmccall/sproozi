@@ -234,13 +234,14 @@ func TestVersionNeedsNoInstallation(t *testing.T) {
 
 func TestMatchIDFindsOneSession(t *testing.T) {
 	ids := []string{"3f2b8c1e-0000-4000-8000-000000000001", "3f2b9999-0000-4000-8000-000000000002"}
-	if id, err := matchID("3f2b8", ids); err != nil || id != ids[0] {
+	if id, err := (&options{id: "3f2b8"}).matchID(ids); err != nil || id != ids[0] {
 		t.Fatalf("unique prefix: %s %v", id, err)
 	}
-	if _, err := matchID("3f2b", ids); err == nil || !strings.Contains(err.Error(), "matches 2 sessions") {
+	if _, err := (&options{id: "3f2b"}).matchID(ids); err == nil || !strings.Contains(err.Error(), "matches 2 sessions") {
 		t.Fatalf("ambiguous prefix: %v", err)
 	}
-	if _, err := matchID("ab", ids); err == nil || !strings.Contains(err.Error(), "no session ID starts with ab") {
+	if _, err := (&options{id: "ab"}).matchID(ids); err == nil ||
+		!strings.Contains(err.Error(), "no session ID starts with ab") {
 		t.Fatalf("unknown prefix: %v", err)
 	}
 }
@@ -350,6 +351,60 @@ func TestMissingInstallationNamesInit(t *testing.T) {
 	code, _, stderr := runCLI("status", "abcd", "--root", root)
 	if code != 1 || !strings.Contains(stderr, "no Sproozi installation at "+root+`; run "sproozi init"`) {
 		t.Fatalf("exited %d: %q", code, stderr)
+	}
+}
+
+// On a machine with a sproozi context and no installation, a command about
+// existing sessions names --remote, which needs no installation, beside
+// init. Commands that need this machine's Docker still name only init.
+func TestMissingInstallationNamesRemoteWhenAContextExists(t *testing.T) {
+	root := filepath.Join(testutil.PrivateDir(t), "absent")
+	writeKubeconfig(t, "sproozi")
+	for _, args := range [][]string{{"sessions"}, {"status", "abcd"}, {"attach", "abcd"}, {"stop", "abcd"},
+		{"resume", "abcd"}, {"cancel", "abcd"}, {"rm", "abcd"}, {"recover", "abcd"}} {
+		code, _, stderr := runCLI(append(args, "--root", root)...)
+		if code != 1 || !strings.Contains(stderr, "no Sproozi installation at "+root+"; add --remote ") ||
+			!strings.Contains(stderr, `"sproozi init"`) {
+			t.Errorf("%v exited %d: %q", args, code, stderr)
+		}
+	}
+	for _, args := range [][]string{{"run", "-d"}, {"move", "abcd", "--remote"}, {"pull", "abcd"}} {
+		if _, _, stderr := runCLI(append(args, "--root", root)...); strings.Contains(stderr, "add --remote") ||
+			!strings.Contains(stderr, `run "sproozi init"`) {
+			t.Errorf("%v: %q", args, stderr)
+		}
+	}
+	writeKubeconfig(t, "other")
+	if _, _, stderr := runCLI("sessions", "--root", root); strings.Contains(stderr, "add --remote") {
+		t.Errorf("without a sproozi context: %q", stderr)
+	}
+}
+
+// A command for a cluster's session points at the listing of that cluster,
+// which works without an installation on this machine.
+func TestRemoteCommandsNameTheClustersListing(t *testing.T) {
+	for want, args := range map[string][]string{
+		`"sproozi ls" lists them`:                         {"status"},
+		`"sproozi ls --remote" lists them`:                {"status", "--remote"},
+		`"sproozi ls --context work --namespace n" shows`: {"status", "XYZ", "--context", "work", "--namespace", "n"},
+		`"sproozi ls" shows`:                              {"move", "XYZ", "--remote"},
+	} {
+		if code, _, stderr := runCLI(args...); code != 2 || !strings.Contains(stderr, want) {
+			t.Errorf("%v exited %d: %q lacks %q", args, code, stderr, want)
+		}
+	}
+}
+
+// Help lists recover, which guides and errors name, and says whose namespace
+// --namespace takes.
+func TestHelpListsRecoverAndNamesTheExecutorsNamespace(t *testing.T) {
+	if _, out, _ := runCLI("--help"); !strings.Contains(out, "\n  recover ") {
+		t.Errorf("help does not list recover: %q", out)
+	}
+	for _, name := range []string{cmdRun, cmdSessions, cmdRecover} {
+		if _, out, _ := runCLI("help", name); !strings.Contains(out, "namespace of the cluster's remote executor") {
+			t.Errorf("%s help: %q", name, out)
+		}
 	}
 }
 

@@ -67,7 +67,7 @@ func TestEveryManagedKindConformsToTheCheckpointFormat(t *testing.T) {
 			if state.Kind() != kind {
 				t.Fatalf("the fixture state of %q is a %q state", kind, state.Kind())
 			}
-			turn, err := state.CompletedTurn(checkpointLimit)
+			turn, err := state.FinalTurn(checkpointLimit)
 			if err != nil || turn == "" {
 				t.Fatalf("fixture has no completed turn: %q, %v", turn, err)
 			}
@@ -165,8 +165,8 @@ func sameConversation(t *testing.T, got, want harness.ConversationState) bool {
 	if got == nil || got.Kind() != want.Kind() || got.Thread() != want.Thread() || got.Size() != want.Size() {
 		return false
 	}
-	gotTurn, err := got.CompletedTurn(checkpointLimit)
-	wantTurn, _ := want.CompletedTurn(checkpointLimit)
+	gotTurn, err := got.FinalTurn(checkpointLimit)
+	wantTurn, _ := want.FinalTurn(checkpointLimit)
 	if err != nil || gotTurn != wantTurn {
 		return false
 	}

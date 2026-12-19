@@ -37,7 +37,7 @@ func journalFormats(t *testing.T) map[NativeKind]journalFormat {
 			validate: func(journal []byte) error {
 				s := codex
 				s.Rollout = journal
-				_, err := CompletedCodexTurn(s, 8192)
+				_, _, err := EndedCodexTurn(s, 8192)
 				return err
 			}},
 		NativeClaude: {complete: claude.Transcript, path: claude.Path,

@@ -8,11 +8,13 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -210,5 +212,77 @@ func TestLoginClaimIsLabelledWithItsNamespace(t *testing.T) {
 		return c.Name == "team-a.sproozi-login-claude-code-default"
 	}) {
 		t.Fatalf("team-a's login claims: %v", claims.Items)
+	}
+}
+
+// When the create of the login's claim is refused, the claim is used if the
+// login has one: admission answers before the API server sees that it exists.
+// Anything else, a read the controller may not make included, reports the
+// refusal as it did before the controller could read claims.
+func TestEnsureUsesTheLoginsClaimWhenItsCreateIsRefused(t *testing.T) {
+	t.Parallel()
+	claims := corev1.Resource("persistentvolumeclaims")
+	rt := claimRuntime(teamA, "claude")
+	name := kubernetes.LoginClaim(rt, "")
+	quota := apierrors.NewForbidden(claims, name, errors.New("exceeded quota: agents"))
+	limit := apierrors.NewForbidden(claims, name, errors.New("minimum storage usage per PersistentVolumeClaim is 1Gi"))
+	own := map[string]string{"sproozi.com/login": "true", kubernetes.LoginNamespaceLabel: teamA}
+	for title, tc := range map[string]struct {
+		refusal  error
+		labels   map[string]string // nil: there is no claim
+		deleting bool
+		readErr  error
+		used     bool
+		invalid  bool
+	}{
+		"quota":                              {refusal: quota, labels: own, used: true},
+		"LimitRange":                         {refusal: limit, labels: own, used: true},
+		"no claim, quota":                    {refusal: quota},
+		"no claim, LimitRange":               {refusal: limit, invalid: true},
+		"claim being deleted":                {refusal: quota, labels: own, deleting: true},
+		"claim without the login's labels":   {refusal: limit, labels: map[string]string{}, invalid: true},
+		"claim labelled for another team":    {refusal: quota, labels: map[string]string{"sproozi.com/login": "true", kubernetes.LoginNamespaceLabel: teamB}},
+		"read not permitted, quota":          {refusal: quota, labels: own, readErr: apierrors.NewForbidden(claims, "", errors.New("cannot get"))},
+		"read not permitted, LimitRange":     {refusal: limit, labels: own, invalid: true, readErr: apierrors.NewForbidden(claims, "", errors.New("cannot get"))},
+		"API server did not answer the read": {refusal: quota, labels: own, readErr: errors.New("connection refused")},
+	} {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			objects := []client.Object{testTrustConfigMap(t)}
+			if tc.labels != nil {
+				claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+					Namespace: kubernetes.AgentsNamespace, Name: name, Labels: tc.labels}}
+				if tc.deleting {
+					claim.DeletionTimestamp, claim.Finalizers = new(metav1.Now()), []string{"kubernetes.io/pvc-protection"}
+				}
+				objects = append(objects, claim)
+			}
+			c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objects...).Build(), interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, claim := obj.(*corev1.PersistentVolumeClaim); claim {
+						return tc.refusal
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, claim := obj.(*corev1.PersistentVolumeClaim); claim && tc.readErr != nil {
+						return tc.readErr
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+			run := testRunForSandbox("cccccccc-0000-0000-0000-000000000404")
+			run.Namespace = teamA
+			pod, err := newSandboxClient(c).Ensure(t.Context(), run, rt)
+			if tc.used {
+				if err != nil || pod == "" {
+					t.Fatalf("Ensure() = %q, %v, want the Pod", pod, err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.refusal) || errors.Is(err, kubernetes.ErrInvalidRuntime) != tc.invalid {
+				t.Fatalf("Ensure() = %v, want the refusal %v with invalid = %v", err, tc.refusal, tc.invalid)
+			}
+		})
 	}
 }

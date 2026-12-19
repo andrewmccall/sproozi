@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -184,9 +185,7 @@ func installation(root string) (localsetup.Layout, localsetup.Installation, home
 	}
 	l := localsetup.Layout{Root: resolved}
 	if _, err = os.Stat(l.Installation()); err != nil {
-		err = fmt.Errorf("no Sproozi installation at %s; run \"sproozi init\" to set one up, or choose another with --root",
-			resolved)
-		return l, localsetup.Installation{}, home.Config{}, err
+		return l, localsetup.Installation{}, home.Config{}, &noInstallation{root: resolved}
 	}
 	inst, err := localsetup.LoadInstallation(l)
 	if err != nil {
@@ -519,6 +518,23 @@ func (r imageReport) text(w io.Writer) {
 		release = "none: this is a development build; use --image or --build"
 	}
 	_, _ = fmt.Fprintf(w, "Installed  %s\nRelease    %s\n", installed, release)
+	if r.Release != "" && r.Installed != nil && r.Installed.Reference != r.Release {
+		_, _ = fmt.Fprintln(w, "To change to the release's image: sproozi images prepare")
+	}
+}
+
+// releaseImageNotice tells a person starting a session, once for each start,
+// that an upgraded CLI's release has another agent image than the
+// installation, and how to change to it. It never changes the image.
+func (q *options) releaseImageNotice() {
+	if q.json || q.configPath == "" {
+		return
+	}
+	l := localsetup.Layout{Root: filepath.Dir(q.configPath)}
+	if inst, err := localsetup.LoadInstallation(l); err == nil && localsetup.ReleaseImageChange(inst) != "" {
+		_, _ = fmt.Fprintln(plainStderr(), "This release of sproozi has another agent image; this session uses the "+
+			"earlier one. To change it: sproozi images prepare")
+	}
 }
 
 func (q *options) imagesCommand(ctx context.Context, l localsetup.Layout,
@@ -527,14 +543,23 @@ func (q *options) imagesCommand(ctx context.Context, l localsetup.Layout,
 		return imageReport{Installed: inst.Image, Release: localsetup.ReleaseImage()}, nil
 	}
 	request := localsetup.ImageRequest{Reference: q.image, BuildSource: q.build, Progress: os.Stderr}
-	image, active, err := localsetup.PrepareImage(ctx, l, request)
+	executable, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	result := imageReport{Prepared: &image, Active: active}
-	if !active {
-		result.Note = "prepared but not in use: retained sessions keep the current image; changing it needs them " +
-			"removed first"
+	image, err := localsetup.PrepareImage(ctx, l, request, executable)
+	result := imageReport{Prepared: &image, Active: err == nil}
+	inUse, used := errors.AsType[*localsetup.ImageInUseError](err)
+	_, running := errors.AsType[*localsetup.SessionsActiveError](err)
+	switch {
+	case used:
+		result.Note = fmt.Sprintf("prepared but not in use: %v. To change to it, %s", inUse, inUse.Next())
+	case running:
+		result.Active, result.Note = true, err.Error()
+	case err != nil:
+		return nil, err
+	default:
+		result.Note = "new sessions use it"
 	}
 	return result, nil
 }

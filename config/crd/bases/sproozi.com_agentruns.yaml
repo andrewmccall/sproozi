@@ -27,6 +27,10 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    - jsonPath: .metadata.uid
+      name: UID
+      priority: 1
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:

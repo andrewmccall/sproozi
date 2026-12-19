@@ -18,7 +18,10 @@ verify-harness-process covers it. Without --sign-in, every request must carry
 the gateway's key. The report is then report-sign-in.json.
 
 Pass --image with a local sha256 content ID or a digest-pinned reference to
-skip the image build; otherwise the release bake recipe builds it first.
+skip the image build; otherwise the release bake recipe builds it first. Pass
+--next-image with a second one to prove the image change too: it is refused
+while the stopped sessions remain, naming each, and after the named commands it
+reaches a new session.
 """
 
 import argparse
@@ -51,9 +54,31 @@ def write_private(path, text):
     path.chmod(0o600)
 
 
+def change_image(sproozi, root, repo, image, retained):
+    """Change the installation's image as its user would, with the service running."""
+    at = ("--root", str(root), "--json")
+
+    def prepare():
+        return json.loads(sproozi("images", "prepare", "--image", image, *at).stdout)
+
+    refused = prepare()
+    for session in retained:
+        sproozi("rm", session, *at)
+    changed = prepare()
+    doctor = json.loads(sproozi("doctor", *at).stdout)
+    session = json.loads(sproozi("run", str(repo), "--harness", "codex", "--detach", *at).stdout)
+    containers = subprocess.check_output(["docker", "ps", "-q", "--filter", f"label=sproozi.com/execution={session['allocationId']}"],
+                                         text=True).split()
+    running = {subprocess.check_output(["docker", "inspect", "--format", "{{.Image}}", c], text=True).strip() for c in containers}
+    sproozi("cancel", session["id"], *at)
+    return {"refusedNamingSessions": not refused.get("active", False) and all(f"sproozi rm {s}" in refused["note"] for s in retained),
+            "changed": changed.get("active", False), "doctorOK": doctor["ok"], "newSessionRunsIt": running == {changed["prepared"]["id"]}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", help="native image content ID or digest-pinned reference")
+    parser.add_argument("--next-image", help="a second native image, to change the installation to at the end")
     parser.add_argument("--sign-in", action="store_true", help="each harness signs in itself instead of a gateway-held key")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -225,6 +250,8 @@ def main():
         doctor = json.loads(sproozi("doctor", "--root", str(root), "--json").stdout)
         report["steps"]["renewal"] = {"reloaded": log.read_text().count("Reloaded gateway serving certificate") > before,
                                       "samePID": pid == service_pid(), "doctorOK": doctor["ok"]}
+        if args.next_image:
+            report["steps"]["imageChange"] = change_image(sproozi, root, repo, args.next_image, sorted(sessions.values()))
         stopped = json.loads(sproozi("service", "stop", "--root", str(root), "--json").stdout)
         report["steps"]["serviceStop"] = {"running": stopped["running"]}
         report["steps"]["clusterIsolation"] = {"kubectlCalls": kube_calls.read_text() if kube_calls.exists() else ""}
@@ -235,7 +262,7 @@ def main():
             s["initCodex"]["ready"], s["addClaude"]["ready"], len(s["addClaude"]["paths"]) == 2, s["doctor"]["ok"], copilot_ok,
             all(s["sessions"]["turns"].values()), all(v["phase"] == "retained" and v["nativeUUID"] for v in s["sessions"]["stops"].values()),
             s["sessions"]["codexSharedInstructions"], s["sessions"]["claudeSharedInstructions"], s["sessions"]["credentials"],
-            s["sessions"]["consumersReleased"],
+            s["sessions"]["consumersReleased"], all(s.get("imageChange", {}).values()),
             all(s["renewal"].values()), not s["serviceStop"]["running"], s["clusterIsolation"]["kubectlCalls"] == ""])
     finally:
         if installation is not None:

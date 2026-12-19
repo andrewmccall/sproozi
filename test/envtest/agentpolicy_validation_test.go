@@ -2,6 +2,7 @@ package envtest
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	sprooziv1alpha1 "github.com/andrewmccall/sproozi/api/v1alpha1"
+	"github.com/andrewmccall/sproozi/internal/mcppolicy"
 )
 
 func TestAgentPolicyRejectsUnknownCapability(t *testing.T) {
@@ -144,6 +146,42 @@ func TestAgentPolicyAcceptsLongExecutionDuration(t *testing.T) {
 	if err := apiClient.Create(t.Context(), policy); err != nil {
 		t.Fatalf("Create() error = %v, want a 72h policy accepted", err)
 	}
+}
+
+// Run admission can refuse a blank "enum:" only if the API server stores it.
+func TestAgentPolicyKeepsABlankMCPKeywordForAdmissionToRefuse(t *testing.T) {
+	ns := newNamespace(t)
+	scope := func(arguments string) map[string]sprooziv1alpha1.MCPServerScope {
+		return map[string]sprooziv1alpha1.MCPServerScope{"docs": {Tools: map[string]sprooziv1alpha1.MCPToolScope{
+			"search": {Arguments: &runtime.RawExtension{Raw: []byte(arguments)}}}}}
+	}
+	policy := validAgentPolicy(ns)
+	check := func(step string) {
+		t.Helper()
+		stored := &sprooziv1alpha1.AgentPolicy{}
+		if err := testClient.Get(t.Context(), client.ObjectKeyFromObject(policy), stored); err != nil {
+			t.Fatal(err)
+		}
+		_, err := mcppolicy.CompileScope(stored.Spec.MCPServers["docs"])
+		if err == nil || !strings.Contains(err.Error(), `"enum" has no value`) {
+			t.Errorf("after %s: got %v, want the blank enum refused", step, err)
+		}
+	}
+	policy.Spec.MCPServers = scope(`{"properties":{"repo":{"enum":null}}}`)
+	if err := testClient.Create(t.Context(), policy); err != nil {
+		t.Fatal(err)
+	}
+	check("create")
+	for _, arguments := range []string{
+		`{"properties":{"repo":{"enum":["org/app"]}}}`,
+		`{"properties":{"repo":{"enum":null}}}`,
+	} {
+		policy.Spec.MCPServers = scope(arguments)
+		if err := testClient.Update(t.Context(), policy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("update")
 }
 
 func validAgentPolicy(ns string) *sprooziv1alpha1.AgentPolicy {

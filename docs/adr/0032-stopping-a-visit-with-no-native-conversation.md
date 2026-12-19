@@ -2,6 +2,7 @@
 
 Status: accepted
 Date: 2026-10-20
+Amended 2026-12-19: the limit on later failed turns no longer covers Codex.
 
 ## Problem and constraints
 
@@ -84,10 +85,13 @@ one tells the user to run `recover`.
 - A prompt typed but not submitted before the stop is discarded, as before.
 - Changes made by tools during a failed-only Claude turn are not kept: the
   next visit starts from the retained workspace.
-- A conversation whose later turn failed after an earlier one completed is not
-  turnless: its transcript cannot be checkpointed, so `stop` still waits and
-  `cancel` is the way out. A Codex turn that failed with a provider error is
-  likewise not detected; Codex records no failure hook to observe.
+- A Claude Code or Copilot conversation whose later turn failed or was
+  interrupted after an earlier one completed is not turnless, and the stop
+  does not accept such a turn: `stop` still waits, and `cancel`, which
+  discards the session, is the way out. Codex had this limit too, also for a
+  first turn, until 2026-12-19. Its journal records how every turn ended, so a
+  stop now keeps a conversation whose last turn failed or was interrupted
+  ([ADR 0035](0035-bounded-graceful-stops-and-settled-input.md#amendment-an-ended-codex-turn-is-a-stop-boundary-2026-12-19)).
 - A stopped turnless session resumes from its starting workspace. A move to
   Kubernetes, which needs a checkpoint, is refused for an execution with no
   kept conversation. A move to Kubernetes requested while a

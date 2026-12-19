@@ -363,7 +363,8 @@ func (c *modelCall) charge(rule chargeRule, x ending) {
 //   - Q3. allowed is false exactly when the gateway writes an error reply of
 //     its own, and true when the workload gets the provider's answer or
 //     nothing. relayWhole follows it: OpenAI relays a provider's non-2xx
-//     answer (allowed true, with its upstreamStatus), Anthropic replaces it
+//     answer (allowed true, with its upstreamStatus), under a gateway-held
+//     credential with the error's message replaced, and Anthropic replaces it
 //     with the gateway's own error (allowed false, no upstreamStatus). The
 //     exceptions are outside end: refuseReservation writes the gateway's own
 //     503 to a call stopped while it waited for its budget, and its own 408

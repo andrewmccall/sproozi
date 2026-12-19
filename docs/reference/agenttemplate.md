@@ -29,7 +29,7 @@ spec:
 | --- | --- |
 | `spec.runtimeRef.name`, `spec.policyRef.name` | 1 to 253 characters. |
 | `spec.instructions` | 1 to 16384 characters. |
-| `spec.egressProfiles` | At most 32 entries, no repeats. |
+| `spec.egressProfiles` | At most 32 entries, no repeats. May be empty, but a run that requests `network.egress` then fails at admission with `EgressScopeInvalid`. |
 
 ## Relationships
 

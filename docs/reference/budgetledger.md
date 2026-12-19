@@ -79,17 +79,22 @@ The printer columns are:
 | `Run` | `spec.runUID` |
 | `Capability` | `spec.capability` |
 | `Units` | `spec.unitsUsed` |
+| `Cost Micros` | `spec.costMicros` |
 | `Finalized` | `spec.finalized` |
 | `Written` | `spec.writtenAt` |
 
-To list one run's accounts:
+To see what one run spent, take its `UID` from the first command and list its
+accounts with the second:
 
 ```sh
-kubectl get budgetledgers -n sproozi-system -l sproozi.com/run-uid=RUN_UID
+kubectl get agentrun NAME -n NAMESPACE -o wide
+kubectl get budgetledgers -n sproozi-system -l sproozi.com/run-uid=UID
 ```
 
-Get `RUN_UID` with
-`kubectl get agentrun NAME -n NAMESPACE -o jsonpath='{.metadata.uid}'`.
+The second needs read access to `budgetledgers` in `sproozi-system`. To go from
+a ledger to its run, look for its `Run` value in
+`kubectl get agentruns -A -o wide`. Once the run is deleted, nothing records
+its name; note the UID first if you need it later.
 
 ## Retention
 

@@ -10,9 +10,9 @@ import (
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
-// FinalText of a state with no completed turn returns CompletedTurn's error,
+// FinalText of a state whose final turn has not ended returns FinalTurn's error,
 // whatever the format, rather than an answer from an unfinished turn.
-func TestFinalTextRefusesAStateWithNoCompletedTurn(t *testing.T) {
+func TestFinalTextRefusesAStateWithNoFinalTurn(t *testing.T) {
 	const thread = "01a126e8-288d-7350-9b52-627e16048343"
 	claudePath, err := ClaudeProjectPath("/workspace/session/workspace", thread)
 	if err != nil {
@@ -32,10 +32,10 @@ func TestFinalTextRefusesAStateWithNoCompletedTurn(t *testing.T) {
 		"Copilot": copilotFixture(t, "error.jsonl", copilotErrorSession),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, turnErr := state.CompletedTurn(1 << 20)
+			_, turnErr := state.FinalTurn(1 << 20)
 			text, err := state.FinalText(1 << 20)
 			if turnErr == nil || err == nil || err.Error() != turnErr.Error() || text != "" {
-				t.Fatalf("FinalText %q, %v; want CompletedTurn's error %v", text, err, turnErr)
+				t.Fatalf("FinalText %q, %v; want FinalTurn's error %v", text, err, turnErr)
 			}
 		})
 	}

@@ -14,7 +14,17 @@ spec:
     singular: agenttemplate
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.runtimeRef.name
+      name: Runtime
+      type: string
+    - jsonPath: .spec.policyRef.name
+      name: Policy
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: AgentTemplate is the Schema for the agenttemplates API
@@ -88,3 +98,4 @@ spec:
         type: object
     served: true
     storage: true
+    subresources: {}

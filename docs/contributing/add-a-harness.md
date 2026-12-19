@@ -392,7 +392,7 @@ which runs it on a terminal. Follow the steps in order; after each, the
      [`cmd/native-session/launch.go`](../../cmd/native-session/launch.go),
      keyed by its kind constant, with its `executable` and the six required
      functions: `prepare` (its launch arguments and files), `observe` (its
-     selected conversation and completed turn), `turnless`, `waiting` (what a
+     selected conversation and the turn a stop may end at), `turnless`, `waiting` (what a
      graceful stop waits for, in fixed words), `finish` and `settle`.
      `TestEveryAdapterSetsEveryRequiredFunction` fails on an unset one.
      `completion` is optional; `optionalAdapterFields` in

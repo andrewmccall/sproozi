@@ -108,11 +108,19 @@ Follow GitHub's [App registration instructions](https://docs.github.com/en/apps/
 2. Give it a unique name and use the Sproozi repository URL as its homepage.
    Leave the callback URL empty and disable the App's webhook by clearing **Active**.
 3. Set repository permissions for **Contents** and **Pull requests** to
-   **Read and write**. Keep the other permissions at their defaults.
+   **Read and write**. Keep the other permissions at their defaults, and
+   leave **Workflows** at **No access**.
 4. Create the App. Copy its **App ID**, then generate and download a private key.
 5. Select **Install App**, install it on your account, and select only the
    disposable demo repository. Copy the installation ID from the installation
    page's URL, the number after `/installations/`.
+
+The demo repository has no GitHub Actions workflows. In a repository that has
+them, the agent's branch or pull request can run the agent's code in your CI
+before you review it. Before you install the App there, read
+[Treat agent branches as untrusted in CI](../reference/security-hardening.md#treat-agent-branches-as-untrusted-in-ci):
+filter the `sproozi/**` branches, keep secrets in protected environments and
+check any `pull_request_target` workflow.
 
 Keep the App ID and installation ID ready for the next step. Save the downloaded
 private key in the checkout's gitignored local directory. Replace the download

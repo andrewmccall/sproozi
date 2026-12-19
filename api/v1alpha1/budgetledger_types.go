@@ -75,6 +75,7 @@ type BudgetLedgerSpec struct {
 // +kubebuilder:printcolumn:name="Run",type=string,JSONPath=`.spec.runUID`
 // +kubebuilder:printcolumn:name="Capability",type=string,JSONPath=`.spec.capability`
 // +kubebuilder:printcolumn:name="Units",type=integer,JSONPath=`.spec.unitsUsed`
+// +kubebuilder:printcolumn:name="Cost Micros",type=integer,JSONPath=`.spec.costMicros`
 // +kubebuilder:printcolumn:name="Finalized",type=boolean,JSONPath=`.spec.finalized`
 // +kubebuilder:printcolumn:name="Written",type=date,JSONPath=`.spec.writtenAt`
 

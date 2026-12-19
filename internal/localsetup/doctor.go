@@ -133,6 +133,7 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 		return r
 	}
 	checkProfile(&r, config.Local.ProfileDirectory)
+	checkConfiguredImage(&r, l, inst, config)
 	docker, err := DiscoverDocker(ctx, l.DockerCLI())
 	r.add("docker", err, "engine at "+docker.Socket+" runs Linux containers")
 	if err != nil {
@@ -142,7 +143,11 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 	if err == nil {
 		err = verifyContract(ctx, docker, inst.Image)
 	}
-	r.add("image", err, fmt.Sprintf("%s provides helper contract %s", inst.Image.ID, helperContract))
+	detail := fmt.Sprintf("%s provides helper contract %s", inst.Image.ID, helperContract)
+	if release := ReleaseImageChange(inst); release != "" {
+		detail += fmt.Sprintf("; this release of sproozi has another, %s: run sproozi images prepare to change to it", release)
+	}
+	r.add("image", err, detail)
 	network, err := inspectNetwork(ctx, docker, inst.Network.Name, inst.ID)
 	r.add("network", err, fmt.Sprintf("%s (%s) is owned by this installation", network.Name, network.Subnet))
 	checkCredentials(ctx, &r, l, inst, checkProvider)
@@ -192,6 +197,17 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 	return r
 }
 
+// checkConfiguredImage fails when the configuration, which sessions follow,
+// names another image than the installation records.
+func checkConfiguredImage(r *Report, l Layout, inst Installation, c home.Config) {
+	if names(c, inst.Image.ID) {
+		return
+	}
+	r.add("image", fail("image", fmt.Errorf("%s records the agent image %s, but sessions run the one in %s, %s",
+		l.Installation(), inst.Image.ID, l.Config(), c.Local.NativeImageID),
+		"run sproozi images prepare --image "+inst.Image.ID), "")
+}
+
 // CertificateStatus summarises the local CA and serving leaf.
 type CertificateStatus struct {
 	Serving      int           `json:"servingGeneration"`
@@ -229,69 +245,6 @@ func Certificates(store *pki.Store) (CertificateStatus, error) {
 		}
 	}
 	return s, nil
-}
-
-// PrepareImage resolves an image and makes it the installation's image when
-// no local placement state depends on the current one.
-func PrepareImage(ctx context.Context, l Layout, request ImageRequest) (Image, bool, error) {
-	inst, err := LoadInstallation(l)
-	if err != nil {
-		return Image{}, false, err
-	}
-	docker, err := DiscoverDocker(ctx, l.DockerCLI())
-	if err != nil {
-		return Image{}, false, err
-	}
-	image, err := ResolveImage(ctx, docker, inst.ID, request)
-	if err != nil {
-		return Image{}, false, err
-	}
-	return adoptImage(l, inst, image)
-}
-
-// adoptImage records image, resolved for installation resolvedFor, as the
-// installation's image when no local placement state depends on the current
-// one. It reports whether image is the installation's image. It reads the
-// journal again under the setup lock, so a sproozi init that wrote it while
-// the image was resolved keeps its changes.
-func adoptImage(l Layout, resolvedFor Installation, image Image) (Image, bool, error) {
-	if resolvedFor.Image != nil && resolvedFor.Image.ID == image.ID {
-		return image, true, nil
-	}
-	unlock, err := l.lock()
-	if err != nil {
-		return image, false, err
-	}
-	defer unlock()
-	inst, err := LoadInstallation(l)
-	if err != nil {
-		return image, false, err
-	}
-	if inst.ID != resolvedFor.ID {
-		return image, false, fail("image", fmt.Errorf("installation %s replaced %s while the image was prepared", inst.ID, resolvedFor.ID),
-			"run sproozi images prepare again")
-	}
-	if inst.Image != nil && inst.Image.ID == image.ID {
-		return image, true, nil
-	}
-	if placementExists(l) {
-		return image, false, nil
-	}
-	inst.Image = &image
-	if err = l.save(inst); err != nil {
-		return image, false, err
-	}
-	if _, err = privatefs.ReadFile(l.Config(), 256<<10); err == nil {
-		c, err := home.ReadConfig(l.Config())
-		if err != nil {
-			return image, false, err
-		}
-		c.Local.NativeImageID, c.Local.HelperImageID, c.Local.AnchorImageID = image.ID, image.ID, image.ID
-		if err = writeConfig(l, c, true); err != nil {
-			return image, false, err
-		}
-	}
-	return image, true, nil
 }
 
 // PKIStore opens the installation's certificate store.

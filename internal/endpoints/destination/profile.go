@@ -81,6 +81,18 @@ func (s *ProfileStore) ActiveDestinations(templateProfiles, policyProfiles []str
 	return dests
 }
 
+// ProfilesWith names the profiles that list d.
+func (s *ProfileStore) ProfilesWith(d Destination) []string {
+	var names []string
+	for name, dests := range s.profiles {
+		if slices.Contains(dests, d) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
 // Destinations returns the configured destination set for routing and TLS setup.
 // A route is not a grant: the handler still intersects template and live policy.
 func (s *ProfileStore) Destinations() []Destination {

@@ -13,6 +13,7 @@ import (
 const (
 	appsAPIGroup        = "apps"
 	verbGet             = "get"
+	verbWatch           = "watch" // also the query parameter that asks for one
 	coreDiscoveryPath   = "/api"
 	coreV1DiscoveryPath = "/api/v1"
 	groupsDiscoveryPath = "/apis"
@@ -57,7 +58,7 @@ func ParseOperation(r *http.Request) (Operation, error) {
 		return Operation{}, err
 	}
 	if op.Watch {
-		op.Verb = "watch"
+		op.Verb = verbWatch
 	} else if op.Name == "" {
 		op.Verb = "list"
 	}
@@ -156,17 +157,20 @@ type requestError struct{ reason string }
 func (e *requestError) Error() string { return "kubernetes: " + e.reason }
 
 func validateQuery(q url.Values, op *Operation) error {
-	allowed := map[string]bool{"watch": true, "resourceVersion": true, "resourceVersionMatch": true, "timeoutSeconds": true, "labelSelector": true, "fieldSelector": true, "limit": true, "continue": true, "tailLines": true, "previous": true, "timestamps": true, "container": true, "sinceSeconds": true, "sinceTime": true}
+	allowed := map[string]bool{verbWatch: true, "resourceVersion": true, "resourceVersionMatch": true, "timeoutSeconds": true, "labelSelector": true, "fieldSelector": true, "limit": true, "continue": true, "tailLines": true, "previous": true, "timestamps": true, "container": true, "sinceSeconds": true, "sinceTime": true}
 	for key, values := range q {
 		if !allowed[key] || len(values) != 1 {
 			return fmt.Errorf("kubernetes: unsupported query parameter %q", key)
 		}
 	}
-	if v := q.Get("watch"); v != "" {
-		if v != "true" && v != "1" && v != "false" && v != "0" {
+	if q.Has(verbWatch) {
+		switch q.Get(verbWatch) {
+		case "true", "1", "": // The API server reads a bare watch as true.
+			op.Watch = true
+		case "false", "0":
+		default:
 			return fmt.Errorf("kubernetes: invalid watch")
 		}
-		op.Watch = v == "true" || v == "1"
 	}
 	if v := q.Get("timeoutSeconds"); v != "" {
 		n, err := strconv.Atoi(v)

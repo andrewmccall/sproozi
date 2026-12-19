@@ -194,6 +194,14 @@ new release's CRDs and overlay as in [Install](#install), and reapply
 `kubectl apply` does not delete objects a new release no longer ships. The
 release notes' "Breaking changes" name any you must delete and how.
 
+A new run that requests `github.pull_request` under a policy with no
+repository, or `network.egress` from a template with no egress profile, now
+fails at admission with `GitHubScopeInvalid` or `EgressScopeInvalid`. Before,
+it was admitted and the gateway refused each of those requests. Runs already
+active keep running; one still `Queued`, and a session resumed after the
+upgrade, is checked as new. Fill the field the message names, or stop
+requesting the capability.
+
 Sandbox Pods that a controller from before the gateway token's directory
 mount created keep the token they started with, and lose the gateway two hours
 after they started. Upgrading leaves them running. List them:

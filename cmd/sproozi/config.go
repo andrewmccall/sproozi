@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/localsetup"
@@ -76,13 +77,38 @@ func (q *options) load() error {
 		return err
 	}
 	if q.fixed, err = readConfig(path); err != nil {
-		return err
+		return q.clusterHint(err)
 	}
 	q.configPath = path
 	if q.socket == "" {
 		q.socket = home.SocketPath(q.fixed.Directory)
 	}
 	return nil
+}
+
+// noInstallation reports an installation directory that holds none.
+type noInstallation struct{ root string }
+
+func (e *noInstallation) Error() string {
+	return fmt.Sprintf("no Sproozi installation at %s; run \"sproozi init\" to set one up, or choose another "+
+		"with --root", e.root)
+}
+
+// clusterHint names --remote as well as "sproozi init" when a command about
+// existing sessions found no installation but this machine has the sproozi
+// context: its sessions are the cluster's, and need no installation.
+func (q *options) clusterHint(err error) error {
+	var missing *noInstallation
+	if !errors.As(err, &missing) || q.action() == cmdRun || !slices.Contains(q.cmd.flags, "remote") ||
+		q.action() == cmdMove {
+		return err
+	}
+	if _, selectErr := selectRemote("", ""); selectErr != nil {
+		return err
+	}
+	return fmt.Errorf("no Sproozi installation at %s; add --remote for the sessions of the cluster your \"sproozi\" "+
+		"context reaches, run \"sproozi init\" to run agents on this machine too, or choose another installation "+
+		"with --root", missing.root)
 }
 
 // readConfig reads a configuration and names the file and the next step in
@@ -108,8 +134,7 @@ func readConfig(path string) (home.Config, error) {
 		if _, statErr := os.Stat(localsetup.Layout{Root: filepath.Dir(path)}.Installation()); statErr == nil {
 			return fixed, incompleteSetup(filepath.Dir(path))
 		}
-		err = fmt.Errorf("no Sproozi installation at %s; run \"sproozi init\" to set one up, or choose another "+
-			"with --root", filepath.Dir(path))
+		err = &noInstallation{root: filepath.Dir(path)}
 	case errors.Is(err, os.ErrNotExist):
 		err = fmt.Errorf("no configuration file at %s", path)
 	default:

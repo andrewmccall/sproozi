@@ -30,7 +30,10 @@ func TestFailedStreamDiagnosticsPreserveErrorAndSettleTheEstimate(t *testing.T) 
 	w := httptest.NewRecorder()
 	request := `{"model":"test","stream":true}`
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, testResponsesPath, strings.NewReader(request)))
-	if w.Code != 200 || w.Body.String() != stream {
+	// The harness gets the gateway's message; the administrator's diagnostics
+	// below hold the provider's.
+	if w.Code != 200 || !strings.HasPrefix(w.Body.String(), stream[:strings.Index(stream, `"error"`)]) ||
+		!strings.Contains(w.Body.String(), `"code":"invalid_value"`) || strings.Contains(w.Body.String(), "Tools invalid") {
 		t.Fatalf("failed stream was not relayed: %d %q", w.Code, w.Body)
 	}
 	if len(diagnostics) != 1 {

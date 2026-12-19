@@ -149,7 +149,9 @@ usage on a completed call is estimated rather than charged in full. So is a
 response whose content type doesn't match the request. A provider error
 response, such as a 400 or 429, releases the reservation. OpenAI's is relayed
 with its status, headers and body, up to 1 MiB (a longer body becomes a 502
-`failed to read upstream response`); Anthropic's keeps its status but its
+`failed to read upstream response`), with the error's text replaced under a
+gateway-held credential
+([ADR 0076](0076-the-model-endpoint-relays-headers-by-protocol.md)); Anthropic's keeps its status but its
 headers and body are replaced with an `api_error` `provider rejected request`.
 
 **Refuse detached work.** The gateway refuses, before reserving or forwarding,

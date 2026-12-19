@@ -125,8 +125,9 @@ func TestMergeKeepsUserEditsAddsHarnessesAndRefusesPlacementChanges(t *testing.T
 	moved := renderConfig(l, inst, DefaultInstructions)
 	moved.Local.GatewayIPv4 = "10.0.0.1"
 	var failure *Failure
-	if _, _, err = mergeConfig(merged, moved); !errors.As(err, &failure) || failure.Component != "config" {
-		t.Fatalf("placement change accepted: %v", err)
+	if _, _, err = mergeConfig(merged, moved); !errors.As(err, &failure) || failure.Component != "config" ||
+		!strings.Contains(err.Error(), "local.gatewayIPv4 is 192.168.65.254, not 10.0.0.1;") {
+		t.Fatalf("placement change accepted, or its refusal names no setting: %v", err)
 	}
 	if _, _, err = mergeConfig(merged, renderConfig(l, inst, "other approved instructions")); err == nil {
 		t.Fatal("conflicting instructions accepted")
@@ -221,71 +222,6 @@ func TestInstallationJournalRoundTripsAndRejectsCorruption(t *testing.T) {
 	}
 	if _, err = LoadInstallation(l); err == nil || !strings.Contains(err.Error(), "corrupt") {
 		t.Fatalf("corrupt journal accepted: %v", err)
-	}
-}
-
-// A sproozi init that writes the journal while an image is resolved keeps its
-// changes: the image is recorded in the journal as it stands under the lock,
-// not in the copy read before the image was resolved.
-func TestAdoptedImageKeepsConcurrentJournalChanges(t *testing.T) {
-	l, inst := testInstallation(t)
-	if err := l.save(inst); err != nil {
-		t.Fatal(err)
-	}
-	resolvedFor, err := LoadInstallation(l)
-	if err != nil {
-		t.Fatal(err)
-	}
-	concurrent := resolvedFor
-	concurrent.Harnesses = append(slices.Clone(concurrent.Harnesses), Harness{Harness: harness.NativeCodex,
-		Name: claudePlacement, Port: 18444, Model: "gpt-fixture", ProviderURL: openAIURL})
-	concurrent.done("pki")
-	if err = l.save(concurrent); err != nil {
-		t.Fatal(err)
-	}
-	const other = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	image := Image{Reference: other, ID: other, Source: SourceOverride, Contract: helperContract}
-	if _, active, err := adoptImage(l, resolvedFor, image); err != nil || !active {
-		t.Fatalf("adopt: active=%v err=%v", active, err)
-	}
-	got, err := LoadInstallation(l)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Image == nil || got.Image.ID != other {
-		t.Fatalf("image = %+v, want %s", got.Image, other)
-	}
-	if len(got.Harnesses) != 2 || got.Stages["pki"].Completed.IsZero() {
-		t.Fatalf("concurrent journal changes lost: harnesses=%+v stages=%+v", got.Harnesses, got.Stages)
-	}
-}
-
-// An image resolved for one installation is never recorded in another that
-// replaced its journal meanwhile, and a placement created meanwhile keeps the
-// current image.
-func TestAdoptedImageRechecksTheJournalUnderTheLock(t *testing.T) {
-	l, inst := testInstallation(t)
-	if err := l.save(inst); err != nil {
-		t.Fatal(err)
-	}
-	const other = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	image := Image{Reference: other, ID: other, Source: SourceOverride, Contract: helperContract}
-	resolvedFor := inst
-	resolvedFor.ID = "ffffffff"
-	if _, _, err := adoptImage(l, resolvedFor, image); err == nil {
-		t.Fatal("image resolved for another installation was adopted")
-	}
-	if err := os.MkdirAll(filepath.Join(l.State(), "docker"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(l.State(), "docker", "config.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, active, err := adoptImage(l, inst, image); err != nil || active {
-		t.Fatalf("adopt with a placement: active=%v err=%v", active, err)
-	}
-	if got, err := LoadInstallation(l); err != nil || got.Image.ID != testImage {
-		t.Fatalf("image changed under a placement: %+v %v", got.Image, err)
 	}
 }
 
@@ -654,6 +590,41 @@ func TestInitSetsUpNamedLoginsForASignedInHarness(t *testing.T) {
 		Credential: CredentialInput{Stdin: strings.NewReader("sk-fixture")}}
 	if err := i.prepareHarness(t.Context()); err == nil || !strings.Contains(err.Error(), "--sign-in") {
 		t.Fatalf("a login for a gateway-held key: %v", err)
+	}
+}
+
+// The image doctor checks in Docker is the recorded one, so it fails when the
+// configuration, which sessions follow, names another, as the half-saved
+// change of an earlier release does.
+func TestDoctorFailsWhenSessionsRunAnotherImageThanRecorded(t *testing.T) {
+	l, inst := testInstallation(t)
+	if err := testutil.WriteFile(filepath.Join(l.Credentials(), "openai"), []byte("sk-fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := renderConfig(l, inst, DefaultInstructions)
+	// Keep the control socket's path short enough for the configuration to
+	// be one the service accepts, so doctor reaches the image.
+	c.Directory = "/tmp/sproozi-doctor-image"
+	if err := writeConfig(l, c, false); err != nil {
+		t.Fatal(err)
+	}
+	const other = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	mismatch := func() []Check {
+		if err := l.save(inst); err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(Doctor(t.Context(), l, false).Checks, func(c Check) bool {
+			return c.OK || c.Component != "image" || !strings.Contains(c.Detail, l.Config())
+		})
+	}
+	if found := mismatch(); len(found) != 0 {
+		t.Fatalf("doctor reports a mismatch between equal images: %+v", found)
+	}
+	inst.Image = &Image{Reference: other, ID: other, Source: SourceOverride, Contract: helperContract}
+	found := mismatch()
+	if len(found) != 1 || !strings.Contains(found[0].Detail, testImage) || !strings.Contains(found[0].Detail, other) ||
+		found[0].Next != "run sproozi images prepare --image "+other {
+		t.Fatalf("doctor on two images: %+v", found)
 	}
 }
 

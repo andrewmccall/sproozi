@@ -116,7 +116,7 @@ Guard tests require each one; see
 A managed harness's conversation as a [checkpoint](#checkpoint) carries it:
 the selected native file, such as Codex's rollout, Claude Code's transcript or
 Copilot's events journal, never configuration or credentials. Each kind's
-state type implements `harness.ConversationState` (its thread, completed turn,
+state type implements `harness.ConversationState` (its thread, final turn,
 size, restore, final text and continuity check), and its registry entry
 captures it (`CaptureState`). Also seen as: native state (in older records;
 `NativeState` in code is the supervisor's lifecycle state).
@@ -125,7 +125,7 @@ captures it (`CaptureState`). Also seen as: native state (in older records;
 
 The per-kind part of the [supervisor](#supervisor): one entry in
 `nativeAdapters` (`cmd/native-session/launch.go`) holding the functions that
-prepare a managed harness's launch, observe its completed turn, describe what
+prepare a managed harness's launch, observe the turn a stop may end at, describe what
 a graceful stop waits for and stop it. Every function is required unless the
 guard names it optional. Also seen as: native adapter.
 
@@ -671,6 +671,14 @@ the deadline refuses, and one apply function used by live code and recovery.
 The execution journal, the Docker placement record, the Docker gateway grant
 and the Kubernetes session registration are lifecycle records. See
 [ADR 0058](docs/adr/0058-lifecycle-records-declare-states-and-transitions.md).
+
+### Ended turn
+
+A turn the harness's own state records as over: completed, failed (a provider
+error, a rejected key, a spent budget) or interrupted. A completed turn is an
+ended one without an error. `stop` waits for a Codex turn to end and for a
+Claude Code, Copilot or task turn to complete. See
+[ADR 0035](docs/adr/0035-bounded-graceful-stops-and-settled-input.md#amendment-an-ended-codex-turn-is-a-stop-boundary-2026-12-19).
 
 ### Turnless visit
 

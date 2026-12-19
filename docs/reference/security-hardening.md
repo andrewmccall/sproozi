@@ -328,8 +328,11 @@ Every active run adds load that Sproozi doesn't cap for you:
   ``fatal error: malformed GOMEMLIMIT; see `go doc runtime/debug.SetMemoryLimit` ``.
 - **Model request bodies.** Each model call in flight reads its request body,
   up to 1 MiB, into memory outside the per-connection budget, plus allocation
-  overhead at peak: the read buffer grows by reallocation and JSON decoding
-  makes further copies. Responses stream through: the gateway keeps only the
+  overhead at peak: the read buffer grows by reallocation, and the check for
+  repeated keys remembers the names in each open object. The other checks read
+  the body in place, so the shape of a body, such as deep nesting or many tiny
+  elements, doesn't multiply its cost: a 1 MiB body peaked at up to 14 MiB of
+  heap in the shapes measured, and at 6 MiB for plain text. Responses stream through: the gateway keeps only the
   event it is parsing, up to 8 MiB, because an OpenAI `response.completed`
   event repeats the whole output. A response that doesn't stream is kept, up
   to 8 MiB, to read its usage. Many concurrent model calls need more memory
@@ -450,6 +453,47 @@ that subset; use the documented bounded REST PR operation. Like GraphQL, REST PR
 creation forwards a body rebuilt from the checked fields, so a case variant,
 duplicate key, extra field or query parameter cannot change the head, base or
 source repository that GitHub uses.
+
+### Treat agent branches as untrusted in CI
+
+A branch or pull request from an agent can run the agent's code in the
+repository's GitHub Actions, before anyone reviews it. The gateway checks the
+branch name and the pull request's head and base, not what the commits contain.
+The branch, `sproozi/<run UID>/…`, is in the repository itself, so GitHub's
+limits on forks do not apply, and a push or pull request made with a GitHub App
+token [starts workflows](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+A workflow that runs a `Makefile`, test or script from the branch then runs the
+agent's version of it, outside the sandbox, the gateway and the budget, with the
+network access and secrets of that job. Before you list a repository in
+`githubPullRequest.repositories`:
+
+- **Filter the branch prefix.** Add `branches-ignore: ['sproozi/**']` to each
+  `push` trigger, or exclude it with `'!sproozi/**'` after your `branches`
+  patterns; one event cannot use both keys. `pull_request` filters match the
+  [base branch](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax),
+  not the agent's, so give its jobs the condition
+  `if: ${{ !startsWith(github.head_ref, 'sproozi/') }}`, or let them run without
+  secrets.
+- **Keep secrets in protected environments.** A repository secret is available
+  to any workflow job that names it. An
+  [environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
+  secret is available only to a job that uses the environment and passes its
+  rules: require a reviewer, or allow only your protected branches. For private
+  repositories these rules depend on your GitHub plan. Environments do not
+  isolate jobs on self-hosted runners; do not run agent branches there.
+- **Do not grant the App the Workflows permission.** GitHub runs the version of
+  a workflow that is in the pushed commit, so an agent that could edit
+  `.github/workflows` could remove all of the above. The App needs only
+  **Contents** and **Pull requests**.
+- **Take care with `pull_request_target`.** It runs the default branch's workflow
+  with access to secrets. A job it starts must
+  [not check out or run](https://docs.github.com/en/actions/reference/security/secure-use)
+  the pull request's code. The same care applies to `workflow_run` jobs that use
+  artifacts from an agent's run.
+
+Other CI systems that build every branch carry the same risk.
+
+### Kubernetes reads
 
 The Kubernetes route binds resources to core/v1 or apps/v1, removes the entire
 Impersonate-* header family and refuses upstream redirects in every composition.
@@ -650,6 +694,9 @@ such as the top-level request, messages, content blocks and `cache_control`,
 keys that differ only by case are also refused. The gateway's checks and the
 provider could otherwise read different values from the same body.
 `OPENAI_UPSTREAM_URL` and `ANTHROPIC_UPSTREAM_URL` must be bare `https` origins.
+Under a gateway-held credential a provider's error text doesn't reach the
+sandbox, because it can name the administrator's organisation and project
+([provider errors](../guides/model-provider-auth.md#provider-errors)).
 
 OpenAI admission accepts only `GET /v1/models`, `POST /v1/responses` and
 `POST /v1/chat/completions`, without query strings or escaped paths. ChatGPT
@@ -789,7 +836,9 @@ The installed controller-manager reads ConfigMaps across the cluster, for
 managed-session registrations. It reads, watches, creates and deletes Pods,
 ServiceAccounts, NetworkPolicies and contract ConfigMaps only in
 `sproozi-agents`, through the Role in `config/agent-rbac`, and it cannot write
-ConfigMaps in `sproozi-system`, where the gateway's configuration lives. It cannot read Secrets through the API, but a Pod it
+ConfigMaps in `sproozi-system`, where the gateway's configuration lives. In
+`sproozi-agents` it also creates login claims and reads those objects, not the
+files in them. It cannot read Secrets through the API, but a Pod it
 creates can mount any Secret in `sproozi-agents`, so keep Secrets out of that
 namespace except the harness sign-in Secrets and claims that AgentRuntimes name
 in `clientConfig.signIn`. Every run of such a runtime receives that sign-in, and

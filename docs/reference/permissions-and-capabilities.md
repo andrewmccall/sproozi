@@ -35,10 +35,14 @@ Query parameters are bounded:
 
 | Parameter | Allowed | Denial body (HTTP 403) |
 | --- | --- | --- |
+| `watch` | `true`, `1` or no value for a watch, `false` or `0` for a list, as the API server reads them | `kubernetes request denied` |
 | `timeoutSeconds`, for example on a watch | 1 to 300 | `kubernetes request denied: timeoutSeconds must be an integer from 1 to 300` |
 | `limit` on a list | 1 to 5000 | `kubernetes request denied: limit must be an integer from 1 to 5000` |
 | `continue` | at most 2048 characters | `kubernetes request denied` |
 | `labelSelector`, `fieldSelector` | at most 2048 characters each | `kubernetes request denied` |
+
+A parameter given twice, and any parameter the gateway does not know, such as
+`follow` or `dryRun`, is denied.
 
 Named watches are not permitted; watch a collection with a field selector
 instead.
@@ -82,7 +86,7 @@ access is not a supported path.
 
 | ServiceAccount | Main permissions |
 | --- | --- |
-| `controller-manager` | cluster-wide: manage Run status; read runtime/policy/template objects; get ConfigMaps (a managed run's registration and profile archive in its own namespace). In `sproozi-agents` only (`config/agent-rbac`): get, list, watch, create and delete Pods and ServiceAccounts; get, list, watch, create, update and delete NetworkPolicies; get, create and delete contract ConfigMaps; create login claims. In `sproozi-system`: get, create and update its leader-election Lease, and create and patch events; no ConfigMaps. The optional metrics overlay adds TokenReviews and SubjectAccessReviews |
+| `controller-manager` | cluster-wide: manage Run status; read runtime/policy/template objects; get ConfigMaps (a managed run's registration and profile archive in its own namespace). In `sproozi-agents` only (`config/agent-rbac`): get, list, watch, create and delete Pods and ServiceAccounts; get, list, watch, create, update and delete NetworkPolicies; get, create and delete contract ConfigMaps; get and create login claims. In `sproozi-system`: get, create and update its leader-election Lease, and create and patch events; no ConfigMaps. The optional metrics overlay adds TokenReviews and SubjectAccessReviews |
 | `shared-gateway` | `tokenreviews`, read ServiceAccounts and run/policy/template objects, bounded Kubernetes reads, get, list, create, update and delete of `budgetledgers` in `sproozi-system` only, and no ConfigMap writes there (`list` for the minute-by-minute sweep of expired leases, `delete` to remove settled ledgers of deleted runs), read-only `get` of session registration ConfigMaps in each namespace where managed runs live, bound by the remote executor examples in `sproozi-sessions` and `sproozi-claude-sessions` (the install binds none), mounted provider credentials, and get/update of the rotating ChatGPT credential Secret |
 | `sproozi-certificates` (optional, `config/certificates`) | In `sproozi-system`: get and update of the two precreated Secrets `sproozi-certificate-authority` and `sproozi-gateway-tls` only, with no list, watch or create. In `sproozi-agents`: get and create of ConfigMaps, for the immutable, certificate-only trust bundles |
 | `sproozi-cli` (`config/cli-access`, in the remote executor's namespace) | In that namespace only: list Services and EndpointSlices to find the executor, create `pods/portforward` to tunnel to it, get the `sproozi-remote-executor` ConfigMap for its serving trust, create `serviceaccounts/token` for `sproozi-cli` only (resourceNames `sproozi-cli`) to mint the short-lived token bound to the audience `sproozi-remote-executor`, and `use` on `remoteexecutors.sproozi.com`, which the executor checks with a SubjectAccessReview to accept the home principal. Its token Secret `sproozi-cli-token` is long-lived; delete and re-create it to rotate the token |
@@ -93,6 +97,7 @@ access is not a supported path.
 
 - each run has a dedicated ServiceAccount and gateway-audience token; the gateway must bind namespace, name, and UID to the active run
 - `github.pull_request` should be paired with GitHub branch protection or rulesets; the proxy should not be treated as a generic protected-branch engine
+- `github.pull_request` can run agent-written code in the repository's CI; see [Treat agent branches as untrusted in CI](security-hardening.md#treat-agent-branches-as-untrusted-in-ci)
 - `model.inference` reservations survive gateway restarts, but output-only admission estimates can undercount total consumption; token and cost limits are not hard spending ceilings
 - for operator compensating controls, see [Security hardening](security-hardening.md)
 

@@ -36,6 +36,14 @@ longer holds for a run that has its Pod; one still waiting for its Pod fails
 with `RuntimeInvalid` when the Pod would be built. A policy tightening still
 fails active runs.
 
+Amended 2026-12-19: one policy rule is applied only before a run is admitted.
+A run that requests `github.pull_request` with no repository in its policy, or
+`network.egress` with no egress profile in its template, is denied, because the
+gateway could serve none of those requests. Such runs were admitted until now,
+and their other capabilities work, so judging active runs by the new rule would
+end working runs when the controller is upgraded. An edit that empties either
+list therefore leaves active runs running too.
+
 Corrected 2026-11-25: the managed rules were not part of `ValidateRuntime`.
 The managed shape (exactly the `agent` and `checkpoint` containers, a helper
 with no environment, mounts, devices, hooks or ports, and the reserved

@@ -26,7 +26,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	turn, err := harness.CompletedCodexTurn(state, *maxBytes)
+	turn, _, err := harness.EndedCodexTurn(state, *maxBytes)
 	if err != nil {
 		fail(err)
 	}
