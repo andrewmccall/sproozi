@@ -966,6 +966,7 @@ func main() {
 		Handler:            guard,
 		AllowedAuthority:   guard.Allows,
 		ProviderCredential: guard.ForwardsCredential,
+		Upgrade:            guard.Upgrades,
 		AuditLogger:        auditLogger,
 
 		MaxConnections:          cfg.admission.maxConnections,

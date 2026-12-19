@@ -16,7 +16,7 @@ codex/chatgpt | kubernetes.default.svc:443 | kubernetes.read | semantic | *kuber
 codex/sign-in | api.github.com:443 | github.pull_request | semantic | *github.Handler | providerCredential=false | budgets=true | audit=true
 codex/sign-in | api.openai.com:443 | model.inference | semantic | *model.Handler | providerCredential=openai | budgets=true | audit=true
 codex/sign-in | auth.openai.com:443 | model.inference | semantic | *model.Relay | providerCredential=false | budgets=true | audit=true
-codex/sign-in | chatgpt.com:443 | model.inference | semantic | *model.chatGPTBackend | providerCredential=openai | budgets=true | audit=true
+codex/sign-in | chatgpt.com:443 | model.inference | semantic | *model.RemoteControl | providerCredential=openai | budgets=true | audit=true
 codex/sign-in | gateway.fixture:443 | - | protocol | http.HandlerFunc | providerCredential=false | budgets=false | audit=true
 codex/sign-in | github.com:443 | github.pull_request | semantic | *github.Handler | providerCredential=false | budgets=true | audit=true
 codex/sign-in | kubernetes.default.svc:443 | kubernetes.read | semantic | *kubernetes.Handler | providerCredential=false | budgets=true | audit=true

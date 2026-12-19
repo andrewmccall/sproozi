@@ -62,6 +62,9 @@ type Provider struct {
 	// RemoteAuthority, one of Models.
 	RemoteAuthority string
 	Remote          []RemoteRoute
+	// RemoteRelay is the one path on RemoteAuthority where remote control
+	// opens a WebSocket, or empty for a harness that opens none.
+	RemoteRelay string
 }
 
 // Provider names, as harness model protocols spell them.
@@ -92,7 +95,8 @@ var providers = []Provider{
 			{Method: http.MethodPost, Path: "/api/accounts/deviceauth/usercode"},
 			{Method: http.MethodPost, Path: "/api/accounts/deviceauth/token"},
 		},
-		APIKey: func(key string) modelauth.Authenticator { return modelauth.APIKey{Key: key} }},
+		APIKey:          func(key string) modelauth.Authenticator { return modelauth.APIKey{Key: key} },
+		RemoteAuthority: ChatGPTBackendAuthority, Remote: codexRemoteRoutes, RemoteRelay: codexRemoteRelay},
 	{Name: ProviderAnthropic,
 		Models: []ModelRoute{
 			{Authority: AnthropicAuthority, UpstreamURL: AnthropicUpstreamURL,
@@ -218,12 +222,15 @@ func (p Provider) Routes(auth modelauth.Authenticator, c RouteConfig) []ServedRo
 		if upstream, ok := c.Upstreams[m.Authority]; ok {
 			config.UpstreamURL = upstream
 		}
-		handler := m.New(config)
+		handler, relay := m.New(config), ""
 		if forwards && c.Remote != nil && m.Authority == p.RemoteAuthority {
-			handler = &RemoteControl{Next: handler, Access: c.Remote, Routes: p.Remote, UpstreamURL: config.UpstreamURL,
-				HTTPClient: config.HTTPClient, AuditLogger: config.AuditLogger}
+			relay = p.RemoteRelay
+			handler = &RemoteControl{Next: handler, Access: c.Remote, Routes: p.Remote, RelayPath: relay,
+				UpstreamURL: config.UpstreamURL, HTTPClient: config.HTTPClient, AuditLogger: config.AuditLogger}
 		}
-		served = append(served, ServedRoute{Authority: m.Authority, Route: route(handler, forwards)})
+		r := route(handler, forwards)
+		r.UpgradePath = relay
+		served = append(served, ServedRoute{Authority: m.Authority, Route: r})
 	}
 	if p.AccountAuthority != "" && (forwards || !apiRoute) {
 		relay := p.AccountRelay(auth, c.Handler.HTTPClient, c.Handler.AuditLogger)

@@ -88,6 +88,13 @@ func (g *LeakGuard) ForwardsCredential(authority, requestPath string) bool {
 	return ok && route.ProviderCredential != ""
 }
 
+// Upgrades reports whether the route serving path on authority may serve a
+// WebSocket there.
+func (g *LeakGuard) Upgrades(authority, requestPath string) bool {
+	route, _, ok := g.routes.Select(authority, requestPath)
+	return ok && route.UpgradePath != "" && route.UpgradePath == requestPath
+}
+
 // Watched reports how many credentials the guard holds for an execution.
 func (g *LeakGuard) Watched(uid string) int {
 	g.mu.Lock()

@@ -1,0 +1,380 @@
+package docker_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha1" //nolint:gosec // RFC 6455's handshake.
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	api "github.com/andrewmccall/sproozi/api/v1alpha1"
+	"github.com/andrewmccall/sproozi/internal/audit"
+	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	gatewaydocker "github.com/andrewmccall/sproozi/internal/gateway/docker"
+	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/modelauth"
+	"github.com/andrewmccall/sproozi/internal/session"
+)
+
+const (
+	relayHost    = "chatgpt.com"
+	relayPath    = "/backend-api/wham/remote/control/server"
+	relayToken   = "fixture-relay-token"
+	relayPrompt  = "fixture phone prompt"
+	relaySession = "fixture-relay-host"
+)
+
+// lockedBuffer holds an audit stream that requests write at once.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// relayGateway is the local gateway of a Codex that signed in itself, with a
+// vendor that answers the relay's WebSocket as answer says.
+type relayGateway struct {
+	*fixture
+	proxy, token string
+	roots        *x509.CertPool
+	logs         lockedBuffer
+	mu           sync.Mutex
+	answer       string
+	seen         []*http.Request
+	// ended receives what the vendor read once its relay closed.
+	ended chan string
+}
+
+func newRelayGateway(t *testing.T, maxCall time.Duration) *relayGateway {
+	t.Helper()
+	g := &relayGateway{fixture: newOwner(t), ended: make(chan string, 8)}
+	g.launch.RemoteName = "repository 0a7c5e1e"
+	if err := g.owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g.config.Policy.Spec.Budgets[api.CapabilityModelInference] = api.EndpointBudget{MaxUnits: 1}
+	g.launch.Allowances[modelCapability] = session.Allowance{Units: session.Limit{Bounded: true, Value: 1}}
+	var err error
+	if g.owner, err = gatewaydocker.Open(g.config); err != nil {
+		t.Fatal(err)
+	}
+	g.token = g.initialized(t)
+	if err = g.owner.Activate(t.Context(), g.launch, g.instance); err != nil {
+		t.Fatal(err)
+	}
+	vendor := httptest.NewTLSServer(http.HandlerFunc(g.vendor))
+	t.Cleanup(vendor.Close)
+	client := &http.Client{Transport: &http.Transport{DialTLSContext: func(ctx context.Context, _, target string) (net.Conn, error) {
+		if target != relayHost+":443" {
+			return nil, fmt.Errorf("the gateway dialled %s", target)
+		}
+		return (&tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}}). //nolint:gosec // in-process fake
+															DialContext(ctx, "tcp", vendor.Listener.Addr().String())
+	}}}
+	certificate := inspectionCertificate(t)
+	proxy, err := gatewaydocker.NewGateway(g.owner, gatewaydocker.GatewayConfig{Harness: harness.NativeCodex,
+		Certificates: map[string]tls.Certificate{modelHostname: certificate, relayHost: certificate, controlHost: certificate},
+		MCPAuthority: controlAuthority, AuditLogger: audit.NewLogger(&g.logs), MaxModelCall: maxCall,
+		Model: modelgateway.HandlerConfig{UpstreamURL: "https://" + modelHostname, ProviderAuth: modelauth.Workload{}, HTTPClient: client}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(proxy)
+	t.Cleanup(server.Close)
+	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.roots = x509.NewCertPool()
+	g.roots.AddCert(leaf)
+	g.proxy = server.Listener.Addr().String()
+	return g
+}
+
+func (g *relayGateway) vendor(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	answer := g.answer
+	g.seen = append(g.seen, r.Clone(context.Background()))
+	g.mu.Unlock()
+	switch answer {
+	case "refused":
+		http.Error(w, "Remote app server not found", http.StatusNotFound)
+		return
+	case "not upgraded":
+		_, _ = io.WriteString(w, "hello")
+		return
+	}
+	sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")) //nolint:gosec // as above.
+	accept := base64.StdEncoding.EncodeToString(sum[:])
+	if answer == "wrong accept" {
+		accept = "AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	}
+	connection, buffered, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer func() { _ = connection.Close() }()
+	_, _ = fmt.Fprintf(connection, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
+		"Sec-WebSocket-Accept: %s\r\nSet-Cookie: vendor\r\n\r\n", accept)
+	var read bytes.Buffer
+	_, _ = io.Copy(io.MultiWriter(connection, &read), buffered)
+	g.ended <- read.String()
+}
+
+func (g *relayGateway) answers(answer string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.answer, g.seen = answer, nil
+}
+
+func (g *relayGateway) reached() []*http.Request {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.seen)
+}
+
+func (g *relayGateway) set(t *testing.T, on bool) {
+	t.Helper()
+	if err := g.owner.SetRemote(t.Context(), g.launch, g.instance, on); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func upgradeTo(host, path string) string {
+	return "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: Upgrade, X-Private\r\nUpgrade: websocket\r\n" +
+		"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nX-Private: hop\r\n" +
+		"Authorization: Bearer " + relayToken + "\r\nProxy-Authorization: Basic c2VjcmV0\r\nCookie: browser\r\n" +
+		"X-Codex-Server-Id: " + relaySession + "\r\n\r\n"
+}
+
+// send writes raw inside a new inspected connection to host.
+func (g *relayGateway) send(t *testing.T, host, raw string) (net.Conn, *bufio.Reader, *http.Response) {
+	t.Helper()
+	plain, err := net.Dial("tcp", g.proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = plain.Close() })
+	_ = plain.SetDeadline(time.Now().Add(10 * time.Second))
+	_, _ = fmt.Fprintf(plain, "CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\nProxy-Authorization: Basic %s\r\n\r\n", host, host,
+		base64.StdEncoding.EncodeToString([]byte("sproozi:"+g.token)))
+	response, err := http.ReadResponse(bufio.NewReader(plain), nil)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %v: %v", response, err)
+	}
+	inner := tls.Client(plain, &tls.Config{ServerName: host, RootCAs: g.roots, MinVersion: tls.VersionTLS12})
+	if _, err = io.WriteString(inner, raw); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(inner)
+	if response, err = http.ReadResponse(reader, nil); err != nil {
+		return inner, reader, nil
+	}
+	return inner, reader, response
+}
+
+// open opens the relay and passes a prompt through it.
+func (g *relayGateway) open(t *testing.T) *bufio.Reader {
+	t.Helper()
+	connection, reader, response := g.send(t, relayHost, upgradeTo(relayHost, relayPath))
+	if response == nil || response.StatusCode != http.StatusSwitchingProtocols ||
+		response.Header.Get("Sec-WebSocket-Accept") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" || response.Header.Get("Set-Cookie") != "" {
+		t.Fatalf("the relay answered %+v", response)
+	}
+	_, _ = io.WriteString(connection, relayPrompt)
+	got := make([]byte, len(relayPrompt))
+	if _, err := io.ReadFull(reader, got); err != nil || string(got) != relayPrompt {
+		t.Fatalf("the relay passed %q: %v", got, err)
+	}
+	return reader
+}
+
+// cut expects both sides of an open relay to end within the time a stop
+// waits for a last prompt.
+func (g *relayGateway) cut(t *testing.T, reader *bufio.Reader, within time.Duration) {
+	t.Helper()
+	started := time.Now()
+	rest, _ := io.ReadAll(reader)
+	if waited := time.Since(started); waited >= within || len(rest) != 0 {
+		t.Fatalf("the relay stayed open for %s and carried %q", waited, rest)
+	}
+	select {
+	case <-g.ended:
+	case <-time.After(within):
+		t.Fatal("the vendor's side stayed open")
+	}
+}
+
+func TestRelayIsServedOnlyWhileRemoteControlIsOn(t *testing.T) {
+	g := newRelayGateway(t, 0)
+	if _, _, response := g.send(t, relayHost, upgradeTo(relayHost, relayPath)); response == nil ||
+		response.StatusCode != http.StatusForbidden || len(g.reached()) != 0 {
+		t.Fatalf("before the switch: %+v, vendor saw %d", response, len(g.reached()))
+	}
+	g.set(t, true)
+	reader := g.open(t)
+	sent := g.reached()[0]
+	if sent.Host != relayHost || sent.URL.RequestURI() != relayPath || sent.Header.Get("Authorization") != "Bearer "+relayToken ||
+		sent.Header.Get("X-Codex-Server-Id") != relaySession {
+		t.Errorf("the vendor was sent %s %s %v", sent.Host, sent.URL, sent.Header)
+	}
+	for _, name := range []string{"Proxy-Authorization", "Cookie", "X-Private"} {
+		if sent.Header.Get(name) != "" {
+			t.Errorf("the vendor was sent %s", name)
+		}
+	}
+	// Every other upgrade stays refused in the same session, the model's
+	// WebSocket among them.
+	g.answers("")
+	for _, target := range [][2]string{{relayHost, "/backend-api/codex/responses"}, {modelHostname, "/v1/responses"},
+		{relayHost, relayPath + "?x=1"}, {relayHost, relayPath + "/"}, {relayHost, relayPath + "/enroll"},
+		{relayHost, "/backend-api/wham/remote/control/%73erver"}, {modelHostname, relayPath}} {
+		if _, _, response := g.send(t, target[0], upgradeTo(target[0], target[1])); response == nil ||
+			response.StatusCode != http.StatusForbidden {
+			t.Errorf("%s%s answered %+v", target[0], target[1], response)
+		}
+	}
+	for name, change := range map[string][3]string{
+		"another protocol": {"Upgrade: websocket", "Upgrade: h2c"},
+		"two protocols":    {"Upgrade: websocket", "Upgrade: websocket\r\nUpgrade: h2c"},
+		"a POST":           {"GET ", "POST "},
+		"a body":           {"X-Private: hop", "X-Private: hop\r\nContent-Length: 5", "hello"},
+		"a chunked body":   {"X-Private: hop", "X-Private: hop\r\nTransfer-Encoding: chunked", "0\r\n\r\n"},
+		"no key":           {"Sec-WebSocket-Key", "X-Key"},
+	} {
+		raw := strings.Replace(upgradeTo(relayHost, relayPath), change[0], change[1], 1) + change[2]
+		if _, _, response := g.send(t, relayHost, raw); response == nil || response.StatusCode < 400 {
+			t.Errorf("%s answered %+v", name, response)
+		}
+	}
+	if len(g.reached()) != 0 {
+		t.Errorf("%d refused upgrades reached the vendor", len(g.reached()))
+	}
+	g.set(t, false)
+	g.cut(t, reader, 2*time.Second)
+	if _, _, response := g.send(t, relayHost, upgradeTo(relayHost, relayPath)); response == nil ||
+		response.StatusCode != http.StatusForbidden {
+		t.Fatalf("after the switch: %+v", response)
+	}
+	logs := g.logs.String()
+	if !strings.Contains(logs, "GET "+relayPath) {
+		t.Error("the relay is not in the audit stream")
+	}
+	for _, private := range []string{relayToken, relayPrompt, relaySession} {
+		if strings.Contains(logs, private) {
+			t.Errorf("the audit stream holds %q", private)
+		}
+	}
+}
+
+func TestRelayEndsWithTheVisit(t *testing.T) {
+	g := newRelayGateway(t, 0)
+	g.set(t, true)
+	reader := g.open(t)
+	if err := g.owner.Revoke(t.Context(), g.launch, g.instance); err != nil {
+		t.Fatal(err)
+	}
+	g.cut(t, reader, 2*time.Second)
+}
+
+// The relay lasts as long as a model call may, and opens again after.
+func TestRelayLifetimeIsBounded(t *testing.T) {
+	g := newRelayGateway(t, time.Second)
+	g.set(t, true)
+	for range 2 {
+		g.cut(t, g.open(t), 3*time.Second)
+	}
+}
+
+// An upgrade the vendor refuses or answers wrongly is never answered 101, and
+// what the harness sent after it is never read as a request.
+func TestRelayThatDoesNotOpenEndsTheConnection(t *testing.T) {
+	g := newRelayGateway(t, 0)
+	g.set(t, true)
+	hidden := "POST /backend-api/wham/remote/control/server/enroll HTTP/1.1\r\nHost: " + relayHost + "\r\nContent-Length: 0\r\n\r\n"
+	for answer, want := range map[string]int{"refused": http.StatusNotFound, "not upgraded": http.StatusBadGateway,
+		"wrong accept": http.StatusBadGateway, "": 0} {
+		t.Run(answer, func(t *testing.T) {
+			g.answers(answer)
+			_, reader, response := g.send(t, relayHost, upgradeTo(relayHost, relayPath)+hidden)
+			if want == 0 {
+				// The vendor agreed, but the harness had already sent more.
+				if response != nil {
+					t.Fatalf("answered %+v", response)
+				}
+			} else {
+				if response == nil || response.StatusCode != want {
+					t.Fatalf("answered %+v, want %d", response, want)
+				}
+				_, _ = io.Copy(io.Discard, response.Body)
+			}
+			if rest, _ := io.ReadAll(reader); len(rest) != 0 {
+				t.Errorf("the connection went on: %q", rest)
+			}
+			if reached := g.reached(); len(reached) != 1 || reached[0].URL.Path != relayPath {
+				t.Errorf("the vendor saw %d requests", len(reached))
+			}
+		})
+	}
+}
+
+// Beside the relay Codex enrols its host and makes pairing codes. Their
+// answers hold secrets, which the audit stream never has.
+func TestCodexRemoteControlRequestsFollowTheSwitch(t *testing.T) {
+	g := newRelayGateway(t, 0)
+	g.answers("not upgraded")
+	call := func(method, path string) int {
+		_, _, response := g.send(t, relayHost, method+" "+path+" HTTP/1.1\r\nHost: "+relayHost+"\r\nAuthorization: Bearer "+relayToken+
+			"\r\nContent-Length: "+fmt.Sprint(len(relayPrompt))+"\r\n\r\n"+relayPrompt)
+		if response == nil {
+			return 0
+		}
+		return response.StatusCode
+	}
+	paths := []string{"/enroll", "/refresh", "/pair", "/pair/status"}
+	for _, on := range []bool{false, true, false} {
+		g.set(t, on)
+		for _, path := range paths {
+			if served := call(http.MethodPost, relayPath+path) == http.StatusOK; served != on {
+				t.Errorf("on %v: %s served %v", on, path, served)
+			}
+		}
+	}
+	g.set(t, true)
+	for _, request := range [][2]string{{"DELETE", "/enroll"}, {"POST", ""}, {"POST", "/revoke"}, {"POST", "/pair?x=1"}} {
+		if call(request[0], relayPath+request[1]) == http.StatusOK {
+			t.Errorf("%v was served", request)
+		}
+	}
+	if len(g.reached()) != len(paths) {
+		t.Errorf("%d requests reached the vendor", len(g.reached()))
+	}
+	for _, private := range []string{relayToken, relayPrompt, "x=1"} {
+		if strings.Contains(g.logs.String(), private) {
+			t.Errorf("the audit stream holds %q", private)
+		}
+	}
+}

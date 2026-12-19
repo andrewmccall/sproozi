@@ -80,9 +80,12 @@ var claudeRemoteRoutes = []RemoteRoute{
 // charges no budget and records a request's method, path and status, never its
 // query, headers or body (ADR 0098).
 type RemoteControl struct {
-	Next        http.Handler
-	Access      func(context.Context, *gateway.ExecutionGrant) RemoteAccess
-	Routes      []RemoteRoute
+	Next   http.Handler
+	Access func(context.Context, *gateway.ExecutionGrant) RemoteAccess
+	Routes []RemoteRoute
+	// RelayPath is the one path where the vendor's WebSocket is served, if
+	// the harness opens one (remote_relay.go).
+	RelayPath   string
 	UpstreamURL string
 	HTTPClient  *http.Client
 	AuditLogger audit.Writer
@@ -105,6 +108,10 @@ func (h *RemoteControl) route(r *http.Request) (RemoteRoute, bool) {
 }
 
 func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if proxytransport.Upgrading(r.Context()) {
+		h.serveRelay(w, r)
+		return
+	}
 	route, ok := h.route(r)
 	grant, identified := gateway.IdentityFromContext(r.Context())
 	needs := RemoteOn

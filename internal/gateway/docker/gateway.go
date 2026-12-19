@@ -62,7 +62,7 @@ func NewGateway(owner *Owner, config GatewayConfig) (*proxytransport.Gateway, er
 		return nil, err
 	}
 	guard := gateway.NewLeakGuard(dispatch, nil)
-	return proxytransport.New(proxytransport.Config{Certificates: config.Certificates, Serving: config.Serving, Authenticate: owner.Authenticate, Revalidate: owner.Revalidate, Handler: guard, AllowedAuthority: guard.Allows, ProviderCredential: guard.ForwardsCredential, AuditLogger: journal, MaxModelCallDuration: config.MaxModelCall})
+	return proxytransport.New(proxytransport.Config{Certificates: config.Certificates, Serving: config.Serving, Authenticate: owner.Authenticate, Revalidate: owner.Revalidate, Handler: guard, AllowedAuthority: guard.Allows, ProviderCredential: guard.ForwardsCredential, Upgrade: guard.Upgrades, AuditLogger: journal, MaxModelCallDuration: config.MaxModelCall})
 }
 
 // composeRoutes builds the routes NewGateway serves, each writing to journal
