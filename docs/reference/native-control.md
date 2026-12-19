@@ -160,7 +160,8 @@ no checkpoint: the session keeps the workspace the visit started from.
 
 | How the visit ended | Kept | If the stopped state is refused | If the capture fails otherwise |
 | --- | --- | --- | --- |
-| Graceful stop, with a conversation | A new checkpoint | The stop fails | The stop fails |
+| Graceful stop of an interactive session, with a conversation | A new checkpoint; a last turn without an end is marked unfinished | Its files, with the conversation it started from, if any; the stop finishes and says that the conversation is lost | The stop fails |
+| Graceful stop of a task, with a conversation | A new checkpoint | What it started from; the stop finishes and says that the work is lost | The stop fails |
 | The agent of an interactive session ended otherwise (it quit or crashed, or its deadline passed), with a conversation | A new checkpoint; its last turn may be unfinished | Its files, with the conversation it started from, if any | The stop fails |
 | The same, without one | Its files, as the session's workspace | What it started from | The stop fails |
 | Turnless first visit | What it started from | Nothing is captured | Nothing is captured |
@@ -169,8 +170,8 @@ no checkpoint: the session keeps the workspace the visit started from.
 | A task's harness exited before any conversation | What it started from | Nothing is captured | Nothing is captured |
 | Sandbox ended, checkpoint helper included, before a capture | What it started from; the session is `failed` and says the work is lost | Nothing is captured | Nothing is captured |
 
-The two rows of an interactive session hold for every managed harness. The
-placement then asks the helper for `capture-interrupted` or `capture-files` instead of `capture-stopped`
+The rows of an interactive session hold for every managed harness. The
+placement asks the helper for `capture-interrupted` or `capture-files` instead of `capture-stopped`
 ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). An
 older helper that does not know them keeps what it kept before.
 
@@ -184,17 +185,25 @@ way. The helper's exit codes
 | --- | --- | --- | --- |
 | 65 | The stopped state was refused: no completed turn, or for Codex no ended one, as when the agent left its turn unfinished; another conversation; a conversation file the agent deleted, made unreadable or replaced, or a native directory that fails the safety checks; a failed continuity check; a state over the checkpoint bound. | Refused | Refused |
 | 74 | The capture could not be carried out, such as a file it could not read. | The stop fails | The stop fails |
-| 1 | Any failure of a helper image older than these codes. Docker counts it only when the failure carries the helper's line `Checkpoint operation failed:`; the docker CLI's own code 1 fails the stop. | Refused, as before them | The stop fails, as before them |
+| 1 | Any failure of a helper image older than these codes. Docker counts it only when the failure carries the helper's line `Checkpoint operation failed:`; the docker CLI's own code 1 fails the stop. | Refused after an exit, as before them; a graceful stop fails | The stop fails, as before them |
 
 Everything else fails the stop too, and repeating it captures again: the
-stop's bound or an abort cutting the capture off, any other exit code or a
-killed helper, an exec or Docker failure, a failed write. A stop that kept
-what the visit started from still reports the visit's `exit`, and the
+stop's bound or an abort cutting the capture off, any other exit code, an exec or
+Docker failure, a failed write. A capture whose helper is killed (code 137), as
+when it runs out of memory, is tried once more, and then counts as refused. A stop that kept
+its files or what the visit started from still reports the visit's `exit`, and the
 placement logs `Discarded the captured state of stopped visit ALLOCATION of
 execution EXECUTION and kept the checkpoint it started from: ...` (or `the
 workspace`) to the service's or the executor's log. A stop that fails on
 every repeat, as a Kubernetes stop of a refused state with an older helper
 image does, ends with `cancel`, or with a newer image.
+
+Before a graceful stop asks the agent to quit, the placement runs the helper's
+`check-stopped`, which makes the same capture under the same
+`maxCheckpointBytes` and keeps only the answer. If only a higher limit, up to
+64 MiB, would save the work, the stop waits with the agent running and says which
+setting to raise. It goes on in every other case, including a check that fails or
+takes over 30 seconds. A task's stop and a deadline never wait for this.
 
 A working-tree entry the capture refuses for its own content does not fail
 the stop: the capture leaves it out, keeps everything else, and the

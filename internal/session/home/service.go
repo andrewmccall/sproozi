@@ -80,6 +80,15 @@ type Service struct {
 	exitChecks, exitProblems sync.Map
 	// lateStops are the unfinished stops settleExit repeats.
 	lateStops session.LateStops
+	// described is what checkpointInfo read of each retained checkpoint, by
+	// digest, which names the same bytes for good.
+	describedMu sync.Mutex
+	described   map[string]describedCheckpoint
+}
+
+type describedCheckpoint struct {
+	meta    checkpoint.Metadata
+	omitted *workspace.Omissions
 }
 
 // imageResolver is the part of the Docker engine CheckDocker needs.

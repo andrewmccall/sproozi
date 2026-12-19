@@ -58,9 +58,7 @@ func CaptureStopped(ctx context.Context, kind harness.NativeKind, home, reposito
 }
 
 // CaptureInterrupted is CaptureStopped for a conversation whose final turn may
-// lack its end, as unended says. Only a placement that knows the execution's
-// deadline passed, or that an earlier visit's checkpoint was interrupted, asks
-// for one.
+// lack its end, as unended says. It is then marked as interrupted.
 func CaptureInterrupted(ctx context.Context, kind harness.NativeKind, home, repository, threadID string,
 	unended harness.UnendedTurn, selectedIgnored []string, maxBytes int64) ([]byte, Metadata, error) {
 	artifact := nativeArtifact{Version: formatVersion, Harness: kind}
@@ -99,17 +97,6 @@ func (a nativeArtifact) encode(maxBytes int64) ([]byte, Metadata, error) {
 	}
 	meta, _, err := inspect(data, maxBytes)
 	return data, meta, RefuseState(err)
-}
-
-// UnendedTurn is the turn the checkpoint data holds interrupted, or none. A
-// visit that started from it may stop without running another, so its capture
-// accepts that turn as it was.
-func UnendedTurn(data []byte, maxBytes int64) (harness.UnendedTurn, error) {
-	meta, err := Inspect(data, maxBytes)
-	if err != nil || !meta.Interrupted {
-		return "", err
-	}
-	return harness.UnendedTurn(meta.TurnID), nil
 }
 
 // CaptureFiles captures only a fenced visit's Git workspace, for a visit whose
@@ -188,6 +175,9 @@ func ValidateContinuity(data []byte, kind harness.NativeKind, instructionDigest 
 	}
 	return nil
 }
+
+// errArtifactTooLarge is a state whose artifact is larger than the limit.
+var errArtifactTooLarge = fmt.Errorf("checkpoint: artifact exceeds byte limit: %w", harness.ErrStateTooLarge)
 
 // errUnsupported refuses a kind with no checkpoint format.
 var errUnsupported = errors.New("checkpoint: unsupported native harness")
@@ -270,7 +260,7 @@ func decodeArtifact(data []byte) (nativeArtifact, error) {
 
 func inspect(data []byte, maxBytes int64) (Metadata, nativeArtifact, error) {
 	if maxBytes <= 0 || len(data) == 0 || int64(len(data)) > maxBytes {
-		return Metadata{}, nativeArtifact{}, errors.New("checkpoint: artifact exceeds byte limit")
+		return Metadata{}, nativeArtifact{}, errArtifactTooLarge
 	}
 	artifact, err := decodeArtifact(data)
 	if err != nil {

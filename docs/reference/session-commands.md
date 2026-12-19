@@ -261,6 +261,25 @@ conversation yet stops within a few seconds; `resume` then starts a new
 conversation from the workspace it started from. A resumed session stopped
 without a new prompt stops at once and keeps its conversation.
 
+A checkpoint holds the conversation and the workspace, and `maxCheckpointBytes`
+bounds both together in base64. So 64 MiB, the default and the highest value,
+saves about 48 MiB of conversation, less with a large workspace; 32 MiB, the
+default before 0.4.0, saves about 24 MiB. Images and PDFs count in full, and some
+agents store them twice. When your session is larger than its limit, the stop
+waits with the agent still running and says so:
+
+| The stop waits for | What to do |
+| --- | --- |
+| `a higher local.maxCheckpointBytes (64 MiB at most): …` | 1. In the installation's `config.json`, raise `local.maxCheckpointBytes`, up to `67108864`, and keep `local.retainedBytes` at least twice it. 2. Run `sproozi service stop --leave-running`, then `sproozi service start`. 3. Run `sproozi stop ID` again. |
+| `a higher maxCheckpointBytes in the cluster executor's configuration: …` | Ask the administrator to raise `maxCheckpointBytes` in the executor's configuration file and restart the executor, then stop again. To bring the session here, `local.maxCheckpointBytes` must be at least as high. |
+| `Codex, whose conversation files are damaged` or `Codex, whose home holds more threads than a stop can check` | Run `sproozi stop ID` again: these often show only while the files settle, and the stop then finishes. If it still waits after a minute, Sproozi can't tell which conversation to keep. Copy what you need from the terminal, then `sproozi cancel ID`, which discards the session. |
+
+A conversation that no limit saves, or whose files are damaged, doesn't hold the
+stop. The session stops and keeps its files, with the conversation as it was when
+it last started, and `stop` and `status` say `Lost`. Commands such as `/new` can't help once a stop has begun,
+because the terminal's input is paused. Before you stop, `/new` and a prompt start
+a conversation that a stop can save; the large one is then left behind.
+
 A turn that ended without completing does not hold a stop: one that failed on a
 provider error, a rejected key or a spent allowance, one you interrupted with
 Esc, or a Codex `!` shell command. `stop` keeps the workspace and the whole
@@ -347,7 +366,12 @@ of waking.
 
 The agent's files and conversation are saved as they were at the deadline, with
 every managed harness, on this machine and on a cluster, and `resume` continues
-both ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)).
+both ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). A deadline doesn't
+wait for a higher `maxCheckpointBytes`: a conversation over the limit is lost, and
+the files are saved.
+
+A session whose last turn is unfinished can't be moved or pulled to v0.3.2 or
+earlier: upgrade that Sproozi first.
 
 However the agent ended, `status` adds a line when something was cut short or
 lost:

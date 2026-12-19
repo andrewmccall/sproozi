@@ -128,7 +128,7 @@ func ReadCodexState(home, threadID string, maxBytes int64) (CodexState, error) {
 		}
 		seen[next] = true
 		if len(state.Bases) == codexMaxBases {
-			return CodexState{}, refusedState(ErrCodexTooLarge)
+			return CodexState{}, refusedState(ErrStateTooLarge)
 		}
 		base := byID[next]
 		if len(base) > 1 {
@@ -148,9 +148,6 @@ var (
 	errCodexAmbiguous   = errors.New("ambiguous native thread state")
 	errCodexUnavailable = errors.New("native thread state is unavailable")
 )
-
-// ErrCodexTooLarge reports a conversation larger than a checkpoint may hold.
-var ErrCodexTooLarge = errors.New("native state exceeds checkpoint limit")
 
 // currentCodexRollout reads the rollout that a thread goes on in. That is the
 // newest, as Codex chooses it. Once the person went back to the start and
@@ -197,7 +194,7 @@ func readCodexRollout(home string, rollout CodexRollout, maxBytes int64) ([]byte
 		return nil, refusedState(fmt.Errorf("native session is not a regular file"))
 	}
 	if info.Size() > maxBytes {
-		return nil, refusedState(ErrCodexTooLarge)
+		return nil, refusedState(ErrStateTooLarge)
 	}
 	file, err := os.Open(name)
 	if err != nil {
@@ -209,7 +206,7 @@ func readCodexRollout(home string, rollout CodexRollout, maxBytes int64) ([]byte
 		return nil, stateFileError(err)
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, refusedState(ErrCodexTooLarge)
+		return nil, refusedState(ErrStateTooLarge)
 	}
 	return data, nil
 }
@@ -378,40 +375,48 @@ const codexTailBytes = 64 << 10
 
 // CodexLastTurn reports when a thread's last turn began, zero if it had none,
 // and whether it still runs, which is so unless the rollout shows its end. A
-// turn with no date began when the rollout was last written.
-func CodexLastTurn(home string, rollout CodexRollout, maxBytes int64) (began time.Time, running bool, err error) {
+// turn with no date began when the rollout was last written. long is how much
+// it read when that turn is longer than the end of a rollout it reads first.
+func CodexLastTurn(home string, rollout CodexRollout, maxBytes int64) (began time.Time, running bool, long int64, err error) {
 	file, err := os.Open(filepath.Join(home, filepath.FromSlash(rollout.Path)))
 	if err != nil {
-		return time.Time{}, false, stateFileError(err)
+		return time.Time{}, false, long, stateFileError(err)
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
-		return time.Time{}, false, stateFileError(err)
+		return time.Time{}, false, long, stateFileError(err)
 	}
+	ended := false
 	for _, size := range []int64{codexTailBytes, maxBytes} {
 		from := max(0, info.Size()-size)
 		data, err := io.ReadAll(io.NewSectionReader(file, from, size))
 		if err != nil {
-			return time.Time{}, false, stateFileError(err)
+			return time.Time{}, false, long, stateFileError(err)
 		}
 		if from > 0 {
 			_, data, _ = bytes.Cut(data, []byte{'\n'})
 		}
+		if size > codexTailBytes {
+			long = int64(len(data))
+		}
 		started, date, running := codexTailTurn(data)
+		ended = !running
 		if started && date.IsZero() {
 			date = rollout.Written
 		}
 		if started || from == 0 {
-			return date, running, nil
+			return date, started && running, long, nil
 		}
 	}
-	return time.Time{}, true, nil
+	return rollout.Written, !ended, long, nil
 }
 
 // codexTailTurn reads the end of a rollout: whether a turn starts in it, when
-// the last one did, and whether it still runs.
+// the last one did, and whether it still runs, which is so when neither its
+// start nor its end shows.
 func codexTailTurn(rows []byte) (started bool, date time.Time, running bool) {
+	unknown := true
 	for line := range bytes.SplitSeq(rows, []byte{'\n'}) {
 		var row struct {
 			Timestamp string `json:"timestamp"`
@@ -425,13 +430,13 @@ func codexTailTurn(rows []byte) (started bool, date time.Time, running bool) {
 		}
 		switch row.Payload.Type {
 		case codexTurnStarted:
-			started, running = true, true
+			started, running, unknown = true, true, false
 			date, _ = time.Parse(time.RFC3339, row.Timestamp)
 		case codexTurnComplete, codexTurnAborted:
-			running = false
+			running, unknown = false, false
 		}
 	}
-	return started, date, running
+	return started, date, running || unknown
 }
 
 // captureCodex is Codex's Harness.CaptureState; Codex finds its rollout by
@@ -465,13 +470,13 @@ func (s CodexState) history() ([]byte, error) {
 	for _, base := range s.Bases {
 		if next.ThreadID != base.ThreadID || next.End <= 0 || next.End > len(base.Rollout) ||
 			base.Rollout[next.End-1] != '\n' {
-			return nil, fmt.Errorf("native fork does not continue its base")
+			return nil, refusedState(fmt.Errorf("native fork does not continue its base"))
 		}
 		parts = append(parts, base.Rollout[:next.End])
 		next = codexMetaOf(base.Rollout).Base
 	}
 	if next.ThreadID != "" {
-		return nil, fmt.Errorf("native fork lacks its base")
+		return nil, refusedState(fmt.Errorf("native fork lacks its base"))
 	}
 	if len(parts) == 1 {
 		return s.Rollout, nil
@@ -598,7 +603,7 @@ func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string
 	}
 	meta := codexMetaOf(state.Rollout)
 	if meta.ID != state.ThreadID || meta.Version == "" || (!path.IsAbs(meta.Cwd) && !filepath.IsAbs(meta.Cwd)) {
-		return "", "", false, fmt.Errorf("incompatible native session metadata")
+		return "", "", false, refusedState(fmt.Errorf("incompatible native session metadata"))
 	}
 	history, err := state.history()
 	if err != nil {
@@ -611,7 +616,7 @@ func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string
 		}
 		var event map[string]json.RawMessage
 		if err := json.Unmarshal(line, &event); err != nil {
-			return "", "", false, fmt.Errorf("malformed native rollout: %w", err)
+			return "", "", false, refusedState(fmt.Errorf("malformed native rollout: %w", err))
 		}
 		var kind string
 		var value struct {
@@ -666,7 +671,7 @@ func validateCodexSelection(state CodexState, maxBytes int64) error {
 			return fmt.Errorf("native path does not identify its rollout")
 		}
 		if len(file.Rollout) == 0 || seen[id] {
-			return fmt.Errorf("invalid or oversized native checkpoint")
+			return refusedState(fmt.Errorf("invalid or oversized native checkpoint"))
 		}
 		seen[id] = true
 	}

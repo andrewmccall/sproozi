@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 )
@@ -76,21 +77,21 @@ type VisitEnd struct {
 // captured state does not validate (FallsBack), or zero when every capture
 // failure fails the stop, so its retry captures again.
 //
-// A graceful stop proved its turn complete, so it captures, and a capture
-// failure is the stop's failure.
+// A graceful stop proved its turn complete, so it captures.
 //
 // An interactive visit whose agent ended in any other way, because the person
 // quit it, its deadline passed or it crashed, is captured as it was whatever its
 // harness: the writer is fenced, and a last turn without an end is kept as
 // interrupted, never as completed. When its conversation does not validate, it
-// keeps its files all the same (ADR 0101).
+// keeps its files all the same (ADR 0101), as after a graceful stop.
 //
 // A task must prove its result, and a harness that exited proved nothing by
 // stopping: a task's visit is captured only when its own state proves completion
 // and it had a conversation, and even then a captured state that does not
 // validate keeps what the visit started from rather than failing the stop for
-// ever. The capture helper reports such a refusal with its own exit code, which
-// each placement maps onto ErrUncapturable.
+// ever. The exit then says what is lost (Exit.CouldNotSave). The capture helper
+// reports such a refusal with its own exit code, which each placement maps onto
+// ErrUncapturable.
 func StopKeeps(e VisitEnd) (keep, onCaptureFailure Kept) {
 	start := KeptInput
 	if e.First {
@@ -105,10 +106,10 @@ func StopKeeps(e VisitEnd) (keep, onCaptureFailure Kept) {
 		return start, 0
 	case e.Exited && (!e.ProvesCompletion || !e.Conversation):
 		return start, 0
-	case e.Exited:
-		return KeptCapture, start
+	case e.Interactive:
+		return KeptCapture, KeptFiles
 	}
-	return KeptCapture, 0
+	return KeptCapture, start
 }
 
 // Keep captures what a fenced visit keeps, by StopKeeps and FallsBack, and
@@ -149,6 +150,16 @@ func (k Kept) String() string {
 		return "files it left"
 	}
 	return "nothing"
+}
+
+// UnendedTurn is the turn that a capture of l's visit accepts without an end, and
+// marks as interrupted: any of an interactive session, whose agent has ended, and
+// none of a task, which must prove its result.
+func (l Launch) UnendedTurn() harness.UnendedTurn {
+	if l.Task != "" {
+		return ""
+	}
+	return harness.AnyTurn
 }
 
 // SaveGrace is how long after its deadline an interactive session's checkpoint
@@ -199,16 +210,16 @@ func (s *LateStops) Due(r Record, now time.Time) bool {
 	return !tried
 }
 
-// unsavedText tells the person what a visit whose sandbox ended before its work
+// sandboxEndedText tells the person what a visit whose sandbox ended before its work
 // was saved leaves them.
-const unsavedText = "The sandbox ended before its work was saved. Work since the session's last save is lost; " +
+const sandboxEndedText = "The sandbox ended before its work was saved. Work since the session's last save is lost; " +
 	"resume continues from that save."
 
 // Unsaved is the exit of a visit whose checkpoint helper ended before its work
 // was saved: a failed exit that says so, with no cause, which older executors
 // and homes read too. e is the exit its harness reported, if any.
 func (e *Exit) Unsaved() *Exit {
-	lost := Exit{Code: 1, Output: unsavedText, Lost: LostAll}
+	lost := Exit{Code: 1, Output: sandboxEndedText, Lost: LostAll}
 	if e != nil && e.Code != 0 {
 		lost.Code = e.Code
 	}
@@ -225,9 +236,55 @@ func (e *Exit) Kept(l Launch, k Kept, open harness.NativeOpen) {
 	switch {
 	case open == harness.NativeOpenNone:
 		// There was none to lose, nor work of an agent's.
+		e.Lost = ""
 	case k == KeptFiles || k == KeptCapture && open == harness.NativeOpenUnknown:
 		e.Lost = LostConversation
 	case k == KeptInput || k == KeptWorkspace:
 		e.Lost = LostAll
 	}
+}
+
+// MaxRaisedCheckpointBytes is the highest checkpoint limit that a person can
+// set on both a machine and a cluster, which sessions that move need.
+const MaxRaisedCheckpointBytes int64 = 64 << 20
+
+// HoldOverLimit decides, after a visit's turn ended and before its harness is
+// ended, whether the stop waits so that a person can raise the checkpoint limit
+// first: check says that only a higher one saves the work. waiting is what the
+// stop then says it waits for. It goes on for work that fits, and for work that
+// no limit saves: the harness ends, its capture is refused and the stop keeps
+// what StopKeeps says. A task has nobody to raise a limit, and a check that
+// fails or takes longer than harness.NativeCheckWait decides nothing.
+func HoldOverLimit(ctx context.Context, l Launch, waiting string, check func(context.Context) (checkpoint.Fit, error)) error {
+	if l.Task != "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, harness.NativeCheckWait)
+	defer cancel()
+	if fit, err := check(ctx); err != nil || fit != checkpoint.FitOverLimit {
+		return nil
+	}
+	return &harness.NativeTurnPending{Waiting: waiting}
+}
+
+// unsavedText is the output of an exit whose harness ended as a stop asked,
+// for the older clients that don't know Exit.Lost.
+const unsavedText = "The conversation could not be saved: it is too large or its files are damaged."
+
+// CouldNotSave records that a capture of the visit was refused; Kept then says
+// whether its files were saved. A graceful stop has no exit, and gets one that
+// failed, as no client may take the visit for one that was kept.
+func (e *Exit) CouldNotSave() *Exit {
+	if e == nil {
+		return &Exit{Code: 1, Output: unsavedText, Lost: LostAll}
+	}
+	lost := *e
+	lost.Lost = LostAll
+	return &lost
+}
+
+// Stopped reports an exit that only says what a stop could not save: the
+// harness ended because the stop asked it to.
+func (e *Exit) Stopped() bool {
+	return e != nil && e.Cause == "" && e.Lost != "" && e.Output == unsavedText
 }

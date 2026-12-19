@@ -6,10 +6,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime/debug"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -25,15 +28,28 @@ func (s *selections) Set(value string) error {
 	return nil
 }
 
+// memoryLimit is what a command's own heap may grow to before it is collected
+// harder. The placements give the helper 512 MiB by default, which must also
+// hold Git. It is soft, so a command that needs more still gets it.
+const memoryLimit = 256 << 20
+
 func main() {
+	debug.SetMemoryLimit(memoryLimit)
+	if len(os.Args) > 1 && captures(os.Args[1]) {
+		// The copy of Git's objects that a capture makes goes on the session's
+		// volume: the helper's /tmp holds only 16 MiB. Only a capture does this,
+		// because no agent is left then that could change the copy.
+		_ = os.Setenv("TMPDIR", filepath.Dir(helperTarget))
+	}
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, checkpoint.HelperFailurePrefix, err)
 		os.Exit(exitCode(os.Args[1:], err))
 	}
 }
 
-// The commands that capture a fenced visit. A helper older than the last two
-// fails them with 1, as any unknown command.
+// The commands that capture a fenced visit, and the one that checks whether it
+// could be. A helper older than the last three fails them with 1, as any
+// unknown command.
 const (
 	// captureStopped captures its checkpoint.
 	captureStopped = "capture-stopped"
@@ -42,7 +58,15 @@ const (
 	captureInterrupted = "capture-interrupted"
 	// captureFiles captures its Git workspace alone.
 	captureFiles = "capture-files"
+	// checkStopped says, before a stop ends the harness, what the stop's capture
+	// would find.
+	checkStopped = "check-stopped"
 )
+
+// captures reports a command that captures a fenced visit.
+func captures(command string) bool {
+	return command == captureStopped || command == captureInterrupted || command == captureFiles
+}
 
 // exitCode is the code the helper ends with after err. Only a capture
 // says why it failed (checkpoint.ExitStateRefused or ExitCaptureFailed),
@@ -52,7 +76,7 @@ func exitCode(args []string, err error) int {
 	switch {
 	case err == nil:
 		return 0
-	case len(args) > 0 && (args[0] == captureStopped || args[0] == captureInterrupted || args[0] == captureFiles):
+	case len(args) > 0 && captures(args[0]):
 		return checkpoint.CaptureExitCode(err)
 	}
 	return 1
@@ -93,6 +117,8 @@ func run(args []string, input io.Reader, output io.Writer) error {
 		return c.capture(ctx, output)
 	case captureFiles:
 		return c.captureFiles(ctx, output)
+	case checkStopped:
+		return c.check(ctx, output)
 	case "restore":
 		return c.restore(ctx, input)
 	default:
@@ -107,6 +133,7 @@ type command struct {
 	timeout                                        time.Duration
 	ignored                                        selections
 	unended                                        harness.UnendedTurn
+	most                                           int64
 }
 
 func parseCommand(operation string, args []string) (command, error) {
@@ -121,16 +148,18 @@ func parseCommand(operation string, args []string) (command, error) {
 	unended := flags.String("unended-turn", "", "final turn that may lack its end: an ID, or * for any")
 	limit := flags.Int64("max-bytes", 64<<20, "maximum encoded checkpoint bytes")
 	timeout := flags.Duration("timeout", time.Minute, "maximum checkpoint operation duration")
+	most := flags.Int64("most-bytes", 0, "highest limit a person can set, for check-stopped")
 	var ignored selections
 	flags.Var(&ignored, "include-ignored", "individual ignored file explicitly selected for transfer; repeatable")
 	if err := flags.Parse(args); err != nil {
 		return command{}, err
 	}
-	if flags.NArg() != 0 || *limit <= 0 || *limit > 1<<30 || *timeout <= 0 || *timeout > 10*time.Minute {
+	if flags.NArg() != 0 || *limit <= 0 || *limit > 1<<30 || *timeout <= 0 || *timeout > 10*time.Minute ||
+		(operation == checkStopped) != (*most != 0) || *most < 0 || *most > 1<<30 {
 		return command{}, fmt.Errorf("invalid checkpoint limits or arguments")
 	}
 	return command{harness.NativeKind(*kind), *home, *repository, *thread, *instructions,
-		*target, *limit, *timeout, ignored, harness.UnendedTurn(*unended)}, nil
+		*target, *limit, *timeout, ignored, harness.UnendedTurn(*unended), *most}, nil
 }
 
 func (c command) fixedDestination() bool {
@@ -195,6 +224,21 @@ func (c command) captureFiles(ctx context.Context, output io.Writer) error {
 	}
 	_, err = io.Copy(output, bytes.NewReader(data))
 	return err
+}
+
+func (c command) check(ctx context.Context, output io.Writer) error {
+	if c.home == "" || c.repository == "" || c.thread == "" || c.target != "" || c.kind.Validate() != nil {
+		return fmt.Errorf("check requires source home, workspace and thread")
+	}
+	if err := requireRestored(); err != nil {
+		return err
+	}
+	fit, err := checkpoint.Check(ctx, checkpoint.Selection{Harness: c.kind, Home: c.home, Workspace: c.repository,
+		Thread: c.thread, Unended: c.unended, IncludeIgnored: c.ignored, InstructionDigest: c.instructions}, c.limit, c.most)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(output).Encode(fit)
 }
 func (c command) restore(ctx context.Context, input io.Reader) error {
 	if c.target == "" || c.home != "" || c.repository != "" || c.thread != "" ||

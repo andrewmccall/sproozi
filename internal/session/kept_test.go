@@ -5,6 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
+
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
+	"github.com/andrewmccall/sproozi/internal/harness"
 )
 
 // The exit rule both placements share (ADR 0083, ADR 0101): what a stopped
@@ -17,9 +21,10 @@ func TestStopKeeps(t *testing.T) {
 		keep      Kept
 		onFailure Kept
 	}{
-		{"graceful resumed visit", VisitEnd{Conversation: true}, KeptCapture, 0},
-		{"graceful first visit with a conversation", VisitEnd{First: true, Conversation: true}, KeptCapture, 0},
-		{"graceful first visit of a harness that proves completion", VisitEnd{First: true, ProvesCompletion: true, Conversation: true}, KeptCapture, 0},
+		{"graceful resumed visit", VisitEnd{Conversation: true}, KeptCapture, KeptInput},
+		{"graceful first visit with a conversation", VisitEnd{First: true, Conversation: true}, KeptCapture, KeptWorkspace},
+		{"graceful first visit of a harness that proves completion", VisitEnd{First: true, ProvesCompletion: true, Conversation: true}, KeptCapture, KeptWorkspace},
+		{"graceful stop of an interactive visit", VisitEnd{Interactive: true, Conversation: true}, KeptCapture, KeptFiles},
 		{"turnless first visit", VisitEnd{First: true, Turnless: true}, KeptWorkspace, 0},
 		{"turnless first visit that exited", VisitEnd{First: true, Turnless: true, Exited: true, ProvesCompletion: true}, KeptWorkspace, 0},
 		{"interactive visit that exited with a conversation", VisitEnd{Exited: true, Interactive: true, Conversation: true}, KeptCapture, KeptFiles},
@@ -60,7 +65,7 @@ func TestFallsBackOnlyOnAnInvalidStateWhileTheStopLives(t *testing.T) {
 	}{
 		{"invalid state after an exit", t.Context(), invalid, KeptInput, true},
 		{"invalid state of a first visit after an exit", t.Context(), invalid, KeptWorkspace, true},
-		{"invalid state of a graceful stop", t.Context(), invalid, 0, false},
+		{"nothing to fall back to", t.Context(), invalid, 0, false},
 		{"helper or exec failure", t.Context(), errors.New("placement: fixed command unavailable"), KeptInput, false},
 		{"stop's context ended", ended, invalid, KeptInput, false},
 		{"capture cut off by the context", ended, context.Canceled, KeptInput, false},
@@ -71,11 +76,11 @@ func TestFallsBackOnlyOnAnInvalidStateWhileTheStopLives(t *testing.T) {
 	}
 }
 
-// Over every input: an interactive visit that exited is captured whatever its
-// harness and state, and loses at most its conversation to a refusal. Any other
-// stop that does not capture keeps what the visit started from, only an exited
-// visit's capture falls back, to the same, and a task's stopped container whose
-// state proves nothing is never captured.
+// Over every input: an interactive visit that exited, or that had a conversation
+// to capture, is captured whatever its harness and state, and loses at most its
+// conversation to a refusal. Any other stop that does not capture keeps what the
+// visit started from, a capture falls back to the same, and a task's stopped
+// container whose state proves nothing is never captured.
 func TestStopKeepsOverEveryInput(t *testing.T) {
 	t.Parallel()
 	for bits := range 64 {
@@ -97,12 +102,48 @@ func TestStopKeepsOverEveryInput(t *testing.T) {
 			}
 		case keep != KeptCapture && (keep != start || onFailure != 0):
 			t.Fatalf("%+v keeps %v, %v without capturing", e, keep, onFailure)
-		case keep == KeptCapture && e.Exited && onFailure != start, keep == KeptCapture && !e.Exited && onFailure != 0:
+		case keep == KeptCapture && e.Interactive && onFailure != KeptFiles, keep == KeptCapture && !e.Interactive && onFailure != start:
 			t.Fatalf("%+v falls back to %v", e, onFailure)
 		case keep == KeptCapture && e.Exited && (!e.ProvesCompletion || !e.Conversation):
 			t.Fatalf("%+v captures a stopped container that proves no conversation", e)
 		case keep == KeptCapture && e.Turnless:
 			t.Fatalf("%+v captures a turnless visit", e)
 		}
+	}
+}
+
+// A stop waits before it ends the harness only when a person can save the work
+// by raising the limit. A check that fails, or that the sandbox makes last,
+// never holds it, and neither does a task.
+func TestHoldOverLimit(t *testing.T) {
+	t.Parallel()
+	answers := func(fit checkpoint.Fit, err error) func(context.Context) (checkpoint.Fit, error) {
+		return func(context.Context) (checkpoint.Fit, error) { return fit, err }
+	}
+	for name, tc := range map[string]struct {
+		task  string
+		check func(context.Context) (checkpoint.Fit, error)
+		holds bool
+	}{
+		"fits":                  {"", answers(checkpoint.FitSaves, nil), false},
+		"a higher limit saves":  {"", answers(checkpoint.FitOverLimit, nil), true},
+		"a task over the limit": {"do it", answers(checkpoint.FitOverLimit, nil), false},
+		"no limit saves":        {"", answers(checkpoint.FitTooLarge, nil), false},
+		"damaged":               {"", answers(checkpoint.FitDamaged, nil), false},
+		"the check failed":      {"", answers("", errors.New("older helper")), false},
+		"the check never ends": {"", func(ctx context.Context) (checkpoint.Fit, error) {
+			<-ctx.Done()
+			return checkpoint.FitOverLimit, ctx.Err()
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				err := HoldOverLimit(t.Context(), Launch{Task: tc.task}, "a higher limit", tc.check)
+				pending, held := errors.AsType[*harness.NativeTurnPending](err)
+				if held != tc.holds || !held && err != nil || held && pending.Waiting != "a higher limit" {
+					t.Fatalf("got %v, want held %v", err, tc.holds)
+				}
+			})
+		})
 	}
 }

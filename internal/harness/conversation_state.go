@@ -40,13 +40,13 @@ type ConversationState interface {
 }
 
 // UnendedTurn is the turn a capture accepts although the conversation's
-// journal records no end of it: none for an ordinary stop, AnyTurn for a visit
-// its deadline stopped, or the ID of a turn an earlier visit's deadline
-// interrupted, which nothing can still be running. The trusted side chooses
+// journal records no end of it: none for a task, which must prove its result,
+// AnyTurn for a fenced interactive visit, or the ID of a turn an earlier visit
+// left interrupted, which nothing can still be running. The trusted side chooses
 // it; the state never does (ADR 0101).
 type UnendedTurn string
 
-// AnyTurn accepts whatever turn the deadline interrupted.
+// AnyTurn accepts whatever turn the visit's end interrupted.
 const AnyTurn UnendedTurn = "*"
 
 // accepts reports whether the final turn may lack its end.

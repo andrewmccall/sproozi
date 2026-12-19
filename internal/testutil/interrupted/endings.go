@@ -44,9 +44,41 @@ const (
 	damaged   State = "damaged"
 	// tooLarge fits the limit as it is, but not in a checkpoint.
 	tooLarge State = "too large"
+	// noSpace is endedTurn with no space left for the copy that its capture
+	// makes. The files alone still fit.
+	noSpace State = "no space"
 	// olderHelper is cutTurn with a helper that can't save one, nor files alone.
 	olderHelper State = "older helper"
 )
+
+// States are those a current helper meets.
+var States = []State{endedTurn, cutTurn, damaged, tooLarge, noSpace}
+
+// Leave leaves the conversation the visit started from in that state.
+func (s *Sandbox) Leave(t *testing.T, state State) {
+	t.Helper()
+	s.end(t, Ending{Open: openSame, State: state})
+}
+
+// CheckGraceful checks what a graceful stop of the conversation the visit
+// started from kept, whose agent ended as it was asked to.
+func (s *Sandbox) CheckGraceful(t *testing.T, state State, stopped session.Stopped) {
+	t.Helper()
+	saved := state == endedTurn || state == cutTurn
+	if saved == (stopped.Exit != nil) || !saved && (!stopped.Exit.Stopped() || stopped.Exit.Lost != session.LostConversation) {
+		t.Fatalf("exit %+v", stopped.Exit)
+	}
+	meta, err := checkpoint.Inspect(stopped.Checkpoint, maxBytes)
+	if err != nil || meta.SHA256 != stopped.CheckpointDigest || meta.ThreadID != Thread || stopped.ThreadID != Thread ||
+		meta.Interrupted != (state == cutTurn) {
+		t.Fatalf("checkpoint %+v of %q: %v", meta, stopped.ThreadID, err)
+	}
+	files, _, err := checkpoint.Workspace(stopped.Checkpoint, maxBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	CheckFile(t, files, "after")
+}
 
 // Ending is one way for a visit to end without a graceful stop.
 type Ending struct {
@@ -75,7 +107,7 @@ func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
 	for _, kind := range harness.ManagedKinds() {
 		for _, e := range []Ending{{Open: openSame}, {Open: openNew}, {Open: openUnknown}, {First: true, Open: openNew},
 			{First: true, Open: openNone}, {First: true, Open: openUnknown}} {
-			for _, state := range []State{endedTurn, cutTurn, damaged, tooLarge, olderHelper} {
+			for _, state := range append(States, olderHelper) {
 				e.State = state
 				e := e
 				if e.Open == openNone && e.State != endedTurn {
@@ -99,13 +131,15 @@ func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
 								continue
 							}
 							byItself := cause == harness.NativeExitSelf || cause == harness.NativeExitFailed
-							if byItself && past != pasts[0] || cause == harness.NativeExitDeadline && past > 0 {
-								// The clock decides nothing of the first two, and the
-								// same of a reported deadline from the skew on.
+							if past != pasts[0] && (byItself || state != cutTurn && e.Open != openNone) ||
+								cause == harness.NativeExitDeadline && past > 0 {
+								// The clock decides only whose a signal was, or an end without
+								// a report, so one state covers it.
 								continue
 							}
 							for _, e.Crash = range []bool{false, true} {
-								if e.Crash && past != pasts[0] {
+								if e.Crash && (past != pasts[0] || cause != harness.NativeExitDeadline) {
+									// A repeated stop reads what was decided, whatever the cause.
 									continue
 								}
 								t.Run(fmt.Sprintf("%s/%s/crash=%v", e.Past, end.name, e.Crash), func(t *testing.T) {
@@ -142,9 +176,12 @@ func (e Ending) keeps() (conversation, files bool, lost session.Lost) {
 	switch {
 	case e.Open == openNone && e.Cause != "":
 		return false, true, ""
+	case e.State == olderHelper && e.Open == openUnknown && !e.First:
+		// It can save the conversation the person left, whose turn ended.
+		return false, true, session.LostConversation
 	case e.State == olderHelper && e.Open != openNone:
 		return false, false, session.LostAll
-	case e.Open == openNone, e.Open == openUnknown, e.Cause == "" && e.First, e.State == damaged, e.State == tooLarge:
+	case e.Open == openNone, e.Open == openUnknown, e.Cause == "" && e.First, e.State == damaged, e.State == tooLarge, e.State == noSpace:
 		return false, true, session.LostConversation
 	}
 	return true, true, ""
@@ -178,6 +215,7 @@ func (s *Sandbox) end(t *testing.T, e Ending) {
 		return
 	}
 	rows := s.completed
+	s.NoSpace = e.State == noSpace
 	switch e.State {
 	case cutTurn, olderHelper:
 		rows += s.cut

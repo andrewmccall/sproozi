@@ -78,7 +78,7 @@ func TestRenderedConfigIsAcceptedByTheHomeService(t *testing.T) {
 	if read.MaxDuration != "" || read.Allowances["model.inference"] != (session.Allowance{}) {
 		t.Fatal("starter limits differ from the proposal")
 	}
-	if read.Local.AgentLimits != agentLimits || read.Local.VolumeBytes != 512<<20 || read.Local.MaxCheckpointBytes != 32<<20 || read.Local.RetainedBytes != 256<<20 {
+	if read.Local.AgentLimits != agentLimits || read.Local.VolumeBytes != 512<<20 || read.Local.MaxCheckpointBytes != 64<<20 || read.Local.RetainedBytes != 512<<20 {
 		t.Fatal("starter worker limits differ from the proposal")
 	}
 	for _, path := range []string{read.Directory, read.DockerConfig, read.Gateway.ProviderTokenFile} {

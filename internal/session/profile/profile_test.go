@@ -709,3 +709,20 @@ func TestPrepareCarriesTheNamedProfileArchive(t *testing.T) {
 		t.Fatalf("executor without profiles = %v", err)
 	}
 }
+
+// A home's limit may be higher than an executor's, as an older one's is. A
+// session too large for the executor is refused there for good, so the move
+// ends with the work at home instead of being tried again for ever.
+func TestPrepareRefusesWhatIsLargerThanTheExecutorsLimit(t *testing.T) {
+	t.Parallel()
+	data, digest := artifact(t)
+	c, err := Connect(Connection{Origin: "https://executor.invalid", Token: testToken, MaxCheckpointBytes: int64(len(data)) - 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Prepare(t.Context(), launch(digest), data)
+	refused, ok := errors.AsType[*session.StartRefused](err)
+	if !ok || !strings.Contains(refused.Reason, "maxCheckpointBytes") {
+		t.Fatalf("got %v", err)
+	}
+}

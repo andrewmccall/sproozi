@@ -375,9 +375,10 @@ func stopAsked(s *server) response {
 	return s.quiesce()
 }
 
-// A home with more threads than a stop can check holds it, and says so.
-func TestCodexStopSaysWhenThreadsCannotBeChecked(t *testing.T) {
-	boundQuiesce(t, 300*time.Millisecond)
+// A home with more threads than a stop can check doesn't hold it forever: the
+// stop keeps the conversation used last of those it read.
+func TestCodexStopWhenThreadsCannotBeChecked(t *testing.T) {
+	boundQuiesce(t, 10*time.Second)
 	previous := codexMetaBudget
 	codexMetaBudget = 100
 	t.Cleanup(func() { codexMetaBudget = previous })
@@ -386,7 +387,7 @@ func TestCodexStopSaysWhenThreadsCannotBeChecked(t *testing.T) {
 	writeThread(t, home, laterThread, "", journal(""), 30*time.Second)
 	s := quitting(t, harness.NativeCodex)
 	s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 1<<20
-	if r := s.quiesce(); r.State != harness.NativeStopping || !strings.Contains(r.Waiting, "more threads") {
+	if r := stopAsked(s); r.State != harness.NativeStopped || r.ThreadID != laterThread {
 		t.Fatalf("stop: %+v", r)
 	}
 	// Once Codex ends by itself, its latest conversation is still saved.
@@ -432,21 +433,20 @@ func writeBacks(t *testing.T, home string, n int) {
 	}
 }
 
-// A conversation that can't be saved holds a stop with its own reason, not as
-// a running turn. Once Codex ends by itself, the exit names that conversation,
-// so the placement tries to save it and says that it is lost.
+// A conversation that can't be saved is named by a stop, and by the exit of a
+// Codex that ended by itself, so the placement tries to save it and says that it
+// is lost.
 func TestCodexConversationThatCannotBeSaved(t *testing.T) {
-	boundQuiesce(t, 300*time.Millisecond)
+	boundQuiesce(t, 10*time.Second)
 	for name, tc := range map[string]struct {
-		change  func(home string) error
-		max     int64
-		waiting string
+		change func(home string) error
+		max    int64
 	}{
-		"too large": {func(string) error { return nil }, 1000, "Codex, whose conversation is larger than a stop can save"},
+		"too large": {func(string) error { return nil }, 1000},
 		"damaged": {func(home string) error {
 			names, _ := filepath.Glob(filepath.Join(home, "sessions/2026/12/19/*"+selected+".jsonl"))
 			return os.Remove(names[0])
-		}, 1 << 20, "Codex, whose conversation files are damaged"},
+		}, 1 << 20},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home, _, _ := recordedHomes(t)
@@ -456,7 +456,7 @@ func TestCodexConversationThatCannotBeSaved(t *testing.T) {
 			}
 			s := quitting(t, harness.NativeCodex)
 			s.threadID, s.config.InstructionDigest, s.config.RolloutMaxBytes = "", digest(), tc.max
-			if r := stopAsked(s); r.State != harness.NativeStopping || r.Waiting != tc.waiting {
+			if r := stopAsked(s); r.State != harness.NativeStopped || r.ThreadID != selected {
 				t.Fatalf("stop: %+v", r)
 			}
 			s.reports = nil
@@ -707,5 +707,122 @@ func TestCodexStopKeepsTheConversationGoneBackIn(t *testing.T) {
 				t.Fatalf("ends with %s, %v", turn, err)
 			}
 		})
+	}
+}
+
+// No wait repairs a conversation that is damaged or larger than any checkpoint.
+// Once its turn ended the stop ends the agent and names the conversation, whose
+// capture then says that it is lost. While a turn runs, the stop waits for it.
+func TestStopEndsWhenNothingCanSaveTheConversation(t *testing.T) {
+	copilot, err := os.ReadFile("../../internal/harness/testdata/copilot/turn.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(copilot), `"sessionId":"`)
+	recorded, _, _ := strings.Cut(rest, `"`)
+	const junk = "{not a row}\n"
+	claudeRows, err := os.ReadFile(claudeEndedFixtures + "interrupted-reply.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ = strings.Cut(string(claudeRows), `"sessionId":"`)
+	before, _, _ := strings.Cut(rest, `"`)
+	claude := strings.ReplaceAll(string(claudeRows), before, selected)
+	const copilotTool = `{"type":"tool.execution_start","data":{"toolCallId":"one"},"id":"one"}` + "\n"
+	const codexStarted = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-two"}}` + "\n"
+	big := func(rows, filler string) string {
+		first, rest, _ := strings.Cut(rows, "\n")
+		return first + "\n" + strings.Repeat(filler+"\n", 20<<10/len(filler)) + rest
+	}
+	const filler = `{"type":"filler","payload":{},"data":{}}`
+	small, copilotLarge := int64(len(copilot)), big(string(copilot), filler)
+	for name, tc := range map[string]struct {
+		kind harness.NativeKind
+		rows string
+		max  int64
+		ends bool
+	}{
+		"codex, too large":                   {harness.NativeCodex, big(journal(""), filler), 8 << 10, true},
+		"codex, damaged":                     {harness.NativeCodex, journal("") + junk, 1 << 20, true},
+		"codex, too large with a turn":       {harness.NativeCodex, big(journal(""), filler) + codexStarted, 8 << 10, false},
+		"codex, damaged with a turn":         {harness.NativeCodex, journal("") + junk + codexStarted, 1 << 20, false},
+		"claude, too large":                  {harness.NativeClaude, big(claude, filler), 8 << 10, true},
+		"claude, damaged":                    {harness.NativeClaude, claude + junk, 1 << 20, true},
+		"copilot, too large":                 {harness.NativeCopilot, copilotLarge, small, true},
+		"copilot, damaged":                   {harness.NativeCopilot, string(copilot) + junk, 1 << 20, true},
+		"copilot, too large, a tool running": {harness.NativeCopilot, copilotLarge + copilotTool, small, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bound := 10 * time.Second
+			if !tc.ends {
+				bound = 300 * time.Millisecond
+			}
+			boundQuiesce(t, bound)
+			codex, claudeHome, copilotHome := recordedHomes(t)
+			s := quitting(t, tc.kind)
+			s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), tc.max
+			at, path := time.Now().Add(-time.Minute), ""
+			switch tc.kind {
+			case harness.NativeCodex:
+				writeThread(t, codex, selected, "", tc.rows, time.Minute)
+			case harness.NativeClaude:
+				relative, err := harness.ClaudeProjectPath(workspace, selected)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path = filepath.Join(claudeHome, filepath.FromSlash(relative))
+				if err = os.MkdirAll(filepath.Join(claudeHome, "sessions"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				writeClaudeStatus(t, s.native.PID(), selected, "idle", time.Minute)
+			case harness.NativeCopilot:
+				s.launchID = selected
+				path = filepath.Join(copilotHome, "session-state", selected, "events.jsonl")
+				tc.rows = strings.ReplaceAll(tc.rows, recorded, selected)
+			}
+			if path != "" {
+				if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(tc.rows), 0o600),
+					os.Chtimes(path, at, at)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := stopAsked(s)
+			if tc.ends && (r.State != harness.NativeStopped || r.ThreadID != selected || r.Error != "") ||
+				!tc.ends && (r.State != harness.NativeStopping || !strings.Contains(r.Waiting, "current")) {
+				t.Fatalf("stop: %+v", r)
+			}
+		})
+	}
+}
+
+// A rollout that the conversation continues, cut short, is damage too, and no
+// running turn.
+func TestCodexStopEndsWhenWhatItContinuesWasCutShort(t *testing.T) {
+	boundQuiesce(t, 10*time.Second)
+	home, _, _ := recordedHomes(t)
+	writeBacks(t, home, 2)
+	base, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "*"+selected+".jsonl"))
+	// Cutting it makes it the rollout written last.
+	at := time.Now().Add(-time.Minute)
+	if err := errors.Join(os.Truncate(base[0], 40), os.Chtimes(base[0], at, at)); err != nil {
+		t.Fatal(err)
+	}
+	s := quitting(t, harness.NativeCodex)
+	s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 1<<20
+	if r := stopAsked(s); r.State != harness.NativeStopped || r.ThreadID != selected {
+		t.Fatalf("stop: %+v", r)
+	}
+}
+
+// Rollouts whose end shows no start of a turn are read back only so far in all.
+func TestCodexStopReadsRolloutsWithoutATurnWithinABudget(t *testing.T) {
+	home, _, _ := recordedHomes(t)
+	first, _, _ := strings.Cut(journal(""), "\n")
+	for i := range 2*codexTurnReads + 2 {
+		id := fmt.Sprintf("%08x-0000-4000-8000-000000000000", i+1)
+		writeThread(t, home, id, "", first+"\n"+strings.Repeat("{}\n", 100<<10), time.Minute)
+	}
+	if _, _, err := readCodexJournal(home, "", 256<<10, time.Time{}); !errors.Is(err, harness.ErrCodexThreads) {
+		t.Fatalf("read every rollout: %v", err)
 	}
 }

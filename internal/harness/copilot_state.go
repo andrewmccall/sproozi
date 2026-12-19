@@ -131,8 +131,11 @@ func readCopilotEvents(home, threadID string, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, stateFileError(err)
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxBytes {
-		return nil, refusedState(errors.New("unsafe or oversized Copilot session journal"))
+	if !info.Mode().IsRegular() {
+		return nil, refusedState(errors.New("unsafe Copilot session journal"))
+	}
+	if info.Size() > maxBytes {
+		return nil, refusedState(ErrStateTooLarge)
 	}
 	f, err := os.Open(name)
 	if err != nil {
@@ -144,7 +147,7 @@ func readCopilotEvents(home, threadID string, maxBytes int64) ([]byte, error) {
 		return nil, stateFileError(errors.Join(readErr, closeErr))
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, refusedState(errors.New("unsafe or oversized Copilot session journal"))
+		return nil, refusedState(ErrStateTooLarge)
 	}
 	return data, nil
 }
@@ -237,6 +240,40 @@ func readCopilotJournal(state CopilotState, maxBytes int64) (*copilotObserver, e
 func CopilotIdle(state CopilotState, maxBytes int64) bool {
 	o, err := readCopilotJournal(state, maxBytes)
 	return err == nil && o.idle()
+}
+
+// CopilotTailIdle is CopilotIdle for a journal that can't be read whole, as it
+// is larger than maxBytes or damaged: nothing runs as far as its end shows.
+func CopilotTailIdle(home, threadID string, maxBytes int64) bool {
+	relative, err := CopilotEventsPath(threadID)
+	if err != nil {
+		return false
+	}
+	file, err := os.Open(filepath.Join(home, filepath.FromSlash(relative)))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	from := max(0, info.Size()-maxBytes)
+	data, err := io.ReadAll(io.NewSectionReader(file, from, maxBytes))
+	if err != nil || !bytes.HasSuffix(data, []byte{'\n'}) {
+		return false
+	}
+	if from > 0 {
+		_, data, _ = bytes.Cut(data, []byte{'\n'})
+	}
+	o := newCopilotObserver()
+	o.started = true
+	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+		if len(line) != 0 {
+			_ = o.accept(line, threadID)
+		}
+	}
+	return o.idle()
 }
 
 // CopilotTurnless reports a journal with no conversation to keep: no prompt
@@ -366,12 +403,12 @@ func (o *copilotObserver) cutShort(id string) {
 func (o *copilotObserver) accept(line []byte, threadID string) error {
 	var row journalRow
 	if err := json.Unmarshal(line, &row); err != nil {
-		return errors.New("malformed Copilot session journal")
+		return refusedState(errors.New("malformed Copilot session journal"))
 	}
 	kind, data := row.text("type"), row.object("data")
 	if !o.started {
 		if kind != "session.start" || data.text("sessionId") != threadID {
-			return errors.New("copilot journal does not start its session")
+			return refusedState(errors.New("copilot journal does not start its session"))
 		}
 		at, err := time.Parse(time.RFC3339, row.text("timestamp"))
 		o.started, o.began, o.copying, o.copiedID = true, at, err == nil, row.text("id")

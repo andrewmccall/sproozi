@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -115,14 +114,20 @@ func TestEveryManagedHarnessIsSavedAtItsDeadline(t *testing.T) {
 	}
 }
 
-// A graceful stop that finds its supervisor already ended still refuses a turn
-// without an end: only an agent that ended otherwise is saved in one.
-func TestAGracefulStopNeverSavesARunningTurn(t *testing.T) {
+// A graceful stop whose reply was lost, so that it left no exit. The agent
+// ended, so the stop finishes: a turn without an end is kept as interrupted, and
+// a conversation that can't be saved doesn't take the files with it.
+func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 	t.Parallel()
-	v := newDeadlineVisit(t, harness.NativeCodex, false, "")
-	v.f.containers[v.i.ResourceUID].State.ExitCode = 0
-	if stopped, err := v.p.Stop(t.Context(), v.l, v.i); err == nil || !slices.Equal(v.s.Operations, []string{"capture-stopped"}) {
-		t.Fatalf("kept %q with %v", stopped.CheckpointDigest, v.s.Operations)
+	for _, state := range interrupted.States {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			s := interrupted.New(t, harness.NativeCodex, fixtureInstructions)
+			s.Leave(t, state)
+			v := newDeadlineVisitIn(t, s, false, "")
+			v.f.containers[v.i.ResourceUID].State.ExitCode = 0
+			s.CheckGraceful(t, state, v.stop(t))
+		})
 	}
 }
 
@@ -146,7 +151,7 @@ func TestEveryEndingIsToldAsItIs(t *testing.T) {
 func (v deadlineVisit) crash(t *testing.T) {
 	t.Helper()
 	capture := v.f.helper
-	v.f.helper = func(context.Context, []string) ([]byte, error) { return nil, exitCoded(137) }
+	v.f.helper = func(context.Context, []string) ([]byte, error) { return nil, exitCoded(checkpoint.ExitCaptureFailed) }
 	if _, err := v.p.Stop(t.Context(), v.l, v.i); err == nil {
 		t.Fatal("a broken capture finished the stop")
 	}

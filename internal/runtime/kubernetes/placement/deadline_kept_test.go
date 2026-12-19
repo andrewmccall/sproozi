@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -101,15 +100,24 @@ func TestEveryManagedHarnessIsSavedAtItsDeadline(t *testing.T) {
 	}
 }
 
-// A graceful stop that finds its supervisor already ended still refuses a turn
-// without an end: only an agent that ended otherwise is saved in one.
-func TestAGracefulStopNeverSavesARunningTurn(t *testing.T) {
+// A graceful stop whose reply was lost, so that it left no exit. The agent
+// ended, so the stop finishes: a turn without an end is kept as interrupted, and
+// a conversation that can't be saved doesn't take the files with it.
+func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 	t.Parallel()
-	s := interrupted.New(t, harness.NativeCodex, fixtureInstruction)
-	p, _, l, i := reachDeadline(t, s, false, -30*time.Minute, "")
-	endNativeContainer(t, p, l)
-	if stopped, err := p.Stop(t.Context(), l, i); err == nil || !slices.Equal(s.Operations, []string{helperCapture}) {
-		t.Fatalf("kept %q with %v", stopped.CheckpointDigest, s.Operations)
+	for _, state := range interrupted.States {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			s := interrupted.New(t, harness.NativeCodex, fixtureInstruction)
+			s.Leave(t, state)
+			p, _, l, i := reachDeadline(t, s, false, -30*time.Minute, "")
+			endNativeContainer(t, p, l)
+			stopped, err := p.Stop(t.Context(), l, i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.CheckGraceful(t, state, stopped)
+		})
 	}
 }
 
@@ -139,7 +147,7 @@ func TestEveryEndingIsToldAsItIs(t *testing.T) {
 func crashOnceKept(t *testing.T, p *Placement, e *protocolExecutor, l session.Launch, i session.Incarnation) {
 	t.Helper()
 	capture := e.helperCaptures
-	e.helperCaptures = func(context.Context, []string) ([]byte, error) { return nil, exitStatus(137) }
+	e.helperCaptures = func(context.Context, []string) ([]byte, error) { return nil, exitStatus(checkpoint.ExitCaptureFailed) }
 	if _, err := p.Stop(t.Context(), l, i); err == nil {
 		t.Fatal("a broken capture finished the stop")
 	}

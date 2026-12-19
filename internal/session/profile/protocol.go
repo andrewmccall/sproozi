@@ -48,7 +48,8 @@ const (
 // How long the executor and its client take over each placement action (ADR
 // 0036, amendment of 2026-11-16). A stop's graceful handoff lasts at most
 // stopHandoffBound: it waits up to harness.NativeQuiesceWait for the
-// conversation to keep and as long again for its turn (ADR 0035), then the
+// conversation to keep and as long again for its turn (ADR 0035), checks within
+// harness.NativeCheckWait that it can be saved, then the
 // supervisor waits harness.NativeQuitWait for the harness to exit after its
 // quit, harness.NativeForcedStopWait after killing it, and
 // harness.NativeQuiesceReplyGrace for its reply to be read.
@@ -58,8 +59,8 @@ const (
 // answerMargin longer than an executor may take, so even an answer at the
 // bound arrives.
 const (
-	stopHandoffBound = 2*harness.NativeQuiesceWait + harness.NativeQuitWait + harness.NativeForcedStopWait +
-		harness.NativeQuiesceReplyGrace
+	stopHandoffBound = 2*harness.NativeQuiesceWait + harness.NativeCheckWait + harness.NativeQuitWait +
+		harness.NativeForcedStopWait + harness.NativeQuiesceReplyGrace
 	stopSettleBound = 5 * time.Minute
 	// StopBound is how long an executor carries one stop on, whether or not
 	// its request is still there to read the answer.

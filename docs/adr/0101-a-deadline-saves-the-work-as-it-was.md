@@ -4,7 +4,7 @@ Status: accepted
 Date: 2026-12-19
 
 Amends [ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md), rules 1
-to 6, for an interactive session whose agent ended without a graceful stop. Amends
+to 6, for an interactive session, and adds what rule 1a doesn't save. Amends
 [ADR 0038](0038-exited-agents-and-one-recovery-path.md) on what an exit keeps. Extends
 [ADR 0064](0064-the-supervisor-alone-stops-a-harness-at-its-deadline.md) and
 [ADR 0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md), and uses
@@ -41,10 +41,10 @@ ends. Once
 the writer is fenced, the placement captures the files as they are on disk and
 the conversation up to the interruption.
 
-**Any end without a graceful stop is saved the same way.** It makes no
-difference whether the deadline passed, the person quit the agent, it crashed or
-its container was stopped. The placement needs a session rather than a task, its
-own proof that the agent's container has ended, and no graceful stop. It doesn't
+**However the visit ended, it is saved the same way.** It makes no
+difference whether the deadline passed, the person quit the agent, it crashed,
+its container was stopped or `stop` ended it. The placement needs a session rather
+than a task, and its own proof that the agent's container has ended. It doesn't
 have to believe the sandbox about why the agent ended: the capture runs only on a
 fenced writer, applies every limit, and marks a last turn without an end as
 interrupted whatever the report says. The report only names the open
@@ -54,19 +54,22 @@ one is saved, because the person may have left it. `status` still
 tells the endings apart: a crash, which is a nonzero code, leaves the session
 `failed` with its code and last output, and quitting leaves it `retained`.
 
-A graceful stop uses `capture-stopped`, which refuses a turn without an end. So
-does a task, which must prove its result: what it keeps is unchanged
-([ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md), rule 1).
-`cancel` still discards the work.
+An ordinary `stop` still waits for a running turn before it ends the agent, and for
+a higher limit if only that saves the work
+([ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md), rule 1a). A
+deadline waits for neither. Once the agent has ended nothing more can be waited for,
+so if a turn still has no end it is kept as interrupted instead of being refused.
+A task must prove its result, so it uses `capture-stopped`, which refuses such a
+turn, and what it keeps is unchanged. `cancel` still discards the work.
 
 **The helper marks the cut turn.** `capture-interrupted` accepts a final turn
 without an end and records it as interrupted in the conversation state and in
 the checkpoint's metadata. The marked state is valid only for that turn. A visit
-that resumes it and stops before another prompt may keep the same turn, named by
-the checkpoint it started from; any other running turn still holds the stop.
+that resumes it and stops before another prompt keeps the same turn; any other
+running turn still holds the stop.
 
 **What cannot be saved does not take the rest with it.** If the conversation
-does not validate, the checkpoint has the new files and the conversation as last
+does not validate or is too large for `maxCheckpointBytes`, the checkpoint has the new files and the conversation as last
 saved. A visit that never had a turn keeps its files as the session's workspace.
 The exit's `lost` field says `conversation` or `all`, and `status` says so. Each
 placement records the checkpoint, the conversation it holds and `lost` in one
@@ -130,19 +133,22 @@ fail for a managed harness without either.
 - An older helper does not know the new commands. The placement falls back to
   `capture-stopped`, which saves a conversation whose last turn ended. A cut
   turn loses the visit's work and `status` says so; no session stays `active`.
+- A client of v0.3.2 or earlier refuses an answer with a field it doesn't know, so
+  an executor leaves `checkpointInfo.interrupted` and `exit.lost` out of its
+  answers to one. It still can't import a checkpoint with an interrupted turn
+  from a `pull` or a `move`, and calls the checkpoint invalid.
 - When a visit that resumed a conversation ends without any exit report, as when
   the supervisor itself is killed, nothing says whether the person had moved to
   another conversation. The stop then captures the resumed one, and can't say
   that another was lost.
-- An older `sproozi` refuses a checkpoint with an interrupted turn, and an exit
-  with `lost`. Upgrade home and the cluster together
+- For the same reason, upgrade home and the cluster together
   ([ADR 0036](0036-remote-executors-through-kubeconfig-contexts.md)).
 
 Revisit if a harness cannot resume its own journal after a kill, or starts to
 write partial answers.
 
 Evidence: `TestEveryManagedHarnessIsSavedAtItsDeadline`,
-`TestAGracefulStopNeverSavesARunningTurn` and `TestADeadlineKeepsWhatItCan`, on
+`TestAGracefulStopKeepsWhatItCan` and `TestADeadlineKeepsWhatItCan`, on
 both placements; `TestEveryManagedKindKeepsAnInterruptedTurn` for the format;
 and `TestStockClientsAreSavedAtTheirDeadline`, which kills the installed clients
 while idle, in a dialog, streaming, waiting, running a tool and running a "!"

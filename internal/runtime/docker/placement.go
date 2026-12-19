@@ -920,7 +920,8 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 			return p.save(*r)
 		}
 		var thread string
-		thread, err = harness.QuiesceNative(ctx, control, r.thread(), r.Launch.Deadline, bind)
+		thread, err = harness.QuiesceNative(ctx, control, r.thread(), r.Launch.Deadline, bind,
+			func(ctx context.Context, thread string) error { return p.checkFits(ctx, *r, thread) })
 		if errors.Is(err, harness.ErrQuiesceUnacknowledged) && harness.ProvesCompletion(r.Launch.Harness) &&
 			p.agentStops(ctx, *r.Agent) {
 			// A lost Codex reply is resolved by the actual stopped container.
@@ -941,6 +942,23 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 	}
 	r.NativeQuiet = true
 	return p.save(*r)
+}
+
+// overLimit is what a stop waits for when only a higher limit saves the work.
+const overLimit = "a higher local.maxCheckpointBytes (64 MiB at most): change config.json, run sproozi service stop " +
+	"--leave-running and sproozi service start, then stop again"
+
+// checkFits holds the stop of a harness that still runs when the work is larger
+// than the limit and a higher one would save it.
+func (p *Placement) checkFits(ctx context.Context, r placementRecord, thread string) error {
+	return session.HoldOverLimit(ctx, r.Launch, overLimit, func(ctx context.Context) (checkpoint.Fit, error) {
+		fit, err := p.engine.CheckCheckpoint(ctx, *r.Helper, p.config.Harness, thread, r.Launch.UnendedTurn(), r.Launch.IncludeIgnored,
+			p.config.InstructionDigest, p.config.MaxCheckpointBytes, session.MaxRaisedCheckpointBytes)
+		if err != nil || fit != checkpoint.FitSaves {
+			p.logf("Checked whether visit %s of execution %s can be saved: %s %v", r.Launch.AllocationID, r.Launch.ExecutionID, fit, err)
+		}
+		return fit, err
+	})
 }
 
 // recordExit keeps what the supervisor reported when its harness ended
@@ -1032,15 +1050,15 @@ func (p *Placement) agentStops(ctx context.Context, agent Instance) bool {
 // code fail the stop, and its retry captures again. Code 1 is what a helper
 // image older than the codes returns for every failure, which cannot be told
 // apart: this placement keeps what it did before the codes and treats it as a
-// refusal, so an exited visit still finishes its stop keeping what it started
+// refusal after an exit, so an exited visit still finishes its stop keeping what it started
 // from, and a newer image says which it is. The docker CLI also exits 1 for
 // its own failures, so code 1 counts as the helper's only when the error
 // carries the helper's own failure line from its standard error; any other
 // code 1 fails the stop. The legacy mapping goes once images older than the
 // codes are no longer supported.
-func captureFailure(err error) error {
+func captureFailure(err error, harnessExited bool) error {
 	code, exited := checkpoint.HelperExitCode(err)
-	if exited && code == checkpoint.ExitStateRefused || olderHelper(err) {
+	if errors.Is(err, checkpoint.ErrStateRefused) || exited && code == checkpoint.ExitStateRefused || harnessExited && olderHelper(err) {
 		return fmt.Errorf("%w: %w", session.ErrUncapturable, err)
 	}
 	return err
@@ -1068,10 +1086,11 @@ func (p *Placement) keep(ctx context.Context, r *placementRecord) error {
 		if k == session.KeptFiles {
 			return p.captureFiles(ctx, r)
 		}
-		return p.capture(ctx, r, end.Exited && end.Interactive)
+		return p.capture(ctx, r)
 	}, func(next session.Kept, err error) {
 		p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s: %v",
 			r.Launch.AllocationID, r.Launch.ExecutionID, next, err)
+		r.Exited = r.Exited.CouldNotSave()
 	})
 	if err != nil || kept != session.KeptInput && kept != session.KeptWorkspace {
 		return err
@@ -1118,32 +1137,18 @@ func (p *Placement) input(r placementRecord) ([]byte, error) {
 	return data, err
 }
 
-// unended is the turn whose missing end the capture accepts: any, when the agent
-// of an interactive visit ended without a graceful stop, and otherwise only the
-// one interrupted in an earlier visit, when this one started from it.
-func (p *Placement) unended(r placementRecord, cut bool) (harness.UnendedTurn, error) {
-	if cut {
-		return harness.AnyTurn, nil
-	}
-	if r.fresh() {
-		return "", nil
-	}
-	data, err := p.input(r)
-	if err != nil {
-		return "", err
-	}
-	return checkpoint.UnendedTurn(data, p.config.MaxCheckpointBytes)
-}
-
 // captureFiles retains the workspace the stopped visit left, with the
 // conversation it started from, if any.
 func (p *Placement) captureFiles(ctx context.Context, r *placementRecord) error {
 	if err := p.engine.VerifyManaged(ctx, *r.Helper, p.spec(*r, roleHelper)); err != nil {
 		return err
 	}
-	files, err := p.engine.CaptureFiles(ctx, *r.Helper, r.Launch.IncludeIgnored, p.config.MaxCheckpointBytes)
+	// An older helper doesn't know this command, so it refuses the files.
+	files, err := checkpoint.CaptureTwice(func() ([]byte, error) {
+		return p.engine.CaptureFiles(ctx, *r.Helper, r.Launch.IncludeIgnored, p.config.MaxCheckpointBytes)
+	})
 	if err != nil {
-		return captureFailure(err)
+		return captureFailure(err, true)
 	}
 	if r.fresh() {
 		digest := fmt.Sprintf("%x", sha256.Sum256(files))
@@ -1167,25 +1172,23 @@ func (p *Placement) captureFiles(ctx context.Context, r *placementRecord) error 
 	return p.retainKept(r, session.KeptFiles, meta.SHA256)
 }
 
-// capture retains the stopped visit's checkpoint. cut: the agent may have ended
-// in the middle of a turn.
-func (p *Placement) capture(ctx context.Context, r *placementRecord, cut bool) error {
+// capture retains the stopped visit's checkpoint.
+func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	if err := p.engine.VerifyManaged(ctx, *r.Helper, p.spec(*r, roleHelper)); err != nil {
 		return err
 	}
-	unended, err := p.unended(*r, cut)
-	if err != nil {
-		return err
-	}
 	take := func(unended harness.UnendedTurn) ([]byte, error) {
-		return p.engine.CaptureCheckpoint(ctx, *r.Helper, p.config.Harness, r.thread(), unended, r.Launch.IncludeIgnored, p.config.MaxCheckpointBytes)
+		return checkpoint.CaptureTwice(func() ([]byte, error) {
+			return p.engine.CaptureCheckpoint(ctx, *r.Helper, p.config.Harness, r.thread(), unended, r.Launch.IncludeIgnored, p.config.MaxCheckpointBytes)
+		})
 	}
+	unended := r.Launch.UnendedTurn()
 	data, err := take(unended)
 	if unended != "" && olderHelper(err) {
 		data, err = take("")
 	}
 	if err != nil {
-		return captureFailure(err)
+		return captureFailure(err, r.Exited != nil)
 	}
 	// What came back is the fenced state's checkpoint: a failure of these
 	// checks is the state's, and capturing again finds the same.

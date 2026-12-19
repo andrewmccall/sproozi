@@ -606,10 +606,17 @@ func (s *Service) resumeInput(r localSession, local runtimedocker.PlacementConfi
 
 // checkpointInfo describes a stop's checkpoint: the bytes it carries, or the
 // catalogue's retained artifact, and the working-tree entries its capture
-// left out, nil when none. Both are nil for a stop with no conversation.
+// left out, nil when none. Both are nil for a stop with no conversation. It reads
+// a checkpoint once: each takes up to a second, and every command lists all
+// sessions to see whether the service runs.
 func (s *Service) checkpointInfo(stopped session.Stopped) (*checkpoint.Metadata, *workspace.Omissions, error) {
 	if stopped.CheckpointDigest == "" {
 		return nil, nil, nil
+	}
+	s.describedMu.Lock()
+	defer s.describedMu.Unlock()
+	if known, ok := s.described[stopped.CheckpointDigest]; ok {
+		return &known.meta, known.omitted, nil
 	}
 	data := stopped.Checkpoint
 	if data == nil {
@@ -623,10 +630,20 @@ func (s *Service) checkpointInfo(stopped session.Stopped) (*checkpoint.Metadata,
 		return nil, nil, err
 	}
 	omitted, err := checkpoint.Omitted(data, s.config.Local.MaxCheckpointBytes)
-	if err != nil || omitted.Count == 0 {
+	if err != nil {
 		return &meta, nil, err
 	}
-	return &meta, &omitted, nil
+	known := describedCheckpoint{meta: meta}
+	if omitted.Count != 0 {
+		known.omitted = &omitted
+	}
+	if meta.SHA256 == stopped.CheckpointDigest {
+		if s.described == nil {
+			s.described = map[string]describedCheckpoint{}
+		}
+		s.described[stopped.CheckpointDigest] = known
+	}
+	return &known.meta, known.omitted, nil
 }
 
 // catalogStatus reports a session in its derived phase. A session whose

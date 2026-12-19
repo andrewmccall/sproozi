@@ -272,6 +272,18 @@ examples use 8 MiB, so adding one needs matching values, which the
 configuration check names. Existing installations keep their values. Revisit
 when capture no longer holds checkpoints in memory or the 64 MiB ceiling moves.
 
+Replaced 2026-12-19: the default is the ceiling, 64 MiB, with 512 MiB retained.
+A checkpoint holds the conversation and the workspace in base64, so 32 MiB saved
+about 24 MiB of both, and images and PDFs fill that in an ordinary session: an
+8 MB PDF can take 22 MB of a Claude Code conversation. The helper now limits its
+own memory use. With artifacts of 63 MiB, from all conversation to mostly
+workspace, in all three harnesses, restore, check and capture peaked at 388 MB of
+its 512 MiB. A conversation over the limit holds its stop until the limit is
+raised (ADR 0083), which few people should have to do. Existing installations
+keep their values. An executor may have a lower limit than home, so one at
+32 MiB still works; a session too large for it is refused when it is sent
+([ADR 0036](0036-remote-executors-through-kubeconfig-contexts.md)).
+
 **Provider CA bundles are copied into the installation.** Home applies one
 owner-only check to every file it reads, so a world-readable
 `--provider-ca-file` passed setup but stopped the daemon. Setup now validates

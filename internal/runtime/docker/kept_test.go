@@ -13,9 +13,9 @@ import (
 
 // The Docker stop of a task decides what it keeps by the shared rule
 // (session.StopKeeps, ADR 0083) with the outcome of the rule it had before:
-// it captures exactly when the earlier rule did, and only an exited
-// harness's capture may keep what the visit started from instead of failing
-// the stop. Which failures do is session.FallsBack's, below.
+// it captures exactly when the earlier rule did, and a capture may keep
+// what the visit started from instead of failing the stop. Which failures do is
+// session.FallsBack's, below.
 func TestNeedsCaptureKeepsTheEarlierDockerRule(t *testing.T) {
 	t.Parallel()
 	thread := "019a0000-0000-7000-8000-000000000001"
@@ -42,9 +42,7 @@ func TestNeedsCaptureKeepsTheEarlierDockerRule(t *testing.T) {
 		if got := r.CheckpointDigest == "" && keep == session.KeptCapture; got != before {
 			t.Fatalf("record %d (proves %v): captures %v, before %v", bits, proves, got, before)
 		}
-		// Before, a failed capture failed the stop exactly when nothing
-		// exited; now only an exited one may fall back.
-		if before && (onFailure != 0) != (r.Exited != nil) {
+		if before && onFailure == 0 {
 			t.Fatalf("record %d: a failed capture falls back to %v", bits, onFailure)
 		}
 	}

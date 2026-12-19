@@ -49,6 +49,9 @@ const nativePath = "/usr/local/bin/native-session"
 const helperCapture = "capture-stopped"
 const helperCaptureInterrupted = "capture-interrupted"
 const helperCaptureFiles = "capture-files"
+
+// helperCheck says whether helperCapture could save a visit that still runs.
+const helperCheck = "check-stopped"
 const helperFinish = "finish"
 const helperPrepare = "prepare"
 const helperPrepareWorkspace = "prepare-workspace"

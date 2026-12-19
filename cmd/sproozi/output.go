@@ -145,7 +145,7 @@ func statusText(action string, s home.Status, detached bool) string {
 			return fmt.Sprintf("Session %s had already stopped at its deadline.%s\n"+
 				"Continue it with: sproozi resume %s", id, left, short)
 		}
-		if s.Exit.Failed() {
+		if s.Exit.Failed() && !s.Exit.Stopped() {
 			return fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s%s\n"+
 				"Continue it with: sproozi resume %s    Delete it with: sproozi rm %s",
 				id, s.Exit.Code, exitOutput(s.Exit), left, short, short)
@@ -185,6 +185,8 @@ func statusText(action string, s home.Status, detached bool) string {
 	case s.Exit != nil && s.Exit.Deadline:
 		text += "\nStopped    at its deadline (--max-duration, or maxDuration in config.json)"
 		text += fmt.Sprintf("\nContinue it with: sproozi resume %s", short)
+	case s.Exit.Stopped():
+		text += fmt.Sprintf("\nContinue it with: sproozi resume %s", short)
 	case s.Exit.Failed():
 		text += fmt.Sprintf("\nExited     code %d%s", s.Exit.Code, exitOutput(s.Exit))
 		text += fmt.Sprintf("\nContinue it with: sproozi resume %s    Delete it with: sproozi rm %s", short, short)
@@ -205,7 +207,7 @@ func savedText(e *session.Exit, c *checkpoint.Metadata) string {
 	switch {
 	case e == nil:
 	case e.Lost == session.LostConversation:
-		return "\nLost       its conversation since the last save: it could not be read. Its files are saved"
+		return "\nLost       its conversation since the last save: it could not be found, read or saved. Its files are saved"
 	case e.Lost == session.LostAll:
 		return "\nLost       its work since the last save, which could not be saved"
 	case c != nil && c.Interrupted:
@@ -280,7 +282,7 @@ func (q *options) printView(cluster string, v work.View) error {
 		text += "\nProblem    " + v.Problem
 	}
 	text += savedText(v.Exit, v.CheckpointInfo)
-	if v.Exit.Failed() {
+	if v.Exit.Failed() && !v.Exit.Stopped() {
 		text += fmt.Sprintf("\nExited     code %d%s", v.Exit.Code, exitOutput(v.Exit))
 	} else if v.Exit != nil && v.Exit.Deadline {
 		text += "\nStopped    at its deadline"

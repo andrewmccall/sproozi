@@ -387,14 +387,20 @@ var errClaudeUnanswered = errors.New("claude transcript has no settled final ans
 // A task's stop is its completion, so only its own turn's Stop counts.
 func (s *server) observeClaudeTurn() (string, string, error) {
 	v := s.claudeView()
-	if id, turn, ended, err := v.recordedEnd(); ended {
+	if id, turn, written, ended, err := v.recordedEnd(); ended {
+		if err != nil && s.endsUnsaved(err, written) {
+			return id, "", nil
+		}
 		return id, turn, err
 	}
 	if category := v.unfinished(); category != "" {
 		return "", "", claudeUnfinished(category)
 	}
 	current := v.conversations.current
-	turn, _, err := v.conversations.read(current)
+	turn, written, err := v.conversations.read(current)
+	if err != nil && s.endsUnsaved(err, written) {
+		return current, "", nil
+	}
 	if err == nil && !turn.Completed && !v.restored {
 		err = errClaudeUnanswered
 	}
@@ -441,23 +447,23 @@ func (s *server) claudeView() claudeView {
 }
 
 // recordedEnd is the conversation and turn to keep, once Claude Code's own
-// records show that the turn ended.
-func (v claudeView) recordedEnd() (id, row string, ended bool, err error) {
+// records show that the turn ended, and when the conversation was last written.
+func (v claudeView) recordedEnd() (id, row string, written time.Time, ended bool, err error) {
 	if v.task || !v.settled || v.busy || v.conversations.current == "" {
-		return "", "", false, nil
+		return "", "", written, false, nil
 	}
 	if since := time.UnixMilli(v.record.UpdatedAt); v.idle {
 		if !since.After(v.lifecycle.lastPrompt) || time.Since(since) < turnlessSettle {
-			return "", "", false, nil
+			return "", "", written, false, nil
 		}
-		id, turn, _, err := v.conversations.turn()
-		return id, turn.Row, true, err
+		id, turn, written, err := v.conversations.turn()
+		return id, turn.Row, written, true, err
 	}
 	if v.lifecycle.turn == turnRunning || len(v.lifecycle.pending) != 0 || v.unclear && v.typed {
-		return "", "", false, nil
+		return "", "", written, false, nil
 	}
 	id, turn, written, err := v.conversations.turn()
-	return id, turn.Row, err == nil && turn.Recorded && time.Since(written) >= turnlessSettle, nil
+	return id, turn.Row, written, err == nil && turn.Recorded && time.Since(written) >= turnlessSettle, nil
 }
 
 // unfinished is the category of the work that may still run, empty when the
@@ -559,7 +565,7 @@ func (c claudeConversations) read(id string) (harness.ClaudeTurn, time.Time, err
 	}
 	data, written, err := readNativeFile(claudeHome, path, c.maxBytes)
 	if err != nil {
-		return harness.ClaudeTurn{}, time.Time{}, err
+		return harness.ClaudeTurn{}, written, err
 	}
 	turn, err := harness.ReadClaudeTurn(harness.ClaudeState{ThreadID: id, Workspace: workspace, Path: path,
 		Transcript: data, InterruptedTurn: c.interrupted}, c.maxBytes)
@@ -597,12 +603,12 @@ func readNativeFile(home, relative string, maxBytes int64) ([]byte, time.Time, e
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	if int64(len(data)) > maxBytes {
-		return nil, time.Time{}, errors.New("native file exceeds its limit")
-	}
 	info, err := f.Stat()
 	if err != nil {
 		return nil, time.Time{}, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, info.ModTime(), fmt.Errorf("%w: %w", harness.ErrStateRefused, harness.ErrStateTooLarge)
 	}
 	return data, info.ModTime(), nil
 }

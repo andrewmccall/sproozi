@@ -58,6 +58,25 @@ func CaptureExitCode(err error) int {
 	return ExitCaptureFailed
 }
 
+// exitKilled is the code of a command that SIGKILL ended, as the kernel does
+// when the helper's container runs out of memory.
+const exitKilled = 137
+
+// CaptureTwice runs a capture, and once more if the helper was killed. It
+// refuses the state when that was killed too: the same capture would be killed
+// on every retry, so the stop would never end.
+func CaptureTwice(capture func() ([]byte, error)) ([]byte, error) {
+	var data []byte
+	var err error
+	for range 2 {
+		data, err = capture()
+		if code, exited := HelperExitCode(err); !exited || code != exitKilled {
+			return data, err
+		}
+	}
+	return nil, RefuseState(fmt.Errorf("checkpoint: the helper was killed twice, as when it runs out of memory: %w", err))
+}
+
 // HelperExitCode is the exit code of a helper command that failed with err, as
 // the exec reports it, and false when err carries none: a transport or exec
 // failure, or a command that never ended. A Docker exec reports it through
