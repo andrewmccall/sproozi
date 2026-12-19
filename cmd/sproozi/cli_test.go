@@ -312,9 +312,10 @@ func TestStatusTextNamesWhatADeadlineCutShort(t *testing.T) {
 			Harness: harness.NativeCodex, Phase: work.PhaseRetained, Exit: exit, CheckpointInfo: info}); err != nil {
 			t.Fatal(err)
 		}
-		s := home.Status{ID: uuid.NewString(), Harness: "codex", Phase: "retained", Placement: localName, Exit: exit, CheckpointInfo: info}
-		for where, text := range map[string]string{"status": statusText(cmdStatus, s, false), "stop": statusText(cmdStop, s, false),
-			"cluster": cluster.String()} {
+		s := home.Status{ID: uuid.NewString(), Harness: "codex", Phase: "retained", Placement: localName,
+			Exit: exit, CheckpointInfo: info}
+		for where, text := range map[string]string{"status": statusText(cmdStatus, s, false),
+			"stop": statusText(cmdStop, s, false), "cluster": cluster.String()} {
 			if !strings.Contains(text, "at its deadline") || !strings.Contains(text, test.want) ||
 				test.want == "" && (strings.Contains(text, "Unfinished") || strings.Contains(text, "Lost")) {
 				t.Errorf("%s: %q, want %q", where, text, test.want)

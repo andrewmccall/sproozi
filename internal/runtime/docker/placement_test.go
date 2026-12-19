@@ -316,6 +316,40 @@ func (f *fakeDocker) finish(c *fakeContainer) error {
 	return nil
 }
 
+// helperCommand answers a checkpoint helper's command, if it is known.
+func (f *fakeDocker) helperCommand(ctx context.Context, c *fakeContainer, args []string, input []byte) (out []byte, known bool, err error) {
+	if f.helper != nil && strings.HasPrefix(args[0], "capture-") {
+		data, err := f.helper(ctx, args)
+		return data, true, err
+	}
+	switch args[0] {
+	case prepareCommand, "prepare-workspace":
+		data, err := json.Marshal(map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256(input)), "bytes": len(input)})
+		return data, true, err
+	case "capture-stopped", "capture-interrupted":
+		if f.failCapture {
+			return nil, true, errors.New("capture failed")
+		}
+		if f.cliFails {
+			return nil, true, cliFailure{}
+		}
+		if f.captureExit != 0 {
+			return nil, true, exitCoded(f.captureExit)
+		}
+		if f.captureFrom != nil {
+			data, err := f.captureFrom(ctx)
+			if err != nil {
+				return nil, true, exitCoded(checkpoint.CaptureExitCode(err))
+			}
+			return data, true, nil
+		}
+		return f.capture, true, nil
+	case "finish":
+		return nil, true, f.finish(c)
+	}
+	return nil, false, nil
+}
+
 func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byte) ([]byte, error) {
 	c := f.containers[args[2]]
 	if c == nil || !c.State.Running {
@@ -326,32 +360,8 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		return nil, nil
 	}
 	if args[3] == checkpointCommandPath {
-		if f.helper != nil && strings.HasPrefix(op, "capture-") {
-			return f.helper(ctx, args[4:])
-		}
-		switch op {
-		case prepareCommand, "prepare-workspace":
-			return json.Marshal(map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256(input)), "bytes": len(input)})
-		case "capture-stopped", "capture-interrupted":
-			if f.failCapture {
-				return nil, errors.New("capture failed")
-			}
-			if f.cliFails {
-				return nil, cliFailure{}
-			}
-			if f.captureExit != 0 {
-				return nil, exitCoded(f.captureExit)
-			}
-			if f.captureFrom != nil {
-				data, err := f.captureFrom(ctx)
-				if err != nil {
-					return nil, exitCoded(checkpoint.CaptureExitCode(err))
-				}
-				return data, nil
-			}
-			return f.capture, nil
-		case "finish":
-			return nil, f.finish(c)
+		if out, known, err := f.helperCommand(ctx, c, args[4:], input); known {
+			return out, err
 		}
 	}
 	switch op {

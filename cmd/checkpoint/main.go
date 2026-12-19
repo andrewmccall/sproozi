@@ -169,7 +169,8 @@ func (c command) capture(ctx context.Context, output io.Writer) error {
 	if err := requireRestored(); err != nil {
 		return err
 	}
-	data, _, err := checkpoint.CaptureInterrupted(ctx, c.kind, c.home, c.repository, c.thread, c.unended, c.ignored, c.limit)
+	data, _, err := checkpoint.CaptureInterrupted(ctx, c.kind, c.home, c.repository, c.thread, c.unended,
+		c.ignored, c.limit)
 	if err != nil {
 		return err
 	}

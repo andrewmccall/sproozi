@@ -113,18 +113,21 @@ func stockSessionOf(t *testing.T, name, binary string, second respond) stockSess
 		}}
 }
 
+// wrote reports that a journal of the visit's home has text.
+func (c stockSession) wrote(v stockVisit, text string) bool {
+	names, _ := filepath.Glob(filepath.Join(v.home, c.journals))
+	return slices.ContainsFunc(names, func(name string) bool {
+		data, _ := os.ReadFile(name)
+		return strings.Contains(string(data), text)
+	})
+}
+
 // turnOver submits prompt and waits until its turn is recorded as over. A
 // client still drawing its start can lose what is typed, so a prompt that
 // reached no journal is typed again.
 func (c stockSession) turnOver(t *testing.T, v stockVisit, prompt string) {
 	t.Helper()
-	written := func() bool {
-		names, _ := filepath.Glob(filepath.Join(v.home, c.journals))
-		return slices.ContainsFunc(names, func(name string) bool {
-			data, _ := os.ReadFile(name)
-			return strings.Contains(string(data), prompt)
-		})
-	}
+	written := func() bool { return c.wrote(v, prompt) }
 	for try := 0; !written(); try++ {
 		if try == 3 {
 			t.Fatalf("%q reached no journal", prompt)
@@ -176,7 +179,9 @@ func TestStockClientsStopAfterAnyCommand(t *testing.T) {
 				if prompted {
 					title += "/prompt"
 				}
-				t.Run(title, func(t *testing.T) { stopAfterCommand(t, stockSessionOf(t, name, binary, respond{}), command, prompted) })
+				t.Run(title, func(t *testing.T) {
+					stopAfterCommand(t, stockSessionOf(t, name, binary, respond{}), command, prompted)
+				})
 			}
 		}
 	}

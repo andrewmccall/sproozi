@@ -81,12 +81,11 @@ func TestStockClientsAreSavedAtTheirDeadline(t *testing.T) {
 					v.submit(t, stockSecondPrompt)
 					if !testutil.Eventually(60*time.Second, func() bool {
 						_, err := os.Stat(started)
-						return c.asked() && (tc.second.tool == nil || err == nil)
+						return c.asked() && c.wrote(v, stockSecondPrompt) &&
+							(tc.second.tool == nil || err == nil && c.wrote(v, "_stock"))
 					}) {
 						t.Fatal("the second turn did not start")
 					}
-					// The client writes what it received some moments later.
-					time.Sleep(time.Second)
 				}
 				state, thread := saveAtDeadline(t, v, homes[1])
 				if cut := state.Interrupted() != ""; cut != tc.cut {
