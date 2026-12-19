@@ -950,7 +950,7 @@ func (p *Placement) captureFiles(ctx context.Context, local retained, r registry
 		return local, captureFailure(err)
 	}
 	// What is lost is saved with what is kept, so a crash between cannot hide it.
-	local.Exited.Kept(l, session.KeptFiles, local.thread(r) == "" && local.Exited.Cause != "")
+	local.Exited.Kept(l, session.KeptFiles, local.thread(r) == "" && local.Exited.Cause == harness.NativeExitDeadline)
 	if local.fresh() {
 		if err = p.atomic(p.artifactPath(l.AllocationID, "files"), files); err != nil {
 			return local, err

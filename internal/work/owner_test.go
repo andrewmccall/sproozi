@@ -214,7 +214,12 @@ func (p *fixturePlacement) Stop(ctx context.Context, l session.Launch, i session
 	defer p.mu.Unlock()
 	p.stops++
 	if held := p.heldStop; held != nil {
-		close(p.stopStarted)
+		select {
+		case <-p.stopStarted:
+			// A driver repeats a stop whose step failed.
+		default:
+			close(p.stopStarted)
+		}
 		p.mu.Unlock()
 		select {
 		case <-held:

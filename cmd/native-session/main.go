@@ -541,9 +541,19 @@ func (s *server) reportExit(n *nativepty.Supervisor, cause harness.NativeExitCau
 	s.mu.Lock()
 	report.Thread = s.threadID
 	s.mu.Unlock()
-	// The person may have moved to another conversation before the exit.
-	if adapter, err := adapterFor(s.config.Harness); err == nil && cause == harness.NativeExitDeadline {
-		report.Thread = cmp.Or(adapter.open(s), report.Thread)
+	// The person may have moved to another conversation before the exit. The
+	// host's clock may be ahead of this one and stop a session at its deadline
+	// with a signal, so that looks up the open conversation too (ADR 0101).
+	killed := cause == harness.NativeExitDeadline ||
+		cause == harness.NativeExitTerminated && s.until().Set() && s.config.Task == ""
+	if killed {
+		if thread, ok := s.openAtKill(); ok {
+			report.Thread = cmp.Or(thread, report.Thread)
+		} else {
+			// Only a deadline's report without a thread says that there was none.
+			report.Cause = harness.NativeExitTerminated
+			s.diagnose("Did not find the open conversation within %s", openWait)
+		}
 	} else if id, _, err := s.observeNativeTurn(); err == nil {
 		report.Thread = id
 	}

@@ -105,6 +105,26 @@ func TestOnlyAPassedDeadlineSavesARunningTurn(t *testing.T) {
 	interrupted.CheckCheckpoint(t, stopped.Checkpoint, "before", false)
 }
 
+// With the sandbox's clock behind, what stops it at its deadline is a signal
+// that the supervisor does not know for the deadline. The session keeps the
+// conversation it names, and without a name it is lost, never taken for none.
+func TestASignalAtTheDeadlineSavesTheConversation(t *testing.T) {
+	t.Parallel()
+	for thread, lost := range map[string]session.Lost{interrupted.Thread: "", "": session.LostConversation} {
+		for _, kind := range harness.ManagedKinds() {
+			t.Run(fmt.Sprintf("%s/%q", kind, thread), func(t *testing.T) {
+				t.Parallel()
+				stopped := stopAtDeadline(t, interrupted.New(t, kind, fixtureInstruction), true, true,
+					`{"code":-1,"cause":"terminated","thread":"`+thread+`"}`)
+				if !stopped.Exit.Deadline || stopped.Exit.Lost != lost || stopped.ThreadID != thread ||
+					(len(stopped.Checkpoint) != 0) != (thread != "") || (len(stopped.Workspace) != 0) != (thread == "") {
+					t.Fatalf("stopped in %q, exit %+v", stopped.ThreadID, stopped.Exit)
+				}
+			})
+		}
+	}
+}
+
 // A conversation that cannot be read does not take the files with it, and an
 // older helper keeps what it kept before.
 func TestADeadlineKeepsWhatItCan(t *testing.T) {

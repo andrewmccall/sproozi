@@ -26,7 +26,12 @@ to say which of the two happened.
 ## Decision
 
 **Stop at the deadline, save afterwards.** The supervisor kills the harness at
-the deadline, as before, and reports the conversation the person had open. Once
+the deadline, as before, and then reads the journals to report the conversation
+the person had open. The agent writes those, so nothing it wrote may put off the
+kill: before it, the supervisor only notes which sessions a running client has
+marked open, for at most 250 ms. It also bounds the lookup afterwards, at 10
+seconds, because a process that left the client's group runs until the supervisor
+ends. Once
 the writer is fenced, the placement captures the files as they are on disk and
 the conversation up to the interruption.
 
@@ -35,7 +40,10 @@ placement needs its own clock past the launch's deadline (allowing one minute of
 skew), a session rather than a task, and an agent that ended without a graceful
 stop and did not exit by itself: its exit report says `deadline`, or says
 `terminated` or is missing, as when the host stopped a late container, and the
-clock alone decides. Any other stop uses `capture-stopped`, which refuses a turn
+clock alone decides. With the sandbox's clock behind the host's, its supervisor
+takes the host's signal for an ordinary one, so it reports the open conversation
+for `terminated` too. Only a report that says `deadline` and names no
+conversation means that there was none; any other counts as lost. Any other stop uses `capture-stopped`, which refuses a turn
 without an end. The report alone never allows the capture, because the sandbox
 could write it: with the placement's clock more than a minute behind, the visit
 keeps what any exit keeps, and `lost` says so.
@@ -105,10 +113,13 @@ both placements; `TestEveryManagedKindKeepsAnInterruptedTurn` for the format;
 and `TestStockClientsAreSavedAtTheirDeadline`, which kills the installed clients
 while idle, in a dialog, streaming, waiting, running a tool and running a "!"
 command, and resumes them.
+`TestTheAgentCannotPutOffItsDeadline` fills a home with journals, and
+`TestASignalAtTheDeadlineSavesTheConversation` has a clock behind the host's.
 `TestAVisitWhoseHelperEndedUnsavedEndsHonestly` covers the helper's end and
 `TestAFailedSaveAtTheDeadlineIsRepeated` the repeated save.
 `make verify-session-deadline` runs the stock clients past real deadlines on
-Docker, with the service running, away for a while, and away too long.
+Docker, with the service running, with a save that fails, and with the service away for
+a while and too long.
 
 Implementation: [the rule](../../internal/session/kept.go),
 [capture](../../internal/checkpoint/artifact.go),

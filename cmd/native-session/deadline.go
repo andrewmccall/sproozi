@@ -40,14 +40,7 @@ func (s *server) expire() bool {
 		if s.endedByItself() {
 			return
 		}
-		s.mu.Lock()
-		running := s.native != nil && s.config.Task == ""
-		s.mu.Unlock()
-		if adapter, err := adapterFor(s.config.Harness); err == nil && running {
-			// Only a running Copilot shows which sessions are its own; the exit
-			// report asks again once the journals are final.
-			adapter.open(s)
-		}
+		s.noteOpen()
 		s.stop(evDeadline)
 		s.deadlineRaised = true
 	})
@@ -76,7 +69,56 @@ func (s *server) endedByItself() bool {
 // stops a late sandbox itself.
 func (s *server) terminate() {
 	if !s.expireIfPassed() {
+		s.noteOpen()
 		s.stop(evTerminate)
+	}
+}
+
+// noteWait bounds what may come between the deadline and the kill. The agent
+// writes what is read there, so however much that is, it can't put off its end.
+const noteWait = 250 * time.Millisecond
+
+// noteOpen records, just before the kill, what only a running harness shows of
+// the conversation open in it.
+func (s *server) noteOpen() {
+	s.mu.Lock()
+	n, task := s.native, s.config.Task
+	s.mu.Unlock()
+	if adapter, err := adapterFor(s.config.Harness); err == nil && adapter.note != nil && n != nil && task == "" {
+		if open, ok := within(noteWait, func() map[string]bool { return adapter.note(n.PID()) }); ok {
+			s.mu.Lock()
+			s.copilotOpen = open
+			s.mu.Unlock()
+		}
+	}
+}
+
+// openWait bounds the lookup of the open conversation after the kill. A process
+// that left the harness's group runs until the supervisor exits.
+var openWait = 10 * time.Second
+
+// openAtKill is the conversation that was open when the supervisor killed the
+// harness, or none if there was nothing to save. ok says that it is known.
+func (s *server) openAtKill() (thread string, ok bool) {
+	adapter, err := adapterFor(s.config.Harness)
+	if err != nil {
+		return "", false
+	}
+	return within(openWait, func() string { return adapter.open(s) })
+}
+
+// within is what find returns, if it does in that time. One that takes longer
+// is left behind.
+func within[T any](wait time.Duration, find func() T) (found T, ok bool) {
+	result := make(chan T, 1)
+	go func() { result <- find() }()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case found = <-result:
+		return found, true
+	case <-timer.C:
+		return found, false
 	}
 }
 

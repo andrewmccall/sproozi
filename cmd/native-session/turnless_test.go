@@ -337,6 +337,7 @@ func TestEveryManagedKindHasAnAdapter(t *testing.T) {
 // field is required, including one added later unless it is named here.
 var optionalAdapterFields = map[string]string{
 	"completion": "the harness reports no lifecycle diagnostics in status; only Claude Code's hooks give any",
+	"note":       "the journals alone name the open conversation; only Copilot marks it with its process",
 }
 
 // adapterProblems names each required function a supervisor adapter leaves

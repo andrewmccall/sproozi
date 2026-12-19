@@ -114,7 +114,7 @@ sproozi-native-exit {"code":2,"cause":"exited","thread":"<id>","output":"<last l
 | --- | --- |
 | `code` | The harness's own exit code; `-1` when a signal ended it. |
 | `cause` | Why the harness ended, decided once by the supervisor (below). Required. |
-| `thread` | The conversation of an ended turn, when the supervisor observed one; a task's must have completed. At the deadline, the conversation the person had open, whatever its last turn's state. The placement still validates it. |
+| `thread` | The conversation of an ended turn, when the supervisor observed one; a task's must have completed. At the deadline, or for `terminated` in an interactive session with a deadline, the conversation the person had open, whatever its last turn's state. A `deadline` report without it says that there was none; if finding it takes more than 10 seconds, the cause is `terminated` instead. The placement still validates it. |
 | `output` | At most the last 20 terminal lines as plain text, at most 2,048 bytes. |
 
 | `cause` | Decided when | Session after the stop |
@@ -138,7 +138,7 @@ cluster executor's exit sweep, or home's exit watcher through the placement
 protocol's `exited` action, can stop it
 ([cluster executors](cluster-executors.md#noticing-an-exit)). A visit of a
 harness whose state proves completion (Codex, Copilot) binds the thread a
-report names. A Claude Code visit binds one only from a deadline's report. The report is a workload diagnostic,
+report names. A Claude Code visit binds one only when its deadline stopped it. The report is a workload diagnostic,
 never a writer fence or accounting fact.
 
 A stop whose quiesce reply was lost, of a harness whose state proves

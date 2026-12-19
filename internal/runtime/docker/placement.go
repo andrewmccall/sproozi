@@ -1129,7 +1129,7 @@ func (p *Placement) captureFiles(ctx context.Context, r *placementRecord) error 
 		return captureFailure(err)
 	}
 	// What is lost is saved with what is kept, so a crash between cannot hide it.
-	r.Exited.Kept(r.Launch, session.KeptFiles, r.thread() == "" && r.Exited.Cause != "")
+	r.Exited.Kept(r.Launch, session.KeptFiles, r.thread() == "" && r.Exited.Cause == harness.NativeExitDeadline)
 	if r.fresh() {
 		digest := fmt.Sprintf("%x", sha256.Sum256(files))
 		if err = p.retain("out-"+digest+".workspace", files); err != nil {

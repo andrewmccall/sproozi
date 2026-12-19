@@ -37,8 +37,11 @@ type nativeAdapter struct {
 	turnless func(s *server) bool
 	// open names the conversation the person had open when the deadline ended
 	// the harness, whatever its last turn's state, or none when there is
-	// nothing to save. Only the deadline's exit report asks (ADR 0101).
+	// nothing to save. Only the exit report asks, after the kill (ADR 0101).
 	open func(s *server) string
+	// note, optional, reads which sessions the running harness, launched as
+	// that process, has open, for an open that can't tell once it is gone.
+	note func(launched int) map[string]bool
 	// waiting describes, in fixed words, what a graceful stop that has not
 	// yet observed an ended turn waits for.
 	waiting func(s *server) string
@@ -111,6 +114,7 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 		observe:      (*server).observeCopilotTurn,
 		turnless:     (*server).copilotTurnless,
 		open:         (*server).copilotOpenSession,
+		note:         copilotMarked,
 		waiting:      (*server).copilotWaiting,
 		namesSession: true,
 		// The journal proved the turn's end; the supervisor stops Copilot itself.

@@ -307,6 +307,19 @@ func copilotOwns(session string, launched int) bool {
 	})
 }
 
+// copilotMarked are the sessions that Copilot, launched as that process, has
+// marked in use. It reads names only.
+func copilotMarked(launched int) map[string]bool {
+	open := map[string]bool{}
+	entries, _ := os.ReadDir(filepath.Join(copilotHome, "session-state"))
+	for _, entry := range entries {
+		if copilotOwns(entry.Name(), launched) {
+			open[entry.Name()] = true
+		}
+	}
+	return open
+}
+
 // parentOf is the process that started pid, or 0 when that is not known.
 func parentOf(pid int) int {
 	data, _ := os.ReadFile(filepath.Join(procDir, strconv.Itoa(pid), "status"))
