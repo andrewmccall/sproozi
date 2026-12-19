@@ -496,33 +496,7 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 		stoppedRemote(t, resumed)
 	})
 
-	t.Run("a half-typed shell command comes back", func(t *testing.T) {
-		v, visit := startRemote(t, true)
-		visit.press("!echo half")
-		waitQuiet(t, visit.s.native)
-		back := func(when string, at uint64) {
-			t.Helper()
-			waitQuiet(t, visit.s.native)
-			if !shows("!echo half")(visit.s.native.Since(at)) {
-				t.Fatalf("%s left it aside: %s", when, harness.StripTerminalControl(string(visit.s.native.Since(at))))
-			}
-		}
-		at := visit.s.native.Offset()
-		visit.awaitRemote(t, harness.RemoteOn)
-		back("switching on", at)
-		at = visit.s.native.Offset()
-		begun := time.Now()
-		if r := visit.s.remoteOff(); r.Error != "" || claudeRemoteLink(visit.s.native.PID()) != "" {
-			t.Fatalf("off: %+v", r)
-		}
-		// A placement closes the gateway after two seconds.
-		t.Logf("switched off in %s", time.Since(begun))
-		back("switching off", at)
-		if len(v.prompts) != 0 {
-			t.Fatalf("the model was asked %q", v.prompts)
-		}
-		v.on.Store(false)
-	})
+	t.Run("a half-typed shell command comes back", halfTypedCommandComesBack)
 
 	t.Run("a dialog is left alone", func(t *testing.T) {
 		v, visit := startRemote(t, true)
@@ -611,4 +585,32 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 			t.Fatal("a session that is off reached the vendor")
 		}
 	})
+}
+
+func halfTypedCommandComesBack(t *testing.T) {
+	v, visit := startRemote(t, true)
+	visit.press("!echo half")
+	waitQuiet(t, visit.s.native)
+	back := func(when string, at uint64) {
+		t.Helper()
+		waitQuiet(t, visit.s.native)
+		if !shows("!echo half")(visit.s.native.Since(at)) {
+			t.Fatalf("%s left it aside: %s", when, harness.StripTerminalControl(string(visit.s.native.Since(at))))
+		}
+	}
+	at := visit.s.native.Offset()
+	visit.awaitRemote(t, harness.RemoteOn)
+	back("switching on", at)
+	at = visit.s.native.Offset()
+	begun := time.Now()
+	if r := visit.s.remoteOff(); r.Error != "" || claudeRemoteLink(visit.s.native.PID()) != "" {
+		t.Fatalf("off: %+v", r)
+	}
+	// A placement closes the gateway after two seconds.
+	t.Logf("switched off in %s", time.Since(begun))
+	back("switching off", at)
+	if len(v.prompts) != 0 {
+		t.Fatalf("the model was asked %q", v.prompts)
+	}
+	v.on.Store(false)
 }

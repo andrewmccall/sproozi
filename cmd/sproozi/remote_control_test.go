@@ -183,7 +183,8 @@ func TestRemoteOfAClusterSession(t *testing.T) {
 	}
 	on := harness.RemoteStatus{State: harness.RemoteOn, Link: testRemoteLink}
 	for _, args := range [][]string{{cmdRemote, "--cluster"}, {cmdRemote, remoteTestID, "--cluster"},
-		{cmdRun, "--cluster", "--repository", "sproozi", "--harness", "claude-code", "--remote"}, {cmdResume, remoteTestID, "--cluster", "--remote"}} {
+		{cmdRun, "--cluster", "--repository", "sproozi", "--harness", "claude-code", "--remote"},
+		{cmdResume, remoteTestID, "--cluster", "--remote"}} {
 		f.reply(profile.ActionRemoteOn, answer(harness.RemoteStatus{State: harness.RemoteConnecting}))
 		f.reply(profile.ActionRemoteOn, answer(on))
 		code, out, errOut := runCLI(args...)
@@ -292,7 +293,8 @@ func TestRemoteOfAnUnsupportedAgentStartsNothing(t *testing.T) {
 	socket, requests := fakeService(t, func(q home.Request) home.Response {
 		return home.Response{Status: &home.Status{ID: q.ID, Phase: "retained", Harness: unsupported}}
 	})
-	for _, args := range [][]string{{cmdRun, testutil.PrivateDir(t), "--harness", string(unsupported)}, {cmdResume, firstRunning}} {
+	for _, args := range [][]string{{cmdRun, testutil.PrivateDir(t), "--harness", string(unsupported)},
+		{cmdResume, firstRunning}} {
 		code, _, errOut := runCLI(append(args, "--remote", testSocketFlag, socket)...)
 		if code != 1 || !strings.Contains(strings.Join(strings.Fields(errOut), " "), want) {
 			t.Errorf("%v exited %d: %s", args, code, errOut)
@@ -328,7 +330,8 @@ func TestRemoteOffOfAnUnavailableSessionIsOff(t *testing.T) {
 	})
 	code, out, _ := runCLI(cmdRemote, firstRunning, testSocketFlag, socket, "--off", "--json")
 	var view remoteControlView
-	if err := json.Unmarshal([]byte(out), &view); err != nil || code != 0 || view.State != harness.RemoteOff || view.Reason != "" {
+	if err := json.Unmarshal([]byte(out), &view); err != nil || code != 0 ||
+		view.State != harness.RemoteOff || view.Reason != "" {
 		t.Fatalf("exited %d: %s", code, out)
 	}
 }
