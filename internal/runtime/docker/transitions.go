@@ -150,9 +150,9 @@ func (r placementRecord) writerKnown() bool {
 // (session.StopKeeps, ADR 0083). On Docker, keeping the input and keeping the
 // workspace both leave the record with no checkpoint: the session keeps the
 // one it had, or the workspace it started from.
-func (r placementRecord) end(provesCompletion bool, now time.Time) session.VisitEnd {
+func (r placementRecord) end(provesCompletion bool) session.VisitEnd {
 	return session.VisitEnd{First: r.fresh(), Turnless: r.Turnless, Exited: r.Exited != nil,
-		ProvesCompletion: provesCompletion, Conversation: r.thread() != "", Deadline: r.Exited.AtDeadline(r.Launch, now)}
+		ProvesCompletion: provesCompletion, Conversation: r.thread() != "", Interactive: r.Launch.Task == ""}
 }
 
 // stoppingOrLater are the phases in which a stop or abort has begun.

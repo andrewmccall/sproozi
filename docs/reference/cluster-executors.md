@@ -215,8 +215,8 @@ exits. For a stop in flight at a rollout to finish, set the executor Pod's
 [examples](../../examples/portable-workflows/kubernetes/owner.yaml) set 620.
 With less, the kubelet kills the executor at the grace period. That is
 safe, since nothing half-written is kept, but like an interrupted stop it
-loses the reply of an agent's stop in flight: a Claude Code visit then keeps
-the checkpoint it started from; a Codex visit whose supervisor finished the
+loses the reply of an agent's stop in flight: the retry then saves a Claude Code
+visit as one whose agent ended by itself; a Codex visit whose supervisor finished the
 handoff is stopped gracefully by the retry, which captures its conversation
 ([native control](native-control.md#exit-reports)). The
 executor logs `Interrupted stops still running after … at shutdown; repeat
@@ -475,17 +475,14 @@ that pulled it still holds it: remove the cluster's record first.
 Every 15 seconds the executor checks each active interactive session's Pod.
 When the agent's native container has ended, the executor stops the session
 through the ordinary stop, which reads the
-[exit report](native-control.md#exit-reports) and keeps a Codex
-conversation whose last turn ended. A stopped container never proves a completed Claude Code
-turn, so a Claude Code session keeps no turns from that visit, even one whose
-earlier stop bound its conversation and was waiting for its turn: the
-workspace it started from after a first visit, its previous checkpoint after a
-resumed one. A Codex conversation the capture helper refuses, such as a turn
-the agent left unfinished, is kept the same way, and the executor logs the
+[exit report](native-control.md#exit-reports) and saves the session's files and
+conversation as they were, with every managed harness, also in the middle of a
+turn. When the capture helper refuses the conversation, the session keeps its
+files with the conversation as last saved, and the executor logs the
 discard. A capture that fails otherwise fails the stop and leaves the
 session stopping: the sweep acts only on active sessions, so
 `sproozi stop ID --cluster` or `sproozi recover ID --cluster` retries it.
-With a runtime image older than the helper's result codes, a refused Codex
+With a runtime image older than the helper's result codes, a refused
 conversation fails the stop on every such retry instead, as before; update
 the image, or `cancel` the session
 ([what a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps)).

@@ -208,8 +208,8 @@ func savedText(e *session.Exit, c *checkpoint.Metadata) string {
 		return "\nLost       its conversation since the last save: it could not be read. Its files are saved"
 	case e.Lost == session.LostAll:
 		return "\nLost       its work since the last save, which could not be saved"
-	case e.Deadline && c != nil && c.Interrupted:
-		return "\nUnfinished its last turn, which the deadline interrupted; its files and conversation are saved"
+	case c != nil && c.Interrupted:
+		return "\nUnfinished its last turn, which was still running when the agent ended; its files and conversation are saved"
 	}
 	return ""
 }

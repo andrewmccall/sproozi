@@ -315,18 +315,17 @@ recreate what the agent needs, such as cloning the repository again. With
 `reason`. A cluster executor's own sessions do not list it in the cluster's
 `stop` or `status` output yet; `pull` the session and `status` shows it.
 
-If the agent exits by itself, for example on an argument it rejects or after
-Codex's `/quit`, the service notices within about five seconds and stops the
-session through the same path. A nonzero exit code leaves it `failed`;
+If the agent exits by itself, for example after `/exit`, `/quit` or Ctrl-D or on
+an argument it rejects, the service notices within about five seconds, stops the
+session through the same path and saves its files and conversation as they were,
+with every managed harness; `resume` continues both. A nonzero exit code leaves it `failed`;
 `status` prints `Exited     code N` and the last lines the agent printed, and
 `attach` refuses with `session ID stopped because its agent exited with code
 N; see "sproozi status ID", then "sproozi resume ID" to continue it or
-"sproozi rm ID" to remove it`. Code 0 leaves it `retained`. Codex keeps the
-conversation of a completed turn it reported before exiting; otherwise, or
-when the capture helper refuses it, as for a turn it left unfinished, the
-session keeps its previous checkpoint, or the workspace it started from. Then
-`stop` and `status` print `Lost       its work since the last save`, the JSON
-`exit` has `lost` set to `all`, and after a refusal the service logs `Discarded the captured state of stopped visit …`. A capture
+"sproozi rm ID" to remove it`. Code 0 leaves it `retained`. `stop` and `status` add
+one of the lines in the table below when something was cut short or
+lost, and the service logs `Discarded the captured state of stopped visit …`
+when it could not save the conversation. A capture
 that fails for any other reason fails the stop; `sproozi stop ID` tries
 again, and `sproozi cancel ID` ends a stop that cannot finish
 ([what a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps)).
@@ -348,14 +347,16 @@ of waking.
 
 The agent's files and conversation are saved as they were at the deadline, with
 every managed harness, on this machine and on a cluster, and `resume` continues
-both ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). `status`
-adds a line when something was cut short or lost:
+both ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)).
+
+However the agent ended, `status` adds a line when something was cut short or
+lost:
 
 | Line | Meaning | In JSON |
 | --- | --- | --- |
-| `Unfinished its last turn` | The deadline stopped the agent in the middle of a turn. The conversation is saved up to there, without any reply text the agent had not yet written down. | `checkpointInfo.interrupted` |
+| `Unfinished its last turn` | The agent ended in the middle of a turn, at the deadline or because it was quit. The conversation is saved up to there, without any reply text the agent had not yet written down. | `checkpointInfo.interrupted` |
 | `Lost       its conversation since the last save` | The conversation could not be read, or is too large to save. The files are saved, with the conversation as last saved. | `exit.lost` is `conversation` |
-| `Lost       its work since the last save` | Nothing could be saved, as with a sandbox image from an earlier Sproozi. Also printed when the agent ended otherwise and only what the visit started from is kept. | `exit.lost` is `all` |
+| `Lost       its work since the last save` | Nothing could be saved, as with a sandbox image from an earlier Sproozi. | `exit.lost` is `all` |
 
 The agent ends at the deadline, and the service on this machine, or the cluster
 executor, then has 5 minutes to save the work. If it can't, the session is

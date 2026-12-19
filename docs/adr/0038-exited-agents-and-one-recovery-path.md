@@ -106,6 +106,13 @@ control](../reference/native-control.md#exit-reports). A report without a
 cause is ignored rather than guessed at, which is acceptable while the API is
 alpha ([ADR 0044](0044-the-api-stays-alpha-with-a-written-policy.md)).
 
+## Superseded in part (2026-12-19)
+
+What an exited session keeps is now decided by
+[ADR 0101](0101-a-deadline-saves-the-work-as-it-was.md): its files and the
+conversation that was open, with every managed harness. The rest of this record
+holds.
+
 ## Later clarification: Kubernetes (2026-11-14)
 
 Claude Code interactive sessions on a remote executor met this record's

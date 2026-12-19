@@ -968,7 +968,7 @@ func (p *Placement) recordExit(ctx context.Context, r *placementRecord, i sessio
 		// stop sends that signal.
 		r.Exited.Deadline = deadline.At(r.Launch.Deadline).Passed(p.now())
 	}
-	if (harness.ProvesCompletion(r.Launch.Harness) || r.Exited.AtDeadline(r.Launch, p.now())) &&
+	if (harness.ProvesCompletion(r.Launch.Harness) || r.Launch.Task == "") &&
 		report.Thread != "" && report.Thread != r.thread() {
 		if err := p.bindThread(ctx, r, i, report.Thread); err != nil {
 			return err
@@ -1056,19 +1056,19 @@ func olderHelper(err error) bool {
 // keep retains what the fenced visit keeps, by the rule every placement
 // shares (session.StopKeeps). A turnless visit had no conversation; its
 // workspace is the one it started from, which the execution retains, so
-// nothing is captured. An exited harness keeps a checkpoint only when a harness
-// whose state proves completion, such as Codex, reported a completed
-// conversation that validates, or when its deadline stopped it; otherwise the
-// session keeps its previous one. A captured state that does not validate is
+// nothing is captured. An interactive visit whose agent ended otherwise keeps its
+// files and the conversation that was open in it. A task's keeps a checkpoint only
+// when a harness whose state proves completion, such as Codex, reported a
+// completed conversation that validates. A captured state that does not validate is
 // given up and logged; any other failure fails the stop, and its retry captures
 // again.
 func (p *Placement) keep(ctx context.Context, r *placementRecord) error {
-	end := r.end(harness.ProvesCompletion(r.Launch.Harness), p.now())
+	end := r.end(harness.ProvesCompletion(r.Launch.Harness))
 	kept, err := session.Keep(ctx, end, func(k session.Kept) error {
 		if k == session.KeptFiles {
 			return p.captureFiles(ctx, r)
 		}
-		return p.capture(ctx, r, end.Deadline)
+		return p.capture(ctx, r, end.Exited && end.Interactive)
 	}, func(next session.Kept, err error) {
 		p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s: %v",
 			r.Launch.AllocationID, r.Launch.ExecutionID, next, err)
@@ -1098,7 +1098,7 @@ func (p *Placement) retainKept(r *placementRecord, k session.Kept, digest string
 // and, unless the visit had nothing else to keep, its exit says so, as on the
 // Kubernetes placement.
 func (p *Placement) keepWithoutHelper(r *placementRecord) error {
-	if r.Turnless && (r.Exited == nil || !r.Exited.Deadline) {
+	if r.Turnless {
 		return nil
 	}
 	r.Exited = r.Exited.Unsaved()
@@ -1118,11 +1118,11 @@ func (p *Placement) input(r placementRecord) ([]byte, error) {
 	return data, err
 }
 
-// unended is the turn whose missing end the capture accepts: any, at the
-// deadline, and otherwise only the one an earlier deadline interrupted, when
-// the visit started from it.
-func (p *Placement) unended(r placementRecord, atDeadline bool) (harness.UnendedTurn, error) {
-	if atDeadline {
+// unended is the turn whose missing end the capture accepts: any, when the agent
+// of an interactive visit ended without a graceful stop, and otherwise only the
+// one interrupted in an earlier visit, when this one started from it.
+func (p *Placement) unended(r placementRecord, cut bool) (harness.UnendedTurn, error) {
+	if cut {
 		return harness.AnyTurn, nil
 	}
 	if r.fresh() {
@@ -1167,12 +1167,13 @@ func (p *Placement) captureFiles(ctx context.Context, r *placementRecord) error 
 	return p.retainKept(r, session.KeptFiles, meta.SHA256)
 }
 
-// capture retains the stopped visit's checkpoint.
-func (p *Placement) capture(ctx context.Context, r *placementRecord, atDeadline bool) error {
+// capture retains the stopped visit's checkpoint. cut: the agent may have ended
+// in the middle of a turn.
+func (p *Placement) capture(ctx context.Context, r *placementRecord, cut bool) error {
 	if err := p.engine.VerifyManaged(ctx, *r.Helper, p.spec(*r, roleHelper)); err != nil {
 		return err
 	}
-	unended, err := p.unended(*r, atDeadline)
+	unended, err := p.unended(*r, cut)
 	if err != nil {
 		return err
 	}

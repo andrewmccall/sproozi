@@ -1,7 +1,6 @@
 package interrupted
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -51,6 +50,8 @@ type Ending struct {
 	First bool
 	// Cause is what the supervisor reported, empty when there was no report.
 	Cause harness.NativeExitCause
+	// Code is the agent's exit code: 0 when the person quit it.
+	Code  int
 	Open  Open
 	State State
 	// Past is how far the placement's clock is past the deadline.
@@ -79,10 +80,15 @@ func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
 					s := New(t, kind, instructions)
 					s.end(t, e)
 					for _, past := range pasts {
-						for _, cause := range []harness.NativeExitCause{harness.NativeExitDeadline,
-							harness.NativeExitTerminated, harness.NativeExitSelf, harness.NativeExitFailed, ""} {
-							e := e
-							e.Past, e.Cause = past, cause
+						for _, end := range []struct {
+							name  string
+							cause harness.NativeExitCause
+							code  int
+						}{{"deadline", harness.NativeExitDeadline, -1}, {"terminated", harness.NativeExitTerminated, -1},
+							{"exit by the person", harness.NativeExitSelf, 0}, {"crash", harness.NativeExitSelf, 1},
+							{"failed stop", harness.NativeExitFailed, -1}, {"no report", "", 137}} {
+							e, cause := e, end.cause
+							e.Past, e.Cause, e.Code = past, cause, end.code
 							if e.Cause == "" && (e.Open == openNew || e.Open == openNone) {
 								continue
 							}
@@ -92,7 +98,7 @@ func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
 								// same of a reported deadline from the skew on.
 								continue
 							}
-							t.Run(fmt.Sprintf("%s/%s", e.Past, cmp.Or(e.Cause, "no report")), func(t *testing.T) {
+							t.Run(fmt.Sprintf("%s/%s", e.Past, end.name), func(t *testing.T) {
 								t.Parallel()
 								s.check(t, e, stop(t, s, e))
 							})
@@ -124,7 +130,7 @@ func (e Ending) Report() string {
 	if e.Open == openUnknown {
 		thread = ""
 	}
-	return fmt.Sprintf(`{"code":-1,"cause":%q,"thread":%q,"none":%v}`, e.Cause, thread, none)
+	return fmt.Sprintf(`{"code":%d,"cause":%q,"thread":%q,"none":%v}`, e.Code, e.Cause, thread, none)
 }
 
 // end leaves the sandbox as the visit did.
@@ -157,15 +163,17 @@ func (s *Sandbox) end(t *testing.T, e Ending) {
 	s.Rewrite(t, rows)
 }
 
-// check checks what a stop kept of a visit that ended so: the checkpoint is of
-// the conversation the stop names, and the exit says that work was lost exactly
-// when some was.
+// check checks what a stop kept of a visit that ended so. The files always, and
+// the conversation unless it can't be read or found. The checkpoint is of the
+// conversation the stop names and says whether its last turn was cut, and the
+// exit says that work was lost exactly when some was. Only a crash is a failure.
 func (s *Sandbox) check(t *testing.T, e Ending, stopped session.Stopped) {
 	t.Helper()
 	if stopped.Exit == nil {
 		t.Fatal("the stop has no exit")
 	}
 	var conversation, file string
+	var cut bool
 	if len(stopped.Checkpoint) != 0 {
 		meta, err := checkpoint.Inspect(stopped.Checkpoint, maxBytes)
 		if err != nil || meta.ThreadID != stopped.ThreadID || meta.SHA256 != stopped.CheckpointDigest {
@@ -175,25 +183,32 @@ func (s *Sandbox) check(t *testing.T, e Ending, stopped session.Stopped) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		conversation, file = meta.ThreadID, s.text(t, files)
+		conversation, file, cut = meta.ThreadID, s.text(t, files), meta.Interrupted
 	} else if stopped.ThreadID != stopped.Launch.ThreadID && !e.First {
 		t.Errorf("names %q without a checkpoint of it", stopped.ThreadID)
 	}
 	if len(stopped.Workspace) != 0 {
 		file = s.text(t, stopped.Workspace)
 	}
+	if file != "after" {
+		t.Errorf("kept the file %q", file)
+	}
 	var lost session.Lost
 	switch {
-	case e.Open == openNone:
-		// No agent worked in it.
-	case file != "after":
-		lost = session.LostAll
-	case conversation != e.thread() || e.State == damaged || e.State == tooLarge:
+	case e.Open == openUnknown || e.State == damaged || e.State == tooLarge:
 		// What was kept under the same ID is the conversation as last saved.
 		lost = session.LostConversation
+	case conversation != e.thread():
+		t.Errorf("kept the conversation %q", conversation)
 	}
 	if stopped.Exit.Lost != lost {
 		t.Errorf("says it lost %q, but lost %q: exit %+v", stopped.Exit.Lost, lost, stopped.Exit)
+	}
+	if want := lost == "" && e.State == cutTurn; cut != want {
+		t.Errorf("its last turn is interrupted: %v", cut)
+	}
+	if want := e.Cause == harness.NativeExitSelf && e.Code != 0 || e.Cause == "" && e.Past < 0; stopped.Exit.Failed() != want {
+		t.Errorf("is a failure: %v, exit %+v", !want, stopped.Exit)
 	}
 }
 

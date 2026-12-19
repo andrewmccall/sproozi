@@ -750,14 +750,10 @@ func (p *Placement) quietSource(ctx context.Context, local retained, r registry.
 // reply, as the Docker placement treats a lost reply. The supervisor writes a
 // report for every other ending (ADR 0038). Anything else is an exit
 // (recordExit). A Claude Code container never proves its turn, so a lost
-// reply there is an exit, which keeps what the visit started from, as on
-// Docker (ADR 0011).
+// reply there is an exit, as on Docker (ADR 0011).
 //
-// A first visit that ended before any completed turn has no conversation to
-// capture (ADR 0032). A stopped container never proves a completed turn of a
-// harness such as Claude Code, so its first visit binds none and is turnless
-// too. One that bound a conversation before it exited keeps nothing of it
-// (keep).
+// A first visit that ended before any turn has no conversation to capture (ADR
+// 0032).
 func (p *Placement) ended(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) (retained, registry.Record, error) {
 	if local.Exited == nil {
 		var code int32 // the caller saw the native container end
@@ -812,11 +808,10 @@ func (p *Placement) endsWithin(ctx context.Context, r registry.Record, wait time
 // recordExit keeps what the supervisor reported when its harness ended
 // without a graceful stop, as the Docker placement does: the report in the
 // native container's last output lines, or the container's exit code when
-// there is none, with the deadline then decided by this host's clock. A
-// visit of a harness whose state proves completion binds the thread of an
-// ended turn it reported, so the stop can still checkpoint that conversation.
-// One its deadline stopped binds the thread it had open, whatever the harness
-// (ADR 0101).
+// there is none, with the deadline then decided by this host's clock. An
+// interactive visit binds the thread it had open, so the stop can still
+// checkpoint that conversation (ADR 0101). A task's binds one only when its
+// harness's state proves completion.
 func (p *Placement) recordExit(ctx context.Context, local retained, r registry.Record, code int32, logs []byte, logErr error) (retained, registry.Record, error) {
 	report := harness.NativeExitReport{Code: int(code)}
 	if logErr == nil {
@@ -832,7 +827,7 @@ func (p *Placement) recordExit(ctx context.Context, local retained, r registry.R
 	default:
 		exit.Deadline = deadline.At(local.Launch.Deadline).Passed(time.Now())
 	}
-	if (harness.ProvesCompletion(r.Harness) || exit.AtDeadline(local.Launch, time.Now())) &&
+	if (harness.ProvesCompletion(r.Harness) || local.Launch.Task == "") &&
 		report.Thread != "" && report.Thread != local.thread(r) {
 		var err error
 		if local, r, err = p.bindThread(ctx, local, r, report.Thread); err != nil {
@@ -899,11 +894,11 @@ func (p *Placement) native(pod *corev1.Pod) harness.NativeControl {
 	}
 }
 
-// unended is the turn whose missing end the capture accepts: any, at the
-// deadline, and otherwise only the one an earlier deadline interrupted, when
-// the visit started from it.
-func (p *Placement) unended(local retained, atDeadline bool) (harness.UnendedTurn, error) {
-	if atDeadline {
+// unended is the turn whose missing end the capture accepts: any, when the agent
+// of an interactive visit ended without a graceful stop, and otherwise only the
+// one interrupted in an earlier visit, when this one started from it.
+func (p *Placement) unended(local retained, cut bool) (harness.UnendedTurn, error) {
+	if cut {
 		return harness.AnyTurn, nil
 	}
 	if local.fresh() {
@@ -983,7 +978,9 @@ func (p *Placement) retain(local retained, r registry.Record, k session.Kept, di
 	return local, p.save(local, &r)
 }
 
-func (p *Placement) capture(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod, atDeadline bool) (retained, error) {
+// capture retains the stopped visit's checkpoint. cut: the agent may have ended
+// in the middle of a turn.
+func (p *Placement) capture(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod, cut bool) (retained, error) {
 	if local.OutputDigest != "" {
 		return local, nil
 	}
@@ -992,7 +989,7 @@ func (p *Placement) capture(ctx context.Context, local retained, r registry.Reco
 	if err != nil {
 		return local, err
 	}
-	unended, err := p.unended(local, atDeadline)
+	unended, err := p.unended(local, cut)
 	if err != nil {
 		return local, err
 	}
@@ -1044,11 +1041,9 @@ func captureFailure(err error) error {
 }
 
 // keep retains what the fenced visit keeps, by the rule every placement
-// shares (session.StopKeeps, ADR 0083). A turnless first visit, or a first
-// visit whose harness exited without proving a completed turn, keeps no
-// checkpoint: the session keeps the workspace it started from. A resumed
-// visit that proved nothing keeps the checkpoint it started from. An exited
-// harness whose captured state does not validate keeps the same instead of
+// shares (session.StopKeeps, ADR 0083). A turnless first visit keeps no
+// checkpoint: the session keeps the workspace it started from. An exited
+// harness whose captured state does not validate keeps less instead of
 // failing the stop on every retry (session.FallsBack), and the discard is
 // logged; every other capture failure fails the stop, and its retry captures
 // again. A resumed visit's fallback is retained before the receipt is
@@ -1057,12 +1052,12 @@ func captureFailure(err error) error {
 func (p *Placement) keep(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) (retained, error) {
 	end := session.VisitEnd{First: local.fresh(), Turnless: local.Turnless, Exited: local.Exited != nil,
 		ProvesCompletion: harness.ProvesCompletion(r.Harness), Conversation: local.thread(r) != "",
-		Deadline: local.Exited.AtDeadline(local.Launch, time.Now())}
+		Interactive: local.Launch.Task == ""}
 	kept, err := session.Keep(ctx, end, func(k session.Kept) (err error) {
 		if k == session.KeptFiles {
 			local, err = p.captureFiles(ctx, local, r, pod)
 		} else {
-			local, err = p.capture(ctx, local, r, pod, end.Deadline)
+			local, err = p.capture(ctx, local, r, pod, end.Exited && end.Interactive)
 		}
 		return err
 	}, func(next session.Kept, err error) {
@@ -1086,7 +1081,7 @@ func (p *Placement) keep(ctx context.Context, local retained, r registry.Record,
 // stands. Otherwise the visit keeps what it started from and, unless it had
 // nothing else to keep, its exit says so (Exit.Unsaved).
 func (p *Placement) keepWithoutHelper(local retained, r registry.Record) (retained, error) {
-	if local.OutputDigest != "" || local.FilesDigest != "" || local.Turnless && !local.Exited.AtDeadline(local.Launch, time.Now()) {
+	if local.OutputDigest != "" || local.FilesDigest != "" || local.Turnless && (local.Exited == nil || local.Launch.Task != "") {
 		return local, nil
 	}
 	local.Exited = local.Exited.Unsaved()
@@ -1097,8 +1092,7 @@ func (p *Placement) keepWithoutHelper(local retained, r registry.Record) (retain
 }
 
 // keepInput makes the checkpoint a resumed visit started from its output:
-// the visit's harness ended without proving a completed turn, so nothing it
-// did is kept.
+// nothing the visit did is kept.
 func (p *Placement) keepInput(local retained, r registry.Record) (retained, error) {
 	if local.OutputDigest != "" {
 		return local, nil

@@ -138,9 +138,9 @@ container as ended through `Exited` while the visit is still active, so the
 cluster executor's exit sweep, or home's exit watcher through the placement
 protocol's `exited` action, can stop it
 ([cluster executors](cluster-executors.md#noticing-an-exit)). A visit of a
-harness whose state proves completion (Codex, Copilot) binds the thread a
-report names. A Claude Code visit binds one only when its deadline stopped it. The report is a workload diagnostic,
-never a writer fence or accounting fact.
+interactive session binds the thread a report names. A task's does only when its
+harness's state proves completion (Codex, Copilot). The report is a workload
+diagnostic, never a writer fence or accounting fact.
 
 A stop whose quiesce reply was lost, of a harness whose state proves
 completion, is a graceful stop on both placements: the agent's container is
@@ -161,18 +161,16 @@ no checkpoint: the session keeps the workspace the visit started from.
 | How the visit ended | Kept | If the stopped state is refused | If the capture fails otherwise |
 | --- | --- | --- | --- |
 | Graceful stop, with a conversation | A new checkpoint | The stop fails | The stop fails |
-| Stopped at its deadline, with a conversation | A new checkpoint; its last turn may be unfinished | Its files, with the conversation it started from, if any | The stop fails |
-| Stopped at its deadline, without one | Its files, as the session's workspace | What it started from | The stop fails |
+| The agent of an interactive session ended otherwise (it quit or crashed, or its deadline passed), with a conversation | A new checkpoint; its last turn may be unfinished | Its files, with the conversation it started from, if any | The stop fails |
+| The same, without one | Its files, as the session's workspace | What it started from | The stop fails |
 | Turnless first visit | What it started from | Nothing is captured | Nothing is captured |
-| Harness exited, its state proves completion (Codex, Copilot) and it has a conversation | A new checkpoint | What it started from; the stop finishes | The stop fails |
-| Harness exited, and its state does not prove completion (Claude Code) | What it started from, even when the visit bound a conversation before it exited | Nothing is captured | Nothing is captured |
-| Harness exited before any conversation | What it started from | Nothing is captured | Nothing is captured |
+| A task's harness exited, its state proves completion (Codex, Copilot) and it has a conversation | A new checkpoint | What it started from; the stop finishes | The stop fails |
+| A task's harness exited, and its state does not prove completion (Claude Code) | What it started from, even when the visit bound a conversation before it exited | Nothing is captured | Nothing is captured |
+| A task's harness exited before any conversation | What it started from | Nothing is captured | Nothing is captured |
 | Sandbox ended, checkpoint helper included, before a capture | What it started from; the session is `failed` and says the work is lost | Nothing is captured | Nothing is captured |
 
-The two deadline rows hold for every managed harness and only for an
-interactive session whose deadline the placement's own clock confirms; a task
-keeps the other rows. The placement then asks the helper for
-`capture-interrupted` or `capture-files` instead of `capture-stopped`
+The two rows of an interactive session hold for every managed harness. The
+placement then asks the helper for `capture-interrupted` or `capture-files` instead of `capture-stopped`
 ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). An
 older helper that does not know them keeps what it kept before.
 

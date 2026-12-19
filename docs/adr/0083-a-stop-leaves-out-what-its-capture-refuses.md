@@ -84,9 +84,10 @@ that applies to (rule 2).
 | Exited, state does not prove completion | What it started from | No capture | No capture |
 | Exited, no conversation | What it started from | No capture | No capture |
 
-When an exited visit that had a conversation keeps only what it started from, the
-exit records that its work is lost (`exit.lost`), and `stop` and `status` say so.
-Added 2026-12-19: before, only the service's log did.
+Since 2026-12-19 the rows of an exited visit hold for tasks only. An interactive
+session's files and open conversation are saved however its agent ended, and its
+exit records what could not be (`exit.lost`)
+([ADR 0101](0101-a-deadline-saves-the-work-as-it-was.md)).
 
 A stop that fails is retried and captures again. "What it started from" is
 the checkpoint a resumed visit started from, or, for a first visit, no
@@ -205,8 +206,7 @@ completion, the supervisor exited 0, and its last 50 output lines, read
 through `docker logs`, hold no exit report.
 
 A Claude Code container never proves its turn (ADR 0011). A lost reply there
-is an exit, and the visit keeps only what it started from, on both
-placements.
+is an exit, on both placements.
 
 ### 4. The discard is logged
 

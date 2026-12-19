@@ -115,24 +115,14 @@ func TestEveryManagedHarnessIsSavedAtItsDeadline(t *testing.T) {
 	}
 }
 
-// Only a deadline the placement's own clock confirms reaches the capture that
-// accepts a running turn: not a sandbox that says so early, nor an agent that
-// exited by itself.
-func TestOnlyAPassedDeadlineSavesARunningTurn(t *testing.T) {
+// A graceful stop that finds its supervisor already ended still refuses a turn
+// without an end: only an agent that ended otherwise is saved in one.
+func TestAGracefulStopNeverSavesARunningTurn(t *testing.T) {
 	t.Parallel()
-	for name, report := range map[string]string{
-		"claims the deadline early": deadlineReport,
-		"exited by itself":          `{"code":0,"cause":"exited","thread":"` + interrupted.Thread + `"}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			v := newDeadlineVisit(t, harness.NativeCodex, false, report)
-			v.p.now = func() time.Time { return v.l.Deadline.Add(-10 * time.Minute) }
-			if stopped := v.stop(t); stopped.CheckpointDigest != "" || slices.Contains(v.s.Operations, "capture-interrupted") ||
-				slices.Contains(v.s.Operations, "capture-files") || stopped.Exit.Lost != session.LostAll {
-				t.Fatalf("kept %q with %v, exit %+v", stopped.CheckpointDigest, v.s.Operations, stopped.Exit)
-			}
-		})
+	v := newDeadlineVisit(t, harness.NativeCodex, false, "")
+	v.f.containers[v.i.ResourceUID].State.ExitCode = 0
+	if stopped, err := v.p.Stop(t.Context(), v.l, v.i); err == nil || !slices.Equal(v.s.Operations, []string{"capture-stopped"}) {
+		t.Fatalf("kept %q with %v", stopped.CheckpointDigest, v.s.Operations)
 	}
 }
 

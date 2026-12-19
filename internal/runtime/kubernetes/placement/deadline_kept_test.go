@@ -16,14 +16,9 @@ import (
 
 // stopAtDeadline stops a visit of kind, resumed from its sandbox's first turn
 // or a first visit, whose supervisor reported report during the next turn.
-// The stop follows the deadline only when expired.
-func stopAtDeadline(t *testing.T, s *interrupted.Sandbox, first, expired bool, report string) session.Stopped {
+func stopAtDeadline(t *testing.T, s *interrupted.Sandbox, first bool, report string) session.Stopped {
 	t.Helper()
-	past := -30 * time.Minute
-	if expired {
-		past = time.Second
-	}
-	return stopAt(t, s, first, past, report)
+	return stopAt(t, s, first, time.Second, report)
 }
 
 // stopAt stops it that long after its deadline, or before.
@@ -96,7 +91,7 @@ func TestEveryManagedHarnessIsSavedAtItsDeadline(t *testing.T) {
 		for _, first := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/first=%v", kind, first), func(t *testing.T) {
 				t.Parallel()
-				stopped := stopAtDeadline(t, interrupted.New(t, kind, fixtureInstruction), first, true, deadlineReport)
+				stopped := stopAtDeadline(t, interrupted.New(t, kind, fixtureInstruction), first, deadlineReport)
 				if !stopped.Exit.Deadline || stopped.Exit.Lost != "" || stopped.ThreadID != interrupted.Thread {
 					t.Fatalf("stopped in %q, exit %+v", stopped.ThreadID, stopped.Exit)
 				}
@@ -106,16 +101,16 @@ func TestEveryManagedHarnessIsSavedAtItsDeadline(t *testing.T) {
 	}
 }
 
-// A sandbox that says its deadline passed before it did never reaches the
-// capture that accepts a running turn: the visit keeps what it started from.
-func TestOnlyAPassedDeadlineSavesARunningTurn(t *testing.T) {
+// A graceful stop that finds its supervisor already ended still refuses a turn
+// without an end: only an agent that ended otherwise is saved in one.
+func TestAGracefulStopNeverSavesARunningTurn(t *testing.T) {
 	t.Parallel()
 	s := interrupted.New(t, harness.NativeCodex, fixtureInstruction)
-	stopped := stopAtDeadline(t, s, false, false, deadlineReport)
-	if !slices.Equal(s.Operations, []string{helperCapture}) {
-		t.Fatalf("captures %v", s.Operations)
+	p, _, l, i := reachDeadline(t, s, false, -30*time.Minute, "")
+	endNativeContainer(t, p, l)
+	if stopped, err := p.Stop(t.Context(), l, i); err == nil || !slices.Equal(s.Operations, []string{helperCapture}) {
+		t.Fatalf("kept %q with %v", stopped.CheckpointDigest, s.Operations)
 	}
-	interrupted.CheckCheckpoint(t, stopped.Checkpoint, "before", false)
 }
 
 // However an interactive visit ended, its stop finishes, what it kept agrees
@@ -157,7 +152,7 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 			if test.damaged {
 				s.Rewrite(t, "{damaged}\n{}\n")
 			}
-			stopped := stopAtDeadline(t, s, test.first, true, test.report)
+			stopped := stopAtDeadline(t, s, test.first, test.report)
 			if !stopped.Exit.Deadline || stopped.Exit.Lost != test.lost ||
 				(len(stopped.Workspace) != 0) != (test.files != "") || (len(stopped.Checkpoint) != 0) != (test.checkpoint != "") {
 				t.Fatalf("digest %q, %d files bytes, exit %+v", stopped.CheckpointDigest, len(stopped.Workspace), stopped.Exit)

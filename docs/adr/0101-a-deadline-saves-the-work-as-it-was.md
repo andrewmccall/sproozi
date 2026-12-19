@@ -1,10 +1,11 @@
-# 0101: A deadline saves every session's work as it was
+# 0101: A session's work is saved as it was, however its agent ended
 
 Status: accepted
 Date: 2026-12-19
 
 Amends [ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md), rules 1
-to 6, for an interactive session stopped at its deadline. Extends
+to 6, for an interactive session whose agent ended without a graceful stop. Amends
+[ADR 0038](0038-exited-agents-and-one-recovery-path.md) on what an exit keeps. Extends
 [ADR 0064](0064-the-supervisor-alone-stops-a-harness-at-its-deadline.md) and
 [ADR 0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md), and uses
 the time [ADR 0100](0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md)
@@ -23,6 +24,11 @@ work, resume later. A cut turn must never read as a completed one, and an
 ordinary `stop` must still wait for a running turn. The sandbox is not trusted
 to say which of the two happened.
 
+Quitting the agent had the same gaps. On the person's own machine, `/exit`,
+`/quit` or Ctrl-D is the ordinary way to leave it and loses nothing. Measured
+with the stock clients, Claude Code lost everything on `/exit`, even when idle,
+and Copilot lost everything when it was quit during a turn.
+
 ## Decision
 
 **Stop at the deadline, save afterwards.** The supervisor kills the harness at
@@ -35,19 +41,22 @@ ends. Once
 the writer is fenced, the placement captures the files as they are on disk and
 the conversation up to the interruption.
 
-**Only a deadline the trusted side confirms reaches this capture.** The
-placement needs its own clock past the launch's deadline (allowing one minute of
-skew), a session rather than a task, and an agent that ended without a graceful
-stop and did not exit by itself: its exit report says `deadline`, or says
-`terminated` or is missing, as when the host stopped a late container, and the
-clock alone decides. With the sandbox's clock behind the host's, its supervisor
-takes the host's signal for an ordinary one, so it reports the open conversation
-for `terminated` too, and for an agent that exited in a turn. Only a report that
-says so (`none`) means that there was no conversation; any other without a name
-counts as lost. Any other stop uses `capture-stopped`, which refuses a turn
-without an end. The report alone never allows the capture, because the sandbox
-could write it: with the placement's clock more than a minute behind, the visit
-keeps what any exit keeps, and `lost` says so.
+**Any end without a graceful stop is saved the same way.** It makes no
+difference whether the deadline passed, the person quit the agent, it crashed or
+its container was stopped. The placement needs a session rather than a task, its
+own proof that the agent's container has ended, and no graceful stop. It doesn't
+have to believe the sandbox about why the agent ended: the capture runs only on a
+fenced writer, applies every limit, and marks a last turn without an end as
+interrupted whatever the report says. The report only names the open
+conversation, which is validated. Only a report that says so (`none`) means that
+there was no conversation; any other without a name counts as lost. `status` still
+tells the endings apart: a crash, which is a nonzero code, leaves the session
+`failed` with its code and last output, and quitting leaves it `retained`.
+
+A graceful stop uses `capture-stopped`, which refuses a turn without an end. So
+does a task, which must prove its result: what it keeps is unchanged
+([ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md), rule 1).
+`cancel` still discards the work.
 
 **The helper marks the cut turn.** `capture-interrupted` accepts a final turn
 without an end and records it as interrupted in the conversation state and in
@@ -58,8 +67,7 @@ the checkpoint it started from; any other running turn still holds the stop.
 **What cannot be saved does not take the rest with it.** If the conversation
 does not validate, the checkpoint has the new files and the conversation as last
 saved. A visit that never had a turn keeps its files as the session's workspace.
-The exit's `lost` field says `conversation` or `all`, and `status` says so, also
-for an ordinary exit or signal that keeps only what the visit started from. Each
+The exit's `lost` field says `conversation` or `all`, and `status` says so. Each
 placement records the checkpoint, the conversation it holds and `lost` in one
 write, so they always agree and a crash cannot hide a loss.
 
@@ -81,9 +89,11 @@ fail for a managed harness without either.
 - **Interrupt the turn shortly before the deadline.** It takes time from the
   person, needs a working interrupt key in every client and dialog, and fails
   with a client that hangs.
-- **Let the supervisor say that the capture may be loose.** The supervisor runs
-  in the sandbox. A hostile one could have a running turn saved as ended by an
-  ordinary stop.
+- **Accept a cut turn only at a deadline that the placement's clock confirms.**
+  The first version did. The clock protected nothing, because the helper marks a
+  cut turn whatever the cause, and a person who quit during a turn lost it.
+- **Only tell the person that quitting loses the work.** On their own machine it
+  loses nothing.
 - **Write an end for the cut turn.** Sproozi would invent native records. The
   stock clients resume the journal as it is.
 - **Keep only the files of a cut turn.** The person would lose the prompt and
@@ -99,6 +109,8 @@ fail for a managed harness without either.
   than 5 minutes after it loses the work since the last save. The helper reads the
   wall clock, so it ends when the computer wakes.
 - A task's deadline still ends it with nothing to resume.
+- An agent that exits before its first prompt, as on an argument it rejects, also
+  has its files captured. If that capture fails, the stop fails and is repeated.
 - An older helper does not know the new commands. The placement falls back to
   `capture-stopped`, which saves a conversation whose last turn ended. A cut
   turn loses the visit's work and `status` says so; no session stays `active`.
@@ -114,12 +126,13 @@ Revisit if a harness cannot resume its own journal after a kill, or starts to
 write partial answers.
 
 Evidence: `TestEveryManagedHarnessIsSavedAtItsDeadline`,
-`TestOnlyAPassedDeadlineSavesARunningTurn` and `TestADeadlineKeepsWhatItCan`, on
+`TestAGracefulStopNeverSavesARunningTurn` and `TestADeadlineKeepsWhatItCan`, on
 both placements; `TestEveryManagedKindKeepsAnInterruptedTurn` for the format;
 and `TestStockClientsAreSavedAtTheirDeadline`, which kills the installed clients
 while idle, in a dialog, streaming, waiting, running a tool and running a "!"
 command, and resumes them.
-`TestEveryEndingIsToldAsItIs` runs every cause, conversation, state and clock over
+`TestEveryEndingIsToldAsItIs` runs every cause, an exit by the person and a crash
+among them, conversation, state and clock over
 both placements, and `TestAnUnreadableHomeIsNotNoConversation` a home that hides
 its conversation. `TestTheAgentCannotPutOffItsDeadline` fills a home with journals.
 `TestAVisitWhoseHelperEndedUnsavedEndsHonestly` covers the helper's end and
