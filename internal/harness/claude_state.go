@@ -32,10 +32,12 @@ var claudeMCPTool = regexp.MustCompile(`^mcp__[A-Za-z0-9-]{1,63}__[A-Za-z0-9_-]{
 // ClaudeBash is Claude Code's foreground shell tool.
 const ClaudeBash = "Bash"
 
+const claudeEdit = "Edit"
+
 // ClaudeTools are the built-in tools of a managed Claude Code session: the
 // ones that work in the workspace and end within the turn that called them.
 // Claude Code offers Glob and Grep only to a launch that names them.
-var ClaudeTools = []string{ClaudeBash, ClaudeSkill, "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "Agent"}
+var ClaudeTools = []string{ClaudeBash, ClaudeSkill, "Read", claudeEdit, "Write", "NotebookEdit", "Glob", "Grep", "Agent"}
 
 // ClaudeSupportedTool reports a tool a managed session offers Claude Code,
 // whose calls its lifecycle hooks pair: one of ClaudeTools, also when a

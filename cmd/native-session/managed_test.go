@@ -219,3 +219,29 @@ func mustJSON(t *testing.T, value any) string {
 	}
 	return string(data)
 }
+
+// Telemetry and error reports are off in every launch. Only a person's own
+// sign-in in an interactive session gets the separate switches, with which
+// /usage works.
+func TestClaudeTrafficSwitches(t *testing.T) {
+	const one = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
+	separate := []string{"DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1"}
+	for name, tc := range map[string]struct {
+		config config
+		all    bool
+	}{
+		"gateway key":     {config{}, true},
+		"own sign-in":     {config{SignInDirectory: "/signin"}, false},
+		"task on sign-in": {config{SignInDirectory: "/signin", Task: "work"}, true},
+	} {
+		env := claudeEnvironment(tc.config)
+		if slices.Contains(env, one) != tc.all {
+			t.Errorf("%s: %q", name, env)
+		}
+		for _, entry := range separate {
+			if slices.Contains(env, entry) == tc.all {
+				t.Errorf("%s: %q", name, env)
+			}
+		}
+	}
+}

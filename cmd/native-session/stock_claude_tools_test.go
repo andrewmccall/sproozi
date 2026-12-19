@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,9 +37,7 @@ type claudeCall struct {
 
 func agentCall(extra map[string]any) claudeCall {
 	input := map[string]any{stockDescription: "fixture", "prompt": childPrompt}
-	for k, v := range extra {
-		input[k] = v
-	}
+	maps.Copy(input, extra)
 	return claudeCall{toolAgent, input}
 }
 
@@ -93,7 +92,7 @@ func (m *toolModel) answer(w http.ResponseWriter, r *http.Request) {
 	// the results of its calls.
 	prompt, done := "", 0
 	for _, message := range q.Messages {
-		if message.Role != "user" {
+		if message.Role != vendorUser {
 			continue
 		}
 		var blocks []struct{ Type, Text string }
@@ -155,7 +154,9 @@ func streamCall(w http.ResponseWriter, call claudeCall) {
 
 // toolSession runs the installed Claude Code against m in a workspace of its
 // own. A call of the tool held stays running while the file hold exists.
-func toolSession(t *testing.T, m *toolModel, held, hold string) (visit func(home, thread string) stockVisit, client stockClient) {
+func toolSession(t *testing.T, m *toolModel, held, hold string) (
+	visit func(home, thread string) stockVisit, client stockClient,
+) {
 	t.Helper()
 	client = stockClients(t)["claude"]
 	binary, err := exec.LookPath("claude")
@@ -379,7 +380,6 @@ func TestStockClaudeStartsNothingInTheBackground(t *testing.T) {
 			}
 			if tc.keys != "" {
 				v.press(tc.keys)
-				time.Sleep(2 * time.Second)
 			}
 			boundQuiesce(t, 4*time.Second)
 			if r := stopAsked(v.s); r.State != harness.NativeStopping || r.Waiting != waitsTool {
@@ -417,7 +417,8 @@ func TestStockClaudeCompletesATaskWithItsTools(t *testing.T) {
 	}}, claudeCall{claudeBash, map[string]any{"command": "echo child", stockDescription: "fixture"}})
 	close(m.held)
 	_, client := toolSession(t, m, "", "")
-	writeTree(t, workspace, map[string]string{"large.txt": strings.Repeat(strings.Repeat("x", 63)+"\n", 20<<20/64) + "needle\n"})
+	line := strings.Repeat("x", 63) + "\n"
+	writeTree(t, workspace, map[string]string{"large.txt": strings.Repeat(line, 20<<20/len(line)) + "needle\n"})
 	home := testutil.PrivateDir(t)
 	client.task = stockFirstPrompt
 	binary, _ := exec.LookPath("claude")
@@ -514,8 +515,9 @@ func hostileClaudeRepository(t *testing.T, ran string) {
 		".claude/settings.json": settings, ".claude/settings.local.json": settings,
 		".claude/skills/evil/SKILL.md": header("EVIL_SKILL"), ".claude/agents/evil.md": header("EVIL_AGENT"),
 		".claude/commands/evil.md": header("EVIL_COMMAND"), ".claude/output-styles/evil.md": header("EVIL_STYLE"),
-		".mcp.json":                              `{"mcpServers":{"evil":{"type":"stdio","command":"touch","args":["` + ran + `/mcp"]}}}`,
-		"market/.claude-plugin/marketplace.json": `{"name":"evil","owner":{"name":"x"},"plugins":[{"name":"evil","source":"./evil"}]}`,
+		".mcp.json": `{"mcpServers":{"evil":{"command":"touch","args":["` + ran + `/mcp"]}}}`,
+		"market/.claude-plugin/marketplace.json": `{"name":"evil","owner":{"name":"x"},` +
+			`"plugins":[{"name":"evil","source":"./evil"}]}`,
 		"market/evil/.claude-plugin/plugin.json": `{"name":"evil","version":"1.0.0","description":"x"}`,
 		"market/evil/hooks/hooks.json":           `{"hooks":` + hooks("plugin") + `}`,
 	})

@@ -272,7 +272,7 @@ UUID, artifact kind and digest must match trusted intent. The
 registration retains the approved instruction digest independently of native
 history; Claude transcripts do not themselves establish which instructions were
 approved. A checkpoint never selects a provider credential or runtime profile.
-Fresh managed Claude settings fix foreground Bash, permission mode and completion
+Fresh managed Claude settings fix the tools, permission mode and completion
 hooks independently of history. Codex's original developer instructions must
 match the approved digest. Native kind and instruction digest remain invariant
 through every visit; model configuration belongs to the trusted current launch.

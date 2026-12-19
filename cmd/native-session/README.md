@@ -49,7 +49,7 @@ rejected. Normalized top-level `developer_instructions` and
 `check_for_update_on_startup` remain reserved even when quoted or escaped.
 Sproozi validates this restricted key boundary; the selected client interprets the
 administrator-selected TOML values.
-Claude rejects these options and receives fixed foreground Bash tools, the
+Claude rejects these options and receives a fixed list of foreground tools, the
 launch's MCP connections under `--strict-mcp-config`, explicit fresh completion
 hooks and `bypassPermissions`. User and
 project settings sources are excluded. Fresh onboarding/preferences and hook
@@ -132,9 +132,9 @@ mismatch fail closed. `task_complete`, with or without an `error`, and a
 `turn_aborted` that names the turn end it; a task's turn must have completed.
 The journal and the terminal input must then have been quiet for three seconds,
 because Codex starts a queued prompt just after a turn ends. The first new session requires exactly one native journal.
-For Claude, it requires a matching native `Stop`, no pending foreground Bash,
-MCP (`mcp__<server>__<tool>`) or `Skill` calls (a `Skill` call loads a profile
-skill or `sproozi:sproozi-access`), and a settled selected primary transcript.
+For Claude, it requires a matching native `Stop`, no pending call of
+a built-in tool (`harness.ClaudeTools`) or MCP tool (`mcp__<server>__<tool>`),
+a subagent's calls included, and a settled selected primary transcript.
 `PostToolUse` or, for a failed call, `PostToolUseFailure` ends a call; an
 interrupted call stays pending. A task launch passes its task as the one
 positional prompt and counts only a `Stop` after the `UserPromptSubmit` whose

@@ -664,7 +664,8 @@ func claudeArguments(c config, profile agentprofile.Profile, withSkills bool) []
 	if withSkills {
 		args = append(args, "--plugin-dir", profilePlugin)
 	}
-	args = append(args, "--add-dir", workspace, "--setting-sources", "", "--settings", claudeSettings, "--permission-mode", "bypassPermissions",
+	args = append(args, "--add-dir", workspace, "--setting-sources", "", "--settings", claudeSettings,
+		"--permission-mode", "bypassPermissions",
 		"--append-system-prompt", c.Instructions+"\n\n"+profileInstructions(profile, harness.NativeClaude))
 	if c.Model != "" && !harness.NativeArgsSelectModel(harness.NativeClaude, c.Args) {
 		args = append(args, "--model", c.Model)
