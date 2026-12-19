@@ -34,7 +34,10 @@ const (
 	// vendorUser is the type and role of a prompt from the phone.
 	vendorUser    = "user"
 	vendorSession = "01StockRemoteFixture"
-	vendorLink    = "https://claude.ai/code/session_" + vendorSession
+	vendorAccount = "22222222-2222-4222-8222-222222222222"
+	// vendorWithheld is in the client's notice instead of earlier messages.
+	vendorWithheld = "may be from a different account or organization"
+	vendorLink     = "https://claude.ai/code/session_" + vendorSession
 	// vendorToken is an invented sign-in; it reaches only vendorFixture.
 	vendorToken = "sk-ant-oat01-fixture"
 	vendorName  = "fixture-repository 0a7c5e1e"
@@ -59,6 +62,15 @@ type vendorFixture struct {
 	streams atomic.Int32
 	events  chan string
 	release chan struct{}
+	// account is who is signed in, organization their organisation.
+	account, organization string
+	// sent holds every event of the remote session from the phone, which the
+	// vendor sends again to a client that connects to it again.
+	sent []string
+	// continued counts the requests to open the remote session again, and
+	// told holds the events that the client sent the vendor.
+	continued int
+	told      []string
 	// silent leaves the request for the account's profile without an answer.
 	silent atomic.Bool
 	// login is the next visit's login sync; nil starts it without a store.
@@ -92,7 +104,9 @@ func (v *vendorFixture) phone(text string) {
 		"payload": map[string]any{"type": vendorUser, "uuid": id, "session_id": "cse_" + vendorSession,
 			"client_platform": "ios", "parent_tool_use_id": nil,
 			stockMessage: map[string]any{"role": vendorUser, "content": text}}})
-	v.events <- "event: client_event\nid: 1\ndata: " + string(data) + "\n\n"
+	event := "event: client_event\nid: 1\ndata: " + string(data) + "\n\n"
+	v.note(&v.sent, event)
+	v.events <- event
 }
 
 func (v *vendorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -102,8 +116,10 @@ func (v *vendorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(value)
 	}
-	account := "22222222-2222-4222-8222-222222222222"
-	organization := "33333333-3333-4333-8333-333333333333"
+	account, organization := v.account, v.organization
+	if account == "" {
+		account, organization = vendorAccount, "33333333-3333-4333-8333-333333333333"
+	}
 	path := r.URL.Path
 	switch {
 	case path == "/v1/messages":
@@ -140,6 +156,14 @@ func (v *vendorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"api_base_url": "https://api.anthropic.com", "worker_epoch": "1"})
 	case strings.HasSuffix(path, "/worker/events/stream"):
 		v.stream(w, r)
+	case strings.HasSuffix(path, "/unarchive"):
+		v.mu.Lock()
+		v.continued++
+		v.mu.Unlock()
+		answer(200, map[string]any{})
+	case strings.HasSuffix(path, "/worker/events"):
+		v.note(&v.told, string(body))
+		answer(200, map[string]any{})
 	case strings.HasPrefix(path, "/v1/code/sessions/"), strings.HasPrefix(path, "/v1/sessions/"):
 		answer(200, map[string]any{"ok": true, "worker": map[string]any{"external_metadata": map[string]any{}},
 			"data": []any{}, "session": map[string]any{"id": "cse_" + vendorSession, "status": "active"}})
@@ -152,6 +176,9 @@ func (v *vendorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (v *vendorFixture) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	control := http.NewResponseController(w)
+	v.mu.Lock()
+	_, _ = io.WriteString(w, strings.Join(v.sent, ""))
+	v.mu.Unlock()
 	_ = control.Flush()
 	v.streams.Add(1)
 	for {
@@ -598,6 +625,92 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 			t.Fatal("a session that is off reached the vendor")
 		}
 	})
+}
+
+// A resumed conversation continues its remote session, which already has the
+// earlier messages. One that had none sends them, and one that another account
+// resumes sends none of them.
+func TestStockClaudeRemoteControlAfterAResume(t *testing.T) {
+	stockClients(t)
+	if _, err := os.Stat("/usr/local/bin/native-session"); err != nil {
+		t.Skip("no native-session for the launch's hooks: run in the agent image")
+	}
+	resume := func(t *testing.T, v *vendorFixture, state harness.ConversationState) stockVisit {
+		t.Helper()
+		home := testutil.PrivateDir(t)
+		if err := state.Restore(home, workspace, 8<<20); err != nil {
+			t.Fatal(err)
+		}
+		visit := remoteVisit(t, v, home, state.Thread(), true)
+		waitQuiet(t, visit.s.native)
+		v.on.Store(true)
+		visit.awaitRemote(t, harness.RemoteOn)
+		waitQuiet(t, visit.s.native)
+		return visit
+	}
+	told := func(v *vendorFixture) string {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return strings.Join(v.told, "\n")
+	}
+	talk := func(t *testing.T, visit stockVisit) {
+		t.Helper()
+		visit.press(draftPrompt)
+		waitQuiet(t, visit.s.native)
+		visit.press("\r")
+		eventually(t, "the turn", func() bool { return completedTurns(visit.home) == 1 })
+		waitQuiet(t, visit.s.native)
+	}
+
+	t.Run("the same account", func(t *testing.T) {
+		v, visit := startRemote(t, true)
+		talk(t, visit)
+		visit.awaitRemote(t, harness.RemoteOn)
+		eventually(t, "the earlier messages", func() bool { return strings.Contains(told(v), draftPrompt) })
+		eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
+		v.phone(phonePrompt)
+		eventually(t, "the phone's turn", func() bool { return completedTurns(visit.home) == 2 })
+		for range 2 {
+			// The gateway refuses first, so the remote session isn't archived.
+			v.on.Store(false)
+			state := stoppedRemote(t, visit)
+			streams := v.streams.Load()
+			visit = resume(t, v, state)
+			eventually(t, "the next event stream", func() bool { return v.streams.Load() > streams })
+			waitQuiet(t, visit.s.native)
+		}
+		if len(v.titles) != 1 || v.continued != 2 {
+			t.Fatalf("created %q and continued %d times", v.titles, v.continued)
+		}
+		if strings.Contains(told(v), vendorWithheld) {
+			t.Fatal("the client withheld the earlier messages")
+		}
+		if v.asked(phonePrompt) != 1 || completedTurns(visit.home) != 2 {
+			t.Fatalf("a resume ran the phone's prompt again: %q", v.prompts)
+		}
+		v.on.Store(false)
+	})
+
+	for name, other := range map[string]bool{"first switched on after it": false, "another account": true} {
+		t.Run(name, func(t *testing.T) {
+			v, visit := startRemote(t, true)
+			talk(t, visit)
+			v.on.Store(false)
+			state := stoppedRemote(t, visit)
+			if other {
+				v.account = "44444444-4444-4444-8444-444444444444"
+				v.organization = "55555555-5555-4555-8555-555555555555"
+			}
+			resume(t, v, state)
+			eventually(t, "the client's events", func() bool {
+				return strings.Contains(told(v), draftPrompt) || strings.Contains(told(v), vendorWithheld)
+			})
+			if sent := strings.Contains(told(v), draftPrompt); sent == other {
+				t.Fatalf("earlier messages sent: %t", sent)
+			}
+			v.on.Store(false)
+		})
+	}
 }
 
 // A session that starts with a login stored by another one has the account's

@@ -69,7 +69,11 @@ var claudeRemoteRoutes = []RemoteRoute{
 		Methods: []string{http.MethodGet}, Stream: true},
 	{Path: regexp.MustCompile(`^/v1/code/sessions/` + claudeRemoteSession + `/worker/(events|events/delivery|heartbeat)$`),
 		Methods: []string{http.MethodPost}},
-	{Path: regexp.MustCompile(`^/v1/sessions/` + claudeRemoteSession + `/archive$`), Methods: []string{http.MethodPost}},
+	// Switching off archives the remote session. A resumed conversation
+	// unarchives its own to continue it; refused, the client starts another
+	// without the earlier messages.
+	{Path: regexp.MustCompile(`^/v1/sessions/` + claudeRemoteSession + `/(archive|unarchive)$`),
+		Methods: []string{http.MethodPost}},
 }
 
 // RemoteControl serves a vendor's remote-control requests beside its model

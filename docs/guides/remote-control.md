@@ -55,10 +55,23 @@ stashed` instead, press Ctrl-S to bring it back.
 sproozi remote 3f2b --off
 ```
 
-The command gives the agent two seconds to disconnect. The gateway then refuses the agent's remote-control requests. The session keeps
-running. Stopping the session also switches it off. A session that you resume
-or move starts with it off; use `sproozi resume ID --remote` or
-`sproozi remote ID`.
+The command gives the agent two seconds to disconnect. The gateway then
+refuses the agent's remote-control requests. The session keeps running.
+Stopping the session also switches it off.
+
+## Resume with it
+
+A session that you resume or move starts with it off. Use
+`sproozi resume ID --remote` or `sproozi remote ID`.
+
+Claude Code continues the same entry in the app's list when the same account
+is signed in. After `--off` it makes a new entry, with the earlier messages.
+
+If the app says that earlier messages aren't shown because they may be from a
+different account, Claude Code couldn't continue the entry or the account
+differs. The messages are still in the session. If the account is the same,
+`sproozi remote ID --off` and then `sproozi remote ID` sends them to a new
+entry.
 
 ## What to know
 

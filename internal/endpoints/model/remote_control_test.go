@@ -31,7 +31,7 @@ var remoteRequests = []string{
 	"POST " + remoteSession + "/bridge", "GET " + remoteWorker, "PUT " + remoteWorker,
 	"GET " + remoteWorker + "/events/stream?from_sequence_num=7", "POST " + remoteWorker + "/events",
 	"POST " + remoteWorker + "/events/delivery", "POST " + remoteWorker + "/heartbeat",
-	"POST /v1/sessions/session_01Fixture/archive",
+	"POST /v1/sessions/session_01Fixture/archive", "POST /v1/sessions/session_01Fixture/unarchive",
 }
 
 // remoteGateway serves the Anthropic model route as the gateway composes it.

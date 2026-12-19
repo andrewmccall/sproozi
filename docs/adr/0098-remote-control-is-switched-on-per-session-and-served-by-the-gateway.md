@@ -62,6 +62,15 @@ word remote for it. The constraints are:
 - **A resumed or moved session starts with it off.** The new visit is a new
   grant, perhaps on a machine whose administrator doesn't offer it. `resume
   --remote` or `sproozi remote ID` switches it on again.
+- **A resumed conversation continues its remote session.** The vendor's list
+  keeps one entry. Claude Code saves its remote session and account with the
+  conversation. It asks the vendor to open that session again when the same
+  account is signed in, and the gateway serves that request. If it is refused,
+  Claude Code starts a new entry and withholds the earlier messages. A stop
+  closes the gateway first, so it doesn't archive the remote session; the
+  vendor shows it as disconnected. `--off` does archive it, and switching on
+  again makes a new entry. Sproozi never writes or changes the saved account:
+  under another account Claude Code withholds the earlier messages, rightly.
 - **Links are checked.** The sandbox reports the link, so each registry entry
   has the exact form of its vendor's address. The placement and the command
   refuse any other. A failure is one of a fixed list of reasons, which the
@@ -107,6 +116,9 @@ supervisor. Guard tests require all three together.
 - A sandbox can make the recorded requests itself while the switch is on, and
   so talk to the remote-control service in its own words. The sign-in already
   gives it a channel to the same vendor through the model API.
+- When Claude Code opens a remote session again, it asks for that session's
+  events from the start. It skips a prompt that its conversation already has,
+  and it tells the vendor about each prompt that it has handled.
 - The supervisor depends on words in the harness's terminal, such as Claude
   Code's menu. A new client version can change them. Then switching on fails
   with a reason and the session keeps running. `TestStockClaudeRemoteControl`
