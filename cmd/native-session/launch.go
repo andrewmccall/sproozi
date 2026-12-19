@@ -255,6 +255,10 @@ const codexNoDaemonFlag = "--no-daemon"
 // codexInlineFlag keeps Codex's output in the terminal's scrollback.
 const codexInlineFlag = "--no-alt-screen"
 
+// codexFullAccess leaves Codex the sandbox's limits alone, without asking.
+var codexFullAccess = []string{codexConfigFlag, `sandbox_mode="danger-full-access"`,
+	codexConfigFlag, `approval_policy="never"`}
+
 func codexArguments(c config, id string) []string {
 	encoded, _ := json.Marshal(c.Instructions)
 	const permissionFlag, sandboxFlag = "--ask-for-approval", "--sandbox"
@@ -263,8 +267,12 @@ func codexArguments(c config, id string) []string {
 	if c.RemoteName != "" {
 		// Codex refuses the two permission flags with --remote. Without the
 		// settings, the terminal asks the app server for its own defaults.
-		args = []string{"--remote", "unix://" + codexSocket(), codexInlineFlag, "--cd", workspace,
-			codexConfigFlag, `sandbox_mode="danger-full-access"`, codexConfigFlag, `approval_policy="never"`}
+		// Codex refuses them too when it resumes a conversation, which has the
+		// app server's.
+		args = []string{"--remote", "unix://" + codexSocket(), codexInlineFlag, "--cd", workspace}
+		if id == "" {
+			args = append(args, codexFullAccess...)
+		}
 	}
 	args = append(args, "-c", "developer_instructions="+string(encoded),
 		"-c", "check_for_update_on_startup=false",

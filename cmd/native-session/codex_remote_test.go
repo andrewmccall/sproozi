@@ -43,6 +43,18 @@ func TestCodexLaunchedForRemoteControlRunsAnAppServer(t *testing.T) {
 	if terminal[0] != "--remote" || !strings.HasSuffix(strings.Join(terminal, " "), "--search resume thread") {
 		t.Errorf("terminal: %q", terminal)
 	}
+	// Codex refuses the permissions from a terminal that resumes. A new
+	// conversation's would otherwise take the app server's, which a phone's has.
+	for id, given := range map[string]bool{"": true, "thread": false} {
+		args := codexArguments(c, id)
+		if slices.Contains(args, `sandbox_mode="danger-full-access"`) != given ||
+			slices.Contains(args, `approval_policy="never"`) != given {
+			t.Errorf("the terminal's permissions, resuming %q: %q", id, args)
+		}
+		if !slices.Equal(codexServerArguments(args), codexServerArguments(terminal)) {
+			t.Errorf("the app server's arguments depend on what the terminal opens: %q", codexServerArguments(args))
+		}
+	}
 	var settings []string
 	server := codexServerArguments(terminal)
 	for i, arg := range server {
@@ -50,7 +62,8 @@ func TestCodexLaunchedForRemoteControlRunsAnAppServer(t *testing.T) {
 			settings = append(settings, server[i+1])
 		}
 	}
-	want := []string{`sandbox_mode="danger-full-access"`, `approval_policy="never"`, `developer_instructions="be brief"`, "check_for_update_on_startup=false",
+	want := []string{`sandbox_mode="danger-full-access"`, `approval_policy="never"`,
+		`developer_instructions="be brief"`, "check_for_update_on_startup=false",
 		"features.omit_skill_descriptions=false", `a="resume"`, `model="gpt-fixture"`, "features.one=true",
 		"features.two=false",
 		"b=3", "c=4", "features.respect_system_proxy=true"}

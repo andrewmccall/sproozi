@@ -8,6 +8,7 @@ import (
 	"net"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,7 +49,11 @@ func codexServerArguments(args []string) []string {
 	// By default Codex's WebSocket client refuses a proxy with an https
 	// address, which Docker's gateway has. With this setting it resolves the
 	// proxy variables itself and accepts one.
-	return append(append([]string{"app-server", "--listen", "unix://" + codexSocket()}, codexSettings(args)...),
+	settings := codexSettings(args)
+	if !slices.Contains(settings, codexFullAccess[1]) {
+		settings = append(slices.Clone(codexFullAccess), settings...)
+	}
+	return append(append([]string{"app-server", "--listen", "unix://" + codexSocket()}, settings...),
 		codexConfigFlag, "features.respect_system_proxy=true")
 }
 

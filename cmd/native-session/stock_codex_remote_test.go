@@ -561,6 +561,8 @@ func TestStockCodexIsControlledFromAPhone(t *testing.T) {
 		t.Fatalf("the resumed conversation is %s, want %s", again, thread)
 	}
 	v.expectOneDevice(t, store)
+	second.submit(t, "TERMINAL_SEVEN")
+	second.awaitTurns(t, strings.TrimSpace(strings.Repeat("completed ", 7)))
 
 	// One that the phone starts has the same permissions.
 	started, err := v.phone.call("thread/start", map[string]any{"cwd": workspace})
@@ -573,10 +575,10 @@ func TestStockCodexIsControlledFromAPhone(t *testing.T) {
 		t.Fatalf("the phone started %.200s %v", started, err)
 	}
 	if _, err = v.phone.call("turn/start", map[string]any{codexThreadID: other.Thread.ID,
-		"input": []any{map[string]any{"type": "text", "text": "PHONE_SEVEN"}}}); err != nil {
+		"input": []any{map[string]any{"type": "text", "text": "PHONE_EIGHT"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if !testutil.Eventually(20*time.Second, func() bool { return v.asked("PHONE_SEVEN") }) {
+	if !testutil.Eventually(20*time.Second, func() bool { return v.asked("PHONE_EIGHT") }) {
 		t.Fatal("the new conversation reached no model")
 	}
 	expectFullAccess(t, 2)
