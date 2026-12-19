@@ -54,7 +54,7 @@ spec:
             type: RuntimeDefault
         env:
         - name: SPROOZI_MODEL
-          value: claude-sonnet-4-5-20250929
+          value: claude-sonnet-5-5
         terminationMessagePath: /dev/termination-log
         terminationMessagePolicy: File
       securityContext:

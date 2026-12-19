@@ -542,9 +542,12 @@ func validateClaudeAttachment(row claudeRecord) error {
 	}
 	switch row.Attachment.Type {
 	// skill_listing appears once any plugin skill is loaded, as the Sproozi
-	// integration always loads one.
+	// integration always loads one. deferred_tools_delta tells newer models,
+	// such as Claude Sonnet 5.5, which MCP servers are still connecting and
+	// which tools came or went; deferred_tools_record keeps those tools'
+	// definitions.
 	case "environment", "model", "total_tokens_reminder", "session_context", "date", "remote_session_change", "prompt_snapshot",
-		"skill_listing", "queued_command":
+		"skill_listing", "queued_command", "deferred_tools_delta", "deferred_tools_record":
 		return nil
 	default:
 		return errors.New("unsupported Claude context attachment")
