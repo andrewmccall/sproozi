@@ -137,3 +137,18 @@ func TestStopWithoutRoomSavesOnceThereIs(t *testing.T) {
 		t.Fatalf("stop with room: digest %q exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
 	}
 }
+
+// A session that grew in a cluster with a higher limit is refused here for good,
+// naming the setting, so its move ends with the work kept.
+func TestPrepareRefusesACheckpointOverTheLimitByName(t *testing.T) {
+	t.Parallel()
+	data := fixtureArtifact(t)
+	small := fixtureConfig()
+	small.MaxCheckpointBytes = int64(len(data)) - 1
+	f := newFakeDocker()
+	p := openFixtureWith(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f}, small)
+	_, err := p.Prepare(t.Context(), fixtureLaunch(t, data), data)
+	if !errors.Is(err, session.ErrStartRefused) || !strings.Contains(err.Error(), "local.maxCheckpointBytes") {
+		t.Fatalf("prepare: %v", err)
+	}
+}

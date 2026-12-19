@@ -17,6 +17,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/testutil"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
@@ -31,6 +32,15 @@ type workSourceFixture struct {
 	denyClaim bool
 	// refuseClaim, when set, is the source's answer to every claim.
 	refuseClaim error
+	sized       bool
+}
+
+// Info answers as an older executor, without a size, until sized is set.
+func (f *workSourceFixture) Info(context.Context, string) (work.View, error) {
+	if !f.sized {
+		return work.View{}, nil
+	}
+	return work.View{CheckpointInfo: &checkpoint.Metadata{Bytes: len(f.export.Checkpoint)}}, nil
 }
 
 func (f *workSourceFixture) BeginExport(_ context.Context, id, operation string) (work.Export, error) {
