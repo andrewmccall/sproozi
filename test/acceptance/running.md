@@ -318,6 +318,8 @@ for recovery instead of losing the newest credential.
 
 `make verify-local-onboarding` builds the native image with the release bake
 recipe, unless `python3 hack/verify/local-onboarding.py --image ID` names one.
+Only with `--next-image ID`, a second native image, does it also prove the image
+change: refused while stopped sessions remain, then applied to a new session.
 It uses an isolated `HOME`, a short private root under `/tmp` and the
 deterministic providers from the
 [session movement fixtures](../../hack/verify/session-mobility/README.md) on

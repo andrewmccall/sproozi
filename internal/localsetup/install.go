@@ -11,9 +11,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -164,6 +164,10 @@ type installer struct {
 	// credential records that this run stored a provider credential or CA
 	// bundle, which a running home daemon reads only at startup.
 	credential bool
+	// restart records that this run stopped a running service, or that it
+	// still runs with another image, so it must start again even when setup
+	// was asked not to start one.
+	restart bool
 	// providerCA is the CA bundle this run stored for the selected harness.
 	providerCA string
 }
@@ -219,30 +223,6 @@ func (i *installer) findDocker(ctx context.Context) error {
 	i.docker, i.inst.Docker = docker, &docker
 	i.step("Docker engine at %s runs Linux containers", docker.Socket)
 	return i.save("docker")
-}
-
-func (i *installer) prepareImage(ctx context.Context) error {
-	requested := i.o.Image.Reference != "" || i.o.Image.BuildSource != ""
-	// Repeating setup with the recorded image is not a change.
-	if recorded := i.inst.Image; recorded != nil && i.o.Image.BuildSource == "" &&
-		(i.o.Image.Reference == recorded.Reference || i.o.Image.Reference == recorded.ID) {
-		requested = false
-	}
-	if i.inst.Image == nil || requested || VerifyImage(ctx, i.docker, *i.inst.Image) != nil {
-		if i.inst.Image != nil && requested && placementExists(i.l) {
-			return fail("image", errors.New("changing the native image of an installation with retained sessions is not supported yet"),
-				"finish or cancel sessions, then move the state directory aside")
-		}
-		request := i.o.Image
-		request.Progress = i.o.Progress
-		image, err := ResolveImage(ctx, i.docker, i.inst.ID, request)
-		if err != nil {
-			return err
-		}
-		i.inst.Image = &image
-	}
-	i.step("Native image %s (%s)", i.inst.Image.ID, i.inst.Image.Source)
-	return i.save("image")
 }
 
 func (i *installer) prepareNetwork(ctx context.Context) error {
@@ -544,11 +524,11 @@ func (i *installer) serve(ctx context.Context) (Result, error) {
 	l, inst := i.l, i.inst
 	result := Result{Root: l.Root, Config: l.Config(), Profile: l.Profile(), Installation: inst.ID, Image: *inst.Image,
 		Network: *inst.Network, Endpoint: *inst.Endpoint, Harnesses: inst.Harnesses}
-	if !i.o.StartService {
+	if !i.o.StartService && !i.restart {
 		result.Service = ServiceState(ctx, l, i.config)
 		return result, nil
 	}
-	if i.changed || i.credential {
+	if i.changed || i.credential || i.restart {
 		restarted, err := RestartIdle(ctx, l, i.config, i.o.Executable)
 		if _, ok := errors.AsType[*SessionsActiveError](err); ok {
 			// Setup is saved; the running service adopts it after a restart,
@@ -565,7 +545,7 @@ func (i *installer) serve(ctx context.Context) (Result, error) {
 		}
 	}
 	var err error
-	if result.Service, err = StartService(ctx, l, i.config, i.o.Executable, 2*time.Minute); err != nil {
+	if result.Service, err = StartService(ctx, l, i.config, i.o.Executable, startTimeout); err != nil {
 		return result, err
 	}
 	i.step("The service is running; log %s", l.ServiceLog())
@@ -619,12 +599,6 @@ func freePort(start uint16, inst Installation) (uint16, error) {
 		}
 	}
 	return 0, fail("network", fmt.Errorf("no free gateway port near %d", start), "free a port or pass --port")
-}
-
-// placementExists reports retained local placement state.
-func placementExists(l Layout) bool {
-	_, err := os.Stat(filepath.Join(l.State(), "docker", "config.json"))
-	return err == nil
 }
 
 // Default local limits, from the onboarding proposal's starter values. The
@@ -704,27 +678,41 @@ func readExistingConfig(l Layout) (home.Config, bool, error) {
 	return c, true, nil
 }
 
-// mergeConfig keeps every user-tunable value in an existing configuration.
-// Setup only adds missing harnesses. Fields that bind retained placement
-// records must still match the installation; setup never rewrites them.
 // previousModelAllowance is the model budget setup wrote before sessions
 // could run without one.
 var previousModelAllowance = session.Allowance{Units: session.Limit{Bounded: true, Value: 200000}}
 
+// pinnedSettings are the settings setup fixes when it first writes the
+// configuration, by name. Only changeImage changes any of them, the images.
+func pinnedSettings(c home.Config) [][2]string {
+	return [][2]string{{"directory", c.Directory}, {"local.harness", string(c.Local.Harness)}, {"local.name", c.Local.Name},
+		{"local.nativeImageID", c.Local.NativeImageID}, {"local.helperImageID", c.Local.HelperImageID},
+		{"local.anchorImageID", c.Local.AnchorImageID}, {"local.networkName", c.Local.NetworkName},
+		{"local.gatewayIPv4", c.Local.GatewayIPv4}, {"local.gatewayPort", fmt.Sprint(c.Local.GatewayPort)},
+		{"gateway.pkiDirectory", c.Gateway.PKIDirectory}}
+}
+
+// mergeConfig keeps every user-tunable value in an existing configuration.
+// Setup only adds missing harnesses. Fields that bind retained placement
+// records must still match the installation; mergeConfig never rewrites them.
 func mergeConfig(existing, rendered home.Config) (home.Config, bool, error) {
-	pinned := func(c home.Config) []any {
-		return []any{c.Directory, c.Local.Harness, c.Local.Name, c.Local.NativeImageID, c.Local.HelperImageID,
-			c.Local.AnchorImageID, c.Local.NetworkName, c.Local.GatewayIPv4, c.Local.GatewayPort, c.Gateway.PKIDirectory}
-	}
 	// The existing approved instructions are kept; only an explicit
 	// different request conflicts with them.
 	if rendered.Local.Instructions != DefaultInstructions && rendered.Local.Instructions != existing.Local.Instructions {
 		return existing, false, fail("config", errors.New("the installation already has different approved instructions"),
 			"edit them in the configuration before the first session, or omit --instructions-file")
 	}
-	if !reflect.DeepEqual(pinned(existing), pinned(rendered)) {
-		return existing, false, fail("config", errors.New("the existing configuration's placement differs from this installation"),
-			"run sproozi doctor; changing images, network or gateway address needs a drained migration")
+	var differ []string
+	recorded := pinnedSettings(rendered)
+	for index, setting := range pinnedSettings(existing) {
+		if setting != recorded[index] {
+			differ = append(differ, fmt.Sprintf("%s is %s, not %s", setting[0], setting[1], recorded[index][1]))
+		}
+	}
+	if len(differ) != 0 {
+		return existing, false, fail("config", fmt.Errorf("the configuration does not match this installation: %s",
+			strings.Join(differ, "; ")), "set them back; an installation keeps its network and gateway address, so for "+
+			"others set up another installation with --root PATH")
 	}
 	changed := false
 	if existing.Gateway.MCPAuthority == "" {

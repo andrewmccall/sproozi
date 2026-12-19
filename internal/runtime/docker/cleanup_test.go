@@ -227,6 +227,34 @@ func TestCancelledPreparationRemovesCreatedResources(t *testing.T) {
 	}
 }
 
+// A removed visit still gives its stop evidence after the settings changed,
+// as a certificate rotation that waits for the visit needs.
+func TestRemovedVisitAnswersAfterASettingsChange(t *testing.T) {
+	t.Parallel()
+	f := newFakeDocker()
+	a := &fakeAuthority{engine: f}
+	dir := testutil.PrivateDir(t)
+	p := openFixture(t, dir, f, a)
+	data := fixtureArtifact(t)
+	l := fixtureLaunch(t, data)
+	if _, err := p.Prepare(t.Context(), l, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AbortPreparation(t.Context(), l); err != nil {
+		t.Fatal(err)
+	}
+	assertReleased(t, p, f, l)
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	changed := fixtureConfig()
+	changed.NativeImageID = "sha256:" + strings.Repeat("d", 64)
+	p = openFixtureWith(t, dir, f, a, changed)
+	if fenced, err := p.Fenced(l); err != nil || !fenced {
+		t.Fatalf("stop evidence after the image changed: %v %v", fenced, err)
+	}
+}
+
 func assertReleasedPreparation(t *testing.T, p *Placement, f *fakeDocker, l session.Launch) {
 	t.Helper()
 	if len(f.containers) != 0 || len(f.volumes) != 0 {

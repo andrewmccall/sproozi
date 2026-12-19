@@ -79,12 +79,12 @@ certificate authority, credentials and configuration.
 | --- | --- |
 | Questions | Before any step, when standard input and standard error are terminals and `--json` is not given: without `--harness`, asks which agent to set up; without `--sign-in`, `--token`, `--chatgpt`, `--credential-file` or `--credential-stdin`, asks how it signs in, offering first to keep an agent's current choice. Enter picks the first choice; Ctrl-C ends setup before it changes anything. Without a terminal, a missing `--harness` means `codex`. |
 | Docker | Uses `docker` from `PATH` and the current context's local Unix socket. Remote TCP engines are rejected. The engine must run Linux containers. |
-| Image | Reuses the recorded image when `--image` names it again. Otherwise pulls the native image digest built into the CLI release, or uses `--image REPOSITORY@sha256:DIGEST` or a local `sha256:` content ID, or builds with `--build SOURCE_DIRECTORY`. The image must report helper contract `1`. |
+| Image | Reuses the recorded image, unless `--image` or `--build` asks for another or an upgraded CLI release has another; see [Change the agent image](#change-the-agent-image). The first run pulls the native image digest built into the CLI release, or uses `--image REPOSITORY@sha256:DIGEST` or a local `sha256:` content ID, or builds with `--build SOURCE_DIRECTORY`. The image must report helper contract `1`. |
 | Network | Creates or reuses the bridge network `sproozi-ID`, labelled `sproozi.com/installation=ID`. Docker chooses a subnet that does not overlap its other networks. A same-named network that this installation does not own is rejected. |
 | Gateway address | Serves a one-time value from the host and fetches it from a container on the network. It tries, in order: host loopback reached through the engine's host name, the bridge gateway address, then each of those on all interfaces. The first address that works is recorded. |
 | Credentials | With `--sign-in`, stores no key: the harness signs in to its own provider account in its first session. Otherwise stores the provider key from a hidden prompt, `--credential-file` or `--credential-stdin`; Ctrl-C at the prompt ends setup without saving a key. With `--provider-ca-file`, copies that PEM bundle to `credentials/PROVIDER-ca.pem` and points the harness's gateway at the copy; a later run with the flag replaces it. It lists the provider's models to check a new key before storing it, unless `--skip-credential-check` is given, so a key the provider refuses leaves the stored one in place. |
 | Certificates | Creates the certificate authority and a serving leaf covering the gateway address and the enabled provider authorities. |
-| Configuration | Writes `config.json`. On a later run it adds a new harness and keeps every other value. It refuses when the existing configuration's image, network, gateway address or approved instructions differ from the installation. |
+| Configuration | Writes `config.json`. On a later run it adds a new harness and keeps every other value. It refuses, naming each setting, when the existing configuration's network, gateway address or another setting that setup fixed differs from the installation, or when `--instructions-file` holds other approved instructions than the saved ones. |
 | Service | Starts `sproozi service run` detached from the terminal. After a configuration or credential change it restarts the service only when no session is running; otherwise it saves the change, skips the readiness check and prints `Saved. N session(s) are running, so the service keeps its previous settings; ...`, naming `sproozi service stop --leave-running` and `sproozi service start` to apply them, and exits 0. |
 | Readiness | For each harness, starts a network anchor and a restricted worker on the network and verifies the gateway's TLS identity. It then confirms the worker cannot reach a public address, either provider directly, another gateway port, cloud metadata, direct DNS or IPv6. |
 
@@ -123,9 +123,48 @@ A session without a model limit can't move to a Kubernetes cluster, whose
 ceilings need one. When a workspace exceeds the
 limit, `run` names the size and `local.maxCheckpointBytes`.
 
-The image, network, gateway address and approved instructions bind retained
-sessions. Changing them in place is not supported; setup and
-`sproozi images prepare` refuse while local session state exists.
+An installation keeps its network and gateway address; for others, set up
+another installation with `--root PATH`. Setup keeps the approved instructions of
+the first run. The agent image can change, as follows.
+
+## Change the agent image
+
+`sproozi images prepare` makes another agent image the installation's, for every
+harness: the CLI release's own, or the one `--image` or `--build` names.
+`sproozi init` does the same when given `--image` or `--build`, and, without
+them, when the recorded image came from an earlier release. Plain `init` never
+replaces an image chosen with `--image` or `--build`.
+
+The change is refused while a session needs the current image:
+
+| Session | Keeps the image | Command that frees it |
+| --- | --- | --- |
+| Stopped or failed on this machine | Yes: the agent in that image wrote its conversation | `sproozi rm ID`, which deletes its saved work |
+| Active, or with an unfinished operation, on this machine | Yes | `sproozi cancel ID` |
+| Active in a cluster | Yes: it may move back | `sproozi stop ID`, which keeps its work |
+| Stopped in a cluster, or pulled from one and not resumed here | No: a resume here uses the new image | |
+| Cancelled, or an unfinished pull | No | |
+
+The refusal names each session and its command. It also waits for the service
+to finish removing the containers and workspaces of sessions that ended.
+`images prepare` reports `prepared but not in use` and exits 0; `init` fails
+when you asked for the image, and otherwise says so, keeps the current image and
+goes on.
+
+An idle running service is stopped for the change and started again, even with
+`--no-service`. No service, and so no session, can start during the change.
+
+The image is recorded in `installation.json` first and then in `config.json`,
+which is what sessions run. If the change is interrupted between them, or an
+earlier release left them different, `doctor` fails with an `image` check that
+names both images. Repeat `sproozi images prepare`, or run `sproozi init`, to
+finish the change; if a session still needs the configured image, the
+installation goes back to recording that one.
+
+`sproozi images status` shows the installed image and the release's. When an
+upgraded release has another image, `sproozi run` prints one line about it on
+standard error, except with `--json`, and `doctor` names it in its `image`
+check.
 
 ## Harnesses
 
