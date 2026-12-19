@@ -57,6 +57,10 @@ type serverConfig struct {
 	// WorkTokenMaxDuration caps work submitted with the work token. It is
 	// required with workTokenFile and fits within maxDuration when that is set.
 	WorkTokenMaxDuration string `json:"workTokenMaxDuration,omitempty"`
+	// RemoteControl lets people switch on remote control for the interactive
+	// sessions of a harness that signs in itself: the vendor's phone or web
+	// app then follows and prompts the session (ADR 0098). Off by default.
+	RemoteControl bool `json:"remoteControl,omitempty"`
 	// RetainedBytes bounds what remote work keeps on the executor's volume.
 	RetainedBytes int64                             `json:"retainedBytes,omitempty"`
 	Repositories  map[string]work.Repository        `json:"repositories,omitempty"`
@@ -262,6 +266,7 @@ func run(args []string) error {
 		Directory: fixed.Directory, Name: fixed.PlacementName,
 		InstructionDigest: fixed.InstructionDigest, Allowances: fixed.Allowances,
 		MaxDuration: duration, MaxCheckpointBytes: fixed.MaxCheckpointBytes, Log: os.Stderr,
+		RemoteControl: fixed.RemoteControl,
 	})
 	if err != nil {
 		return err

@@ -310,7 +310,8 @@ func (e *Engine) VerifyManaged(ctx context.Context, i Instance, s ManagedSpec) e
 }
 func (e *Engine) NativeOperation(ctx context.Context, i Instance, op harness.NativeOp, input []byte) ([]byte, error) {
 	switch op {
-	case harness.NativeActivate, harness.NativeStatus, harness.NativeQuiesce, harness.NativeGate:
+	case harness.NativeActivate, harness.NativeStatus, harness.NativeQuiesce, harness.NativeGate,
+		harness.NativeRemoteOn, harness.NativeRemoteOff:
 		if len(input) != 0 {
 			return nil, errors.New("unexpected native operation input")
 		}

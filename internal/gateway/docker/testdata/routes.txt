@@ -35,7 +35,7 @@ claude-code/chatgpt | api.github.com:443 | github.pull_request | semantic | *git
 claude-code/chatgpt | gateway.fixture:443 | - | protocol | http.HandlerFunc | providerCredential=false | budgets=false | audit=true
 claude-code/chatgpt | github.com:443 | github.pull_request | semantic | *github.Handler | providerCredential=false | budgets=true | audit=true
 claude-code/chatgpt | kubernetes.default.svc:443 | kubernetes.read | semantic | *kubernetes.Handler | providerCredential=false | budgets=true | audit=true
-claude-code/sign-in | api.anthropic.com:443 | model.inference | semantic | *model.Handler | providerCredential=anthropic | budgets=true | audit=true
+claude-code/sign-in | api.anthropic.com:443 | model.inference | semantic | *model.RemoteControl | providerCredential=anthropic | budgets=true | audit=true
 claude-code/sign-in | api.github.com:443 | github.pull_request | semantic | *github.Handler | providerCredential=false | budgets=true | audit=true
 claude-code/sign-in | gateway.fixture:443 | - | protocol | http.HandlerFunc | providerCredential=false | budgets=false | audit=true
 claude-code/sign-in | github.com:443 | github.pull_request | semantic | *github.Handler | providerCredential=false | budgets=true | audit=true

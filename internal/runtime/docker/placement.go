@@ -49,6 +49,35 @@ type NativeAccess struct {
 	ClientConfig   *harness.NativeClientConfig
 }
 
+// Remote switches the active visit's remote control on or off. The gateway
+// serves the vendor's requests before the harness is asked to connect, and
+// refuses them after it was asked to disconnect, whether or not it did.
+func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	unlock, err := p.lockOperation(l)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	defer unlock()
+	r, err := p.bound(l, i)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	if err = r.admit(evRemote, p.now()); err != nil {
+		return harness.RemoteStatus{}, fmt.Errorf("docker remote control is not active: %w", err)
+	}
+	if reason := harness.UnofferedRemote(l.Harness, p.login(r.Launch) != nil, l.Task, l.RemoteName); reason != "" {
+		return harness.RemoteUnoffered(reason), nil
+	}
+	if err = p.verify(ctx, r); err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	control := func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
+		return p.engine.NativeOperation(ctx, *r.Agent, op, nil)
+	}
+	gate := func(ctx context.Context, on bool) error { return p.authority.SetRemote(ctx, r.Launch, i, on) }
+	return harness.SwitchRemote(ctx, l.Harness, on, gate, control)
+}
+
 // ErrGrantMissing is what an Authority returns when the visit has no grant:
 // its preparation stopped before InitializeAllocation recorded one.
 var ErrGrantMissing = errors.New("docker gateway: allocation record missing")
@@ -62,6 +91,9 @@ type Authority interface {
 	Revoke(context.Context, session.Launch, session.Incarnation) error
 	Seal(context.Context, session.Launch, session.Incarnation) (map[string]budget.TrustedUsage, error)
 	BindNative(context.Context, session.Launch, session.Incarnation, string) error
+	// SetRemote makes the gateway serve, or refuse again, the vendor's
+	// remote-control requests for the active visit (ADR 0098).
+	SetRemote(context.Context, session.Launch, session.Incarnation, bool) error
 }
 type ResourceLimits struct{ MemoryBytes, CPUMilli, PIDs int64 }
 type PlacementConfig struct {
@@ -316,6 +348,7 @@ func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data [
 		signIn = api.SignInDirectory
 	}
 	contract := harness.NativeLaunch{SignInDirectory: signIn, Harness: p.config.Harness, Deadline: r.Launch.Deadline, ThreadID: r.Launch.ThreadID, Task: r.Launch.Task, Instructions: p.config.Instructions, InstructionDigest: p.config.InstructionDigest, Env: access.Env, Model: access.Model, Options: access.Options, Args: r.Launch.HarnessArgs, ClientConfig: access.ClientConfig, TrustBundlePEM: access.TrustBundlePEM, RolloutMaxBytes: harness.NativeRolloutMaxBytes, ProfileArchive: profile}
+	contract.OfferRemote(r.Launch.RemoteName)
 	if err := contract.Validate(p.now()); err != nil {
 		return err
 	}
@@ -538,6 +571,11 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		return session.Stopped{}, err
 	}
 	if err = p.commit(&r, evStop); err != nil {
+		return session.Stopped{}, err
+	}
+	// No prompt may arrive from the vendor's app once the stop has begun.
+	// One that already runs finishes as any turn.
+	if err = p.authority.SetRemote(ctx, r.Launch, i, false); err != nil {
 		return session.Stopped{}, err
 	}
 	// Preserve admitted capability work while input is gated and the native turn

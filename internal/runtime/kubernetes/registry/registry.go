@@ -94,6 +94,10 @@ type Registration struct {
 	// Login is the named login a harness that signs in itself uses
 	// (ADR 0049); empty is harness.DefaultLogin.
 	Login string `json:"login,omitempty"`
+	// RemoteName lets remote control be switched on for the execution, and
+	// names it in the vendor's list (ADR 0098). Set only by an executor whose
+	// administrator offers remote control.
+	RemoteName string `json:"remoteName,omitempty"`
 }
 
 // StopReceipt contains only trusted ledger seals and checkpoint identity.
@@ -110,6 +114,10 @@ type Record struct {
 	PodUID  string       `json:"podUid"`
 	Phase   Phase        `json:"phase"`
 	Receipt *StopReceipt `json:"receipt,omitempty"`
+	// Remote reports that a person switched remote control on for this visit
+	// (ADR 0098). The gateway serves the vendor's requests only while it is
+	// set on an active registration.
+	Remote bool `json:"remote,omitempty"`
 }
 
 // stored is the storage boundary; fields are checked together before conversion
@@ -121,6 +129,7 @@ type stored struct {
 	PodUID       string             `json:"podUid"`
 	Phase        Phase              `json:"phase"`
 	Receipt      *StopReceipt       `json:"receipt,omitempty"`
+	Remote       bool               `json:"remote,omitempty"`
 }
 
 // storedRegistration accepts the retired nativePin field only when reading an
@@ -202,6 +211,9 @@ func replay(cm *corev1.ConfigMap, registration Registration) (Record, error) {
 	if actual.WorkspaceDigest != "" && registration.NativeUUID == "" {
 		actual.NativeUUID = ""
 	}
+	// Whether the executor offers remote control can change between a Create
+	// and its replay; what was retained stands.
+	actual.RemoteName = registration.RemoteName
 	if !reflect.DeepEqual(actual, registration) {
 		return Record{}, ErrConflict
 	}
@@ -339,6 +351,25 @@ func (s *Store) BindNative(ctx context.Context, ref Reference, nativeUUID string
 	})
 }
 
+// SetRemote switches the active visit's remote control on or off. A
+// registration that names no remote session can't be switched on, and one
+// that has left the active phase is off already.
+func (s *Store) SetRemote(ctx context.Context, ref Reference, on bool) (Record, error) {
+	return s.change(ctx, ref, func(r *stored) error {
+		if r.Remote == on {
+			return nil
+		}
+		if err := r.admit(evRemote, s.now()); err != nil {
+			return err
+		}
+		if on && r.Registration.RemoteName == "" {
+			return ErrConflict
+		}
+		r.Remote = on
+		return r.apply(evRemote)
+	})
+}
+
 func (s *Store) Stop(ctx context.Context, ref Reference) (Record, error) {
 	return s.change(ctx, ref, func(r *stored) error {
 		if r.Phase == Stopping || r.Phase == Stopped {
@@ -452,7 +483,7 @@ func (s *Store) change(ctx context.Context, ref Reference, mutate func(*stored) 
 		if err != nil {
 			return Record{}, err
 		}
-		state := stored{Version: 1, Registration: storedRegistration{Registration: record.Registration}, RunUID: record.RunUID, PodUID: record.PodUID, Phase: record.Phase, Receipt: record.Receipt}
+		state := stored{Version: 1, Registration: storedRegistration{Registration: record.Registration}, RunUID: record.RunUID, PodUID: record.PodUID, Phase: record.Phase, Receipt: record.Receipt, Remote: record.Remote}
 		if err = mutate(&state); err != nil {
 			return Record{}, err
 		}
@@ -509,7 +540,7 @@ func read(cm *corev1.ConfigMap) (Record, error) {
 		return Record{}, fmt.Errorf("mobility record name mismatch")
 	}
 	return Record{Reference: Reference{Name: cm.Name, UID: string(cm.UID), Epoch: value.Registration.Epoch}, Registration: value.Registration.Registration,
-		RunUID: value.RunUID, PodUID: value.PodUID, Phase: value.Phase, Receipt: value.Receipt}, nil
+		RunUID: value.RunUID, PodUID: value.PodUID, Phase: value.Phase, Receipt: value.Receipt, Remote: value.Remote}, nil
 }
 
 func validUID(uid string) bool { return identifier.MatchString(uid) }
@@ -532,6 +563,9 @@ func validateRegistration(r Registration) error {
 	}
 	if r.ProfileDigest != "" && !agentprofile.ValidDigest(r.ProfileDigest) {
 		return fmt.Errorf("invalid mobility profile digest")
+	}
+	if r.RemoteName != "" && !harness.ValidRemoteName(r.RemoteName) {
+		return fmt.Errorf("invalid mobility remote control name")
 	}
 	for capability, ceiling := range r.Ceilings {
 		_, named := capability.MCPServerName()
@@ -571,6 +605,9 @@ func validateStored(r stored) error {
 	case Cancelled:
 	default:
 		return fmt.Errorf("invalid mobility phase")
+	}
+	if r.Remote && (r.Phase != Active || r.Registration.RemoteName == "") {
+		return fmt.Errorf("remote control requires an active registration that offers it")
 	}
 	if r.Phase == Stopped {
 		return validateStopReceipt(r.Receipt, r.Registration.Registration)

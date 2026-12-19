@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"net/http"
 	"slices"
 
@@ -56,6 +57,11 @@ type Provider struct {
 	// recorded making, and a response that could identify the administrator's
 	// account is answered from a projection (ADR 0086).
 	HeldAccountRoutes []RelayRoute
+	// Remote are the requests a signed-in harness's remote control makes,
+	// served only to a visit a person switched it on for (ADR 0098), on
+	// RemoteAuthority, one of Models.
+	RemoteAuthority string
+	Remote          []RemoteRoute
 }
 
 // Provider names, as harness model protocols spell them.
@@ -95,7 +101,8 @@ var providers = []Provider{
 		SignInAuthority: AnthropicSignInAuthority,
 		SignInRoutes:    []RelayRoute{{Method: http.MethodPost, Path: "/v1/oauth/token"}},
 		TokenHeaders:    map[string]string{"Anthropic-Beta": "oauth-2025-04-20"},
-		APIKey:          func(key string) modelauth.Authenticator { return modelauth.AnthropicAPIKey{Key: key} }},
+		APIKey:          func(key string) modelauth.Authenticator { return modelauth.AnthropicAPIKey{Key: key} },
+		RemoteAuthority: AnthropicAuthority, Remote: claudeRemoteRoutes},
 	// Copilot has no API-key host: a client signs in to GitHub, and its
 	// sign-in or a gateway-held GitHub token reaches its plan's host.
 	{Name: ProviderCopilot,
@@ -168,6 +175,9 @@ type RouteConfig struct {
 	Upstreams map[string]string
 	// SignIn, when set, replaces the provider's sign-in relay.
 	SignIn http.Handler
+	// Remote reports what the execution that holds the grant may use of its
+	// harness's remote control now. Nil serves none of it.
+	Remote func(context.Context, *gateway.ExecutionGrant) RemoteAccess
 }
 
 // HasAPIAuthority reports whether the provider's first model authority is an
@@ -208,7 +218,12 @@ func (p Provider) Routes(auth modelauth.Authenticator, c RouteConfig) []ServedRo
 		if upstream, ok := c.Upstreams[m.Authority]; ok {
 			config.UpstreamURL = upstream
 		}
-		served = append(served, ServedRoute{Authority: m.Authority, Route: route(m.New(config), forwards)})
+		handler := m.New(config)
+		if forwards && c.Remote != nil && m.Authority == p.RemoteAuthority {
+			handler = &RemoteControl{Next: handler, Access: c.Remote, Routes: p.Remote, UpstreamURL: config.UpstreamURL,
+				HTTPClient: config.HTTPClient, AuditLogger: config.AuditLogger}
+		}
+		served = append(served, ServedRoute{Authority: m.Authority, Route: route(handler, forwards)})
 	}
 	if p.AccountAuthority != "" && (forwards || !apiRoute) {
 		relay := p.AccountRelay(auth, c.Handler.HTTPClient, c.Handler.AuditLogger)

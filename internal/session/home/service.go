@@ -348,7 +348,8 @@ func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
 		InstructionDigest: local.InstructionDigest, IncludeIgnored: slices.Clone(includeIgnored),
 		HarnessArgs: slices.Clone(harnessArgs), Login: login,
-		Deadline: until, Allowances: maps.Clone(s.config.Allowances)}
+		RemoteName: harness.RemoteName(filepath.Base(path), id),
+		Deadline:   until, Allowances: maps.Clone(s.config.Allowances)}
 	return s.createExecution(first, "", func() ([]byte, error) {
 		limit := s.config.Local.MaxCheckpointBytes
 		data, err := workspace.CaptureLocal(ctx, path, includeIgnored, limit)
@@ -520,6 +521,30 @@ func (s *Service) attachExecution(ctx context.Context, id string, input io.Reade
 		return errors.New("home: native attachment is unavailable")
 	}
 	return terminal.Attach(ctx, r.Active.Launch, r.Active.Incarnation, input, output)
+}
+
+// Remote switches a running session's remote control on or off, wherever its
+// visit runs.
+func (s *Service) Remote(ctx context.Context, id string, on bool) (harness.RemoteStatus, error) {
+	if err := s.attachProblem(ctx, id); err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	_, execution, err := s.resolveSession(id, ActionAttach)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	r, err := s.coordinator.Inspect(execution)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	if r.Active == nil || r.Phase != session.PhaseActive {
+		return harness.RemoteStatus{}, errors.New("home: the session is not running")
+	}
+	controller, ok := s.placement(r.Active.Launch.Placement).(session.RemoteController)
+	if !ok {
+		return harness.RemoteStatus{}, errors.New("home: remote control is unavailable where the session runs")
+	}
+	return controller.Remote(ctx, r.Active.Launch, r.Active.Incarnation, on)
 }
 
 // modelDrainTimeout bounds how long Close waits for model calls to settle.

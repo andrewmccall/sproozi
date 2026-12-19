@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -109,7 +110,8 @@ func resumedActive(t *testing.T) (*httptest.Server, *fixturePlacement, View, ses
 	launch := session.Launch{Harness: v.Harness, ExecutionID: v.ExecutionID, OperationID: resume,
 		AllocationID: v.AllocationID, Epoch: 1, Placement: v.Placement, InstructionDigest: c.InstructionDigest,
 		ThreadID: retained.ThreadID, CheckpointDigest: retained.CheckpointDigest,
-		Deadline: v.Deadline, Allowances: c.Allowances, Login: v.Login}
+		Deadline: v.Deadline, Allowances: c.Allowances, Login: v.Login,
+		RemoteName: harness.RemoteName("", id)}
 	p.mu.Lock()
 	launched := p.launches[len(p.launches)-1]
 	p.mu.Unlock()

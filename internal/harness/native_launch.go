@@ -52,6 +52,19 @@ type NativeLaunch struct {
 	// supervisor restores the file into the native home before launch and,
 	// when the directory is writable, saves it after the harness exits.
 	SignInDirectory string `json:"signInDirectory,omitempty"`
+	// RemoteName, when set, launches the harness so that remote control can
+	// be switched on while it runs, and is the session's name in the
+	// vendor's list (RemoteName, ADR 0098). Only an interactive launch of a
+	// harness that signs in itself has one.
+	RemoteName string `json:"remoteName,omitempty"`
+}
+
+// OfferRemote sets the launch's RemoteName where remote control is possible,
+// and leaves it empty otherwise.
+func (c *NativeLaunch) OfferRemote(name string) {
+	if UnofferedRemote(c.Harness, c.SignInDirectory != "", c.Task, name) == "" {
+		c.RemoteName = name
+	}
 }
 
 // NativeUserInstructionsFile is the native user-level instruction file name
@@ -204,6 +217,10 @@ func (c NativeLaunch) Validate(now time.Time) error {
 	if utf8.RuneCountInString(c.Task) > agentcontract.MaxTaskRunes || strings.ContainsRune(c.Task, 0) ||
 		c.Task != "" && (strings.TrimSpace(c.Task) == "" || !c.Harness.TakesTask()) {
 		return fmt.Errorf("native task requires bounded nonempty %s input", TaskKindList())
+	}
+	if c.RemoteName != "" && (!ValidRemoteName(c.RemoteName) ||
+		UnofferedRemote(c.Harness, c.SignInDirectory != "", c.Task, c.RemoteName) != "") {
+		return errors.New("remote control requires an interactive launch of a harness that signs in itself")
 	}
 	if c.Task != "" && c.ThreadID != "" {
 		// A task is a session's first launch, which starts a new

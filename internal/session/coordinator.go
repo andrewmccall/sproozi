@@ -55,7 +55,7 @@ func (c *Coordinator) Create(first Launch, input []byte, session string) (Record
 	r := Record{Version: journalVersion, ID: first.ExecutionID, Session: session, Harness: first.Harness,
 		ThreadID: first.ThreadID, InstructionDigest: first.InstructionDigest,
 		IncludeIgnored: append([]string(nil), first.IncludeIgnored...), HarnessArgs: append([]string(nil), first.HarnessArgs...),
-		Login: first.Login, Deadline: first.Deadline,
+		Login: first.Login, RemoteName: first.RemoteName, Deadline: first.Deadline,
 		Ceiling: cloneAllowances(first.Allowances), Remaining: cloneAllowances(first.Allowances),
 		PendingOperation: first.OperationID,
 		Operations:       []Operation{{ID: first.OperationID, Destination: first.Placement, Launch: &first, Stage: stagePrepare}}}
@@ -478,7 +478,7 @@ func (c *Coordinator) commitStopped(r Record, s Stopped) (string, Checkpoint, er
 
 // nextLaunch is the launch of move op's destination visit, continuing r.
 func nextLaunch(r Record, op Operation) Launch {
-	return Launch{Harness: r.Harness, ExecutionID: r.ID, OperationID: op.ID, AllocationID: uuid.NewString(), Epoch: r.Epoch + 1, Placement: op.Destination, ThreadID: r.ThreadID, InstructionDigest: r.InstructionDigest, IncludeIgnored: append([]string(nil), r.IncludeIgnored...), HarnessArgs: append([]string(nil), r.HarnessArgs...), Login: r.Login, Deadline: r.Deadline, Allowances: cloneAllowances(r.Remaining), CheckpointDigest: r.Checkpoint.Metadata.SHA256}
+	return Launch{Harness: r.Harness, ExecutionID: r.ID, OperationID: op.ID, AllocationID: uuid.NewString(), Epoch: r.Epoch + 1, Placement: op.Destination, ThreadID: r.ThreadID, InstructionDigest: r.InstructionDigest, IncludeIgnored: append([]string(nil), r.IncludeIgnored...), HarnessArgs: append([]string(nil), r.HarnessArgs...), Login: r.Login, RemoteName: r.RemoteName, Deadline: r.Deadline, Allowances: cloneAllowances(r.Remaining), CheckpointDigest: r.Checkpoint.Metadata.SHA256}
 }
 
 func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index int) (Record, error) {

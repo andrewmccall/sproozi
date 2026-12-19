@@ -143,6 +143,9 @@ func (a *authority) BindNative(ctx context.Context, l session.Launch, i session.
 	_, err := a.owner.BindNative(ctx, l, i, id)
 	return err
 }
+func (a *authority) SetRemote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) error {
+	return a.owner.SetRemote(ctx, l, i, on)
+}
 
 // localStack is one native harness's complete local path: its placement,
 // grants owner, gateway listener and provider credential. Stacks share the

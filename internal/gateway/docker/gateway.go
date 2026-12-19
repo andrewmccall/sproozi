@@ -71,7 +71,7 @@ func composeRoutes(owner *Owner, config GatewayConfig, tracker *budget.Tracker, 
 	config.AuditLogger = journal
 	modelConfig := config.Model
 	modelConfig.AuditLogger = config.AuditLogger
-	dispatch, err := modelRoutes(config, modelConfig, tracker)
+	dispatch, err := modelRoutes(owner, config, modelConfig, tracker)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func addNativeRoutes(owner *Owner, config GatewayConfig, dispatch gateway.Dispat
 // modelRoutes serves the harness's provider, the one its mechanism reaches,
 // such as OpenAI for Copilot with a key and GitHub's Copilot service when it
 // signs in, with the provider table's routes for that credential (ADR 0047).
-func modelRoutes(config GatewayConfig, modelConfig modelgateway.HandlerConfig, tracker *budget.Tracker) (gateway.Dispatcher, error) {
+func modelRoutes(owner *Owner, config GatewayConfig, modelConfig modelgateway.HandlerConfig, tracker *budget.Tracker) (gateway.Dispatcher, error) {
 	h, _ := harness.Managed(config.Harness)
 	mode := modelConfig.ProviderAuth.Mode()
 	provider, ok := modelgateway.ProviderFor(h.Provider(mode == modelauth.WorkloadMode || mode == modelauth.TokenMode))
@@ -156,7 +156,7 @@ func modelRoutes(config GatewayConfig, modelConfig modelgateway.HandlerConfig, t
 	}
 	dispatch := gateway.Dispatcher{}
 	for _, served := range provider.Routes(modelConfig.ProviderAuth,
-		modelgateway.RouteConfig{Handler: modelConfig, Upstreams: upstreams, SignIn: config.SignIn}) {
+		modelgateway.RouteConfig{Handler: modelConfig, Upstreams: upstreams, SignIn: config.SignIn, Remote: owner.Remote}) {
 		route := served.Route
 		route.Budgets, route.AuditLogger = tracker, config.AuditLogger
 		if served.Prefix != "" {

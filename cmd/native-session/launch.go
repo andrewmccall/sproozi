@@ -53,6 +53,9 @@ type nativeAdapter struct {
 	// Code's hook command (opClaudeHook, read by claudeHook), which the
 	// supervisor refuses for every other kind.
 	observesHooks bool
+	// remote, when set, switches the harness's remote control on and off; a
+	// kind whose registry entry offers it needs one.
+	remote *remoteAdapter
 }
 
 var nativeAdapters = map[harness.NativeKind]nativeAdapter{
@@ -85,6 +88,7 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 		completion: (*server).claudeCompletion,
 		// Claude Code's hooks report each prompt, tool and stop.
 		observesHooks: true,
+		remote:        claudeRemote,
 		// The turn was observed to end; the supervisor stops Claude itself.
 		finish: (*nativepty.Supervisor).Stop,
 		settle: func(exit nativepty.Exit) (int, string) {

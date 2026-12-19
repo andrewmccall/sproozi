@@ -133,6 +133,12 @@ type Harness struct {
 	// so a launch that signs in itself gets no GH_TOKEN placeholder in its
 	// environment (its supervisor gives it to the agent's shell only).
 	SignInYieldsGitHubToken bool
+	// Remote is how the vendor's phone or web app controls a running session
+	// (ADR 0098), or nil when Sproozi supports none for this harness. Its
+	// gateway routes are the provider's RemoteControl set
+	// (internal/endpoints/model), and its supervisor adapter's remote part
+	// switches it on and off.
+	Remote *RemoteControl
 	// KeyOptions and SignInOptions are the native options a local installation
 	// gives the harness: when the gateway holds its credential, and when it
 	// signs in itself. Both may be empty.
@@ -268,7 +274,9 @@ var registry = []Harness{
 		KeyEnv: nativeAnthropicKey, RefusedFlags: claudeControlled, RemoteExecutor: true, TakesTask: true,
 		ModelFlag: modelFlag,
 		ReservedEnv: []string{"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER",
-			"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"},
+			"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "DISABLE_TELEMETRY",
+			"DISABLE_ERROR_REPORTING", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"},
+		Remote: &RemoteControl{App: "the Claude app or claude.ai/code", SignIn: "type /login and follow its steps", Link: claudeRemoteLink},
 		SignInChoices: []SignInChoice{
 			{Label: "An Anthropic API key, held by the gateway", Answer: AnswerKey},
 			{Label: `A sign-in token from "claude setup-token", held by the gateway`, Answer: AnswerToken},

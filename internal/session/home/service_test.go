@@ -362,7 +362,8 @@ func startSetup(t *testing.T, s *Service, id, operationID, repo string) {
 	}
 	first := session.Launch{Harness: local.Harness, ExecutionID: id, OperationID: operationID,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
-		InstructionDigest: local.InstructionDigest, Deadline: until, Allowances: maps.Clone(s.config.Allowances)}
+		InstructionDigest: local.InstructionDigest, Deadline: until, Allowances: maps.Clone(s.config.Allowances),
+		RemoteName: harness.RemoteName(filepath.Base(repo), id)}
 	if _, err = s.createExecution(first, "", func() ([]byte, error) { return bytes.Clone(template.captured), nil }); err != nil {
 		t.Fatal(err)
 	}

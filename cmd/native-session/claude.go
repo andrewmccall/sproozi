@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -304,19 +306,35 @@ func (s *server) claudeRestoredUnchanged() bool {
 
 // claudeStatusRecord is Claude Code's own record of the session a process
 // runs, sessions/<pid>.json in its home: "busy" from the start of a turn to
-// its end, through tools, automatic retries and prompts queued behind it, and
-// "idle" otherwise.
+// its end, through tools, automatic retries and prompts queued behind it,
+// "waiting" while a dialog is open, and "idle" otherwise.
 type claudeStatusRecord struct {
 	SessionID string `json:"sessionId"`
 	Status    string `json:"status"`
 	// UpdatedAt is when Status last changed, in Unix milliseconds.
 	UpdatedAt int64 `json:"statusUpdatedAt"`
+	// Bridge names the vendor's session while remote control is connected.
+	Bridge string `json:"bridgeSessionId"`
 }
 
-const claudeStatusIdle = "idle"
+const (
+	claudeStatusIdle    = "idle"
+	claudeStatusWaiting = "waiting"
+)
 
 // claudeStatusMaxBytes bounds a status record, which is below 1 KiB.
 const claudeStatusMaxBytes = 64 << 10
+
+// claudeStatusOf returns the status record of process pid.
+func claudeStatusOf(home string, pid int) (claudeStatusRecord, error) {
+	var record claudeStatusRecord
+	f, err := os.Open(filepath.Join(home, "sessions", strconv.Itoa(pid)+".json"))
+	if err != nil {
+		return record, err
+	}
+	defer func() { _ = f.Close() }()
+	return record, json.NewDecoder(io.LimitReader(f, claudeStatusMaxBytes)).Decode(&record)
+}
 
 // claudeStatus returns the status record of conversation id. found is false
 // when Claude Code has written none, and err reports one that cannot be read,
@@ -472,7 +490,12 @@ func claudePreferences(env []string) map[string]any {
 
 func prepareClaudeLaunch(c config, _ string, env []string) ([]string, []string, error) {
 	env = append(env, "CLAUDE_CONFIG_DIR="+claudeHome)
-	if err := installClaudeJSON(filepath.Join(claudeHome, ".claude.json"), claudePreferences(env)); err != nil {
+	preferences := claudePreferences(env)
+	if c.RemoteName != "" {
+		// Switching remote control on is the consent its one-time dialog asks for.
+		preferences["remoteDialogSeen"] = true
+	}
+	if err := installClaudeJSON(filepath.Join(claudeHome, ".claude.json"), preferences); err != nil {
 		return nil, nil, err
 	}
 	if err := installClaudeJSON(claudeSettings, harness.ClaudeManagedSettings(claudeHookCommand)); err != nil {
@@ -490,8 +513,15 @@ func prepareClaudeLaunch(c config, _ string, env []string) ([]string, []string, 
 		return nil, nil, err
 	}
 	args := claudeArguments(c, profile, withSkills)
-	env = append(env,
-		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1",
+	// The one switch also refuses remote control, so a launch that may have it
+	// switched on sets the parts of it that Sproozi needs.
+	if c.RemoteName == "" {
+		env = append(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+	} else {
+		env = append(env, "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1",
+			"CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1")
+	}
+	env = append(env, "DISABLE_AUTOUPDATER=1",
 		"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1")
 	return args, env, nil
 }
@@ -511,6 +541,11 @@ func claudeArguments(c config, profile agentprofile.Profile, withSkills bool) []
 		"--append-system-prompt", c.Instructions+"\n\n"+profileInstructions(profile, harness.NativeClaude))
 	if c.Model != "" && !harness.NativeArgsSelectModel(harness.NativeClaude, c.Args) {
 		args = append(args, "--model", c.Model)
+	}
+	if c.RemoteName != "" && !slices.ContainsFunc(c.Args, func(arg string) bool {
+		return arg == "-n" || arg == "--name" || strings.HasPrefix(arg, "--name=")
+	}) {
+		args = append(args, "--name", c.RemoteName)
 	}
 	args = append(args, c.Args...)
 	if c.ThreadID != "" {

@@ -145,3 +145,16 @@ func RequireActive(ctx context.Context, kube client.Client, run *api.AgentRun, r
 	}
 	return nil
 }
+
+// Remote reports whether the run's active registration can have remote
+// control, and whether it is switched on (ADR 0098). It fails closed.
+func Remote(ctx context.Context, kube client.Client, namespace, runName, runUID string) (offered, on bool) {
+	var cm corev1.ConfigMap
+	if err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: NameForRun(runName)}, &cm); err != nil {
+		return false, false
+	}
+	record, err := read(&cm)
+	offered = err == nil && record.RemoteName != "" && record.Phase == Active && record.IntendedRunName == runName &&
+		record.RunUID == runUID && !deadline.At(record.OriginalDeadline).Passed(time.Now())
+	return offered, offered && record.Remote
+}

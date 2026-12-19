@@ -230,6 +230,15 @@ func (c *Client) Exited(ctx context.Context, l session.Launch, i session.Incarna
 	return r.Exited, nil
 }
 
+// Remote switches an active visit's remote control on or off.
+func (c *Client) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	r, err := c.call(ctx, RemoteAction(on), request{Launch: l, Incarnation: &i})
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	return *r.Remote, nil
+}
+
 // preparationAbortUnsupported reports an executor that does not know the
 // action (404 invalid_request, as for any unknown action) or whose placement
 // cannot abort a preparation (unsupported).
@@ -386,7 +395,7 @@ func (c *Client) Describe(ctx context.Context) (Description, error) {
 		return Description{}, &RemoteError{Code: output.Error, Status: r.StatusCode}
 	}
 	d := output.Executor
-	if output.Error != "" || d == nil || output.Incarnation != nil || output.Observation != nil || output.Stopped != nil || len(output.Checkpoint) > 0 || output.Exited ||
+	if output.Error != "" || d == nil || output.Incarnation != nil || output.Observation != nil || output.Stopped != nil || len(output.Checkpoint) > 0 || output.Exited || output.Remote != nil ||
 		!validName(d.Placement) || d.Harness.Validate() != nil {
 		return Description{}, errors.New("profile: invalid description")
 	}
@@ -397,7 +406,7 @@ func (c *Client) Describe(ctx context.Context) (Description, error) {
 }
 
 func errorResponse(r response, status int) bool {
-	if r.Executor != nil || r.Incarnation != nil || r.Observation != nil || r.Stopped != nil || len(r.Checkpoint) > 0 || r.Exited {
+	if r.Executor != nil || r.Incarnation != nil || r.Observation != nil || r.Stopped != nil || len(r.Checkpoint) > 0 || r.Exited || r.Remote != nil {
 		return false
 	}
 	if (r.Error == CodeTurnPending) != (r.Waiting != "") || r.Waiting != "" && harness.NativeWaiting(r.Waiting) != r.Waiting {

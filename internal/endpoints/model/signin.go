@@ -111,13 +111,7 @@ func (h *Relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(r.Context(), w, e, http.StatusInternalServerError, "failed to build relayed request")
 		return
 	}
-	for name, values := range r.Header {
-		switch strings.ToLower(name) {
-		case "cookie", "proxy-authorization", "accept-encoding", "connection", "content-length":
-			continue
-		}
-		upstream.Header[name] = values
-	}
+	copyRelayedHeaders(upstream.Header, r.Header)
 	if h.Auth != nil && h.Auth.Mode() != modelauth.WorkloadMode {
 		if err = h.Auth.Authorize(upstream); err != nil {
 			h.refuse(r.Context(), w, e, http.StatusServiceUnavailable, "provider authentication is unavailable")
@@ -175,5 +169,17 @@ func (h *Relay) refuse(ctx context.Context, w http.ResponseWriter, e audit.Event
 func (h *Relay) log(ctx context.Context, e audit.Event) {
 	if h.AuditLogger != nil {
 		gateway.Record(ctx, h.AuditLogger, e)
+	}
+}
+
+// copyRelayedHeaders copies a workload's request headers except cookies, the
+// gateway credential and those that belong to its own connection.
+func copyRelayedHeaders(target, source http.Header) {
+	for name, values := range source {
+		switch strings.ToLower(name) {
+		case "cookie", "proxy-authorization", "accept-encoding", "connection", "content-length":
+			continue
+		}
+		target[name] = values
 	}
 }

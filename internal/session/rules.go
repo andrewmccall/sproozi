@@ -80,6 +80,9 @@ func validateLaunch(l Launch) error {
 			return err
 		}
 	}
+	if l.RemoteName != "" && !harness.ValidRemoteName(l.RemoteName) {
+		return errors.New("session: invalid remote control name")
+	}
 	return validateAllowance(l.Allowances)
 }
 
@@ -180,7 +183,7 @@ func stoppedThread(s Stopped) string { return cmp.Or(s.ThreadID, s.Launch.Thread
 func launchBelongs(r Record, l Launch) bool {
 	thread := l.ThreadID == r.ThreadID || l.ThreadID == "" && l.CheckpointDigest == "" && r.Workspace != ""
 	return thread && l.Harness == r.Harness && l.ExecutionID == r.ID && l.InstructionDigest == r.InstructionDigest && l.Deadline.Equal(r.Deadline) && slices.Equal(l.IncludeIgnored, r.IncludeIgnored) && slices.Equal(l.HarnessArgs, r.HarnessArgs) &&
-		harness.LoginOrDefault(l.Login) == harness.LoginOrDefault(r.Login)
+		harness.LoginOrDefault(l.Login) == harness.LoginOrDefault(r.Login) && l.RemoteName == r.RemoteName
 }
 
 func (r Record) hasCheckpoint() bool { return r.Checkpoint.Path != "" }

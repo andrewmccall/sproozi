@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 )
@@ -222,6 +223,16 @@ func (c *Client) Exited(ctx context.Context, l session.Launch, i session.Incarna
 	return exited, c.settle(p, err)
 }
 
+// Remote switches an active visit's remote control on the executor on or off.
+func (c *Client) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	p, err := c.client(ctx)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	status, err := p.Remote(ctx, l, i, on)
+	return status, c.settle(p, err)
+}
+
 func (c *Client) Attach(ctx context.Context, l session.Launch, i session.Incarnation, input io.Reader, output io.Writer) error {
 	p, err := c.client(ctx)
 	if err != nil {
@@ -247,6 +258,7 @@ var (
 	_ session.TerminalPlacement  = (*Client)(nil)
 	_ session.PreparationAborter = (*Client)(nil)
 	_ session.ExitObserver       = (*Client)(nil)
+	_ session.RemoteController   = (*Client)(nil)
 )
 
 // OpenOwnerAttachment attaches to an interactive session the executor owns;

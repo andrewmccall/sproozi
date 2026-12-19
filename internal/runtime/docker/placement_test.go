@@ -404,6 +404,7 @@ type fakeAuthority struct {
 	sealFail               bool
 	init, activate, seals  int
 	activateErr, revokeErr error
+	remote                 bool
 }
 
 func (a *fakeAuthority) InitializeAllocation(context.Context, session.Launch, session.Incarnation) (NativeAccess, error) {
@@ -437,6 +438,13 @@ func (a *fakeAuthority) BindNative(_ context.Context, l session.Launch, _ sessio
 		return errors.New("invalid first binding")
 	}
 	a.bound = true
+	return nil
+}
+func (a *fakeAuthority) SetRemote(_ context.Context, _ session.Launch, _ session.Incarnation, on bool) error {
+	if on && !a.active {
+		return errors.New("remote control of an inactive visit")
+	}
+	a.remote = on
 	return nil
 }
 func (a *fakeAuthority) Seal(_ context.Context, _ session.Launch, i session.Incarnation) (map[string]budget.TrustedUsage, error) {

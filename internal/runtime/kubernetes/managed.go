@@ -73,6 +73,7 @@ func addManagedNativeContract(ctx context.Context, kube client.Client, run *api.
 	if signIn {
 		launch.SignInDirectory = api.SignInDirectory
 	}
+	launch.OfferRemote(binding.RemoteName)
 	if err = launch.Validate(time.Now()); err != nil {
 		return err
 	}

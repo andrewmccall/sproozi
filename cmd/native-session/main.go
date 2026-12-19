@@ -87,6 +87,10 @@ type server struct {
 	inputGeneration uint64
 	// lastInputAt is when the last terminal write was accepted.
 	lastInputAt time.Time
+	// remote is the execution's remote control (remote.go); remoteAction
+	// serialises switching it.
+	remote       remoteControl
+	remoteAction sync.Mutex
 }
 
 // quiesceReplyGrace bounds how long a stopped quiesce waits for its client
@@ -158,7 +162,7 @@ func run(args []string) error {
 	}
 	switch op := harness.NativeOp(args[0]); op {
 	case harness.NativeActivate, harness.NativeStatus, harness.NativeAttach, harness.NativeQuiesce,
-		harness.NativeConfigure, harness.NativeGate, opClaudeHook:
+		harness.NativeConfigure, harness.NativeGate, harness.NativeRemoteOn, harness.NativeRemoteOff, opClaudeHook:
 		return control(op)
 	default:
 		return errors.New("unknown native session operation")
@@ -799,6 +803,9 @@ func (s *server) gateInput() bool {
 		return false
 	}
 	s.login.stopping()
+	if s.life.phase == phaseActive {
+		s.endRemote()
+	}
 	return s.apply(change{event: evGate, at: time.Now()})
 }
 
@@ -876,6 +883,11 @@ func (s *server) handle(conn net.Conn) {
 		_ = encoder.Encode(s.gate())
 	case harness.NativeActivate:
 		_ = encoder.Encode(s.activate())
+	case harness.NativeRemoteOn:
+		_ = encoder.Encode(s.remoteOn())
+	case harness.NativeRemoteOff:
+		_ = conn.SetDeadline(time.Now().Add(2 * remoteOffWait))
+		_ = encoder.Encode(s.remoteOff())
 	case harness.NativeStatus:
 		_ = encoder.Encode(s.status())
 	case harness.NativeQuiesce:

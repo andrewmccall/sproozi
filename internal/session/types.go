@@ -95,6 +95,11 @@ type Launch struct {
 	// Login names the login store a harness that signs in itself uses, the
 	// same at every placement (ADR 0049). Empty is harness.DefaultLogin.
 	Login string `json:"login,omitempty"`
+	// RemoteName lets the visit's remote control be switched on and is the
+	// session's name in the harness vendor's list (ADR 0098), the same on
+	// every visit. Empty for a task. Each placement still decides whether it
+	// offers remote control.
+	RemoteName string `json:"remoteName,omitempty"`
 }
 
 // Incarnation identifies exact resources, rather than a reusable execution name.
@@ -399,6 +404,14 @@ type ExitObserver interface {
 	Exited(context.Context, Launch, Incarnation) (bool, error)
 }
 
+// RemoteController is implemented by placements that can switch an active
+// visit's remote control on and off (ADR 0098). Both are safe to repeat:
+// switching on reports where the connection stands, and switching off makes
+// the gateway refuse the vendor's requests again whatever the harness does.
+type RemoteController interface {
+	Remote(ctx context.Context, l Launch, i Incarnation, on bool) (harness.RemoteStatus, error)
+}
+
 // Checkpoint identifies a committed private file within the coordinator directory.
 type Checkpoint struct {
 	Metadata checkpoint.Metadata `json:"metadata"`
@@ -466,6 +479,7 @@ type Record struct {
 	HarnessArgs       []string `json:"harnessArgs,omitempty"`
 	// Login is the named login every visit signs in with (ADR 0049).
 	Login            string               `json:"login,omitempty"`
+	RemoteName       string               `json:"remoteName,omitempty"`
 	Deadline         time.Time            `json:"deadline,omitzero"`
 	Ceiling          map[string]Allowance `json:"ceiling"`
 	Remaining        map[string]Allowance `json:"remaining"`

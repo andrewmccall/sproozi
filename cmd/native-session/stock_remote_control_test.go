@@ -1,0 +1,579 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/andrewmccall/sproozi/internal/audit"
+	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
+	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/modelauth"
+	"github.com/andrewmccall/sproozi/internal/nativepty"
+	"github.com/andrewmccall/sproozi/internal/pki"
+	"github.com/andrewmccall/sproozi/internal/testutil"
+)
+
+const (
+	vendorSession = "01StockRemoteFixture"
+	vendorLink    = "https://claude.ai/code/session_" + vendorSession
+	// vendorToken is an invented sign-in; it reaches only vendorFixture.
+	vendorToken = "sk-ant-oat01-fixture"
+	vendorName  = "fixture-repository 0a7c5e1e"
+	phonePrompt = "PHONE_PROMPT say hello"
+	draftPrompt = "DRAFT_PROMPT half typed"
+	slowPrompt  = "SLOW_PROMPT take your time"
+)
+
+// vendorFixture stands in for Anthropic's API, sign-in and remote control.
+// Requests reach it through the gateway's own routes for a forwarded sign-in.
+type vendorFixture struct {
+	mu sync.Mutex
+	// titles are the names remote sessions were created with, prompts the
+	// last user text of each model call with tools, and other the requests
+	// the gateway or fixture refused.
+	titles, prompts, other []string
+	// refuse answers the creation of a remote session with 403.
+	refuse atomic.Bool
+	// on is the visit's switch in the gateway.
+	on atomic.Bool
+	// streams counts the streams that opened; events feeds the open one.
+	streams atomic.Int32
+	events  chan string
+	release chan struct{}
+}
+
+func (v *vendorFixture) note(list *[]string, text string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	*list = append(*list, text)
+}
+
+func (v *vendorFixture) asked(prompt string) int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	n := 0
+	for _, p := range v.prompts {
+		if strings.Contains(p, prompt) {
+			n++
+		}
+	}
+	return n
+}
+
+// phone sends text as the vendor's app does. Without a platform Claude Code
+// takes it for another session's message and asks before it reads it.
+func (v *vendorFixture) phone(text string) {
+	id := fmt.Sprintf("11111111-1111-4111-8111-%012d", time.Now().UnixNano()%1e12)
+	data, _ := json.Marshal(map[string]any{"event_id": id, "event_type": "user", "sequence_num": time.Now().UnixNano(),
+		"source": "client", "client_platform": "ios", "created_at": "2026-12-19T00:00:00Z",
+		"payload": map[string]any{"type": "user", "uuid": id, "session_id": "cse_" + vendorSession,
+			"client_platform": "ios", "parent_tool_use_id": nil, stockMessage: map[string]any{"role": "user", "content": text}}})
+	v.events <- "event: client_event\nid: 1\ndata: " + string(data) + "\n\n"
+}
+
+func (v *vendorFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	answer := func(code int, value any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(value)
+	}
+	account := "22222222-2222-4222-8222-222222222222"
+	organization := "33333333-3333-4333-8333-333333333333"
+	path := r.URL.Path
+	switch {
+	case path == "/v1/messages":
+		v.model(w, r, body)
+	case path == "/v1/oauth/token":
+		answer(200, map[string]any{"access_token": vendorToken, "refresh_token": "sk-ant-ort01-fixture",
+			"expires_in": 28800, "scope": strings.Join(vendorScopes, " "), "token_type": "Bearer",
+			"account":      map[string]any{"uuid": account, "email_address": "fixture@example.invalid"},
+			"organization": map[string]any{"uuid": organization, stockName: "Fixture"}})
+	case path == "/api/oauth/profile":
+		answer(200, map[string]any{
+			"account": map[string]any{"uuid": account, "email": "fixture@example.invalid", "full_name": "Fixture",
+				"display_name": "Fixture", "has_claude_max": true, "created_at": "2025-01-01T00:00:00Z"},
+			"organization": map[string]any{"uuid": organization, stockName: "Fixture", "organization_type": "claude_max",
+				"rate_limit_tier": "default_claude_max_5x", "billing_type": "stripe_subscription",
+				"subscription_status": "active", "subscription_created_at": "2025-01-01T00:00:00Z"}})
+	case path == "/api/oauth/claude_cli/roles":
+		answer(200, map[string]any{"organization_role": "admin", "organization_name": "Fixture"})
+	case path == "/v1/code/sessions":
+		if v.refuse.Load() {
+			answer(403, map[string]any{"error": map[string]any{"type": "permission_error", stockMessage: "fixture"}})
+			return
+		}
+		var q struct {
+			Title string `json:"title"`
+		}
+		_ = json.Unmarshal(body, &q)
+		v.note(&v.titles, q.Title)
+		answer(200, map[string]any{"session": map[string]any{"id": "cse_" + vendorSession, "status": "active"}})
+	case strings.HasSuffix(path, "/bridge"):
+		answer(200, map[string]any{"worker_jwt": "eyJGSVhUVVJF.eyJzdWIiOiJmaXh0dXJlIn0.sig", "expires_in": 3600,
+			"api_base_url": "https://api.anthropic.com", "worker_epoch": "1"})
+	case strings.HasSuffix(path, "/worker/events/stream"):
+		v.stream(w, r)
+	case strings.HasPrefix(path, "/v1/code/sessions/"), strings.HasPrefix(path, "/v1/sessions/"):
+		answer(200, map[string]any{"ok": true, "worker": map[string]any{"external_metadata": map[string]any{}},
+			"data": []any{}, "session": map[string]any{"id": "cse_" + vendorSession, "status": "active"}})
+	default:
+		v.note(&v.other, r.Method+" "+path)
+		answer(404, map[string]any{"error": map[string]any{"type": "not_found_error", stockMessage: "fixture"}})
+	}
+}
+
+func (v *vendorFixture) stream(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	control := http.NewResponseController(w)
+	_ = control.Flush()
+	v.streams.Add(1)
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case event := <-v.events:
+			_, _ = io.WriteString(w, event)
+		case <-time.After(2 * time.Second):
+			_, _ = io.WriteString(w, ":keepalive\n\n")
+		}
+		if control.Flush() != nil {
+			return
+		}
+	}
+}
+
+// model answers a model call; one for slowPrompt waits for release first.
+func (v *vendorFixture) model(w http.ResponseWriter, r *http.Request, body []byte) {
+	var q struct {
+		Messages []json.RawMessage `json:"messages"`
+		Tools    []json.RawMessage `json:"tools"`
+	}
+	_ = json.Unmarshal(body, &q)
+	if len(q.Tools) != 0 && len(q.Messages) != 0 {
+		last := ""
+		for _, message := range q.Messages {
+			// A system message may follow the prompt.
+			if strings.Contains(string(message), `"role":"user"`) {
+				last = string(message)
+			}
+		}
+		v.note(&v.prompts, last)
+		if strings.Contains(last, slowPrompt) {
+			select {
+			case <-v.release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}
+	streamMessages(w, r, respond{})
+}
+
+var vendorScopes = []string{"user:inference", "user:profile", "user:sessions:claude_code", "user:mcp_servers",
+	"user:file_upload"}
+
+// vendorGateway serves the gateway's routes for a forwarded sign-in over
+// CONNECT, as the workload reaches them, with v behind them. It returns the
+// proxy's address and the file of the authority that signed its certificate.
+func vendorGateway(t *testing.T, v *vendorFixture) (string, string) {
+	t.Helper()
+	upstream := httptest.NewServer(v)
+	t.Cleanup(func() { upstream.CloseClientConnections(); upstream.Close() })
+	provider, _ := modelgateway.ProviderFor(modelgateway.ProviderAnthropic)
+	grant := &gateway.ExecutionGrant{Execution: gateway.Reference{UID: "stock-remote"}}
+	logs := audit.NewLogger(io.Discard)
+	routes := map[string]http.Handler{}
+	relay := provider.SignInRelay(http.DefaultClient, logs)
+	relay.UpstreamURL = upstream.URL
+	for _, served := range provider.Routes(modelauth.Workload{}, modelgateway.RouteConfig{
+		Handler:   modelgateway.HandlerConfig{HTTPClient: http.DefaultClient, AuditLogger: logs},
+		Upstreams: map[string]string{modelgateway.AnthropicAuthority: upstream.URL}, SignIn: relay,
+		Remote: func(context.Context, *gateway.ExecutionGrant) modelgateway.RemoteAccess {
+			if v.on.Load() {
+				return modelgateway.RemoteOn
+			}
+			return modelgateway.RemoteOffered
+		}}) {
+		routes[served.Authority] = served.Route.Handler
+	}
+	now := time.Now()
+	ca, err := pki.NewCA("fixture", now, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := pki.IssueLeaf(ca, pki.Names{DNS: provider.Hosts(true)}, now, 12*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := tls.X509KeyPair(leaf.Certificate, leaf.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(testutil.PrivateDir(t), "ca.pem")
+	if err = os.WriteFile(file, ca.Certificate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inspect := func(conn net.Conn, authority string, handler http.Handler) {
+		defer func() { _ = conn.Close() }()
+		// One connection is served at a time, each request in turn.
+		server := &http.Server{ReadHeaderTimeout: time.Minute, Handler: http.HandlerFunc(
+			func(w http.ResponseWriter, r *http.Request) {
+				recorder := &statusWriter{ResponseWriter: w}
+				if authority == modelgateway.AnthropicAuthority && r.URL.Path == "/v1/messages" {
+					// The fixture's model call needs no budget or pricing.
+					v.ServeHTTP(w, r)
+					return
+				}
+				handler.ServeHTTP(recorder, r.WithContext(gateway.WithIdentity(r.Context(), grant)))
+				if recorder.status >= 400 {
+					v.note(&v.other, fmt.Sprintf("%s %s: %d", r.Method, r.URL.Path, recorder.status))
+				}
+			})}
+		ended := make(chan struct{})
+		server.ConnState = func(_ net.Conn, state http.ConnState) {
+			if state == http.StateClosed {
+				close(ended)
+			}
+		}
+		secured := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12})
+		_ = server.Serve(&oneConnection{conn: secured})
+		<-ended
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler := routes[r.Host]
+		if r.Method != http.MethodConnect || handler == nil {
+			v.note(&v.other, r.Method+" "+r.Host)
+			http.Error(w, "no route", http.StatusForbidden)
+			return
+		}
+		conn, buffered, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\n\r\n")
+		inspect(&bufferedConnection{Conn: conn, reader: buffered.Reader}, r.Host, handler)
+	}))
+	t.Cleanup(proxy.Close)
+	return proxy.URL, file
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+type bufferedConnection struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *bufferedConnection) Read(p []byte) (int, error) { return c.reader.Read(p) }
+
+// oneConnection is a listener with one connection.
+type oneConnection struct {
+	conn net.Conn
+	done bool
+}
+
+func (l *oneConnection) Accept() (net.Conn, error) {
+	if l.done {
+		return nil, io.EOF
+	}
+	l.done = true
+	return l.conn, nil
+}
+func (l *oneConnection) Close() error   { return nil }
+func (l *oneConnection) Addr() net.Addr { return l.conn.LocalAddr() }
+
+// remoteVisit starts the installed Claude Code as the supervisor launches it
+// with its own sign-in, through the gateway's routes.
+func remoteVisit(t *testing.T, v *vendorFixture, home, thread string, signedIn bool) stockVisit {
+	t.Helper()
+	binary, err := exec.LookPath("claude")
+	if err != nil {
+		t.Skip("stock Claude Code not installed")
+	}
+	claudeHome = home
+	if signedIn {
+		data, _ := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": vendorToken,
+			"refreshToken": "sk-ant-ort01-fixture", "expiresAt": time.Now().Add(8 * time.Hour).UnixMilli(),
+			"scopes": vendorScopes, "subscriptionType": "max"}})
+		if err = os.WriteFile(filepath.Join(home, ".credentials.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proxy, authority := vendorGateway(t, v)
+	c := config{Harness: harness.NativeClaude, RolloutMaxBytes: 8 << 20, ThreadID: thread, Instructions: instructions,
+		SignInDirectory: home, ClientConfig: &harness.NativeClientConfig{MCPGateway: controlServer(t).URL}}
+	c.OfferRemote(vendorName)
+	// The hooks of this launch run the image's native-session, which reports
+	// to the supervisor's fixed socket.
+	s := newServer(c, false)
+	if err = os.MkdirAll(filepath.Dir(socketPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(socketPath)
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go s.handle(conn)
+		}
+	}()
+	args, env, err := prepareClaudeLaunch(c, "", []string{"HOME=" + agentHome, "PATH=" + os.Getenv("PATH"),
+		"TERM=xterm-256color", "LANG=C.UTF-8", "HTTPS_PROXY=" + proxy, "NODE_EXTRA_CA_CERTS=" + authority,
+		"SSL_CERT_FILE=" + authority})
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := nativepty.Start(nativepty.Launch{Executable: binary, Args: args, Dir: workspace, Env: env,
+		Size: nativepty.Size{Rows: 45, Columns: 150}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.native = native
+	s.apply(change{event: evActivate})
+	t.Cleanup(func() {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		t.Logf("refused: %q", slices.Compact(slices.Sorted(slices.Values(v.other))))
+	})
+	return stockVisit{s: s, home: home, press: attachStock(t, s, native)}
+}
+
+// awaitRemote switches remote control on until it stands at state.
+func (v stockVisit) awaitRemote(t *testing.T, state harness.RemoteState) harness.RemoteStatus {
+	t.Helper()
+	var status harness.RemoteStatus
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("shown: %s", harness.StripTerminalControl(string(v.s.native.Tail(16<<10))))
+		}
+	})
+	if !testutil.Eventually(60*time.Second, func() bool {
+		r := v.s.remoteOn()
+		if r.Error != "" || r.Remote == nil || r.Remote.Validate(harness.NativeClaude) != nil {
+			t.Fatalf("switch on: %+v", r)
+		}
+		status = *r.Remote
+		return status.State == state
+	}) {
+		t.Fatalf("remote control is %+v, want %s", status, state)
+	}
+	return status
+}
+
+func eventually(t *testing.T, what string, happened func() bool) {
+	t.Helper()
+	if !testutil.Eventually(60*time.Second, happened) {
+		t.Fatalf("%s: never happened", what)
+	}
+}
+
+func completedTurns(home string) int {
+	return strings.Count(stockClient{journal: "projects/*/*.jsonl"}.read(home), `"subtype":"turn_duration"`)
+}
+
+// The installed Claude Code connects remote control when the supervisor
+// switches it on, without submitting a person's draft or answering a dialog;
+// its prompts are ordinary turns, and a stop keeps the conversation.
+func TestStockClaudeRemoteControl(t *testing.T) {
+	stockClients(t)
+	if _, err := os.Stat("/usr/local/bin/native-session"); err != nil {
+		t.Skip("no native-session for the launch's hooks: run in the agent image")
+	}
+	start := func(t *testing.T, signedIn bool) (*vendorFixture, stockVisit) {
+		t.Helper()
+		v := &vendorFixture{events: make(chan string, 4), release: make(chan struct{})}
+		// A placement switches the gateway on only once the session runs.
+		visit := remoteVisit(t, v, testutil.PrivateDir(t), "", signedIn)
+		waitQuiet(t, visit.s.native)
+		v.on.Store(true)
+		return v, visit
+	}
+	stopped := func(t *testing.T, visit stockVisit) harness.ConversationState {
+		t.Helper()
+		r := visit.s.quiesce()
+		if r.State != harness.NativeStopped || r.Error != "" || r.ThreadID == "" {
+			t.Fatalf("stop: %+v", r)
+		}
+		state, err := harness.CaptureClaudeState(visit.home, workspace, r.ThreadID, 8<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if turn, err := state.FinalTurn(8 << 20); err != nil || turn != r.TurnID {
+			t.Fatalf("captured turn %q, %v; the stop reported %q", turn, err, r.TurnID)
+		}
+		return state
+	}
+
+	t.Run("a draft, the phone, off, on and a resume", func(t *testing.T) {
+		v, visit := start(t, true)
+		visit.press(draftPrompt)
+		if status := visit.awaitRemote(t, harness.RemoteOn); status.Link != vendorLink {
+			t.Fatalf("link %q", status.Link)
+		}
+		v.mu.Lock()
+		titles, prompts := slices.Clone(v.titles), slices.Clone(v.prompts)
+		v.mu.Unlock()
+		if !slices.Equal(titles, []string{vendorName}) || len(prompts) != 0 {
+			t.Fatalf("created %q; the model was asked %q", titles, prompts)
+		}
+		waitQuiet(t, visit.s.native)
+		visit.press("\r")
+		eventually(t, "the draft's turn", func() bool { return completedTurns(visit.home) == 1 })
+		if v.asked("") != 1 || v.asked(draftPrompt) != 1 {
+			t.Fatalf("the model was asked %q", v.prompts)
+		}
+		eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
+		v.phone(phonePrompt)
+		eventually(t, "the phone's turn", func() bool { return completedTurns(visit.home) == 2 })
+		if v.asked("") != 2 || v.asked(phonePrompt) != 1 {
+			t.Fatalf("the model was asked %q", v.prompts)
+		}
+
+		visit.press(draftPrompt)
+		if r := visit.s.remoteOff(); r.Error != "" || r.Remote.State != harness.RemoteOff {
+			t.Fatalf("off: %+v", r)
+		}
+		if link := claudeRemoteLink(visit.s.native.PID()); link != "" {
+			t.Fatalf("Claude Code still reports %s", link)
+		}
+		visit.awaitRemote(t, harness.RemoteOn)
+		if v.asked("") != 2 {
+			t.Fatal("switching off submitted the draft")
+		}
+
+		// As a placement stops: the gateway refuses first, then the stop waits.
+		v.on.Store(false)
+		state := stopped(t, visit)
+		next := testutil.PrivateDir(t)
+		if err := state.Restore(next, workspace, 8<<20); err != nil {
+			t.Fatal(err)
+		}
+		resumed := remoteVisit(t, v, next, state.Thread(), true)
+		waitQuiet(t, resumed.s.native)
+		v.on.Store(true)
+		resumed.awaitRemote(t, harness.RemoteOn)
+		v.on.Store(false)
+		stopped(t, resumed)
+	})
+
+	t.Run("a dialog is left alone", func(t *testing.T) {
+		v, visit := start(t, true)
+		visit.press("/config")
+		waitQuiet(t, visit.s.native)
+		visit.press("\r")
+		waitQuiet(t, visit.s.native)
+		visit.s.remoteOn()
+		time.Sleep(3 * remoteKeyWait)
+		if status := visit.s.remoteOn().Remote; status.State != harness.RemoteConnecting || len(v.titles) != 0 {
+			t.Fatalf("behind a dialog: %+v", status)
+		}
+		if strings.Contains(shownText(visit.s.native.Tail(64<<10)), claudeRemoteCommand) {
+			t.Fatal("the command was typed into the dialog")
+		}
+		// The first Esc leaves the dialog's search, the second the dialog.
+		visit.press("\x1b")
+		waitQuiet(t, visit.s.native)
+		visit.press("\x1b")
+		visit.awaitRemote(t, harness.RemoteOn)
+		if len(v.prompts) != 0 {
+			t.Fatalf("the model was asked %q", v.prompts)
+		}
+		v.on.Store(false)
+		if r := visit.s.quiesce(); r.State != harness.NativeStopped || r.Error != "" || !r.Turnless {
+			t.Fatalf("stop without a conversation: %+v", r)
+		}
+	})
+
+	t.Run("a sign-in inside the session", func(t *testing.T) {
+		v, visit := start(t, false)
+		visit.awaitRemote(t, harness.RemoteSignIn)
+		for _, keys := range []string{"/login", "\r", "\r"} {
+			visit.press(keys)
+			waitQuiet(t, visit.s.native)
+		}
+		eventually(t, "the request for a code", func() bool {
+			return shows("Paste code here")(visit.s.native.Tail(64 << 10))
+		})
+		visit.press("fixture-code#fixture-state")
+		waitQuiet(t, visit.s.native)
+		visit.press("\r")
+		eventually(t, "the stored sign-in", claudeSignedIn)
+		if status := visit.s.remoteOn().Remote; status.State == harness.RemoteOn {
+			t.Fatal("connected behind the sign-in's own dialog")
+		}
+		waitQuiet(t, visit.s.native)
+		visit.press("\r")
+		visit.awaitRemote(t, harness.RemoteOn)
+		v.on.Store(false)
+	})
+
+	t.Run("a stop while the phone's prompt runs", func(t *testing.T) {
+		boundQuiesce(t, 6*time.Second)
+		v, visit := start(t, true)
+		visit.awaitRemote(t, harness.RemoteOn)
+		eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
+		v.phone(slowPrompt)
+		eventually(t, "the phone's prompt", func() bool { return v.asked(slowPrompt) == 1 })
+		v.on.Store(false)
+		if r := visit.s.quiesce(); r.State != harness.NativeStopping || r.Waiting == "" {
+			t.Fatalf("stop during the phone's turn: %+v", r)
+		}
+		close(v.release)
+		eventually(t, "the phone's turn", func() bool { return completedTurns(visit.home) == 1 })
+		stopped(t, visit)
+	})
+
+	t.Run("a vendor that refuses", func(t *testing.T) {
+		v, visit := start(t, true)
+		v.refuse.Store(true)
+		if status := visit.awaitRemote(t, harness.RemoteFailed); status.Reason != harness.RemoteReasonRefused {
+			t.Fatalf("refused: %+v", status)
+		}
+		v.refuse.Store(false)
+		visit.awaitRemote(t, harness.RemoteOn)
+		v.on.Store(false)
+	})
+
+	t.Run("switched off in the gateway", func(t *testing.T) {
+		v, visit := start(t, true)
+		v.on.Store(false)
+		visit.awaitRemote(t, harness.RemoteFailed)
+		if len(v.titles) != 0 {
+			t.Fatal("a session that is off reached the vendor")
+		}
+	})
+}

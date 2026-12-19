@@ -61,6 +61,8 @@ type fixturePlacement struct {
 	lostStop               bool
 	missingSeal            bool
 	missingFence           bool
+	remote                 bool
+	remoteName             string
 	lostInitial            bool
 	refusePrepare          error
 	heldStop               <-chan struct{}
@@ -769,4 +771,13 @@ func TestSubmissionRespectsRetainedBytes(t *testing.T) {
 	if err = c.validate(); err == nil {
 		t.Fatal("retainedBytes below twice the checkpoint limit accepted")
 	}
+}
+
+// Remote answers as a harness that connected, and records the switch.
+func (p *fixturePlacement) Remote(_ context.Context, l session.Launch, _ session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	p.remoteName, p.remote = l.RemoteName, on
+	if !on {
+		return harness.RemoteStatus{State: harness.RemoteOff}, nil
+	}
+	return harness.RemoteStatus{State: harness.RemoteOn, Link: "https://claude.ai/code/session_Fixture"}, nil
 }

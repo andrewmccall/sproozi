@@ -39,8 +39,12 @@ const (
 	ActionStop     = "stop"
 	ActionSessions = "sessions"
 	ActionRemove   = "remove"
-	controlLimit   = 32 << 10
-	responseLimit  = 2 << 20
+	// ActionRemoteOn and ActionRemoteOff switch a running session's remote
+	// control (ADR 0098).
+	ActionRemoteOn  = "remote-on"
+	ActionRemoteOff = "remote-off"
+	controlLimit    = 32 << 10
+	responseLimit   = 2 << 20
 )
 
 type Request struct {
@@ -73,6 +77,8 @@ type Response struct {
 	Status   *Status  `json:"status,omitempty"`
 	Error    string   `json:"error,omitempty"`
 	Sessions []Status `json:"sessions,omitempty"`
+	// RemoteControl answers a remote-control action.
+	RemoteControl *harness.RemoteStatus `json:"remoteControl,omitempty"`
 	// Proxy describes the gateway's outgoing proxy, by scheme, host and
 	// port only, on a session listing. The service takes it from the
 	// environment of the command that started it, which the asking command's
@@ -350,6 +356,7 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 	}
 	var status Status
 	var sessions []Status
+	var remoteControl *harness.RemoteStatus
 	switch q.Action {
 	case ActionStart:
 		status, err = s.StartWithMaxDuration(ctx, q.ID, q.OperationID, q.Workspace, q.Harness, q.IncludeIgnored, q.HarnessArgs, q.Login, q.MaxDuration)
@@ -388,8 +395,13 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 		sessions, err = s.Sessions(work.SessionQuery{Project: q.Project})
 	case ActionRemove:
 		status, err = s.Remove(ctx, q.ID)
+	case ActionRemoteOn, ActionRemoteOff:
+		var state harness.RemoteStatus
+		if state, err = s.Remote(ctx, q.ID, q.Action == ActionRemoteOn); err == nil {
+			remoteControl = &state
+		}
 	}
-	response := Response{Sessions: sessions}
+	response := Response{Sessions: sessions, RemoteControl: remoteControl}
 	if q.Action == ActionSessions {
 		response.OutgoingProxy, response.PID = s.proxy, os.Getpid()
 	}
@@ -560,7 +572,7 @@ func validateRequest(q Request) error {
 		if !work.CanonicalID(q.OperationID) || q.Workspace != "" || q.Destination != "" {
 			return errors.New("home: invalid execution intent")
 		}
-	case ActionAttach, ActionStatus, ActionRecover, ActionRemove:
+	case ActionAttach, ActionStatus, ActionRecover, ActionRemove, ActionRemoteOn, ActionRemoteOff:
 		if q.OperationID != "" || q.Workspace != "" || q.Destination != "" {
 			return errors.New("home: unexpected control fields")
 		}

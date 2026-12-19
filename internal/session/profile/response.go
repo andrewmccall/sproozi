@@ -7,6 +7,10 @@ import (
 )
 
 func validateResponse(action string, input request, r response, max int64) error {
+	remote := action == ActionRemoteOn || action == ActionRemoteOff
+	if (r.Remote != nil) != remote || remote && r.Remote.Validate(input.Launch.Harness) != nil {
+		return errors.New("profile: invalid remote control response")
+	}
 	if r.Version != protocolVersion || r.Error != "" || r.Waiting != "" || r.Reason != "" || r.Executor != nil || r.Exited && action != actionExited {
 		return errors.New("profile: invalid success response")
 	}
@@ -15,8 +19,8 @@ func validateResponse(action string, input request, r response, max int64) error
 		if r.Incarnation == nil || !incarnationValid(*r.Incarnation) || r.Stopped != nil || r.Observation != nil || len(r.Checkpoint) > 0 {
 			return errors.New("profile: invalid prepared response")
 		}
-	case actionActivate, actionAbortPreparation, actionExited:
-		// Only an exited answer may carry its one field, checked above.
+	case actionActivate, actionAbortPreparation, actionExited, ActionRemoteOn, ActionRemoteOff:
+		// The fields exited and remote control answers carry are checked above.
 		if r.Incarnation != nil || r.Stopped != nil || r.Observation != nil || len(r.Checkpoint) > 0 {
 			return errors.New("profile: invalid " + action + " response")
 		}

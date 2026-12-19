@@ -7,6 +7,7 @@
 package work
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -111,6 +113,7 @@ type Config struct {
 type Terminal interface {
 	Attach(context.Context, session.Launch, session.Incarnation, io.Reader, io.Writer) error
 	Exited(context.Context, session.Launch, session.Incarnation) (bool, error)
+	session.RemoteController
 }
 
 // Mode is what a submission starts: a task the executor drives to its
@@ -415,6 +418,9 @@ func (o *Owner) SubmitAs(ctx context.Context, caller Caller, q Submit) (View, er
 		First: session.Launch{Harness: q.Harness, ExecutionID: id, OperationID: q.RequestID,
 			AllocationID: uuid.NewString(), Epoch: 1, Placement: q.Executor, InstructionDigest: o.config.InstructionDigest,
 			Deadline: until.Time().UTC(), Allowances: allowances, Task: task, ProfileDigest: q.ProfileDigest}}
+	if interactive {
+		r.First.RemoteName = harness.RemoteName(path.Base(cmp.Or(q.Repository, string(q.Project))), id)
+	}
 	if err = o.save(r); err != nil {
 		return View{}, err
 	}

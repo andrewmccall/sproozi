@@ -250,7 +250,7 @@ func (o *Owner) resumedExecution(r record, last session.Record, operation, choic
 	first := session.Launch{Harness: r.First.Harness, ExecutionID: id, OperationID: operation,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: o.config.Placement,
 		InstructionDigest: o.config.InstructionDigest, Login: r.First.Login, Deadline: until.Time().UTC(),
-		Allowances: allowances, ProfileDigest: r.First.ProfileDigest}
+		Allowances: allowances, ProfileDigest: r.First.ProfileDigest, RemoteName: r.First.RemoteName}
 	var input []byte
 	if last.Checkpoint.Path != "" {
 		if input, err = o.config.Coordinator.Checkpoint(last.ID); err != nil {
@@ -331,6 +331,25 @@ func (a *Attachment) Run(ctx context.Context, input io.Reader, output io.Writer)
 // thread yet can be attached to. A session whose harness has exited is
 // stopped, as the exit sweep would, and refused.
 func (o *Owner) Attach(ctx context.Context, id string) (*Attachment, error) {
+	active, err := o.activeVisit(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &Attachment{terminal: o.config.Terminal, launch: active.Launch, incarnation: active.Incarnation}, nil
+}
+
+// Remote switches an interactive session's remote control on or off, on the
+// visit an attachment would reach.
+func (o *Owner) Remote(ctx context.Context, id string, on bool) (harness.RemoteStatus, error) {
+	active, err := o.activeVisit(ctx, id)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	return o.config.Terminal.Remote(ctx, active.Launch, active.Incarnation, on)
+}
+
+// activeVisit is the active visit of an interactive session that takes input.
+func (o *Owner) activeVisit(ctx context.Context, id string) (*session.Visit, error) {
 	r, err := o.interactive(id)
 	if err != nil {
 		return nil, err
@@ -354,7 +373,7 @@ func (o *Owner) Attach(ctx context.Context, id string) (*Attachment, error) {
 	if rec == nil || rec.Phase != session.PhaseActive || rec.Active == nil {
 		return nil, &profile.Rejection{Code: profile.CodeConflict}
 	}
-	return &Attachment{terminal: o.config.Terminal, launch: rec.Active.Launch, incarnation: rec.Active.Incarnation}, nil
+	return rec.Active, nil
 }
 
 // watchExits stops, through the ordinary stop, every active interactive

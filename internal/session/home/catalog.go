@@ -59,6 +59,13 @@ type localSession struct {
 	MaxDuration string `json:"maxDuration,omitempty"`
 }
 
+// remoteName is the name a new execution of the session has in its harness
+// vendor's list (ADR 0098): the one its earlier executions had, or one from
+// its ID for a session that had none, such as a pulled task.
+func (r localSession) remoteName() string {
+	return cmp.Or(r.Committed.Launch.RemoteName, harness.RemoteName("", r.ID))
+}
+
 type catalogOperation struct {
 	Action      string `json:"action"`
 	Execution   string `json:"execution"`
@@ -491,7 +498,7 @@ func (s *Service) ResumeWithMaxDuration(ctx context.Context, id, operation strin
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
 		ThreadID: cmp.Or(r.Committed.ThreadID, r.Committed.Launch.ThreadID), InstructionDigest: local.InstructionDigest,
 		IncludeIgnored: slices.Clone(r.Committed.Launch.IncludeIgnored), HarnessArgs: slices.Clone(harnessArgs),
-		Login:    r.Committed.Launch.Login,
+		Login: r.Committed.Launch.Login, RemoteName: r.remoteName(),
 		Deadline: until, Allowances: allowances, CheckpointDigest: r.Committed.CheckpointDigest}
 	if first.CheckpointDigest == "" {
 		// Stopped with no conversation: start one again from its workspace.

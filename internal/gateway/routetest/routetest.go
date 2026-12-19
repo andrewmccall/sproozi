@@ -233,7 +233,8 @@ func servedRequest(authority string, route gateway.Route) (request, bool) {
 		return request{method: http.MethodGet, path: "/simple/demo-tool/"}, true
 	case "*destination.Handler":
 		return request{method: http.MethodGet, path: "/package"}, true
-	case "*model.Handler":
+	// Everything but its own requests reaches the model handler behind it.
+	case "*model.Handler", "*model.RemoteControl":
 		if authority == modelgateway.AnthropicAuthority {
 			// An image by URL leaves the call unsizable, so it reserves what
 			// remains of a one-unit budget instead of its size.
