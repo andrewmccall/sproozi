@@ -57,6 +57,10 @@ type stockSession struct {
 	resumed func() string
 	// journals is the glob, under a home, of its conversations' journals.
 	journals string
+	// over is what the client writes to its terminal once its screen shows that
+	// the turn ended, or empty. Its journal can say so earlier, and a key pressed
+	// in between still belongs to the turn.
+	over string
 }
 
 func stockEnded(s *server) error {
@@ -90,7 +94,7 @@ func stockSessionOf(t *testing.T, name, binary string) stockSession {
 	previous := codexHome
 	t.Cleanup(func() { codexHome = previous })
 	p := newStockProvider(t, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "{}", http.StatusBadRequest) })
-	return stockSession{journals: "sessions/*/*/*/*.jsonl", ended: stockEnded,
+	return stockSession{journals: "sessions/*/*/*/*.jsonl", ended: stockEnded, over: "\x1b]7501;state=done",
 		visit: func(t *testing.T, home, thread string) stockVisit {
 			codexHome = home
 			s, press := stockCodexVisit(t, binary, p, home, workspace, thread, "")
@@ -118,6 +122,7 @@ func (c stockSession) turnOver(t *testing.T, v stockVisit, prompt string) {
 			return strings.Contains(string(data), prompt)
 		})
 	}
+	from := v.s.native.Offset()
 	for try := 0; !written(); try++ {
 		if try == 3 {
 			t.Fatalf("%q reached no journal", prompt)
@@ -126,7 +131,7 @@ func (c stockSession) turnOver(t *testing.T, v stockVisit, prompt string) {
 		testutil.Eventually(20*time.Second, written)
 	}
 	if !testutil.Eventually(60*time.Second, func() bool {
-		return c.ended(v.s) == nil
+		return c.ended(v.s) == nil && bytes.Contains(v.s.native.Since(from), []byte(c.over))
 	}) {
 		t.Fatalf("the turn of %q did not end", prompt)
 	}

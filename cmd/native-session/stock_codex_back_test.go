@@ -228,23 +228,26 @@ func (c stockSession) logRollouts(t *testing.T, home, kept string) {
 	}
 }
 
-// goBack takes back the last prompt, and clears it from the composer.
+// goBack takes back the last prompt, and clears it from the composer. Each key
+// waits for what the one before it shows, because a quiet terminal may belong to
+// a client that hasn't read that key yet.
 func (c stockSession) goBack(t *testing.T, v stockVisit) {
 	t.Helper()
-	rollouts := func() int {
-		names, _ := filepath.Glob(filepath.Join(v.home, c.journals))
-		return len(names)
-	}
-	before := rollouts()
-	for _, key := range []string{"\x1b", "\x1b", "\r"} {
+	for _, step := range []struct{ key, shows string }{
+		{"\x1b", "\x1b[1mesc\x1b[22m"}, // "esc again to edit previous message"
+		{"\x1b", "T R A N S C R I P T"},
+		{"\r", "Conversation reverted to "},
+		{"\x15", "Ask Codex to do anything"},
+	} {
 		waitQuiet(t, v.s.native)
-		v.press(key)
+		from := v.s.native.Offset()
+		v.press(step.key)
+		if !testutil.Eventually(60*time.Second, func() bool {
+			return strings.Contains(string(v.s.native.Since(from)), step.shows)
+		}) {
+			t.Fatalf("Codex didn't go back: after %q it drew %q, not %q", step.key, v.s.native.Since(from), step.shows)
+		}
 	}
-	if !testutil.Eventually(20*time.Second, func() bool { return rollouts() > before }) {
-		t.Fatal("Codex didn't go back")
-	}
-	waitQuiet(t, v.s.native)
-	v.press("\x15")
 }
 
 // movesTo stops v and restores what the stop kept into next, as a resume or a
