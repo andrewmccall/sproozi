@@ -1,5 +1,5 @@
 # Stock CLI tools only: no Sproozi runner, completion wrapper, or credentials.
-FROM node:22.24.0-bookworm@sha256:78986d44d38eda7b1824a770632130453fdaab178657be1f7e61b6de5d70f8ad AS git-build
+FROM node:26.15.1-bookworm@sha256:7c3962174e5880a36b74e44dccae51732f84818f4223577994084ffbcb2dc9da AS git-build
 ARG GIT_VERSION=2.50.1
 ARG GIT_SHA256=7e3e6c36decbd8f1eedd14d42db6674be03671c2204864befa2a41756c5c8fc4
 RUN apt-get update \
@@ -12,7 +12,7 @@ RUN curl --fail --location --output /tmp/git.tar.xz "https://www.kernel.org/pub/
     && make -C /tmp/git-src -j2 prefix=/opt/git NO_GETTEXT=YesPlease NO_TCLTK=YesPlease \
     && make -C /tmp/git-src prefix=/opt/git NO_GETTEXT=YesPlease NO_TCLTK=YesPlease install
 
-FROM node:22.24.0-bookworm@sha256:78986d44d38eda7b1824a770632130453fdaab178657be1f7e61b6de5d70f8ad
+FROM node:26.15.1-bookworm@sha256:7c3962174e5880a36b74e44dccae51732f84818f4223577994084ffbcb2dc9da
 ARG TARGETARCH
 ARG KUBECTL_VERSION=v1.34.1
 ARG GH_VERSION=2.97.0
