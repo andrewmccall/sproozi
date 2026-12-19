@@ -25,9 +25,6 @@ type lockedError struct{ err error }
 func (e lockedError) Error() string   { return ErrLocked.Error() + ": " + e.err.Error() }
 func (e lockedError) Unwrap() []error { return []error{ErrLocked, e.err} }
 
-// ErrTooLarge matches a file larger than its reader accepts.
-var ErrTooLarge = errors.New("privatefs: file exceeds bound")
-
 // ReadFile opens and validates the same file handle before reading bounded data.
 func ReadFile(path string, max int64) ([]byte, error) {
 	if max <= 0 || max == int64(^uint64(0)>>1) {
@@ -43,7 +40,7 @@ func ReadFile(path string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > max {
-		return nil, ErrTooLarge
+		return nil, errors.New("privatefs: file exceeds bound")
 	}
 	return data, nil
 }

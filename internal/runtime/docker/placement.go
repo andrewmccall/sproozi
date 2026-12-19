@@ -166,6 +166,12 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 			return session.Incarnation{}, errors.New("invalid initial workspace artifact")
 		}
 	} else {
+		if size, limit := len(data), p.config.MaxCheckpointBytes; int64(size) > limit {
+			// As one that comes back from a cluster with a higher limit.
+			return session.Incarnation{}, &session.StartRefused{Reason: fmt.Sprintf("the session holds %.1f MiB, but "+
+				"local.maxCheckpointBytes lets this machine run at most %.1f MiB; raise it in config.json, then run sproozi "+
+				"service stop --leave-running and sproozi service start", float64(size)/(1<<20), float64(limit)/(1<<20))}
+		}
 		meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
 		if err != nil {
 			return session.Incarnation{}, err

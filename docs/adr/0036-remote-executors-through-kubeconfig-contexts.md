@@ -156,14 +156,18 @@ unknown outcome says to repeat the command. `sessions` without
 cluster. A session a machine pulled is in phase `pulled` in the executor's catalogue
 and in every command's output; the work API's former `home-owned` is gone.
 
-`maxCheckpointBytes` per entry is gone: home compares the described limit with
-`local.maxCheckpointBytes` (`Executor.CheckpointProblem`) when it records the
-executor. Corrected 2026-12-19: the two first had to be equal. Now only an
-executor with a higher limit than home is refused, because a session could grow
-there until it can't come back. With a lower one, the executor's limit applies to
-the size of each session sent: one that is too large is refused for good, and
-stays on this machine with its work. A limit the administrator changes later is
-picked up when home next connects.
+`maxCheckpointBytes` per entry is gone, and home no longer compares the described
+limit with `local.maxCheckpointBytes` (corrected 2026-12-19; at first the two had
+to be equal). Either can be higher, and an administrator can change the
+executor's at any time, so a difference must not keep a person from stopping,
+cancelling or listing their own sessions. Only a session's real size counts, where
+it would start: sent to an executor with a lower limit it is refused for good and
+stays on this machine; a pull of one too large for this machine is refused before
+it begins and leaves the cluster's session as it was. The stop of a session that
+home owns brings its checkpoint here whatever its size, up to the 64 MiB that any
+placement can have, because home has no other place to keep it. Moving or resuming
+it on this machine then needs a higher `local.maxCheckpointBytes`. A limit the
+administrator changes is picked up when home next connects.
 
 `remote.Client` is home's handle on a recorded executor. It implements the
 session placement, the terminal and the work transport, and contacts the cluster

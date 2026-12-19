@@ -57,7 +57,7 @@ func holdIdle(c Config) (*Idle, error) {
 	if s.ledger, err = budgetfile.NewLedger(filepath.Join(c.Directory, "accounting")); err != nil {
 		return nil, err
 	}
-	s.coordinator, err = session.Open(filepath.Join(c.Directory, "journal"), placements, c.Local.MaxCheckpointBytes)
+	s.coordinator, err = session.Open(filepath.Join(c.Directory, "journal"), placements, MaxCheckpointBytes)
 	if err != nil {
 		return nil, errors.Join(err, s.ledger.Close())
 	}

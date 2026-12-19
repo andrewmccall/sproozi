@@ -73,7 +73,6 @@ client certificate. Whatever context you use, the executor sees the
 | `the cluster executor … could not authenticate the sproozi-cli token` | The executor's TokenReview rejected the minted token. An executor older than this client does not accept the `sproozi-remote-executor` audience; ask the administrator to upgrade it. |
 | `… has no ready Pod` | The executor is not running; check its Pods. |
 | `the cluster executor's certificate is not trusted` | The executor's certificate must be issued by the published CA and cover `SERVICE.NAMESPACE.svc`. |
-| `the cluster executor … accepts checkpoints up to N bytes, but local.maxCheckpointBytes is M` | Raise `local.maxCheckpointBytes` to at least N, then restart the service, or ask the administrator to lower the executor's `maxCheckpointBytes`. |
 | `the cluster executor is named "local", which is this machine's own name` | Ask the administrator to give the executor another `placementName`. |
 | `the Sproozi service does not know which cluster holds session …` | Pass `--context` to `pull`. |
 
@@ -530,11 +529,14 @@ To replace the CA, delete the ConfigMap and create it again the same way.
 
 The executor describes itself on request: its placement name, harness and
 `maxCheckpointBytes`. The placement name is the executor's name in session rows
-and commands, whatever the context is called; its checkpoint limit must be no
-higher than the service's `local.maxCheckpointBytes`. A session larger than the
-executor's limit is refused when it is moved there, and stays on this machine:
-`the session holds N MiB, but the cluster executor accepts at most M MiB (its
-maxCheckpointBytes)`.
+and commands, whatever the context is called. Its checkpoint limit can be higher or lower than
+the service's `local.maxCheckpointBytes`. A session larger than the executor's
+limit is refused when it is moved there, and stays on this machine: `the session
+holds N MiB, but the cluster executor accepts at most M MiB (its
+maxCheckpointBytes)`. One larger than this machine's limit still starts, stops and
+lists in the cluster; `pull` refuses it and changes nothing there, and `move
+--local` stops it with its work kept on this machine. Raise
+`local.maxCheckpointBytes`, then pull or resume it.
 
 ## The CLI's ServiceAccount
 
