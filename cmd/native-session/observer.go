@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -42,16 +43,21 @@ var errCodexSubagent = errors.New("codex subagent has not ended its turn")
 // 22 KiB a thread; tests replace it.
 var codexMetaBudget = 64 << 20
 
+// errCodexElsewhere reports another conversation of the person's that still
+// runs a turn. The app server runs those of several clients at once.
+var errCodexElsewhere = errors.New("another codex conversation has not ended its turn")
+
 // readCodexJournal reads the bounded rollout of the conversation a stop keeps,
 // and when it was last written. That is the one a person used last: a command
 // such as /new or /clear starts another thread, whose rollout appears with its
-// first turn. A thread of Codex's own, such as a subagent or a review, or of a
-// codex exec the agent ran, is never it. selected is the conversation the
-// visit resumed, if any: it decides between two written at the same time, as a
-// restored fork and its base are.
+// first turn. Its last turn began last; an older conversation can be written to
+// after that, as when its own turn ends later. A thread of Codex's own, such as
+// a subagent or a review, or of a codex exec the agent ran, is never it.
+// selected is the conversation the visit resumed, if any: it decides between
+// two written at the same time, as a restored fork and its base are.
 //
-// Codex started at since. It reads the rollouts written after that, which may
-// be a running subagent's, and of the older ones only as far as the
+// Codex started at since. It reads the rollouts written after that, any of
+// which may have a turn running, and of the older ones only as far as the
 // conversation, the last one written first. However many there are, older ones
 // don't hold a stop.
 func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (harness.CodexState, time.Time, error) {
@@ -71,11 +77,12 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 	})
 	// kept is the conversation, and unused a fork with no turn of its own,
 	// which adds nothing to the one before it.
-	var kept, unused harness.CodexState
-	budget, subagent := codexMetaBudget, false
+	var kept, unused string
+	var began time.Time
+	budget, running := codexMetaBudget, map[string]error{}
 	for _, rollout := range rollouts {
 		old := rollout.Written.Before(since)
-		if old && kept.ThreadID != "" {
+		if old && kept != "" {
 			break
 		}
 		if budget <= 0 {
@@ -86,46 +93,57 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 			return none, time.Time{}, err
 		}
 		budget -= read
-		switch {
-		case kind == harness.CodexSubagent && !old && !subagent:
-			if subagent, err = harness.CodexThreadInTurn(home, rollout, maxBytes); err != nil {
-				return none, time.Time{}, err
-			}
-		case kind != harness.CodexPerson || kept.ThreadID != "":
-		case !known:
-			// The last used one has no first row yet.
-			return none, time.Time{}, errJournalRowIncomplete
-		default:
-			state, err := harness.ReadCodexState(home, rollout.ThreadID, maxBytes)
-			if err != nil {
-				return none, time.Time{}, err
-			}
-			// A writer may have appended a partial final row. Retry after the next poll.
-			if !bytes.HasSuffix(state.Rollout, []byte{'\n'}) {
+		if kind == harness.CodexOther || kind == harness.CodexSubagent && old {
+			continue
+		}
+		if !known {
+			if kept == "" {
+				// The last used one has no first row yet.
 				return none, time.Time{}, errJournalRowIncomplete
 			}
-			if bytes.Contains(state.Rollout, []byte(`"task_started"`)) {
-				kept = state
-			} else {
-				unused = state
+			continue
+		}
+		turn, inTurn, err := harness.CodexLastTurn(home, rollout, maxBytes)
+		if err != nil {
+			return none, time.Time{}, err
+		}
+		switch {
+		case kind == harness.CodexSubagent:
+			if inTurn {
+				running[rollout.ThreadID] = errCodexSubagent
 			}
+			continue
+		case inTurn && !old:
+			running[rollout.ThreadID] = errCodexElsewhere
+		}
+		if turn.IsZero() && !inTurn {
+			unused = cmp.Or(unused, rollout.ThreadID)
+		} else if kept == "" || turn.After(began) {
+			kept, began = rollout.ThreadID, turn
 		}
 	}
-	if kept.ThreadID == "" {
-		kept = unused
-	}
-	if kept.ThreadID == "" {
+	if kept = cmp.Or(kept, unused); kept == "" {
 		return none, time.Time{}, fs.ErrNotExist
 	}
-	// Listed before the rows were read, so check that none came since.
-	info, err := os.Stat(filepath.Join(home, filepath.FromSlash(kept.Path)))
+	state, err := harness.ReadCodexState(home, kept, maxBytes)
 	if err != nil {
 		return none, time.Time{}, err
 	}
-	if subagent {
-		return kept, info.ModTime(), errCodexSubagent
+	// A writer may have appended a partial final row. Retry after the next poll.
+	if !bytes.HasSuffix(state.Rollout, []byte{'\n'}) {
+		return none, time.Time{}, errJournalRowIncomplete
 	}
-	return kept, info.ModTime(), nil
+	// Listed before the rows were read, so check that none came since.
+	info, err := os.Stat(filepath.Join(home, filepath.FromSlash(state.Path)))
+	if err != nil {
+		return none, time.Time{}, err
+	}
+	// Its own turn is judged by its rows.
+	delete(running, kept)
+	for _, err = range running {
+		return state, info.ModTime(), err
+	}
+	return state, info.ModTime(), nil
 }
 
 func endedCodexTurn(state harness.CodexState, instructionDigest string, maxBytes int64,

@@ -203,6 +203,7 @@ func TestCopilotStopWaitsForTheSessionLeftRunning(t *testing.T) {
 	forked := start[:at] + "2026-10-24T09:30:00.000Z" + start[at+len(during):] + "\n" + rest
 	answered := strings.ReplaceAll(rest, "2026-10-24T08", "2026-10-24T11")
 	const elsewhere = "the Copilot session left running to finish its turn or command"
+	const turnRuns = "the current Copilot turn to complete"
 	for name, tc := range map[string]struct {
 		// rows of the session left, which the process still has open if left,
 		// and of the one opened later.
@@ -210,15 +211,17 @@ func TestCopilotStopWaitsForTheSessionLeftRunning(t *testing.T) {
 		open    bool
 		opened  string
 		waiting string
+		// unused: the one opened later has no prompt of its own.
+		unused bool
 	}{
-		"a tool":                             {whole + tool, true, whole, elsewhere},
-		"a shell command":                    {whole + shell, true, whole, elsewhere},
-		"a half-written row":                 {whole + tool[:20], true, whole, elsewhere},
-		"a tool that ended":                  {whole + tool + done, true, whole, ""},
-		"a session let go":                   {whole + tool, false, whole, ""},
-		"a fork of a running tool":           {whole + tool, true, forked + tool, elsewhere},
-		"a fork of a tool that ended":        {whole + tool + done, true, forked + tool, ""},
-		"a fork of a shell command, used on": {whole + shell + done, true, forked + shell + answered, ""},
+		"a tool":                             {whole + tool, true, whole, elsewhere, false},
+		"a shell command":                    {whole + shell, true, whole, elsewhere, false},
+		"a half-written row":                 {whole + tool[:20], true, whole, elsewhere, false},
+		"a tool that ended":                  {whole + tool + done, true, whole, "", false},
+		"a session let go":                   {whole + tool, false, whole, "", false},
+		"a fork of a running tool":           {whole + tool, true, forked + tool, turnRuns, true},
+		"a fork of a tool that ended":        {whole + tool + done, true, forked + tool, "", true},
+		"a fork of a shell command, used on": {whole + shell + done, true, forked + shell + answered, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bound := 10 * time.Second
@@ -244,9 +247,13 @@ func TestCopilotStopWaitsForTheSessionLeftRunning(t *testing.T) {
 			}
 			write(first, tc.rows, tc.open, time.Minute)
 			write(laterThread, tc.opened, true, 30*time.Second)
+			want := laterThread
+			if tc.unused {
+				want = first
+			}
 			r := stopAsked(s)
 			if tc.waiting != "" && (r.State != harness.NativeStopping || r.Waiting != tc.waiting) ||
-				tc.waiting == "" && (r.State != harness.NativeStopped || r.ThreadID != laterThread) {
+				tc.waiting == "" && (r.State != harness.NativeStopped || r.ThreadID != want) {
 				t.Fatalf("stop: %+v", r)
 			}
 		})
@@ -402,4 +409,151 @@ func copilotClient(t *testing.T, s *server) int {
 		}
 	}
 	return client
+}
+
+// copilotTurn is a prompt and its answer, or with failed its refusal, as Copilot
+// records them at hour:00.
+func copilotTurn(hour string, failed bool) string {
+	end := `{"type":"assistant.turn_end","data":{},"id":"end-` + hour + `"}`
+	if failed {
+		end = `{"type":"assistant.turn_end","data":{},"id":"no-` + hour + `"}` + "\n" +
+			`{"type":"session.error","data":{},"id":"error-` + hour + `"}`
+	}
+	answer := `{"type":"assistant.message","data":{"content":"DONE"},"id":"answer-` + hour + `"}` + "\n"
+	if failed {
+		answer = ""
+	}
+	return `{"type":"user.message","data":{"content":"GO"},"id":"prompt-` + hour +
+		`","timestamp":"2026-10-24T` + hour + `:00:00.000Z"}` + "\n" +
+		`{"type":"assistant.turn_start","data":{},"id":"start-` + hour + `"}` + "\n" + answer + end + "\n"
+}
+
+// Work started in one Copilot session can end after the person was answered in
+// another, and an exit writes to all of them, so when a journal was written
+// doesn't say where the person is. Their latest prompt does. In every case the
+// first session is the one written last.
+func TestCopilotStopKeepsTheSessionPromptedLast(t *testing.T) {
+	const first = "0a7c5e1e-3b2d-4c4f-9a8b-1f2e3d4c5b6a"
+	start := func(id, hour string) string {
+		return `{"type":"session.start","data":{"sessionId":"` + id + `"},"id":"start-` + id +
+			`","timestamp":"2026-10-24T` + hour + `:00:00.000Z"}` + "\n"
+	}
+	tool := `{"type":"tool.execution_start","data":{"toolCallId":"call"},"id":"tool"}` + "\n" +
+		`{"type":"tool.execution_complete","data":{"toolCallId":"call"},"id":"tool-end"}` + "\n"
+	old := start(first, "08") + copilotTurn("09", false)
+	answered := start(laterThread, "10") + copilotTurn("11", false)
+	for name, tc := range map[string]struct {
+		old, opened string
+		want        string
+	}{
+		"a tool that outlived the next answer": {old + tool, answered, laterThread},
+		"the same after a fork": {old + tool,
+			start(laterThread, "10") + copilotTurn("09", false) + copilotTurn("11", false), laterThread},
+		"a fork with no prompt":     {old + tool, start(laterThread, "10") + copilotTurn("09", false), first},
+		"back in the first":         {old + copilotTurn("12", false), answered, first},
+		"a new one refused at once": {old + tool, start(laterThread, "10") + copilotTurn("11", true), first},
+	} {
+		for _, exited := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, exited %v", name, exited), func(t *testing.T) {
+				boundQuiesce(t, 10*time.Second)
+				_, _, home := recordedHomes(t)
+				s := quitting(t, harness.NativeCopilot)
+				client := copilotClient(t, s)
+				s.config.RolloutMaxBytes, s.launchID = 1<<20, first
+				for id, rows := range map[string]string{first: tc.old, laterThread: tc.opened} {
+					dir := filepath.Join(home, "session-state", id)
+					events, at := filepath.Join(dir, "events.jsonl"), time.Now().Add(-time.Minute)
+					if id == first {
+						at = at.Add(10 * time.Second)
+					}
+					err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(events, []byte(rows), 0o600), os.Chtimes(events, at, at))
+					if !exited && err == nil {
+						err = os.WriteFile(filepath.Join(dir, fmt.Sprintf("inuse.%d.lock", client)), nil, 0o600)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if exited {
+					_, _ = s.native.Stop(t.Context())
+					if id, _, err := s.observeNativeTurn(); err != nil || id != tc.want {
+						t.Fatalf("after the exit: %s, %v, want %s", id, err, tc.want)
+					}
+					return
+				}
+				if r := stopAsked(s); r.State != harness.NativeStopped || r.ThreadID != tc.want {
+					t.Fatalf("stop: %+v, want %s", r, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// Copilot records no end for a "!" command that died with its process. The
+// process that opens the session next says so with session.resume, before the
+// next prompt.
+func TestCopilotCommandOfACrashedProcessHoldsNoStop(t *testing.T) {
+	boundQuiesce(t, 10*time.Second)
+	rows := copilotEndedJournal(t, "interrupted-then-completed") +
+		`{"type":"tool.user_requested","data":{"toolCallId":"lost"},"id":"lost"}` + "\n" +
+		`{"type":"assistant.turn_start","data":{},"id":"lost-turn"}` + "\n"
+	resumed := `{"type":"session.resume","data":{},"id":"resumed"}` + "\n"
+	for name, tc := range map[string]struct {
+		rows string
+		held bool
+	}{
+		"not reopened":          {rows, true},
+		"reopened":              {rows + resumed, false},
+		"reopened and prompted": {rows + resumed + copilotTurn("12", false), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.held {
+				boundQuiesce(t, 300*time.Millisecond)
+			}
+			s, _ := copilotVisit(t, tc.rows, time.Minute)
+			if r := stopAsked(s); (r.State != harness.NativeStopped) != tc.held {
+				t.Fatalf("stop: %+v", r)
+			}
+		})
+	}
+}
+
+// The app server runs the conversations of several clients at once, so one can
+// end its turn after another was answered. A stop keeps the one whose last turn
+// began last, and waits for them all.
+func TestCodexStopKeepsTheConversationPromptedLast(t *testing.T) {
+	turn := func(id, hour, end string) string {
+		return `{"timestamp":"2026-12-19T` + hour + `:00:00.000Z","type":"event_msg",` +
+			`"payload":{"type":"task_started","turn_id":"` + id + `"}}` + "\n" + end
+	}
+	ended := func(id string) string {
+		return `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"` + id + `"}}` + "\n"
+	}
+	first, _, _ := strings.Cut(journal(""), `{"type":"event_msg"`)
+	for name, tc := range map[string]struct {
+		old, want, waiting string
+	}{
+		"ended after the next answer": {first + turn("a", "09", ended("a")), laterThread, ""},
+		"prompted again":              {first + turn("a", "09", ended("a")) + turn("c", "12", ended("c")), selected, ""},
+		"still running": {first + turn("a", "09", ""), "",
+			"another Codex conversation to finish its turn"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			boundQuiesce(t, 10*time.Second)
+			if tc.waiting != "" {
+				boundQuiesce(t, 300*time.Millisecond)
+			}
+			home, _, _ := recordedHomes(t)
+			writeThread(t, home, selected, `"source":"vscode",`, tc.old, 30*time.Second)
+			writeThread(t, home, laterThread, `"source":"vscode",`, first+turn("b", "11", ended("b")), time.Minute)
+			s := quitting(t, harness.NativeCodex)
+			s.threadID, s.config.ThreadID = "", ""
+			s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 1<<20
+			r := stopAsked(s)
+			if tc.waiting != "" && (r.State != harness.NativeStopping || r.Waiting != tc.waiting) ||
+				tc.waiting == "" && (r.State != harness.NativeStopped || r.ThreadID != tc.want) {
+				t.Fatalf("stop: %+v", r)
+			}
+		})
+	}
 }
