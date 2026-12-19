@@ -582,6 +582,19 @@ While it is on:
 - IDs aren't secret. Claude Code can write them into commit messages and pull
   requests, where an agent can find them. Sproozi turns that off
   (`attribution.sessionUrl`) in the sessions that it runs, not in others.
+- The agent can read any file in the account whose ID it knows. Claude Code
+  downloads attachments from the app that way, and the gateway can't tell which
+  files you sent. No served request lists files, uploads one or deletes one.
+
+Sproozi lets an agent that uses your own sign-in reach what you keep in that
+account, so that it works as it does on your machine. To refuse that, set
+`accountAccess` to `false`, for [local
+sessions](local-installation.md#defaults) or [a cluster
+executor](cluster-executors.md#account-access). It then keeps the model, the
+sign-in and remote control, and attachments don't arrive. Whatever the setting,
+the gateway refuses requests that start work on another machine or in the cloud,
+send prompts to other sessions, change the account, its billing or its sharing,
+or create credentials.
 
 In a session that could have it, the agent can always read the profile and
 roles of its own account, such as the email address and the organisation's

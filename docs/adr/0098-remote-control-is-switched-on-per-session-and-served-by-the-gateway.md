@@ -59,6 +59,22 @@ word remote for it. The constraints are:
   harness's own sign-in, or the token that the vendor issued for the remote
   session, and never a credential that the gateway holds. It logs the method,
   path and status. These requests use no model budget.
+- **The person's own account works as it does on their machine.** A session
+  that uses a person's own sign-in is allowed the requests that its pinned
+  client makes to that person's account. Being able to use something across
+  sessions matters more here than keeping sessions apart. Each request is still
+  an exact route, not a pattern over the vendor's API, and one is added when a
+  pinned client is seen to need it. The first is the download of an attachment
+  that the app stored apart from its prompt: up to 32 MiB, streamed, and
+  without following a redirect. The client makes it only under remote control,
+  so it needs the switch too.
+- **One setting turns that off.** `accountAccess` covers every harness. It is
+  allowed when omitted. The local service reads it from `config.json`; a
+  cluster executor reads it from its configuration and records it with each
+  session. Off leaves the model, the sign-in and remote control itself.
+- **Some requests are refused whatever the setting.** They start work on
+  another machine or in the cloud, send prompts to other sessions, change the
+  account, its billing or what it shares, or create keys or other credentials.
 - **Two reads are served before the switch.** Claude Code reads its account's
   profile and roles when it starts, and has no remote-control command without
   them. The gateway serves these reads to every session that could be switched
@@ -119,6 +135,11 @@ supervisor. Guard tests require all three together.
   the sandbox would decide whether `--off` works.
 - **Allow the vendor's remote-control paths to every session.** No switch at
   all. But any misled agent could then open itself to prompts from outside.
+- **Refuse the person's files and other account requests by default.** A misled
+  agent would reach less. But attachments from the phone would fail, and later
+  account features with them, until the person found a setting.
+- **A setting for each kind of request.** Finer control, but each new route
+  would need a decision from every person.
 - **Keep it on across resume and move.** One command less. But it would open a
   session again without the person asking, and a destination cluster might not
   offer it.
@@ -148,10 +169,13 @@ supervisor. Guard tests require all three together.
   the sessions or reads a session's answers. Whether the vendor accepts each of
   these, and whether it ever passes a worker's events on to a later worker, is
   not known: it was not tried.
-- The app can send a file or an image separately from its prompt. Claude Code
-  then downloads it from the account's files by its ID. The gateway doesn't
-  serve that request, which would let a sandbox read any file of the account
-  whose ID it knows. Claude Code gives the model the text and a note instead.
+- A sandbox can read any file of the account whose ID it knows while the switch
+  is on, because the gateway can't tell whether a prompt named that file. It
+  can't list the files. With `accountAccess` off, Claude Code gives the model
+  the text and a note that the attachment didn't arrive.
+- The vendor was not asked whether it redirects a download to another host. If
+  it does, the attachment doesn't arrive, and that host needs a route of its
+  own.
 - When a resumed conversation connects again, Claude Code doesn't say which
   events it has seen. Two things keep a prompt from running twice: Claude Code reports
   each prompt to the vendor as processed, and it skips a prompt whose ID its
