@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/session/home"
+	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
 )
 
@@ -25,14 +26,16 @@ func (q *options) asksBeforeRemoval() bool {
 // confirmLocalRemoval asks before rm deletes a session of this machine whose
 // stop kept work. One that never kept any resumes from the workspace it
 // started with, and nothing can resume a cancelled one, so neither has work
-// to copy out first. A status that fails is left for rm itself to explain.
+// to copy out first. rm reads the status too, so one that fails ends it here.
 func (q *options) confirmLocalRemoval(ctx context.Context) error {
 	if !q.asksBeforeRemoval() {
 		return nil
 	}
 	response, err := home.Call(ctx, q.socket, home.Request{Action: home.ActionStatus, ID: q.id})
-	if err != nil || response.Status == nil || response.Status.CheckpointInfo == nil ||
-		!keptPhase(response.Status.Phase) {
+	if err != nil {
+		return q.homeError(err)
+	}
+	if s := response.Status; s == nil || s.CheckpointInfo == nil || !keptPhase(s.Phase) {
 		return nil
 	}
 	return q.confirmRemoval(ctx, "")
@@ -40,13 +43,17 @@ func (q *options) confirmLocalRemoval(ctx context.Context) error {
 
 // confirmRemoteRemoval is confirmLocalRemoval for a cluster's session, which
 // is copied out on the machine that pulls it. A pulled one is the cluster's
-// leftover record: its work is on that machine.
+// leftover record: its work is on that machine. A session of a revoked
+// project hides its state but can be removed, so rm asks.
 func (q *options) confirmRemoteRemoval(ctx context.Context, target remoteTarget) error {
 	if !q.asksBeforeRemoval() {
 		return nil
 	}
 	v, err := target.Client.Info(ctx, q.id)
-	if err != nil || v.CheckpointDigest == "" || !keptPhase(string(v.Phase)) {
+	if remote, ok := errors.AsType[*profile.RemoteError](err); err != nil && (!ok || remote.Code != profile.CodeDenied) {
+		return err
+	}
+	if err == nil && (v.CheckpointDigest == "" || !keptPhase(string(v.Phase))) {
 		return nil
 	}
 	return q.confirmRemoval(ctx, fmt.Sprintf("bring the session here with \"%s\", then ", q.pullCommand(q.id)))

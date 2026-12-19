@@ -136,4 +136,16 @@ func TestRemoteRemoveAsksBeforeDeletingKeptWork(t *testing.T) {
 		strings.Contains(shown, "Delete session") {
 		t.Fatalf("pulled: exited %d: %q", code, shown)
 	}
+	// A state the cluster did not give is never taken for nothing to lose.
+	for body, asked := range map[string]bool{`{"error":"denied"}`: true, `{"error":"unavailable"}`: false} {
+		status := http.StatusServiceUnavailable
+		if asked {
+			status = http.StatusForbidden
+		}
+		f.reply("info", answerStatus(status, body))
+		if code, _, shown = runAtTerminal(t, "n\n", "rm", remoteTestID, "--remote"); code != 1 ||
+			strings.Contains(shown, "Delete session") != asked || len(f.recorded("remove")) != 2 {
+			t.Errorf("%s: exited %d: %q", body, code, shown)
+		}
+	}
 }
