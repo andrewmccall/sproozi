@@ -72,7 +72,17 @@ func (s *Service) sourceOf(client *remote.Client) WorkSource {
 	if s.workSourceOf != nil {
 		return s.workSourceOf(client)
 	}
-	return work.ClientFor(client)
+	return executorSource{work.ClientFor(client), client}
+}
+
+// executorSource is an executor's work catalogue and its checkpoint limit.
+type executorSource struct {
+	*work.Client
+	executor *remote.Client
+}
+
+func (e executorSource) CheckpointLimit(ctx context.Context) (int64, error) {
+	return e.executor.CheckpointLimit(ctx)
 }
 
 // registerExecutor makes an executor's client a placement and its work

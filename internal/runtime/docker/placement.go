@@ -191,7 +191,7 @@ func (p *Placement) prepare(ctx context.Context, l session.Launch, data []byte) 
 		if err = r.admit(evCreate, p.now()); err != nil {
 			return session.Incarnation{}, err
 		}
-		if err = p.retain(operationKey(l)+".input", data); err != nil {
+		if err = p.retain(operationKey(l)+".input", data, false); err != nil {
 			return session.Incarnation{}, err
 		}
 		if err = p.commit(&r, evCreate); err != nil {
@@ -1093,7 +1093,7 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	if err != nil || meta.Harness != r.Launch.Harness || meta.ThreadID != r.thread() {
 		return fmt.Errorf("%w: docker capture identity mismatch", session.ErrUncapturable)
 	}
-	if err = p.retain("out-"+meta.SHA256+".checkpoint", data); err != nil {
+	if err = p.retain("out-"+meta.SHA256+".checkpoint", data, true); err != nil {
 		return err
 	}
 	r.CheckpointDigest = meta.SHA256

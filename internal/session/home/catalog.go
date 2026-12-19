@@ -34,6 +34,8 @@ import (
 // session; activation requires the source's separately acknowledged ownership.
 type WorkSource interface {
 	Info(context.Context, string) (work.View, error)
+	// CheckpointLimit is the largest checkpoint that the source can hold.
+	CheckpointLimit(context.Context) (int64, error)
 	BeginExport(context.Context, string, string) (work.Export, error)
 	Claim(context.Context, string, string, string) (work.Export, error)
 }
@@ -167,31 +169,51 @@ func (s *Service) saveCatalog(r localSession) error {
 	return s.writeCatalog(dir, r.ID+".json", data)
 }
 
-// Callers hold storageMu so independent imports cannot over-admit retained
-// bytes. Replacement journals count only their new size; immutable artifacts
-// and crash leftovers remain charged until the operator removes them.
 func (s *Service) writeCatalog(dir, name string, data []byte) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	count := len(entries)
-	bytes := int64(len(data))
-	for _, entry := range entries {
-		if entry.Name() == name {
-			count--
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		bytes += info.Size()
-	}
-	if count >= 512 || bytes > s.config.Local.RetainedBytes {
-		return errors.New("home: catalogue retention limit reached")
+	if failed := s.catalogFails.Load(); failed != nil {
+		return *failed
 	}
 	return atomicWrite(dir, name, data)
+}
+
+// catalogProblem says why the catalogue takes in no execution, or no pull of size
+// bytes, and what lets it, or is "". Only what starts here asks: refusing to keep
+// what a stop brings, once its agent has ended, would keep the session from
+// stopping. So the catalogue can exceed its limit by what was running.
+func (s *Service) catalogProblem(size int64) string {
+	dir, err := s.catalogDir()
+	if err != nil {
+		return err.Error()
+	}
+	s.storageMu.Lock()
+	defer s.storageMu.Unlock()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err.Error()
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			return err.Error()
+		}
+		size += info.Size()
+	}
+	if len(entries) >= 512 {
+		return "home: this machine keeps as many sessions and checkpoints as it can; remove sessions you no longer " +
+			"need with \"sproozi rm\""
+	}
+	return retainedProblem(size, s.config.Local.RetainedBytes)
+}
+
+// retainedProblem says that size bytes are more than limit, the configured
+// local.retainedBytes, and what helps, or is "".
+func retainedProblem(size, limit int64) string {
+	if size <= limit {
+		return ""
+	}
+	return fmt.Sprintf("home: the sessions kept on this machine would take %.1f MiB, but local.retainedBytes is %.1f MiB; "+
+		"remove sessions you no longer need with \"sproozi rm\", or raise it in config.json, %s",
+		float64(size)/(1<<20), float64(limit)/(1<<20), restartService)
 }
 
 func encodeCatalog(r localSession) ([]byte, error) {
@@ -313,13 +335,8 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 				return Status{}, err
 			}
 		}
-		// Before the pull begins, because a session with one can't go on in the
-		// cluster. An older executor's answer names no size, and one that fails
-		// leaves the question to the export.
-		if v, infoErr := source.Info(ctx, id); infoErr == nil && v.CheckpointInfo != nil {
-			if problem := s.sizeProblem(id, int64(v.CheckpointInfo.Bytes)); problem != "" {
-				return Status{}, rejectedError(problem + "; it is unchanged in the cluster")
-			}
+		if err = s.admitPull(ctx, source, id); err != nil {
+			return Status{}, err
 		}
 		e, exportErr := source.BeginExport(ctx, id, operation)
 		if claimRefused(exportErr) {
@@ -330,9 +347,6 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 		}
 		if err = s.validateExport(e, id, operation); err != nil {
 			return Status{}, err
-		}
-		if problem := s.sizeProblem(id, int64(len(e.Checkpoint))); problem != "" {
-			return Status{}, rejectedError(problem + " and pull again; its work is kept in the cluster")
 		}
 		if err = s.retainCatalogArtifact(e.Checkpoint, e.Stopped.CheckpointDigest); err != nil {
 			return Status{}, err
@@ -346,6 +360,42 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 		return Status{}, err
 	}
 	return s.catalogStatus(r)
+}
+
+// admitPull refuses a pull that this machine has no use or room for, before it
+// begins: a session with a pull can't go on in the cluster. Once one has begun,
+// what it brings is kept whatever its size.
+func (s *Service) admitPull(ctx context.Context, source WorkSource, id string) error {
+	v, err := source.Info(ctx, id)
+	if claimRefused(err) {
+		return beginRefused(id, err)
+	}
+	if err != nil {
+		return err
+	}
+	const unchanged = "; it is unchanged in the cluster"
+	var size int64
+	if v.CheckpointInfo != nil {
+		size = int64(v.CheckpointInfo.Bytes)
+		if problem := s.sizeProblem(id, size); problem != "" {
+			return rejectedError(problem + unchanged)
+		}
+	} else if v.CheckpointDigest != "" {
+		// An executor before 0.4.0 doesn't say how large the checkpoint is.
+		limit, err := source.CheckpointLimit(ctx)
+		if err != nil {
+			return err
+		}
+		if home := s.config.Local.MaxCheckpointBytes; limit > home {
+			return rejectedError(fmt.Sprintf("home: session %s may hold up to %.1f MiB, as its cluster executor doesn't say "+
+				"how much, but local.maxCheckpointBytes lets this machine run at most %.1f MiB; %s", id,
+				float64(limit)/(1<<20), float64(home)/(1<<20), raiseLimit) + unchanged)
+		}
+	}
+	if problem := s.catalogProblem(size); problem != "" {
+		return rejectedError(problem + unchanged)
+	}
+	return nil
 }
 
 // claimPull asks r's source for the claim of its pull, with the pull's own
@@ -607,9 +657,14 @@ func (s *Service) sizeProblem(id string, size int64) string {
 		return ""
 	}
 	return fmt.Sprintf("home: session %s holds %.1f MiB, but local.maxCheckpointBytes lets this machine run at most "+
-		"%.1f MiB; raise it in config.json, up to %d MiB, with local.retainedBytes at least twice it, then run sproozi "+
-		"service stop --leave-running and sproozi service start", id, float64(size)/(1<<20), float64(limit)/(1<<20), MaxCheckpointBytes>>20)
+		"%.1f MiB; %s", id, float64(size)/(1<<20), float64(limit)/(1<<20), raiseLimit)
 }
+
+// How a person changes what this machine stores.
+const (
+	restartService = "then run sproozi service stop --leave-running and sproozi service start"
+	raiseLimit     = "raise it in config.json, up to 64 MiB, with local.retainedBytes at least twice it, " + restartService
+)
 
 // resumeInput is what a resumed execution restores: the session's last
 // checkpoint, or, for a session stopped with no conversation, the workspace

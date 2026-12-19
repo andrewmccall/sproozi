@@ -80,9 +80,9 @@ func interruptedStopOfAResume(t *testing.T, s *Service, local *placementFixture,
 		then()
 	}
 	release := func() {}
-	local.onStop = func() { release = fillCatalogue(t, s) }
+	local.onStop = func() { release = breakCatalogue(s) }
 	if _, err = s.Stop(t.Context(), id, uuid.NewString()); err == nil {
-		t.Fatal("stop saved its catalogue entry past the catalogue's limit")
+		t.Fatal("stop saved its catalogue entry although the catalogue can't be written")
 	}
 	release()
 	if c, err := s.readCatalog(id); err != nil || c.Current != resumed.ExecutionID || resumed.ExecutionID == id {
