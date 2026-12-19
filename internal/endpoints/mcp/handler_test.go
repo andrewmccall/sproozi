@@ -509,6 +509,40 @@ func TestPolicyDialectRetainsItsOwnArgumentMeaning(t *testing.T) {
 	}
 }
 
+// A policy stored before draft-07 "$ref" siblings were refused fails closed:
+// the gateway serves none of its requests, and the reply and the audit record
+// say what to change.
+func TestStoredPolicyWithADraft07RefSiblingFailsClosed(t *testing.T) {
+	f := newFixture(t, func(id *gateway.ExecutionGrant) {
+		id.Policy.Spec.MCPServers[docsName] = api.MCPServerScope{Tools: map[string]api.MCPToolScope{searchTool: {Arguments: &runtime.RawExtension{Raw: []byte(
+			`{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"collection":{"$ref":"#/definitions/s","const":"approved"}},"definitions":{"s":{"type":"string"}}}`)}}}}
+	})
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+fixtureHost+":8443/mcp/docs", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+searchTool+`","arguments":{"collection":"private","query":"q"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	response, err := f.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusForbidden || f.calls.Load() != 0 {
+		t.Errorf("a dropped restriction was served: %d %s, %d tool calls", response.StatusCode, body, f.calls.Load())
+	}
+	for _, want := range []string{"mcpServers." + docsName, searchTool, "const", "$ref", "allOf"} {
+		if !strings.Contains(string(body), want) || !strings.Contains(f.audit.data(), want) {
+			t.Errorf("reply %q or audit %q does not name %s", body, f.audit.data(), want)
+		}
+	}
+}
+
 func TestProviderDiagnosticsNeverReachClientOrAudit(t *testing.T) {
 	f := newFixture(t, nil)
 	f.toolError.Store(true)

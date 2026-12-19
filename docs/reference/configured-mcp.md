@@ -200,6 +200,23 @@ and vocabulary extensions. Defaults never supply missing arguments. Duplicate
 JSON keys and numbers that change decimal meaning during float64 decoding are
 rejected.
 
+Draft-07 ignores every keyword beside `$ref`, so a draft-07 policy restriction
+written there is refused, at any depth. Annotations such as `description`, and
+`definitions`, may stand beside it. Wrap the reference and the restriction in
+`allOf`, or use draft 2020-12, which applies both:
+
+```yaml
+repo:
+  allOf:
+    - $ref: "#/definitions/name"
+    - const: org/app
+```
+
+Earlier versions accepted such a policy and dropped the restriction. An
+AgentPolicy stored with one now fails closed: new runs that request the
+capability are denied at admission, and the gateway refuses every request of a
+running one to that server, both with the message below.
+
 Every request reloads authorization through the shared proxy. Removing a capability
 or its tool, changing scope, stopping the run or cancelling it denies subsequent
 requests. When the run stops or loses permission, the gateway cancels its active requests.
@@ -221,6 +238,7 @@ sees it, and the gateway's audit log records it as the deny reason.
 | `MCP registration name "DeepWiki" is not a valid name …` / `… "sproozi" is reserved …` | Use a lowercase DNS label other than `sproozi`. |
 | `capability "mcp.x" has no tool scope; add mcpServers.x.tools to the policy` | Add the tool scope (admission). |
 | `MCP tool scope mcpServers.x is invalid: tool "t" arguments: unsupported MCP schema restriction "format"` | Remove the named keyword from the argument schema. |
+| `MCP tool scope mcpServers.x is invalid: tool "t" arguments: MCP schema restriction "const" beside "$ref" has no effect in draft-07; wrap both in "allOf" …` | Move the named keyword and `$ref` into `allOf`, as above. |
 | `MCP server "x" is not registered in the gateway's MCP registry` | Add it to `servers.json` and restart the gateway. |
 
 ## Check your configuration offline

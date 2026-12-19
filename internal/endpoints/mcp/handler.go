@@ -105,7 +105,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	rules, err := mcppolicy.CompileScope(identity.Policy.Spec.MCPServers[name])
 	if err != nil {
-		h.deny(r.Context(), w, event, http.StatusForbidden, "invalid MCP tool scope")
+		h.deny(r.Context(), w, event, http.StatusForbidden, fmt.Sprintf("MCP tool scope mcpServers.%s is invalid: %v", name, err))
 		return
 	}
 	// Parse the bounded envelope once for ambiguity checks; the SDK still owns

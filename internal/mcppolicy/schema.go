@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -40,7 +41,9 @@ func Compile(raw []byte) (*Constraint, error) {
 	if err := CheckSchema(&schema); err != nil {
 		return nil, err
 	}
-	if err := checkKeywords(&schema, 0); err != nil {
+	// The root's dialect governs the whole schema, nested "$schema" included.
+	draft07 := strings.Contains(schema.Schema, "draft-07")
+	if err := checkKeywords(&schema, draft07, 0); err != nil {
 		return nil, err
 	}
 	resolved, err := schema.Resolve(nil) // No remote loader and no defaults.
@@ -162,7 +165,7 @@ func inspect(d *json.Decoder, depth int) error {
 // Traverse schema-valued fields using the library's own data structure, rather
 // than maintain a second list of JSON Schema keywords or accidentally inspect
 // user values within const/enum as schemas.
-func checkKeywords(s *jsonschema.Schema, depth int) error {
+func checkKeywords(s *jsonschema.Schema, draft07 bool, depth int) error {
 	if s == nil {
 		return nil
 	}
@@ -173,8 +176,14 @@ func checkKeywords(s *jsonschema.Schema, depth int) error {
 		return fmt.Errorf("unsupported MCP schema restriction %q; argument schemas cannot use format assertions, "+
 			"content schemas, vocabularies or unknown keywords", keyword)
 	}
+	if draft07 && s.Ref != "" {
+		if keyword := besideRef(s); keyword != "" {
+			return fmt.Errorf("MCP schema restriction %q beside \"$ref\" has no effect in draft-07; wrap both in \"allOf\", "+
+				"as in {\"allOf\": [{\"$ref\": ...}, {%q: ...}]}", keyword, keyword)
+		}
+	}
 	for _, child := range schemaChildren(s) {
-		if err := checkKeywords(child, depth+1); err != nil {
+		if err := checkKeywords(child, draft07, depth+1); err != nil {
 			return err
 		}
 	}
@@ -197,6 +206,34 @@ func unsupportedKeyword(s *jsonschema.Schema) string {
 		}
 		slices.Sort(keys)
 		return keys[0]
+	}
+	return ""
+}
+
+// besideRef names the first keyword in s that restricts a value beside
+// "$ref". Draft-07 ignores it, so the restriction would be lost. Annotations,
+// identifiers and definitions restrict nothing.
+func besideRef(s *jsonschema.Schema) string {
+	rest := *s
+	rest.Ref, rest.ID, rest.Schema, rest.Comment = "", "", "", ""
+	rest.Defs, rest.Definitions = nil, nil
+	rest.Title, rest.Description, rest.Default, rest.Examples = "", "", nil, nil
+	rest.Deprecated, rest.ReadOnly, rest.WriteOnly = false, false, false
+	// The library splits these keywords into fields without a JSON name.
+	switch {
+	case rest.Type != "" || rest.Types != nil:
+		return "type"
+	case rest.Items != nil || rest.ItemsArray != nil:
+		return "items"
+	case rest.DependencySchemas != nil || rest.DependencyStrings != nil:
+		return "dependencies"
+	}
+	v := reflect.ValueOf(rest)
+	for i := range v.NumField() {
+		if !v.Field(i).IsZero() {
+			name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("json"), ",")
+			return name
+		}
 	}
 	return ""
 }
