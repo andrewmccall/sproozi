@@ -161,7 +161,8 @@ func TestClaudeStopWaitsForAReadableStatusRecord(t *testing.T) {
 			status(claudeStatusIdle, 30*time.Second)
 			for file, content := range files {
 				if content != "" {
-					content = fmt.Sprintf(`{"sessionId":%q,"status":"idle"}`, s.claude.id)
+					content = fmt.Sprintf(`{"sessionId":%q,"status":"idle","statusUpdatedAt":%d}`, s.claude.id,
+						time.Now().Add(-30*time.Second).UnixMilli())
 				}
 				if err := os.WriteFile(filepath.Join(claudeHome, "sessions", file), []byte(content), 0o600); err != nil {
 					t.Fatal(err)
