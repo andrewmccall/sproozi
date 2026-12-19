@@ -77,7 +77,8 @@ and personal settings cannot change its managed launch, and in that mode it
 reads no user memory file. Its instructions therefore go into the system
 prompt.
 
-Repository `AGENTS.md` files follow the profile instructions. Each launch
+Repository `AGENTS.md` and `CLAUDE.md` files follow the profile instructions
+([what each harness loads](harnesses.md#repository-configuration)). Each launch
 rebuilds the skills, so a skill you delete is gone at the next launch.
 Executable bits on skill files are kept.
 

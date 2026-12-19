@@ -64,6 +64,11 @@ and supplies the same instructions through `--append-system-prompt` on every
 visit. Provider observations in the native fixture establish that those fresh
 instructions reach resumed requests.
 
+[ADR 0102](0102-claude-code-has-its-file-tools-subagents-and-the-repositorys-instructions.md)
+(2026-12-19) replaces Bash as the only tool below: Claude Code also has its
+file and search tools and foreground subagents, and reads the repository's
+`CLAUDE.md`. Background tasks stay disabled.
+
 Claude receives fixed foreground Bash tools, an empty MCP configuration and
 fresh explicit hook settings. User/project/local settings sources are excluded.
 Fresh onboarding preferences approve only the workload's placeholder API key and

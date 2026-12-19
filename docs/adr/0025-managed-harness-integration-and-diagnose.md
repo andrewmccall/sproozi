@@ -49,7 +49,9 @@ Constraints found in the code:
   instructions in `--append-system-prompt`; a `sproozi` plugin loaded with
   `--plugin-dir` carries the skill (`sproozi:sproozi-access`); the control
   server is the only entry in the strict MCP config. Every setting source stays
-  disabled.
+  disabled. Since 2026-12-19 the launch also has Claude Code read the
+  repository's `CLAUDE.md`
+  ([ADR 0102](0102-claude-code-has-its-file-tools-subagents-and-the-repositorys-instructions.md)).
 
   Corrected 2026-11-16: named MCP servers a session is granted are rendered
   beside the control server in that config (`cmd/native-session/claude.go`; ADR
@@ -117,8 +119,8 @@ still receive no record and no routing information.
 - The agent shares a UID with `native-session` and can edit or delete its copy
   of the instructions and skill during a session. The next launch restores
   them. User and repository content cannot replace them: repository
-  `CLAUDE.md` is never loaded, and repository `AGENTS.md` follows the Sproozi
-  text. Compliance with instructions is never a security control.
+  `CLAUDE.md` and `AGENTS.md` follow the Sproozi text. Compliance with
+  instructions is never a security control.
 - Codex sessions created before this change resume with the skill and control
   connection but without the Sproozi text in their history. Claude Code resumes
   with the system prompt and skill listing its conversation started with, so

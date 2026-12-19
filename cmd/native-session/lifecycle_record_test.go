@@ -512,7 +512,7 @@ func (r *recording) hook() string {
 		r.t.Fatal(err)
 	}
 	return reply(r.s.claudeHook(&claudeHook{SessionID: selected, TranscriptPath: filepath.Join(claudeHome, path),
-		Cwd: workspace, Event: claudePromptSubmit, Prompt: "continue"}))
+		Event: claudePromptSubmit, Prompt: "continue"}))
 }
 
 // completedTurn is a quiesce that observes a completed turn.

@@ -51,11 +51,12 @@ const opClaudeHook harness.NativeOp = "observe-claude"
 type claudeHook struct {
 	SessionID      string `json:"session_id"`
 	TranscriptPath string `json:"transcript_path"`
-	Cwd            string `json:"cwd"`
 	Event          string `json:"hook_event_name"`
 	ToolID         string `json:"tool_use_id"`
 	ToolName       string `json:"tool_name"`
 	StopActive     *bool  `json:"stop_hook_active"`
+	// AgentID names the subagent a hook comes from; the main agent's have none.
+	AgentID string `json:"agent_id"`
 	// Interrupt is PostToolUseFailure's report that the user interrupted
 	// the call rather than the call failing.
 	Interrupt *bool `json:"is_interrupt"`
@@ -182,9 +183,25 @@ func (s *server) claudeHook(h *claudeHook) response {
 		return r
 	}
 	relative, err := harness.ClaudeProjectPath(workspace, h.SessionID)
-	if err != nil || h.Cwd != workspace || h.TranscriptPath != filepath.Join(claudeHome, relative) {
+	// The transcript's path says whose hook it is. The directory a hook reports
+	// doesn't: a command's cd moves it.
+	if err != nil || h.TranscriptPath != filepath.Join(claudeHome, relative) {
 		r.Error = "Claude lifecycle identity conflicts with selected native state"
 		s.claude.rejected = "identity_conflict"
+		return r
+	}
+	if h.AgentID != "" {
+		// A subagent runs in the foreground, within the Agent or Skill call or
+		// the turn that started it, whose own hooks already hold the turn. So
+		// none of a subagent's says anything more:
+		//
+		//   - PreToolUse, PostToolUse and PostToolUseFailure are its own calls.
+		//   - StopFailure ends the subagent on an API error. The main agent is
+		//     told by its Agent call and goes on. This can arrive after that
+		//     call ended.
+		//   - UserPromptSubmit and Stop are the main agent's. A subagent
+		//     reports SubagentStart and SubagentStop, which aren't observed.
+		//   - Its conversation may be one the person has left since.
 		return r
 	}
 	if h.SessionID != s.claude.id {
@@ -598,7 +615,11 @@ func readNativeFile(home, relative string, maxBytes int64) ([]byte, time.Time, e
 func claudePreferences(env []string) map[string]any {
 	preferences := map[string]any{"theme": "dark", "hasCompletedOnboarding": true,
 		"bypassPermissionsModeAccepted": true,
-		"projects":                      map[string]any{workspace: map[string]any{"hasTrustDialogAccepted": true}}}
+		// A CLAUDE.md that imports a file from outside the workspace would
+		// otherwise open a dialog before the first prompt. Declined, the
+		// import is left out.
+		"projects": map[string]any{workspace: map[string]any{"hasTrustDialogAccepted": true,
+			"hasClaudeMdExternalIncludesApproved": false, "hasClaudeMdExternalIncludesWarningShown": true}}}
 	// The registry names the variable that carries the placeholder key.
 	claude, _ := harness.Managed(harness.NativeClaude)
 	for _, entry := range env {
@@ -634,32 +655,42 @@ func prepareClaudeLaunch(c config, _ string, env []string) ([]string, []string, 
 	if err != nil {
 		return nil, nil, err
 	}
-	args := claudeArguments(c, profile, withSkills)
-	// The one switch also refuses remote control, so a launch that may have it
-	// switched on sets the parts of it that Sproozi needs.
-	if c.RemoteName == "" {
-		env = append(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
-	} else {
-		env = append(env, "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1",
-			"CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1")
+	return claudeArguments(c, profile, withSkills), append(env, claudeEnvironment(c)...), nil
+}
+
+// claudeEnvironment is what a launch sets beside the sign-in and the home.
+// Without background tasks the Agent tool starts a subagent only in the
+// foreground, whatever the model asks for. Agent view would move the session to
+// a process of its own with /background, where no stop could save it.
+func claudeEnvironment(c config) []string {
+	env := []string{"DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1",
+		"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
+		"CLAUDE_CODE_DISABLE_AGENT_VIEW=1"}
+	// The one switch also refuses remote control and /usage, so a person's own
+	// sign-in sets the parts of it that Sproozi needs. Neither exists with a
+	// key that the gateway holds, and nobody types in a task.
+	if c.SignInDirectory == "" || c.Task != "" {
+		return append(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
 	}
-	env = append(env, "DISABLE_AUTOUPDATER=1",
-		"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1")
-	return args, env, nil
+	return append(env, "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1",
+		"CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1")
 }
 
 // claudeArguments keeps every setting source disabled. Sproozi instructions
 // follow the approved instructions, and the profile's follow those; skills and
 // the control connection come only from the supervisor's plugins and MCP
-// configuration.
+// configuration. Naming the workspace as an additional directory makes Claude
+// Code read its CLAUDE.md (claudeEnvironment), and none of its settings, hooks,
+// skills, agents or MCP servers.
 func claudeArguments(c config, profile agentprofile.Profile, withSkills bool) []string {
-	tools := claudeBash + ",Skill"
+	tools := strings.Join(harness.ClaudeTools, ",")
 	args := []string{"--tools", tools, "--allowedTools", tools,
 		"--strict-mcp-config", "--mcp-config", c.ClientConfig.ClaudeMCPConfig(), "--plugin-dir", claudePlugin}
 	if withSkills {
 		args = append(args, "--plugin-dir", profilePlugin)
 	}
-	args = append(args, "--setting-sources", "", "--settings", claudeSettings, "--permission-mode", "bypassPermissions",
+	args = append(args, "--add-dir", workspace, "--setting-sources", "", "--settings", claudeSettings,
+		"--permission-mode", "bypassPermissions",
 		"--append-system-prompt", c.Instructions+"\n\n"+profileInstructions(profile, harness.NativeClaude))
 	if c.Model != "" && !harness.NativeArgsSelectModel(harness.NativeClaude, c.Args) {
 		args = append(args, "--model", c.Model)
@@ -711,11 +742,11 @@ func installClaudeJSON(path string, value any) error {
 }
 
 // claudeHookMaxBytes bounds one hook payload. PostToolUse carries the tool's
-// whole output, which Claude Code bounds (about 25,000 tokens for an MCP
-// tool), and UserPromptSubmit a task of up to 32,768 characters. A payload
-// past the bound fails the hook, which leaves the call pending and blocks
-// completion rather than settling it.
-const claudeHookMaxBytes = 4 << 20
+// whole result: an edited file as it was before, or a PDF or picture that was
+// read. A payload past the bound fails the hook, which leaves the call pending.
+// A task then doesn't complete; a session's stop still goes by Claude Code's
+// status record.
+const claudeHookMaxBytes = 64 << 20
 
 // readClaudeHook returns as soon as one whole JSON object has arrived, not
 // at the end of the input: the hook's report must not depend on when Claude

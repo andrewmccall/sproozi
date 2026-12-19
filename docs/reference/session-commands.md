@@ -358,7 +358,7 @@ Copilot were interrupted, has no conversation to keep.
 
 Commands you type inside the agent, such as `/model`, `/compact` or a finished
 `!` shell command, don't hold a stop. One still running does, and so does a
-Codex subagent still working. A process the agent left running in the background
+subagent of Codex or Claude Code still working. A process the agent left running in the background
 after its turn doesn't: it ends with the container. After `/clear` or `/new`,
 `resume` opens the new conversation and the older one isn't kept, unless the new
 one has no turn yet: then the older one is kept. After `/resume`, `/fork` or
