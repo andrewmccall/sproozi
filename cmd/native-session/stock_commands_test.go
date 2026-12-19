@@ -443,7 +443,11 @@ func stockCopilotSleeping(t *testing.T, home, seconds string, shell bool) (stock
 	} else {
 		v.submitDrawn(t, stockSecondPrompt)
 	}
-	if !testutil.Eventually(20*time.Second, func() bool { return sleeping(seconds) }) {
+	if !testutil.Eventually(20*time.Second, func() bool {
+		// Copilot records it a moment after it starts.
+		state, err := harness.ReadCopilotState(copilotHome, v.s.copilotSession(), 8<<20)
+		return err == nil && !harness.CopilotIdle(state, 8<<20) && sleeping(seconds)
+	}) {
 		t.Fatal("the command did not start")
 	}
 	return c, v
