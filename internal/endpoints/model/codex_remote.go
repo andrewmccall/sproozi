@@ -28,6 +28,7 @@ var (
 )
 
 const (
+	codexCredentialHeader   = "Authorization"
 	codexInstallationHeader = "X-Codex-Installation-Id"
 	codexNameHeader         = "X-Codex-Name"
 )
@@ -47,12 +48,12 @@ var codexRemoteRoutes = []RemoteRoute{
 // something nobody here knows about.
 type codexHeaders map[string]*regexp.Regexp
 
-var codexPairHeaders = codexHeaders{"Authorization": codexTokenForm, "Originator": codexTextForm, "User-Agent": codexTextForm}
+var codexPairHeaders = codexHeaders{codexCredentialHeader: codexTokenForm, "Originator": codexTextForm, "User-Agent": codexTextForm}
 
-var codexHostHeaders = codexHeaders{"Authorization": codexTokenForm, "Originator": codexTextForm, "User-Agent": codexTextForm,
+var codexHostHeaders = codexHeaders{codexCredentialHeader: codexTokenForm, "Originator": codexTextForm, "User-Agent": codexTextForm,
 	"Chatgpt-Account-Id": codexIDForm, codexInstallationHeader: codexInstallationForm}
 
-var codexRelayHeaders = codexHeaders{"Authorization": codexTokenForm, codexInstallationHeader: codexInstallationForm,
+var codexRelayHeaders = codexHeaders{codexCredentialHeader: codexTokenForm, codexInstallationHeader: codexInstallationForm,
 	"X-Codex-Server-Id": codexIDForm, codexNameHeader: codexTextForm, "X-Codex-Protocol-Version": regexp.MustCompile(`^3$`),
 	"X-Codex-Subscribe-Cursor": codexTextForm, websocketKey: codexTextForm, websocketVersion: regexp.MustCompile(`^13$`)}
 
@@ -71,7 +72,7 @@ func (allowed codexHeaders) keep(source http.Header) (http.Header, error) {
 		}
 		kept.Set(name, values[0])
 	}
-	if kept.Get("Authorization") == "" {
+	if kept.Get(codexCredentialHeader) == "" {
 		return nil, errCodexRemote
 	}
 	return kept, nil
