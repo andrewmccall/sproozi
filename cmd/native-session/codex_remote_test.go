@@ -51,7 +51,7 @@ func TestCodexLaunchedForRemoteControlRunsAnAppServer(t *testing.T) {
 	}
 	want := []string{`developer_instructions="be brief"`, "check_for_update_on_startup=false",
 		"features.omit_skill_descriptions=false", `a="resume"`, `model="gpt-fixture"`, "features.one=true", "features.two=false",
-		"b=3", "c=4", `sandbox_mode="danger-full-access"`, `approval_policy="never"`}
+		"b=3", "c=4", "features.respect_system_proxy=true", `sandbox_mode="danger-full-access"`, `approval_policy="never"`}
 	if !slices.Equal(settings, want) || strings.Join(server[:2], " ") != "app-server --listen" ||
 		len(server) != 3+2*len(want) {
 		t.Errorf("app server: %q", server)
@@ -207,8 +207,11 @@ func TestCodexRemoteControlMakesACodeForEachRequest(t *testing.T) {
 			t.Fatalf("status %s, pairing %+v, want %s", status.State, status.Pairing, want)
 		}
 	}
+	// The command line asks for a sign-in on the first answer that says so.
+	if r := s.remoteOn(); r.Remote == nil || r.Remote.State != harness.RemoteConnecting {
+		t.Fatalf("the first answer with a sign-in: %+v", r.Remote)
+	}
 	// A code that nobody collected is not given out later.
-	s.remoteOn()
 	testutil.Eventually(10*time.Second, func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()

@@ -42,6 +42,9 @@ const (
 type codexVendor struct {
 	// on is the visit's switch in the gateway.
 	on atomic.Bool
+	// plainProxy: the sandbox reaches the gateway through a loopback relay, as
+	// on Kubernetes, and not over TLS, as on Docker.
+	plainProxy bool
 	// relays counts the relays that opened, and open those that still are.
 	relays, open atomic.Int32
 	mu           sync.Mutex
@@ -304,7 +307,7 @@ func codexGateway(t *testing.T, v *codexVendor) (string, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, err := pki.IssueLeaf(ca, pki.Names{DNS: provider.Hosts(true)}, now, 12*time.Hour)
+	leaf, err := pki.IssueLeaf(ca, pki.Names{DNS: provider.Hosts(true), IPs: []string{"127.0.0.1"}}, now, 12*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,9 +343,15 @@ func codexGateway(t *testing.T, v *codexVendor) (string, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := httptest.NewServer(transport)
+	proxy := httptest.NewUnstartedServer(transport)
+	if v.plainProxy {
+		proxy.Start()
+	} else {
+		proxy.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
+		proxy.StartTLS()
+	}
 	t.Cleanup(func() { proxy.CloseClientConnections(); proxy.Close() })
-	return strings.Replace(proxy.URL, "http://", "http://sproozi:"+codexProxyPass+"@", 1), ca.Certificate
+	return strings.Replace(proxy.URL, "://", "://sproozi:"+codexProxyPass+"@", 1), ca.Certificate
 }
 
 // codexSignInFile is an invented ChatGPT sign-in.
@@ -585,6 +594,7 @@ func TestStockCodexQuitDuringAPhonesTurn(t *testing.T) {
 // another session of the login signs in.
 func TestStockCodexRemoteControlWaitsForTheSignIn(t *testing.T) {
 	v, store := newCodexVendor(), testutil.PrivateDir(t)
+	v.plainProxy = true
 	v.on.Store(true)
 	visit := codexRemoteVisit(t, v, store, nil, true)
 	waitQuiet(t, visit.s.native)

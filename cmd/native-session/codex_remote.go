@@ -59,7 +59,11 @@ func codexServerArguments(args []string) []string {
 		}
 		server = append(server, codexConfigFlag, setting(value))
 	}
-	return append(server, codexConfigFlag, `sandbox_mode="danger-full-access"`, codexConfigFlag, `approval_policy="never"`)
+	// By default Codex's WebSocket client refuses a proxy with an https
+	// address, which Docker's gateway has. With this setting it resolves the
+	// proxy variables itself and accepts one.
+	return append(server, codexConfigFlag, "features.respect_system_proxy=true",
+		codexConfigFlag, `sandbox_mode="danger-full-access"`, codexConfigFlag, `approval_policy="never"`)
 }
 
 // startCodexServer starts the app server of a launch for remote control, and
@@ -97,7 +101,8 @@ func codexServes() bool {
 	return true
 }
 
-var codexRemote = &remoteAdapter{attach: codexAttach, detach: codexDetach}
+var codexRemote = &remoteAdapter{attach: codexAttach, detach: codexDetach,
+	signedIn: func() bool { return codexSignedInAs() != codexSignedOut }}
 
 // codexSignIn is how Codex is signed in, by its own file.
 type codexSignIn int

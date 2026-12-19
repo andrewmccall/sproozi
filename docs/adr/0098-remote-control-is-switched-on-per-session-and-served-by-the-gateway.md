@@ -71,6 +71,8 @@ word remote for it. The constraints are:
   app server over the same socket to connect or disconnect. Every other Codex
   session runs as before. So a Codex session that was started without
   `--remote` can't be switched on: stop it and resume it with `--remote`.
+  The app server also gets Codex's `respect_system_proxy` setting: without it
+  its WebSocket client refuses the gateway's `https` address on Docker.
   When either process ends, the visit ends and the other process is stopped.
 - **A pairing code is made for the person who asks.** Codex has no link. A
   phone is paired once with a code from its vendor. `sproozi remote`, and

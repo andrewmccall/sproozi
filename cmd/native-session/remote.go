@@ -33,9 +33,9 @@ type remoteAdapter struct {
 	// link is the vendor's address of the session that process pid has
 	// connected, or empty.
 	link func(pid int) string
-	// attach and detach replace all of the above for a harness that a
-	// companion process switches without its terminal. attach returns where
-	// its attempt ended, with a new pairing code when it is on.
+	// attach and detach replace all of the above but signedIn for a
+	// harness that a companion process switches without its terminal. attach
+	// returns where its attempt ended, with a new pairing code when it is on.
 	attach func(context.Context, *server) harness.RemoteStatus
 	detach func(context.Context)
 }
@@ -115,9 +115,11 @@ func (s *server) remoteStatus() harness.RemoteStatus {
 		attempt = func(ctx context.Context, s *server) harness.RemoteStatus {
 			return s.connectRemote(ctx, adapter.remote, s.native)
 		}
-		if adapter.remote.signedIn() {
-			state = harness.RemoteConnecting
-		}
+	}
+	// The caller acts on the first answer, so it must not ask a person to sign
+	// in who has.
+	if adapter.remote.signedIn() {
+		state = harness.RemoteConnecting
 	}
 	if status, stands := s.remoteAttempt(); stands {
 		return status
