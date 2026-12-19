@@ -577,14 +577,18 @@ While it is on:
   gateway serves it only to `chatgpt.com`, on one path, and can't read what it
   carries. The audit log shows that it was opened, not what was done.
 - A phone paired with Codex reaches Codex's whole app server. It can run
-  commands, read and write files, and obtain the session's ChatGPT sign-in
-  token, within the sandbox's limits.
+  commands and read and write files, within the sandbox's limits.
+- An agent that uses your own sign-in can already use that account. Codex's
+  remote control gives it one more way to send the sign-in token out: to a phone
+  paired with its device. Whoever has the token can use the account from outside
+  the sandbox, where none of these limits apply.
 - Whoever has a Codex pairing code before it expires can pair a phone.
 - The agent can do with Codex's remote control what Codex itself does, for as
   long as it is on:
-  - It can add devices to the ChatGPT account's list, more than one, and make
-    pairing codes for them. The gateway passes on only devices that have the
-    session's own name.
+  - It can add devices to the ChatGPT account's list and make pairing codes for
+    them. The gateway passes on only devices that have the session's own name,
+    and at most eight that OpenAI accepts in each visit. Each gateway process
+    counts its own, so a restart or a second replica allows more.
   - It can renew and connect a device whose server ID and installation ID it
     knows. It would then receive the prompts meant for that device and answer
     them. No request that the gateway serves lists these IDs. Sessions that share
@@ -593,9 +597,6 @@ While it is on:
   - It can't list, rename or remove other devices, read other conversations,
     start cloud tasks, or control another device, such as your own computer.
     An app uses other requests for that, and the gateway refuses them.
-  - It can send anything through the WebSocket to a phone paired with one of its
-    devices, its sign-in token among it. Whoever has that token can use the
-    account from outside the sandbox, where these limits don't apply.
 
 In a session that could have it, the agent can always read the profile and
 roles of its own account, such as the email address and the organisation's

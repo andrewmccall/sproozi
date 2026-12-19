@@ -16,6 +16,10 @@ import (
 // a few short fields.
 const maxCodexRemoteBody = 4 << 10
 
+// maxCodexEnrolments bounds the devices one visit adds to the account. Codex
+// enrols once, and again only if OpenAI no longer knows the device.
+const maxCodexEnrolments = 8
+
 // The forms of the values Codex 0.178.0 sends for remote control. OpenAI's own
 // IDs are opaque, so only their size is bounded.
 var (
@@ -38,9 +42,9 @@ const (
 // pairing code. The requests with which an app lists, controls or removes an
 // account's devices are others, which no session is served.
 var codexRemoteRoutes = []RemoteRoute{
-	codexRemoteRoute("/enroll", codexHostHeaders, func() codexRemoteBody { return new(codexEnroll) }),
-	codexRemoteRoute("/refresh", codexHostHeaders, func() codexRemoteBody { return new(codexRefresh) }),
-	codexRemoteRoute("/pair", codexPairHeaders, func() codexRemoteBody { return new(codexPair) }),
+	codexRemoteRoute("/enroll", codexHostHeaders, maxCodexEnrolments, func() codexRemoteBody { return new(codexEnroll) }),
+	codexRemoteRoute("/refresh", codexHostHeaders, 0, func() codexRemoteBody { return new(codexRefresh) }),
+	codexRemoteRoute("/pair", codexPairHeaders, 0, func() codexRemoteBody { return new(codexPair) }),
 }
 
 // codexHeaders are the headers a request may carry, each with its form. Any
@@ -120,7 +124,7 @@ type codexRemoteBody interface {
 // codexRemoteRoute is a request that forwards only the headers in headers and a
 // body with exactly the fields of the type that body returns. The body is
 // written again from them, so OpenAI can't read it differently.
-func codexRemoteRoute(path string, headers codexHeaders, body func() codexRemoteBody) RemoteRoute {
+func codexRemoteRoute(path string, headers codexHeaders, perVisit int, body func() codexRemoteBody) RemoteRoute {
 	narrow := func(remoteName string, header http.Header, sent io.Reader) (http.Header, []byte, error) {
 		kept, err := headers.keep(header)
 		if err != nil {
@@ -141,7 +145,7 @@ func codexRemoteRoute(path string, headers codexHeaders, body func() codexRemote
 		data, err = json.Marshal(fields)
 		return kept, data, err
 	}
-	return RemoteRoute{Path: regexp.MustCompile(`^` + codexRemotePath + path + `$`), Methods: []string{http.MethodPost}, Narrow: narrow}
+	return RemoteRoute{Path: regexp.MustCompile(`^` + codexRemotePath + path + `$`), Methods: []string{http.MethodPost}, Narrow: narrow, PerVisit: perVisit}
 }
 
 // codexRelayRequest is the header of the WebSocket's request. Codex repeats

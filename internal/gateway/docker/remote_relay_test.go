@@ -488,3 +488,33 @@ func TestCodexRemoteControlRequestsAreExact(t *testing.T) {
 		}
 	}
 }
+
+// An honest Codex enrols once a visit, so a session adds few devices to the
+// account, however often the switch is used. A failed one doesn't count.
+func TestCodexRemoteControlEnrolmentsAreLimited(t *testing.T) {
+	g := newRelayGateway(t, 0)
+	g.set(t, true)
+	enrol := func() int {
+		return g.post(t, relayPath+"/enroll", installationHeader(relayInstallation), relayBodies["/enroll"])
+	}
+	g.answers("refused")
+	for range 10 {
+		if status := enrol(); status != http.StatusNotFound {
+			t.Fatalf("a failed enrolment answered %d", status)
+		}
+	}
+	g.answers("not upgraded")
+	for i := range 8 {
+		if status := enrol(); status != http.StatusOK {
+			t.Fatalf("enrolment %d answered %d", i+1, status)
+		}
+	}
+	g.set(t, false)
+	g.set(t, true)
+	if status := enrol(); status != http.StatusTooManyRequests || len(g.reached()) != 8 {
+		t.Fatalf("a ninth enrolment answered %d, vendor saw %d", status, len(g.reached()))
+	}
+	if status := g.post(t, relayPath+"/refresh", installationHeader(relayInstallation), relayBodies["/refresh"]); status != http.StatusOK {
+		t.Fatalf("a renewal after the limit answered %d", status)
+	}
+}

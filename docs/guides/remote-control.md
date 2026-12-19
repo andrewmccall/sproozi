@@ -95,12 +95,15 @@ Claude Code `sproozi remote ID`.
 - Anyone who is signed in to the same account can prompt the agent. The
   session's policy and allowance still apply.
 - A phone paired with Codex can also run commands and read and write files in
-  the sandbox, and can obtain the session's ChatGPT sign-in token. Pair only
-  your own phones.
+  the sandbox. Pair only your own phones.
+- An agent that uses your own sign-in can already use that account. Codex's
+  remote control gives it one more way to send the sign-in token out: to a phone
+  paired with its device.
 - While it is on, the agent itself can also add devices to your ChatGPT
-  account's list and make pairing codes for them. They all have this session's
-  name. Sproozi doesn't let it list or remove your other devices, read your
-  other conversations, or send prompts to another of your machines. If the list
+  account's list, normally at most eight each time the session runs, and make
+  pairing codes for them. They all have this session's name. Sproozi doesn't let
+  it list or remove your other devices, read your other conversations, or send
+  prompts to another of your machines. If the list
   has a device with a session's name that you don't expect, remove it in the
   ChatGPT app.
 - Sproozi can't read what Codex and the phone exchange. Its log has only that

@@ -49,8 +49,10 @@ word remote for it. The constraints are:
   serves three beside the WebSocket: enrol a device, renew it, and make a
   pairing code. It refuses a body with an unknown field, a missing one or a
   value out of form, writes the body again itself, and sends only the headers
-  that the pinned client sends. The device's name must be the session's own, so
-  it can't pass for another machine. The requests with which an app lists,
+  that the pinned client sends. It passes on at most eight accepted enrolments a
+  visit, counted in each gateway process: an honest client needs one, and a
+  shared count would need a store for little more safety. The device's name must
+  be the session's own, so it can't pass for another machine. The requests with which an app lists,
   controls or removes devices are not served.
 - **Codex gets one WebSocket.** Codex exchanges everything with a paired phone
   over one WebSocket to `chatgpt.com`. The gateway serves an upgrade only to
@@ -161,8 +163,11 @@ together.
   in to, which hold the email address and the organisation's name. It could
   already use that account's sign-in for model calls.
 - A paired phone can do more with Codex than send prompts. Codex's app server
-  also runs commands and reads and writes files for it, and can give it the
-  session's sign-in token. The sandbox's limits still apply.
+  also runs commands and reads and writes files for it. The sandbox's limits
+  still apply.
+- An agent that uses a person's own sign-in can already use that account. Codex's
+  remote control gives it one more way to send the sign-in token out: to a phone
+  paired with its device.
 - The agent can reach Codex's app server, because it runs as the same user. It
   could switch remote control on there, which the gateway refuses while the
   switch is off. While it is on, the agent could make a pairing code itself.

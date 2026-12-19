@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/audit"
@@ -41,6 +42,9 @@ type RemoteRoute struct {
 	// the session with this remote name, or refuses it. Without it the
 	// harness's own are sent.
 	Narrow func(remoteName string, header http.Header, body io.Reader) (http.Header, []byte, error)
+	// PerVisit, if set, is how many of these requests a vendor may accept
+	// from one visit. Each gateway process counts its own.
+	PerVisit int
 }
 
 // RemoteAccess is what the gateway serves an execution of its harness's
@@ -94,6 +98,24 @@ type RemoteControl struct {
 	UpstreamURL string
 	HTTPClient  *http.Client
 	AuditLogger audit.Writer
+	// accepted counts the PerVisit requests by execution UID.
+	mu       sync.Mutex
+	accepted map[string]int
+}
+
+// count adds n to the visit's accepted requests and reports whether they stay
+// within limit. It adds nothing if not.
+func (h *RemoteControl) count(visit string, n, limit int) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.accepted[visit]+n > limit {
+		return false
+	}
+	if h.accepted == nil {
+		h.accepted = map[string]int{}
+	}
+	h.accepted[visit] += n
+	return true
 }
 
 // route is the route that serves r, if any.
@@ -162,9 +184,16 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	upstream.ContentLength, upstream.Header = length, header
+	if route.PerVisit != 0 && !h.count(grant.Execution.UID, 1, route.PerVisit) {
+		h.refuse(w, r, e, http.StatusTooManyRequests, "too many of these remote control requests in this session")
+		return
+	}
 	client := *h.HTTPClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(upstream)
+	if route.PerVisit != 0 && (err != nil || resp.StatusCode >= http.StatusMultipleChoices) {
+		h.count(grant.Execution.UID, -1, route.PerVisit)
+	}
 	if err != nil {
 		if errors.Is(err, gateway.ErrCredentialLeak) {
 			h.refuse(w, r, e, http.StatusForbidden, gateway.ErrCredentialLeak.Error())
