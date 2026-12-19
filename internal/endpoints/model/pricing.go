@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/endpoints/model/price"
@@ -73,27 +74,54 @@ func (p PricingTable) Cost(model string, input, cachedInput, output int64) (int6
 	return cost, nil
 }
 
-// costAnthropic prices disjoint usage categories. Optional cache-write rates
-// become required only when the provider reports consumption in that category.
+// costAnthropic prices disjoint usage categories, each part of the usage at
+// the rates of the model that used it. Optional cache-write rates become
+// required only when the provider reports consumption in that category, and
+// another model's price only when the provider reports consumption by it.
 func (p PricingTable) costAnthropic(model string, usage anthropicUsage) (int64, error) {
-	modelPrice, ok := p.Models[model]
-	if !ok {
+	if _, ok := p.Models[model]; !ok {
 		return 0, fmt.Errorf("modelgateway: no administrator pricing for model %q", model)
 	}
-	cost, err := modelPrice.Cost(anthropicTokens(usage, usage.Output)...)
-	if err != nil {
-		return 0, fmt.Errorf("modelgateway: invalid trusted model usage or missing administrator rate: %w", err)
+	var total int64
+	for _, part := range usage.byModel(model) {
+		// A model without a row has a zero price, which states no rate.
+		cost, err := p.Models[part.model].Cost(anthropicTokens(part.usage)...)
+		if err != nil {
+			return 0, fmt.Errorf("modelgateway: invalid trusted model usage or missing administrator rate: %w", err)
+		}
+		if cost > math.MaxInt64-total {
+			return 0, errors.New("modelgateway: model usage cost overflow")
+		}
+		total += cost
 	}
-	return cost, nil
+	return total, nil
 }
 
-// anthropicTokens is Anthropic usage by category, with the given output.
-func anthropicTokens(usage anthropicUsage, output int64) []price.Tokens {
+// byModel splits the usage by the model whose rates bill it, the requested
+// model's part first.
+func (u anthropicUsage) byModel(requested string) []anthropicModelUsage {
+	parts := []anthropicModelUsage{{requested, u}}
+	if u.others == nil {
+		return parts
+	}
+	own := &parts[0].usage
+	for _, other := range *u.others {
+		own.Input -= other.usage.Input
+		own.CacheRead -= other.usage.CacheRead
+		own.CacheWrite5m -= other.usage.CacheWrite5m
+		own.CacheWrite1h -= other.usage.CacheWrite1h
+		own.Output -= other.usage.Output
+	}
+	return append(parts, *u.others...)
+}
+
+// anthropicTokens is Anthropic usage by category.
+func anthropicTokens(usage anthropicUsage) []price.Tokens {
 	return []price.Tokens{
 		{Category: price.Input, Count: usage.Input},
 		{Category: price.CachedInput, Count: usage.CacheRead},
 		{Category: price.CacheWrite5m, Count: usage.CacheWrite5m},
 		{Category: price.CacheWrite1h, Count: usage.CacheWrite1h},
-		{Category: price.Output, Count: output},
+		{Category: price.Output, Count: usage.Output},
 	}
 }

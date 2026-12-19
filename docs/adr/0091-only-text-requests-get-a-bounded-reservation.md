@@ -8,6 +8,11 @@ Replaces part of
 which requests get a bounded reservation, what it holds, and how an
 interrupted request that enables a provider-run tool is charged.
 
+> Amended by [stored threads and several passes](#amendment-stored-threads-and-several-passes):
+> a continued Anthropic message thread references input the gateway can't
+> size, and a bounded reservation holds only the first of the passes a call
+> is charged for.
+
 ## Problem and constraints
 
 ADR 0028 gave a self-contained request with an output bound a bounded
@@ -165,6 +170,68 @@ parallel bounded call.
 - Providers report per-request input before the stream, so a reservation
   could follow measured input rather than an estimate.
 
+## Amendment: stored threads and several passes
+
+Added 2026-12-19. The provider pages cited were read that day.
+
+The closed schema covers content, not the request's other top-level fields,
+and settlement read only the top-level counts of Anthropic's `usage`. Two
+Messages features passed through those gaps:
+
+- [Message threads](https://platform.claude.com/docs/en/build-with-claude/message-threads)
+  keep the conversation at the provider. A continue request sends only the
+  messages since the last response, and threads don't change pricing, so a request of a few
+  hundred bytes got a bounded reservation and ran in parallel with others
+  while each billed a whole conversation.
+- A request can make several model passes. The tokens of a
+  [compaction](https://platform.claude.com/docs/en/build-with-claude/compaction-threshold),
+  an [advisor](https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool)
+  or a declined attempt before a
+  [fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)
+  are reported only in `usage.iterations`, and were not charged. A reply that
+  is only a summary also ends with the stop reason `compaction`, which the
+  gateway didn't know, so it charged that call an estimate.
+
+Decided:
+
+1. **A `thread` is a reference unless it is exactly `{"type": "create"}`.** It
+   reserves everything, runs alone, and is charged its whole reservation when
+   interrupted. A create request carries its whole conversation, so it is sized
+   like any other. Every other form, including one added later, is a reference.
+2. **A call is charged the sum of `usage.iterations`.** The provider documents
+   the sum as what it bills, and the top-level counts as the sum of some
+   entries, so they are not added. Entries that add up to less than the top
+   level, can't be read, or are missing when the top level is zero are missing
+   usage, which is estimated. The counts are never settled as zero because the
+   gateway couldn't read them.
+3. **Each pass is priced at the rates of the model that ran it.** One whose
+   model has no price, or of a type the gateway doesn't know, is usage the
+   price can't price, so it charges the whole reservation
+   ([ADR 0081](0081-usage-a-models-price-cannot-price-is-never-free.md)).
+   Without a cost cap its tokens are charged.
+
+Alternatives rejected:
+
+- **Refuse these fields**, as `background` is refused. Their usage is reported,
+  so it can be charged.
+- **Add to the top-level counts only the entries they leave out.** It needs a
+  rule for which those are, which differs by feature; the sum needs none.
+- **Price an unpriced model's pass at the requested model's rates.** An advisor
+  is usually the dearer model, so it would undercharge.
+
+Consequences:
+
+- A bounded reservation still holds one pass: the request's bytes and one
+  output bound. A call that compacts at a threshold or falls back can use
+  more, which settles as `exceeded`, and parallel calls that do so can pass the
+  budget together by those later passes.
+- An interrupted call is charged only the passes its stream had reported. An
+  advisor's or a fallback's tokens arrive in a later `message_delta`, so an
+  interrupt before it under-charges them.
+
+Revisit when harnesses send `context_management` compaction or `fallbacks`
+routinely and `exceeded` becomes common: reserve for each pass then.
+
 ## Links
 
 - [Reservations and parallel calls](../guides/model-provider-auth.md#reservations-and-parallel-calls)
@@ -177,4 +244,9 @@ parallel bounded call.
   `TestOperationSchemasBoundTheirListedKindsOnly`,
   `TestReplayedThinkingReservesItsWholeBlock`,
   `TestRecordedHarnessRequestShapesKeepTheirReservations`,
-  `TestProviderToolChargesTheReservationOnInterrupt`
+  `TestProviderToolChargesTheReservationOnInterrupt`,
+  `TestContinuedThreadsRunOneAtATime`,
+  `TestInterruptedThreadContinuationChargesTheReservation`,
+  `TestAnthropicIterationsAreChargedOnce`,
+  `TestAnthropicIterationsWithoutAPriceChargeTheReservation`,
+  `TestAnthropicIterationsThatAreAmbiguousAreEstimated`

@@ -399,8 +399,10 @@ An interrupted call is charged an estimate, never more than its
 [reservation](../../GLOSSARY.md#reservation):
 
 - **Input.** On Anthropic, the exact input, cache-read and cache-write tokens
-  from `message_start`, once it has arrived. Otherwise, and always on OpenAI,
-  the request body's bytes divided by 4, priced at the normal input rate.
+  the stream has reported, usually from `message_start`. Otherwise, and always
+  on OpenAI, the request body's bytes divided by 4, priced at the normal input
+  rate. An on-demand compaction reports zero input until its last events, so
+  until then its request's bytes are used.
 - **Output.** The larger of the visible output bytes the harness received,
   counted as one token each, and 250 tokens for each second since the request
   was fully written to the provider, but no more than the request's output
@@ -409,7 +411,9 @@ An interrupted call is charged an estimate, never more than its
   arguments and thinking; a call interrupted before its headers has none. On
   Anthropic, the output the stream has reported so far is a lower bound: the
   output is never less than it. Once a `message_delta` with a `stop_reason`
-  has reported the whole output, the output is that number instead.
+  has reported the whole output, the output is that number instead. Reported
+  output can pass the output bound, because the bound applies to each
+  [pass](#calls-that-make-several-passes) the provider makes.
 
 The time term means cancelling while the model reasons, where its output is
 hidden, still pays for that reasoning.
@@ -559,6 +563,37 @@ A model call costs nothing in these cases, grouped by where it stopped:
 Any other call that reached the provider is charged its reported usage, an
 [estimate](#interrupted-calls) or its [whole reservation](#unverifiable-calls).
 
+### Calls that make several passes
+
+Anthropic can run more than one model pass for one Messages request: a
+compaction that summarises the conversation, an advisor model the reply
+consults, or a fallback model that answers after another declined. The
+top-level counts of its `usage` leave some of those passes out, and are zero
+for an on-demand compaction. `usage.iterations` has an entry for each pass
+Anthropic bills. When a response carries entries, whole or streamed, the
+gateway charges their sum, including cache reads and writes, and doesn't add
+the top-level counts, which are the sum of some of the same entries.
+
+Under a cost cap each pass is priced at the rates of the model that ran it:
+
+| Entry | Priced as |
+| --- | --- |
+| `compaction` | The requested model |
+| `message` | The requested model, or after a fallback the model the entry names |
+| `fallback_message`, `advisor_message` | The model the entry names |
+| Any other type | Can't be priced |
+
+A pass that can't be priced, because the pricing file has no row for the named
+model or the entry names none where the table needs one, charges the call its
+[whole reservation](#unverifiable-calls). Add a row, under the model ID that
+Anthropic reports, for each fallback model your runs use. Without a cost cap
+every entry's tokens are charged, whatever its type or model.
+
+Iterations that the gateway can't read, that add up to less than the top-level
+counts, or that are missing from a response that otherwise reports no tokens,
+are missing usage: the call is charged its [estimate](#interrupted-calls) with
+`endReason` `upstream_error`.
+
 ### Unverifiable calls
 
 The gateway charges a call's whole reservation in two situations: at a
@@ -571,7 +606,9 @@ whose usage the gateway can neither read from the provider nor estimate:
   input the request bytes don't hold. Unlike the next case, the call can
   still meet a budget cut.
 - **The request references input the gateway can't size**, and the call is
-  interrupted. The references are `previous_response_id`, `conversation`, a
+  interrupted. The references are `previous_response_id`, `conversation`, an
+  Anthropic message `thread` unless it is exactly `{"type": "create"}`, which
+  comes with the whole conversation, a
   `prompt` object, a `file_id` or uploaded container file, remote documents
   or images in message content, an `item_reference` input item, any input
   item that carries only `id`, `type` and `status`, and a reasoning item
@@ -583,7 +620,8 @@ whose usage the gateway can neither read from the provider nor estimate:
   that doesn't stream exceeds 8 MiB. The gateway relays the rest unparsed and
   can't read its usage (audit `endReason` `parse_limit`).
 - **Under a cost cap, an Anthropic response reports tokens in a category whose
-  rate the administrator didn't set**, such as a cache write. The output has
+  rate the administrator didn't set**, such as a cache write, or from a
+  [pass](#calls-that-make-several-passes) that can't be priced. The output has
   already reached the harness. A call interrupted after its stream reported
   tokens in such a category is charged the same way, with `endReason` the
   interrupt's own; the estimate is not used.
@@ -709,7 +747,8 @@ body only), and is not charged; retry it once a call has settled.
 
 While an unbounded call streams, the gateway compares its observed usage with
 its reservation, at each event and once a second. Observed usage is the known
-input, or the request bytes ÷ 4, plus the visible output bytes ÷ 4. This is
+input, or the request bytes ÷ 4, plus the visible output bytes ÷ 4, or the
+output the stream has reported so far if that is more. This is
 not how an [interrupt](#interrupted-calls) is estimated, which counts each
 visible byte as one token: the cut uses visible bytes ÷ 4, close to real
 usage for English, so it doesn't end a call at a quarter of its reservation.
@@ -780,7 +819,9 @@ Budgets are therefore not hard spending ceilings. What the provider bills can
 pass the budget by one unbounded call's whole context and output, because
 that call runs alone with everything that remained; or, for bounded calls,
 by the error of the 1,000-token tool-prompt allowance in each call running in
-parallel, should a provider's hidden prompt grow past it. Under a cost cap,
+parallel, should a provider's hidden prompt grow past it, and by every
+[pass](#calls-that-make-several-passes) after the first in each, because a
+bounded reservation holds one. Under a cost cap,
 one unbounded call, such as any Codex call, can be charged all remaining cost.
 Size each cost cap to what you would accept losing on one call, and set limits
 per run rather than giving one run a large budget for many tasks. See

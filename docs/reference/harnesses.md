@@ -354,7 +354,9 @@ SSE. The gateway streams SSE to the client as it arrives and settles the call
 from the usage in `message_start` and `message_delta` once `message_stop`
 arrives. Tool-use stop
 reasons complete one model response; the stock CLI continues its own loop.
-Token counts include ordinary input, cache reads, cache writes and output. Both
+Token counts include ordinary input, cache reads, cache writes and output, for
+[every pass](../guides/model-provider-auth.md#calls-that-make-several-passes)
+reported in `usage.iterations`. Both
 provider routes share the same run's `model.inference` account.
 
 A self-contained Anthropic call whose content is all text makes a

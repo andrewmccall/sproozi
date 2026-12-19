@@ -451,8 +451,9 @@ gateway charges the whole reservation. See
 ### Budget cut
 
 The gateway ending an unbounded streaming model call whose observed usage, its
-input plus its visible output bytes ÷ 4, reached its reservation, or, under a
-cost cap, has tokens in a category the model's pricing has no rate for. Unlike an
+input plus its visible output bytes ÷ 4, or its reported output if more,
+reached its reservation, or, under a cost cap, has tokens the administrator's
+pricing has no rate for. Unlike an
 estimated charge, which counts each visible byte as one token, the cut divides
 visible bytes by 4. Bounded calls are never cut, and neither are unbounded
 calls whose request references input the gateway can't size. The harness receives the
@@ -460,6 +461,14 @@ protocol's error event with `model budget exhausted: the call reached its
 reservation`, and the gateway charges the whole reservation. Elapsed time
 doesn't count towards a cut. See
 [budget cut](docs/guides/model-provider-auth.md#budget-cut).
+
+### Model pass
+
+One run of a model inside a single model call. Anthropic can make several for
+one request, such as a compaction, an advisor or a fallback, and reports each
+as an entry of `usage.iterations`. The gateway charges their sum. See
+[calls that make several passes](docs/guides/model-provider-auth.md#calls-that-make-several-passes).
+Also seen as: iteration, attempt (the provider's words).
 
 ### Model call deadline
 
