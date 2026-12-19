@@ -284,7 +284,8 @@ one has no turn yet: then the older one is kept. After `/resume`, `/fork` or
 Codex and Copilot don't record a `/resume` until you prompt again: until then the
 conversation you prompted last is kept. In Copilot, a turn or command still
 running in a session you left with `/new` or `/fork` holds the stop too, and so
-does a turn in another conversation open on the same Codex.
+does a turn in another conversation open on the same Codex. After you go back in
+Codex with Esc, `resume` opens the conversation as you left it.
 
 Close any dialog in Claude Code, such as the one `/model` or `/status` opens,
 before you stop. An open one hides whether a command still runs, so the stop

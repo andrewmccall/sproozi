@@ -95,6 +95,18 @@ conversation it names. A Codex fork stores only what came after it, so its
 checkpoint also carries the rollouts it continues (`Bases`), each under the same
 path, size and identity rules.
 
+Codex also starts another rollout when the person goes back in a conversation
+(Esc twice, or the same from another device). The new one keeps the thread's ID,
+has an ID of its own in its name (`rollout-TIME-THREAD_ROLLOUT.jsonl`) and
+continues an earlier rollout from the point they went back to. The conversation
+is the thread's newest rollout by that name, as Codex itself chooses it, with
+the rollouts it continues; the others are left out. A prompt that the person
+took back still counts for which conversation they prompted last. If they went
+back to the start and prompted nothing, the new rollout holds nothing, and the
+conversation is kept as it was before. Corrected 2026-12-19: this first took a
+thread to have one rollout and didn't recognise the second name, so a stop kept
+the conversation as it was before the person went back and lost what followed.
+
 **The execution's harness conversation ID can change, at a stop only.** The
 supervisor names the conversation once nothing runs in it and input is gated.
 The placement records that ID beside the launch, which never changes, before it
@@ -131,9 +143,12 @@ always blaming the current turn.
 ## Consequences and limits
 
 - Checkpoints written before this change restore unchanged. A checkpoint of a
-  Codex fork needs a checkpoint helper and agent image with this change, and an
-  older executor or coordinator refuses a stop that names another conversation.
-  Update the executor, checkpoint helper and agent image together.
+  Codex fork, or of a conversation the person went back in, needs a checkpoint
+  helper and agent image with this change, and an older executor or coordinator
+  refuses a stop that names another conversation. Update the executor, checkpoint
+  helper and agent image together.
+- What the person took back can still be in a checkpoint: a rollout that the
+  conversation continues is kept whole, as a fork's is. The agent doesn't get it.
 - Codex records nothing when `/resume` reopens an earlier conversation. Until
   the next prompt there, a stop keeps the one prompted last.
 - After a `/resume` inside Copilot, as inside Codex, the stop keeps the
@@ -158,6 +173,7 @@ whether it is idle, or if people need more than the last conversation kept.
 Evidence: `TestStockClientsStopAfterAnyCommand` types each command into the
 installed clients of the agent image, with and without another prompt, stops,
 restores into a fresh home and resumes.
+`TestStockCodexStopsAfterGoingBack` does so after going back in Codex.
 `TestStockClientsAreNotStoppedDuringAShellCommand` and
 `TestStockClientsAreNotStoppedDuringATurn` show the stops that must wait.
 
