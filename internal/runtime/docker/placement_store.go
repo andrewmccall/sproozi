@@ -117,12 +117,8 @@ func OpenPlacement(dir string, engine *Engine, cfg PlacementConfig, authority Au
 	existing, err := p.read(placementConfigFile, maxRecordBytes)
 	if os.IsNotExist(err) {
 		err = p.write(placementConfigFile, encoded)
-	} else if err == nil && !bytes.Equal(existing, encoded) {
-		if kept, ok := onlyStorageRaised(existing, cfg); ok {
-			p.digest = fmt.Sprintf("%x", sha256.Sum256(kept))
-		} else {
-			err = p.reconfigure(existing, encoded)
-		}
+	} else if err == nil {
+		err = p.adopt(existing, encoded)
 	}
 	if err != nil {
 		_ = p.Close()
@@ -131,18 +127,63 @@ func OpenPlacement(dir string, engine *Engine, cfg PlacementConfig, authority Au
 	return p, nil
 }
 
-// onlyStorageRaised reports settings that differ from the existing ones only in
-// how much is stored: a higher checkpoint limit, or another retention limit.
-// No container was made with either, so live executions go on under them. The
-// records stay bound to the existing settings, whose encoding it returns.
-func onlyStorageRaised(existing []byte, cfg PlacementConfig) ([]byte, bool) {
+// storageLimitsFile holds the storageLimits last in effect, when they are not
+// those of placementConfigFile. It is no execution record, so it has no .json.
+const storageLimitsFile = "storage-limits"
+
+// storageLimits are the settings that say only how much is stored. No container
+// was made with either, so live executions go on when they change.
+type storageLimits struct {
+	MaxCheckpointBytes int64
+	RetainedBytes      int64
+}
+
+// with is the encoded settings of cfg under these limits.
+func (l storageLimits) with(cfg PlacementConfig) ([]byte, error) {
+	cfg.MaxCheckpointBytes, cfg.RetainedBytes = l.MaxCheckpointBytes, l.RetainedBytes
+	return json.Marshal(cfg)
+}
+
+// adopt opens the placement with the encoded settings, although its records
+// were prepared under the existing ones, when they differ only in storageLimits
+// and the checkpoint limit is no lower than the last one in effect: a lower one
+// could not read every checkpoint. The records stay bound to the existing
+// settings. Any other change is reconfigure's to decide.
+func (p *Placement) adopt(existing, encoded []byte) error {
 	var before PlacementConfig
-	if json.Unmarshal(existing, &before) != nil || cfg.MaxCheckpointBytes < before.MaxCheckpointBytes {
-		return nil, false
+	if err := json.Unmarshal(existing, &before); err != nil {
+		return p.reconfigure(existing, encoded)
 	}
-	cfg.MaxCheckpointBytes, cfg.RetainedBytes = before.MaxCheckpointBytes, before.RetainedBytes
-	encoded, err := json.Marshal(cfg)
-	return existing, err == nil && bytes.Equal(existing, encoded)
+	first := storageLimits{before.MaxCheckpointBytes, before.RetainedBytes}
+	last, next := first, storageLimits{p.config.MaxCheckpointBytes, p.config.RetainedBytes}
+	data, err := p.read(storageLimitsFile, maxRecordBytes)
+	if err == nil {
+		err = json.Unmarshal(data, &last)
+	} else if os.IsNotExist(err) {
+		err = nil
+	}
+	if err != nil {
+		return fmt.Errorf("docker placement storage limits: %w", err)
+	}
+	latest, err := last.with(before)
+	if err != nil {
+		return err
+	}
+	bound, err := first.with(p.config)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(bound, existing) || next.MaxCheckpointBytes < last.MaxCheckpointBytes {
+		return p.reconfigure(latest, encoded)
+	}
+	p.digest = fmt.Sprintf("%x", sha256.Sum256(existing))
+	if next == last {
+		return nil
+	}
+	if data, err = json.Marshal(next); err != nil {
+		return err
+	}
+	return p.write(storageLimitsFile, data)
 }
 
 // reconfigure accepts changed settings only while no live execution record
@@ -156,7 +197,13 @@ func (p *Placement) reconfigure(existing, encoded []byte) error {
 		return err
 	}
 	if records == 0 {
-		return p.write(placementConfigFile, encoded)
+		if err = p.write(placementConfigFile, encoded); err != nil {
+			return err
+		}
+		if err = os.Remove(filepath.Join(p.dir, storageLimitsFile)); os.IsNotExist(err) {
+			return nil
+		}
+		return err
 	}
 	noun := "execution records in %s were"
 	if records == 1 {
@@ -314,6 +361,9 @@ func (p *Placement) save(r placementRecord) error {
 	}
 	return p.write(operationKey(r.Launch)+".json", data)
 }
+
+// name is that of the container with this role in the execution.
+func (r placementRecord) name(role string) string { return r.Execution + "-" + role }
 
 // fresh reports a first visit started from a Git workspace rather than a checkpoint.
 func (r placementRecord) fresh() bool { return r.Launch.CheckpointDigest == "" }

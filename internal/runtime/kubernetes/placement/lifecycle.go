@@ -874,10 +874,17 @@ func (p *Placement) captureCommand(ctx context.Context, l session.Launch, pod *c
 const overLimit = "a higher maxCheckpointBytes in the cluster executor's configuration: ask the administrator to " +
 	"raise it and restart the executor, then stop again"
 
-// checkFits holds the stop of a harness that still runs when the work is larger
-// than the limit and a higher one would save it, as the Docker placement does.
+// noRoom is what a stop waits for when the session's volume is too full for the
+// copy of Git's objects that a capture makes.
+func noRoom(pod *corev1.Pod) string {
+	return "room to copy the Git history: ask the administrator to delete workspace files in Pod " + pod.Name +
+		", then stop again"
+}
+
+// checkFits holds the stop of a harness that still runs when a higher limit, or
+// more room, would save the work, as the Docker placement does.
 func (p *Placement) checkFits(ctx context.Context, local retained, pod *corev1.Pod, thread string) error {
-	return session.HoldOverLimit(ctx, local.Launch, overLimit, func(ctx context.Context) (checkpoint.Fit, error) {
+	return session.HoldUntilItSaves(ctx, local.Launch, session.Remedies{Limit: overLimit, Room: noRoom(pod)}, func(ctx context.Context) (checkpoint.Fit, error) {
 		data, err := p.captureCommand(ctx, local.Launch, pod, thread, 1<<10, helperCheck,
 			"--most-bytes", strconv.FormatInt(session.MaxRaisedCheckpointBytes, 10))
 		var fit checkpoint.Fit

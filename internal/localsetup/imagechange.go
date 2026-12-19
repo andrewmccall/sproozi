@@ -108,7 +108,11 @@ func checkImageFree(ctx context.Context, l Layout, inst Installation) error {
 	if err != nil || !ok {
 		return err
 	}
-	if status := ServiceState(ctx, l, c); status.Running {
+	status := ServiceState(ctx, l, c)
+	if err = status.notReady(); err != nil {
+		return err
+	}
+	if status.Running {
 		return inUse(c, home.ImageUses(c, status.sessions))
 	}
 	return whileFree(ctx, l, c, func() error { return nil })
@@ -174,6 +178,9 @@ func changeImage(ctx context.Context, l Layout, inst *Installation, image Image,
 		}
 	}()
 	status := ServiceState(ctx, l, c)
+	if err = status.notReady(); err != nil {
+		return false, err
+	}
 	if status.Running {
 		if err = inUse(c, home.ImageUses(c, status.sessions)); err != nil {
 			return false, err

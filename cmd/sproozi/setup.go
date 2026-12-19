@@ -259,6 +259,10 @@ func (s serviceReport) text(w io.Writer) {
 		_, _ = fmt.Fprintln(w, "The Sproozi service was not running.")
 	case s.verb == verbStart && s.Changed:
 		_, _ = fmt.Fprintf(w, "Started the Sproozi service (process %d).\n", s.PID)
+	case s.Running && s.Error != "":
+		_, _ = fmt.Fprintf(w, "The Sproozi service is running (process %d) but cannot list its sessions.\n", s.PID)
+	case !s.Running && s.Error != "":
+		_, _ = fmt.Fprintln(w, "A Sproozi service has the control socket but does not answer.")
 	case s.Running:
 		_, _ = fmt.Fprintf(w, "The Sproozi service is running (process %d) with %d active session(s).\n",
 			s.PID, len(s.Active))
@@ -593,7 +597,12 @@ func (q *options) certificatesCommand(ctx context.Context, l localsetup.Layout, 
 		// session has the new trust or has independently stopped.
 		err = store.PrepareRotation()
 	case verbReplaceCA:
-		if status := localsetup.ServiceState(ctx, l, c); len(status.Active) > 0 {
+		status := localsetup.ServiceState(ctx, l, c)
+		if status.Error != "" {
+			return nil, fmt.Errorf("the service can't say which sessions are active, so the authority was "+
+				"not replaced: %s", status.Error)
+		}
+		if len(status.Active) > 0 {
 			return nil, fmt.Errorf("replacing the authority would remove trust from %d running session(s); "+
 				"cancel them first", len(status.Active))
 		}

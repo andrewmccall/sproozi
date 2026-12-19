@@ -167,6 +167,10 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 		return r
 	}
 	service := ServiceState(ctx, l, config)
+	if err = service.notReady(); err != nil {
+		r.add("service", err, "")
+		return r
+	}
 	if !service.Running {
 		r.add("service", fail("service", errors.New("the service is not running, so the path check cannot run"),
 			"sproozi service start, then sproozi doctor"), "")

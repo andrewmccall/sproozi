@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -92,8 +93,28 @@ func (o *Omissions) leaveOut(err error) error {
 // Omitted reads. Nothing Capture refuses is stored. Every other refusal,
 // including a byte or entry limit on the whole archive and anything in Git's
 // history or index, fails as Capture does.
-func CaptureStopped(ctx context.Context, root string, selectedIgnored []string, maxBytes int64) ([]byte, error) {
-	return capture(ctx, root, selectedIgnored, "", maxBytes, &Omissions{})
+//
+// It copies Git's objects to the first of scratch with room for them, and fails
+// with ErrNoRoom when none has it. Without any it uses the system's temporary
+// directory.
+func CaptureStopped(ctx context.Context, root string, selectedIgnored []string, maxBytes int64, scratch ...string) ([]byte, error) {
+	if len(scratch) == 0 {
+		return capture(ctx, root, selectedIgnored, "", "", maxBytes, &Omissions{})
+	}
+	for {
+		dir, err := ScratchFor(root, maxBytes, scratch)
+		if err != nil {
+			return nil, err
+		}
+		data, err := capture(ctx, root, selectedIgnored, "", dir, maxBytes, &Omissions{})
+		if !outOfRoom(err) {
+			return data, err
+		}
+		// Something else filled it meanwhile: go on with the next.
+		if scratch = scratch[slices.Index(scratch, dir)+1:]; len(scratch) == 0 {
+			return nil, fmt.Errorf("%w: %w", ErrNoRoom, err)
+		}
+	}
 }
 
 // MeasureStopped is about how many bytes CaptureStopped would save. It copies no
@@ -103,7 +124,7 @@ func MeasureStopped(ctx context.Context, root string, selectedIgnored []string, 
 	if err := ValidateIgnoredPaths(selectedIgnored); err != nil {
 		return 0, err
 	}
-	scratch, err := privatefs.TempDir("", "sproozi-workspace-measure-")
+	scratch, err := privatefs.TempDir("", scratchPrefix+"measure-")
 	if err != nil {
 		return 0, err
 	}

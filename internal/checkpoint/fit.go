@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"syscall"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/workspace"
@@ -23,6 +22,8 @@ const (
 	FitOverLimit Fit = "over_limit"
 	// FitTooLarge: no limit a person can set would save it.
 	FitTooLarge Fit = "too_large"
+	// FitNoRoom: the capture would have no room for its copy of Git's objects.
+	FitNoRoom Fit = "no_room"
 	// FitDamaged: the conversation does not validate.
 	FitDamaged Fit = "damaged"
 )
@@ -34,7 +35,7 @@ func ParseFit(data []byte) (Fit, error) {
 		return "", err
 	}
 	switch fit {
-	case FitSaves, FitOverLimit, FitTooLarge, FitDamaged:
+	case FitSaves, FitOverLimit, FitTooLarge, FitNoRoom, FitDamaged:
 		return fit, nil
 	}
 	return "", errors.New("checkpoint: unknown check result")
@@ -46,6 +47,9 @@ type Selection struct {
 	Home, Workspace, Thread string
 	IncludeIgnored          []string
 	InstructionDigest       string
+	// Scratch is where the capture may copy Git's objects (ScratchFor). Only the
+	// first is out of the harness's reach, so the check copies to no other.
+	Scratch []string
 }
 
 // Check captures the selection as a stop would, with the limit a stop would
@@ -55,44 +59,22 @@ type Selection struct {
 // the check itself failed.
 func Check(ctx context.Context, s Selection, limit, most int64) (Fit, error) {
 	err := s.try(ctx, limit)
-	if err == nil {
-		return FitSaves, nil
-	}
-	if errors.Is(err, syscall.ENOSPC) && s.needsMore(ctx, limit, most) {
-		return FitOverLimit, nil
-	}
-	if !errors.Is(err, ErrStateRefused) {
-		return "", err
-	}
 	if tooLarge(err) && limit < most {
 		if err = s.measure(ctx, most); err == nil {
 			return FitOverLimit, nil
 		}
 	}
 	switch {
+	case err == nil:
+		return FitSaves, nil
+	case errors.Is(err, workspace.ErrNoRoom):
+		return FitNoRoom, nil
 	case !errors.Is(err, ErrStateRefused):
 		return "", err
 	case tooLarge(err):
 		return FitTooLarge, nil
 	}
 	return FitDamaged, nil
-}
-
-// needsMore says whether the selection needs more than limit and no more than
-// most. It stands in for a check that had no room for its copy of Git's objects,
-// and may say so of work that fits (workspace.MeasureStopped).
-func (s Selection) needsMore(ctx context.Context, limit, most int64) bool {
-	h, err := harness.Managed(s.Harness)
-	if err != nil {
-		return false
-	}
-	state, err := h.CaptureState(s.Home, s.Workspace, s.Thread, most)
-	if err != nil {
-		return false
-	}
-	files, err := workspace.MeasureStopped(ctx, s.Workspace, s.IncludeIgnored, most)
-	size := encodedSize(int64(state.Size()) + files)
-	return err == nil && size > limit && size <= most
 }
 
 // encodedSize is about how large an artifact is that holds n bytes, in base64,
@@ -115,7 +97,14 @@ func (s Selection) measure(ctx context.Context, limit int64) error {
 		return err
 	}
 	size := int64(state.Size())
-	files, err := workspace.CaptureStopped(ctx, s.Workspace, s.IncludeIgnored, limit-size)
+	copies, err := s.copies(limit - size)
+	if err != nil {
+		return err
+	}
+	if !copies {
+		return s.estimate(ctx, size, limit)
+	}
+	files, err := workspace.CaptureStopped(ctx, s.Workspace, s.IncludeIgnored, limit-size, s.Scratch...)
 	if errors.Is(err, workspace.ErrByteLimit) {
 		return RefuseState(err)
 	}
@@ -128,8 +117,39 @@ func (s Selection) measure(ctx context.Context, limit int64) error {
 	return nil
 }
 
+// copies says whether the check copies Git's objects, as the capture will, or
+// has to estimate, because the capture will use a place where a harness that
+// still runs could change the copy.
+func (s Selection) copies(limit int64) (bool, error) {
+	if len(s.Scratch) == 0 {
+		return true, nil
+	}
+	dir, err := workspace.ScratchFor(s.Workspace, limit, s.Scratch)
+	if errors.Is(err, workspace.ErrByteLimit) {
+		err = RefuseState(err)
+	}
+	return dir == s.Scratch[0], err
+}
+
+// estimate stands in for a check that doesn't copy Git's objects. It may call
+// work too large that fits, never the reverse, because it counts objects that a
+// capture leaves out (workspace.MeasureStopped).
+func (s Selection) estimate(ctx context.Context, state, limit int64) error {
+	files, err := workspace.MeasureStopped(ctx, s.Workspace, s.IncludeIgnored, limit)
+	if errors.Is(err, workspace.ErrByteLimit) || err == nil && encodedSize(state+files) > limit {
+		return RefuseState(errArtifactTooLarge)
+	}
+	return err
+}
+
 func (s Selection) try(ctx context.Context, limit int64) error {
-	data, _, err := CaptureStopped(ctx, s.Harness, s.Home, s.Workspace, s.Thread, s.IncludeIgnored, limit)
+	if copies, err := s.copies(limit); err != nil || !copies {
+		if err != nil {
+			return err
+		}
+		return s.measure(ctx, limit)
+	}
+	data, _, err := CaptureStopped(ctx, s.Harness, s.Home, s.Workspace, s.Thread, s.IncludeIgnored, limit, s.Scratch...)
 	if err != nil || s.InstructionDigest == "" {
 		return err
 	}

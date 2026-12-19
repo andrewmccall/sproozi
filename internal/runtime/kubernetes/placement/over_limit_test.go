@@ -3,6 +3,7 @@ package placement
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -63,5 +64,24 @@ func TestStopThatCannotSaveEndsWithTheLossReported(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A stop whose capture would have no room says so before it ends the agent, and
+// the next stop saves the work once there is room.
+func TestStopWithoutRoomSavesOnceThereIs(t *testing.T) {
+	t.Parallel()
+	p, _, e, l, data := setup(t)
+	i := activeVisit(t, p, l, data)
+	e.noRoom = true
+	_, err := p.Stop(t.Context(), l, i)
+	pending, held := errors.AsType[*harness.NativeTurnPending](err)
+	if !held || !strings.HasPrefix(pending.Waiting, "room to copy the Git history: ") ||
+		harness.NativeWaiting(pending.Waiting) != pending.Waiting || e.captures != 0 {
+		t.Fatalf("stop without room: %v", err)
+	}
+	e.noRoom = false
+	if stopped, err := p.Stop(t.Context(), l, i); err != nil || stopped.CheckpointDigest == "" || stopped.Exit != nil {
+		t.Fatalf("stop with room: digest %q exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
 	}
 }
