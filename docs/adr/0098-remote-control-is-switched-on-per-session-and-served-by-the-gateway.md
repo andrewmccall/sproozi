@@ -90,9 +90,7 @@ word remote for it. The constraints are:
   so it needs the switch too. The second is the read of the plan's usage, for
   Claude Code's `/usage`. Codex's are the reads of its limits, its profile, its
   workspace's messages and what its conversations used. Every session is served
-  these reads, but in Sproozi 0.4.0 the launch switches Claude Code's optional
-  traffic off in a session that can't have remote control, so it doesn't ask
-  there.
+  these reads, with or without the switch.
 - **An administrator sets permissions by name.** `permissions` holds `allow` or
   `deny` for each, for every harness, and refuses a name or value it doesn't
   know. There is one so far. `account` lets the agent read the person's files,

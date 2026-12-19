@@ -397,7 +397,7 @@ that account beyond the model. Each permission is `allow` or `deny`:
 
 | Permission | Omitted | What it allows |
 | --- | --- | --- |
-| `account` | `allow` | The agent can read the person's files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, other sessions, or anything that sends or changes something. In this version Claude Code asks for its plan usage only where this executor offers [remote control](#remote-control) |
+| `account` | `allow` | The agent can read the person's files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, other sessions, or anything that sends or changes something. |
 
 To limit the agent to the model, its sign-in and remote control, set:
 

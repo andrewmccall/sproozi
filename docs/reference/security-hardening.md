@@ -629,12 +629,9 @@ set the `account` permission to `deny`, for [local
 sessions](local-installation.md#permissions) or [a cluster
 executor](cluster-executors.md#permissions). It then keeps the model, the
 sign-in and remote control: attachments don't arrive, and the agent can't show
-your plan's limits. In this version Claude Code shows those only in a session
-that can have remote control, also when `account` is allowed. Whatever the
-setting,
-the gateway refuses requests that start work on another machine or in the cloud,
-send prompts to other sessions, change the account, its billing or its sharing,
-or create credentials. Signing out revokes the sign-in and is always served: it
+your plan's limits. Whatever the setting, the gateway refuses requests that start
+work on another machine or in the cloud, send prompts to other sessions, change
+the account, its billing or its sharing, or create credentials. Signing out revokes the sign-in and is always served: it
 ends the sign-in for every session that shares the login.
 
 In a session that could have it, the agent can always read the profile and

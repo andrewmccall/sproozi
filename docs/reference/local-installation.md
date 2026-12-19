@@ -123,7 +123,7 @@ every agent:
 
 | Permission | Omitted | What it allows |
 | --- | --- | --- |
-| `account` | `allow` | The agent can read your files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, your other sessions, or anything that sends or changes something. In this version Claude Code asks for its plan usage only in a session that can have [remote control](session-commands.md#remote-control) |
+| `account` | `allow` | The agent can read your files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, your other sessions, or anything that sends or changes something. |
 
 ```json
 "permissions": {"account": "deny"}
