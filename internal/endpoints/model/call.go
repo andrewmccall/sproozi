@@ -172,8 +172,8 @@ func (h *Handler) price(model string) price.Price {
 }
 
 // unsizableReference reports whether a request names input that its bytes do
-// not contain: a stored response, conversation or prompt, an uploaded file, or
-// a remote document or image. Only message content is inspected, so tool
+// not contain: a stored response, conversation, message thread or prompt, an
+// uploaded file, or a remote document or image. Only message content is inspected, so tool
 // inputs and schemas that mention URLs are not references.
 func unsizableReference(body []byte) bool {
 	var request map[string]json.RawMessage
@@ -188,6 +188,9 @@ func unsizableReference(body []byte) bool {
 			}
 		}
 	}
+	if threadReference(request["thread"]) {
+		return true
+	}
 	for _, key := range []string{messagesField, "input", systemField} {
 		var content any
 		if json.Unmarshal(request[key], &content) == nil && referencesContent(content) {
@@ -195,6 +198,20 @@ func unsizableReference(body []byte) bool {
 		}
 	}
 	return false
+}
+
+// threadReference reports whether an Anthropic message thread names a
+// conversation the provider holds. Continuing a thread sends only the new
+// messages, and the provider bills the stored ones too
+// (platform.claude.com/docs/en/build-with-claude/message-threads). Creating
+// one sends the whole conversation, so exactly that form is no reference; any
+// other may be.
+func threadReference(raw json.RawMessage) bool {
+	if len(raw) == 0 || isJSON(raw, "null") {
+		return false
+	}
+	var thread map[string]any
+	return json.Unmarshal(raw, &thread) != nil || len(thread) != 1 || thread[typeField] != "create"
 }
 
 func referencesContent(value any) bool {
@@ -719,7 +736,8 @@ func (c *modelCall) observeFailure(reason string) {
 // runs on. It is cut when its observed usage reached what it reserved, in
 // either limited dimension, or when, under a cost cap, that usage cannot be
 // priced. Observed usage is the estimate's input plus the visible output
-// bytes ÷ 4. The time floor prices only an interrupt. Usage the model's price
+// bytes ÷ 4, or the output reported so far if that is more. The time floor
+// prices only an interrupt. Usage the model's price
 // has no rate for counts as reaching the reservation, because settlement and
 // an interrupt charge it the whole reservation; read as free it would let the
 // provider bill on past the cap. A bounded call is never cut: its reservation
@@ -741,13 +759,14 @@ func (c *modelCall) overReservation() string {
 }
 
 // estimate is E for a call interrupted now, before the reservation cap.
-// Input is Anthropic's exact usage once message_start has arrived, and
+// Input is Anthropic's exact usage once the stream has reported it, and
 // otherwise the request bytes divided by inputBytesPerToken. Output is the
 // most of the visible output bytes, the elapsed time at R tokens per second
 // and the output the provider has reported so far, which is a lower bound.
 // Only output reported as the call's whole output, by a message_delta with a
-// stop_reason, replaces the estimate. Output is never more than the request's
-// output bound.
+// stop_reason, replaces the estimate. The estimate is never more than the
+// request's output bound, but the reported output can be: the bound applies to
+// each pass the provider makes, not to their sum.
 func (c *modelCall) estimate() (units, costMicros int64, inputSource string, priced bool) {
 	rate := c.h.Config.OutputTokensPerSecond
 	if rate <= 0 {
@@ -765,9 +784,10 @@ func (c *modelCall) estimate() (units, costMicros int64, inputSource string, pri
 	return c.usage(output)
 }
 
-// usage prices the call's input and the given output tokens. Input is
-// Anthropic's exact usage once message_start has arrived, and otherwise the
-// request bytes divided by inputBytesPerToken. Under a cost cap, priced is
+// usage prices the call's input and the given output tokens, or the output
+// reported so far if that is more. Input is Anthropic's exact usage once the
+// stream has reported it, and otherwise the request bytes divided by
+// inputBytesPerToken. Under a cost cap, priced is
 // false when the cost cannot be computed: a non-zero count in a category the
 // model's price has no rate for, or a cost too large to hold. The cost is
 // then 0 and means nothing; callers charge such a call its whole reservation.
@@ -775,6 +795,7 @@ func (c *modelCall) usage(output int64) (units, costMicros int64, inputSource st
 	inputSource = inputFromRequest
 	input := ceilDiv(int64(len(c.body)), inputBytesPerToken, 1)
 	exact, exactInput, _ := c.reported()
+	output = max(output, exact.Output)
 	if exactInput {
 		input, inputSource = exact.Input+exact.CacheRead+exact.CacheWrite5m+exact.CacheWrite1h, inputFromProvider
 	}
@@ -782,11 +803,14 @@ func (c *modelCall) usage(output int64) (units, costMicros int64, inputSource st
 	if c.limits.MaxCostMicros <= 0 {
 		return units, 0, inputSource, true
 	}
-	tokens := []price.Tokens{{Category: price.Input, Count: input}, {Category: price.Output, Count: output}}
-	if inputSource == inputFromProvider {
-		tokens = anthropicTokens(exact, output)
+	var err error
+	if exactInput && c.h.Config.Pricing != nil {
+		exact.Output = output
+		costMicros, err = c.h.Config.Pricing.costAnthropic(requestModel(c.body), exact)
+	} else {
+		costMicros, err = c.h.price(requestModel(c.body)).Cost(
+			price.Tokens{Category: price.Input, Count: input}, price.Tokens{Category: price.Output, Count: output})
 	}
-	costMicros, err := c.h.price(requestModel(c.body)).Cost(tokens...)
 	return units, costMicros, inputSource, err == nil
 }
 

@@ -161,7 +161,9 @@ func (e *serviceDown) Unwrap() error { return e.err }
 
 // retryError keeps the IDs that repeat a request whose outcome is unknown.
 type retryError struct {
-	err           error
+	err error
+	// operation is empty for a pull without --operation, which a plain
+	// repeat continues.
 	id, operation string
 	// newSession says the command created the session ID, so a repeat must
 	// name it too or it would start another session.
@@ -172,16 +174,19 @@ type retryError struct {
 }
 
 func (e *retryError) Error() string {
-	flags := "--operation " + e.operation
-	if e.newSession {
-		flags = "--id " + e.id + " " + flags
+	repeat := "repeat the command"
+	switch {
+	case e.newSession:
+		repeat += " with --id " + e.id + " --operation " + e.operation
+	case e.operation != "":
+		repeat += " with --operation " + e.operation
 	}
 	status := "sproozi status " + e.id
 	if e.remote != "" {
 		status += " " + e.remote
 	}
-	return fmt.Sprintf("%v; the outcome is unknown: check with \"%s\", and to try again repeat "+
-		"the command with %s", e.err, status, flags)
+	return fmt.Sprintf("%v; the outcome is unknown: check with \"%s\", and to try again %s",
+		e.err, status, repeat)
 }
 
 func (e *retryError) Unwrap() error { return e.err }

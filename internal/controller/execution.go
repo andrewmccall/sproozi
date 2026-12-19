@@ -46,7 +46,8 @@ var errRunEnded = errors.New("AgentRun ended before its sandbox was created")
 // contract and build the Pod, so runtime rules gate the building of a Pod and
 // an edited runtime never touches a run that has one (ADR 0077). An error
 // wrapping ErrInvalidRuntime from any of these steps is permanent: the caller
-// fails the run with RuntimeInvalid.
+// fails the run with RuntimeInvalid. An error with a sandbox name means the Pod
+// exists but its name was not recorded.
 func (r *AgentRunReconciler) ensureSandbox(
 	ctx context.Context,
 	run *sprooziv1alpha1.AgentRun,
@@ -103,13 +104,13 @@ func (r *AgentRunReconciler) ensureSandbox(
 	// existing Pod with the current runtime and fails for good once they differ.
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		run.Status.Identity.SandboxName = name
-		if ready := apimeta.FindStatusCondition(run.Status.Conditions, readyCondition); ready != nil && ready.Reason == quotaExceededReason {
+		if ready := apimeta.FindStatusCondition(run.Status.Conditions, readyCondition); waitsForSandbox(ready) {
 			apimeta.SetStatusCondition(&run.Status.Conditions, metav1.Condition{
 				Type:               readyCondition,
 				Status:             metav1.ConditionTrue,
 				ObservedGeneration: run.Generation,
 				Reason:             string(sprooziv1alpha1.AgentRunPhaseRunning),
-				Message:            fmt.Sprintf("Sandbox Pod %s was created after a ResourceQuota rejection", name),
+				Message:            fmt.Sprintf("Sandbox Pod %s was created", name),
 			})
 		}
 		updateErr := r.Status().Update(ctx, run)
@@ -126,10 +127,7 @@ func (r *AgentRunReconciler) ensureSandbox(
 		*run = latest
 		return updateErr
 	})
-	if err != nil {
-		return "", err
-	}
-	return name, nil
+	return name, err
 }
 
 // processSandboxExit maps the agent container's actual process exit code to a

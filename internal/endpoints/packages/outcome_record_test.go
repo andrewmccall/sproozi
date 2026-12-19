@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
@@ -203,6 +204,11 @@ func TestPackageOutcomesAreRecorded(t *testing.T) {
 	failing := &http.Client{Transport: recordTransport(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("dial failed")
 	})}
+	cut := &http.Client{Transport: recordTransport(func(r *http.Request) (*http.Response, error) {
+		response := recordResponse(r, 200, nil, "")
+		response.Body = io.NopCloser(io.MultiReader(strings.NewReader(metadata), iotest.ErrReader(io.ErrUnexpectedEOF)))
+		return response, nil
+	})}
 	key := "test-execution/" + string(capability)
 	cases := []struct {
 		name, target string
@@ -223,9 +229,15 @@ func TestPackageOutcomesAreRecorded(t *testing.T) {
 		{name: "upstream redirect", target: wheelURL, client: served(302, http.Header{"Location": {"https://evil.example/x.whl"}}, "moved"),
 			grant: grant(5, 0), tracker: budget.NewTracker()},
 		{name: "artifact digest mismatch", target: wheelURL, client: served(200, nil, "not-the-wheel"), grant: grant(5, 0), tracker: budget.NewTracker()},
-		{name: "metadata with an unlisted artifact", target: indexURL,
+		{name: "metadata without a locked artifact", target: indexURL,
 			client: served(200, nil, `<a href="https://files.pythonhosted.org/packages/f/other-1.0-py3-none-any.whl">x</a>`),
 			grant:  grant(5, 0), tracker: budget.NewTracker()},
+		{name: "metadata with another digest for a locked artifact", target: indexURL,
+			client: served(200, nil, `<a href="`+wheelURL+`#sha256=`+strings.Repeat("a", 64)+`">x</a>`),
+			grant:  grant(5, 0), tracker: budget.NewTracker()},
+		{name: "metadata over the download limit", target: indexURL, client: served(200, nil, metadata+strings.Repeat(" ", 1024)),
+			grant: grant(5, 0), tracker: budget.NewTracker()},
+		{name: "metadata cut short", target: indexURL, client: cut, grant: grant(5, 0), tracker: budget.NewTracker()},
 		{name: "upstream non-2xx", target: indexURL, client: served(404, http.Header{headerContentType: {"text/plain"}}, "not found"),
 			grant: grant(5, 0), tracker: budget.NewTracker()},
 		{name: "metadata served", target: indexURL, client: served(200, http.Header{headerContentType: {"text/html"}}, metadata),

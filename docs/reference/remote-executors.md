@@ -35,6 +35,10 @@ Exec credential plugins run in the service's environment, so their binaries
 must be on its `PATH`. Reaching the same executor name through another context
 or file points the record at that one.
 
+Several machines can reach one executor with the same credential. Each
+service names its pulls by a random ID it keeps in `service-id.json` beside
+`executors.json`, so [a session goes to one of them](session-commands.md#remote-commands).
+
 `move ID --local` needs no context: the service already knows where the
 session is. `pull ID` uses the default context unless `--context` names
 another; a pull the service already began continues from its recorded executor

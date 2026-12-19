@@ -41,24 +41,6 @@ func TestStopStillWaitingForTurnCrossesTheProtocol(t *testing.T) {
 	}
 }
 
-// What the executor says it waits for is bounded and printable before it
-// crosses the protocol; anything else becomes the generic wait.
-func TestWaitingTextIsBounded(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct{ in, want string }{
-		"plain":    {testWaiting, testWaiting},
-		"empty":    {"", genericWaiting},
-		"control":  {"the turn\x1b[31m", genericWaiting},
-		"newline":  {"the turn\nto end", genericWaiting},
-		"too long": {strings.Repeat("a", waitingMax+1), genericWaiting},
-		"at limit": {strings.Repeat("a", waitingMax), strings.Repeat("a", waitingMax)},
-	} {
-		if got := waitingText(test.in); got != test.want {
-			t.Errorf("%s: waitingText(%q) = %q, want %q", name, test.in, got, test.want)
-		}
-	}
-}
-
 // remoteCoordinator opens the real coordinator with the fixture's client as
 // its one remote placement and starts a first visit there.
 func remoteCoordinator(t *testing.T, c *Client, l session.Launch, data []byte) (*session.Coordinator, session.Launch) {

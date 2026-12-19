@@ -272,14 +272,19 @@ func (s *Service) validateExport(e work.Export, id, operation string) error {
 // Pull persists downloaded continuity inertly, then obtains and retains an
 // authenticated claim from the configured owner. Interrupted claims replay the
 // same operation; missing replies do not make the imported bytes activatable.
+// Without an operation the pull takes this installation's own. The operation
+// every machine shared, which an older CLI still sends, counts as none.
 func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (Status, error) {
 	unlock, err := s.lockSession(id)
 	if err != nil {
 		return Status{}, err
 	}
 	defer unlock()
-	if !work.CanonicalID(operation) {
-		return Status{}, errors.New("home: pull operation UUID required")
+	if operation == sharedPullOperation(id) {
+		operation = ""
+	}
+	if operation != "" && !work.CanonicalID(operation) {
+		return Status{}, errors.New("home: pull operation must be a UUID")
 	}
 	r, err := s.readCatalog(id)
 	switch {
@@ -302,7 +307,15 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 			"reach it with --context", sourceName))
 	}
 	if r.ID == "" {
+		if operation == "" {
+			if operation, err = s.pullOperation(id); err != nil {
+				return Status{}, err
+			}
+		}
 		e, exportErr := source.BeginExport(ctx, id, operation)
+		if claimRefused(exportErr) {
+			return Status{}, beginRefused(id, exportErr)
+		}
 		if exportErr != nil {
 			return Status{}, exportErr
 		}
@@ -371,6 +384,16 @@ func (e *pullRefusedError) Error() string {
 }
 
 func (e *pullRefusedError) Is(target error) bool { return target == ErrRejected }
+
+// beginRefused is a pull its source refused before this machine held
+// anything: another pull claimed the session, it has not stopped, or it is
+// gone. Nothing here needs removing.
+func beginRefused(id string, err error) error {
+	return rejectedError(fmt.Sprintf("home: the cluster did not hand session %s over to this machine (%v), as when "+
+		"another machine pulled it first or it has not stopped, and nothing was copied here; \"sproozi status %s "+
+		"--remote\", with the --context or --namespace of this pull, shows its phase: a pulled session continues on "+
+		"the machine that pulled it", id, err, id))
+}
 
 func sameExportSource(a, b work.Export) bool {
 	// Metadata is derived from the exact validated artifact and may be added by

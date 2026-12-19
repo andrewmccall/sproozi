@@ -198,9 +198,17 @@ verify-workflow-fixtures: ## Run offline Python and shell regressions for fixtur
 	bash hack/demo/install-kubectl-test.sh
 
 .PHONY: verify-formal
-verify-formal: $(LOCALBIN) ## Model-check the managed-session stop protocol with the checksum-pinned TLC: current main passes, every replayed bug fails. CI.
+verify-formal: $(LOCALBIN) ## Model-check the managed-session stop and the pull handoff with the checksum-pinned TLC: the current code passes, every replayed bug and broken variant fails. CI.
 	bash hack/verify/install-tla2tools.sh "$(LOCALBIN)/tla2tools.jar"
 	bash hack/verify/formal/run.sh "$(LOCALBIN)/tla2tools.jar"
+
+# Go fuzzes one target at a time. The seeds of both run in every go test.
+FUZZTIME ?= 2m
+FUZZ_PARALLEL ?= 2
+.PHONY: fuzz-budget
+fuzz-budget: ## Fuzz the budget ledger against its reference model, in memory and on the Kubernetes store, for FUZZTIME (2m) each.
+	go test ./internal/budget -run '^$$' -fuzz '^FuzzLedger$$' -fuzztime $(FUZZTIME) -fuzzminimizetime 20x -parallel $(FUZZ_PARALLEL)
+	go test ./internal/budget -run '^$$' -fuzz '^FuzzKubernetesLedger$$' -fuzztime $(FUZZTIME) -fuzzminimizetime 20x -parallel $(FUZZ_PARALLEL)
 
 .PHONY: verify-protocol
 verify-protocol: protocol-tools ## Run the pinned gh/git protocol fixtures; zero matched or skipped tests fail. CI.

@@ -13,12 +13,31 @@ const (
 	anthropicMessagesPath = "/v1/messages"
 	eventStreamMediaType  = "text/event-stream"
 	anthropicOutputTokens = "output_tokens"
+	// anthropicCompaction is the type of a summary's usage iteration and the
+	// stop reason of a reply that is only a summary.
+	anthropicCompaction = "compaction"
 )
 
 // anthropicUsage contains validated, disjoint token categories. Anthropic's
 // ordinary input count excludes tokens read from or written to the cache.
+// The counts are everything the provider bills for the call, including the
+// passes it reports only in usage.iterations.
 type anthropicUsage struct {
 	Input, CacheRead, CacheWrite5m, CacheWrite1h, Output, Total int64
+	// others are the parts of the counts that are not billed at the
+	// requested model's rates; nil when there are none.
+	others *[]anthropicModelUsage
+	// incomplete is set when the counts cannot be all the call used, so they
+	// are a lower bound and must not settle it.
+	incomplete bool
+}
+
+// anthropicModelUsage is usage billed at another model's rates. The model is
+// empty when the provider does not say whose rates apply, and then no price
+// can price it.
+type anthropicModelUsage struct {
+	model string
+	usage anthropicUsage
 }
 
 func validateAnthropicRequest(r *http.Request, body []byte, costCapped bool) error {
@@ -177,7 +196,11 @@ func decodeAnthropicUsage(body []byte) (anthropicUsage, error) {
 	if !message.valid() || !validAnthropicStopReason(message.StopReason) {
 		return anthropicUsage{}, fmt.Errorf("incomplete Anthropic message")
 	}
-	return parseAnthropicUsage(message.Usage)
+	usage, err := parseAnthropicUsage(message.Usage)
+	if err != nil {
+		return anthropicUsage{}, err
+	}
+	return completeAnthropicUsage(usage)
 }
 
 type anthropicMessage struct {
@@ -194,7 +217,8 @@ func (m anthropicMessage) valid() bool {
 
 func validAnthropicStopReason(reason string) bool {
 	switch reason {
-	case "end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal", "model_context_window_exceeded":
+	case "end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal", "model_context_window_exceeded",
+		anthropicCompaction:
 		return true
 	default:
 		return false
@@ -212,12 +236,121 @@ func anthropicCount(raw json.RawMessage, required bool) (int64, error) {
 	return value, nil
 }
 
+// parseAnthropicUsage reads a usage object. When it carries iterations, they
+// are the record of what the call is billed for, and the usage is their sum.
 func parseAnthropicUsage(raw json.RawMessage) (anthropicUsage, error) {
 	var fields map[string]json.RawMessage
-	var usage anthropicUsage
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return usage, fmt.Errorf("anthropic: usage is required")
+		return anthropicUsage{}, fmt.Errorf("anthropic: usage is required")
 	}
+	topLevel, err := parseAnthropicCounts(fields)
+	if err != nil {
+		return anthropicUsage{}, err
+	}
+	var iterations []map[string]json.RawMessage
+	if entries, present := fields["iterations"]; present && json.Unmarshal(entries, &iterations) != nil {
+		return anthropicUsage{}, fmt.Errorf("invalid Anthropic usage iterations")
+	}
+	if len(iterations) == 0 {
+		// Every call has input, so a usage without any reports it elsewhere.
+		topLevel.incomplete = topLevel.Total == 0
+		return topLevel, nil
+	}
+	return sumAnthropicIterations(topLevel, iterations)
+}
+
+// sumAnthropicIterations adds up usage.iterations, one entry for each pass a
+// model made. The top-level counts are the sum of some of the entries, so they
+// are never added: they leave out compaction and advisor passes, and after a
+// fallback they hold only the attempt that wrote the reply
+// (platform.claude.com/docs/en/build-with-claude/compaction-threshold,
+// .../build-with-claude/refusals-and-fallback and
+// .../agents-and-tools/tool-use/advisor-tool). Entries that add up to less
+// than the top level do not hold the whole call.
+func sumAnthropicIterations(topLevel anthropicUsage, iterations []map[string]json.RawMessage) (anthropicUsage, error) {
+	type entry struct{ kind, model string }
+	entries := make([]entry, len(iterations))
+	var compacted, fellBack bool
+	for i, fields := range iterations {
+		if json.Unmarshal(fields["type"], &entries[i].kind) != nil || entries[i].kind == "" {
+			return anthropicUsage{}, fmt.Errorf("invalid Anthropic usage iteration")
+		}
+		if raw, present := fields["model"]; present && json.Unmarshal(raw, &entries[i].model) != nil {
+			return anthropicUsage{}, fmt.Errorf("invalid Anthropic usage iteration")
+		}
+		compacted = compacted || entries[i].kind == anthropicCompaction
+		fellBack = fellBack || entries[i].kind == "fallback_message"
+	}
+	var sum anthropicUsage
+	var others []anthropicModelUsage
+	for i, e := range entries {
+		usage, err := parseAnthropicCounts(iterations[i])
+		if err != nil {
+			return anthropicUsage{}, err
+		}
+		if sum, err = addAnthropicUsage(sum, usage); err != nil {
+			return anthropicUsage{}, err
+		}
+		switch e.kind {
+		case anthropicCompaction:
+			// The requested model writes the summary.
+			continue
+		case messageType:
+			// Only after a fallback can another model have made the pass.
+			// Otherwise a name is the requested model's resolved one, which
+			// the administrator need not have priced.
+			if !fellBack {
+				continue
+			}
+		case "advisor_message", "fallback_message":
+		default:
+			// A kind added since is counted, but its rates are not known.
+			e.model = ""
+		}
+		others = append(others, anthropicModelUsage{e.model, usage})
+	}
+	if len(others) > 0 {
+		sum.others = &others
+	}
+	// A compaction entry of zeros is a summary the provider never started.
+	sum.incomplete = sum.Total == 0 && !compacted
+	if sum.CacheWrite5m+sum.CacheWrite1h < topLevel.CacheWrite5m+topLevel.CacheWrite1h {
+		sum.CacheWrite5m, sum.CacheWrite1h, sum.incomplete = topLevel.CacheWrite5m, topLevel.CacheWrite1h, true
+	}
+	for _, count := range []struct{ sum, topLevel *int64 }{
+		{&sum.Input, &topLevel.Input}, {&sum.CacheRead, &topLevel.CacheRead}, {&sum.Output, &topLevel.Output},
+	} {
+		if *count.sum < *count.topLevel {
+			*count.sum, sum.incomplete = *count.topLevel, true
+		}
+	}
+	return totalAnthropicUsage(sum)
+}
+
+// addAnthropicUsage adds the counts of two valid usages. A sum that
+// overflows is negative, which totalAnthropicUsage refuses.
+func addAnthropicUsage(a, b anthropicUsage) (anthropicUsage, error) {
+	a.Input += b.Input
+	a.CacheRead += b.CacheRead
+	a.CacheWrite5m += b.CacheWrite5m
+	a.CacheWrite1h += b.CacheWrite1h
+	a.Output += b.Output
+	return totalAnthropicUsage(a)
+}
+
+// completeAnthropicUsage refuses to settle a call on usage that cannot be all
+// it used.
+func completeAnthropicUsage(usage anthropicUsage) (anthropicUsage, error) {
+	if usage.incomplete {
+		return anthropicUsage{}, fmt.Errorf("incomplete Anthropic usage")
+	}
+	return totalAnthropicUsage(usage)
+}
+
+// parseAnthropicCounts reads the token counts that a usage object and each of
+// its iterations carry.
+func parseAnthropicCounts(fields map[string]json.RawMessage) (anthropicUsage, error) {
+	var usage anthropicUsage
 	for key, target := range map[string]*int64{
 		"input_tokens": &usage.Input, anthropicOutputTokens: &usage.Output,
 		"cache_read_input_tokens": &usage.CacheRead, "cache_creation_input_tokens": &usage.CacheWrite5m,
@@ -341,21 +474,25 @@ func (s *anthropicStream) next(frame []byte) error {
 	return nil
 }
 
-// started reports whether message_start has supplied exact input usage.
-func (s *anthropicStream) started() bool { return s.phase != anthropicBeforeMessage }
+// inputReported reports whether the stream has supplied exact input usage.
+// message_start does, except for a call whose input the provider counts only
+// in iterations, such as a compaction, which it reports as zero until then.
+func (s *anthropicStream) inputReported() bool { return s.usage.Total > s.usage.Output }
 
 func (s *anthropicStream) stopped() bool { return s.phase == anthropicStoppedMessage }
 
 // stoppedOutput reports whether a message_delta with a stop_reason has
 // reported the call's whole output. An earlier message_delta reports only the
-// output so far.
-func (s *anthropicStream) stoppedOutput() bool { return s.phase >= anthropicCompletedMessage }
+// output so far, and incomplete usage reports no more than a part of it.
+func (s *anthropicStream) stoppedOutput() bool {
+	return s.phase >= anthropicCompletedMessage && !s.usage.incomplete
+}
 
 func (s *anthropicStream) finish() (anthropicUsage, error) {
 	if s.phase != anthropicStoppedMessage {
 		return anthropicUsage{}, fmt.Errorf("anthropic: message stop is required")
 	}
-	return totalAnthropicUsage(s.usage)
+	return completeAnthropicUsage(s.usage)
 }
 
 // parseAnthropicFrame validates SSE framing and the agreement between the named
@@ -410,8 +547,7 @@ func mergeAnthropicUsage(previous anthropicUsage, retained map[string]json.RawMe
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return anthropicUsage{}, fmt.Errorf("anthropic: delta usage is required")
 	}
-	output, err := anthropicCount(fields[anthropicOutputTokens], true)
-	if err != nil || output < previous.Output {
+	if _, err := anthropicCount(fields[anthropicOutputTokens], true); err != nil {
 		return anthropicUsage{}, fmt.Errorf("invalid cumulative Anthropic output usage")
 	}
 	for key, value := range fields {
@@ -425,9 +561,9 @@ func mergeAnthropicUsage(previous anthropicUsage, retained map[string]json.RawMe
 		return anthropicUsage{}, fmt.Errorf("invalid Anthropic delta usage")
 	}
 	updated, err := parseAnthropicUsage(merged)
-	if err != nil || updated.Input < previous.Input || updated.CacheRead < previous.CacheRead ||
+	if err != nil || updated.Output < previous.Output || updated.Input < previous.Input || updated.CacheRead < previous.CacheRead ||
 		updated.CacheWrite5m < previous.CacheWrite5m || updated.CacheWrite1h < previous.CacheWrite1h {
-		return anthropicUsage{}, fmt.Errorf("invalid cumulative Anthropic input usage")
+		return anthropicUsage{}, fmt.Errorf("invalid cumulative Anthropic usage")
 	}
 	return updated, nil
 }

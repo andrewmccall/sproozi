@@ -258,7 +258,7 @@ the `packages.install` capability. Nothing outside the list is served.
 | `artifacts[].filename` | Exact wheel filename from registry metadata. | 1 to 255 characters. |
 | `artifacts[].dependencies[]` | `name` and `version` of each locked dependency. Each must also appear in `artifacts`. | Up to 64 entries. |
 | `allowSourceBuilds` | Must stay `false`: only wheels are supported. | |
-| `maxDownloadBytes` | Cap on each artifact or metadata response. | 1 byte to 1 TiB (1099511627776 bytes). |
+| `maxDownloadBytes` | Cap on each wheel and on each index page as the registry sends it, uncompressed. | 1 byte to 1 TiB (1099511627776 bytes). |
 
 ```yaml
 packagesInstall:
@@ -268,14 +268,37 @@ packagesInstall:
     - name: requests
       version: "2.32.3"
       filename: requests-2.32.3-py3-none-any.whl
-      sha256: <64 hex characters from the registry>
+      sha256: 70761cfe03c773ceb22aa2f671b4757976145175cdfca038c02654d061d6dcc6
       dependencies:
         - {name: idna, version: "3.10"}
     - name: idna
       version: "3.10"
       filename: idna-3.10-py3-none-any.whl
-      sha256: <64 hex characters from the registry>
+      sha256: 946d195a0d259cbba61165e88e65941f16e9b36ea6ddb97f00452bae8b1287d3
 ```
+
+The example locks two wheels, which
+`pip install --no-deps requests==2.32.3 idna==3.10` installs. `requests` also
+needs `certifi`, `charset-normalizer` and `urllib3` to run, and pip stops at the
+first of them when `--no-deps` is absent. To install a package with its
+dependencies, lock a wheel for every package pip resolves.
+
+For a project's index page, the gateway fetches the registry's page and serves
+its own in place of it, with only the locked wheels on it:
+
+- Other releases, source distributions and any other link are left out. So are
+  the attributes that offer separate metadata files, which are not served. The
+  Python version requirement and the yanked mark are kept. pip installs a
+  yanked wheel only when its version is pinned with `==`.
+- A locked wheel that the registry does not list is left out. When none is
+  listed, the request gets a 404.
+- When the registry's link to a locked wheel has another digest, or leads
+  anywhere but `pypi.org` or `files.pythonhosted.org` over HTTPS, the whole page
+  is refused with a 502.
+
+Set `maxDownloadBytes` for the index pages as well as the wheels. The page of a
+project with many releases can be larger than its wheels: in December 2026 the
+page was 8 MB for `pydantic-core` and 26 MB for `ddtrace`.
 
 ## Named MCP capabilities
 

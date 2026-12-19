@@ -140,7 +140,12 @@ operation is chosen before home has recorded anything, which a lookup in home's
 catalogue cannot cover, and the CLI can print it beforehand, which a derivation
 in the daemon could not. Two homes sharing one principal credential would
 derive the same operation, which is already unsupported. An explicit
-`--operation` wins. `sessions` without
+`--operation` wins. Amended 2026-12-19: the service now derives the operation,
+from the session and its own installation's ID, because two homes with one
+credential did derive the same one and both took the session
+([ADR 0087](0087-a-remote-session-the-executor-keeps-always-has-an-exit.md)
+section 2). The CLI sends an operation only with `--operation`, and after an
+unknown outcome says to repeat the command. `sessions` without
 `--context` lists this machine and, when the `sproozi` context exists, its
 cluster. A session a machine pulled is in phase `pulled` in the executor's catalogue
 and in every command's output; the work API's former `home-owned` is gone.

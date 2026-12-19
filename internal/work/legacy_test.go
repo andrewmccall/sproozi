@@ -8,6 +8,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/google/uuid"
 )
 
@@ -92,5 +93,38 @@ func TestVersionOneRecordsAreReadOnly(t *testing.T) {
 		t.Fatal("started with a live version 1 record")
 	} else if !strings.Contains(err.Error(), live) || !strings.Contains(err.Error(), "previous release") {
 		t.Fatalf("refusal does not name the record and the remedy: %v", err)
+	}
+}
+
+// A version 1 record follows the same rule as a current one: a pull with
+// another operation replaces one never claimed, and a claimed session stays
+// with the pull that claimed it.
+func TestANewPullReplacesAnUnclaimedOneOfAVersionOneRecord(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	o := openOwner(t, c)
+	v := submit(t, o)
+	waitPhase(t, o, v.ID, phaseRetained)
+	export, err := o.BeginExport(t.Context(), v.ID, uuid.NewString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := writeLegacy(t, c, o, legacyRetained, export)
+	lost, current := uuid.NewString(), uuid.NewString()
+	for _, operation := range []string{lost, current} {
+		if _, err = o.BeginExport(t.Context(), id, operation); err != nil {
+			t.Fatalf("a new pull could not replace an unclaimed one: %v", err)
+		}
+	}
+	if _, err = o.Claim(t.Context(), id, lost, p.meta.SHA256); OutcomeCode(err) != profile.CodeConflict {
+		t.Fatalf("the replaced pull claimed the session: %v", err)
+	}
+	for range 2 {
+		if claimed, err := o.Claim(t.Context(), id, current, p.meta.SHA256); err != nil || !claimed.Claimed {
+			t.Fatalf("the current pull's claim: %+v %v", claimed, err)
+		}
+	}
+	if _, err = o.BeginExport(t.Context(), id, lost); OutcomeCode(err) != profile.CodeConflict {
+		t.Fatalf("a claimed session was pulled again: %v", err)
 	}
 }

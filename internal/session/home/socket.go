@@ -552,7 +552,7 @@ func validateRequest(q Request) error {
 			return errors.New("home: invalid move")
 		}
 	case ActionPull:
-		if !work.CanonicalID(q.OperationID) || q.Source != "" && q.Remote != nil || q.Workspace != "" || q.Destination != "" {
+		if !validPull(q) {
 			return errors.New("home: invalid pull")
 		}
 	case ActionResume, ActionStop, ActionCancel:
@@ -567,6 +567,13 @@ func validateRequest(q Request) error {
 		return errors.New("home: unsupported control action")
 	}
 	return nil
+}
+
+// validPull reports a pull request's fields as usable. Without an operation
+// the service uses its installation's own.
+func validPull(q Request) bool {
+	return (q.OperationID == "" || work.CanonicalID(q.OperationID)) && (q.Source == "" || q.Remote == nil) &&
+		q.Workspace == "" && q.Destination == ""
 }
 
 // errControlListening reports a control socket or pipe that a live process

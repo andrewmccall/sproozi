@@ -16,6 +16,28 @@ quota rejection, an authorization failure and a server error are still
 retried. Such a run holds its place under its caps from admission until that
 create, normally a few reconciles.
 
+Corrected 2026-12-19: matching `Invalid` and the Pod Security text missed every
+other refusal. A missing `RuntimeClass`, a LimitRange or a webhook's denial
+was retried without end while the run showed `Running` and `Ready`, as was a
+gateway host that does not resolve. The controller now sorts each failure to
+create the Pod, or the login claim it mounts, by the API server's status:
+
+- `Invalid`, `BadRequest` (a webhook that denies without a code) and an
+  admission plugin's or webhook's `Forbidden` refuse what the object asks for,
+  and fail the run with `RuntimeInvalid`.
+- Everything else may clear and is retried with the backoff of a quota
+  rejection, with `Ready` `False`, reason `SandboxNotCreated` and the error.
+
+`Forbidden` also answers the controller's own missing permission. Authorization
+runs before the request body is read, so its status names the resource but no
+object, and that is how the two are told apart. Four admission denials that
+clear by themselves carry the same status as a lasting one and are recognised
+by text: a used-up quota, a quota not yet counted, a plugin still starting and
+an unreadable ServiceAccount. A terminating namespace has its own status cause.
+A failure whose class is unclear is retried, because a visible wait costs less
+than ending a run that could have started. Failing only after some number of
+refusals was rejected: it needs a stored count and delays every real refusal.
+
 Partly supersedes [ADR 0027](0027-configurable-concurrent-admission.md): its
 rule that "a later edit that breaks the runtime of an active run fails that
 run". The rest of ADR 0027 stands, including that a policy tightening fails
@@ -128,11 +150,13 @@ still ends its runs with `RuntimeNotFound`.
   active run with `ResourceLimitExceeded`) and the agent-contract input check
   (`InvalidRunInput`). They are policy and input checks, not runtime rules, and
   apply to a stopped session too.
-- Known, and not fixed here: a run with no Pod yet whose runtime gets a valid
-  edit that changes the agent contract (for example another model) returns
-  "existing agent contract ... has different immutable contents" on every
-  reconcile until its deadline. This is older than this record and unchanged by
-  it.
+- A run with no Pod yet whose runtime or template gets a valid edit that changes
+  the agent contract (for example another model or gateway endpoint) after the
+  contract was written fails with `RuntimeInvalid`, and the message says to
+  submit a new run (since 2026-12-19; before, it was retried until its
+  deadline). The contract is immutable, so only undoing the edit could have
+  helped. It is not replaced, because a Pod whose creation was not recorded may
+  already mount it.
 - If the controller loses the status write that records a just-created Pod and
   the runtime is edited before the next reconcile, that reconcile checks the
   runtime again and fails the run although its Pod exists.

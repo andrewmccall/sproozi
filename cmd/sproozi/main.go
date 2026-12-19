@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -45,14 +44,14 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	}
 	if wantsJSON(args) {
 		message, next, _ := strings.Cut(explain(err), "; ")
-		_ = json.NewEncoder(stderr).Encode(struct {
+		_ = newJSONEncoder(stderr).Encode(struct {
 			Error    string `json:"error"`
 			Next     string `json:"next,omitempty"`
 			ExitCode int    `json:"exitCode"`
 		}{message, strings.TrimPrefix(next, "next: "), code})
 		return code
 	}
-	_, _ = fmt.Fprintln(stderr, "error:", explain(err))
+	_, _ = fmt.Fprintln(plainWriter{stderr}, "error:", explain(err))
 	return code
 }
 
@@ -187,7 +186,7 @@ func (q *options) serve(ctx context.Context) error {
 	if err = home.CheckListen(ctx, fixed); err != nil {
 		return err
 	}
-	service, err := home.Open(fixed, os.Stderr)
+	service, err := home.Open(fixed, plainStderr())
 	if err != nil {
 		return err
 	}
@@ -264,13 +263,14 @@ func attachTerminal(ctx context.Context, id, flags string, allowClipboard bool, 
 	defer stopResize()
 	err = connect(run, os.Stdin, screen, sizes, func() {
 		accepted = true
+		// The terminal is raw, so the line ends in CR LF.
 		_, _ = fmt.Fprint(os.Stderr, "Attached to the agent's terminal; Ctrl-] detaches\r\n")
 	})
 	restore()
 	if err == nil {
 		// The agent is still running: name the session and the next
 		// commands below the cursor.
-		_, _ = fmt.Fprintln(os.Stderr, detachedLine(id, flags))
+		_, _ = fmt.Fprintln(plainStderr(), detachedLine(id, flags))
 	}
 	return err
 }

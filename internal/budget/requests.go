@@ -8,7 +8,8 @@ import (
 // requestSlot coordinates the calls one gateway holds against an account.
 // Bounded calls run together while their reservations fit. A call that
 // reserves all remaining capacity runs alone. changed is closed and replaced
-// whenever a call ends, so waiting calls retry their reservations.
+// whenever a call ends, or the last one in flight leaves without running, so
+// waiting calls retry their reservations.
 type requestSlot struct {
 	users            int
 	inFlight         int
@@ -59,17 +60,23 @@ func (m *Meter) ReserveRequest(
 		}
 		m.tracker.requests.Lock()
 		slot.inFlight--
-		others := slot.inFlight > 0
+		last := slot.inFlight == 0
+		ended := slot.changed != changed // a call ended since this attempt began
+		// With nothing left in flight, no call that ends will wake the waiting
+		// ones, so this one does. A call refused with no call ended since needs
+		// no signal: the last one takes the account below and signals when it
+		// ends, and any other must not wake itself to ask again.
+		if last && (ended || !IsExhausted(err)) {
+			m.signal(slot)
+		}
 		m.tracker.requests.Unlock()
 		if !IsExhausted(err) {
 			return nil, nil, err
 		}
-		select {
-		case <-changed:
-			continue // a call ended since this attempt began
-		default:
+		if ended {
+			continue
 		}
-		if !others {
+		if last {
 			break // nothing else will free capacity; reserve what remains
 		}
 		select {
