@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -154,9 +155,40 @@ func TestQuiesceNativeReportsPendingTurn(t *testing.T) {
 	}
 }
 
+// What a stop waits for comes from a socket the harness can serve, so it is
+// bounded printable text in the pending stop; anything else is generic.
+func TestQuiesceNativeBoundsWhatItWaitsFor(t *testing.T) {
+	t.Parallel()
+	const thread = "12345678-1234-1234-1234-123456789abc"
+	const plain = "the current Codex turn to complete"
+	for name, test := range map[string]struct{ in, want string }{
+		"plain":     {plain, plain},
+		"clipboard": {"x\x1b]52;c;QUJD\x07", genericNativeWaiting},
+		"C1":        {"x\u009d52;c;QUJD\u009c", genericNativeWaiting},
+		"newline":   {"the turn\nto end", genericNativeWaiting},
+		"too long":  {strings.Repeat("a", nativeWaitingMax+1), genericNativeWaiting},
+		"at limit":  {strings.Repeat("a", nativeWaitingMax), strings.Repeat("a", nativeWaitingMax)},
+	} {
+		control := func(_ context.Context, op NativeOp) ([]byte, error) {
+			if op == NativeGate {
+				return json.Marshal(NativeReply{Op: op, State: NativeStopping, ThreadID: thread})
+			}
+			return json.Marshal(NativeReply{Op: op, State: NativeStopping, Waiting: test.in})
+		}
+		_, err := QuiesceNative(t.Context(), control, thread, time.Time{}, nil)
+		if pending, ok := errors.AsType[*NativeTurnPending](err); !ok || pending.Waiting != test.want {
+			t.Errorf("%s: pending stop %v, want it to wait for %q", name, err, test.want)
+		}
+	}
+}
+
 func TestNativeExitReportIsBoundedPlainText(t *testing.T) {
 	raw := "\x1b[2J\x1b[1;1Hstarting\r\n\x1b]0;title\x07error: unexpected argument '--bad' found\r\n\r\nUsage: codex [OPTIONS]\r\n"
 	if got := NativeExitOutput([]byte(raw), 2); got != "error: unexpected argument '--bad' found\nUsage: codex [OPTIONS]" {
+		t.Fatalf("output %q", got)
+	}
+	// The UTF-8 C1 controls go too: a terminal reads U+009D as ESC ].
+	if got := NativeExitOutput([]byte("boom \u009d52;c;QUJD\u009c\x1b]52;c;QUJD\x07 \u00a3"), 20); got != "boom 52;c;QUJD \u00a3" {
 		t.Fatalf("output %q", got)
 	}
 	logs := "native container stopped\n" +

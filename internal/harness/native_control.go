@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/andrewmccall/sproozi/internal/deadline"
@@ -97,6 +98,24 @@ func (e *NativeTurnPending) Error() string {
 // Is makes errors.Is(err, ErrNativeTurnPending) hold.
 func (e *NativeTurnPending) Is(target error) bool { return target == ErrNativeTurnPending }
 
+// nativeWaitingMax bounds what a reply says a stop waits for.
+const nativeWaitingMax = 160
+
+// genericNativeWaiting stands in for a waiting description that is not plain,
+// bounded text.
+const genericNativeWaiting = "the native turn to complete"
+
+// NativeWaiting is s when it is plain printable text within nativeWaitingMax
+// bytes, and a generic description otherwise. s comes from a socket the
+// harness can serve, and a person reads it.
+func NativeWaiting(s string) string {
+	if s == "" || len(s) > nativeWaitingMax || !utf8.ValidString(s) ||
+		strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return genericNativeWaiting
+	}
+	return s
+}
+
 // NativeExit is the supervisor's process exit observation, not a container fence.
 type NativeExit struct {
 	Code   int
@@ -154,6 +173,9 @@ func decodeNativeReply(data []byte, op NativeOp, state NativeState) (NativeReply
 	}
 	if reply.Op != op || reply.State != state || reply.Error != "" {
 		return NativeReply{}, errors.New("native operation was not acknowledged")
+	}
+	if reply.Waiting != "" {
+		reply.Waiting = NativeWaiting(reply.Waiting)
 	}
 	return reply, nil
 }
@@ -219,7 +241,7 @@ func QuiesceNative(ctx context.Context, control NativeControl, thread string, ex
 // ErrNativeTurnPending with what it waits for once wait passes before the
 // execution deadline.
 func observeNativeThread(ctx context.Context, control NativeControl, wait time.Time, until deadline.Deadline) (string, error) {
-	waiting := "the native turn to complete"
+	waiting := genericNativeWaiting
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -314,7 +336,7 @@ func NativeExitOutput(raw []byte, lines int) string {
 			line = line[i+1:]
 		}
 		line = strings.TrimSpace(strings.Map(func(r rune) rune {
-			if r < ' ' || r == 0x7f || r == utf8.RuneError {
+			if unicode.IsControl(r) || r == utf8.RuneError {
 				return -1
 			}
 			return r

@@ -61,13 +61,25 @@ How the filter reads a sequence:
 
 - It recognises an OSC by `ESC ]` or the UTF-8 C1 control `C2 9D`, and its
   code numerically, so `052` is 52.
+- Corrected 2026-12-19: it reads past control characters inside a sequence, as
+  a terminal does. A terminal acts on or ignores a C0 control or DEL there and
+  stays in the sequence, so `ESC NUL ] 5 NUL 2` is OSC 52. The first version
+  took such a byte for the end of the introducer or code and passed the
+  sequence. Only CAN, SUB and ESC leave an escape or control sequence; BEL also
+  ends an OSC, but not the `ESC` before one. The same rule applies to the mode
+  changes it follows for the alternate screen. The controls are held with the
+  sequence, and pass or drop with it.
+- An OSC that an `ESC` or `C2` interrupts while it is still undecided is
+  dropped unless that byte begins ST. tmux removes a lone `ESC` from what it
+  passes through to the terminal outside it (`ESC P tmux; …`), so
+  `]5 ESC 2;` inside a passthrough reaches that terminal as `]52;`.
 - A dropped sequence ends at BEL, ST (`ESC \` or `C2 9C`), CAN or SUB, or at
   the first byte that cannot be one of its parameters (letters, digits,
   base64, `;:?.-_`). That byte and everything after it pass. The terminal
   never sees the sequence's header, so passing its remains cannot act on the
   clipboard.
-- It holds back at most 256 bytes: the introducer and the start of the
-  parameters, until it can tell a clipboard sequence from another one and a
+- It holds back at most 256 bytes: the introducer, the start of the
+  parameters and the controls among them, until it can tell a clipboard sequence from another one and a
   write from a read. A clipboard sequence still undecided at 256 bytes is
   dropped. A dropped sequence's payload is discarded as it arrives, so its
   length costs no memory.
@@ -76,6 +88,22 @@ How the filter reads a sequence:
 **The opt-in is a flag, `--allow-clipboard`,** on `attach`, `run` and `resume`,
 local and remote. It is refused with `--detach` and for a task, which attach
 no terminal.
+
+**Text printed outside attach carries no control characters** (added
+2026-12-19). The CLI also prints text a sandbox controls without attaching: a
+task's result, the last output of an exited agent, what a stop waits for, and
+errors that quote a command run in the sandbox. Every line the CLI writes for a
+person goes through one writer, `plainWriter` in
+[`cmd/sproozi/output.go`](../../cmd/sproozi/output.go), which replaces each
+control character except newline and tab with `?`, C1 controls included. Such
+text needs no terminal sequences, so none is passed and none has to be
+recognised. `--json` output does not go through it: it is data for a program.
+JSON escapes the C0 controls but not DEL or the C1 controls.
+
+Two values are also made plain where they enter, because they are stored or
+sent on: what a stop waits for becomes a generic description unless it is
+bounded printable text, and an exited agent's output loses its C1 controls as
+well as the rest.
 
 **One function restores the terminal on every exit.** `attachTerminal` runs
 one restore, once, from a `defer` and on its normal return: on detach, on the
@@ -140,6 +168,12 @@ was not tested.
   This would close the classes above too, but it would break titles,
   hyperlinks, shell integration, image protocols and whatever a harness adds
   next. The owner decided to filter clipboard writes and reads.
+- **Make each untrusted value safe where it is printed.** Rejected: the result,
+  the waiting text and the C1 controls were each missed that way. A new line of
+  output is safe by default when the writer is the only way to the terminal.
+- **Pass printed text through `terminalFilter`.** It drops only clipboard
+  sequences. Text outside attach has no use for the others, which can retitle
+  the window, move the cursor over earlier lines or redefine keys.
 - **Filter in the sandbox's supervisor or in the local service.** Remote
   output reaches the CLI through the remote executor, not the local service.
   The supervisor runs inside the sandbox, next to the agent it would be
@@ -167,8 +201,15 @@ was not tested.
 - A malformed clipboard sequence can leave some of its bytes on screen,
   because the drop ends at the first byte that cannot belong to it.
 - Output can be held back by up to 256 bytes while an OSC header is
-  undecided. A clipboard sequence padded past that, for example with
+  undecided, or while only control characters follow an `ESC`. A clipboard sequence padded past that, for example with
   hundreds of leading zeros, is dropped whole.
+- A short OSC that begins like a clipboard code and is cut off by another
+  escape sequence, such as `ESC ] 5 ESC [ m`, loses its header.
+- The filter recognises C1 controls only in UTF-8. A terminal that reads the
+  single bytes `9B` and `9D` as controls can still be reached; on one, a byte
+  inside ordinary UTF-8 text would also act.
+- A task result or error that holds colours or progress drawing prints with
+  `?` in their place.
 - With `--allow-clipboard`, the agent can still set the clipboard. Users must
   read what they paste.
 - Alternate-screen tracking does not follow `XTSAVE`/`XTRESTORE`
@@ -198,4 +239,6 @@ was not tested.
   [`cmd/sproozi/flush_bsd.go`](../../cmd/sproozi/flush_bsd.go) and
   [`cmd/sproozi/flush_windows.go`](../../cmd/sproozi/flush_windows.go).
 - Tests: [`cmd/sproozi/attach_unix_test.go`](../../cmd/sproozi/attach_unix_test.go),
-  [`cmd/sproozi/terminal_filter_test.go`](../../cmd/sproozi/terminal_filter_test.go).
+  [`cmd/sproozi/terminal_filter_test.go`](../../cmd/sproozi/terminal_filter_test.go)
+  (with a model of a terminal that random sequences are checked against),
+  [`cmd/sproozi/plain_output_test.go`](../../cmd/sproozi/plain_output_test.go).

@@ -20,6 +20,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 )
 
@@ -399,7 +400,7 @@ func errorResponse(r response, status int) bool {
 	if r.Executor != nil || r.Incarnation != nil || r.Observation != nil || r.Stopped != nil || len(r.Checkpoint) > 0 || r.Exited {
 		return false
 	}
-	if (r.Error == CodeTurnPending) != (r.Waiting != "") || r.Waiting != "" && waitingText(r.Waiting) != r.Waiting {
+	if (r.Error == CodeTurnPending) != (r.Waiting != "") || r.Waiting != "" && harness.NativeWaiting(r.Waiting) != r.Waiting {
 		return false
 	}
 	if r.Reason != "" && (r.Error != CodeRefused || session.RefusalReason(r.Reason) != r.Reason) {

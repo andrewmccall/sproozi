@@ -107,7 +107,7 @@ func (q *options) buildImages(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "Building from %s\n", origin)
+	_, _ = fmt.Fprintf(plainStderr(), "Building from %s\n", origin)
 	// Building/publishing is an administrator operation, using their selected
 	// Docker context, Buildx builder and registry login, outside a sandbox.
 	cmd := exec.CommandContext(ctx, "docker", args...)
@@ -124,6 +124,6 @@ func (q *options) buildImages(ctx context.Context) error {
 	if q.json {
 		return writeJSON(q.out, result)
 	}
-	_, err = fmt.Fprintf(q.out, "Built %s\nBuilt %s\n", result.Native, result.Control)
+	_, err = fmt.Fprintf(q.plain(), "Built %s\nBuilt %s\n", result.Native, result.Control)
 	return err
 }

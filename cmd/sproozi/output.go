@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,33 @@ const phaseCancelled = string(session.PhaseCancelled)
 // in which the session's deadline still applies. Both owners report the
 // coordinator's phases (ADR 0057).
 func livePhase(phase string) bool { return session.Phase(phase).Live() }
+
+// plainWriter is the way to the user's terminal for every line the CLI prints
+// for a person, outside attach and help. Such a line can carry text a sandbox
+// controls, such as a task's result or what a stop waits for, so a control
+// character in it, which a terminal could act on, becomes "?". Newline and tab
+// pass, and CR LF becomes a newline. JSON goes to the writer inside: it is data
+// for a program.
+type plainWriter struct{ w io.Writer }
+
+func (p plainWriter) Write(b []byte) (int, error) {
+	text := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return '?'
+		}
+		return r
+	}, strings.ReplaceAll(string(b), "\r\n", "\n"))
+	if _, err := io.WriteString(p.w, text); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// plain is standard output for text a person reads.
+func (q *options) plain() io.Writer { return plainWriter{q.out} }
+
+// plainStderr is standard error for text a person reads.
+func plainStderr() io.Writer { return plainWriter{os.Stderr} }
 
 // writeJSON prints one indented JSON document.
 func writeJSON(w io.Writer, v any) error {
@@ -76,7 +104,7 @@ func (q *options) printStatus(s home.Status) error {
 	if q.json {
 		return writeJSON(q.out, s)
 	}
-	_, err := fmt.Fprintln(q.out, statusText(q.action(), s, q.detach))
+	_, err := fmt.Fprintln(q.plain(), statusText(q.action(), s, q.detach))
 	return err
 }
 
@@ -213,7 +241,7 @@ func (q *options) printView(cluster string, v work.View) error {
 	if v.Result != "" {
 		text += "\n\n" + v.Result
 	}
-	_, err := fmt.Fprintln(q.out, text)
+	_, err := fmt.Fprintln(q.plain(), text)
 	return err
 }
 

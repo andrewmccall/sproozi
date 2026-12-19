@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -109,7 +108,7 @@ func (q *options) sessions(ctx context.Context) error {
 			return err
 		}
 	} else if len(found.problems) < len(found.Executors) {
-		if err := writeCatalogueTable(q.out, found); err != nil {
+		if err := writeCatalogueTable(q.plain(), found); err != nil {
 			return err
 		}
 	}
@@ -238,7 +237,7 @@ func (c catalogue) failure(q *options) error {
 	if len(c.problems) < len(c.Executors) {
 		for _, e := range c.Executors {
 			if err := c.problems[e.key()]; err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "Not listed: %s\n", explainOne(e, err))
+				_, _ = fmt.Fprintf(plainStderr(), "Not listed: %s\n", explainOne(e, err))
 			}
 		}
 		return nil

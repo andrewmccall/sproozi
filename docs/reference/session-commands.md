@@ -224,7 +224,11 @@ A read is never passed: it would send your clipboard to the agent. A dropped
 sequence ends where the terminal would end it, or at the first byte that
 cannot belong to it, which is shown. While it decides, the CLI holds back at
 most 256 bytes of a sequence, and drops a clipboard sequence it cannot decide
-within them.
+within them. Control characters inside a sequence do not hide it.
+
+Outside attach, text from the sandbox, such as a task's result or an exited
+agent's last output, is printed with each control character except newline and
+tab replaced by `?`. `--json` keeps the text.
 
 However the attachment ends (`Ctrl-]`, the session ending, a lost
 connection, an error or a signal), the CLI returns the terminal to the mode

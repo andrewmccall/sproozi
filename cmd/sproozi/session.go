@@ -80,7 +80,7 @@ func (q *options) session(ctx context.Context) error {
 		return err
 	}
 	if noTerminal {
-		_, _ = fmt.Fprintf(os.Stderr, "Standard input is not a terminal, so this command did not attach; "+
+		_, _ = fmt.Fprintf(plainStderr(), "Standard input is not a terminal, so this command did not attach; "+
 			"run \"sproozi attach %s\" from a terminal\n", shortID(q.id))
 	}
 	if attachNow {
@@ -303,7 +303,7 @@ func (q *options) ensureService(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintln(os.Stderr, "Starting the Sproozi service")
+	_, _ = fmt.Fprintln(plainStderr(), "Starting the Sproozi service")
 	_, err = localsetup.StartService(ctx, l, q.fixed, executable, 2*time.Minute)
 	return err
 }
@@ -319,7 +319,7 @@ func waitNotice(q *options) func() {
 		return func() {}
 	}
 	timer := time.AfterFunc(stopNoticeAfter, func() {
-		_, _ = fmt.Fprintf(os.Stderr, "Waiting for the agent's current turn in session %s to finish; "+
+		_, _ = fmt.Fprintf(plainStderr(), "Waiting for the agent's current turn in session %s to finish; "+
 			"run \"sproozi cancel %s\" in another terminal to stop it now instead.\n", shortID(q.id), shortID(q.id))
 	})
 	return func() { timer.Stop() }
