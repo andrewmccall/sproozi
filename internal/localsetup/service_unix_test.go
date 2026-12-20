@@ -34,6 +34,9 @@ const (
 	// fakeSilent for one that never answers.
 	fakeServiceError = "SPROOZI_TEST_FAKE_SERVICE_ERROR"
 	fakeSilent       = "silent"
+	// fakeSlowSecond makes every copy but the first look for another one late,
+	// as on a busy machine.
+	fakeSlowSecond = "SPROOZI_TEST_FAKE_SERVICE_SLOW_SECOND"
 )
 
 // The test binary doubles as "sproozi service run". The first copy to take
@@ -60,6 +63,11 @@ func init() {
 		}
 	}
 	time.AfterFunc(30*time.Second, func() { os.Exit(0) })
+	if os.Getenv(fakeSlowSecond) != "" {
+		if _, err := os.OpenFile(socket+".first", os.O_CREATE|os.O_EXCL, 0o600); err != nil {
+			<-time.After(250 * time.Millisecond) //nolint:sproozilint // the delay is what the test is about
+		}
+	}
 	lock, err := os.OpenFile(socket+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		os.Exit(1)
@@ -113,11 +121,13 @@ func fakeInstallation(t *testing.T) (Layout, home.Config, string) {
 }
 
 // Two session commands that each find the service stopped both start one;
-// the copy that loses exits. Whichever copy serves, "service stop" stops it.
+// the copy that loses exits. Whichever copy serves, "service stop" stops it,
+// and the other, however slow it was to start, doesn't take over.
 func TestServiceStopStopsTheServiceAfterConcurrentStarts(t *testing.T) {
 	for round := range 5 {
 		t.Run(fmt.Sprint(round), func(t *testing.T) {
 			l, c, executable := fakeInstallation(t)
+			t.Setenv(fakeSlowSecond, "1")
 			var wg sync.WaitGroup
 			errs := make([]error, 2)
 			for i := range 2 {
