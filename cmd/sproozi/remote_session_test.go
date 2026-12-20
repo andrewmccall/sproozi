@@ -331,6 +331,9 @@ func TestRemoteStopShowsTheWaitingNoticeAndRepeatsTheSameOperation(t *testing.T)
 		"which discards the session.") != 1 {
 		t.Fatalf("notice %q", stderr)
 	}
+	if !strings.HasPrefix(stderr, "Stopping session 4215d7d1; saving its work can take up to about 10 minutes.\n") {
+		t.Fatalf("the stop does not first say how long it can take: %q", stderr)
+	}
 	if strings.Count(stderr, "Session 4215d7d1 is still stopping: "+waiting.Problem+"\n") != 1 {
 		t.Fatalf("the reason is not given once: %q", stderr)
 	}

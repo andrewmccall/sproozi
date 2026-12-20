@@ -232,12 +232,13 @@ func (c Contents) home() (fs.FS, func(), string) {
 	return openHome(c.Home)
 }
 
-// chatBytes is what the open chat and the other chats hold. The workspace leaves room
-// for them: its files beside the open chat, and its history beside them all.
-func (c Contents) chatBytes(ctx context.Context) (open, others int64) {
+// chatBytes is what the open chat holds, and each other chat in the order they are
+// saved. The workspace leaves room for them: its files beside the open chat, and its
+// history beside the others when that lets one more in.
+func (c Contents) chatBytes(ctx context.Context) (open int64, others []int64) {
 	h, err := harness.Managed(c.Harness)
 	if c.Home == "" || c.WithoutAll != "" || err != nil {
-		return 0, 0
+		return 0, nil
 	}
 	home, end, _ := c.home()
 	defer end()
@@ -245,13 +246,22 @@ func (c Contents) chatBytes(ctx context.Context) (open, others int64) {
 	defer cancel()
 	files, err := listChats(look, home, c, h.Chats, maxChatEntries, &LeftOut{})
 	if err != nil {
-		return 0, 0
+		return 0, nil
 	}
+	sizes, last := map[string]int64{}, map[string]time.Time{}
 	for _, f := range files {
-		if c.Open.ThreadID != "" && f.chat == c.Open.ThreadID {
-			open += f.size
-		} else if c.OnlyOpen == "" {
-			others += f.size
+		sizes[f.chat] += f.size
+		if at, known := last[f.chat]; !known || f.written.After(at) {
+			last[f.chat] = f.written
+		}
+	}
+	open = sizes[c.Open.ThreadID]
+	if c.OnlyOpen != "" {
+		return open, nil
+	}
+	for _, chat := range inOrder(last, c.Open.ThreadID) {
+		if chat != c.Open.ThreadID || c.Open.ThreadID == "" {
+			others = append(others, sizes[chat])
 		}
 	}
 	return open, others

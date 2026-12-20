@@ -379,21 +379,33 @@ func fastImport(t *testing.T, root, stream string) {
 	}
 }
 
-// When room is short the history goes before an uncommitted file, and before the chats.
+// When room is short the history goes before an uncommitted file, and before another
+// chat, but only when that lets the chat in.
 func TestTheHistoryGoesFirstWhenRoomIsShort(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
-		limit, keep, spare int64
-		history            bool
+		size, files, limit, keep int64
+		spare                    []int64
+		history                  bool
 	}{
-		"room for all":                 {16 << 20, 0, 0, true},
-		"room only for differences":    {8 << 20, 0, 0, false},
-		"room for all but other chats": {16 << 20, 0, 8 << 20, false},
-		"room for files and open chat": {10 << 20, 5 << 20, 0, false},
+		"room for all":                 {3 << 20, 0, 16 << 20, 0, nil, true},
+		"room only for differences":    {3 << 20, 0, 8 << 20, 0, nil, false},
+		"room for all but other chats": {3 << 20, 0, 16 << 20, 0, []int64{8 << 20}, false},
+		"room for files and open chat": {3 << 20, 0, 10 << 20, 5 << 20, nil, false},
+		"a chat that fits either way":  {3 << 20, 0, 16 << 20, 0, []int64{1 << 20, 64 << 20}, true},
+		// The reviewer's example: the subagent's log is left out whatever is done.
+		"a chat that never fits": {5 << 20, 100 << 20, 512 << 20, 0, []int64{600 << 20}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			root := versioned(t, 3<<20)
+			root := versioned(t, int(test.size))
+			if test.files > 0 {
+				// Sparse: it takes its size on no disk.
+				mustWrite(t, filepath.Join(root, "files"), "")
+				if err := os.Truncate(filepath.Join(root, "files"), test.files); err != nil {
+					t.Fatal(err)
+				}
+			}
 			s, err := Prepare(t.Context(), root, Selection{Stopped: true, Keep: test.keep, Spare: test.spare}, test.limit)
 			if err != nil {
 				t.Fatal(err)

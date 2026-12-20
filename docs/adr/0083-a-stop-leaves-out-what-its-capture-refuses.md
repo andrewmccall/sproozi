@@ -164,7 +164,11 @@ fails the same way on every try, such as a sparse index, the reserved reference
 `refs/sproozi-checkpoint/index` or more untracked files than Git can list, is left
 out on the first, with that reason. When room is short, the history goes first, then
 the other chats, then the files and the open chat: the workspace is measured with
-room kept for the chats. After 10 failed tries, or 20 in all, the state counts as
+room kept for the chats. The history goes only when that lets one more chat in, the
+chats counted in the order they are saved, each while it fits; a chat that fits either
+way, or never, costs the history nothing. On a cluster the stop's request has no way
+to report progress, so `stop --cluster` says at once that saving can take up to about
+10 minutes; a channel for progress was not added for this. After 10 failed tries, or 20 in all, the state counts as
 refused. This replaces a helper killed twice counting as refused, the separate files
 `parts` and `skipped.json`, and errors judged by their text.
 

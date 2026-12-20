@@ -230,6 +230,9 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 	notify, finish := n.notify, n.finish
 	timer := time.AfterFunc(stopNoticeAfter, notify)
 	defer timer.Stop()
+	// The executor says nothing until the save ends, so say at once how long it can take.
+	_, _ = fmt.Fprintf(n.out, "Stopping session %s; saving its work can take up to about %d minutes.\n",
+		shortID(q.id), int(checkpoint.StopBudget/time.Minute))
 	dropped, reason := 0, ""
 	for {
 		v, err := target.Client.Stop(ctx, q.id, q.operation, q.anyway)

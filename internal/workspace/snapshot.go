@@ -93,10 +93,12 @@ type Selection struct {
 	Again bool
 	// Hurried leaves the history out when it takes too long, as no other try follows.
 	Hurried bool
-	// Keep is room that the files leave for the open chat, and Spare what the history
-	// leaves for the other chats too. When room is short, the history goes first, then
-	// the other chats, then the files and the open chat.
-	Keep, Spare int64
+	// Keep is room that the files leave for the open chat, and Spare the size of each
+	// other chat, in the order they are saved. When room is short, the history goes
+	// first, but only if that lets another chat in, then the other chats, then the
+	// files and the open chat.
+	Keep  int64
+	Spare []int64
 	// Skip names files that an earlier try could not read to the end.
 	Skip []string
 	// Beforehand only lists what is known to be left out, in a workspace that is still
@@ -289,7 +291,7 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 // makeRoom fits what a stop saves in maxBytes beside the chats: Git's history goes
 // first, and the other chats are counted before the working files and the open chat.
 func (s *Snapshot) makeRoom(ctx context.Context, take Selection, maxBytes int64) error {
-	if s.lost == "" && !take.Beforehand && s.Needs()+take.Keep+take.Spare > maxBytes {
+	if s.lost == "" && !take.Beforehand && s.historyInTheWay(take, maxBytes) {
 		if err := s.withoutHistory(ctx, reasonNoRoom, maxBytes); err != nil {
 			return err
 		}
@@ -299,6 +301,24 @@ func (s *Snapshot) makeRoom(ctx context.Context, take Selection, maxBytes int64)
 		s.omitted.first(gitDir, reasonHistory+s.lost)
 	}
 	return nil
+}
+
+// historyInTheWay reports that Git's history takes room that the files and the open
+// chat need, or that another chat would have without it.
+func (s *Snapshot) historyInTheWay(take Selection, maxBytes int64) bool {
+	room := maxBytes - s.Needs() - take.Keep
+	return room < 0 || fitting(take.Spare, room+s.manifest.Pack+s.objects*packIndexRow) > fitting(take.Spare, room)
+}
+
+// fitting is how many of the chats are saved in room, each in turn while it fits.
+func fitting(chats []int64, room int64) int {
+	n := 0
+	for _, size := range chats {
+		if size <= room {
+			room, n = room-size, n+1
+		}
+	}
+	return n
 }
 
 // leaveOutLargest leaves out and lists the largest files until the rest fits in
