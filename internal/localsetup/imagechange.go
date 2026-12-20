@@ -89,8 +89,8 @@ func ReleaseImageChange(inst Installation) string {
 
 // EarlierImageLoses is what an installation risks while it keeps the agent image
 // of an earlier release, and how to change it.
-const EarlierImageLoses = "in the earlier one, a session can lose its last conversation when you quit the agent, and " +
-	"all its work when it is too large to save. To change it: sproozi images prepare"
+const EarlierImageLoses = "in the earlier one, a session can lose its work since the last save when you quit the agent or " +
+	"it crashes, at its deadline, or when it is too large to save. To change it: sproozi images prepare"
 
 // placedConfig is the configuration sessions in the state directory run
 // under: the saved one, or, when its file is missing, what setup would write.
