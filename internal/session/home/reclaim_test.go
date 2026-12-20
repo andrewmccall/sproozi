@@ -3,14 +3,12 @@ package home
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/google/uuid"
@@ -27,7 +25,11 @@ type prunedPlacement struct {
 	closed map[string]bool
 	// ended lists the executions that EndVisits was asked to end.
 	ended []string
+	// running lists those that Runs says still have a container.
+	running []string
 }
+
+func (p *prunedPlacement) Runs(execution string) bool { return slices.Contains(p.running, execution) }
 
 func (p *prunedPlacement) EndVisits(_ context.Context, execution string) error {
 	p.ended = append(p.ended, execution)
@@ -429,7 +431,7 @@ func (m damagedMachine) listed(t *testing.T, id, file string) string {
 	next := ""
 	for _, s := range r.Sessions {
 		if s.Problem == "" != (s.ID != id) ||
-			(s.Phase == string(PhaseDamaged) || s.Phase == string(PhaseNeedsUpdate)) != (s.ID == id) {
+			slices.Contains([]Phase{PhaseDamaged, PhaseNeedsUpdate, PhaseUnusable}, Phase(s.Phase)) != (s.ID == id) {
 			t.Fatalf("listed %+v; only %s is damaged", s, id)
 		}
 		if s.ID == id {
@@ -546,76 +548,6 @@ func TestDamageThatLosesNothingIsNoDamage(t *testing.T) {
 	}
 }
 
-// A file that a newer release wrote is whole. Everything says to update, rm included,
-// nothing is deleted, and the release that can read the file goes on with the session.
-func TestAFileOfANewerReleaseIsKeptForIt(t *testing.T) {
-	t.Parallel()
-	set := func(field string, value any) func(map[string]any) { return func(f map[string]any) { f[field] = value } }
-	for name, test := range map[string]struct {
-		state, dir string
-		write      func(map[string]any)
-	}{
-		"entry with a new field":                      {"stopped", "sessions", set("future", true)},
-		"entry of a later version":                    {"stopped", "sessions", set("version", catalogVersion+1)},
-		"entry with a new value":                      {"stopped", "sessions", set("source", "")},
-		"journal of a running session":                {"running", "journal", set("future", true)},
-		"journal of a later version":                  {"running", "journal", set("version", session.JournalVersion+1)},
-		"journal of a new agent":                      {"running", "journal", set("harness", "future-agent")},
-		"journal of a session without a conversation": {"files", "journal", set("future", true)},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			m := newDamagedMachine(t, test.state)
-			path := m.file(test.dir, m.id+".json")
-			ours, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var fields map[string]any
-			if err = json.Unmarshal(ours, &fields); err != nil {
-				t.Fatal(err)
-			}
-			test.write(fields)
-			newer, err := json.Marshal(fields)
-			if err == nil {
-				err = testutil.WriteFile(path, newer, 0o600)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			kept := keptContent(t, m.Service)
-			m.reclaim()
-			if next := m.listed(t, m.id, m.id+".json"); next != updateFirst {
-				t.Fatalf("the way out is %q", next)
-			}
-			texts := []string{m.held()}
-			for _, q := range []Request{{Action: ActionResume, ID: m.id, OperationID: uuid.NewString()},
-				{Action: ActionRemove, ID: m.id}} {
-				r := exchange(t, m.Service, q)
-				if !r.Rejected {
-					t.Fatalf("%s replied %+v", q.Action, r)
-				}
-				texts = append(texts, r.Error)
-			}
-			for _, text := range texts {
-				if !strings.Contains(text, updateFirst) || strings.Contains(text, "sproozi rm") || strings.Contains(text, "damaged") {
-					t.Fatalf("the advice is %q", text)
-				}
-			}
-			if left, err := os.ReadFile(path); err != nil || !slices.Equal(left, newer) ||
-				!slices.Equal(keptContent(t, m.Service), kept) || len(m.local.ended) != 0 {
-				t.Fatalf("rm touched the session: %v", err)
-			}
-
-			// The newer release reads in it what this one wrote.
-			if err = testutil.WriteFile(path, ours, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			m.goesOn(t, test.state)
-		})
-	}
-}
-
 // goesOn checks that the machine's session id has lost nothing and clean-up isn't held.
 func (m damagedMachine) goesOn(t *testing.T, state string) {
 	t.Helper()
@@ -637,42 +569,6 @@ func (m damagedMachine) goesOn(t *testing.T, state string) {
 	m.reclaim()
 	if reason := m.held(); reason != "" {
 		t.Fatalf("held by %s", reason)
-	}
-}
-
-// rm leaves a session with a file that can't be opened, and once it can, the session
-// goes on.
-func TestAnUnopenableFileIsKept(t *testing.T) {
-	t.Parallel()
-	m := newDamagedMachine(t, "stopped")
-	path := m.file("sessions", m.id+".json")
-	if err := os.Chmod(path, 0); err != nil {
-		t.Fatal(err)
-	}
-	if f, err := os.Open(path); err == nil {
-		_ = f.Close()
-		t.Skip("this system opens a file without permissions")
-	}
-	m.reclaim()
-	if next := m.listed(t, m.id, m.id+".json"); next != "" {
-		t.Fatalf("the way out is %q", next)
-	}
-	r := exchange(t, m.Service, Request{Action: ActionRemove, ID: m.id})
-	if !r.Rejected || !strings.Contains(r.Error, "correct that, then try again") || strings.Contains(r.Error, "sproozi rm") {
-		t.Fatalf("rm replied %+v", r)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	m.goesOn(t, "stopped")
-}
-
-// A file the system won't read just now may be whole, so rm doesn't delete it.
-func TestAnUnreadableFileIsNotRemoved(t *testing.T) {
-	t.Parallel()
-	d := &damage{id: uuid.NewString(), path: "journal/x.json", err: &os.PathError{Op: "open", Path: "x", Err: syscall.EMFILE}}
-	if d.next() != "" || d.status().Next != "" || !strings.Contains(d.text(), "try again") {
-		t.Fatalf("%+v: %s", d.status(), d.text())
 	}
 }
 

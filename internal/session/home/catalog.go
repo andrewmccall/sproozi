@@ -164,7 +164,13 @@ func (s *Service) readCatalog(id string) (localSession, error) {
 	if err != nil {
 		return r, err
 	}
-	if err = decode(data, &r); err != nil {
+	return parseCatalog(id, data)
+}
+
+func parseCatalog(id string, data []byte) (localSession, error) {
+	var r localSession
+	err := decode(data, &r)
+	if err != nil {
 		return r, err
 	}
 	if r.Version != catalogVersion || r.ID != id || r.Original.ID != id || !work.CanonicalID(r.Operation) ||
@@ -1079,7 +1085,7 @@ func (s *Service) Sessions(q work.SessionQuery) ([]Status, error) {
 		}
 		if statusErr != nil {
 			// One session never keeps the others from being listed.
-			status = (&damage{id: id, path: filepath.Join(dir, entry.Name()), err: statusErr, entry: &r}).status()
+			status = s.newDamage(id, filepath.Join(dir, entry.Name()), statusErr, &r, "").status()
 		}
 		if readErr != nil {
 			if q.Project == "" {

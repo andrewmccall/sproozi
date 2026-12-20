@@ -324,3 +324,21 @@ func nativePath(path string) (*uint16, error) {
 	}
 	return windows.UTF16PtrFromString(`\\?\` + absolute)
 }
+
+// Remedy says what makes the file at path usable again after ReadFile refused it, or
+// "" if its kind, owner and permissions aren't why.
+func Remedy(path string) string {
+	info, err := os.Lstat(path)
+	var unsafe *UnsafePathError
+	switch {
+	case err != nil:
+		return ""
+	case info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0:
+		return `replace the link "` + path + `" with the file that it points to`
+	case !info.Mode().IsRegular():
+		return `move "` + path + `" away and restore the file from a backup`
+	case errors.As(Check(path, false), &unsafe), errors.Is(Check(path, false), os.ErrPermission):
+		return `make yourself the owner of "` + path + `" and the only account with access to it`
+	}
+	return ""
+}

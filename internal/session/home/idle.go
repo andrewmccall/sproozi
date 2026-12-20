@@ -94,7 +94,7 @@ type ImageUse struct {
 	ID    string
 	Phase Phase
 	// Command is the session command after which it no longer does, or "" for one
-	// that only a newer release can use.
+	// that can't be used now.
 	Command string
 }
 
@@ -116,7 +116,7 @@ func ImageUses(c Config, statuses []Status) []ImageUse {
 		switch use.Phase {
 		case PhaseImporting, Phase(session.PhaseCancelled):
 			continue
-		case PhaseNeedsUpdate:
+		case PhaseNeedsUpdate, PhaseUnusable:
 		case PhaseDamaged:
 			use.Command = "rm"
 		case PhaseRetained, PhaseFailed, Phase(session.PhaseIdle):

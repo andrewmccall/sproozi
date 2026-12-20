@@ -44,19 +44,19 @@ Setup fails early with a `root` error when a long `--root` would exceed that.
 
 ### Held clean-up
 
-The service deletes checkpoints that no session needs any more. While a session is
-[damaged](session-commands.md#damaged-sessions) it can't tell which those are, so it
+The service deletes checkpoints that no session needs any more. While a session's
+[file can't be used](session-commands.md#damaged-sessions) it can't tell which those are, so it
 deletes none. Stopping and resuming other sessions still works, but uses more of
 `local.retainedBytes` each time. `sproozi doctor` fails with a `storage` check for
-each damaged session, and `sproozi service status` prints `Clean-up held:`.
+each such session, and `sproozi service status` prints `Clean-up held:`.
 
 Run the command that the check names, `sproozi rm ID`. It deletes that session and
 what is left of its work, and clean-up goes on at once. To keep the session instead,
 restore the file that the check names from a backup; clean-up then goes on within
 five minutes.
 
-If a newer Sproozi release wrote the file, the session isn't damaged and the check says
-to update Sproozi instead. `rm` refuses that session.
+If the file may be whole, the session isn't damaged, and `rm` refuses it. The check then
+names what makes the file usable again, such as `chmod 600 FILE` or `update Sproozi`.
 
 The check also names a file in `state/docker*/` that can't be used or deleted. It
 keeps only its own visit's files. Restore it from a backup, or, if no session needs

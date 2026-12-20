@@ -272,19 +272,25 @@ func (c *Coordinator) load(id string) (Record, error) {
 	if err != nil {
 		return r, err
 	}
+	return ParseJournal(id, data)
+}
+
+// ParseJournal reads the journal of execution id. Its errors match ErrJournalInvalid.
+func ParseJournal(id string, data []byte) (Record, error) {
+	var r Record
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if err = d.Decode(&r); err != nil {
+	if err := d.Decode(&r); err != nil {
 		return r, invalidJournal{err}
 	}
-	if err = d.Decode(new(any)); err != io.EOF {
+	if err := d.Decode(new(any)); err != io.EOF {
 		return r, invalidJournal{errors.New("session: trailing journal data")}
 	}
 	if r.ID != id {
 		return r, invalidJournal{errors.New("session: journal identity mismatch")}
 	}
 	normalizeLegacyPhase(&r)
-	if err = validateRecord(r); err != nil {
+	if err := validateRecord(r); err != nil {
 		return r, invalidJournal{err}
 	}
 	return r, nil

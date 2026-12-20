@@ -1,6 +1,7 @@
 package localsetup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -207,16 +208,19 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 func checkStorage(r *Report, service ServiceStatus) {
 	damaged := false
 	for _, s := range service.sessions {
-		switch s.Phase {
-		case string(home.PhaseNeedsUpdate):
-			damaged = true
-			r.add("storage", fail("storage", fmt.Errorf("session %s needs a newer Sproozi, and until then nothing is "+
-				"cleaned up: %s", s.ID, s.Problem), s.Next), "")
-		case string(home.PhaseDamaged):
-			damaged = true
-			r.add("storage", fail("storage", fmt.Errorf("session %s is damaged, and until it is removed nothing is "+
-				"cleaned up: %s", s.ID, s.Problem), s.Next), "")
+		if s.Problem == "" {
+			continue
 		}
+		damaged = true
+		what, until := "can't be used now", "that is corrected"
+		switch s.Phase {
+		case string(home.PhaseDamaged):
+			what, until = "is damaged", "it is removed"
+		case string(home.PhaseNeedsUpdate):
+			what, until = "needs a newer Sproozi", "then"
+		}
+		r.add("storage", fail("storage", fmt.Errorf("session %s %s, and until %s nothing is cleaned up: %s", s.ID, what,
+			until, s.Problem), cmp.Or(s.Next, "correct that, then run sproozi doctor again")), "")
 	}
 	if !damaged && service.CleanupHeld != "" {
 		r.add("storage", fail("storage", errors.New("some files that no session needs are kept: "+service.CleanupHeld),

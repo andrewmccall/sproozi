@@ -932,9 +932,10 @@ or `failed` once stopped, and otherwise the execution's own phase. See
 
 ### Damaged session
 
-A session on this machine that can't go on because a file of its own is missing or
-can't be used: its catalogue entry, its execution's journal, or the checkpoint or
-workspace it starts again from. Other sessions work as before. See
+A session on this machine that has lost a file it can't go on without: its catalogue
+entry, its execution's journal, or the checkpoint or workspace it starts again from.
+One whose file may still be whole is `needs-update` or `unusable` instead, and is never
+removed for it. See
 [damaged sessions](docs/reference/session-commands.md#damaged-sessions).
 
 ### Persistent assistant

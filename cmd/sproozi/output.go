@@ -135,21 +135,31 @@ func (q *options) printStatus(s home.Status) error {
 
 // clusterUnknownText is what rm can't tell of a session whose journal is lost. The
 // cluster's own list holds only what it owns, not a session moved to it.
-const clusterUnknownText = "Sproozi can't tell whether the session also runs in a cluster, because the file that " +
-	"would say so is lost. If you moved it to one, it keeps running there, and \"sproozi ls --cluster\" doesn't list " +
-	"it: it lists only sessions the cluster owns. To look, run \"kubectl get agentruns -A\" for a run named session-..."
+func clusterUnknownText(execution string) string {
+	text := "Sproozi can't tell whether the session also runs in a cluster, because the file that " +
+		"would say so is lost. If you moved it to one, it keeps running there, and \"sproozi ls --cluster\" doesn't list " +
+		"it: it lists only sessions the cluster owns. To look, run " +
+		"\"kubectl get agentruns -A\" for a run whose name starts with session-"
+	if execution != "" {
+		text += "; the session's execution is " + execution
+	}
+	return text + "."
+}
 
 // damagedText says what is wrong with a damaged session and the way out.
 func damagedText(id, phase, problem, next string) string {
+	if phase == string(home.PhaseUnusable) {
+		text := fmt.Sprintf("Session %s can't be used now: %s\nIts work is kept.", id, problem)
+		if next == "" {
+			return text + " Correct that, then try again."
+		}
+		return text + " To use or remove it: " + next
+	}
 	if phase == string(home.PhaseNeedsUpdate) {
 		return fmt.Sprintf("Session %s needs a newer Sproozi: %s\nIts work is kept. To use or remove it: %s",
 			id, problem, next)
 	}
-	text := fmt.Sprintf("Session %s is damaged: %s", id, problem)
-	if next == "" {
-		return text + "\nCorrect that, then try again."
-	}
-	return text + "\nDelete it and what is left of its work with: " + next
+	return fmt.Sprintf("Session %s is damaged: %s\nDelete it and what is left of its work with: %s", id, problem, next)
 }
 
 // statusText is a line about the session and, where there is one, the next
@@ -161,7 +171,7 @@ func statusText(action string, s home.Status, detached bool) string {
 			text := fmt.Sprintf("Deleted session %s, which was damaged: %s\nThe commits, files and conversation it "+
 				"kept on this machine are lost.", id, s.Problem)
 			if s.ClusterUnknown {
-				text += "\n" + clusterUnknownText
+				text += "\n" + clusterUnknownText(s.ExecutionID)
 			}
 			return text
 		}

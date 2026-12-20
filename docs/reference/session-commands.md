@@ -549,7 +549,7 @@ and the next `resume`, `stop` or `rm` records it. Every other phase is the
 current execution's: `preparing`, `activating`, `active`, `stopping`,
 `unknown-stop`, `unknown-usage`, `cancelling` or `cancelled`; a session never
 reports `idle`. A session whose own files can't be used is
-[`damaged`, or `needs-update`](#damaged-sessions).
+[`damaged`, `needs-update` or `unusable`](#damaged-sessions).
 
 A command the session's phase does not allow is refused with one reply per
 state, which names the commands that work from it. A command that names the
@@ -644,17 +644,24 @@ standard error, cut to its first 4096 bytes and marked ` [output truncated]`.
 
 ### Damaged sessions
 
-A session is `damaged` when a file that it can't go on without is missing or can't
-be read: its entry in `state/sessions`, the journal of its running execution, or the
-checkpoint or workspace of its last stop. Other sessions work as before.
+A session can't go on without its entry in `state/sessions`, the journal of its running
+execution, and the checkpoint or workspace of its last stop. When one of these files
+can't be used, `ls` and `status` show the session's full ID, what is wrong and what to
+do; with `--json` these are `problem` and `next`. Other sessions work as before. Until
+the file can be used or the session is removed, the service
+[deletes no checkpoint](local-installation.md#held-clean-up).
 
-`ls` and `status` show its full ID, the file, and the command that gets out of it.
-With `--json` they are `problem` and `next`. Every other command but `rm` refuses it
-with the same text: `session ID is damaged: FILE can't be used: REASON; "sproozi rm
-ID" deletes it and what is left of its work`. Until it is removed or the file is
-restored, the service [deletes no checkpoint](local-installation.md#held-clean-up).
+| Phase | What is wrong | `next` | `rm` |
+| --- | --- | --- | --- |
+| `damaged` | The content is lost: the file is missing, empty, cut short or not valid, of an earlier version, or doesn't match its digest. | `sproozi rm ID` | Removes it. |
+| `needs-update` | The file is whole, but this release can't use it, so a newer one probably wrote it. | `update Sproozi` | Refuses. |
+| `unusable` | The file can't be used now, but may be whole: other users can read it, you can't, it is a link, or any other error. | The command or step that corrects it, such as `chmod 600 FILE`. Absent if Sproozi doesn't know one. | Refuses. |
 
-`rm ID` of a damaged session doesn't read what it kept. It stops and removes what the
+Every command that needs the file is refused with the same problem and advice, and does
+nothing. If the newest release can't use a `needs-update` file either, restore the file
+from a backup.
+
+`rm ID` of a `damaged` session doesn't read what it kept. It stops and removes what the
 session still runs on this machine, whatever its phase was, and then deletes its
 entry, journals and checkpoints. In a terminal it first says that the commits, files
 and conversation it kept are lost, and asks.
@@ -663,16 +670,13 @@ If the journal of what it ran is lost, Sproozi can't tell whether you had moved 
 session to a cluster, and `rm` says so (`clusterUnknown` with `--json`). There it keeps
 running until its deadline, or with none until it is stopped. `sproozi ls --cluster`
 lists only sessions that the cluster owns, not one moved to it. To look, run
-`kubectl get agentruns -A`: a moved session is a run named `session-…`.
+`kubectl get agentruns -A`: a moved session is a run whose name starts with `session-`.
 
-- If the execution that kept a checkpoint still has a whole copy, the service repairs
-  the damaged one from it, and the session isn't damaged.
-- If the file is whole but this release can't use it, a newer one probably wrote it. The
-  session isn't damaged: its phase is `needs-update`, `next` is `update Sproozi`, and
-  every command that needs the file refuses it with that advice, `rm` too. Its work is
-  kept. If the newest release can't use the file either, restore it from a backup.
-- If the system refuses to read the file, as when its permissions changed, there is no
-  `next`, and `rm` refuses too. Correct that first.
+If the execution that kept a checkpoint still has a whole copy, the service repairs the
+lost one from it, and the session isn't damaged.
+
+`sproozi service stop` doesn't wait for a session in one of these phases. It names those
+whose containers still run.
 
 ## Workspace problems
 
@@ -960,7 +964,8 @@ With `--json`, `status` and the session commands print the session:
 | `placement` | Where it runs or last ran: `local` for this machine, or a cluster's placement name. |
 | `ownership` | Who owns it; see below. |
 | `omitted` | The workspace entries the stop that made its checkpoint left out: `count`, and up to 20 `listed`, each with `path` and `reason`. Absent when nothing was left out. |
-| `problem`, `next` | Of a [damaged session](#damaged-sessions), or one that needs a newer Sproozi, only: why it can't be used, and what gets out of it. |
+| `problem`, `next` | Only of a session [with a file that can't be used](#damaged-sessions): why, and what gets out of it. |
+| `stillRunning` | `true` for such a session while it has a container running on this machine. |
 | `clusterUnknown` | `true` for a damaged session that may still run in a cluster, because the file that would tell is lost. |
 | `session` | The full execution journal, for detailed inspection. `initialStage` repeats `phase`. |
 

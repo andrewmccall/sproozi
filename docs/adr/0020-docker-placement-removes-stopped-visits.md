@@ -109,8 +109,7 @@ Home keeps two more copies of each checkpoint, in its catalogue and its executio
 journal, under the same limit. They follow the same rule: a stopped session needs
 only the checkpoint of its last stop, or the workspace it starts again from.
 
-A session is damaged when a file that it can't go on without is missing or can't be
-used:
+A session can't go on when one of these files can't be used:
 
 - its catalogue entry,
 - the journal of its current execution, or of its last one if home has no checkpoint
@@ -119,19 +118,23 @@ used:
   digest once, the first time it relies on it, and repairs its own copy of a
   checkpoint from the execution's if that is whole.
 
+One function judges such a file, and every command, clean-up and `sproozi doctor` use
+its verdict. The session is **damaged** only on proof that the content is lost: the file
+is missing from a folder that is there, or its bytes were read and are empty, not valid,
+of an earlier version, or not those of its digest. Only then may `sproozi rm` delete the
+session. A whole file that this release refuses **needs an update**. Everything else,
+such as a file's mode, owner or link, or an error nobody thought of, makes the session
+**unusable** for now. For both, `rm` refuses and the message names the way back.
+
+The default is to keep, because a wrong `rm` can't be undone and a wrong refusal can.
+The cost is that a file damaged into other valid JSON has no way out but a backup.
+
 What such a file would have named is unknown, so home deletes no checkpoint or
-workspace at all while any session is damaged. No other session depends on it: each
-is listed, stopped, resumed and removed as before, and the damaged one is listed with
-the file and the way out. That is `sproozi rm ID`, which reads none of its content.
+workspace at all meanwhile. No other session depends on it: each
+is listed, stopped, resumed and removed as before, and this one is listed with the file
+and the way out. For a damaged one that is `sproozi rm ID`, which reads none of its content.
 It cancels the executions whose journals can be read. One whose journal can't is
 ended from the placement's own records. `sproozi doctor` names the same command.
-
-A file that the system refuses to read may be whole, so `rm` refuses that session
-until it can be read. It also refuses one with a whole file that this release doesn't
-accept: complete JSON that names itself, of this version or a later one. A newer
-release probably wrote it, so the advice is to update. A crash or a bad disk leaves a
-file empty or cut short, which is never complete JSON. The cost is that a file damaged
-into other valid JSON has no way out but a backup.
 
 The service does all of this when it starts, every five minutes, at `rm`, and before
 it decides whether there is room for a run, resume or pull. So files that earlier

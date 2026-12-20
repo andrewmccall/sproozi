@@ -4,8 +4,10 @@ package privatefs
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/andrewmccall/sproozi/internal/privatefs/internal/durability"
@@ -111,4 +113,26 @@ func SyncDir(dir string) error {
 		return f.Close()
 	}
 	return errors.Join(f.Sync(), f.Close())
+}
+
+// Remedy says what makes the file at path usable again after ReadFile refused it, or
+// "" if its kind, owner and permissions aren't why.
+func Remedy(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return ""
+	}
+	quoted := "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		return "replace the link " + quoted + " with the file that it points to"
+	case !info.Mode().IsRegular():
+		return "move " + quoted + " away and restore the file from a backup"
+	case ok && stat.Uid != uint32(os.Geteuid()):
+		return fmt.Sprintf("sudo chown %d %s && chmod 600 %s", os.Geteuid(), quoted, quoted)
+	case info.Mode().Perm()&0077 != 0 || info.Mode().Perm()&0400 == 0:
+		return "chmod 600 " + quoted
+	}
+	return ""
 }

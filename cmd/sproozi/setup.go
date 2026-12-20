@@ -255,6 +255,10 @@ func (s serviceReport) text(w io.Writer) {
 	switch {
 	case s.verb == verbStop && s.Changed:
 		_, _ = fmt.Fprintln(w, "Stopped the Sproozi service.")
+		if len(s.StillRunning) != 0 {
+			_, _ = fmt.Fprintf(w, "The containers of %d session(s) that Sproozi can't use now still run: %s.\n"+
+				"\"sproozi status ID\" says why and what to do.\n", len(s.StillRunning), strings.Join(s.StillRunning, ", "))
+		}
 	case s.verb == verbStop:
 		_, _ = fmt.Fprintln(w, "The Sproozi service was not running.")
 	case s.verb == verbStart && s.Changed:

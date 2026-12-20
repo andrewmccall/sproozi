@@ -44,7 +44,7 @@ func (q *options) confirmLocalRemoval(ctx context.Context) error {
 			"anything it still runs on this machine and loses the commits, files and conversation it kept.\n",
 			shortID(q.id), s.Problem)
 		if s.ClusterUnknown {
-			_, _ = fmt.Fprintln(plainStderr(), clusterUnknownText)
+			_, _ = fmt.Fprintln(plainStderr(), clusterUnknownText(s.ExecutionID))
 		}
 		return q.askRemoval(ctx)
 	}

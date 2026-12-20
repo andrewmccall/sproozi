@@ -242,3 +242,17 @@ func (p *Placement) EndVisits(ctx context.Context, execution string) error {
 	}
 	return nil
 }
+
+// Runs reports whether an execution has a visit here that isn't known to have stopped.
+func (p *Placement) Runs(execution string) bool {
+	v, err := p.visitFiles()
+	if err != nil {
+		return false
+	}
+	for _, r := range v.records {
+		if r.Launch.ExecutionID == execution && !r.ActualStopped && !r.Removed {
+			return true
+		}
+	}
+	return false
+}

@@ -45,6 +45,20 @@ func ReadFile(path string, max int64) ([]byte, error) {
 	return data, nil
 }
 
+// Size opens and validates a private file, so it fails where ReadFile would, and
+// returns its size.
+func Size(path string) (int64, error) {
+	f, err := openFile(path, false)
+	if err != nil {
+		return 0, err
+	}
+	info, err := f.Stat()
+	if err = errors.Join(err, f.Close()); err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
+}
+
 // Replace flushes a private temporary file, then replaces a private regular file
 // in the same directory. Successful return includes the platform durability
 // operation. It does not establish hardware power-loss guarantees. In a test
