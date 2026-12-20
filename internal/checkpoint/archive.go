@@ -302,12 +302,12 @@ func (o ownFiles) Open(name string) (fs.File, error) {
 		return file, err
 	}
 	info, statErr := o.root.Lstat(name)
-	if statErr != nil || !info.Mode().IsRegular() || o.root.Chmod(name, info.Mode().Perm()|0o400) != nil {
+	if statErr != nil || !info.Mode().IsRegular() || o.root.Chmod(name, workspace.OwnMode(info)|0o400) != nil {
 		return file, err
 	}
 	// What is open stays readable when its mode is given back.
 	file, err = o.FS.Open(name)
-	_ = o.root.Chmod(name, info.Mode().Perm())
+	_ = o.root.Chmod(name, workspace.OwnMode(info))
 	return file, err
 }
 

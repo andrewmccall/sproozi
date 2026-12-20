@@ -105,13 +105,16 @@ func TestFilesThatTheAgentClosedAreSaved(t *testing.T) {
 	writeFixture(t, root, "tracked/in.txt", []byte("tracked\n"), 0o600)
 	fixtureGit(t, root, "add", "tracked/in.txt")
 	writeFixture(t, root, "untracked/in.txt", []byte("untracked\n"), 0o600)
-	for _, dir := range []string{"tracked", "untracked"} {
-		if err := os.Chmod(filepath.Join(root, dir), 0o000); err != nil {
+	// The sticky bit is given back too. What is under it is refused as special.
+	writeFixture(t, root, "sticky/in.txt", []byte("sticky\n"), 0o600)
+	closed := map[string]os.FileMode{"closed.txt": 0, "tracked": 0, "untracked": 0, "sticky": os.ModeSticky}
+	for _, dir := range []string{"tracked", "untracked", "sticky"} {
+		if err := os.Chmod(filepath.Join(root, dir), closed[dir]); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Cleanup(func() {
-		for _, dir := range []string{"tracked", "untracked"} {
+		for _, dir := range []string{"tracked", "untracked", "sticky"} {
 			_ = os.Chmod(filepath.Join(root, dir), 0o700)
 		}
 	})
@@ -122,9 +125,9 @@ func TestFilesThatTheAgentClosedAreSaved(t *testing.T) {
 	restored := published(t, partsOf(t, s))
 	// A stop that fails after this changes nothing in the session.
 	s.Close()
-	for _, name := range []string{"closed.txt", "tracked", "untracked"} {
-		if info, err := os.Lstat(filepath.Join(root, name)); err != nil || info.Mode().Perm() != 0 {
-			t.Errorf("%s was left open: %v %v", name, info.Mode(), err)
+	for name, mode := range closed {
+		if info, err := os.Lstat(filepath.Join(root, name)); err != nil || OwnMode(info) != mode {
+			t.Errorf("%s was left as %v, not %v: %v", name, info.Mode(), mode, err)
 		}
 	}
 	for name, want := range map[string]string{"closed.txt": "closed\n", "tracked/in.txt": "tracked\n", "untracked/in.txt": "untracked\n"} {

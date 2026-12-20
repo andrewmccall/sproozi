@@ -221,9 +221,11 @@ time; with one, the reason given is time. All tries of one stop share a budget o
 minutes, on both placements: each try has less of what is left, and once that is under
 4 minutes a part that runs out of time is left out at once. `status` shows the try
 under `Waiting`; `stop --cluster` says at once that saving can take up to about 10
-minutes. When room is short, Git's history is left out before the other chats, but
-only when that lets one more of them in, and the other chats before the workspace's
-files and the open chat. A save that fails puts back
+minutes. When the budget is spent, at most six more tries step down what fails, then
+the stop fails with the reason and can be repeated. When room is short, Git's history
+is left out before the other chats, but only when the files need its room or that lets
+one more chat in, and the other chats before the workspace's files and the open chat.
+No room is kept for a chat that is left out anyway. A save that fails puts back
 the modes of what it opened. After 10 failed tries the state counts as refused. A stop that kept
 its files or what the visit started from still reports the visit's `exit`, and the
 placement logs `Discarded the captured state of stopped visit ALLOCATION of

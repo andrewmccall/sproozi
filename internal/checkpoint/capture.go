@@ -475,7 +475,7 @@ func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, e
 	if end := time.Now().Add(StopBudget); !s.until.Set() || s.until.Time().After(end) {
 		s.until = deadline.At(end)
 	}
-	killed := 0
+	killed, late := 0, 0
 	for try := 1; try <= maxTries; try++ {
 		if try > 1 && h.Progress != nil {
 			left, _ := s.until.Remaining(time.Now())
@@ -504,6 +504,15 @@ func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, e
 		case !exited || code != ExitTryAgain:
 			return data, false, err
 		}
+		// Once the time is spent, each hurried try leaves out one more step of what
+		// fails; past the last step, more tries save no more. Stopping again goes on
+		// with the notes.
+		if left, _ := s.until.Remaining(time.Now()); left < time.Second {
+			if late++; late == lateTries {
+				return nil, false, fmt.Errorf("checkpoint: the save's time ran out before what the agent left could be "+
+					"saved; stopping again goes on from where it ended: %w", err)
+			}
+		}
 	}
 	return nil, false, errors.New("checkpoint: the helper still fails at what the agent left")
 }
@@ -527,6 +536,11 @@ func (s Selection) SavedBy(d deadline.Deadline) Selection {
 	s.until = d
 	return s
 }
+
+// lateTries is how many tries may fail once a stop's time is spent: one for each step
+// down (the workspace without history, then without files; the chats but the open one,
+// then none; the open chat as a new one) and one more.
+const lateTries = 6
 
 // CaptureTimeout is how long one try may take. It is less than an executor gives a
 // stop to settle, so that a stop outlives a try that fails.

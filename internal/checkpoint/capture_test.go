@@ -222,4 +222,14 @@ func TestAStopsTriesShareOneBudget(t *testing.T) {
 	if timeouts[0] != "36s" || !hurried[0] {
 		t.Errorf("before a deadline: %v %v", timeouts, hurried)
 	}
+	// Once the time is spent, tries go on only while they can step down, and the stop
+	// can be repeated.
+	tries := 0
+	_, err = checkpoint.Helper{Failed: func(error) bool { return false }, Run: func([]string, []byte) ([]byte, error) {
+		tries++
+		return nil, ended(checkpoint.ExitTryAgain)
+	}}.Capture(visit.SavedBy(deadline.At(time.Now().Add(-time.Second))), limit)
+	if tries != 6 || errors.Is(err, checkpoint.ErrStateRefused) || !strings.Contains(err.Error(), "time ran out") {
+		t.Errorf("after the time: %d tries, %v", tries, err)
+	}
 }

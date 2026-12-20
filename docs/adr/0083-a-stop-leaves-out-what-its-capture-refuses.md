@@ -164,17 +164,25 @@ fails the same way on every try, such as a sparse index, the reserved reference
 `refs/sproozi-checkpoint/index` or more untracked files than Git can list, is left
 out on the first, with that reason. When room is short, the history goes first, then
 the other chats, then the files and the open chat: the workspace is measured with
-room kept for the chats. The history goes only when that lets one more chat in, the
-chats counted in the order they are saved, each while it fits; a chat that fits either
-way, or never, costs the history nothing. On a cluster the stop's request has no way
+room kept for the chats. One plan decides this once, from every candidate's size: the
+open chat is given room only if it fits at all, the largest files are left out only for
+the open chat or the rest of the files, and the history goes only when the files need
+its room or when that lets one more of the other chats in, counted in the order they
+are saved, each while it fits. Nothing is given room that the plan leaves out, so a chat
+that fits either way, or never, costs the files and the history nothing. The chats part
+then chooses by the same rule; a chat that continues another needs that one too, which
+the plan doesn't count. On a cluster the stop's request has no way
 to report progress, so `stop --cluster` says at once that saving can take up to about
 10 minutes; a channel for progress was not added for this. After 10 failed tries, or 20 in all, the state counts as
-refused. This replaces a helper killed twice counting as refused, the separate files
+refused. Once the budget is spent, tries go on only while each can step down once
+more, six at most, and the stop then fails with the last try's reason and can be
+repeated; its notes carry on. This replaces a helper killed twice counting as refused, the separate files
 `parts` and `skipped.json`, and errors judged by their text.
 
 A save leaves the session's volume as it found it: the helper runs as the agent's
 user, who owns the files, and opens a file or folder closed to that user only while
-it reads it, then gives back its mode. The alternative, a capability that reads past
+it reads it, then gives back its mode, with setuid, setgid and sticky. A helper that
+is killed while a folder is open leaves it open to its owner; nothing is lost by that. The alternative, a capability that reads past
 modes (CAP_DAC_READ_SEARCH), would give the helper rights that the agent's own user
 lacks.
 

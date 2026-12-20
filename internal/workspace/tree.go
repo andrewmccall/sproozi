@@ -53,9 +53,9 @@ func (t tree) open(path string) (io.ReadCloser, os.FileInfo, error) {
 	file, err := os.Open(path)
 	if errors.Is(err, fs.ErrPermission) && t.fenced {
 		// The helper runs as the agent's user, whose file it is.
-		if info, statErr := os.Lstat(path); statErr == nil && info.Mode().IsRegular() && os.Chmod(path, info.Mode().Perm()|0o400) == nil {
+		if info, statErr := os.Lstat(path); statErr == nil && info.Mode().IsRegular() && os.Chmod(path, OwnMode(info)|0o400) == nil {
 			file, err = os.Open(path)
-			err = errors.Join(err, os.Chmod(path, info.Mode().Perm()))
+			err = errors.Join(err, os.Chmod(path, OwnMode(info)))
 		}
 	}
 	if err != nil {
@@ -145,8 +145,8 @@ func (t tree) openDirectories(ctx context.Context) (closed []string, restore fun
 				// The save can, or finds out that it can't.
 				return fs.SkipDir
 			}
-			if os.Chmod(path, info.Mode().Perm()|0o700) == nil {
-				opened[path] = info.Mode().Perm()
+			if os.Chmod(path, OwnMode(info)|0o700) == nil {
+				opened[path] = OwnMode(info)
 			}
 		}
 		if err == nil {
@@ -180,4 +180,10 @@ func (t tree) small(name string, limit int64, tooLarge string) (string, error) {
 	var text strings.Builder
 	_, err = io.Copy(&text, io.LimitReader(file, limit))
 	return text.String(), err
+}
+
+// OwnMode is the mode that a file's owner sets: with setuid, setgid and sticky, which
+// a mode given back keeps.
+func OwnMode(info fs.FileInfo) fs.FileMode {
+	return info.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
 }

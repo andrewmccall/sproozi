@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -288,59 +287,36 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 	return s, nil
 }
 
-// makeRoom fits what a stop saves in maxBytes beside the chats: Git's history goes
-// first, and the other chats are counted before the working files and the open chat.
+// makeRoom fits what a stop saves in maxBytes beside the chats, as one plan decides:
+// the open chat, then the working files, then the other chats, then Git's history.
 func (s *Snapshot) makeRoom(ctx context.Context, take Selection, maxBytes int64) error {
-	if s.lost == "" && !take.Beforehand && s.historyInTheWay(take, maxBytes) {
+	bySize := largestFirst(s.manifest.Files)
+	r := room{limit: maxBytes, open: take.Keep, others: take.Spare, files: make([]int64, len(bySize))}
+	for i, f := range bySize {
+		r.files[i] = fileRoom(f)
+		r.floor -= r.files[i]
+	}
+	if s.lost == "" && !take.Beforehand {
+		r.history = s.manifest.Pack + s.objects*packIndexRow
+		r.floor += emptyHistory
+	}
+	r.floor += s.Needs() - r.history
+	p := r.plan()
+	if r.history > 0 && !p.history {
 		if err := s.withoutHistory(ctx, reasonNoRoom, maxBytes); err != nil {
 			return err
 		}
 	}
-	s.leaveOutLargest(maxBytes - take.Keep)
-	if s.lost != "" {
-		s.omitted.first(gitDir, reasonHistory+s.lost)
-	}
-	return nil
-}
-
-// historyInTheWay reports that Git's history takes room that the files and the open
-// chat need, or that another chat would have without it.
-func (s *Snapshot) historyInTheWay(take Selection, maxBytes int64) bool {
-	room := maxBytes - s.Needs() - take.Keep
-	return room < 0 || fitting(take.Spare, room+s.manifest.Pack+s.objects*packIndexRow) > fitting(take.Spare, room)
-}
-
-// fitting is how many of the chats are saved in room, each in turn while it fits.
-func fitting(chats []int64, room int64) int {
-	n := 0
-	for _, size := range chats {
-		if size <= room {
-			room, n = room-size, n+1
-		}
-	}
-	return n
-}
-
-// leaveOutLargest leaves out and lists the largest files until the rest fits in
-// maxBytes. Files that really are on a volume of that size fit, so it only acts on
-// one that claims more than it holds, or when the limit is smaller than the volume.
-func (s *Snapshot) leaveOutLargest(maxBytes int64) {
-	over := s.Needs() - maxBytes
-	if over <= 0 {
-		return
-	}
-	bySize := slices.Clone(s.manifest.Files)
-	slices.SortStableFunc(bySize, func(a, b workingFile) int { return cmp.Compare(b.Size, a.Size) })
 	out := map[string]bool{}
-	for _, f := range bySize {
-		if over <= 0 {
-			break
-		}
-		over -= f.Size + fileIndexRow + int64(len(f.Path))
+	for _, f := range bySize[:p.leftOut] {
 		out[f.Path] = true
 		s.omitted.first(f.Path, fmt.Sprintf("%s, %s", reasonTooLarge, mebibytes(f.Size)))
 	}
 	s.manifest.Files = slices.DeleteFunc(s.manifest.Files, func(f workingFile) bool { return out[f.Path] })
+	if s.lost != "" {
+		s.omitted.first(gitDir, reasonHistory+s.lost)
+	}
+	return nil
 }
 
 func (s *Snapshot) run(ctx context.Context, a ...string) ([]byte, error) {
