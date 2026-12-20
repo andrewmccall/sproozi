@@ -243,7 +243,11 @@ func (h *handler) describe(w http.ResponseWriter, r *http.Request) {
 	}
 	encoded, err := json.Marshal(response{Version: protocolVersion, Executor: &Description{
 		Placement: h.config.Placement, Harness: h.config.Harness, MaxCheckpointBytes: h.config.MaxCheckpointBytes,
+		RemoteNames: true,
 	}})
+	if err == nil {
+		encoded, err = ForClient(r, encoded)
+	}
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, CodeUnavailable)
 		return

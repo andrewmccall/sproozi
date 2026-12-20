@@ -317,9 +317,10 @@ together.
   against a fake service.
 - A person who attaches while the supervisor types waits for up to a few
   seconds for their keys.
-- A local service with this change can't move a session whose harness has
-  remote control to an older executor, because its launch has a new field.
-  Update the executor first. Other harnesses' launches don't have the field.
+- An executor from before this change refuses a launch that has a name for
+  remote control. So the local service asks the executor what it is, as it
+  already did to connect, and leaves the name out of a move there. The session
+  then runs without remote control, which that executor doesn't offer anyway.
 - The agent can switch Codex's remote control on while the gateway refuses it.
   After each refusal Codex waits longer before it tries again, up to 30 seconds,
   and a person's request would wait with it. So the supervisor switches it off in

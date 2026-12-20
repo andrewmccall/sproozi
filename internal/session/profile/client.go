@@ -239,6 +239,13 @@ func (c *Client) Exited(ctx context.Context, l session.Launch, i session.Incarna
 // Remote switches an active visit's remote control on or off.
 func (c *Client) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
 	r, err := c.call(ctx, RemoteAction(on), request{Launch: l, Incarnation: &i})
+	if actionUnsupported(err) {
+		// An executor before 0.4.0 has no remote control to switch on or off.
+		if on {
+			return harness.RemoteUnoffered(harness.RemoteReasonNotOffered), nil
+		}
+		return harness.RemoteStatus{State: harness.RemoteOff}, nil
+	}
 	if err != nil {
 		return harness.RemoteStatus{}, err
 	}
@@ -393,6 +400,7 @@ func (c *Client) Describe(ctx context.Context) (Description, error) {
 	}
 	req.Header.Set(headerAuthorization, bearerPrefix+c.token)
 	req.Header.Set(headerContentType, jsonMedia)
+	req.Header.Set(knownFieldsHeader, strings.Join(laterFields, ","))
 	r, err := c.http.Do(req)
 	if err != nil {
 		return Description{}, &RemoteError{Code: CodeUnavailable, Transport: err}

@@ -178,6 +178,17 @@ func (c *Client) CheckpointLimit(ctx context.Context) (int64, error) {
 	return d.MaxCheckpointBytes, c.settle(client, err)
 }
 
+// TakesRemoteNames asks the executor whether it takes a launch that can have
+// remote control. One before 0.4.0 doesn't.
+func (c *Client) TakesRemoteNames(ctx context.Context) (bool, error) {
+	client, err := c.client(ctx)
+	if err != nil {
+		return false, err
+	}
+	d, err := client.Describe(ctx)
+	return d.RemoteNames, c.settle(client, err)
+}
+
 func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (session.Incarnation, error) {
 	p, err := c.client(ctx)
 	if err != nil {

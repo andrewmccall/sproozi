@@ -249,6 +249,9 @@ type Description struct {
 	Placement          string             `json:"placement"`
 	Harness            harness.NativeKind `json:"harness"`
 	MaxCheckpointBytes int64              `json:"maxCheckpointBytes"`
+	// RemoteNames: it takes a launch with a RemoteName. One before 0.4.0
+	// refuses every request for such a launch as invalid.
+	RemoteNames bool `json:"remoteNames,omitempty"`
 }
 
 type response struct {

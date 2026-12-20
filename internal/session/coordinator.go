@@ -482,6 +482,24 @@ func nextLaunch(r Record, op Operation) Launch {
 	return Launch{Harness: r.Harness, ExecutionID: r.ID, OperationID: op.ID, AllocationID: uuid.NewString(), Epoch: r.Epoch + 1, Placement: op.Destination, ThreadID: r.ThreadID, InstructionDigest: r.InstructionDigest, IncludeIgnored: append([]string(nil), r.IncludeIgnored...), HarnessArgs: append([]string(nil), r.HarnessArgs...), Login: r.Login, RemoteName: r.RemoteName, Deadline: r.Deadline, Allowances: cloneAllowances(r.Remaining), CheckpointDigest: r.Checkpoint.Metadata.SHA256}
 }
 
+// dropRemoteName launches a visit without remote control at an executor from
+// before 0.4.0, which refuses a launch that names it. The session keeps its
+// name, so its next visit elsewhere can have remote control again.
+func (c *Coordinator) dropRemoteName(ctx context.Context, l *Launch) error {
+	p, _ := c.placement(l.Placement)
+	executor, ok := p.(interface {
+		TakesRemoteNames(ctx context.Context) (bool, error)
+	})
+	if !ok || l.RemoteName == "" {
+		return nil
+	}
+	takes, err := executor.TakesRemoteNames(ctx)
+	if err == nil && !takes {
+		l.RemoteName = ""
+	}
+	return err
+}
+
 func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index int) (Record, error) {
 	op := &r.Operations[index]
 	if op.Stage == stagePrepare {
@@ -506,6 +524,9 @@ func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index in
 			// Without a kept conversation the visit starts again from the
 			// retained workspace, with no thread or checkpoint.
 			launch := nextLaunch(r, *op)
+			if err := c.dropRemoteName(ctx, &launch); err != nil {
+				return r, err
+			}
 			digest, err := c.retainProfile(r.ID)
 			if err != nil {
 				return r, fmt.Errorf("session: profile: %w", err)
