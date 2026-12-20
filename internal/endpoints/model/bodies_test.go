@@ -228,10 +228,19 @@ func TestLargeModelRequestsWaitForRoom(t *testing.T) {
 func TestRemoteUploadsShareTheBoundedMemory(t *testing.T) {
 	pool := newBodyPool(8*maxRemoteBytes, 4*maxRemoteBytes, 100*time.Millisecond)
 	arrived, release := make(chan struct{}, 8), make(chan struct{})
+	// An upload that gets past a broken bound would otherwise wait for ever.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	wait := func(signal <-chan struct{}) {
+		select {
+		case <-signal:
+		case <-ctx.Done():
+		}
+	}
 	vendor := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		arrived <- struct{}{}
-		<-release
+		wait(release)
 	}))
 	defer vendor.Close()
 	handler := &RemoteControl{Routes: claudeRemoteRoutes, UpstreamURL: vendor.URL, HTTPClient: vendor.Client(), bodies: pool,
@@ -241,8 +250,9 @@ func TestRemoteUploadsShareTheBoundedMemory(t *testing.T) {
 		handler.ServeHTTP(w, r.WithContext(gateway.WithIdentity(r.Context(), grant)))
 	}))
 	defer server.Close()
+	defer cancel()
 	upload := func(body io.Reader) (*http.Response, error) {
-		r, err := http.NewRequest(http.MethodPost, server.URL+"/v1/code/sessions/cse_01Fixture/worker/events", body)
+		r, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/code/sessions/cse_01Fixture/worker/events", body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +295,13 @@ func TestRemoteUploadsShareTheBoundedMemory(t *testing.T) {
 		t.Errorf("a third upload answered %d", response.StatusCode)
 	}
 	// An ordinary report needs no room.
-	go func() { <-arrived; release <- struct{}{} }()
+	go func() {
+		wait(arrived)
+		select {
+		case release <- struct{}{}:
+		case <-ctx.Done():
+		}
+	}()
 	if response, err = upload(strings.NewReader(`{"worker_epoch":1}`)); err != nil || response.StatusCode != http.StatusOK {
 		t.Fatalf("a small report: %v, %v", response, err)
 	}
@@ -293,7 +309,7 @@ func TestRemoteUploadsShareTheBoundedMemory(t *testing.T) {
 	for _, writer := range begun {
 		_, _ = io.WriteString(writer, `"}`)
 		_ = writer.Close()
-		<-arrived
+		wait(arrived)
 	}
 	close(release)
 	for range begun {
