@@ -70,23 +70,23 @@ func TestTheJournalShowsAnOpenRemoteControl(t *testing.T) {
 			}
 			return tc.answer(ctx)
 		}
-		_, _ = c.SwitchRemote(t.Context(), f, l, i, RemoteSwitchOn, testCommand)
+		_, _ = c.SwitchRemote(t.Context(), f, l, i, RemoteSwitchOn, uuid.NewString())
 		if shown() != tc.want {
 			t.Errorf("%s: shown %v", name, shown())
 		}
-		if _, err = c.SwitchRemote(t.Context(), f, l, i, RemoteSwitchOff, testCommand); err != nil || shown() || f.open {
+		if _, err = c.SwitchRemote(t.Context(), f, l, i, RemoteSwitchOff, uuid.NewString()); err != nil || shown() || f.open {
 			t.Fatalf("%s, then off: %v, shown %v, open %v", name, err, shown(), f.open)
 		}
 	}
 	f.on = remoteState(harness.RemoteOn)
-	if _, err = c.SwitchRemote(t.Context(), f, l, i, RemoteSwitchOn, testCommand); err != nil {
+	if _, err = c.SwitchRemote(t.Context(), f, l, i, RemoteSwitchOn, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
 	if r, err = c.Finalize(t.Context(), id, uuid.NewString()); err != nil || r.RemoteOn() {
 		t.Fatalf("stopped: %v, shown %v", err, r.RemoteOn())
 	}
 	f.open = false
-	if _, err = c.SwitchRemote(t.Context(), f, l, i, RemoteSwitchOn, testCommand); err == nil || f.open {
+	if _, err = c.SwitchRemote(t.Context(), f, l, i, RemoteSwitchOn, uuid.NewString()); err == nil || f.open {
 		t.Fatal("remote control of a stopped session came on")
 	}
 }
@@ -321,5 +321,42 @@ func TestAnAbandonedRequestOpensNothing(t *testing.T) {
 	}
 	if _, err = c.SwitchRemote(ctx, g, r.Active.Launch, r.Active.Incarnation, RemoteSwitchOff, testCommand); err != nil || g.open {
 		t.Fatalf("open %v: %v", g.open, err)
+	}
+}
+
+// Undoing a command that failed doesn't end another command's request, which
+// then decides for itself.
+func TestUndoingACommandLeavesAnothersRequest(t *testing.T) {
+	t.Parallel()
+	c, _, _, _, start := setup(t)
+	r, err := c.Move(t.Context(), start.Source.ExecutionID, uuid.NewString(), testLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, i := r.Active.Launch, r.Active.Incarnation
+	undone := make(chan harness.RemoteStatus, 1)
+	g := &stubbornRemote{closes: func(context.Context) error { return nil }}
+	g.on = func(ctx context.Context) (harness.RemoteStatus, error) {
+		go func() {
+			status, _ := c.SwitchRemote(t.Context(), g, l, i, RemoteUndo, testCommand)
+			undone <- status
+		}()
+		noted := func() bool { return c.remote.isUndone(testCommand) }
+		if !testutil.Eventually(10*time.Second, noted) {
+			return harness.RemoteStatus{}, errors.New("nothing was undone")
+		}
+		select {
+		case <-ctx.Done():
+			return harness.RemoteStatus{}, ctx.Err()
+		case <-time.After(5 * remoteSlotPoll):
+			return harness.RemoteStatus{State: harness.RemoteOn}, nil
+		}
+	}
+	status, err := c.SwitchRemote(t.Context(), g, l, i, RemoteSwitchOn, uuid.NewString())
+	if err != nil || status.State != harness.RemoteOn {
+		t.Fatalf("the other command: %+v %v", status, err)
+	}
+	if left := <-undone; left.State != harness.RemoteKept || !g.open {
+		t.Fatalf("undo: %+v, open %v", left, g.open)
 	}
 }
