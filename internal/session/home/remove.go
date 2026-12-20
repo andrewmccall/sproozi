@@ -196,14 +196,25 @@ func (s *Service) removeDamaged(ctx context.Context, id string) error {
 		}
 	}
 	// Stopping takes time, in which the file may have been put right.
-	if d = s.damageOf(id); d == nil {
-		return rejectedError(fmt.Sprintf("home: session %s can be used again, so nothing of it was deleted, but what it "+
-			"ran on this machine was stopped; see \"sproozi status %s\"", id, id))
-	}
-	if d.phase != PhaseDamaged {
-		return d.refusal()
+	if d = s.damageOf(id); d == nil || d.phase != PhaseDamaged {
+		return s.changedWhileRemoving(id, d)
 	}
 	return s.removeFiles(id, executions, unusable, !os.IsNotExist(entryErr))
+}
+
+// changedWhileRemoving refuses to delete a session whose file was put right, or may be
+// whole, once rm had stopped what it ran. d is what still keeps it from being used, or
+// nil.
+func (s *Service) changedWhileRemoving(id string, d *damage) error {
+	text := fmt.Sprintf("home: session %s changed while it was being removed, so nothing was deleted", id)
+	if d != nil {
+		return rejectedError(text + ", but anything it ran on this machine was already stopped; " + d.text())
+	}
+	status, err := s.Status(id)
+	if err != nil || status.Phase != string(PhaseRetained) && status.Phase != string(PhaseFailed) {
+		text += ", but it was already stopped and can't be continued"
+	}
+	return rejectedError(fmt.Sprintf("%s; see \"sproozi status %s\"", text, id))
 }
 
 // removeUnfinishedPull removes the entry of a pull its source refused for

@@ -592,9 +592,10 @@ from a backup.
 session still runs on this machine, whatever its phase was, and then deletes its
 entry, journals and checkpoints. In a terminal it first says that the commits, files
 and conversation it kept are lost, and asks. It looks at the file again before it deletes
-anything. If the file was put right or changed while `rm` waited for your answer or
-stopped the containers, it refuses and the session stays. What it ran may have been
-stopped by then.
+anything. If the file was put right or changed while `rm` waited for your answer, it
+refuses and the session stays as it is. If that happened while `rm` stopped what the
+session ran, `rm` deletes nothing either, but a session that was running has been stopped
+by then and can't be continued: its files stay, and `stop` and `resume` don't bring it back.
 
 If the journal of what it ran is lost, Sproozi can't tell whether you had moved the
 session to a cluster, and `rm` says so (`clusterUnknown` with `--json`). There it keeps

@@ -55,6 +55,8 @@ type placementFixture struct {
 	exited   *session.Exit
 	// ended, when set, changes what a stop found and kept.
 	ended func(*session.Stopped)
+	// aborting, if set, runs as Abort begins.
+	aborting func()
 	// attach, when set, runs inside Attach before it returns.
 	attach func(context.Context)
 	// exitedErr fails Exited; blockExited makes it wait for its context, as
@@ -231,6 +233,9 @@ func (p *placementFixture) Exited(ctx context.Context, l session.Launch, i sessi
 	return p.exited != nil && r.Incarnation == i && r.State == session.PlacementActive, nil
 }
 func (p *placementFixture) Abort(_ context.Context, l session.Launch, i session.Incarnation) (session.Observation, error) {
+	if p.aborting != nil {
+		p.aborting()
+	}
 	p.aborts++
 	if p.abortEntered != nil {
 		close(p.abortEntered)

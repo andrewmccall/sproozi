@@ -260,17 +260,21 @@ func TestACopyThatCanBeReadAgainIsNotLost(t *testing.T) {
 func TestAFilePutRightDuringRemovalIsKept(t *testing.T) {
 	t.Parallel()
 	for _, when := range []string{"asked", "stopping"} {
-		for _, kind := range []string{"entry", "journal", "checkpoint"} {
+		for _, kind := range []string{"entry", "journal", "checkpoint", "entry of a running session"} {
 			t.Run(when+" "+kind, func(t *testing.T) {
 				t.Parallel()
-				state := "stopped"
-				if kind == "journal" {
+				state, cancels := "stopped", kind == "entry of a running session"
+				if kind == "journal" || cancels {
 					state = "running"
 				}
 				m := newDamagedMachine(t, state)
-				path, journal := m.sole(t, kind), m.file("journal", m.id+".json")
-				whole := map[string][]byte{path: readAll(t, path), journal: readAll(t, journal)}
-				// Without its journal, what the execution runs is ended by EndVisits.
+				file, _, _ := strings.Cut(kind, " ")
+				path, journal := m.sole(t, file), m.file("journal", m.id+".json")
+				whole := map[string][]byte{path: readAll(t, path)}
+				if !cancels {
+					// Without its journal, what the execution runs is ended by EndVisits.
+					whole[journal] = readAll(t, journal)
+				}
 				for name := range whole {
 					empty(t, name)
 				}
@@ -288,10 +292,10 @@ func TestAFilePutRightDuringRemovalIsKept(t *testing.T) {
 				if when == "asked" {
 					putRight()
 				} else {
-					m.local.ending = putRight
+					m.local.ending, m.local.aborting = putRight, putRight
 				}
 				r := exchange(t, m.Service, Request{Action: ActionRemove, ID: m.id, Confirmed: asked.Status.Verdict()})
-				if !r.Rejected || strings.Contains(r.Error, "sproozi rm") || len(m.local.ended) != 0 != (when == "stopping") {
+				if !r.Rejected || strings.Contains(r.Error, "sproozi rm") || len(m.local.ended) != 0 != (when == "stopping" && !cancels) {
 					t.Fatalf("rm replied %+v after ending %v", r, m.local.ended)
 				}
 				for name, data := range whole {
@@ -299,13 +303,21 @@ func TestAFilePutRightDuringRemovalIsKept(t *testing.T) {
 						t.Fatalf("%s changed", name)
 					}
 				}
-				m.local.ending = nil
+				m.local.ending, m.local.aborting = nil, nil
 				if after := exchange(t, m.Service, Request{Action: ActionStatus, ID: m.id}); after.Status.Problem != "" {
 					t.Fatalf("status afterwards: %+v", after.Status)
 				}
-				if when == "asked" {
-					m.goesOn(t, state)
+				// The reply says whether the session can be continued, and that is so.
+				if lost := when == "stopping" && state == "running"; lost != strings.Contains(r.Error, "can't be continued") {
+					t.Fatalf("rm replied %q", r.Error)
+				} else if lost {
+					resume := exchange(t, m.Service, Request{Action: ActionResume, ID: m.id, OperationID: uuid.NewString()})
+					if resume.Error == "" {
+						t.Fatal("the session was continued")
+					}
+					return
 				}
+				m.goesOn(t, state)
 			})
 		}
 	}
