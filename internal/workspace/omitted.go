@@ -37,6 +37,7 @@ const (
 	reasonName        = "a name a checkpoint cannot restore on every platform"
 	reasonAlias       = "a name that differs only in case from another path"
 	reasonSelection   = "a selected ignored file that is no longer an ignored regular file"
+	reasonExclude     = "longer than 1 MiB"
 )
 
 // Omission is one working-tree entry a stop's capture left out, and why.

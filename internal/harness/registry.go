@@ -119,6 +119,8 @@ type Harness struct {
 	// its end; the state then names it as Interrupted. Every client resumes
 	// such a journal as it is, and tells the model what was cut short.
 	CaptureState func(home, workspace, threadID string, unended UnendedTurn, maxBytes int64) (ConversationState, error)
+	// Chats are the files that hold the kind's conversations.
+	Chats Chats
 
 	// TakesTask: the supervisor submits a task as the launch's prompt and
 	// binds completion to that prompt's turn: Codex by the task text in its
@@ -270,6 +272,7 @@ var registry = []Harness{
 			AtLaunch: true, Pairing: &RemotePairingForm{Code: codexPairingCode, Scan: codexPairingScan,
 				Address: codexPairingAddress, Steps: "in the ChatGPT app, open Codex, then Settings, then Pair new device"}},
 		CaptureState: captureCodex,
+		Chats:        codexChats,
 		SignInChoices: []SignInChoice{
 			{Label: "An OpenAI API key, held by the gateway", Answer: AnswerKey},
 			{Label: "A ChatGPT plan, signed in now in your browser and held by the gateway",
@@ -295,6 +298,7 @@ var registry = []Harness{
 			{Label: "Claude Code signs in itself with /login in its first session", Answer: AnswerSignIn},
 		},
 		CaptureState: captureClaude,
+		Chats:        claudeChats,
 		RequestFiles: true, Loader: NativeMCP, LaunchFiles: launchFilesNamed("claude-launch.py"),
 		MCP: MCPFormat{File: "claude-mcp.json", Field: mcpServersField, Entry: func(name, address string) (string, any) {
 			return name, map[string]any{connectionType: httpTransport, connectionURL: address}
@@ -321,6 +325,7 @@ var registry = []Harness{
 		// established here.
 		SignInFields: []string{"authTokens", "copilotTokens", "lastLoggedInUser", "loggedInUsers"},
 		CaptureState: captureCopilot,
+		Chats:        copilotChats,
 		ModelFlag:    modelFlag,
 		RequestFiles: true, Loader: NativeMCP,
 		MCP: MCPFormat{File: "copilot-mcp.json", Field: mcpServersField, Entry: func(name, address string) (string, any) {

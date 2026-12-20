@@ -37,6 +37,7 @@ const version = 1
 const sha1Format = "sha1"
 const sha256Format = "sha256"
 const gitFalse = "false"
+const headRef = "HEAD"
 const indexRef = "refs/sproozi-checkpoint/index"
 const maxEntries = 10000
 
@@ -75,30 +76,38 @@ var ErrUnbornRepository = errors.New("workspace: the repository has no commits")
 var ErrNotRepository = errors.New("workspace: ordinary Git directory required")
 
 func (g gitRunner) run(ctx context.Context, root string, args ...string) ([]byte, error) {
-	base := make([]string, 0, 24+len(args))
-	// Git must leave nothing running: its maintenance would change files that a
-	// capture is reading.
-	base = append(base, "-c", "maintenance.auto=false", "-c", "core.hooksPath="+os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.attributesFile="+os.DevNull, "-c", "core.autocrlf=false", "-c", "core.fileMode=true", "-c", "core.longpaths=true", "-c", "core.ignoreCase=false", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true")
-	if g.excludes != "" {
-		base = append(base, "-c", "core.excludesFile="+g.excludes)
-	}
-	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
-	cmd.Dir = root
-	cmd.Env = append(gitPlatformEnvironment(), "PATH="+os.Getenv("PATH"), "HOME="+g.home, "XDG_CONFIG_HOME="+g.home, "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_AUTHOR_NAME=Sproozi", "GIT_AUTHOR_EMAIL=checkpoint@invalid", "GIT_COMMITTER_NAME=Sproozi", "GIT_COMMITTER_EMAIL=checkpoint@invalid")
 	out := &boundedio.Buffer{Max: g.limit}
-	stderr := &boundedio.Buffer{Max: 4096, Truncate: true}
-	cmd.Stdout = out
-	cmd.Stderr = stderr
-	err := cmd.Run()
+	err := g.stream(ctx, root, nil, out, args...)
 	if out.Exceeded() {
 		// The output stopped at the limit, so Git may also have failed on the
 		// closed pipe: the limit is the cause.
 		return nil, fmt.Errorf("workspace: git %s output: %w", args[0], ErrByteLimit)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("workspace: git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// stream runs Git with in as its input and out as its output.
+func (g gitRunner) stream(ctx context.Context, root string, in io.Reader, out io.Writer, args ...string) error {
+	base := make([]string, 0, 24+len(args))
+	// Git must leave nothing running: its maintenance would change files that a
+	// capture is reading.
+	// It looks for no differences between large files, which takes long and memory.
+	base = append(base, "-c", "core.bigFileThreshold=2m", "-c", "maintenance.auto=false", "-c", "core.hooksPath="+os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.attributesFile="+os.DevNull, "-c", "core.autocrlf=false", "-c", "core.fileMode=true", "-c", "core.longpaths=true", "-c", "core.ignoreCase=false", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true")
+	if g.excludes != "" {
+		base = append(base, "-c", "core.excludesFile="+g.excludes)
+	}
+	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
+	cmd.Dir = root
+	cmd.Env = append(gitPlatformEnvironment(), "PATH="+os.Getenv("PATH"), "HOME="+g.home, "XDG_CONFIG_HOME="+g.home, "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_AUTHOR_NAME=Sproozi", "GIT_AUTHOR_EMAIL=checkpoint@invalid", "GIT_COMMITTER_NAME=Sproozi", "GIT_COMMITTER_EMAIL=checkpoint@invalid")
+	stderr := &boundedio.Buffer{Max: 4096, Truncate: true}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("workspace: git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
 }
 func validPath(p string) bool {
 	if p == "" || p == "." || len(p) > 4096 || path.IsAbs(p) || path.Clean(p) != p || strings.ContainsAny(p, "\\\x00\r\n:<>\"|?*") {
@@ -356,11 +365,11 @@ func capture(ctx context.Context, root string, selectedIgnored []string, exclude
 	}
 	args := []string{"--git-dir=" + filepath.Join(repo, ".git"), "--work-tree=" + root}
 	run := func(a ...string) ([]byte, error) { return g.run(ctx, scratch, append(args, a...)...) }
-	head, err := run("rev-parse", "--verify", "HEAD")
+	head, err := run("rev-parse", "--verify", headRef)
 	if err != nil {
 		return nil, ErrUnbornRepository
 	}
-	branch, _ := run("symbolic-ref", "--quiet", "HEAD")
+	branch, _ := run("symbolic-ref", "--quiet", headRef)
 	if err = checkIndexLayout(run); err != nil {
 		return nil, err
 	}
@@ -383,7 +392,7 @@ func capture(ctx context.Context, root string, selectedIgnored []string, exclude
 	if _, err = run("update-ref", indexRef, strings.TrimSpace(string(commit))); err != nil {
 		return nil, err
 	}
-	bundle, err := run("bundle", "create", "-", "--all", "HEAD")
+	bundle, err := run("bundle", "create", "-", "--all", headRef)
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +428,7 @@ func splitZero(b []byte) []string {
 }
 
 // gitMetadata is what a capture reads below .git.
-var gitMetadata = []string{"objects", "refs", "HEAD", "index", "packed-refs", "info/exclude"}
+var gitMetadata = []string{"objects", "refs", headRef, "index", "packed-refs", "info/exclude"}
 
 // copyGit copies what a capture reads of Git's metadata, and returns its size.
 // Without objects it only counts those.
@@ -595,10 +604,32 @@ func checkIndexLayout(run func(...string) ([]byte, error)) error {
 // the selected ignored ones. omitted is as for capture.
 func captureWorkingFiles(run func(...string) ([]byte, error), root string, selectedIgnored []string, maxBytes int64,
 	omitted *Omissions) ([]entry, [][]byte, int64, error) {
-	var entries []entry
-	names, err := run("ls-files", "--cached", "--others", "--exclude-standard", "-z")
+	chosen, err := selectWorkingFiles(run, root, selectedIgnored, omitted)
 	if err != nil {
 		return nil, nil, 0, err
+	}
+	var entries []entry
+	files := make([][]byte, 0, len(chosen))
+	total := int64(0)
+	for _, f := range chosen {
+		b, err := readBounded(filepath.Join(root, filepath.FromSlash(f.Path)), maxBytes-total)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		total += int64(len(b))
+		entries = append(entries, descriptor(f.Path, b, f.Mode))
+		files = append(files, b)
+	}
+	return entries, files, total, nil
+}
+
+// selectWorkingFiles lists the files a capture takes from the working tree, by
+// path, as they are now. omitted is as for capture.
+func selectWorkingFiles(run func(...string) ([]byte, error), root string, selectedIgnored []string,
+	omitted *Omissions) ([]workingFile, error) {
+	names, err := run("ls-files", "--cached", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
 	}
 	selected := map[string]bool{}
 	for _, name := range splitZero(names) {
@@ -606,16 +637,16 @@ func captureWorkingFiles(run func(...string) ([]byte, error), root string, selec
 	}
 	indexModes, err := capturedIndexModes(run)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, err
 	}
 	lost := map[string]bool{}
 	for _, name := range selectedIgnored {
 		if !validPath(name) {
-			return nil, nil, 0, fmt.Errorf("workspace: invalid ignored path %q", name)
+			return nil, fmt.Errorf("workspace: invalid ignored path %q", name)
 		}
 		ignored, err := run("ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", name)
 		if err != nil {
-			return nil, nil, 0, err
+			return nil, err
 		}
 		match := false
 		for _, p := range splitZero(ignored) {
@@ -635,18 +666,18 @@ func captureWorkingFiles(run func(...string) ([]byte, error), root string, selec
 			info, statErr := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
 			switch {
 			case os.IsNotExist(statErr):
-				return nil, nil, 0, fmt.Errorf("workspace: ignored file %s does not exist in the repository", name)
+				return nil, fmt.Errorf("workspace: ignored file %s does not exist in the repository", name)
 			case statErr == nil && info.Mode().IsRegular():
-				return nil, nil, 0, fmt.Errorf("workspace: %s is not ignored by Git, so it is copied already; "+
+				return nil, fmt.Errorf("workspace: %s is not ignored by Git, so it is copied already; "+
 					"leave it out of --include-ignored", name)
 			}
-			return nil, nil, 0, fmt.Errorf("workspace: selection is not an ignored regular file: %s", name)
+			return nil, fmt.Errorf("workspace: selection is not an ignored regular file: %s", name)
 		}
 		selected[name] = true
 	}
 	ordered := make([]string, 0, len(selected))
 	if len(selected) > maxEntries {
-		return nil, nil, 0, errors.New("workspace: too many selected entries")
+		return nil, errors.New("workspace: too many selected entries")
 	}
 	for name := range selected {
 		ordered = append(ordered, name)
@@ -657,11 +688,10 @@ func captureWorkingFiles(run func(...string) ([]byte, error), root string, selec
 	aliases := map[string]string{}
 	for name := range indexModes {
 		if err = recordPortablePath(aliases, name); err != nil {
-			return nil, nil, 0, err
+			return nil, err
 		}
 	}
-	files := make([][]byte, 0, len(ordered))
-	total := int64(0)
+	files := make([]workingFile, 0, len(ordered))
 	for _, name := range ordered {
 		var info os.FileInfo
 		if lost[name] {
@@ -670,22 +700,16 @@ func captureWorkingFiles(run func(...string) ([]byte, error), root string, selec
 			info, err = workingEntry(root, name, aliases, indexModes)
 		}
 		if err = omitted.leaveOut(err); err != nil {
-			return nil, nil, 0, err
+			return nil, err
 		}
 		if info == nil {
 			continue
 		}
-		b, err := readBounded(filepath.Join(root, filepath.FromSlash(name)), maxBytes-total)
-		if err != nil {
-			return nil, nil, 0, err
-		}
-		total += int64(len(b))
 		indexMode, tracked := indexModes[name]
-		mode := capturedFileMode(info, indexMode, tracked)
-		entries = append(entries, descriptor(name, b, mode))
-		files = append(files, b)
+		files = append(files, workingFile{Path: name, Size: info.Size(),
+			Mode: capturedFileMode(info, indexMode, tracked), written: info.ModTime()})
 	}
-	return entries, files, total, nil
+	return files, nil
 }
 
 // workingEntry checks one name Git listed for capture. It is nil, with no
