@@ -44,16 +44,32 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		code = 2
 	}
 	if wantsJSON(args) {
-		message, next, _ := strings.Cut(explain(err), "; ")
-		_ = newJSONEncoder(stderr).Encode(struct {
-			Error    string `json:"error"`
-			Next     string `json:"next,omitempty"`
-			ExitCode int    `json:"exitCode"`
-		}{message, strings.TrimPrefix(next, "next: "), code})
+		writeJSONError(err, code, stderr)
 		return code
 	}
 	_, _ = fmt.Fprintln(plainWriter{stderr}, "error:", explain(err))
 	return code
+}
+
+// writeJSONError writes err as JSON.
+func writeJSONError(err error, code int, stderr io.Writer) {
+	message, next := advice(explain(err))
+	_ = newJSONEncoder(stderr).Encode(struct {
+		Error    string `json:"error"`
+		Next     string `json:"next,omitempty"`
+		ExitCode int    `json:"exitCode"`
+	}{message, strings.TrimPrefix(next, "next: "), code})
+}
+
+// advice splits an error into what happened and what to do next, which follows the first
+// "; " of its last line: a list above it can hold "; " too.
+func advice(text string) (message, next string) {
+	last := strings.LastIndexByte(text, '\n') + 1
+	before, after, found := strings.Cut(text[last:], "; ")
+	if !found {
+		return text, ""
+	}
+	return text[:last] + before, after
 }
 
 // commandFirst moves flags given before the command, as in "sproozi --json
