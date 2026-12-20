@@ -186,8 +186,16 @@ word remote for it. The constraints are:
   when all are in use. So a paired phone stays paired, and the vendor lists as
   many devices as the login had such sessions at once. Without a writable
   store or a lock, the session uses a new ID.
+- **A failed request leaves it as it was.** Ctrl-C to a second `sproozi remote`,
+  or a sandbox that doesn't answer it, must not cut off a phone that is
+  connected. Only a request that found it off closes the gateway again.
 - **A stop switches it off first.** The switch goes off before the stop waits
-  for the turn, so no new prompt can arrive. A prompt from the phone that
+  for the turn, so no new prompt can arrive. Before that, the stop asks the
+  sandbox whether a dialog waits for the person ([ADR
+  0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md)), and a refusal leaves
+  the session as it was. A sandbox that doesn't answer delays the stop for up to
+  10 seconds, and the gateway serves remote control meanwhile. `--off` and
+  `sproozi cancel` ask no such question. A prompt from the phone that
   already runs is an ordinary turn, and the stop waits for it. If that stop
   times out, remote control stays off.
 - **A resumed or moved session starts with it off.** The new visit is a new
@@ -304,9 +312,14 @@ together.
 - Any session of a login can read and change the login's list of installation
   IDs. One that enrols with another session's ID becomes that device to the
   vendor, and can receive its prompts. The lock that gives an ID to one session
-  is in the store that the sandbox holds, so the gateway can't see it. Tying an
-  ID to the first session that used it was left out: a hostile one could be
-  first and shut the other out, and a restart would forget it.
+  is in the store that the sandbox holds, so the gateway can't see it. An
+  alternative is deferred: the trusted side keeps the login's IDs outside the
+  sandbox and assigns one to each visit, and the gateway refuses to enrol under
+  another. That would keep the sessions apart, and a paired phone paired. It
+  needs a list for each login on the trusted side, the ID in the launch and in
+  the visit's grant, and a way to keep it when a session moves. Tying an ID to
+  the first session that used it isn't enough: a hostile one could be first and
+  shut the other out, and a restart would forget it.
 - A sandbox can make the recorded requests itself while the switch is on, and
   so talk to the remote-control service in its own words. The sign-in already
   gives it a channel to the same vendor through the model API.
@@ -385,6 +398,10 @@ together.
   sign-in, and the gateway would keep that outside the sandbox. It would then
   refuse remote control under any other account. That needs a decision record of
   its own, with how a changed sign-in is confirmed again.
+- Codex sessions of one login should not be able to stand in for each other, for
+  example because people run work they don't trust beside other work under the
+  same login, or because the login's IDs get a place outside the sandbox for
+  another reason. The trusted side then assigns each visit its installation ID.
 - A vendor offers a credential limited to one remote session. The sandbox would
   then no longer reach the account's others.
 

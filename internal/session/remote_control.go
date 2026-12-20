@@ -90,7 +90,8 @@ func (s *remoteSwitches) off(id string) func() {
 // The journal says so before the gateway does, and until the gateway is known
 // to refuse it again, so a person never misses an open one. A stop, a
 // cancellation and the deadline don't wait for it. Switching it off wins over
-// every request before it, also one that comes back to ask (RemoteWait).
+// every request before it, also one that comes back to ask (RemoteWait). A
+// request that fails leaves what was on before as it was.
 func (c *Coordinator) SwitchRemote(ctx context.Context, controller RemoteController, l Launch, i Incarnation, order RemoteOrder) (harness.RemoteStatus, error) {
 	if order == RemoteSwitchOff {
 		defer c.remote.off(l.ExecutionID)()
@@ -115,14 +116,19 @@ func (c *Coordinator) SwitchRemote(ctx context.Context, controller RemoteControl
 			return switchedOff, nil
 		}
 	}
-	if err := c.noteRemote(l, i, true); err != nil {
+	before, err := c.noteRemote(l, i, true)
+	if err != nil {
 		return harness.RemoteStatus{}, err
 	}
 	status, err := controller.Remote(ctx, l, i, true)
+	if errors.Is(context.Cause(ctx), errRemoteSwitchedOff) {
+		// Whoever switched it off waits for this to end, and then closes it.
+		return switchedOff, nil
+	}
 	switch {
 	case err == nil && !status.Open():
 		err = c.settleRemote(l, i)
-	case err != nil:
+	case err != nil && !before:
 		// The request may have failed on either side of opening the gateway.
 		off, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteUndoWait)
 		defer cancel()
@@ -130,17 +136,13 @@ func (c *Coordinator) SwitchRemote(ctx context.Context, controller RemoteControl
 			err = errors.Join(err, c.settleRemote(l, i))
 		}
 	}
-	if errors.Is(context.Cause(ctx), errRemoteSwitchedOff) {
-		// Whoever switched it off waits for this to end, and then closes it.
-		return switchedOff, nil
-	}
 	return status, err
 }
 
 // settleRemote notes that remote control is off. A visit that has ended or is
 // being stopped needs no note, because its remote control ended with it.
 func (c *Coordinator) settleRemote(l Launch, i Incarnation) error {
-	err := c.noteRemote(l, i, false)
+	_, err := c.noteRemote(l, i, false)
 	if errors.Is(err, ErrBusy) || errors.Is(err, errRemoteEnded) {
 		return nil
 	}
@@ -149,29 +151,29 @@ func (c *Coordinator) settleRemote(l Launch, i Incarnation) error {
 
 var errRemoteEnded = errors.New("session: the session is not running")
 
-func (c *Coordinator) noteRemote(l Launch, i Incarnation, on bool) error {
+func (c *Coordinator) noteRemote(l Launch, i Incarnation, on bool) (before bool, err error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if err := c.ready(); err != nil {
-		return err
+		return false, err
 	}
 	unlock, err := c.lockJournals([]string{l.ExecutionID}, remoteNoteWait)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
 	r, err := c.load(l.ExecutionID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if r.Phase != PhaseActive || r.Active == nil || r.Active.Incarnation != i || !SameLaunch(r.Active.Launch, l) {
-		return errRemoteEnded
+		return false, errRemoteEnded
 	}
-	if r.Active.Remote == on {
-		return nil
+	if before = r.Active.Remote; before == on {
+		return before, nil
 	}
 	r.Active.Remote = on
-	return c.save(r)
+	return before, c.save(r)
 }
 
 // RemoteOn reports that the gateway may serve the session's remote control: a

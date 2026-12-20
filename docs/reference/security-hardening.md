@@ -667,7 +667,10 @@ roles of its own account, such as the email address and the organisation's
 name. Claude Code needs them when it starts.
 
 `--off`, a stop and the end of the session make the gateway refuse these
-requests, whatever the agent does. An open stream or WebSocket is cut within about a second.
+requests, whatever the agent does. An open stream or WebSocket is cut within
+about a second. An agent that doesn't answer can delay this: for about 2 seconds
+after `--off`, and for about 10 seconds after `sproozi stop`, which first asks it
+whether a dialog waits for you. To cut it off fastest, use `--off`.
 
 ## The attached terminal is a path out of the sandbox
 

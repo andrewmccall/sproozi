@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -173,4 +174,70 @@ func TestWaitingForRemoteControlNeverSwitchesItOnAgain(t *testing.T) {
 	order(RemoteWait, switchedOff, false)
 	order(RemoteSwitchOn, connecting, true)
 	order(RemoteWait, connecting, true)
+}
+
+// gatedRemote is a placement's own switch over a gateway that is open or not.
+type gatedRemote struct {
+	open   bool
+	answer harness.NativeControl
+}
+
+func (g *gatedRemote) Remote(ctx context.Context, _ Launch, _ Incarnation, on bool) (harness.RemoteStatus, error) {
+	if on {
+		g.open = true
+	}
+	return harness.SwitchRemote(ctx, harness.NativeCodex, on, func(_ context.Context, on bool) error {
+		g.open = on
+		return nil
+	}, g.answer)
+}
+
+// A request that fails, or whose person goes away as with Ctrl-C to a cluster,
+// leaves remote control as it was: on if it was on, so that a connected phone
+// stays, and off otherwise.
+func TestAFailedRequestLeavesRemoteControlAsItWas(t *testing.T) {
+	t.Parallel()
+	for name, gone := range map[string]bool{"interrupted": true, "no answer": false} {
+		for _, order := range []RemoteOrder{RemoteSwitchOn, RemoteWait} {
+			for _, before := range []bool{true, false} {
+				if order == RemoteWait && !before {
+					continue // It asks for nothing that is off.
+				}
+				t.Run(fmt.Sprintf("%s/%s/on=%v", name, order, before), func(t *testing.T) {
+					t.Parallel()
+					c, _, _, _, start := setup(t)
+					id := start.Source.ExecutionID
+					r, err := c.Move(t.Context(), id, uuid.NewString(), testLocal)
+					if err != nil {
+						t.Fatal(err)
+					}
+					l, i := r.Active.Launch, r.Active.Incarnation
+					g := &gatedRemote{answer: func(context.Context, harness.NativeOp) ([]byte, error) {
+						return []byte(`{"op":"remote-on","state":"active","remote":{"state":"connecting"}}`), nil
+					}}
+					if before {
+						if _, err = c.SwitchRemote(t.Context(), g, l, i, RemoteSwitchOn); err != nil || !g.open {
+							t.Fatalf("on: open %v, %v", g.open, err)
+						}
+					}
+					ctx, leave := context.WithCancel(t.Context())
+					defer leave()
+					g.answer = func(ctx context.Context, _ harness.NativeOp) ([]byte, error) {
+						if gone {
+							leave()
+							<-ctx.Done()
+							return nil, ctx.Err()
+						}
+						return nil, errors.New("lost")
+					}
+					if _, err = c.SwitchRemote(ctx, g, l, i, order); err == nil {
+						t.Fatal("the request didn't fail")
+					}
+					if r, err = c.Inspect(id); err != nil || r.RemoteOn() != before || g.open != before {
+						t.Fatalf("shown %v, gateway open %v, want %v: %v", r.RemoteOn(), g.open, before, err)
+					}
+				})
+			}
+		}
+	}
 }

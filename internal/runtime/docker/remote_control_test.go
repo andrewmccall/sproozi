@@ -53,13 +53,12 @@ func TestRemoteControlSwitchesTheGatewayAndTheHarness(t *testing.T) {
 	if err != nil || status.State != harness.RemoteOn || status.Link != link || !a.remote {
 		t.Fatalf("on: %+v, gateway %v, %v", status, a.remote, err)
 	}
-	// The sandbox writes the status, so any other address is refused, and the
-	// gateway is switched off with it.
+	// The sandbox writes the status, so any other address is refused. The
+	// coordinator then closes the gateway, unless it was open before.
 	f.remote = &harness.RemoteStatus{State: harness.RemoteOn, Link: "https://claude.ai.example/code/session_Fixture"}
-	if _, err = p.Remote(t.Context(), l, i, true); err == nil || a.remote {
-		t.Fatalf("a foreign address: %v, gateway %v", err, a.remote)
+	if _, err = p.Remote(t.Context(), l, i, true); err == nil {
+		t.Fatal("a foreign address was accepted")
 	}
-	a.remote = true
 	// Off doesn't depend on what the sandbox answers.
 	f.remote = nil
 	if status, err = p.Remote(t.Context(), l, i, false); err != nil || status.State != harness.RemoteOff || a.remote {

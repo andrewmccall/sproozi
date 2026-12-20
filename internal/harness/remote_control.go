@@ -322,6 +322,7 @@ func RemoteHostname(kind NativeKind, name string) string {
 // harness may tell its vendor that the session ended for remoteOffWait;
 // closing the gateway then has remoteCloseWait of its own.
 const (
+	remoteOnWait    = 20 * time.Second
 	remoteOffWait   = 2 * time.Second
 	remoteCloseWait = 10 * time.Second
 )
@@ -329,9 +330,6 @@ const (
 // noNativeOp is how native-session in an agent image answers an operation that
 // came after it. An image of v0.3.2 does so for both remote-control ones.
 const noNativeOp = "unknown native session operation"
-
-// remoteOnWait is a variable so a test can shorten it.
-var remoteOnWait = 20 * time.Second
 
 // CloseRemote makes the gateway refuse the vendor's requests, also when the
 // caller has gone.
@@ -343,8 +341,10 @@ func CloseRemote(ctx context.Context, gate func(context.Context, bool) error) er
 
 // SwitchRemote switches an active visit's remote control. gate makes the
 // gateway serve or refuse the vendor's requests, and control reaches the
-// visit's supervisor. To switch it on, the caller has opened the gate, and it
-// stays open only while the harness is connected or still connecting. This
+// visit's supervisor. To switch it on, the caller has opened the gate, and a
+// harness that answers keeps it open only while it is connected or still
+// connecting. After an error the caller closes the gate, unless remote control
+// was on before. This
 // waits for the sandbox, so the caller holds no lock that a stop or a
 // cancellation needs.
 func SwitchRemote(ctx context.Context, kind NativeKind, on bool, gate func(context.Context, bool) error,
@@ -366,10 +366,13 @@ func SwitchRemote(ctx context.Context, kind NativeKind, on bool, gate func(conte
 	} else if strings.Contains(err.Error(), noNativeOp) {
 		status, err = RemoteUnoffered(RemoteReasonImage), nil
 	} else if errors.Is(asked.Err(), context.DeadlineExceeded) {
-		err = errors.New("the session's sandbox didn't answer, so remote control stays off")
+		err = errors.New("the session's sandbox didn't answer, so remote control stays as it was")
 	}
-	if err != nil || !status.Open() {
-		return status, errors.Join(err, CloseRemote(ctx, gate))
+	if err != nil {
+		return status, err
+	}
+	if !status.Open() {
+		return status, CloseRemote(ctx, gate)
 	}
 	return status, nil
 }

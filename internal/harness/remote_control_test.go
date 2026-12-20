@@ -174,7 +174,7 @@ func TestSwitchRemoteOrdersTheGatewayAndTheHarness(t *testing.T) {
 			reply: `{"op":"remote-on","state":"active","remote":{"state":"unavailable","reason":"credential"}}`},
 		{name: "failed", on: true, want: "remote-on close",
 			reply: `{"op":"remote-on","state":"active","remote":{"state":"failed","reason":"refused"}}`},
-		{name: "no answer", on: true, err: errors.New("lost"), want: "remote-on close", fails: true},
+		{name: "no answer", on: true, err: errors.New("lost"), want: "remote-on", fails: true},
 		{name: "an older image", on: true, err: errors.New("exit status 1: unknown native session operation"),
 			want: "remote-on close"},
 		{name: "off", want: "remote-off close"},
@@ -191,33 +191,21 @@ func TestSwitchRemoteOrdersTheGatewayAndTheHarness(t *testing.T) {
 // Neither a sandbox that stalls nor a caller that has gone keeps the gateway
 // open.
 func TestSwitchingOffClosesTheGatewayRegardless(t *testing.T) {
-	wait := remoteOnWait
-	remoteOnWait = 100 * time.Millisecond
-	t.Cleanup(func() { remoteOnWait = wait })
 	stalled := func(ctx context.Context, _ NativeOp) ([]byte, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
-	for name, tc := range map[string]struct {
-		ctx context.Context
-		on  bool
-	}{
-		"off, stalled": {t.Context(), false}, "off, caller gone": {gone, false}, "on, caller gone": {gone, true},
-		"on, stalled": {t.Context(), true},
-	} {
+	for name, ctx := range map[string]context.Context{"stalled": t.Context(), "caller gone": gone} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			closed, begun := false, time.Now()
-			gate := func(ctx context.Context, on bool) error {
-				if on {
-					return nil
-				}
+			gate := func(ctx context.Context, _ bool) error {
 				closed = ctx.Err() == nil
 				return ctx.Err()
 			}
-			_, _ = SwitchRemote(tc.ctx, NativeClaude, tc.on, gate, stalled)
+			_, _ = SwitchRemote(ctx, NativeClaude, false, gate, stalled)
 			if took := time.Since(begun); !closed || took > 5*time.Second {
 				t.Errorf("closed %v after %s", closed, took)
 			}
