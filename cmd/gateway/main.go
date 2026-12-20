@@ -759,7 +759,9 @@ func composeDispatcher(
 		if served.Prefix != "" {
 			route.Paths = append(route.Paths, gateway.PathRoute{Prefix: served.Prefix, Route: served.Route})
 		} else {
-			route.Handler, route.ProviderCredential = served.Route.Handler, served.Route.ProviderCredential
+			paths := route.Paths
+			route = served.Route
+			route.Paths = paths
 		}
 		routes[served.Authority] = route
 	}
