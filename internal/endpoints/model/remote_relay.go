@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // RFC 6455 fixes SHA-1 for its handshake, which proves nothing secret.
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -64,18 +63,18 @@ func (h *RemoteControl) serveRelay(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, r, e, http.StatusBadRequest, err.Error())
 		return
 	}
+	if carriesCredential(r.Context(), header, "", nil) {
+		h.refuse(w, r, e, http.StatusForbidden, gateway.ErrCredentialLeak.Error())
+		return
+	}
 	// The relay may last as long as a model call; the harness then reconnects.
-	extended, end := proxytransport.ExtendModelCall(r.Context(), 0)
+	extended, end := proxytransport.ExtendModelCall(r.Context(), modelCallLimit(grant))
 	defer end()
-	ctx, stop := context.WithCancel(h.whileOn(extended, grant))
+	ctx, stop := h.whileServed(extended, grant, RemoteRoute{})
 	defer stop()
 	resp, err := h.dialRelay(ctx, header)
 	if err != nil {
-		status, reason := http.StatusBadGateway, "the remote control connection failed"
-		if errors.Is(err, gateway.ErrCredentialLeak) {
-			status, reason = http.StatusForbidden, gateway.ErrCredentialLeak.Error()
-		}
-		h.refuse(w, r, e, status, reason)
+		h.refuse(w, r, e, http.StatusBadGateway, "the remote control connection failed")
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()

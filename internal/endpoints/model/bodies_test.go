@@ -163,7 +163,7 @@ func TestModelRequestsUnderAHeldCredentialStaySmall(t *testing.T) {
 // takes it all, one over the bound is told to try again, and small requests
 // go on.
 func TestLargeModelRequestsShareBoundedMemory(t *testing.T) {
-	pool := newBodyPool(3*readingBytes, readingBytes+(8<<20), 100*time.Millisecond)
+	pool := newBodyPool(6*maxOwnBodyBytes, 2*maxOwnBodyBytes+(8<<20), 100*time.Millisecond)
 	g := newLargeGateway(t, modelauth.Workload{}, pool)
 	body := photo(anthropicMessagesPath, 12<<20)
 	answers := make(chan int, 8)
@@ -220,5 +220,88 @@ func TestLargeModelRequestsWaitForRoom(t *testing.T) {
 	pool.give("a", 8)
 	if err := <-taken; err != nil {
 		t.Errorf("a waiting request answered %v", err)
+	}
+}
+
+// What a harness reports for remote control counts with the photos: one
+// execution can't fill the gateway's memory with uploads that it never ends.
+func TestRemoteUploadsShareTheBoundedMemory(t *testing.T) {
+	pool := newBodyPool(8*maxRemoteBytes, 4*maxRemoteBytes, 100*time.Millisecond)
+	arrived, release := make(chan struct{}, 8), make(chan struct{})
+	vendor := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		arrived <- struct{}{}
+		<-release
+	}))
+	defer vendor.Close()
+	handler := &RemoteControl{Routes: claudeRemoteRoutes, UpstreamURL: vendor.URL, HTTPClient: vendor.Client(), bodies: pool,
+		Access: func(context.Context, *gateway.ExecutionGrant) RemoteAccess { return RemoteOn }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		grant := &gateway.ExecutionGrant{Execution: gateway.Reference{UID: "run"}}
+		handler.ServeHTTP(w, r.WithContext(gateway.WithIdentity(r.Context(), grant)))
+	}))
+	defer server.Close()
+	upload := func(body io.Reader) (*http.Response, error) {
+		r, err := http.NewRequest(http.MethodPost, server.URL+"/v1/code/sessions/cse_01Fixture/worker/events", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Authorization", "Bearer fixture")
+		return http.DefaultClient.Do(r)
+	}
+	// Two that have begun hold all of the execution's share.
+	answers := make(chan int, 2)
+	var begun []*io.PipeWriter
+	for range 2 {
+		body, writer := io.Pipe()
+		begun = append(begun, writer)
+		go func() {
+			response, err := upload(body)
+			if err != nil {
+				answers <- 0
+				return
+			}
+			_ = response.Body.Close()
+			answers <- response.StatusCode
+		}()
+		_, _ = io.WriteString(writer, `{"a":"`+strings.Repeat("a", 2*maxModelBodyBytes))
+	}
+	held := func(want int64) bool {
+		return testutil.Eventually(10*time.Second, func() bool {
+			pool.mu.Lock()
+			defer pool.mu.Unlock()
+			return pool.held == want
+		})
+	}
+	if !held(4 * maxRemoteBytes) {
+		t.Fatal("unfinished uploads are not counted")
+	}
+	response, err := upload(strings.NewReader(`{"a":"` + strings.Repeat("a", 2*maxModelBodyBytes) + `"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" {
+		t.Errorf("a third upload answered %d", response.StatusCode)
+	}
+	// An ordinary report needs no room.
+	go func() { <-arrived; release <- struct{}{} }()
+	if response, err = upload(strings.NewReader(`{"worker_epoch":1}`)); err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("a small report: %v, %v", response, err)
+	}
+	_ = response.Body.Close()
+	for _, writer := range begun {
+		_, _ = io.WriteString(writer, `"}`)
+		_ = writer.Close()
+		<-arrived
+	}
+	close(release)
+	for range begun {
+		if code := <-answers; code != http.StatusOK {
+			t.Errorf("an upload that had room answered %d", code)
+		}
+	}
+	if !held(0) {
+		t.Error("uploads still count after their end")
 	}
 }

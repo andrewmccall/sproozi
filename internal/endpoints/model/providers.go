@@ -231,7 +231,7 @@ func (p Provider) Routes(auth modelauth.Authenticator, c RouteConfig) []ServedRo
 		if forwards && (c.Remote != nil || c.Account != nil) && m.Authority == p.RemoteAuthority {
 			relay = p.RemoteRelay
 			handler = &RemoteControl{Next: handler, Access: c.Remote, Account: c.Account, Routes: p.Remote, RelayPath: relay,
-				UpstreamURL: config.UpstreamURL, HTTPClient: config.HTTPClient, AuditLogger: config.AuditLogger}
+				UpstreamURL: config.UpstreamURL, HTTPClient: config.HTTPClient, AuditLogger: config.AuditLogger, bodies: config.bodies}
 		}
 		r := route(handler, forwards)
 		r.UpgradePath = relay

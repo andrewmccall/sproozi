@@ -114,7 +114,10 @@ func accountGateway(t *testing.T, access func() model.RemoteAccess, account func
 		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(gateway.WithIdentity(r.Context(), testExecutionGrant())))
+		if _, ok := gateway.IdentityFromContext(r.Context()); !ok {
+			r = r.WithContext(gateway.WithIdentity(r.Context(), testExecutionGrant()))
+		}
+		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
 	return server

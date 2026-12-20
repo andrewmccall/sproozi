@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +69,8 @@ type relayGateway struct {
 	mu           sync.Mutex
 	answer       string
 	seen         []*http.Request
+	// unreachable makes every dial to the vendor fail.
+	unreachable atomic.Bool
 	// ended receives what the vendor read once its relay closed.
 	ended chan string
 }
@@ -96,6 +100,9 @@ func newRelayGateway(t *testing.T, maxCall time.Duration, configure ...func(*gat
 	client := &http.Client{Transport: &http.Transport{DialTLSContext: func(ctx context.Context, _, target string) (net.Conn, error) {
 		if target != relayHost+":443" {
 			return nil, fmt.Errorf("the gateway dialled %s", target)
+		}
+		if g.unreachable.Load() {
+			return nil, errors.New("fixture: unreachable")
 		}
 		return (&tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}}). //nolint:gosec // in-process fake
 															DialContext(ctx, "tcp", vendor.Listener.Addr().String())
@@ -132,6 +139,12 @@ func (g *relayGateway) vendor(w http.ResponseWriter, r *http.Request) {
 	case "not upgraded":
 		_, _ = io.WriteString(w, "hello")
 		return
+	case "redirected":
+		http.Redirect(w, r, "https://"+relayHost+"/backend-api/other", http.StatusTemporaryRedirect)
+		return
+	case "lost":
+		// The vendor did what was asked, and its answer never arrived.
+		panic(http.ErrAbortHandler)
 	}
 	sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")) //nolint:gosec // as above.
 	accept := base64.StdEncoding.EncodeToString(sum[:])
@@ -289,6 +302,7 @@ func TestRelayIsServedOnlyWhileRemoteControlIsOn(t *testing.T) {
 		"no credential":       {"\r\nAuthorization", "\r\nX-Authorization"},
 		"another credential":  {"Authorization: Bearer", "Authorization: Basic"},
 		"a long device":       {relaySession, strings.Repeat("a", 300)},
+		"a sign-in elsewhere": {"X-Private: hop", "X-Codex-Subscribe-Cursor: " + relayToken},
 		"a long subscription": {"X-Private: hop", "X-Codex-Subscribe-Cursor: " + strings.Repeat("a", 600)},
 	} {
 		raw := strings.Replace(upgradeTo(relayHost, relayPath), change[0], change[1], 1) + change[2]
@@ -337,6 +351,14 @@ func TestRelayLifetimeIsBounded(t *testing.T) {
 	}
 }
 
+// The policy can lower that.
+func TestRelayKeepsThePolicysDeadline(t *testing.T) {
+	seconds := int32(1)
+	g := newRelayGateway(t, 0, func(c *gatewaydocker.Config) { c.Policy.Spec.MaxModelCallSeconds = &seconds })
+	g.set(t, true)
+	g.cut(t, g.open(t), 3*time.Second)
+}
+
 // An upgrade the vendor refuses or answers wrongly is never answered 101, and
 // what the harness sent after it is never read as a request.
 func TestRelayThatDoesNotOpenEndsTheConnection(t *testing.T) {
@@ -344,7 +366,7 @@ func TestRelayThatDoesNotOpenEndsTheConnection(t *testing.T) {
 	g.set(t, true)
 	hidden := "POST /backend-api/wham/remote/control/server/enroll HTTP/1.1\r\nHost: " + relayHost + "\r\nContent-Length: 0\r\n\r\n"
 	for answer, want := range map[string]int{"refused": http.StatusNotFound, "not upgraded": http.StatusBadGateway,
-		"wrong accept": http.StatusBadGateway, "": 0} {
+		"redirected": http.StatusBadGateway, "wrong accept": http.StatusBadGateway, "": 0} {
 		t.Run(answer, func(t *testing.T) {
 			g.answers(answer)
 			_, reader, response := g.send(t, relayHost, upgradeTo(relayHost, relayPath)+hidden)
@@ -528,5 +550,31 @@ func TestCodexRemoteControlEnrolmentsAreLimited(t *testing.T) {
 	}
 	if status := g.post(t, relayPath+"/refresh", installationHeader(relayInstallation), relayBodies["/refresh"]); status != http.StatusOK {
 		t.Fatalf("a renewal after the limit answered %d", status)
+	}
+}
+
+// Once the vendor has an enrolment, it counts, whether or not its answer
+// arrives. One that never left the gateway doesn't.
+func TestCodexRemoteControlEnrolmentsCountWithoutAnAnswer(t *testing.T) {
+	g := newRelayGateway(t, 0)
+	g.set(t, true)
+	enrol := func() int {
+		return g.post(t, relayPath+"/enroll", installationHeader(relayInstallation), relayBodies["/enroll"])
+	}
+	g.unreachable.Store(true)
+	for range 10 {
+		if status := enrol(); status != http.StatusBadGateway {
+			t.Fatalf("an enrolment without a vendor answered %d", status)
+		}
+	}
+	g.unreachable.Store(false)
+	g.answers("lost")
+	for i := range 8 {
+		if status := enrol(); status != http.StatusBadGateway {
+			t.Fatalf("enrolment %d answered %d", i+1, status)
+		}
+	}
+	if status := enrol(); status != http.StatusTooManyRequests || len(g.reached()) != 8 {
+		t.Fatalf("a ninth enrolment answered %d, vendor saw %d", status, len(g.reached()))
 	}
 }

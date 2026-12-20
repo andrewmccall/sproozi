@@ -87,12 +87,12 @@ const (
 
 func whole(pattern string) *regexp.Regexp { return regexp.MustCompile(`^(?:` + pattern + `)$`) }
 
-var codexPairHeaders = remoteHeaders{credentialHeader: whole(codexBearer), "Originator": whole(codexText), "User-Agent": whole(codexText),
-	contentTypeHeader: whole(`application/json`)}
+var codexPairHeaders = remoteHeaders{credentialHeader: whole(codexBearer), originatorHeader: whole(codexText),
+	userAgentHeader: whole(codexText), contentTypeHeader: whole(`application/json`)}
 
 // codexHostHeaders name the account and, for some, where its data may be.
-var codexHostHeaders = remoteHeaders{credentialHeader: whole(codexBearer), "Originator": whole(codexText), "User-Agent": whole(codexText),
-	contentTypeHeader: whole(`application/json`), "Chatgpt-Account-Id": whole(codexID), codexInstallationHeader: whole(remoteUUID),
+var codexHostHeaders = remoteHeaders{credentialHeader: whole(codexBearer), originatorHeader: whole(codexText),
+	userAgentHeader: whole(codexText), contentTypeHeader: whole(`application/json`), "Chatgpt-Account-Id": whole(codexID), codexInstallationHeader: whole(remoteUUID),
 	"X-Openai-Fedramp": whole(`true`), "X-Openai-Internal-Codex-Residency": whole(`us`)}
 
 var codexRelayHeaders = remoteHeaders{credentialHeader: whole(codexBearer), codexInstallationHeader: whole(remoteUUID),

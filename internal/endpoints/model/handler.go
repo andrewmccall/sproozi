@@ -47,6 +47,8 @@ const (
 	errorField        = "error"
 	jsonMediaType     = "application/json"
 	contentTypeHeader = "Content-Type"
+	userAgentHeader   = "User-Agent"
+	originatorHeader  = "Originator"
 )
 
 const (

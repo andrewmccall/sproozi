@@ -342,8 +342,10 @@ Every active run adds load that Sproozi doesn't cap for you:
 
   Under the harness's own sign-in a body may have 16 MiB, because photos travel
   in it. The gateway holds at most 256 MiB of bodies over 1 MiB at once, and 64
-  MiB of one execution's. A request over that waits up to ten seconds, and then
-  gets a 503 that asks to try again. Their JSON is checked one at a time, which
+  MiB of one execution's. What a harness uploads for [remote
+  control](#remote-control-lets-others-prompt-the-agent), up to 8 MiB each,
+  counts too, at twice its limit while it is read. A request over that waits up
+  to ten seconds, and then gets a 503 that asks to try again. Their JSON is checked one at a time, which
   took up to about 100 MiB for a moment. So these bodies, that check and 2048
   connections need about 870 MiB of the 2Gi limit, and the defaults needn't
   change. If you lower the limit, leave 360 MiB for large bodies.
@@ -527,9 +529,17 @@ own provider credential, where a gateway-held key never enters the sandbox.
   for one run, so a run can't grow gateway memory without limit. A run that
   sends one more, for example after many token refreshes, or a longer one, is
   refused with `this run presented a provider credential the gateway cannot
-  remember: ...; start a new run`. From then on every request of that run
-  fails except model calls that carry values the gateway already holds for
-  that model's provider, until you start a new run.
+  remember: ...; stop and resume the session, or start a new run`. From then
+  on every request of that run fails except model calls that carry values the
+  gateway already holds for that model's provider. A resumed session starts with
+  an empty list.
+- When the list is full, the gateway forgets a token that ended more than an hour
+  ago, if the token itself says when: a JSON Web Token with a plain `exp`. It
+  forgets only that exact value, so a copy with a changed `exp` doesn't make it
+  forget the real one. Codex's ChatGPT tokens are of this kind. An opaque token,
+  such as Claude Code's, doesn't say when it ends and stays on the list. So a
+  session that runs for very long, with a new opaque token each time, can reach
+  the limit; stop and resume it.
 - A stolen sign-in works anywhere until you revoke it with the provider. Prefer
   short-lived or narrowly scoped tokens, and revoke one you suspect.
 - On a forwarding route the workload's own headers choose the provider
@@ -579,6 +589,14 @@ While it is on:
 - Anyone who is signed in to the same vendor account can prompt the agent. The
   session's policy, network rules and allowance still apply. Protect that
   account as you protect access to the session.
+- That account needn't be yours. An agent that was misled into using someone
+  else's sign-in can let that person prompt it and read what it sends. The
+  gateway doesn't check whose account it is. Switch remote control on only for
+  work you would trust with that, and off when you are done.
+- The gateway refuses a request for remote control that carries a sign-in value
+  it knows anywhere but in its own header. That stops plain copies only, not an
+  encoded or split one. It can check nothing that an agent sends over Codex's
+  connection.
 - The agent can make the same requests itself, because it holds the sign-in.
   The gateway serves only the recorded methods, paths and query. Where a
   request could reach further, such as one that makes a remote session, it also
@@ -606,13 +624,15 @@ While it is on:
   long as it is on:
   - It can add devices to the ChatGPT account's list and make pairing codes for
     them. The gateway passes on only devices that have the session's own name,
-    and at most eight that OpenAI accepts in each visit. Each gateway process
-    counts its own, so a restart or a second replica allows more.
+    and at most eight in each visit. One that OpenAI refuses doesn't count. Each
+    gateway process counts its own, so a restart or a second replica allows more.
   - It can renew and connect a device whose server ID and installation ID it
     knows. It would then receive the prompts meant for that device and answer
-    them. No request that the gateway serves lists these IDs. Sessions that share
-    a login can read each other's installation IDs, but not their server IDs.
-    Whether OpenAI checks more than the two IDs is not known.
+    them. No request that the gateway serves lists these IDs.
+  - It can stand in for another session of the same login. Such sessions can
+    read each other's installation IDs, and an agent that enrols with one gets
+    that device's server ID and token from OpenAI. Give work that you don't
+    trust [another login](session-commands.md), or leave remote control off.
   - It can list the phones paired with a device whose ID it knows. Codex does
     that to show them.
   - It can't list, rename or remove other devices, unpair a phone, read other

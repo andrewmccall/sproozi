@@ -26,9 +26,6 @@ const (
 	// execution do. A request holds its body until its call ends.
 	maxHeldBytes       = 256 << 20
 	maxHeldByExecution = 64 << 20
-	// readingBytes is what a large request counts for while it is read: its
-	// encoded and its decoded body.
-	readingBytes = 2 * maxOwnBodyBytes
 	// maxDiscarded is how much of a refused body is read and dropped, so that
 	// a harness still sending it gets the answer and not a broken connection.
 	maxDiscarded = 64 << 20
@@ -146,18 +143,20 @@ func readModelBody(r *http.Request, limit int64, pool *bodyPool) (*modelBody, er
 	if limit <= maxModelBodyBytes || r.ContentLength > limit {
 		return nil, errBodyTooLarge
 	}
-	body := &modelBody{pool: pool, counted: readingBytes}
+	// While it is read it counts for its encoded and its decoded body.
+	reading := 2 * limit
+	body := &modelBody{pool: pool, counted: reading}
 	if identity, ok := gateway.IdentityFromContext(r.Context()); ok {
 		body.execution = identity.Execution.UID
 	}
-	if err = pool.take(r.Context(), body.execution, readingBytes); err != nil {
+	if err = pool.take(r.Context(), body.execution, reading); err != nil {
 		return nil, err
 	}
 	if body.data, err = readLargeBody(r, encoding, encoded, limit, large); err != nil {
 		body.release()
 		return nil, err
 	}
-	pool.give(body.execution, readingBytes-int64(cap(body.data)))
+	pool.give(body.execution, reading-int64(cap(body.data)))
 	body.counted = int64(cap(body.data))
 	return body, nil
 }
