@@ -147,7 +147,7 @@ func TestPinnedGitReceivePackProtocolFixture(t *testing.T) {
 		{"init", "-q", work},
 		{"-C", work, "config", "user.email", "fixture@example.invalid"},
 		{"-C", work, "config", "user.name", "Sproozi Fixture"},
-		{"-C", work, "commit", "--allow-empty", "-q", "-m", fixtureText},
+		{"-C", work, "-c", "maintenance.auto=false", "commit", "--allow-empty", "-q", "-m", fixtureText},
 		{"-C", work, "branch", "-M", fixtureRunBranch},
 		{"init", "--bare", "-q", remote},
 	}

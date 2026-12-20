@@ -115,7 +115,7 @@ func buildFixture(t *testing.T, root string) {
 	writeFixture(t, root, "staged-delete.txt", []byte("delete in index\n"), 0644)
 	writeFixture(t, root, "work-delete.txt", []byte("delete in worktree\n"), 0644)
 	fixtureGit(t, root, "add", ".")
-	fixtureGit(t, root, "commit", "--quiet", "-m", "Initial fixture")
+	fixtureGit(t, root, "-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Initial fixture")
 	fixtureGit(t, root, "branch", "other")
 	fixtureGit(t, root, "tag", "v1")
 	writeFixture(t, root, "note.txt", []byte("staged\n"), 0644)
@@ -420,9 +420,9 @@ func TestUnsupportedSourceFailsExplicitly(t *testing.T) {
 			t.Fatal(err)
 		}
 		fixtureGit(t, root, "add", "zeros")
-		fixtureGit(t, root, "commit", "-q", "-m", "zeros")
+		fixtureGit(t, root, "-c", "maintenance.auto=false", "commit", "-q", "-m", "zeros")
 		fixtureGit(t, root, "rm", "-q", "zeros")
-		fixtureGit(t, root, "commit", "-q", "-m", "remove")
+		fixtureGit(t, root, "-c", "maintenance.auto=false", "commit", "-q", "-m", "remove")
 		fixtureGit(t, root, "gc", "-q")
 		_, err := Capture(context.Background(), root, nil, 512<<10)
 		if !errors.Is(err, ErrByteLimit) || !strings.Contains(err.Error(), "expanded Git objects total 1.0 MiB") {

@@ -560,7 +560,7 @@ func gitRepository(t *testing.T, commit bool) string {
 	}
 	if commit {
 		run("add", "README.md", ".gitignore")
-		run("commit", "--quiet", "-m", "first")
+		run("-c", "maintenance.auto=false", "commit", "--quiet", "-m", "first")
 	}
 	return dir
 }

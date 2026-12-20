@@ -176,7 +176,7 @@ func repository(t *testing.T) (fstest.MapFS, error) {
 			return nil, err
 		}
 		for _, args := range [][]string{{"init", "--quiet", "--template=", "-b", "main"}, {"add", "."},
-			{"commit", "--quiet", "-m", "Fixture"}} {
+			{"-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Fixture"}} {
 			c := exec.Command("git", args...)
 			c.Dir = dir
 			c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",

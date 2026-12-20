@@ -826,7 +826,7 @@ func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note, threa
 		t.Fatal(err)
 	}
 	git("add", ".")
-	git("commit", "--quiet", "-m", "Fixture")
+	git("-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Fixture")
 	home := testutil.PrivateDir(t)
 	rollout := `{"type":"session_meta","payload":{"id":"` + thread + `","cli_version":"0.161.0","cwd":"/workspace"}}
 {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Approved immutable instructions"}]}}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -88,7 +89,9 @@ func photo(path string, size int) []byte {
 
 func (g *largeGateway) send(t *testing.T, run, path, encoding string, body []byte) (int, string) {
 	t.Helper()
-	r, err := http.NewRequest(http.MethodPost, g.URL+path, bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, g.URL+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,9 +166,14 @@ func TestModelRequestsUnderAHeldCredentialStaySmall(t *testing.T) {
 // takes it all, one over the bound is told to try again, and small requests
 // go on.
 func TestLargeModelRequestsShareBoundedMemory(t *testing.T) {
-	pool := newBodyPool(6*maxOwnBodyBytes, 2*maxOwnBodyBytes+(8<<20), 100*time.Millisecond)
+	// A request counts for twice its limit while it is read and then for its
+	// size, so one fits beside no other of its execution and beside five others.
+	const size = 3 << 20
+	pool := newBodyPool(2*maxOwnBodyBytes+5*size+(1<<20), 2*maxOwnBodyBytes+(1<<20), 100*time.Millisecond)
 	g := newLargeGateway(t, modelauth.Workload{}, pool)
-	body := photo(anthropicMessagesPath, 12<<20)
+	release := sync.OnceFunc(func() { close(g.release) })
+	t.Cleanup(release)
+	body := photo(anthropicMessagesPath, size)
 	answers := make(chan int, 8)
 	start := func(run string) {
 		before := g.calls.Load()
@@ -194,7 +202,7 @@ func TestLargeModelRequestsShareBoundedMemory(t *testing.T) {
 	if !testutil.Eventually(20*time.Second, func() bool { return g.calls.Load() != small }) {
 		t.Fatal("a small request waited for the large ones")
 	}
-	close(g.release)
+	release()
 	for range 7 {
 		if status := <-answers; status != http.StatusOK {
 			t.Errorf("a held request answered %d", status)

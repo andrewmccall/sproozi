@@ -158,7 +158,7 @@ func buildArtifactKind(t *testing.T, kind harness.NativeKind) ([]byte, string) {
 		t.Fatal(err)
 	}
 	run("add", ".")
-	run("commit", "--quiet", "-m", "Fixture")
+	run("-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Fixture")
 	if kind == harness.NativeCodex {
 		state := harness.CodexState{ThreadID: testThread, Path: "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + testThread + ".jsonl", Rollout: []byte(`{"type":"session_meta","payload":{"id":"01a126e8-288d-7350-9b52-627e16048343","cli_version":"0.161.0","cwd":"/workspace"}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture"}}

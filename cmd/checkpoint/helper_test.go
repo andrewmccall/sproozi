@@ -37,7 +37,8 @@ func workspaceArtifact(t *testing.T) []byte {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	root := testutil.PrivateDir(t)
-	for _, args := range [][]string{{"init", "-q"}, {"add", "README.md"}, {"commit", "-q", "-m", "fixture"}} {
+	for _, args := range [][]string{{"init", "-q"}, {"add", "README.md"},
+		{"-c", "maintenance.auto=false", "commit", "-q", "-m", "fixture"}} {
 		if args[0] == "add" {
 			if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("fixture\n"), 0600); err != nil {
 				t.Fatal(err)

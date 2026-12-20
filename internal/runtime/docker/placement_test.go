@@ -604,7 +604,7 @@ func buildFixtureArtifact(t *testing.T, thread string) []byte {
 		t.Fatal(err)
 	}
 	git("add", "fact.txt")
-	git("commit", "-m", "fixture")
+	git("-c", "maintenance.auto=false", "commit", "-m", "fixture")
 	home := filepath.Join(root, "codex")
 	dir := filepath.Join(home, "sessions", "2026", "10", "11")
 	if err := testutil.MkdirAll(dir, 0700); err != nil {

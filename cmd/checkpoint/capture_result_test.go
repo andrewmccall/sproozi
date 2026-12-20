@@ -32,7 +32,8 @@ func stoppedCodex(t *testing.T, thread, rows string) (home, repository string) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	repository, home = testutil.PrivateDir(t), testutil.PrivateDir(t)
 	const gitAdd = "add"
-	steps := [][]string{{"init", "-q", "-b", "main"}, {gitAdd, "README.md"}, {"commit", "-q", "-m", "fixture"}}
+	steps := [][]string{{"init", "-q", "-b", "main"}, {gitAdd, "README.md"},
+		{"-c", "maintenance.auto=false", "commit", "-q", "-m", "fixture"}}
 	for _, args := range steps {
 		if args[0] == gitAdd {
 			if err := os.WriteFile(filepath.Join(repository, "README.md"), []byte("fixture\n"), 0600); err != nil {

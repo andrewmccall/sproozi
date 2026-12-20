@@ -633,7 +633,7 @@ func buildArtifact(t *testing.T, thread string) ([]byte, string) {
 		t.Fatal(err)
 	}
 	run("add", ".")
-	run("commit", "--quiet", "-m", "Fixture")
+	run("-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Fixture")
 	state := harness.CodexState{ThreadID: thread, Path: "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + thread + ".jsonl", Rollout: []byte(`{"type":"session_meta","payload":{"id":"` + thread + `","cli_version":"0.161.0","cwd":"/workspace"}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture-turn"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture-turn"}}

@@ -46,7 +46,7 @@ func TestCaptureStoppedLeavesOutRefusedEntries(t *testing.T) {
 	writeFixture(t, clone, "a.txt", []byte("a\n"), 0644)
 	fixtureGit(t, clone, "init", "--quiet", "--template=")
 	fixtureGit(t, clone, "add", ".")
-	fixtureGit(t, clone, "commit", "--quiet", "-m", "x")
+	fixtureGit(t, clone, "-c", "maintenance.auto=false", "commit", "--quiet", "-m", "x")
 	writeFixture(t, root, "aux.txt", []byte("a Windows device name\n"), 0644)
 	writeFixture(t, root, "kept.txt", []byte("kept\n"), 0644)
 
