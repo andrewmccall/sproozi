@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -39,10 +38,10 @@ func TestCopilotCheckpointCarriesOnlyTheSessionJournal(t *testing.T) {
 	if meta.Harness != harness.NativeCopilot || meta.ThreadID != id || meta.TurnID != turn || turn == "" {
 		t.Fatalf("continuity metadata: %+v", meta)
 	}
-	if err = ValidateContinuity(data, harness.NativeClaude, strings.Repeat("0", 64), checkpointLimit); err == nil {
+	if err = ValidateContinuity(data, harness.NativeClaude, checkpointLimit); err == nil {
 		t.Fatal("Copilot artifact admitted for Claude Code")
 	}
-	if err = ValidateContinuity(data, harness.NativeCopilot, strings.Repeat("0", 64), checkpointLimit); err != nil {
+	if err = ValidateContinuity(data, harness.NativeCopilot, checkpointLimit); err != nil {
 		t.Fatal(err)
 	}
 	if text, _, err := FinalText(data, checkpointLimit); err != nil || text != "Fixture reply." {

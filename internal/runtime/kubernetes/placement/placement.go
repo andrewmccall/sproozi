@@ -397,7 +397,7 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 	if err != nil || meta.Harness != l.Harness || meta.ThreadID != l.ThreadID || meta.SHA256 != l.CheckpointDigest {
 		return session.Incarnation{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
-	if err = checkpoint.ValidateContinuity(data, l.Harness, l.InstructionDigest, p.config.MaxCheckpointBytes); err != nil {
+	if err = checkpoint.ValidateContinuity(data, l.Harness, p.config.MaxCheckpointBytes); err != nil {
 		return session.Incarnation{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
 	if err = p.requireProfile(ctx, l); err != nil {

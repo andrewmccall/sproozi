@@ -36,7 +36,7 @@ func (s *server) observeCodexTurn() (string, string, error) {
 		return "", "", err
 	}
 	state.InterruptedTurn = s.interrupted
-	thread, turn, err := endedCodexTurn(state, c.InstructionDigest, c.RolloutMaxBytes, c.Task)
+	thread, turn, err := endedCodexTurn(state, c.RolloutMaxBytes, c.Task)
 	if err != nil && s.endsUnsaved(err, written) {
 		if _, running, _, readErr := harness.CodexLastTurn(codexHome, harness.CodexRollout{Path: state.Path},
 			c.RolloutMaxBytes); readErr == nil && !running {
@@ -136,8 +136,12 @@ func (s *server) codexWaiting() string {
 		}
 		if err == nil {
 			state.InterruptedTurn = s.interrupted
-			if _, _, err = harness.EndedCodexTurn(state, c.RolloutMaxBytes); err == nil {
+			// The same check as the stop's, so that the reason is the stop's.
+			if _, _, err = endedCodexTurn(state, c.RolloutMaxBytes, ""); err == nil {
 				return "Codex's session journal to settle"
+			}
+			if errors.Is(err, harness.ErrCodexToolsPending) {
+				return "a Codex tool call to record its result"
 			}
 		}
 	}

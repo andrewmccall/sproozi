@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -56,10 +55,10 @@ func TestClaudeCheckpointPreservesExplicitHarnessAndNativeBytes(t *testing.T) {
 	if meta.Harness != harness.NativeClaude || meta.ThreadID != id || meta.TurnID != "9d2ec943-c3d0-436d-b599-6f62917a9e0a" {
 		t.Fatalf("incorrect continuity metadata: %+v", meta)
 	}
-	if err = ValidateContinuity(data, harness.NativeCodex, strings.Repeat("0", 64), checkpointLimit); err == nil {
+	if err = ValidateContinuity(data, harness.NativeCodex, checkpointLimit); err == nil {
 		t.Fatal("Claude artifact admitted for Codex")
 	}
-	if err = ValidateContinuity(data, harness.NativeClaude, strings.Repeat("0", 64), checkpointLimit); err != nil {
+	if err = ValidateContinuity(data, harness.NativeClaude, checkpointLimit); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(testutil.PrivateDir(t), "session")

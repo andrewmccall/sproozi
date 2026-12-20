@@ -63,7 +63,7 @@ func ValidateExport(e Export, max int64) error {
 			return &profile.Rejection{Code: profile.CodeUnsupported}
 		}
 	}
-	if checkpoint.ValidateContinuity(e.Checkpoint, e.Harness, s.Launch.InstructionDigest, max) != nil {
+	if checkpoint.ValidateContinuity(e.Checkpoint, e.Harness, max) != nil {
 		return &profile.Rejection{Code: profile.CodeUnsupported}
 	}
 	return nil

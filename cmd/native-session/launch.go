@@ -169,12 +169,44 @@ func prepareCodexLaunch(c config, thread string, env []string) ([]string, []stri
 	if err := installManagedCodex(codexHome, profile); err != nil {
 		return nil, nil, err
 	}
+	// Every command of Codex reads the requirements, so write them first.
+	if err := installCodexRequirements(c, thread); err != nil {
+		return nil, nil, err
+	}
 	env = append(env, "CODEX_HOME="+codexHome)
 	args := codexArguments(c, thread)
 	if notice := codexMigrationNotice(env); notice != "" {
 		args = append([]string{"-c", notice}, args...)
 	}
 	return args, env, codexRefusedConnection(c, args, env)
+}
+
+// codexRequirements is where the image's /etc/codex/requirements.toml points.
+// Codex goes without it when it is absent. Tests replace it.
+var codexRequirements = "/tmp/sproozi-native/codex-requirements.toml"
+
+// installCodexRequirements has Codex supply the approved instructions itself
+// where the launch's own setting doesn't reach: an app that starts a
+// conversation through the app server sends instructions of its own, and a
+// conversation of an earlier visit, whichever the person opens, keeps those it
+// began with. A visit that can have neither has no such file, and one that an
+// earlier launch left is removed.
+func installCodexRequirements(c config, thread string) error {
+	if err := os.Remove(codexRequirements); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove an earlier launch's Codex requirements: %w", err)
+	}
+	if c.RemoteName == "" && thread == "" {
+		return nil
+	}
+	f, err := os.OpenFile(codexRequirements, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0400)
+	if err != nil {
+		return fmt.Errorf("write Codex's requirements: %w", err)
+	}
+	_, err = f.Write(harness.CodexRequirements(c.Instructions))
+	if err = errors.Join(err, f.Close()); err != nil {
+		return fmt.Errorf("write Codex's requirements: %w", err)
+	}
+	return nil
 }
 
 // codexRefusedConnection reports a connection of Sproozi's that the policy of

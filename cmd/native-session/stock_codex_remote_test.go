@@ -57,11 +57,15 @@ type codexVendor struct {
 	// bundle is the managed configuration of the account's workspace.
 	bundle  string
 	prompts []string
+	// sent is the last model request of each prompt.
+	sent    map[string]string
 	phone   *codexPhone
 	release chan struct{}
 }
 
-func newCodexVendor() *codexVendor { return &codexVendor{release: make(chan struct{})} }
+func newCodexVendor() *codexVendor {
+	return &codexVendor{release: make(chan struct{}), sent: map[string]string{}}
+}
 
 func (v *codexVendor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/backend-api")
@@ -118,7 +122,7 @@ func (v *codexVendor) model(w http.ResponseWriter, r *http.Request) {
 	}
 	prompt := lastPrompt(body)
 	v.mu.Lock()
-	v.prompts = append(v.prompts, prompt)
+	v.prompts, v.sent[prompt] = append(v.prompts, prompt), string(body)
 	v.mu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
 	_ = http.NewResponseController(w).Flush()
@@ -534,7 +538,7 @@ func TestStockCodexIsControlledFromAPhone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = harness.ValidateCodexContinuity(state, digest(), 8<<20); err != nil {
+	if err = harness.ValidateCodexContinuity(state, 8<<20); err != nil {
 		t.Fatal(err)
 	}
 

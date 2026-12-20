@@ -50,7 +50,7 @@ func TestSubmittedTaskNeedsItsOwnCompletedNativeTurn(t *testing.T) {
 		{"old prompt followed by unrelated completed turn", old + startNext + finishNext, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := observeTaskTurn(writeJournal(t, tc.data), selected, digest(), 8192, task)
+			_, _, err := observeTaskTurn(writeJournal(t, tc.data), selected, 8192, task)
 			if (err == nil) != tc.accept {
 				t.Fatalf("accept=%v error=%v", tc.accept, err)
 			}

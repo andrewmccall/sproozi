@@ -601,7 +601,7 @@ Once it is cancelled, `sproozi rm ID` deletes it.
 
 The checkpoint must match the selected harness and a real harness conversation ID
 (`threadId`).
-Codex needs its approved initial instructions and a final turn that ended, completed or not, with its
+Codex needs a final turn that ended, completed or not, with its
 tools settled. Claude Code needs a compatible primary transcript and the placement's
 saved acknowledgement that the turn finished; a final assistant reply alone is
 not enough. Selected

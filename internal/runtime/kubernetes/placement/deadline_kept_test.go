@@ -104,7 +104,7 @@ func TestEveryManagedHarnessIsSavedAtItsDeadline(t *testing.T) {
 		for _, first := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/first=%v", kind, first), func(t *testing.T) {
 				t.Parallel()
-				stopped := stopAtDeadline(t, interrupted.New(t, kind, fixtureInstruction), first, deadlineReport)
+				stopped := stopAtDeadline(t, interrupted.New(t, kind), first, deadlineReport)
 				if !stopped.Exit.Deadline || stopped.Exit.Lost != "" || stopped.ThreadID != interrupted.Thread {
 					t.Fatalf("stopped in %q, exit %+v", stopped.ThreadID, stopped.Exit)
 				}
@@ -122,7 +122,7 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 	for _, state := range interrupted.States {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstruction)
+			s := interrupted.New(t, harness.NativeCodex)
 			s.Leave(t, state)
 			p, _, l, i := reachDeadline(t, s, false, -30*time.Minute, "")
 			endNativeContainer(t, p, l)
@@ -142,7 +142,7 @@ func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 	for _, state := range interrupted.UnpromptedStates {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstruction)
+			s := interrupted.New(t, harness.NativeCodex)
 			s.LeaveUnprompted(t, state)
 			p, _, l, i := reachDeadline(t, s, true, -30*time.Minute, "")
 			endNativeContainer(t, p, l)
@@ -161,7 +161,7 @@ func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 // before it.
 func TestEveryEndingIsToldAsItIs(t *testing.T) {
 	t.Parallel()
-	interrupted.CheckEndings(t, fixtureInstruction, []time.Duration{-30 * time.Minute, -50 * time.Second, time.Second},
+	interrupted.CheckEndings(t, []time.Duration{-30 * time.Minute, -50 * time.Second, time.Second},
 		func(t *testing.T, s *interrupted.Sandbox, e interrupted.Ending) session.Stopped {
 			if !e.Crash {
 				return stopAt(t, s, e.First, e.Past, e.Report())
@@ -225,7 +225,7 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeClaude, fixtureInstruction)
+			s := interrupted.New(t, harness.NativeClaude)
 			s.Older = test.older
 			if test.damaged {
 				s.Rewrite(t, "{damaged}\n{}\n")
@@ -249,7 +249,7 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 // nobody to ask: what was open in it never holds its stop.
 func TestAnEndedAgentHasNoOpenDialog(t *testing.T) {
 	t.Parallel()
-	s := interrupted.New(t, harness.NativeClaude, fixtureInstruction)
+	s := interrupted.New(t, harness.NativeClaude)
 	p, e, l, i := reachDeadline(t, s, false, -30*time.Minute, `{"code":0,"cause":"exited","thread":"`+interrupted.Thread+`"}`)
 	e.dialog = "an open dialog to be closed"
 	if waiting, err := p.OpenDialog(t.Context(), l, i); err != nil || waiting != "" {

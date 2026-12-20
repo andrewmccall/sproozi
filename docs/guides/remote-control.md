@@ -50,7 +50,8 @@ repository and the start of the session's ID.
 - **Claude Code:** open the link in the Claude app or a browser.
 - **Codex:** the first time, open **Codex** in the ChatGPT app, then
   **Settings**, then **Pair new device**. Scan the QR code or enter the code. A
-  phone that you paired before doesn't need the code.
+  phone that you paired before doesn't need the code. In one trial, ChatGPT on a
+  Mac didn't show the session by itself, and it had to be added there too.
 
 Treat a pairing code as a password until it expires: whoever enters it can
 control the session.
@@ -86,6 +87,10 @@ stashed` instead, press Ctrl-S to bring it back.
 ```sh
 sproozi remote 3f2b --off
 ```
+
+For Claude Code, the app then shows the session as archived, because
+switching off archives its entry there. The session itself isn't: it keeps
+running, and switching on again shows it in the app again, as a new entry.
 
 The command gives the agent two seconds to disconnect. The gateway then refuses
 the agent's remote-control requests and cuts an open connection. The session
@@ -160,6 +165,11 @@ Use remote control only with code you trust, as with any code you run.
   When you sign in during a session, Sproozi checks the policy at the next start.
 - Sproozi keeps the session's link out of the commit messages and pull requests
   that Claude Code writes.
+- You can start a new Codex conversation in the session from the app. It is saved
+  and resumed like one from the terminal, and gets the session's approved
+  instructions besides the app's. If your organisation sets
+  `additional_developer_instructions` for your ChatGPT workspace, its text takes
+  the place of the approved instructions there.
 - A prompt from your phone is an ordinary turn. `sproozi stop` waits for it.
 - Nobody needs to be attached. The session runs until you stop it, the agent
   exits or its deadline passes. Its work is then saved as usual, and remote

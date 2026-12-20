@@ -357,8 +357,8 @@ func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, kind harness
 
 // CheckCheckpoint says whether a capture with those limits could save the
 // visit as it is now; most is the highest limit a person can set.
-func (e *Engine) CheckCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, instructionDigest string, maxBytes, most int64) (checkpoint.Fit, error) {
-	data, err := e.captureCommand(ctx, i, []string{"check-stopped", "--instruction-digest", instructionDigest, "--most-bytes",
+func (e *Engine) CheckCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, maxBytes, most int64) (checkpoint.Fit, error) {
+	data, err := e.captureCommand(ctx, i, []string{"check-stopped", "--most-bytes",
 		strconv.FormatInt(most, 10)}, kind, thread, unended, includeIgnored, maxBytes, 1<<10)
 	if err != nil {
 		return "", err

@@ -225,7 +225,7 @@ func TestARemoteControlledSessionIsSavedWhenItsAgentEnds(t *testing.T) {
 			"quit": `{"code":0,"cause":"exited","thread":"` + interrupted.Thread + `"}`} {
 			t.Run(string(kind)+"/"+end, func(t *testing.T) {
 				t.Parallel()
-				s := interrupted.New(t, kind, fixtureInstructions)
+				s := interrupted.New(t, kind)
 				f := newFakeDocker()
 				status := on[kind]
 				f.helper, f.remote = sandboxHelper(t, s), &status

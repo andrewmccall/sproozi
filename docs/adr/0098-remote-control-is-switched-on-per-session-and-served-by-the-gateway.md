@@ -232,6 +232,22 @@ word remote for it. The constraints are:
   vendor shows it as disconnected. `--off` does archive it, and switching on
   again makes a new entry. Sproozi never writes or changes the saved account:
   under another account Claude Code withholds the earlier messages, rightly.
+- **Codex supplies the approved instructions itself** (2026-12-20). The app
+  sends instructions of its own when it starts a conversation, and they replace
+  the ones that Sproozi gives the app server. So the supervisor writes
+  `additional_developer_instructions`, and nothing else, to a file that the image
+  links from `/etc/codex/requirements.toml`. Codex adds that text to every
+  conversation, whichever client starts it, and adds it on resume where it is
+  missing or has changed. The file is written before Codex starts, for a launch
+  with remote control and for every resumed visit, because the person can open
+  any earlier conversation there. A conversation that began with the approved
+  text then holds it twice. A new visit without remote control can have no such
+  conversation, and its launch removes the file.
+  An organisation's requirements for a ChatGPT workspace rank above this file in
+  Codex, so if they set the same field, theirs apply and Sproozi's text is the
+  one that is left out. The agent can change the file, as it can its
+  conversation: this keeps an administrator's guidance in place and is no
+  security boundary.
 - **The link stays out of commits.** Claude Code tells its model to add the
   remote session's link to commit messages and pull requests. Its setting
   `attribution.sessionUrl` turns that off, and each managed launch sets it.
@@ -287,6 +303,18 @@ together.
 - **Codex's own `codex remote-control` daemon.** It manages itself in the
   background and can outlive the terminal. The supervisor couldn't settle a
   stop, and the terminal would not share the phone's conversation.
+- **Only stop checking a conversation's instructions.** Smaller. But a
+  conversation started in the app would then go on without the approved ones in
+  every later visit, and a changed `config.json` would go unnoticed.
+- **Write the file only where the conversation lacks the text.** It avoids the
+  repeated text. But the launch knows only the conversation that it opens, and
+  Codex tells the model that the text no longer applies to one that had it from
+  an earlier launch's file.
+- **Have the app server or the supervisor add the text to each conversation.**
+  `thread/inject_items` can. But the supervisor would have to notice each new
+  conversation before its first turn, and do it again after each resume.
+- **Give the app's conversations no end of their own**, by refusing to save them.
+  But they are the person's work, and the app makes starting one look harmless.
 - **Read the frames of Codex's WebSocket.** The gateway could then refuse
   single requests from a phone. But the protocol is private and changes with
   the client. A wrong guess would break the session or pass what it should
@@ -412,6 +440,9 @@ together.
   would replace the typing.
 - A pinned client makes other requests for it, or needs none at its start.
 - People ask for it to stay on across a resume.
+- Codex stops reading `/etc/codex/requirements.toml`, gives
+  `additional_developer_instructions` another meaning, or lets a client's own
+  instructions add to the app server's instead of replacing them.
 - A vendor accepts a credential that the gateway can hold.
 - A session should serve only its person's account. They would confirm the
   account at the command line, from what the vendor says about the stored

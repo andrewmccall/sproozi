@@ -149,6 +149,9 @@ func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (se
 	if err := validateCheckpoint(data, l, l.CheckpointDigest, c.maxCheckpoint); err != nil {
 		return session.Incarnation{}, err
 	}
+	if err := c.takesConversation(ctx, l, data); err != nil {
+		return session.Incarnation{}, err
+	}
 	input := request{Launch: l, Checkpoint: data}
 	if l.ProfileDigest != "" {
 		if c.profiles == nil {
@@ -169,6 +172,26 @@ func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (se
 	}
 	return *r.Incarnation, nil
 }
+
+// takesConversation refuses for good a conversation that an executor before
+// 0.4.0 refuses at every attempt, with an answer that doesn't say why: one that
+// didn't begin with the approved instructions, as when an app started it. A
+// running session's conversation can't be read before its stop, so this is the
+// first moment that shows it. The session then stays stopped with its work at
+// the home.
+func (c *Client) takesConversation(ctx context.Context, l session.Launch, data []byte) error {
+	holds, err := checkpoint.HoldsInstructions(data, l.InstructionDigest, c.maxCheckpoint)
+	if err != nil || holds {
+		return err
+	}
+	d, err := c.Describe(ctx)
+	if err != nil || d.RemoteNames {
+		return err
+	}
+	return &session.StartRefused{Reason: "its conversation was started from an app or under other instructions, and the " +
+		"cluster's executor is older than 0.4.0, which can't continue it"}
+}
+
 func (c *Client) Activate(ctx context.Context, l session.Launch, i session.Incarnation) error {
 	_, err := c.call(ctx, actionActivate, request{Launch: l, Incarnation: &i})
 	return err

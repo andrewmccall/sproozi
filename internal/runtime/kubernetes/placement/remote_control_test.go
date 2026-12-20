@@ -185,7 +185,7 @@ func TestARemoteControlledSessionIsSavedWhenItsAgentEnds(t *testing.T) {
 				if !atDeadline {
 					past, report = -30*time.Minute, `{"code":0,"cause":"exited","thread":"`+interrupted.Thread+`"}`
 				}
-				p, _, l, i := reachEnd(t, interrupted.New(t, kind, fixtureInstruction), false, past, report, on[kind])
+				p, _, l, i := reachEnd(t, interrupted.New(t, kind), false, past, report, on[kind])
 				if !remoteIsOn(t, p, l) {
 					t.Fatal("not switched on")
 				}

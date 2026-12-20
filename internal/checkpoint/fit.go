@@ -46,9 +46,8 @@ type Selection struct {
 	Harness                 harness.NativeKind
 	Home, Workspace, Thread string
 	// Unended is the turn whose missing end the stop's capture accepts.
-	Unended           harness.UnendedTurn
-	IncludeIgnored    []string
-	InstructionDigest string
+	Unended        harness.UnendedTurn
+	IncludeIgnored []string
 	// Scratch is where the capture may copy Git's objects (ScratchFor). Only the
 	// first is out of the harness's reach, so the check copies to no other.
 	Scratch []string
@@ -171,10 +170,10 @@ func (s Selection) try(ctx context.Context, limit int64) error {
 		return s.measure(ctx, limit)
 	}
 	data, _, err := CaptureInterrupted(ctx, s.Harness, s.Home, s.Workspace, s.Thread, s.Unended, s.IncludeIgnored, limit, s.Scratch...)
-	if err != nil || s.InstructionDigest == "" {
+	if err != nil {
 		return err
 	}
-	if err = ValidateContinuity(data, s.Harness, s.InstructionDigest, limit); err != nil {
+	if err = ValidateContinuity(data, s.Harness, limit); err != nil {
 		return RefuseState(fmt.Errorf("checkpoint: %w", err))
 	}
 	return nil

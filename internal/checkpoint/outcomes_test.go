@@ -44,13 +44,8 @@ const checkpointWorkspaceFile = "testdata/checkpoint-workspace.tar"
 const fixtureWorkspace = harness.NativeSessionRoot + "/workspace"
 
 // fixtureInstructions are the approved instructions of the Codex fixture
-// that carries them; fixtureDigest is their digest.
+// that carries them.
 const fixtureInstructions = "Approved fixture instructions."
-
-var fixtureDigest = func() string {
-	sum := sha256.Sum256([]byte(fixtureInstructions))
-	return hex.EncodeToString(sum[:])
-}()
 
 // fixtureReply is the final text of the Codex and Copilot fixtures.
 const fixtureReply = "Fixture reply."
@@ -207,11 +202,7 @@ func readOutcomes(t *testing.T, data []byte) map[string]any {
 	o["finalText"] = map[string]any{keyText: text, "truncated": truncated, keyError: outcomeError(err)}
 	continuity := map[string]any{}
 	for _, kind := range continuityKinds() {
-		continuity[string(kind)] = map[string]string{
-			"right":     outcomeError(ValidateContinuity(data, kind, fixtureDigest, checkpointLimit)),
-			"wrong":     outcomeError(ValidateContinuity(data, kind, strings.Repeat("0", 64), checkpointLimit)),
-			"malformed": outcomeError(ValidateContinuity(data, kind, "not-a-digest", checkpointLimit)),
-		}
+		continuity[string(kind)] = outcomeError(ValidateContinuity(data, kind, checkpointLimit))
 	}
 	o["continuity"] = continuity
 	parent, err := filepath.EvalSymlinks(testutil.PrivateDir(t))

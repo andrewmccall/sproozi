@@ -34,7 +34,7 @@ type deadlineVisit struct {
 
 func newDeadlineVisit(t *testing.T, kind harness.NativeKind, first bool, report string) deadlineVisit {
 	t.Helper()
-	return newDeadlineVisitIn(t, interrupted.New(t, kind, fixtureInstructions), first, report)
+	return newDeadlineVisitIn(t, interrupted.New(t, kind), first, report)
 }
 
 func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report string) deadlineVisit {
@@ -143,7 +143,7 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 	for _, state := range interrupted.States {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstructions)
+			s := interrupted.New(t, harness.NativeCodex)
 			s.Leave(t, state)
 			v := newDeadlineVisitIn(t, s, false, "")
 			v.f.containers[v.i.ResourceUID].State.ExitCode = 0
@@ -159,7 +159,7 @@ func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 	for _, state := range interrupted.UnpromptedStates {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstructions)
+			s := interrupted.New(t, harness.NativeCodex)
 			s.LeaveUnprompted(t, state)
 			v := newDeadlineVisitIn(t, s, true, "")
 			v.f.containers[v.i.ResourceUID].State.ExitCode = 0
@@ -172,7 +172,7 @@ func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 // with itself, and the session says what it lost.
 func TestEveryEndingIsToldAsItIs(t *testing.T) {
 	t.Parallel()
-	interrupted.CheckEndings(t, fixtureInstructions, []time.Duration{-10 * time.Minute, -10 * time.Second, 0, 10 * time.Second},
+	interrupted.CheckEndings(t, []time.Duration{-10 * time.Minute, -10 * time.Second, 0, 10 * time.Second},
 		func(t *testing.T, s *interrupted.Sandbox, e interrupted.Ending) session.Stopped {
 			v := newDeadlineVisitIn(t, s, e.First, e.Report())
 			v.p.now = func() time.Time { return v.l.Deadline.Add(e.Past) }

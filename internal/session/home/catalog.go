@@ -742,7 +742,7 @@ func (s *Service) resumeInput(r localSession, local runtimedocker.PlacementConfi
 	if problem := s.sizeProblem(r.ID, int64(len(data))); problem != "" {
 		return nil, rejectedError(problem)
 	}
-	return data, checkpoint.ValidateContinuity(data, local.Harness, local.InstructionDigest, local.MaxCheckpointBytes)
+	return data, checkpoint.ValidateContinuity(data, local.Harness, local.MaxCheckpointBytes)
 }
 
 // checkpointInfo describes a stop's checkpoint: the bytes it carries, or the

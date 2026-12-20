@@ -316,7 +316,7 @@ func TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = harness.ValidateCodexContinuity(state, digest(), 8<<20); err != nil {
+			if err = harness.ValidateCodexContinuity(state, 8<<20); err != nil {
 				t.Fatal(err)
 			}
 			if err = harness.RestoreCodexState(next, state, 8<<20); err != nil {

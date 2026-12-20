@@ -611,7 +611,8 @@ func buildFixtureArtifact(t *testing.T, thread string) []byte {
 		t.Fatal(err)
 	}
 	meta, _ := json.Marshal(map[string]any{typeField: "session_meta", "payload": map[string]any{"id": thread, "cli_version": "0.161.0", "cwd": repo}})
-	dev, _ := json.Marshal(map[string]any{typeField: "response_item", "payload": map[string]any{typeField: "message", "role": "developer", "content": []map[string]string{{typeField: "input_text", "text": fixtureInstructions}}}})
+	// Begun from an app, so without the approved instructions.
+	dev, _ := json.Marshal(map[string]any{typeField: "response_item", "payload": map[string]any{typeField: "message", "role": "developer", "content": []map[string]string{{typeField: "input_text", "text": "An app's own instructions."}}}})
 	journal := string(meta) + "\n" + string(dev) + `\n`
 	journal = strings.TrimSuffix(journal, `\n`) + "\n" + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-one"}}` + "\n" + `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-one"}}` + "\n"
 	if err := testutil.WriteFile(filepath.Join(dir, "rollout-2026-10-11T12-00-00-"+thread+".jsonl"), []byte(journal), 0600); err != nil {

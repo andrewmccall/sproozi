@@ -605,6 +605,48 @@ func stoppedRemote(t *testing.T, visit stockVisit) harness.ConversationState {
 // The installed Claude Code connects remote control when the supervisor
 // switches it on, without submitting a person's draft or answering a dialog;
 // its prompts are ordinary turns, and a stop keeps the conversation.
+// conversationBegunFromThePhone: the app can't start another conversation in the
+// session, but /clear does, also from there. A stop keeps it like any other.
+func conversationBegunFromThePhone(t *testing.T) {
+	v, visit := startRemote(t, true)
+	visit.submit(t, draftPrompt)
+	eventually(t, "the first turn", func() bool { return completedTurns(visit.home) == 1 })
+	visit.awaitRemote(t, harness.RemoteOn)
+	eventually(t, "the event stream", func() bool { return v.streams.Load() != 0 })
+	before, found, err := visit.s.claudeStatus()
+	if err != nil || !found {
+		t.Fatalf("status: %v %v", found, err)
+	}
+	v.phone("/clear")
+	eventually(t, "another conversation", func() bool {
+		now, found, err := visit.s.claudeStatus()
+		return err == nil && found && now.SessionID != before.SessionID
+	})
+	v.phone(phonePrompt)
+	eventually(t, "the phone's turn", func() bool {
+		now, found, err := visit.s.claudeStatus()
+		return v.asked(phonePrompt) != 0 && err == nil && found && now.Status == claudeStatusIdle
+	})
+	v.on.Store(false)
+	state := stoppedRemote(t, visit)
+	if state.Thread() == before.SessionID {
+		t.Fatal("the stop kept the conversation before /clear")
+	}
+	if err = state.ValidateContinuity(8 << 20); err != nil {
+		t.Fatal(err)
+	}
+	next := testutil.PrivateDir(t)
+	if err = state.Restore(next, workspace, 8<<20); err != nil {
+		t.Fatal(err)
+	}
+	resumed := remoteVisit(t, v, next, state.Thread(), true)
+	resumed.submit(t, "AFTER_THE_RESUME")
+	eventually(t, "a turn after the resume", func() bool { return v.asked("AFTER_THE_RESUME") != 0 })
+	if kept := stoppedRemote(t, resumed); kept.Thread() != state.Thread() {
+		t.Fatalf("resumed %s as %s", state.Thread(), kept.Thread())
+	}
+}
+
 func TestStockClaudeRemoteControl(t *testing.T) {
 	stockClients(t)
 	if _, err := os.Stat("/usr/local/bin/native-session"); err != nil {
@@ -666,6 +708,8 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 	})
 
 	t.Run("a half-typed shell command comes back", halfTypedCommandComesBack)
+
+	t.Run("a conversation begun from the phone", conversationBegunFromThePhone)
 
 	t.Run("a dialog is left alone", func(t *testing.T) {
 		v, visit := startRemote(t, true)

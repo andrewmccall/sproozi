@@ -29,14 +29,14 @@ agent remains inert:
 
 ```sh
 /usr/local/bin/checkpoint prepare --harness codex \
-  --instruction-digest APPROVED_SHA256 --max-bytes 8388608 < checkpoint.json
+  --max-bytes 8388608 < checkpoint.json
 ```
 
-`prepare` validates the selected kind, native continuity and independently
-supplied instruction digest before publishing the pair under `/workspace/session`.
-Codex validates its actual initial instruction block; Claude has no equivalent
-instruction evidence in its transcript. The trusted launch/profile must retain
-and supply Claude's approved instructions independently. The resulting pair is
+`prepare` validates the selected kind and native continuity before publishing
+the pair under `/workspace/session`. It doesn't look at the conversation's
+instructions: the trusted launch supplies the approved ones.
+`--instruction-digest` is still accepted, for placements that name it, and not
+compared. The resulting pair is
 `workspace` plus `codex` or `claude`. Publication happens only after both staged
 components restore successfully.
 
@@ -69,7 +69,7 @@ capture the selected native/workspace pair through the surviving helper:
 ```sh
 /usr/local/bin/checkpoint capture-stopped --harness claude-code \
   --home /workspace/session/claude --workspace /workspace/session/workspace \
-  --thread NATIVE_UUID --instruction-digest APPROVED_SHA256 \
+  --thread NATIVE_UUID \
   --include-ignored needed.bin --max-bytes 8388608 > checkpoint.json
 ```
 
@@ -104,7 +104,7 @@ Each capture command says why it failed with its exit code, defined in
 | Code | Meaning |
 | --- | --- |
 | 0 | The artifact is on stdout, including when it left working-tree entries out. |
-| 65 | The stopped state was refused: it is a property of the fenced bytes, so capturing again fails the same way. The conversation file has no completed turn, names another conversation, is not a plain file, is absent, or cannot be read because of its own permissions; a native directory fails the safety checks; the state exceeds `--max-bytes`; neither `/tmp` nor the volume has room for a copy of Git's objects; or the continuity check against `--instruction-digest` fails. |
+| 65 | The stopped state was refused: it is a property of the fenced bytes, so capturing again fails the same way. The conversation file has no completed turn, names another conversation, is not a plain file, is absent, or cannot be read because of its own permissions; a native directory fails the safety checks; the state exceeds `--max-bytes`; neither `/tmp` nor the volume has room for a copy of Git's objects; or the continuity check fails. |
 | 74 | The capture could not be carried out: an I/O error from the volume, a Git failure, anything else. Repeating it may succeed. |
 
 `check-stopped` takes the same flags and `--most-bytes`, the highest limit a

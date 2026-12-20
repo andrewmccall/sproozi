@@ -375,9 +375,9 @@ which runs it on a terminal. Follow the steps in order; after each, the
      ([`conversation_state.go`](../../internal/harness/conversation_state.go)):
      its `Kind`, the harness conversation ID (`Thread`), its last ended
      turn, its size in native bytes, `Restore` into a staged home,
-     `FinalText`, and `ValidateContinuity`. A harness whose conversation keeps
-     no evidence of the approved instructions returns nil there and says why
-     in its comment. Capture only the selected conversation file, never
+     `FinalText`, and `ValidateContinuity`, which returns nil when nothing
+     more has to hold for the harness to continue. Every launch must supply the
+     approved instructions, also to a conversation that lacks them. Capture only the selected conversation file, never
      configuration or credentials ([ADR 0008](../adr/0008-selected-native-and-git-checkpoints.md)),
      and add tests with captured transcript fixtures beside it.
    - Set the entry's `CaptureState` to a function that returns

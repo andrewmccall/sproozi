@@ -1006,7 +1006,7 @@ func (p *Placement) captureCommand(ctx context.Context, l session.Launch, pod *c
 		return nil, err
 	}
 	options = append(options, "--harness", string(l.Harness), "--home", "/workspace/session/"+directory,
-		"--thread", thread, "--instruction-digest", l.InstructionDigest)
+		"--thread", thread)
 	if unended != "" {
 		options = append(options, "--unended-turn", string(unended))
 	}
@@ -1070,7 +1070,7 @@ func (p *Placement) capture(ctx context.Context, local retained, r registry.Reco
 	if err != nil || meta.Harness != l.Harness || meta.ThreadID != thread {
 		return local, fmt.Errorf("%w: placement: captured checkpoint invalid", session.ErrUncapturable)
 	}
-	if err = checkpoint.ValidateContinuity(data, l.Harness, l.InstructionDigest, p.config.MaxCheckpointBytes); err != nil {
+	if err = checkpoint.ValidateContinuity(data, l.Harness, p.config.MaxCheckpointBytes); err != nil {
 		return local, fmt.Errorf("%w: %w", session.ErrUncapturable, err)
 	}
 	if err = p.atomic(p.artifactPath(l.AllocationID, "output"), data); err != nil {

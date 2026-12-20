@@ -617,6 +617,14 @@ from one with a higher limit than this machine's is refused whatever the size.
 A session moved to an executor before 0.4.0 runs there without remote control.
 It can have it again once it moves on.
 
+Such an executor also can't continue a Codex conversation that began without the
+executor's `instructions`: one started from an app, or under instructions that
+have changed since. The move stops the session first, because only then can its
+conversation be read. It is then refused and the session stays on this machine,
+stopped with its work kept: `its conversation was started from an app or under
+other instructions, and the cluster's executor is older than 0.4.0, which can't
+continue it`. Resume it there, or update the executor and move it again.
+
 ## The CLI's ServiceAccount
 
 `config/cli-access`, released as `sproozi-release/cli-access/`, holds the CLI's

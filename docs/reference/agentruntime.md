@@ -431,8 +431,9 @@ stop, usage and restore.
 
 The managed template carries `sessions.sproozi.com/managed: "true"`. Each visit
 gets fresh admission and gateway access. Trusted launch configuration supplies
-the approved instructions on every visit. Sproozi checks the initial developer
-instructions saved in the Codex conversation against the approved digest. Claude Code receives fresh
+the approved instructions on every visit. Codex keeps the instructions that a
+conversation started with, so in a resumed session Sproozi has it add the
+approved ones. Claude Code receives fresh
 instructions, its tools and MCP connections, fixed completion hooks, permission mode and
 settings; its transcript cannot grant any of them. Both harnesses rely on the
 container and the enforced gateway network for isolation.

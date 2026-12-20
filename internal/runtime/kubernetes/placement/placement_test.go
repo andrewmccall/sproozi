@@ -804,7 +804,7 @@ func cachedFixtureArtifact(t *testing.T, kind harness.NativeKind, note string) (
 func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note, thread string) ([]byte, checkpoint.Metadata) {
 	t.Helper()
 	if kind == harness.NativeCopilot {
-		data := interrupted.New(t, kind, "").Start
+		data := interrupted.New(t, kind).Start
 		meta, err := checkpoint.Inspect(data, fixtureMax)
 		if err != nil {
 			t.Fatal(err)
@@ -828,8 +828,9 @@ func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note, threa
 	git("add", ".")
 	git("-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Fixture")
 	home := testutil.PrivateDir(t)
+	// Begun from an app, so without the approved instructions.
 	rollout := `{"type":"session_meta","payload":{"id":"` + thread + `","cli_version":"0.161.0","cwd":"/workspace"}}
-{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Approved immutable instructions"}]}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"An app's own instructions."}]}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture"}}
 `

@@ -1069,7 +1069,7 @@ func (r placementRecord) noRoom() string {
 func (p *Placement) checkFits(ctx context.Context, r placementRecord, thread string) error {
 	return session.HoldUntilItSaves(ctx, r.Launch, session.Remedies{Limit: overLimit, Room: r.noRoom()}, func(ctx context.Context) (checkpoint.Fit, error) {
 		fit, err := p.engine.CheckCheckpoint(ctx, *r.Helper, p.config.Harness, thread, r.Launch.UnendedTurn(), r.Launch.IncludeIgnored,
-			p.config.InstructionDigest, p.config.MaxCheckpointBytes, session.MaxRaisedCheckpointBytes)
+			p.config.MaxCheckpointBytes, session.MaxRaisedCheckpointBytes)
 		if err != nil || fit != checkpoint.FitSaves {
 			p.logf("Checked whether visit %s of execution %s can be saved: %s %v", r.Launch.AllocationID, r.Launch.ExecutionID, fit, err)
 		}
@@ -1306,7 +1306,7 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	}
 	// What came back is the fenced state's checkpoint: a failure of these
 	// checks is the state's, and capturing again finds the same.
-	if err = checkpoint.ValidateContinuity(data, p.config.Harness, p.config.InstructionDigest, p.config.MaxCheckpointBytes); err != nil {
+	if err = checkpoint.ValidateContinuity(data, p.config.Harness, p.config.MaxCheckpointBytes); err != nil {
 		return fmt.Errorf("%w: %w", session.ErrUncapturable, err)
 	}
 	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)

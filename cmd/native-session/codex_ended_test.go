@@ -182,7 +182,7 @@ func TestCodexTaskNeedsACompletedTurn(t *testing.T) {
 		"completed": {secondTurnComplete, true}} {
 		t.Run(name, func(t *testing.T) {
 			home := writeJournal(t, journal("")+secondTurnStarted+prompt+tc.end)
-			if _, _, err := observeTaskTurn(home, selected, digest(), 1<<20, task); (err == nil) != tc.done {
+			if _, _, err := observeTaskTurn(home, selected, 1<<20, task); (err == nil) != tc.done {
 				t.Fatalf("task completion %v, want done %v", err, tc.done)
 			}
 		})

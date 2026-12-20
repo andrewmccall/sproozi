@@ -3,6 +3,7 @@ package profile
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -162,6 +163,7 @@ func buildArtifactKind(t *testing.T, kind harness.NativeKind) ([]byte, string) {
 	if kind == harness.NativeCodex {
 		state := harness.CodexState{ThreadID: testThread, Path: "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + testThread + ".jsonl", Rollout: []byte(`{"type":"session_meta","payload":{"id":"01a126e8-288d-7350-9b52-627e16048343","cli_version":"0.161.0","cwd":"/workspace"}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture"}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"` + fixtureInstructions + `"}]}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture"}}
 `)}
 		if err := harness.RestoreCodexState(home, state, testMax); err != nil {
@@ -192,8 +194,14 @@ func buildArtifactKind(t *testing.T, kind harness.NativeKind) ([]byte, string) {
 	}
 	return data, meta.SHA256
 }
+
+// fixtureInstructions are what the Codex fixture's conversation began with.
+const fixtureInstructions = "Fixture instructions."
+
+var fixtureInstructionDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(fixtureInstructions)))
+
 func launch(digest string) session.Launch {
-	return session.Launch{Harness: harness.NativeCodex, ExecutionID: uuid.NewString(), OperationID: uuid.NewString(), AllocationID: uuid.NewString(), ThreadID: testThread, Epoch: 2, Placement: "remote", InstructionDigest: strings.Repeat("a", 64), CheckpointDigest: digest, Deadline: time.Now().Add(30 * time.Minute).UTC(), Allowances: map[string]session.Allowance{testCapability: {Units: session.Limit{Bounded: true, Value: 20}, CostMicros: session.Limit{Bounded: true, Value: 100}}}}
+	return session.Launch{Harness: harness.NativeCodex, ExecutionID: uuid.NewString(), OperationID: uuid.NewString(), AllocationID: uuid.NewString(), ThreadID: testThread, Epoch: 2, Placement: "remote", InstructionDigest: fixtureInstructionDigest, CheckpointDigest: digest, Deadline: time.Now().Add(30 * time.Minute).UTC(), Allowances: map[string]session.Allowance{testCapability: {Units: session.Limit{Bounded: true, Value: 20}, CostMicros: session.Limit{Bounded: true, Value: 100}}}}
 }
 
 // tokenAuthorizer accepts exactly one bearer token as the home principal.
@@ -242,8 +250,15 @@ func fixture(t *testing.T) (*Client, *retainedBackend, *httptest.Server, session
 func wrappedFixture(t *testing.T, wrap func(http.Handler) http.Handler) (*Client, *retainedBackend, *httptest.Server, session.Launch, []byte) {
 	t.Helper()
 	data, digest := artifact(t)
-	backend := &retainedBackend{data: data, digest: digest}
 	l := launch(digest)
+	c, backend, s := launchFixture(t, wrap, l, data)
+	return c, backend, s, l, data
+}
+
+// launchFixture serves l's executor, whose placement takes data.
+func launchFixture(t *testing.T, wrap func(http.Handler) http.Handler, l session.Launch, data []byte) (*Client, *retainedBackend, *httptest.Server) {
+	t.Helper()
+	backend := &retainedBackend{data: data, digest: l.CheckpointDigest}
 	h, err := NewHandler(Config{Harness: l.Harness, Principal: testPrincipal, Authorizer: tokenAuthorizer(testToken), Placement: l.Placement, InstructionDigest: l.InstructionDigest, Allowances: l.Allowances, MaxDuration: time.Hour, MaxCheckpointBytes: testMax, Backend: backend})
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +269,7 @@ func wrappedFixture(t *testing.T, wrap func(http.Handler) http.Handler) (*Client
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Close)
-	return c, backend, s, l, data
+	return c, backend, s
 }
 
 func TestIgnoredSelectionCrossesTLSAndBindsReplay(t *testing.T) {

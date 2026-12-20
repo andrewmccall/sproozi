@@ -308,7 +308,7 @@ func (o *Owner) resumedExecution(r record, last session.Record, operation, choic
 		if input, err = o.config.Coordinator.Checkpoint(last.ID); err != nil {
 			return session.Record{}, err
 		}
-		if err = checkpoint.ValidateContinuity(input, first.Harness, first.InstructionDigest, o.config.MaxCheckpointBytes); err != nil {
+		if err = checkpoint.ValidateContinuity(input, first.Harness, o.config.MaxCheckpointBytes); err != nil {
 			return session.Record{}, &profile.Rejection{Code: profile.CodeUnsupported}
 		}
 		first.ThreadID, first.CheckpointDigest = last.ThreadID, last.Checkpoint.Metadata.SHA256

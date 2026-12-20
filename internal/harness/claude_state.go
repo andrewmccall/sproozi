@@ -165,11 +165,9 @@ func (s ClaudeState) Restore(home, workspace string, maxBytes int64) error {
 // FinalText is ClaudeFinalText.
 func (s ClaudeState) FinalText(maxBytes int64) (string, error) { return ClaudeFinalText(s, maxBytes) }
 
-// ValidateContinuity finds no evidence to compare: Claude Code's transcript
-// is no proof of approved instructions, so the trusted launch supplies them
-// fresh and holds them invariant (ADR 0011). checkpoint.ValidateContinuity
-// checks the digest's form.
-func (s ClaudeState) ValidateContinuity(string, int64) error { return nil }
+// ValidateContinuity has nothing more to check: the trusted launch supplies
+// the approved instructions fresh (ADR 0011).
+func (s ClaudeState) ValidateContinuity(int64) error { return nil }
 
 // RestoreClaudeState publishes the same transcript bytes at the destination's
 // exact native project path. Configuration and approved instructions are supplied

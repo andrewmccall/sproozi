@@ -35,19 +35,20 @@ const (
 )
 
 // journals holds each managed kind's conversation: the rows of a completed
-// turn, and those of one with a running tool.
-var journals = map[harness.NativeKind]func(dir, instructions string) (path, first, second string){
-	harness.NativeCodex: func(_, instructions string) (string, string, string) {
+// turn, and those of one with a running tool. Codex's began from an app, so it
+// lacks the approved instructions.
+var journals = map[harness.NativeKind]func(dir string) (path, first, second string){
+	harness.NativeCodex: func(_ string) (string, string, string) {
 		return "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + Thread + ".jsonl",
 			`{"type":"session_meta","payload":{"id":"` + Thread + `","cli_version":"0.178.0","cwd":"/workspace/session/workspace"}}
-{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"` + instructions + `"}]}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"An app's own instructions."}]}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"first"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"first","last_agent_message":"` + Answer + `"}}
 `, `{"type":"event_msg","payload":{"type":"task_started","turn_id":"second"}}
 {"type":"response_item","payload":{"type":"function_call","call_id":"running"}}
 `
 	},
-	harness.NativeClaude: func(dir, _ string) (string, string, string) {
+	harness.NativeClaude: func(dir string) (string, string, string) {
 		path, err := harness.ClaudeProjectPath(dir, Thread)
 		if err != nil {
 			panic(err)
@@ -62,7 +63,7 @@ var journals = map[harness.NativeKind]func(dir, instructions string) (path, firs
 			row("00000003", "user", `"second"`) +
 				row("00000004", "assistant", `[{"type":"tool_use","id":"running"}]`)
 	},
-	harness.NativeCopilot: func(string, string) (string, string, string) {
+	harness.NativeCopilot: func(string) (string, string, string) {
 		return "session-state/" + Thread + "/events.jsonl",
 			`{"type":"session.start","id":"1","data":{"sessionId":"` + Thread + `"}}
 {"type":"user.message","id":"2","data":{"content":"first"}}
@@ -106,8 +107,8 @@ type captured struct {
 	err  error
 }
 
-// New builds the sandbox of kind, whose instructions were approved.
-func New(t *testing.T, kind harness.NativeKind, instructions string) *Sandbox {
+// New builds the sandbox of kind.
+func New(t *testing.T, kind harness.NativeKind) *Sandbox {
 	t.Helper()
 	build, ok := journals[kind]
 	if !ok {
@@ -123,14 +124,14 @@ func New(t *testing.T, kind harness.NativeKind, instructions string) *Sandbox {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, first, second := build(s.Workspace, instructions)
+	path, first, second := build(s.Workspace)
 	s.Journal = filepath.Join(s.Home, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(s.Journal), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	s.path, s.completed, s.cut = path, first, second
 	s.Rewrite(t, first)
-	start, _ := starts.LoadOrStore(string(kind)+"\n"+instructions, sync.OnceValues(func() ([]byte, error) {
+	start, _ := starts.LoadOrStore(kind, sync.OnceValues(func() ([]byte, error) {
 		data, _, err := checkpoint.CaptureStopped(t.Context(), kind, s.Home, s.Workspace, Thread, nil, maxBytes)
 		return data, err
 	}))
@@ -162,7 +163,7 @@ func (s *Sandbox) Write(t *testing.T, text string) {
 	}
 }
 
-// starts holds the checkpoint of the first turn by harness and instructions,
+// starts holds the checkpoint of the first turn by harness,
 // repositories the workspace before it. Every sandbox begins with the same ones,
 // so each is made once for a test binary: they take most of a test's Git commands.
 var starts, repositories sync.Map
