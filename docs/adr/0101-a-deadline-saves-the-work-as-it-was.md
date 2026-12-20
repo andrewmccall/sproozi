@@ -157,7 +157,7 @@ write partial answers.
 
 Evidence: `TestEveryManagedHarnessIsSavedAtItsDeadline`,
 `TestAGracefulStopKeepsWhatItCan`, `TestAStopOfAnUnpromptedSessionKeepsItsFiles` and `TestADeadlineKeepsWhatItCan`, on
-both placements; `TestEveryManagedKindKeepsAnInterruptedTurn` for the format;
+both placements; `TestEveryHarnessSavesAConversationHoweverItWasLeft` for the format;
 and `TestStockClientsAreSavedAtTheirDeadline`, which kills the installed clients
 while idle, in a dialog, streaming, waiting, running a tool and running a "!"
 command, and resumes them.
@@ -174,7 +174,7 @@ a while and too long, and quits them with their own commands in the middle of a 
 sessions that nobody prompted, by a deadline, a quit and a `stop`.
 
 Implementation: [the rule](../../internal/session/kept.go),
-[capture](../../internal/checkpoint/artifact.go),
+[capture](../../internal/checkpoint/archive.go),
 [adapters](../../cmd/native-session/launch.go).
 References: [native control](../reference/native-control.md),
 [session commands](../reference/session-commands.md).

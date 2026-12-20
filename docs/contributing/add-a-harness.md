@@ -159,17 +159,14 @@ fails, naming the file to change, unless:
   Managed value;
 - every managed kind has its own native directory and a protocol and is
   accepted by `nativeconfig` (`TestManagedKindsAreWired`);
-- every managed kind's conversation state passes the checkpoint format with
-  its fixture: capture, inspect, restore, a capture of what restore
-  published, final text and continuity, its `Size` equal to its native
-  bytes, and an instruction-evidence flag tied to the fixture or a reason
-  for keeping none (`TestEveryManagedKindConformsToTheCheckpointFormat` in
-  `internal/checkpoint/conformance_test.go`, and
-  `TestEveryManagedKindHasACheckpointFormat`); a state type missing a method
+- every managed kind's chats are saved however they were left, through the helper
+  that saves them (`TestEveryHarnessSavesAConversationHoweverItWasLeft` in
+  `internal/checkpoint/capture_test.go`), and every chat is restored as it was
+  (`TestArchiveKeepsEveryChatAndNothingElse`); a state type missing a method
   fails to compile at its `CaptureState`;
 - every managed kind keeps its files and conversation at a deadline in the
   middle of a turn, marked as interrupted
-  (`TestEveryManagedKindKeepsAnInterruptedTurn` in `internal/checkpoint`,
+  (`TestEveryHarnessSavesAConversationHoweverItWasLeft` in `internal/checkpoint`,
   `TestEveryManagedHarnessIsSavedAtItsDeadline` in both placements and
   `TestEveryAdapterNamesTheOpenConversationAtADeadline` in
   `cmd/native-session`); `TestStockClientsAreSavedAtTheirDeadline`, run in the
@@ -223,15 +220,9 @@ fails, naming the file to change, unless:
   spellings and reserved variables, recorded for every kind; and the
   empty-kind wizard rows, whose agent question lists every managed harness.
   Any other change is an outcome the new harness altered for another;
-- a checkpoint's bytes and what reading it returns are unchanged:
-  `internal/checkpoint/testdata/checkpoint-outcomes.json` records, for each
-  fixture in `stateFixtures`, its encoded artifacts (in
-  `testdata/checkpoint-artifacts/`), capture, inspect, restore, final text
-  and continuity, against one committed workspace archive. A new managed
-  harness regenerates it with `SPROOZI_UPDATE_OUTCOMES=1`: expect its
-  fixture's rows and artifact files, a continuity row for its kind under
-  every fixture, and a changed `harness-other-managed` variant of the fixture
-  before it in registry order. No existing artifact file may change;
+- what earlier releases saved still opens: `TestReaderReadsWhatEarlierReleasesSaved`
+  reads the artifacts of v0.3.2 in `internal/checkpoint/testdata/`. They are never
+  regenerated;
 - the supervisor's wait texts (`cmd/native-session/testdata/waiting-outcomes.json`),
   each managed kind's rendered launch arguments
   (`cmd/native-session/testdata/launch-arguments.json`) and its lifecycle
@@ -390,18 +381,12 @@ which runs it on a terminal. Follow the steps in order; after each, the
      conversation with a running tool to `journals` in
      `internal/testutil/interrupted`; the tests of both placements, the format
      and the supervisor then run it.
-   - In [`internal/checkpoint/artifact.go`](../../internal/checkpoint/artifact.go),
-     add a field for the state to `nativeArtifact`, a case to `setState` and a
-     line to `state`. Never change an existing field: an artifact's bytes are
-     its identity in journals and receipts. Add a case for the field,
-     returning its native bytes, to `journalOf` in
-     `internal/checkpoint/outcomes_test.go`.
-   - Add a fixture state to `stateFixtures` in
-     `internal/checkpoint/outcomes_test.go`, and its final text, whether it
-     holds instruction evidence and, when it does not, why, to
-     `conversationContracts` in `internal/checkpoint/conformance_test.go`.
-     `TestEveryManagedKindConformsToTheCheckpointFormat` then runs the
-     fixture through capture, inspect, restore, final text and continuity.
+   - Say which files of its home hold its conversations, in
+     [`internal/harness/chats.go`](../../internal/harness/chats.go), and name them
+     as `Chats` in its registry entry. A saved session holds those files and
+     nothing else of the home, so leave out settings, sign-ins, hooks and
+     databases. Check with the stock client that it lists and continues every
+     conversation from those files alone.
 4. Give it a supervisor adapter, in its own file in `cmd/native-session`, as
    [`copilot.go`](../../cmd/native-session/copilot.go) is:
    - Add variables for its native home and `Executable`, read from the

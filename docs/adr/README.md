@@ -266,6 +266,7 @@ These numbers belong to records that are not on `main` yet. Do not use them.
 | 0055 | Release Please, proposed on an unmerged branch; superseded by ADR 0095, which chose merge commits and pull request titles over its squash merges. |
 | 0059 | Renovate proposes pin updates, proposed on an unmerged branch; superseded by ADR 0096, which starts from Renovate's recommended preset with conventional titles. |
 | 0098 | Remote control per session, on the branch `feat/sproozi-remote`. |
+| 0103 | A session keeps every chat, on the branch `feat/keep-every-chat`. |
 
 ## Removed
 

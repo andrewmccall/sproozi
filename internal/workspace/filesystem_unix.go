@@ -6,8 +6,6 @@ import (
 	"errors"
 	"os"
 	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
 func inspectFilesystemPath(_ string, info os.FileInfo) (uint64, bool, error) {
@@ -23,16 +21,3 @@ func capturedFileMode(info os.FileInfo, _ int64, _ bool) int64 {
 }
 
 func gitPlatformEnvironment() []string { return nil }
-
-// freeBytes is the room that this account has in dir.
-func freeBytes(dir string) (int64, error) {
-	var s unix.Statfs_t
-	if err := unix.Statfs(dir, &s); err != nil {
-		return 0, err
-	}
-	return int64(s.Bavail) * int64(s.Bsize), nil //nolint:unconvert // Their types differ between systems.
-}
-
-func isFull(err error) bool {
-	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
-}

@@ -48,7 +48,9 @@ func TestCoordinatorRunsFirstKubernetesVisitFromWorkspace(t *testing.T) {
 				t.Fatalf("recover: %+v %v", r, err)
 			}
 
-			e.turnless = test.turnless
+			if e.turnless = test.turnless; test.turnless {
+				e.savesNoChat(t, test.kind)
+			}
 			finalize := uuid.NewString()
 			r, err = coordinator.Finalize(t.Context(), l.ExecutionID, finalize)
 			if err != nil || r.Phase != session.PhaseIdle || r.Active != nil || len(r.Visits) != 1 {

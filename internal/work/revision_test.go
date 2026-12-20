@@ -45,7 +45,7 @@ func TestFreshNativeWorkStartsAtRecordedCommitAndKeepsSourceReceipt(t *testing.T
 		t.Fatal(err)
 	}
 	target := filepath.Join(testutil.PrivateDir(t), "checkout")
-	if target, err = savedsession.Restore(t.Context(), data, target, testLimit); err != nil {
+	if _, err = savedsession.Restore(t.Context(), data, target, testLimit); err != nil {
 		t.Fatal(err)
 	}
 	meta, err := checkpoint.Inspect(data, testLimit)

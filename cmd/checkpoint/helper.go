@@ -233,7 +233,8 @@ func finish() error {
 // prepare restores the saved session with that digest and retains an exact
 // acknowledgement in the helper's private filesystem. It cannot be supplied by the
 // native worker or the checkpoint.
-func prepare(ctx context.Context, from *checkpoint.Reader, kind harness.NativeKind, digest string, output io.Writer) error {
+func prepare(ctx context.Context, from *checkpoint.Reader, kind harness.NativeKind, digest string,
+	output io.Writer) error {
 	ack := checkpoint.Acknowledgement{Harness: kind, ThreadID: from.Summary.ThreadID, SHA256: digest}
 	return restoreOnce(ack, output, func() error { return from.Restore(ctx, kind, helperTarget, digest) })
 }

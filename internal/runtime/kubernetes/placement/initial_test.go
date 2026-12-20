@@ -186,6 +186,18 @@ func freshLaunch(t *testing.T, e *protocolExecutor, l session.Launch, checkpoint
 	return l
 }
 
+// savesNoChat makes the helper save a visit of kind in which no chat began.
+func (e *protocolExecutor) savesNoChat(t *testing.T, kind harness.NativeKind) {
+	t.Helper()
+	repo, err := savedsession.Restore(t.Context(), e.initial, filepath.Join(testutil.PrivateDir(t), "session"), fixtureMax)
+	if err == nil {
+		e.data, e.meta, err = savedsession.Capture(t.Context(), kind, testutil.PrivateDir(t), repo, "", nil, fixtureMax)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Prepare of a fresh launch registers the workspace, replays the same
 // incarnation without a second Run, and refuses a different workspace for
 // the same launch.
@@ -231,6 +243,7 @@ func TestTurnlessFirstVisitStopsWithoutConversation(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.turnless = true
+			e.savesNoChat(t, kind)
 			stopped, err := p.Stop(t.Context(), l, i)
 			if err != nil {
 				t.Fatal(err)

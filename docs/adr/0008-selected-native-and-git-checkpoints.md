@@ -135,9 +135,9 @@ remain move-coordinator and runtime obligations.
 
 Implementation: [native Codex state](../../internal/harness/codex_state.go),
 [native Claude state](../../internal/harness/claude_state.go),
-[aggregate checkpoints](../../internal/checkpoint/artifact.go),
+[aggregate checkpoints](../../internal/checkpoint/archive.go),
 [workspace capture](../../internal/workspace/workspace.go) and
-[workspace restore](../../internal/workspace/restore.go). Pair restoration uses
+[workspace restore](../../internal/workspace/publish.go). Pair restoration uses
 private staging and publishes neither component after a failed restore. Native
 adapter tests cover identity/version/path, supported records and incomplete state.
 `make verify-native-session` exercises actual

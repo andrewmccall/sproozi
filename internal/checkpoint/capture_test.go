@@ -42,7 +42,7 @@ func TestEveryHarnessSavesAConversationHoweverItWasLeft(t *testing.T) {
 				}
 				var none *session.Exit
 				s.CheckGraceful(t, state, session.Stopped{Checkpoint: saved.Data, CheckpointDigest: saved.SHA256,
-					ThreadID: saved.Metadata.ThreadID, Exit: none.Kept(session.Launch{}, session.KeptCapture, "", saved.Summary.Open)})
+					ThreadID: saved.ThreadID, Exit: none.Kept(session.Launch{}, session.KeptCapture, "", saved.Summary.Open)})
 				visit.Proven = true
 				saved, err = helperOf(t, s).Capture(visit, limit)
 				if i == 0 {

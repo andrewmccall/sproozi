@@ -332,7 +332,7 @@ gains a setting to ignore `GH_TOKEN` and `gh`.
 Open question, undecided: the checkpoint code treats Copilot's journal as
 carrying no evidence of the approved instructions
 (`CopilotState.ValidateContinuity` compares none, and `conversationContracts`
-in `internal/checkpoint/conformance_test.go` says why), yet this record says
+in `internal/checkpoint/capture_test.go` says why), yet this record says
 Copilot adds `copilot-instructions.md` to its system prompt, and the journal
 records the system message at the first turn. Does that message carry the
 approved instructions, so that the "no instruction evidence" rule is wrong? The

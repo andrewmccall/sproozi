@@ -610,11 +610,10 @@ For rule 7:
   [exit watcher](../../internal/session/home/exits.go),
   [left-out entries](../../internal/workspace/omitted.go),
   [workspace capture](../../internal/workspace/workspace.go),
-  [checkpoint capture](../../internal/checkpoint/artifact.go),
+  [checkpoint capture](../../internal/checkpoint/archive.go),
   [session output](../../cmd/sproozi/output.go)
 - Tests: `internal/session/kept_test.go`, `internal/runtime/docker/kept_test.go`,
-  `cmd/checkpoint/capture_result_test.go`,
-  `cmd/checkpoint/capture_omitted_test.go`,
+  `internal/checkpoint/capture_test.go`,
   `internal/workspace/omitted_unix_test.go`,
   `internal/session/home/omitted_test.go`,
   `cmd/sproozi/omitted_test.go`,

@@ -137,6 +137,7 @@ func TestExitedFirstVisitWithoutConversationStopsTurnless(t *testing.T) {
 	p, kube, e, l, data := setup(t)
 	l.ThreadID, l.CheckpointDigest = "", ""
 	e.initial = initialWorkspace(t, data)
+	e.savesNoChat(t, l.Harness)
 	i := activeVisit(t, p, l, e.initial)
 	endNative(t, p, kube, l, 0)
 	e.logs = []byte(harness.NativeExitReportPrefix + `{"code":0,"cause":"exited"}` + "\n")
