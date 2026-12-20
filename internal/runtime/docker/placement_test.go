@@ -1020,8 +1020,8 @@ func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
 }
 
 // A first visit whose supervisor reports it turnless stops promptly: usage is
-// sealed without a bound thread and nothing is captured, because the
-// execution keeps the workspace the visit started from.
+// sealed without a bound thread and only its files are captured. This fake's
+// files can't be, so the visit says that they are lost.
 func TestTurnlessFirstVisitStopsWithoutThreadOrCheckpoint(t *testing.T) {
 	t.Parallel()
 	data := fixtureArtifact(t)
@@ -1056,9 +1056,12 @@ func TestTurnlessFirstVisitStopsWithoutThreadOrCheckpoint(t *testing.T) {
 		stopped.CheckpointDigest != "" || !stopped.ActualStopped {
 		t.Fatalf("turnless stop: %+v", stopped)
 	}
+	if !stopped.Exit.Stopped() || stopped.Exit.Lost != session.LostAll {
+		t.Fatalf("turnless stop says %+v of the files it could not save", stopped.Exit)
+	}
 	for _, call := range f.calls {
-		if strings.Contains(call, " capture-") {
-			t.Fatal("turnless stop captured a checkpoint")
+		if strings.Contains(call, " capture-") && !strings.Contains(call, " "+captureFilesCommand) {
+			t.Fatalf("turnless stop captured a conversation: %s", call)
 		}
 	}
 	if replay, err := p.Stop(t.Context(), l, inc); err != nil || replay.Receipt == nil || replay.ThreadID != "" {

@@ -31,7 +31,7 @@ type retained struct {
 	Reference       registry.Reference `json:"reference"`
 	OutputDigest    string             `json:"outputDigest,omitempty"`
 	// FilesDigest names the workspace a first visit with no conversation to
-	// keep left at its deadline.
+	// keep left.
 	FilesDigest string `json:"filesDigest,omitempty"`
 	NativeQuiet bool   `json:"nativeQuiet,omitempty"`
 	// Turnless records that the supervisor quiesced a first visit with no

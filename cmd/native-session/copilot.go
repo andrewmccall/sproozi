@@ -438,6 +438,8 @@ func (s *server) copilotWaiting() string {
 }
 
 // copilotOpenSession is the open session, or none when no session has a journal.
+// Copilot keeps more than sessions in their directory, such as its
+// .session-operation-locks.
 func (s *server) copilotOpenSession() (thread string, known bool) {
 	id := s.copilotSession()
 	if _, err := copilotJournalWritten(id); err == nil {
@@ -448,6 +450,9 @@ func (s *server) copilotOpenSession() (thread string, known bool) {
 		return "", errors.Is(err, os.ErrNotExist)
 	}
 	for _, entry := range entries {
+		if _, err = harness.CopilotEventsPath(entry.Name()); err != nil {
+			continue
+		}
 		if _, err = copilotJournalWritten(entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", false
 		}

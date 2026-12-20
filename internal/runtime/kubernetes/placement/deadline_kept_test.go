@@ -122,6 +122,26 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 	}
 }
 
+// A stop of a session that nobody prompted has no conversation to keep, but
+// keeps the files that were changed in it, as on Docker.
+func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
+	t.Parallel()
+	for _, state := range interrupted.UnpromptedStates {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			s := interrupted.New(t, harness.NativeCodex, fixtureInstruction)
+			s.LeaveUnprompted(t, state)
+			p, _, l, i := reachDeadline(t, s, true, -30*time.Minute, "")
+			endNativeContainer(t, p, l)
+			stopped, err := p.Stop(t.Context(), l, i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.CheckUnprompted(t, state, stopped)
+		})
+	}
+}
+
 // However an interactive visit ended, its stop finishes, what it kept agrees
 // with itself, and the session says what it lost. The clock here is the
 // machine's: past the deadline, before it within the skew allowed, and well

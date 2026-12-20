@@ -20,7 +20,11 @@ continues both. Other sessions reach their deadline:
 - with the service stopped until the helper has ended: the session is stopped,
   says its work is lost and can be resumed from what it started from.
 
-No provider is called after a deadline. It takes about 20 minutes, 5 of them
+Nobody prompts three more sessions of each client, which end at a deadline, by the
+client's own quit command and by `sproozi stop`: the file changed in them is
+saved, nothing is said to be lost, and `resume` has it in a new conversation.
+
+No provider is called after a deadline. It takes about 25 minutes, 5 of them
 the time the helper is held for, and spends no provider credit. Pass --image with
 a local sha256 content ID to skip the image build. With --harness or --skip-lost
 the result is "subset passed", never "passed". The report is written to
@@ -54,7 +58,11 @@ FILE = "/workspace/session/workspace/deadline.txt"
 HELD = 300
 # How long each session may run: enough to start it and drive its turns.
 SECONDS = 150
-CASES = ("quit", "idle", "tool", "retry", "down", "lost")
+CASES = ("quit", "idle", "tool", "retry", "down", "lost", "blank", "blankquit", "blankstop")
+# The cases that nobody prompts.
+BLANK = ("blank", "blankquit", "blankstop")
+# The cases that end before their deadline.
+EARLY = ("quit", "blankquit", "blankstop")
 # The cases that end in the middle of a turn.
 CUT = ("quit", "tool")
 # A prompt names its session's case and its turn: FIXTURE-idle-ONE.
@@ -234,10 +242,11 @@ class Installation:
 
     def turn(self, session, kind, prompt, answered=True, leave=None):
         """Submits prompt in the attached stock client and waits for its answer,
-        or for its tool to have started. leave quits the client afterwards."""
+        or for its tool to have started. Without a prompt it submits nothing. leave
+        quits the client afterwards."""
         environment = {**self.env, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
         command = [str(self.bin / "sproozi"), "attach", session["id"], "--root", str(self.root)]
-        terminal = self.tui.Supervisor(command, self.work, environment, f"{kind}-{prompt}", self.work)
+        terminal = self.tui.Supervisor(command, self.work, environment, f"{kind}-{prompt or session['id']}", self.work)
         try:
             connection = terminal.connect()
             if not terminal.wait_text(READY[kind], 90):
@@ -248,10 +257,11 @@ class Installation:
                 time.sleep(1)
                 return size == len(terminal.data)
             until("a quiet terminal", quiet, 60, 0)
-            self.tui.submit(connection, prompt)
-            if not answered:
+            if prompt:
+                self.tui.submit(connection, prompt)
+            if prompt and not answered:
                 until("the running tool", lambda: "half-done" in self.inside(session, f"cat {FILE}"), 60)
-            elif not terminal.wait_text("ANSWER-" + prompt, 90):
+            elif prompt and not terminal.wait_text("ANSWER-" + prompt, 90):
                 raise RuntimeError(f"no answer: {self.tui.clean_terminal(bytes(terminal.data))[-800:]}")
             if leave:
                 for key in leave:
@@ -272,8 +282,13 @@ class Installation:
             subprocess.run(["git", *command], cwd=repository, check=True)
         session = self.sproozi("run", str(repository), "--harness", kind, "--max-duration", f"{seconds}s", "--detach")
         session = until("an active session", lambda: (lambda s: s["phase"] == "active" and s)(self.status(session["id"])), 60)
-        self.turn(session, kind, f"FIXTURE-{case}-ONE")
+        if case not in BLANK:
+            self.turn(session, kind, f"FIXTURE-{case}-ONE")
         self.inside(session, f"echo work-of-{case} >> {FILE}")
+        if case in BLANK:
+            self.turn(session, kind, None, leave=QUIT[kind] if case == "blankquit" else None)
+        if case == "blankstop":
+            self.sproozi("stop", session["id"])
         if case in CUT:
             self.turn(session, kind, f"FIXTURE-{case}-TOOL", answered=False, leave=QUIT[kind] if case == "quit" else None)
         if left(session) <= 0:
@@ -334,12 +349,14 @@ def checked(install, kind, case, session, stopped):
     after = install.resumed(kind, case, stopped)
     lost = case == "lost"
     wrote = "" if lost else f"work-of-{case}\n" + ("half-done\n" if case in CUT else "")
-    facts.update(files=after["file"] == wrote, conversation=after["firstTurn"] != lost, resumeStops=after["stoppedAgain"])
+    facts.update(files=after["file"] == wrote, conversation=after["firstTurn"] == (not lost and case not in BLANK), resumeStops=after["stoppedAgain"])
     if lost:
         facts["saysLost"] = "is lost" in exit_.get("output", "")
     else:
-        facts.update(retained=stopped["phase"] == "retained", atDeadline=bool(exit_.get("deadline")) == (case != "quit"), nothingLost=not exit_.get("lost"),
+        facts.update(retained=stopped["phase"] == "retained", atDeadline=bool(exit_.get("deadline")) == (case not in EARLY), nothingLost=not exit_.get("lost"),
                      cutTurn=after["cutTurn"] == (case in CUT))
+        if case in BLANK:
+            facts["noConversation"] = not checkpoint
         # Codex ends its turn itself when it is quit.
         if (kind, case) != ("codex", "quit"):
             facts["interrupted"] = bool(checkpoint.get("interrupted")) == (case in CUT)
@@ -385,7 +402,9 @@ def prove(install, skip_lost):
     with ThreadPoolExecutor(max_workers=3) as pool:
         # The service runs: its exit sweep saves each session.
         finish(pool, together(pool, ["quit"], 10 * SECONDS), 120)
+        finish(pool, together(pool, ["blankquit", "blankstop"], 10 * SECONDS), 120)
         finish(pool, together(pool, ["idle", "tool"], SECONDS), 120)
+        finish(pool, together(pool, ["blank"], SECONDS), 120)
         sessions = together(pool, ["retry"], SECONDS)
         failed_once(install, sessions)
         finish(pool, sessions, 120)
