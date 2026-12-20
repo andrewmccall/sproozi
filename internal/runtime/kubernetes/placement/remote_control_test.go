@@ -2,12 +2,14 @@ package placement
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -161,5 +163,42 @@ func TestASandboxThatDoesNotAnswerDelaysNoCancellation(t *testing.T) {
 	}
 	if err != nil || remoteIsOn(t, p, l) {
 		t.Fatal(err)
+	}
+}
+
+// As on Docker, a session under remote control is saved at its deadline and when
+// its person quits the agent, and its registration then has it off.
+func TestARemoteControlledSessionIsSavedWhenItsAgentEnds(t *testing.T) {
+	t.Parallel()
+	on := map[harness.NativeKind]*harness.RemoteStatus{
+		harness.NativeClaude: {State: harness.RemoteOn, Link: "https://claude.ai/code/session_Fixture"},
+		harness.NativeCodex:  {State: harness.RemoteOn},
+	}
+	for _, kind := range harness.ManagedKinds() {
+		if harness.RemoteControlled(kind) == nil {
+			continue
+		}
+		for _, atDeadline := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/deadline=%v", kind, atDeadline), func(t *testing.T) {
+				t.Parallel()
+				past, report := time.Second, deadlineReport
+				if !atDeadline {
+					past, report = -30*time.Minute, `{"code":0,"cause":"exited","thread":"`+interrupted.Thread+`"}`
+				}
+				p, _, l, i := reachEnd(t, interrupted.New(t, kind, fixtureInstruction), false, past, report, on[kind])
+				if !remoteIsOn(t, p, l) {
+					t.Fatal("not switched on")
+				}
+				if exited, err := p.Exited(t.Context(), l, i); err != nil || !exited {
+					t.Fatalf("exited %v, %v", exited, err)
+				}
+				stopped, err := p.Stop(t.Context(), l, i)
+				if err != nil || stopped.Exit == nil || stopped.Exit.Lost != "" || stopped.Exit.Deadline != atDeadline ||
+					remoteIsOn(t, p, l) {
+					t.Fatalf("exit %+v, on %v, %v", stopped.Exit, remoteIsOn(t, p, l), err)
+				}
+				interrupted.CheckCheckpoint(t, stopped.Checkpoint, "after", true)
+			})
+		}
 	}
 }

@@ -159,7 +159,8 @@ entry.
   that Claude Code writes.
 - A prompt from your phone is an ordinary turn. `sproozi stop` waits for it.
 - Nobody needs to be attached. The session runs until you stop it, the agent
-  exits or its deadline passes.
+  exits or its deadline passes. Its work is then saved as usual, and remote
+  control is off.
 
 ## What the agent can do
 

@@ -105,11 +105,11 @@ word remote for it. The constraints are:
   visit's lock and then asks the supervisor without it, for at most 20 seconds.
   A stop, a cancellation and the deadline go through meanwhile, and `--off` ends
   a request to switch on that still waits.
-- **A person can see an open door.** The session's journal says that remote
 - **Off wins.** Switching it off ends every request to switch on that came before.
   A command that waits for the agent asks once to switch it on and then only asks
   whether it is on, which never switches on what someone switched off since. The
   command then ends and says so.
+- **A person can see an open door.** The session's journal says that remote
   control is on before the gateway serves it, and until the gateway is known to
   refuse it. `sproozi status` and `sproozi ls` show that.
 - **An older part is sent nothing that it would refuse.** Parts of v0.3.2 refuse
@@ -192,7 +192,9 @@ word remote for it. The constraints are:
   times out, remote control stays off.
 - **A resumed or moved session starts with it off.** The new visit is a new
   grant, perhaps on a machine whose administrator doesn't offer it. `resume
-  --remote` or `sproozi remote ID` switches it on again.
+  --remote` or `sproozi remote ID` switches it on again. The same holds for a
+  session that its deadline or its person ended: its work is saved as for any
+  other ([ADR 0101](0101-a-deadline-saves-the-work-as-it-was.md)).
 - **A resumed conversation continues its remote session.** The vendor's list
   keeps one entry. Claude Code saves its remote session and account with the
   conversation. It asks the vendor to open that session again when the same

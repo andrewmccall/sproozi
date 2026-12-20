@@ -39,6 +39,13 @@ func stopAt(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration
 // machine's speed.
 func reachDeadline(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration, report string) (p *Placement, e *protocolExecutor, l session.Launch, i session.Incarnation) {
 	t.Helper()
+	return reachEnd(t, s, first, past, report, nil)
+}
+
+// reachEnd is reachDeadline for a visit that, with remote, has that remote
+// control switched on before it ends.
+func reachEnd(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration, report string, remote *harness.RemoteStatus) (p *Placement, e *protocolExecutor, l session.Launch, i session.Incarnation) {
+	t.Helper()
 	var kube *admissionClient
 	setUp := func(ahead time.Duration) (time.Time, error) {
 		p, kube, e, l, _ = setupKind(t, s.Kind)
@@ -53,10 +60,16 @@ func reachDeadline(t *testing.T, s *interrupted.Sandbox, first bool, past time.D
 			l = freshLaunch(t, e, l, s.Start, "")
 			input = e.initial
 		}
+		if remote != nil {
+			p.config.RemoteControl, l.RemoteName, e.remote = true, "repository 0a7c5e1e", remote
+		}
 		if i, err = p.Prepare(t.Context(), l, input); err != nil {
 			return l.Deadline, err
 		}
-		return l.Deadline, p.Activate(t.Context(), l, i)
+		if err = p.Activate(t.Context(), l, i); err == nil && remote != nil {
+			_, err = p.Remote(t.Context(), l, i, true)
+		}
+		return l.Deadline, err
 	}
 	if past >= 0 {
 		passDeadline(t, time.Second, setUp)

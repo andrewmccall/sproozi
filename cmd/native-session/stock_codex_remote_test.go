@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -665,6 +666,8 @@ func TestStockCodexQuitDuringAPhonesTurn(t *testing.T) {
 	thread := v.prompt(t, "SLOW_PHONE_TWO")
 	waited := time.Now()
 	typed := visit.s.native.Offset()
+	var reports bytes.Buffer
+	visit.s.reports = &reports
 	visit.press("/quit")
 	if !testutil.Eventually(10*time.Second, func() bool {
 		return strings.Contains(harness.StripTerminalControl(string(visit.s.native.Since(typed))), "/quit")
@@ -686,6 +689,50 @@ func TestStockCodexQuitDuringAPhonesTurn(t *testing.T) {
 	}
 	if state, err := harness.CaptureCodexState(visit.home, thread, 8<<20); err != nil {
 		t.Fatalf("the conversation is lost: %+v %v", state.ThreadID, err)
+	}
+	if r, ok := harness.ParseNativeExitReport(reports.Bytes()); !ok || r.Thread != thread || r.Open != "" ||
+		r.Cause != harness.NativeExitSelf {
+		t.Fatalf("reported %+v, want the conversation %q", r, thread)
+	}
+}
+
+// The deadline ends the terminal and the app server while the phone's turn
+// runs. The report names the conversation, which is saved with the cut turn.
+func TestStockCodexDeadlineDuringAPhonesTurn(t *testing.T) {
+	v, store := newCodexVendor(), testutil.PrivateDir(t)
+	write(t, filepath.Join(store, "auth.json"), codexSignInFile())
+	v.on.Store(true)
+	visit := codexRemoteVisit(t, v, store, nil, true)
+	expectPairing(t, switchOn(t, visit.s))
+	visit.submit(t, "TERMINAL_ONE")
+	visit.awaitTurns(t, "completed")
+	thread := v.prompt(t, "SLOW_PHONE_TWO")
+	codex, err := harness.Managed(harness.NativeCodex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := func() bool {
+		state, err := codex.CaptureState(visit.home, workspace, thread, harness.AnyTurn, 8<<20)
+		return err == nil && state.Interrupted() != ""
+	}
+	if !testutil.Eventually(20*time.Second, running) {
+		t.Fatal("the phone's turn did not begin")
+	}
+	var reports bytes.Buffer
+	visit.s.reports = &reports
+	if !visit.s.expire() {
+		t.Fatal("the deadline was not raised")
+	}
+	<-visit.s.done
+	if !gone(visit.s.companion) {
+		t.Fatal("the app server outlived the visit")
+	}
+	r, ok := harness.ParseNativeExitReport(reports.Bytes())
+	if !ok || r.Thread != thread || r.Open != "" || r.Cause != harness.NativeExitDeadline {
+		t.Fatalf("reported %+v, want the conversation %q", r, thread)
+	}
+	if state := capture(t, visit.s, visit.home, thread, harness.AnyTurn); state.Interrupted() == "" {
+		t.Fatal("the saved conversation doesn't have the cut turn")
 	}
 }
 

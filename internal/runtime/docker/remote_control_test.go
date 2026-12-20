@@ -10,6 +10,8 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
+	"github.com/google/uuid"
 )
 
 // remoteFixture is an active first Claude Code visit with its own sign-in.
@@ -187,6 +189,85 @@ func TestAnAgentImageFromBeforeRemoteControlRunsTheSession(t *testing.T) {
 		status, err := p.Remote(t.Context(), l, i, true)
 		if err != nil || status != harness.RemoteUnoffered(harness.RemoteReasonImage) || a.remote {
 			t.Fatalf("%s: %+v, gateway %v, %v", kind, status, a.remote, err)
+		}
+	}
+}
+
+// A session under remote control is saved at its deadline and when its person
+// quits the agent, in the middle of a turn too. The gateway and the journal then
+// have remote control off, and nobody who waits for it switches it on again.
+func TestARemoteControlledSessionIsSavedWhenItsAgentEnds(t *testing.T) {
+	t.Parallel()
+	on := map[harness.NativeKind]harness.RemoteStatus{
+		harness.NativeClaude: {State: harness.RemoteOn, Link: "https://claude.ai/code/session_Fixture"},
+		harness.NativeCodex:  {State: harness.RemoteOn},
+	}
+	for _, kind := range harness.ManagedKinds() {
+		if harness.RemoteControlled(kind) == nil {
+			continue
+		}
+		for end, report := range map[string]string{"deadline": deadlineReport,
+			"quit": `{"code":0,"cause":"exited","thread":"` + interrupted.Thread + `"}`} {
+			t.Run(string(kind)+"/"+end, func(t *testing.T) {
+				t.Parallel()
+				s := interrupted.New(t, kind, fixtureInstructions)
+				f := newFakeDocker()
+				status := on[kind]
+				f.helper, f.remote = sandboxHelper(t, s), &status
+				a, cfg := &fakeAuthority{engine: f}, fixtureConfig()
+				cfg.Harness, cfg.SignIn = kind, true
+				p := openFixtureWith(t, testutil.PrivateDir(t), f, a, cfg)
+				l := fixtureLaunch(t, fixtureArtifact(t))
+				l.Harness, l.InstructionDigest, l.RemoteName = kind, cfg.InstructionDigest, "repository 0a7c5e1e"
+				l.ThreadID, l.CheckpointDigest = interrupted.Thread, sha(string(s.Start))
+				clock, past := deadlineClock(l)
+				p.now = clock
+				c, err := session.Open(testutil.PrivateDir(t), map[string]session.Placement{l.Placement: p}, 8<<20,
+					session.WithClock(clock))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = c.Close() })
+				if _, err = c.Create(l, s.Start, ""); err != nil {
+					t.Fatal(err)
+				}
+				r, err := c.Recover(t.Context(), l.ExecutionID)
+				if err != nil || r.Phase != session.PhaseActive {
+					t.Fatalf("start: %s %v", r.Phase, err)
+				}
+				active := *r.Active
+				if _, err = c.SwitchRemote(t.Context(), p, active.Launch, active.Incarnation, session.RemoteSwitchOn); err != nil {
+					t.Fatal(err)
+				}
+				if r, err = c.Inspect(l.ExecutionID); err != nil || !r.RemoteOn() || !a.remote {
+					t.Fatalf("on: shown %v, gateway %v, %v", r.RemoteOn(), a.remote, err)
+				}
+
+				agent := f.containers[active.Incarnation.ResourceUID]
+				agent.State.Running, agent.State.Pid, agent.State.Status = false, 0, exitedStatus
+				agent.logs = []byte(harness.NativeExitReportPrefix + report + "\n")
+				if end == "deadline" {
+					past()
+				}
+				if exited, err := p.Exited(t.Context(), active.Launch, active.Incarnation); err != nil || !exited {
+					t.Fatalf("exited %v, %v", exited, err)
+				}
+				if r, err = c.Finalize(t.Context(), l.ExecutionID, uuid.NewString()); err != nil || r.RemoteOn() || a.remote {
+					t.Fatalf("ended: shown %v, gateway %v, %v", r.RemoteOn(), a.remote, err)
+				}
+				exit := r.Visits[len(r.Visits)-1].Exit
+				if exit == nil || exit.Lost != "" || exit.Deadline != (end == "deadline") {
+					t.Fatalf("exit %+v", exit)
+				}
+				saved, err := c.CheckpointCopy(r.Checkpoint.Metadata.SHA256)
+				if err != nil {
+					t.Fatal(err)
+				}
+				interrupted.CheckCheckpoint(t, saved, "after", true)
+				if _, err = c.SwitchRemote(t.Context(), p, active.Launch, active.Incarnation, session.RemoteWait); a.remote {
+					t.Fatalf("waiting for it opened the gateway: %v", err)
+				}
+			})
 		}
 	}
 }

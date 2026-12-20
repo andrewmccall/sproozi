@@ -40,19 +40,7 @@ func newDeadlineVisit(t *testing.T, kind harness.NativeKind, first bool, report 
 func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report string) deadlineVisit {
 	t.Helper()
 	v, kind := deadlineVisit{f: newFakeDocker(), s: s, log: &bytes.Buffer{}}, s.Kind
-	v.f.helper = func(ctx context.Context, args []string) ([]byte, error) {
-		data, err := v.s.Capture(ctx, args)
-		if errors.Is(err, interrupted.ErrOlder) {
-			return nil, exitCoded(1)
-		}
-		if err != nil {
-			if !errors.Is(err, checkpoint.ErrStateRefused) {
-				t.Logf("the capture failed: %v", err)
-			}
-			return nil, exitCoded(checkpoint.CaptureExitCode(err))
-		}
-		return data, nil
-	}
+	v.f.helper = sandboxHelper(t, s)
 	cfg := fixtureConfig()
 	cfg.Harness = kind
 	v.p = openFixtureWith(t, testutil.PrivateDir(t), v.f, &fakeAuthority{engine: v.f}, cfg)
@@ -81,6 +69,23 @@ func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report
 		c.logs, c.State.ExitCode = nil, 137
 	}
 	return v
+}
+
+// sandboxHelper answers a checkpoint helper's captures from s.
+func sandboxHelper(t *testing.T, s *interrupted.Sandbox) func(context.Context, []string) ([]byte, error) {
+	return func(ctx context.Context, args []string) ([]byte, error) {
+		data, err := s.Capture(ctx, args)
+		if errors.Is(err, interrupted.ErrOlder) {
+			return nil, exitCoded(1)
+		}
+		if err != nil {
+			if !errors.Is(err, checkpoint.ErrStateRefused) {
+				t.Logf("the capture failed: %v", err)
+			}
+			return nil, exitCoded(checkpoint.CaptureExitCode(err))
+		}
+		return data, nil
+	}
 }
 
 func (v deadlineVisit) stop(t *testing.T) session.Stopped {
