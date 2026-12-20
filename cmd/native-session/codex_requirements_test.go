@@ -82,17 +82,20 @@ func TestCodexLaunchSuppliesTheInstructions(t *testing.T) {
 	}
 }
 
+// waitsForCodexRow is what a stop says while a conversation's file has a row
+// without its end.
+const waitsForCodexRow = "Codex, whose conversation files have an incomplete line"
+
 // A stop that can't go on says why, also where nothing but a cancel ends it.
 func TestCodexStopSaysTheTrueReason(t *testing.T) {
 	const call = `{"type":"response_item","payload":{"type":"function_call","call_id":"one"}}` + "\n"
 	whole := journal("")
 	last := strings.LastIndexByte(strings.TrimSuffix(whole, "\n"), '\n') + 1
-	const incomplete = "Codex, whose conversation files have an incomplete line"
 	for name, tc := range map[string]struct{ rows, other, want string }{
 		"a call without its result":      {whole[:last] + call + whole[last:], "", "a Codex tool call to record its result"},
-		"a last row cut short":           {whole + `{"type":"event_msg","payl`, "", incomplete},
-		"a last row without its newline": {strings.TrimSuffix(whole, "\n"), "", incomplete},
-		"another chat's first row cut":   {whole, `{"type":"session_me`, incomplete},
+		"a last row cut short":           {whole + `{"type":"event_msg","payl`, "", waitsForCodexRow},
+		"a last row without its newline": {strings.TrimSuffix(whole, "\n"), "", waitsForCodexRow},
+		"another chat's first row cut":   {whole, `{"type":"session_me`, waitsForCodexRow},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home, _, _ := recordedHomes(t)
