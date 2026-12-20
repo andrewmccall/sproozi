@@ -2,6 +2,7 @@ package model_test
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -245,3 +246,61 @@ func TestRemoteControlStreamKeepsThePolicysDeadline(t *testing.T) {
 		t.Fatalf("the stream lasted %s", waited)
 	}
 }
+
+// The audit log says why a request ended before its answer. The agent giving
+// up on a slow vendor isn't remote control being switched off.
+func TestRemoteControlRecordsWhyARequestEnded(t *testing.T) {
+	const gaveUp, off = "the agent gave up on this request or its connection ended", "remote control was switched off"
+	for _, c := range []struct {
+		name, reason, outcome, not string
+		leaves                     bool
+	}{
+		{"the agent gives up", gaveUp, `"outcome":"cancelled"`, off, true},
+		{"switched off", off, `"outcome":"refused_policy"`, gaveUp, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			var on atomic.Bool
+			on.Store(true)
+			upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				if c.leaves {
+					leave()
+				} else {
+					on.Store(false)
+				}
+				<-r.Context().Done()
+			}))
+			defer upstream.Close()
+			recorded := make(chan string, 1)
+			server := remoteGateway(t, func() model.RemoteAccess {
+				if on.Load() {
+					return model.RemoteOn
+				}
+				return model.RemoteOffered
+			}, modelauth.Workload{}, upstream.URL, writerFunc(func(p []byte) (int, error) {
+				recorded <- string(p)
+				return len(p), nil
+			}))
+			r, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+remoteSession, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response, err := http.DefaultClient.Do(r); err == nil {
+				_ = response.Body.Close()
+			}
+			select {
+			case line := <-recorded:
+				if !strings.Contains(line, c.reason) || !strings.Contains(line, c.outcome) || strings.Contains(line, c.not) {
+					t.Fatalf("recorded %s", line)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("nothing was recorded")
+			}
+		})
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

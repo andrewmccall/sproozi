@@ -99,8 +99,9 @@ func accountGateway(t *testing.T, access func() model.RemoteAccess, account func
 		Handler:   model.HandlerConfig{HTTPClient: http.DefaultClient, AuditLogger: audit.NewLogger(logs)},
 		Upstreams: map[string]string{model.AnthropicAuthority: upstream}}
 	if access != nil {
-		config.Remote = func(_ context.Context, grant *gateway.ExecutionGrant) model.RemoteAccess {
-			if grant.Execution.UID != testExecutionGrant().Execution.UID {
+		config.Remote = func(ctx context.Context, grant *gateway.ExecutionGrant) model.RemoteAccess {
+			// A cluster's gateway reads it live, which fails once ctx has ended.
+			if ctx.Err() != nil || grant.Execution.UID != testExecutionGrant().Execution.UID {
 				return model.RemoteNone
 			}
 			return access()
