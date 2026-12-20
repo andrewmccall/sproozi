@@ -105,7 +105,12 @@ record without Docker. A removal failure leaves the recorded stop intact. The
 local service retries it with `ReleaseStopped` when it starts and every five
 minutes, so removal does not wait for another `Stop` or `Abort` that may never
 come ([ADR 0020](../../../docs/adr/0020-docker-placement-removes-stopped-visits.md)). A visit whose usage is
-still unknown keeps its containers until an `Abort` retry seals it. See
+still unknown keeps its containers until an `Abort` retry seals it.
+
+`Prune` then deletes the visit's record, its input and what its stop kept, once
+the execution's journal is done with the visit. A damaged record stays with its
+files and is named in the service log. `RoomFor` lets home refuse a start before
+it creates an execution. See
 [ADR 0020](../../../docs/adr/0020-docker-placement-removes-stopped-visits.md).
 
 Targeted behavior tests run with:

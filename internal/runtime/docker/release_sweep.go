@@ -41,7 +41,7 @@ func (p *Placement) ReleaseStopped(ctx context.Context) (int, error) {
 		if !entry.Type().IsRegular() || !recordFile.MatchString(entry.Name()) {
 			continue
 		}
-		done, err := p.releaseRecord(ctx, strings.TrimSuffix(entry.Name(), ".json"))
+		done, err := p.releaseRecord(ctx, strings.TrimSuffix(entry.Name(), recordSuffix))
 		if done {
 			released++
 		}
@@ -53,7 +53,7 @@ func (p *Placement) ReleaseStopped(ctx context.Context) (int, error) {
 }
 
 func (p *Placement) releaseRecord(ctx context.Context, key string) (bool, error) {
-	data, err := p.read(key+".json", maxRecordBytes)
+	data, err := p.read(key+recordSuffix, maxRecordBytes)
 	if err != nil {
 		return false, err
 	}

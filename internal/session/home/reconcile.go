@@ -54,7 +54,7 @@ func (s *Service) releaseOrphans(ctx context.Context, r localSession) error {
 			// A journal this release cannot read, such as one a newer
 			// release wrote, cannot be shown to belong to r. Refusing would
 			// let it block every session's rm, so it is logged and kept.
-			path := filepath.Join(s.config.Directory, "journal", id+".json")
+			path := filepath.Join(s.config.Directory, journalDirectory, id+".json")
 			s.noteProblem(journalProblem+id, err, "Failed to read execution "+id+"'s journal "+path+
 				", so kept it: %v\n", "")
 			continue
@@ -81,7 +81,7 @@ func (s *Service) releaseOrphans(ctx context.Context, r localSession) error {
 		if !session.Removable(execution) {
 			continue
 		}
-		if err = s.coordinator.Remove([]string{id}, s.catalogTexts); err != nil {
+		if err = s.coordinator.RemoveJournals([]string{id}, func() error { return nil }); err != nil {
 			errs = append(errs, err)
 		}
 	}

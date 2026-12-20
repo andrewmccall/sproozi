@@ -41,6 +41,12 @@ type ServiceStatus struct {
 	// Proxy is the running service's outgoing proxy, by scheme, host and
 	// port only, from the environment of the command that started it.
 	Proxy string `json:"proxy,omitempty"`
+	// CleanupHeld names the files that keep the running service from deleting
+	// what no session needs, and why.
+	CleanupHeld string `json:"cleanupHeld,omitempty"`
+	// StillRunning lists the sessions that can't be used but whose containers run
+	// on after the service stopped.
+	StillRunning []string `json:"stillRunning,omitempty"`
 	// sessions is the running service's session listing.
 	sessions []home.Status
 }
@@ -67,7 +73,7 @@ func ServiceState(ctx context.Context, l Layout, c home.Config) ServiceStatus {
 	}
 	status.Running = true
 	status.PID = cmp.Or(response.PID, readPID(l))
-	status.Proxy = response.OutgoingProxy
+	status.Proxy, status.CleanupHeld = response.OutgoingProxy, response.CleanupHeld
 	status.RestartPending = PendingRestart(l)
 	status.sessions = response.Sessions
 	for _, s := range response.Sessions {
@@ -81,7 +87,7 @@ func ServiceState(ctx context.Context, l Layout, c home.Config) ServiceStatus {
 // running phases still have, or may have, a worker container.
 func running(phase string) bool {
 	switch phase {
-	case "idle", "cancelled", "retained", "failed", "importing", "":
+	case "idle", "cancelled", "retained", "failed", "importing", "damaged", "needs-update", "unusable", "":
 		return false
 	}
 	return true
@@ -186,11 +192,23 @@ func StopService(ctx context.Context, l Layout, c home.Config, leaveRunning bool
 		if after := ServiceState(ctx, l, c); !after.Running && after.Error == "" {
 			_ = os.Remove(l.ServicePID())
 			after.PID = 0
+			after.StillRunning = stillRunning(status.sessions)
 			return after, nil
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	return status, fail("service", errors.New("the service did not stop"), "")
+}
+
+// stillRunning lists the sessions that can't be used and have a running container.
+func stillRunning(sessions []home.Status) []string {
+	var ids []string
+	for _, s := range sessions {
+		if s.StillRunning {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids
 }
 
 func readPID(l Layout) int {

@@ -189,7 +189,7 @@ func TestCoordinatorRemovesASessionWhoseRecordContradictsItsRegistration(t *test
 	if r, err = coordinator.Cancel(t.Context(), l.ExecutionID, uuid.NewString(), nil); err != nil || r.Phase != session.PhaseCancelled {
 		t.Fatalf("cancel: %+v %v", r, err)
 	}
-	if err = coordinator.Remove([]string{l.ExecutionID}, func() ([]string, error) { return nil, nil }); err != nil {
+	if err = coordinator.Remove([]string{l.ExecutionID}); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 }

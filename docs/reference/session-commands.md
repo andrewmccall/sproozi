@@ -475,7 +475,8 @@ was full, still reads as `retained` or `failed` with that stop's checkpoint,
 and the next `resume`, `stop` or `rm` records it. Every other phase is the
 current execution's: `preparing`, `activating`, `active`, `stopping`,
 `unknown-stop`, `unknown-usage`, `cancelling` or `cancelled`; a session never
-reports `idle`.
+reports `idle`. A session whose own files can't be used is
+[`damaged`, `needs-update` or `unusable`](#damaged-sessions).
 
 A command the session's phase does not allow is refused with one reply per
 state, which names the commands that work from it. A command that names the
@@ -514,11 +515,10 @@ reachable. A journal the service cannot read, such as one a newer release
 wrote, is kept, and the service logs `Failed to read execution EXECUTION's
 journal FILE, so kept it: …` once. Since the service cannot tell which
 session such a journal belongs to, `rm` of its session goes ahead and leaves
-it, still counting towards the 256; `status` and `rm` of its ID fail to read
-it too. Remove it with the release that wrote it, or delete `FILE` once you
-know nothing runs from it.
+it, still counting towards the 256, and `ls` shows it as a
+[damaged session](#damaged-sessions) of its own.
 
-`rm ID` deletes a `retained`, `failed` or `cancelled` session: its record, its executions'
+`rm ID` deletes a `retained`, `failed`, `cancelled` or `damaged` session: its record, its executions'
 journals, and the saved workspaces, checkpoints and profiles no other session
 uses. It keeps the accounting and grant records, and the service's record of
 each finished container.
@@ -568,6 +568,46 @@ hint. `ID` is the session and `OP` an operation.
 
 When a Docker command the service runs fails, the error includes Docker's
 standard error, cut to its first 4096 bytes and marked ` [output truncated]`.
+
+### Damaged sessions
+
+A session can't go on without its entry in `state/sessions`, the journal of its running
+execution, and the checkpoint or workspace of its last stop. When one of these files
+can't be used, `ls` and `status` show the session's full ID, what is wrong and what to
+do; with `--json` these are `problem` and `next`. Other sessions work as before. Until
+the file can be used or the session is removed, the service
+[deletes no checkpoint](local-installation.md#held-clean-up).
+
+| Phase | What is wrong | `next` | `rm` |
+| --- | --- | --- | --- |
+| `damaged` | The content is lost: the file is missing, empty, cut short or not valid, of an earlier version, or doesn't match its digest. | `sproozi rm ID` | Removes it. |
+| `needs-update` | The file is whole, but this release can't use it, so a newer one probably wrote it. | `update Sproozi` | Refuses. |
+| `unusable` | The file can't be used now, but may be whole: other users can read it, you can't, it is a link, or any other error. | The command or step that corrects it, such as `chmod 600 FILE`. Absent if Sproozi doesn't know one. | Refuses. |
+
+Every command that needs the file is refused with the same problem and advice, and does
+nothing. If the newest release can't use a `needs-update` file either, restore the file
+from a backup.
+
+`rm ID` of a `damaged` session doesn't read what it kept. It stops and removes what the
+session still runs on this machine, whatever its phase was, and then deletes its
+entry, journals and checkpoints. In a terminal it first says that the commits, files
+and conversation it kept are lost, and asks. It looks at the file again before it deletes
+anything. If the file was put right or changed while `rm` waited for your answer, it
+refuses and the session stays as it is. If that happened while `rm` stopped what the
+session ran, `rm` deletes nothing either, but a session that was running has been stopped
+by then and can't be continued: its files stay, and `stop` and `resume` don't bring it back.
+
+If the journal of what it ran is lost, Sproozi can't tell whether you had moved the
+session to a cluster, and `rm` says so (`clusterUnknown` with `--json`). There it keeps
+running until its deadline, or with none until it is stopped. `sproozi ls --cluster`
+lists only sessions that the cluster owns, not one moved to it. To look, run
+`kubectl get agentruns -A`: a moved session is a run whose name starts with `session-`.
+
+If the execution that kept a checkpoint still has a whole copy, the service repairs the
+lost one from it, and the session isn't damaged.
+
+`sproozi service stop` doesn't wait for a session in one of these phases. It names those
+whose containers still run.
 
 ## Workspace problems
 
@@ -698,7 +738,9 @@ While the session starts, `run` and `attach` print `Waiting for session ID to
 start in cluster NAME; Ctrl-C stops waiting and leaves it starting`, then
 attach. `Ctrl-]` detaches and leaves the session running; the CLI prints
 `Left session ID. Back to it: sproozi attach ID --cluster   Stop it: sproozi
-stop ID --cluster   List: sproozi ls --cluster`. The suggested commands repeat
+stop ID --cluster   List: sproozi ls --cluster`. When the terminal closes by
+itself, as it does when you quit the agent, the line names `sproozi resume`
+instead. The suggested commands repeat
 `--context` and `--namespace` when you gave them. The terminal behaves as on
 this machine: raw mode, resizing and output replay after reconnecting, within
 the executor's per-attachment bounds of 8 MiB of input and 64 MiB of output.
@@ -853,6 +895,9 @@ With `--json`, `status` and the session commands print the session:
 | `placement` | Where it runs or last ran: `local` for this machine, or a cluster's placement name. |
 | `ownership` | Who owns it; see below. |
 | `omitted` | The workspace entries the stop that made its checkpoint left out: `count`, and up to 20 `listed`, each with `path` and `reason`. Absent when nothing was left out. |
+| `problem`, `next` | Only of a session [with a file that can't be used](#damaged-sessions): why, and what gets out of it. |
+| `stillRunning` | `true` for such a session while it has a container running on this machine. |
+| `clusterUnknown` | `true` for a damaged session that may still run in a cluster, because the file that would tell is lost. |
 | `session` | The full execution journal, for detailed inspection. `initialStage` repeats `phase`. |
 
 `sessions --json` writes one document with `sessions`, `executors` and

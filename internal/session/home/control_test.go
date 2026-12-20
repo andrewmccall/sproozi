@@ -192,6 +192,8 @@ func TestLocalControlTerminalFrames(t *testing.T) {
 			return
 		}
 		done <- encoder.Encode(terminalFrame{Op: terminalWrite, Written: 5})
+		// The service keeps the terminal open until its person detaches.
+		_ = decoder.Decode(&frame)
 	}()
 	input, writer := io.Pipe()
 	defer func() { _ = input.Close(); _ = writer.Close() }()

@@ -349,11 +349,12 @@ unfinished is replaced by `pull` on another machine. See
 [cluster commands](../reference/session-commands.md#cluster-commands), which
 also covers machines still on an earlier release.
 
-`local.retainedBytes` and a finite file count bound what this machine keeps. When
-it is full, `run`, `resume` and `pull` are refused before they change anything;
-remove sessions with `sproozi rm`, or raise the limit, then repeat the command. A
-session that is running still stops and is kept, so the total can exceed the
-limit by what was running. Keep protected owner/receipt journals intact; deleting
+`local.retainedBytes` and a finite file count bound what this machine keeps. A
+stopped session keeps its last checkpoint, however often you resume it, and
+`sproozi rm` frees that too. When this machine is full, `run`, `resume` and `pull`
+are refused before they change anything; remove sessions with `sproozi rm`, or
+raise the limit, then repeat the command. A session that is running still stops
+and is kept, so the total can exceed the limit by what was running. Keep protected owner/receipt journals intact; deleting
 them is not recovery.
 
 Resume opens the real native TUI with the same harness conversation ID (`threadId`) and supported

@@ -26,14 +26,14 @@ func TestRemoveKeepsExistingContentAnOperationNames(t *testing.T) {
 		unlock()
 		t.Fatal(err)
 	}
-	err = c.Remove([]string{s.Source.ExecutionID}, func() ([]string, error) { return nil, nil })
+	err = c.Remove([]string{s.Source.ExecutionID})
 	path := filepath.Join(dir, checkpointPath(digest))
 	_, statErr := os.Stat(path)
 	unlock()
 	if err != nil || statErr != nil {
 		t.Fatalf("existing content an operation names was deleted: %v %v", err, statErr)
 	}
-	if err = c.Remove(nil, func() ([]string, error) { return nil, nil }); err != nil {
+	if err = c.Remove(nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = os.Stat(path); !os.IsNotExist(err) {
@@ -66,7 +66,7 @@ func TestRemoveRunsBesideOtherOperationsAndKeepsTheirNewContent(t *testing.T) {
 	// else and returns late, by less than hangLimit, is no longer caught.
 	removed := make(chan error, 1)
 	go func() {
-		removed <- c.Remove([]string{s.Source.ExecutionID}, func() ([]string, error) { return nil, nil })
+		removed <- c.Remove([]string{s.Source.ExecutionID})
 	}()
 	select {
 	case err = <-removed:
@@ -87,7 +87,7 @@ func TestRemoveRunsBesideOtherOperationsAndKeepsTheirNewContent(t *testing.T) {
 		t.Fatalf("content an operation in progress wrote was deleted: %v", err)
 	}
 	unlock()
-	if err = c.Remove(nil, func() ([]string, error) { return nil, nil }); err != nil {
+	if err = c.Remove(nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = os.Stat(path); !os.IsNotExist(err) {

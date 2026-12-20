@@ -127,7 +127,9 @@ Catalogue and ownership history have bounded retention and require operator
 management; deleting those journals is an administrative reset, not recovery.
 `retainedBytes` and a file count bound what the home catalogue and a Docker
 placement keep. They are checked before an execution is created or a pull begins,
-so a refusal changes nothing, and the same command works once there is room.
+so a refusal changes nothing, and the same command works once there is room. What
+no session needs any more is deleted first
+([ADR 0020](0020-docker-placement-removes-stopped-visits.md#files-of-an-ended-visit-go-too)).
 Since 2026-12-19 a stop is never refused for them: its agent has ended by then, so
 a refusal would keep the session from stopping. The total can therefore exceed
 the limit by the checkpoints of what was running. The executor has the same rule

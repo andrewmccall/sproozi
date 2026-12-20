@@ -37,6 +37,7 @@ func (s *Service) releaseStoppedOnce(ctx context.Context) {
 			_, _ = fmt.Fprintf(s.log, format, args...)
 		}
 	}
+	defer s.reclaim()
 	for name, placement := range s.placementsSnapshot() {
 		releaser, ok := placement.(stoppedReleaser)
 		if !ok {

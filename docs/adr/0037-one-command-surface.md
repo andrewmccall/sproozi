@@ -164,9 +164,9 @@ it and `remote` and `workSources` no longer exist.
 - Scripts must pass `--json`; the verification scripts do.
 - Help hides flags that the hand-written administrator setup still needs; the
   command reference lists them.
-- After `rm`, each finished visit's Docker placement record and its copy of
-  the visit's input remain in `state/docker` until the installation is
-  removed.
+- `rm` left each finished visit's record and input in `state/docker` until
+  2026-12-19. The placement now deletes them itself
+  ([ADR 0020](0020-docker-placement-removes-stopped-visits.md#files-of-an-ended-visit-go-too)).
 - Prefix resolution costs one extra listing request.
 - On Windows, `init` creates only the private root and explains that the
   configuration is written by hand.

@@ -65,6 +65,9 @@ type Request struct {
 	// positive Go duration. Empty keeps the session's choice, or the home's
 	// maxDuration. An older service refuses the field (ADR 0056).
 	MaxDuration string `json:"maxDuration,omitempty"`
+	// Confirmed is the Verdict that a person confirmed a remove for. Empty means
+	// that nobody was asked about one.
+	Confirmed string `json:"confirmed,omitempty"`
 	// Remote selects a remote executor through a kubeconfig context for move
 	// or pull. The service reaches it from its own environment and records it.
 	Remote *remote.Selection `json:"remote,omitempty"`
@@ -82,6 +85,9 @@ type Response struct {
 	// process that owns the state directory's stores serves this socket, so
 	// "sproozi service stop" signals the process that answered.
 	PID int `json:"pid,omitempty"`
+	// CleanupHeld names, on a session listing, the files that keep the service
+	// from deleting what no session needs, and why.
+	CleanupHeld string `json:"cleanupHeld,omitempty"`
 	// UnknownSession says Error reports that home retains no such session.
 	UnknownSession bool `json:"unknownSession,omitempty"`
 	// Rejected says Error reports a request home refused before recording
@@ -387,17 +393,17 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 	case ActionSessions:
 		sessions, err = s.Sessions(work.SessionQuery{Project: q.Project})
 	case ActionRemove:
-		status, err = s.Remove(ctx, q.ID)
+		status, err = s.RemoveConfirmed(ctx, q.ID, q.Confirmed)
 	}
 	response := Response{Sessions: sessions}
 	if q.Action == ActionSessions {
-		response.OutgoingProxy, response.PID = s.proxy, os.Getpid()
+		response.OutgoingProxy, response.PID, response.CleanupHeld = s.proxy, os.Getpid(), s.held()
 	}
 	if status.ID != "" {
 		response.Status = &status
 	}
 	if err != nil {
-		err = needsRecovery(err, subject, s.continueCommand(q))
+		err = needsRecovery(s.damageError(q, err), subject, s.continueCommand(q))
 		response.Error = err.Error()
 		response.Rejected = errors.Is(err, ErrRejected)
 		if unknown, ok := s.unknownSession(q, err); ok {

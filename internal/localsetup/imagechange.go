@@ -45,7 +45,12 @@ func (e *ImageInUseError) Next() string {
 		"cancel": "cancel ends an unfinished session and discards its work since its last stop",
 		"stop":   "stop ends a session in a cluster and keeps its work"}
 	var explained []string
+	unusable := 0
 	for index, use := range e.Uses {
+		if use.Command == "" {
+			unusable++
+			continue
+		}
 		if index < shownUses {
 			commands = append(commands, fmt.Sprintf("\"sproozi %s %s\"", use.Command, use.ID))
 		}
@@ -53,7 +58,16 @@ func (e *ImageInUseError) Next() string {
 			explained = append(explained, cost)
 		}
 	}
-	return fmt.Sprintf("finish with them, run %s, then run this command again (%s)", strings.Join(commands, " and "),
+	first := "they can't be used now: do what \"sproozi ls\" says of each"
+	if unusable == len(e.Uses) {
+		return first + ", then run this command again"
+	}
+	if unusable == 0 {
+		first = ""
+	} else {
+		first = fmt.Sprintf("%d can't be used now: do what \"sproozi ls\" says of each; for the others, ", unusable)
+	}
+	return first + fmt.Sprintf("finish with them, run %s, then run this command again (%s)", strings.Join(commands, " and "),
 		strings.Join(explained, "; "))
 }
 
@@ -89,8 +103,8 @@ func ReleaseImageChange(inst Installation) string {
 
 // EarlierImageLoses is what an installation risks while it keeps the agent image
 // of an earlier release, and how to change it.
-const EarlierImageLoses = "in the earlier one, a session can lose its last conversation when you quit the agent, and " +
-	"all its work when it is too large to save. To change it: sproozi images prepare"
+const EarlierImageLoses = "in the earlier one, a session can lose its work since the last save when you quit the agent or " +
+	"it crashes, at its deadline, or when it is too large to save. To change it: sproozi images prepare"
 
 // placedConfig is the configuration sessions in the state directory run
 // under: the saved one, or, when its file is missing, what setup would write.

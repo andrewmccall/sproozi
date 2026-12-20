@@ -316,7 +316,7 @@ func Open(c Config, log io.Writer) (_ *Service, err error) {
 	if err = s.openExecutors(); err != nil {
 		return nil, err
 	}
-	s.coordinator, err = session.Open(filepath.Join(c.Directory, "journal"), s.placements, MaxCheckpointBytes)
+	s.coordinator, err = session.Open(filepath.Join(c.Directory, journalDirectory), s.placements, MaxCheckpointBytes)
 	if err != nil {
 		return nil, err
 	}

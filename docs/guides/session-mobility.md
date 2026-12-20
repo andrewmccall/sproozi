@@ -350,7 +350,7 @@ message starts with `error: `.
 | 4 | `error: gateway.listen "X" listens on H, which containers cannot reach` | Listen on `local.gatewayIPv4` or `0.0.0.0`. |
 | 4 | `error: gateway.certificateFile F does not name local.gatewayIPv4 IP` | Reissue the certificate with that address as an IP subject alternative name. |
 | 4 | `error: gateway.certificateFile F does not name HOST, the inspection host for local.harness K` | Reissue it with that name, `api.openai.com` for Codex or `api.anthropic.com` for Claude Code, as a DNS subject alternative name. |
-| 4 | `error: local placement settings changed (local.nativeImageID "…" -> "…"), but N execution records in DIR were prepared under the earlier values; set them back to keep those sessions, or use a new home directory for the new values` | See [changing placement settings](#changing-placement-settings). |
+| 4 | `error: local placement settings changed (local.nativeImageID "…" -> "…"), but N execution records in DIR were prepared under the earlier values; set them back, or remove those sessions first ("sproozi cancel" a running one, then "sproozi rm")` | See [changing placement settings](#changing-placement-settings). |
 | 4 | `error: another Sproozi service is using directory PATH; stop it first` | A second service for the same `directory` with a different gateway port. Use the running service, or stop it first. |
 | 4 | `error: gateway.certificateFile P failed the private-file check; home applies one owner-only check (yours, not a link, no access for any other account) to every file it reads, including public certificates; it must be yours, not a link, with no group or other access: chmod 600 P` | Home reads every configured file, public certificates included, only when no other account can change or replace it. The path in the `chmod` hint is quoted only when it holds characters the shell would treat specially. Run the `chmod` it prints. For a symbolic link, the same message ends instead with `; it must be a real file or directory, not a symbolic link`: replace the link with a copy of the file. The same message names any other configured file, such as `gateway.trustBundleFile`. |
 | 4 | `error: gateway.providerTokenFile PATH still holds the placeholder REPLACE_WITH_PROVIDER_API_KEY` | The file was reset after the settings pass. Write the provider API key there. |
@@ -370,12 +370,9 @@ execution records: the service saves the new values. Once a session has been
 prepared, the service refuses a change and names each changed setting with its
 earlier and new values, the number of execution records and their directory.
 
-Execution records are never deleted, so once a home has prepared any session,
-its `local` settings are fixed for that home directory, even after every
-session has finished. Upgrading the native image (`local.nativeImageID`) is
-such a change. To use new values, point `directory` at a new home directory
-and start new sessions there. To keep working on the old sessions, set the
-values back, with `directory` pointing at the old home directory.
+A record counts until its session stops and its containers are removed. So to
+change a setting, such as the native image (`local.nativeImageID`), first stop
+your sessions, then start the service with the new values and resume them.
 
 Allowances need a finite positive unit ceiling and an explicit cost ceiling.
 `bounded:false,value:0` means unbounded cost. `bounded:true,value:0` means
