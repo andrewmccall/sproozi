@@ -118,6 +118,9 @@ const (
 	// RemoteReasonRequest: the harness's request wasn't accepted as one that
 	// remote control makes, by the gateway or perhaps by the vendor.
 	RemoteReasonRequest RemoteReason = "request"
+	// RemoteReasonWaiting: the harness was waiting to try again after attempts
+	// that were refused, and didn't connect in time.
+	RemoteReasonWaiting RemoteReason = "waiting"
 	// RemoteReasonTimeout: the harness did not connect in time.
 	RemoteReasonTimeout RemoteReason = "timeout"
 )
@@ -163,7 +166,8 @@ func (s RemoteStatus) Validate(kind NativeKind) error {
 	invalid := errors.New("invalid remote control status")
 	switch s.Reason {
 	case "", RemoteReasonHarness, RemoteReasonCredential, RemoteReasonNotOffered, RemoteReasonLaunch,
-		RemoteReasonTerminal, RemoteReasonRefused, RemoteReasonRequest, RemoteReasonTimeout:
+		RemoteReasonTerminal, RemoteReasonRefused, RemoteReasonRequest, RemoteReasonWaiting,
+		RemoteReasonTimeout:
 	default:
 		return invalid
 	}

@@ -320,6 +320,11 @@ together.
 - A local service with this change can't move a session whose harness has
   remote control to an older executor, because its launch has a new field.
   Update the executor first. Other harnesses' launches don't have the field.
+- The agent can switch Codex's remote control on while the gateway refuses it.
+  After each refusal Codex waits longer before it tries again, up to 30 seconds,
+  and a person's request would wait with it. So the supervisor switches it off in
+  Codex once for each request, which ends that wait. Doing so on every error
+  would repeat a request that OpenAI refused without the wait it expects.
 
 ## Revisit conditions
 

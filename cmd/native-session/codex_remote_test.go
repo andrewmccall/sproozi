@@ -74,10 +74,12 @@ func TestCodexLaunchedForRemoteControlRunsAnAppServer(t *testing.T) {
 }
 
 // fakeCodex is an app server on the private socket. Its status is connected
-// once it was enabled, or stays at stuck.
+// once it was enabled, or stays at stuck. While it waits after refused
+// attempts, its status is waits until it is disabled, whoever enables it.
 type fakeCodex struct {
 	mu      sync.Mutex
 	stuck   string
+	waits   string
 	code    string
 	enabled bool
 	codes   int
@@ -145,6 +147,9 @@ func (f *fakeCodex) answer(method string, params map[string]any) any {
 			f.methods = append(f.methods, "kept the switch")
 		}
 		f.enabled = method == "remoteControl/enable"
+		if !f.enabled {
+			f.waits = ""
+		}
 	case "remoteControl/pairing/start":
 		f.codes++
 		code := f.code
@@ -154,6 +159,8 @@ func (f *fakeCodex) answer(method string, params map[string]any) any {
 		return map[string]any{"pairingCode": "0410", "manualPairingCode": code, "expiresAt": time.Now().Add(time.Hour).Unix()}
 	case "remoteControl/status/read":
 		switch {
+		case f.waits != "":
+			return map[string]any{"status": f.waits}
 		case f.stuck != "" && f.enabled:
 			return map[string]any{"status": f.stuck}
 		case f.enabled:
@@ -179,9 +186,9 @@ func (f *fakeCodex) called(method string) int {
 // remoteCodex is an active visit of a Codex launched for remote control.
 func remoteCodex(t *testing.T) *server {
 	t.Helper()
-	poll, wait := remotePoll, remoteLinkWait
-	remotePoll, remoteLinkWait = 5*time.Millisecond, time.Second
-	t.Cleanup(func() { remotePoll, remoteLinkWait = poll, wait })
+	poll, wait, connect := remotePoll, remoteLinkWait, codexConnectWait
+	remotePoll, remoteLinkWait, codexConnectWait = 5*time.Millisecond, time.Second, 100*time.Millisecond
+	t.Cleanup(func() { remotePoll, remoteLinkWait, codexConnectWait = poll, wait, connect })
 	s := watched(t, startIdleNative(t))
 	s.config = config{Harness: harness.NativeCodex, RemoteName: codexRemoteName, SignInDirectory: "/sign-in",
 		RolloutMaxBytes: 1 << 20}
@@ -253,25 +260,33 @@ func TestCodexRemoteControlMakesACodeForEachRequest(t *testing.T) {
 func TestCodexRemoteControlRefusals(t *testing.T) {
 	const signedIn = `{"tokens":{"access_token":"fixture"}}`
 	for name, tc := range map[string]struct {
-		auth, stuck, code string
-		state             harness.RemoteState
-		reason            harness.RemoteReason
+		auth, waits, stuck, code string
+		state                    harness.RemoteState
+		reason                   harness.RemoteReason
 	}{
 		"an API key": {auth: `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-fixture"}`, state: harness.RemoteUnavailable,
 			reason: harness.RemoteReasonCredential},
 		"refused by OpenAI": {auth: signedIn, stuck: codexErrored, state: harness.RemoteFailed,
 			reason: harness.RemoteReasonRefused},
-		"never connected": {auth: signedIn, stuck: "connecting", state: harness.RemoteFailed,
+		"never connected": {auth: signedIn, stuck: codexConnecting, state: harness.RemoteFailed,
 			reason: harness.RemoteReasonTimeout},
+		"still waiting after earlier refusals": {auth: signedIn, waits: codexErrored, stuck: codexConnecting,
+			state: harness.RemoteFailed, reason: harness.RemoteReasonWaiting},
+		"refused by OpenAI after earlier refusals": {auth: signedIn, waits: codexErrored, stuck: codexErrored,
+			state: harness.RemoteFailed, reason: harness.RemoteReasonRefused},
 		"a code of another form": {auth: signedIn, code: "AAAA-1111\x1b[2J", state: harness.RemoteOn},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeCodex(t)
-			f.stuck, f.code = tc.stuck, tc.code
+			f.waits, f.stuck, f.code = tc.waits, tc.stuck, tc.code
 			s := remoteCodex(t)
 			write(t, filepath.Join(codexHome, "auth.json"), tc.auth)
 			if status := switchOn(t, s); status.State != tc.state || status.Reason != tc.reason || status.Pairing != nil {
 				t.Fatalf("%+v", status)
+			}
+			// A refusal must not make Codex ask again without its wait.
+			if f.called("remoteControl/disable") > 1 {
+				t.Errorf("calls %q", f.methods)
 			}
 		})
 	}
@@ -279,6 +294,27 @@ func TestCodexRemoteControlRefusals(t *testing.T) {
 	s.config.RemoteName = ""
 	if status := switchOn(t, s); status.State != harness.RemoteUnavailable || status.Reason != harness.RemoteReasonLaunch {
 		t.Fatalf("a session started without it: %+v", status)
+	}
+}
+
+// The agent can enable remote control while the gateway refuses it, and Codex
+// then waits before it tries again. The person's request ends that wait, also
+// where the agent's enabling hides the error. Codex that is connected, or that
+// nobody enabled, is never disabled.
+func TestAPersonsRequestEndsCodexsWaitAfterRefusals(t *testing.T) {
+	for waits, disabled := range map[string]int{codexErrored: 1, codexConnecting: 1, codexConnected: 0, "": 0} {
+		t.Run("status "+waits, func(t *testing.T) {
+			f := newFakeCodex(t)
+			f.waits, f.enabled = waits, waits != ""
+			s := remoteCodex(t)
+			write(t, filepath.Join(codexHome, "auth.json"), `{"tokens":{"access_token":"fixture"}}`)
+			if status := switchOn(t, s); status.State != harness.RemoteOn || status.Pairing == nil {
+				t.Fatalf("%+v", status)
+			}
+			if n := f.called("remoteControl/disable"); n != disabled {
+				t.Errorf("disabled %d times, want %d: %q", n, disabled, f.methods)
+			}
+		})
 	}
 }
 

@@ -118,7 +118,8 @@ func TestRemoteSaysWhyItIsNotOn(t *testing.T) {
 		harness.RemoteReasonNotOffered: "administrator can turn on",
 		harness.RemoteReasonLaunch:     "\"sproozi resume 0a7c5e1e --remote\"",
 		harness.RemoteReasonTerminal:   "sproozi attach 0a7c5e1e", harness.RemoteReasonRefused: "may not include it",
-		harness.RemoteReasonRequest: "so update sproozi", harness.RemoteReasonTimeout: "in time"}
+		harness.RemoteReasonRequest: "so update sproozi", harness.RemoteReasonTimeout: "in time",
+		harness.RemoteReasonWaiting: "refused; try again with \"sproozi remote 0a7c5e1e\""}
 	cases := map[harness.RemoteStatus]string{{State: harness.RemoteConnecting}: "hasn't connected",
 		{State: harness.RemoteSignIn}: "isn't signed in"}
 	for reason, want := range reasons {

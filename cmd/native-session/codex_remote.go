@@ -36,10 +36,11 @@ const codexEventRow = "event_msg"
 
 // Words of the app server's protocol.
 const (
-	codexConnected = "connected"
-	codexErrored   = "errored"
-	codexEphemeral = "ephemeral"
-	codexThreadID  = "threadId"
+	codexConnected  = "connected"
+	codexConnecting = "connecting"
+	codexErrored    = "errored"
+	codexEphemeral  = "ephemeral"
+	codexThreadID   = "threadId"
 	// Ends the handshake, in which a client asks for experimental methods.
 	codexInitialized  = "initialized"
 	codexExperimental = "experimentalApi"
@@ -185,6 +186,12 @@ func codexAttach(ctx context.Context, s *server) harness.RemoteStatus {
 // codexConnect asks the app server to connect until it has. ephemeral keeps
 // the switch out of Codex's own state, so that only a person's next request
 // turns it on again.
+//
+// After a refusal Codex waits before it tries again, for up to as long as
+// remoteLinkWait. The agent can have caused refusals while the gateway's switch
+// was off. Switching off in Codex ends that wait, and switching on again doesn't:
+// it only makes Codex report "connecting" instead of the error. So each request
+// switches it off once, when Codex reports an error or connects for too long.
 func (s *server) codexConnect(ctx context.Context) harness.RemoteStatus {
 	failed := harness.RemoteStatus{State: harness.RemoteFailed, Reason: harness.RemoteReasonTimeout}
 	client, err := dialCodex(ctx, codexSocket())
@@ -192,22 +199,33 @@ func (s *server) codexConnect(ctx context.Context) harness.RemoteStatus {
 		return failed
 	}
 	defer client.close()
-	for until := time.Now().Add(remoteLinkWait); time.Now().Before(until); {
+	ephemeral := map[string]any{codexEphemeral: true}
+	restarted := false
+	for began := time.Now(); time.Since(began) < remoteLinkWait; {
 		var status struct {
 			Status string `json:"status"`
 		}
 		if client.call("remoteControl/status/read", nil, &status) != nil {
 			return failed
 		}
-		switch status.Status {
-		case codexConnected:
+		refused := status.Status == codexErrored
+		switch {
+		case status.Status == codexConnected:
 			return harness.RemoteStatus{State: harness.RemoteOn, Pairing: codexPairing(client)}
-		case "connecting":
-		default:
-			// Codex may not have read a sign-in that just arrived, so a
-			// refusal is final only at the bound.
-			err = client.call("remoteControl/enable", map[string]any{codexEphemeral: true}, nil)
-			if err != nil || status.Status == codexErrored {
+		case !restarted && (refused || status.Status == codexConnecting && time.Since(began) > codexConnectWait):
+			// The next poll switches it on. At once, Codex could miss that it
+			// was off. A connection that came up since the status was read
+			// comes up again then, for the same device.
+			restarted = client.call("remoteControl/disable", ephemeral, nil) == nil
+			if refused {
+				failed.Reason = harness.RemoteReasonWaiting
+			}
+		case refused:
+			// The answer to this request's own attempt. Codex may not have
+			// read a sign-in that just arrived, so it is final only at the bound.
+			failed.Reason = harness.RemoteReasonRefused
+		case status.Status != codexConnecting:
+			if client.call("remoteControl/enable", ephemeral, nil) != nil {
 				failed.Reason = harness.RemoteReasonRefused
 			}
 		}

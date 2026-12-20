@@ -88,6 +88,9 @@ var (
 	// sign-in, and remoteLinkWait the wait for the vendor's answer.
 	remotePromptWait = 5 * time.Minute
 	remoteLinkWait   = 30 * time.Second
+	// codexConnectWait is longer than Codex needs to connect, unless it waits
+	// after a refusal.
+	codexConnectWait = 5 * time.Second
 	// remoteOffWait bounds asking the harness to disconnect.
 	remoteOffWait = 15 * time.Second
 	// remoteKeyWait is how long the harness has to draw what a key changes.

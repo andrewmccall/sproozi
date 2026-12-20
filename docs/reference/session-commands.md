@@ -308,6 +308,7 @@ No failure ends the session.
 | `... its terminal wasn't at AGENT's prompt, ...` | `terminal` | `sproozi attach ID`, close the open dialog, then try again. |
 | `... AGENT couldn't connect remote control. ...` | `refused` | Check that your account includes it and your organisation allows it. The agent's terminal may say more. |
 | `... the request that AGENT made for it wasn't accepted. ...` | `request` | The agent or its vendor's service may have changed. Update sproozi, then `stop` and `resume` the session. |
+| `... AGENT was waiting to try again after attempts that were refused; ...` | `waiting` | Try again. The agent asked for remote control while it was off. |
 | `... didn't connect remote control in time; ...` | `timeout` | Try again. |
 
 ## Stopping, removing and recovering

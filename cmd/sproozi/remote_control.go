@@ -243,6 +243,10 @@ func remoteProblem(c controlled, status harness.RemoteStatus) string {
 		return fmt.Sprintf("session %s is running, but %s couldn't connect remote control. Its account may not "+
 			"include it, or may have it turned off: %s", c.id, name, look)
 	}
+	if status.Reason == harness.RemoteReasonWaiting {
+		return fmt.Sprintf("session %s is running, but remote control isn't on: %s was waiting to try again after "+
+			"attempts that were refused; %s", c.id, name, retry)
+	}
 	if status.Reason == harness.RemoteReasonRequest {
 		return fmt.Sprintf("session %s is running, but remote control isn't on: the request that %s made "+
 			"for it wasn't accepted. %s or its vendor's service may have changed, so update sproozi; then stop and "+
