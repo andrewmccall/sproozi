@@ -56,9 +56,12 @@ type catalogueRow struct {
 	// RemoteUnknown says that remote control of a damaged session may still be on.
 	RemoteUnknown bool `json:"remoteUnknown,omitempty"`
 	// Problem says why a damaged session can't be used, and Next is the command
-	// that gets out of it.
+	// that gets out of it, or that finishes an unfinished stop.
 	Problem string `json:"problem,omitempty"`
 	Next    string `json:"next,omitempty"`
+	// Waiting is what an unfinished stop last waited for, or a cluster's own
+	// account of it.
+	Waiting string `json:"waiting,omitempty"`
 	// ClusterUnknown says that a damaged session may still run in a cluster.
 	ClusterUnknown bool `json:"clusterUnknown,omitempty"`
 }
@@ -190,9 +193,18 @@ func (q *options) discoverLocal(ctx context.Context) discovered {
 			ThreadID: status.ThreadID, Deadline: status.Deadline, Login: status.Login,
 			RemoteOn: status.RemoteOn, RemoteUnknown: status.RemoteUnknown,
 			Problem: status.Problem, Next: status.Next, ClusterUnknown: status.ClusterUnknown,
+			Waiting: localWaiting(status.Waiting),
 		})
 	}
 	return v
+}
+
+// localWaiting words a local stop's reason as a cluster words its own.
+func localWaiting(waiting string) string {
+	if waiting == "" {
+		return ""
+	}
+	return "the stop waits for " + waiting
 }
 
 func (q *options) discoverRemote(ctx context.Context, target remoteTarget) discovered {
@@ -212,6 +224,11 @@ func (q *options) discoverRemote(ctx context.Context, target remoteTarget) disco
 	v.err = err
 	for _, view := range views {
 		ownership, phase := ownershipCluster, string(view.Phase)
+		waiting, next := "", ""
+		if phase == phaseStopping {
+			on := options{context: target.Context, cluster: true}
+			waiting, next = view.Problem, on.remoteCommand(cmdStop, view.ID)
+		}
 		if view.Phase == work.PhasePulled {
 			// The cluster keeps a record of a session pulled to a machine.
 			ownership = ownershipLocal
@@ -220,7 +237,7 @@ func (q *options) discoverRemote(ctx context.Context, target remoteTarget) disco
 			Association: view.Association, ID: view.ID, Executor: target.Name, Ownership: ownership, Phase: phase,
 			Harness: view.Harness, ExecutionID: view.ExecutionID, AllocationID: view.AllocationID,
 			Incarnation: view.Incarnation, Placement: view.Placement, ThreadID: view.ThreadID, Deadline: view.Deadline,
-			Login: view.Login, RemoteOn: view.RemoteOn,
+			Login: view.Login, RemoteOn: view.RemoteOn, Waiting: waiting, Next: next,
 		})
 	}
 	return v

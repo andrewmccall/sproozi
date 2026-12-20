@@ -400,6 +400,15 @@ func unproven(missing string, cause error) error {
 	}
 	return fmt.Errorf("%w: %s: %w", ErrEndUnproven, missing, cause)
 }
+
+// Waiting is what the last attempt to stop an execution waited for, or "" when
+// none did since this coordinator started. It is the supervisor's plain text.
+func (c *Coordinator) Waiting(id string) string {
+	waiting, _ := c.waiting.Load(id)
+	text, _ := waiting.(string)
+	return text
+}
+
 func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Record, error) {
 	op := &r.Operations[index]
 	if op.Stage == stageStop {
@@ -412,6 +421,11 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 			return r, errors.New("session: source placement unavailable")
 		}
 		stopped, err := p.Stop(ctx, source.Launch, source.Incarnation)
+		if pending, ok := errors.AsType[*harness.NativeTurnPending](err); ok {
+			c.waiting.Store(r.ID, pending.Waiting)
+		} else {
+			c.waiting.Delete(r.ID)
+		}
 		if errors.Is(err, harness.ErrNativeTurnPending) {
 			// The writer still runs with input gated; the stop stays pending
 			// and repeating it waits again.

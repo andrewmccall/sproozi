@@ -139,9 +139,12 @@ type Status struct {
 	Exit    *session.Exit   `json:"exit,omitempty"`
 	Session *session.Record `json:"session,omitempty"`
 	// Problem says why a session can't be used, and Next is what gets out of it,
-	// if that is known.
+	// if that is known, or what finishes an unfinished stop.
 	Problem string `json:"problem,omitempty"`
 	Next    string `json:"next,omitempty"`
+	// Waiting is what an unfinished stop last waited for, while the session is
+	// stopping and that is known.
+	Waiting string `json:"waiting,omitempty"`
 	// ClusterUnknown says that a damaged session may still run in a cluster:
 	// what would tell is lost.
 	ClusterUnknown bool `json:"clusterUnknown,omitempty"`

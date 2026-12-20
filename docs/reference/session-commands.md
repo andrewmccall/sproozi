@@ -341,7 +341,9 @@ still waiting for the current Claude Code turn to finish; the session keeps
 running with its terminal input paused: run "sproozi stop ID" to keep waiting,
 or "sproozi cancel ID" to force-stop and discard it` (a stuck `move` names `sproozi
 recover ID` instead). The session stays `stopping`, on this machine and on a
-cluster executor alike. Running `stop` again, with
+cluster executor alike. `sproozi status ID` and `sproozi ls` then say what the last
+attempt waited for and which command finishes the stop. After the service
+restarts they name only the command, until you run it. Running `stop` again, with
 any operation, continues the same stop, and `recover`, `attach` and `resume`
 name `sproozi stop ID` too, so there is one way on. A session with no
 conversation yet stops within a few seconds and keeps its files; `resume` then
@@ -361,6 +363,7 @@ has no room to save it, the stop waits with the agent still running and says so:
 | `a higher maxCheckpointBytes in the cluster executor's configuration: …` | Ask the administrator to raise `maxCheckpointBytes` in the executor's configuration file and restart the executor, then stop again. To run the session on this machine afterwards, `local.maxCheckpointBytes` must hold it too. |
 | `room to copy the Git history: delete files in its workspace with docker exec NAME, then stop again` | The session's volume is full and its Git history is over about 15 MiB. Find large files with `docker exec NAME du -a /workspace/session/workspace`, delete some with `docker exec NAME rm FILE`, then run `sproozi stop ID` again. |
 | `room to copy the Git history: ask the administrator to delete workspace files in Pod NAME, then stop again` | As above, with `kubectl exec NAME -c agent -- rm FILE` in the sessions' namespace. |
+| `a Codex tool call to record its result` | A tool of the last turn may still run. Keep waiting. If nothing runs any more, `sproozi cancel ID` ends the stop and discards the session. |
 | `Codex, whose conversation files are damaged` or `Codex, whose home holds more threads than a stop can check` | Run `sproozi stop ID` again: these often show only while the files settle, and the stop then finishes. If it still waits after a minute, Sproozi can't tell which conversation to keep. Copy what you need from the terminal, then `sproozi cancel ID`, which discards the session. |
 
 A conversation that no limit saves, or whose files are damaged, doesn't hold the

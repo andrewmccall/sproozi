@@ -162,6 +162,25 @@ func damagedText(id, phase, problem, next string) string {
 	return fmt.Sprintf("Session %s is damaged: %s\nDelete it and what is left of its work with: %s", id, problem, next)
 }
 
+// stoppedText says how a stopped session ended and how to continue it.
+func stoppedText(s home.Status, left string) string {
+	id, short := s.ID, shortID(s.ID)
+	if s.Exit != nil && s.Exit.Deadline {
+		return fmt.Sprintf("Session %s had already stopped at its deadline.%s\n"+
+			"Continue it with: sproozi resume %s", id, left, short)
+	}
+	if s.Exit.Failed() && !s.Exit.Stopped() {
+		return fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s%s\n"+
+			"Continue it with: sproozi resume %s    Delete it with: sproozi rm %s",
+			id, s.Exit.Code, exitOutput(s.Exit), left, short, short)
+	}
+	kept := "; its work is kept"
+	if s.Exit != nil && s.Exit.Lost != "" {
+		kept = ""
+	}
+	return fmt.Sprintf("Stopped session %s%s.%s\nContinue it with: sproozi resume %s", id, kept, left, short)
+}
+
 // statusText is a line about the session and, where there is one, the next
 // command to run.
 func statusText(action string, s home.Status, detached bool) string {
@@ -180,21 +199,7 @@ func statusText(action string, s home.Status, detached bool) string {
 	left := omittedText(s.Omitted)
 	switch action {
 	case cmdStop:
-		left = savedText(s.Exit, s.CheckpointInfo) + left
-		if s.Exit != nil && s.Exit.Deadline {
-			return fmt.Sprintf("Session %s had already stopped at its deadline.%s\n"+
-				"Continue it with: sproozi resume %s", id, left, short)
-		}
-		if s.Exit.Failed() && !s.Exit.Stopped() {
-			return fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s%s\n"+
-				"Continue it with: sproozi resume %s    Delete it with: sproozi rm %s",
-				id, s.Exit.Code, exitOutput(s.Exit), left, short, short)
-		}
-		kept := "; its work is kept"
-		if s.Exit != nil && s.Exit.Lost != "" {
-			kept = ""
-		}
-		return fmt.Sprintf("Stopped session %s%s.%s\nContinue it with: sproozi resume %s", id, kept, left, short)
+		return stoppedText(s, savedText(s.Exit, s.CheckpointInfo)+left)
 	case cmdCancel:
 		return fmt.Sprintf("Cancelled session %s.\nDelete it with: sproozi rm %s", id, short)
 	case cmdRemove:
@@ -219,6 +224,8 @@ func statusText(action string, s home.Status, detached bool) string {
 		text += "\n" + remoteLine + "sproozi remote " + short + " --off"
 	}
 	switch {
+	case s.Phase == phaseStopping:
+		text += unfinishedStopText(s)
 	case session.Phase(s.Phase).Starting() && deadline.At(s.Deadline).Passed(time.Now()):
 		// resume ends the start or move and continues the session (ADR 0060).
 		text += "\nOverdue    its deadline passed before it started"
@@ -288,6 +295,32 @@ func omittedText(o *workspace.Omissions) string {
 		fmt.Fprintf(&text, "\n           and %d more", more)
 	}
 	return text.String()
+}
+
+// unfinishedStopText says what a session's unfinished stop waits for and how to
+// finish it.
+func unfinishedStopText(s home.Status) string {
+	text := ""
+	if s.Waiting != "" {
+		text = "\nWaiting    for " + printable(s.Waiting)
+	}
+	if s.Next == "" {
+		return text
+	}
+	short := shortID(s.ID)
+	return text + fmt.Sprintf("\nFinish the stop with: %s    Force-stop and discard it with: sproozi cancel %s",
+		strings.Replace(s.Next, s.ID, short, 1), short)
+}
+
+// stoppingText says what a listed session's unfinished stop waits for and how to
+// finish it.
+func stoppingText(r catalogueRow) string {
+	short := shortID(r.ID)
+	text := "Session " + short + " is still stopping"
+	if r.Waiting != "" {
+		text += ": " + strings.TrimSuffix(printable(r.Waiting), ".")
+	}
+	return text + ".\nFinish the stop with: " + strings.Replace(r.Next, r.ID, short, 1)
 }
 
 // printable replaces each character of untrusted text that a terminal could
@@ -415,6 +448,13 @@ func writeCatalogueTable(w io.Writer, c catalogue) error {
 		if r.Problem != "" {
 			if _, err := fmt.Fprintln(w, "\n"+damagedText(r.ID, r.Phase, r.Problem, r.Next)+
 				remoteUnknownText(shortID(r.ID), r.RemoteUnknown)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, r := range c.Sessions {
+		if r.Phase == phaseStopping && r.Next != "" {
+			if _, err := fmt.Fprintln(w, "\n"+stoppingText(r)); err != nil {
 				return err
 			}
 		}

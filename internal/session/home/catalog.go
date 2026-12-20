@@ -806,7 +806,7 @@ func (s *Service) catalogStatus(r localSession) (Status, error) {
 		return Status{}, err
 	}
 	if current != nil && !st.stopped() {
-		status := executionStatus(*current)
+		status := s.liveStatus(*current)
 		status.Association, status.CheckpointInfo, status.Omitted = r.Original.Association, info, omitted
 		return status, nil
 	}
@@ -892,6 +892,19 @@ func (s *Service) lockSessionExecution(id, action string) (string, string, func(
 	return execution, sessionID, unlock, nil
 }
 
+// liveStatus is executionStatus with what an unfinished stop waits for, and the
+// command that finishes it: a move's own stop is finished with the move.
+func (s *Service) liveStatus(r session.Record) Status {
+	status := executionStatus(r)
+	if r.Phase == session.PhaseStopping {
+		status.Waiting, status.Next = s.coordinator.Waiting(r.ID), "sproozi recover "+status.ID
+		if r.PendingOperation != "" && r.Operations[len(r.Operations)-1].Finalize {
+			status.Next = "sproozi stop " + status.ID
+		}
+	}
+	return status
+}
+
 func (s *Service) Status(id string) (Status, error) {
 	if d := s.damageOf(id); d != nil {
 		return d.status(), nil
@@ -907,7 +920,7 @@ func (s *Service) Status(id string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	return executionStatus(execution), nil
+	return s.liveStatus(execution), nil
 }
 
 func (s *Service) Move(ctx context.Context, id, operation, destination string) (Status, error) {

@@ -64,7 +64,11 @@ type Coordinator struct {
 	// content guards it.
 	checked  map[string]int64
 	graceful lifecycle.Control
-	closed   bool
+	// waiting is what each execution's last attempt to stop waited for. Only
+	// memory holds it: an older coordinator refuses a journal with a field it
+	// doesn't know.
+	waiting sync.Map
+	closed  bool
 	// now reads the clock for original-deadline checks.
 	now func() time.Time
 	// profile archives the user's current profile for a new visit; an empty
