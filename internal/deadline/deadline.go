@@ -274,7 +274,7 @@ func (d Deadline) held(stop <-chan struct{}, grace, every time.Duration, clock f
 		select {
 		case <-stop:
 		case <-timer.C:
-			close(ended)
+			closeUnless(stop, ended)
 		}
 	}()
 	return ended
@@ -296,7 +296,17 @@ func (d Deadline) done(stop <-chan struct{}, every time.Duration, clock func() t
 			case <-ticker.C:
 			}
 		}
-		close(reached)
+		closeUnless(stop, reached)
 	}()
 	return reached
+}
+
+// closeUnless closes c unless stop closed first. A select with both ready picks
+// either.
+func closeUnless(stop <-chan struct{}, c chan struct{}) {
+	select {
+	case <-stop:
+	default:
+		close(c)
+	}
 }
