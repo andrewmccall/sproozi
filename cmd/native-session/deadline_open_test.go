@@ -69,7 +69,7 @@ func TestEveryAdapterNamesTheOpenConversationAtADeadline(t *testing.T) {
 
 // A first visit whose home doesn't show its conversation never reports that
 // there was none, whether its deadline or the harness itself ended it. One whose
-// home is empty does.
+// home is empty, or holds only what Copilot 1.0.127 writes before any prompt, does.
 func TestAnUnreadableHomeIsNotNoConversation(t *testing.T) {
 	hide := map[harness.NativeKind]func(home string) error{
 		harness.NativeCodex: func(home string) error {
@@ -100,6 +100,13 @@ func TestAnUnreadableHomeIsNotNoConversation(t *testing.T) {
 					previous := *adapter.home
 					t.Cleanup(func() { *adapter.home = previous })
 					*adapter.home = testutil.PrivateDir(t)
+					if !hidden && kind == harness.NativeCopilot {
+						for _, dir := range []string{".session-operation-locks", interrupted.Thread} {
+							if err := os.MkdirAll(filepath.Join(*adapter.home, "session-state", dir), 0o700); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
 					if hidden {
 						if err := hide[kind](*adapter.home); err != nil {
 							t.Fatal(err)
