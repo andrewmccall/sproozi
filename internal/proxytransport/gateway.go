@@ -256,11 +256,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = connection.Close() }()
 	// The session ends at its lifetime, or later when a model call extended
 	// with ExtendModelCall still holds it; see sessionLife.
-	ctx, cancel := context.WithCancel(gateway.WithIdentity(r.Context(), identity))
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(gateway.WithIdentity(r.Context(), identity))
+	defer cancel(errSessionClosed)
 	deadline := time.Now().Add(g.config.SessionLifetime)
 	margin := min(ResponseMargin, g.config.SessionLifetime/4)
-	life := &sessionLife{connection: connection, end: cancel, grace: margin}
+	life := &sessionLife{connection: connection, end: func() { cancel(ErrLifetime) }, grace: margin}
 	lifetime := time.AfterFunc(g.config.SessionLifetime, life.expire)
 	defer lifetime.Stop()
 	_ = connection.SetDeadline(minDeadline(deadline, time.Now().Add(10*time.Second)))
@@ -312,14 +312,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					if ctx.Err() == nil {
 						revoked(err)
 					}
-					cancel()
+					cancel(ErrRevoked)
 					_ = listener.Close()
 					return
 				}
 			}
 		}
 	}()
-	defer func() { cancel(); _ = listener.Close(); <-monitorDone }()
+	defer func() { cancel(errSessionClosed); _ = listener.Close(); <-monitorDone }()
 	// Requests end before the connection so a handler can still reply, for
 	// example a 502 for a model call cut short. Short test lifetimes keep a
 	// proportional margin.

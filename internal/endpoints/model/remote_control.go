@@ -244,7 +244,7 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer end()
 	header, query, body, err := h.checked(r.WithContext(ctx), route, grant.RemoteName)
 	if err != nil {
-		h.refuseBody(w, r, e, err)
+		h.refuseBody(w, r, e, grant, route, err)
 		return
 	}
 	defer body.release()
@@ -258,7 +258,7 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The harness may have held the body back until now.
 	if !h.serves(ctx, grant, route) {
-		h.refuseEnded(w, r, e)
+		h.refuseEnded(w, r, e, grant, route)
 		return
 	}
 	if route.Stream {
@@ -292,7 +292,7 @@ func (h *RemoteControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if r.Context().Err() != nil || !h.serves(r.Context(), grant, route) {
-			h.refuseEnded(w, r, e)
+			h.refuseEnded(w, r, e, grant, route)
 			return
 		}
 		h.refuse(w, r, e, http.StatusBadGateway, "the remote control request failed")
@@ -347,18 +347,32 @@ const remoteUnknown = "Sproozi did not send this request, because it is not one 
 // remoteOver answers a request that was begun while the visit could make it.
 const remoteOver = "this request is no longer allowed: remote control was switched off, the session stopped or a permission changed"
 
-// remoteLeft is recorded for a request that its own side ended.
-const remoteLeft = "the agent gave up on this request or its connection ended before the vendor answered"
+// Why a request ended before the vendor answered, if the visit could still make it.
+const (
+	remoteLeft  = "the agent gave up on this request or its connection ended before the vendor answered"
+	remoteLate  = "the request reached the gateway's time limit before the vendor answered"
+	remoteEnded = "the request ended before the vendor answered; the gateway doesn't know which side ended it"
+)
 
 // refuseEnded refuses a request that was begun while the visit could make it
-// and can't go on. Once the request itself has ended, whether the visit may
-// still make it can't be read, so nothing is said about that.
-func (h *RemoteControl) refuseEnded(w http.ResponseWriter, r *http.Request, e audit.Event) {
-	if r.Context().Err() == nil {
+// and can't go on, and records what ended it.
+func (h *RemoteControl) refuseEnded(w http.ResponseWriter, r *http.Request, e audit.Event,
+	grant *gateway.ExecutionGrant, route RemoteRoute,
+) {
+	// A request that has ended can't read the switch, so read it without.
+	ctx, stop := context.WithTimeout(context.WithoutCancel(r.Context()), time.Second)
+	defer stop()
+	serves, cause := h.serves(ctx, grant, route), context.Cause(r.Context())
+	switch {
+	case cause == nil, errors.Is(cause, proxytransport.ErrRevoked), !serves && ctx.Err() == nil:
 		h.refuse(w, r, e, http.StatusForbidden, remoteOver)
-		return
+	case errors.Is(cause, context.DeadlineExceeded), errors.Is(cause, proxytransport.ErrLifetime):
+		h.refuse(w, r, e, http.StatusBadGateway, remoteLate)
+	case serves && cause == context.Canceled: //nolint:errorlint // the gateway's own causes wrap it.
+		h.refuseAs(w, r, e, http.StatusBadGateway, audit.Cancelled, remoteLeft)
+	default:
+		h.refuse(w, r, e, http.StatusBadGateway, remoteEnded)
 	}
-	h.refuseAs(w, r, e, http.StatusBadGateway, audit.Cancelled, remoteLeft)
 }
 
 // checked returns the header, the query and the body that r sends, rebuilt from
@@ -417,7 +431,9 @@ func (route RemoteRoute) shape(r *http.Request, body *modelBody, header http.Hea
 }
 
 // refuseBody refuses a request that could not be read or isn't known.
-func (h *RemoteControl) refuseBody(w http.ResponseWriter, r *http.Request, e audit.Event, err error) {
+func (h *RemoteControl) refuseBody(w http.ResponseWriter, r *http.Request, e audit.Event,
+	grant *gateway.ExecutionGrant, route RemoteRoute, err error,
+) {
 	switch {
 	case errors.Is(err, gateway.ErrCredentialLeak):
 		h.refuse(w, r, e, http.StatusForbidden, gateway.ErrCredentialLeak.Error())
@@ -427,7 +443,7 @@ func (h *RemoteControl) refuseBody(w http.ResponseWriter, r *http.Request, e aud
 		w.Header().Set("Retry-After", "5")
 		h.refuse(w, r, e, http.StatusServiceUnavailable, "Sproozi is sending as many large requests as it can. Try again in a moment.")
 	case r.Context().Err() != nil:
-		h.refuseEnded(w, r, e)
+		h.refuseEnded(w, r, e, grant, route)
 	default:
 		h.refuse(w, r, e, harness.RemoteUnknownStatus, remoteUnknown)
 	}
