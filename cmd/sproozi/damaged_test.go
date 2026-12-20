@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andrewmccall/sproozi/internal/localsetup"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 )
 
@@ -38,5 +39,18 @@ func TestADamagedSessionSaysWhatToDo(t *testing.T) {
 	s.Phase, s.Next = string(home.PhaseNeedsUpdate), "update Sproozi"
 	if text := statusText(cmdStatus, s, false); !strings.Contains(text, s.Next) || strings.Contains(text, "sproozi rm") {
 		t.Fatal(text)
+	}
+	s.Phase, s.Next = string(home.PhaseUnusable), "chmod 600 'x'"
+	if text := statusText(cmdStatus, s, false); !strings.HasSuffix(text, s.Next) || strings.Contains(text, "sproozi rm") {
+		t.Fatal(text)
+	}
+	if text := clusterUnknownText("e-1"); !strings.Contains(text, "execution is e-1") {
+		t.Fatal(text)
+	}
+	var out bytes.Buffer
+	stopped := localsetup.ServiceStatus{StillRunning: []string{"b"}}
+	serviceReport{verb: verbStop, Changed: true, ServiceStatus: stopped}.text(&out)
+	if !strings.Contains(out.String(), "still run: b.") {
+		t.Fatal(out.String())
 	}
 }

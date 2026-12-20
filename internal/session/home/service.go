@@ -130,13 +130,16 @@ type Status struct {
 	// Exit describes a harness that exited on its own and stopped the session.
 	Exit    *session.Exit   `json:"exit,omitempty"`
 	Session *session.Record `json:"session,omitempty"`
-	// Problem says why a damaged session can't be used, and Next is the command
-	// that gets out of it.
+	// Problem says why a session can't be used, and Next is what gets out of it,
+	// if that is known.
 	Problem string `json:"problem,omitempty"`
 	Next    string `json:"next,omitempty"`
 	// ClusterUnknown says that a damaged session may still run in a cluster:
 	// what would tell is lost.
 	ClusterUnknown bool `json:"clusterUnknown,omitempty"`
+	// StillRunning says that a session that can't be used has a container running
+	// on this machine.
+	StillRunning bool `json:"stillRunning,omitempty"`
 }
 
 // executionStatus reports an execution and its current visit: the active one,

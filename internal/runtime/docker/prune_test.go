@@ -317,6 +317,9 @@ func TestEndVisitsNeedsNoJournal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if !p.Runs(l.ExecutionID) || p.Runs(uuid.NewString()) {
+			t.Fatal("what runs isn't told by its execution")
+		}
 		if err = p.EndVisits(t.Context(), uuid.NewString()); err != nil || len(f.containers) != 3 {
 			t.Fatalf("another execution's end left %d containers: %v", len(f.containers), err)
 		}
@@ -325,6 +328,9 @@ func TestEndVisitsNeedsNoJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertReleased(t, p, f, l)
+		}
+		if p.Runs(l.ExecutionID) {
+			t.Fatal("an ended execution still runs")
 		}
 	}
 }

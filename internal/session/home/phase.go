@@ -25,12 +25,15 @@ const (
 	// PhaseFailed is a stopped session whose agent exited by itself with a
 	// failure (session.Exit.Failed).
 	PhaseFailed Phase = "failed"
-	// PhaseDamaged is a session whose own files can't be used (damageOf), so what
-	// it was doing is unknown or can't go on. derive never returns it.
+	// PhaseDamaged is a session that has lost a file it can't go on without. It,
+	// PhaseNeedsUpdate and PhaseUnusable are verdicts of judge; derive returns none.
 	PhaseDamaged Phase = "damaged"
-	// PhaseNeedsUpdate is a session with a file that a newer release wrote. Like
-	// PhaseDamaged it can't go on here, but it has lost nothing.
+	// PhaseNeedsUpdate is a session with a whole file that this release refuses, so
+	// a newer one probably wrote it.
 	PhaseNeedsUpdate Phase = "needs-update"
+	// PhaseUnusable is a session with a file that can't be used now, and that may be
+	// whole.
+	PhaseUnusable Phase = "unusable"
 )
 
 // Ownership in a session's status: this machine's service, or, while a pull

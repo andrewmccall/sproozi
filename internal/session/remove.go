@@ -313,11 +313,11 @@ func (c *Coordinator) collect(need func(id string) Need) error {
 // first time a clean-up relies on it, and then compares its size only. The caller
 // holds the content lock.
 func (c *Coordinator) intact(path string) error {
-	info, err := os.Stat(filepath.Join(c.dir, path))
+	now, err := privatefs.Size(filepath.Join(c.dir, path))
 	if err != nil {
 		return err
 	}
-	if size, ok := c.checked[path]; ok && size == info.Size() {
+	if size, ok := c.checked[path]; ok && size == now {
 		return nil
 	}
 	data, err := readFile(filepath.Join(c.dir, path), c.maxCheckpoint)

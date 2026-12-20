@@ -95,7 +95,8 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 			continue
 		}
 		if inspectErr != nil {
-			return Status{}, inspectErr
+			journal := filepath.Join(s.config.Directory, journalDirectory, execution+".json")
+			return Status{}, s.newDamage(execution, journal, inspectErr, nil, "").refusal()
 		}
 		if !session.Removable(record) {
 			return Status{}, problem(id, derive(c, &record, s.coordinator.PastDeadline))
@@ -148,7 +149,11 @@ func (s *Service) removeDamaged(ctx context.Context, id string, status Status) e
 	if status.ID != id {
 		return rejectedError(fmt.Sprintf("home: %s belongs to session %s; remove that session", id, status.ID))
 	}
-	if d := s.damageOf(id); d != nil && (d.newer || !d.removable()) {
+	d := s.damageOf(id)
+	if d == nil {
+		return rejectedError(fmt.Sprintf("home: session %s changed while being removed; run \"sproozi status %s\"", id, id))
+	}
+	if d.phase != PhaseDamaged {
 		return d.refusal()
 	}
 	r, entryErr := s.readCatalog(id)
