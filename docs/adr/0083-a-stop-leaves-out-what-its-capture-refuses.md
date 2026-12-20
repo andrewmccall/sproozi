@@ -78,11 +78,72 @@ that applies to (rule 2).
 
 | Inputs | Kept | Stopped state refused | Any other capture failure |
 | --- | --- | --- | --- |
-| Not exited, not turnless | Captured checkpoint | The stop fails | The stop fails |
+| Not exited, not turnless | Captured checkpoint | What it started from | The stop fails |
 | Turnless (a first visit) | What it started from | No capture | No capture |
 | Exited, state proves completion, with a conversation | Captured checkpoint | What it started from | The stop fails |
 | Exited, state does not prove completion | What it started from | No capture | No capture |
 | Exited, no conversation | What it started from | No capture | No capture |
+
+Since 2026-12-19 the rows of a turnless and of an exited visit, and what a refused
+state keeps, hold for tasks only. An interactive session's files and open
+conversation, if any, are saved however its agent ended. If the conversation is refused, its files are still saved,
+and its exit records what could not be (`exit.lost`)
+([ADR 0101](0101-a-deadline-saves-the-work-as-it-was.md)).
+
+Corrected 2026-12-19: a refused state first failed a graceful stop. The agent
+had quit by then, so every repeat was refused too and only `cancel`, which
+discards the session, ended it. Such a stop now ends, as after an exit. It has no exit of the harness's own, so it gets one with
+code 1, `exit.lost` and no cause (`Exit.CouldNotSave`), which older clients show
+as a failure rather than as work that was kept.
+
+### 1a. The work is checked before the agent is ended
+
+A graceful stop can do better than report a loss. Once the turn has ended, and
+before it asks the agent to quit, the placement runs the helper's
+`check-stopped`. That is the capture's own code under the same
+`maxCheckpointBytes`, and says one of:
+
+| Answer | Meaning | The stop |
+| --- | --- | --- |
+| `saves` | A capture would save it. | Goes on. |
+| `over_limit` | Only a higher limit, up to 64 MiB, would save it. | Waits, with the agent running, and says which setting to raise. The next stop under the higher limit saves the work. |
+| `no_room` | The capture would have no room for its copy of Git's objects. | Waits, with the agent running, and says where to delete files. The next stop saves the work. |
+| `too_large` | No limit a person can set would save it. | Goes on, and reports the loss. |
+| `damaged` | The conversation does not validate. | Goes on, and reports the loss. |
+
+The sandbox controls what is checked, so the check never holds a stop by itself:
+after 30 seconds (`harness.NativeCheckWait`), on any failure, and with an older
+helper, the stop goes on without it. A task has nobody to raise a limit, and a
+deadline holds nothing, so neither waits. The answer is a forecast; the capture
+of the fenced state decides.
+
+A capture copies Git's objects to the helper's own 16 MiB `/tmp`, or, when they
+don't fit there, to the session's volume, where the agent is gone by then. Before
+2026-12-19 it used only `/tmp`, so a history over 16 MiB failed every capture.
+The check chooses with the same code (`workspace.ScratchFor`), so it knows before
+the agent ends that neither has room. A capture that still finds no room, because
+something filled it since, is refused: the session ends and reports the loss. No
+later try could end otherwise, because nothing writes any more.
+
+The check runs beside the agent, which could change a copy on the volume. So when
+the capture would use the volume, the check copies nothing and adds up the
+objects' sizes. That can count objects that a capture leaves out, so it can ask
+for a higher limit that the work didn't need.
+
+For the hold to have a way out, the Docker placement opens with a higher
+`maxCheckpointBytes`, or another `retainedBytes`, while visits made under the
+earlier ones exist: no container was made with either. Every other setting stays
+bound to them. So does a checkpoint limit below the last one in effect, because a
+checkpoint made under that one could not be read; the placement records it in
+`storage-limits` beside its `config.json`. For `no_room` the way out is the
+person's own access to the agent's container, as the terminal's input is paused.
+Work whose conversation and working files alone are over the highest limit is
+`too_large` even when there is no room either: deleting files for Git's copy would
+not save it.
+
+A helper that the kernel kills during a capture, as when it runs out of memory,
+is tried once more. If it is killed again the state counts as refused, because a
+third try would end the same way.
 
 A stop that fails is retried and captures again. "What it started from" is
 the checkpoint a resumed visit started from, or, for a first visit, no
@@ -201,8 +262,7 @@ completion, the supervisor exited 0, and its last 50 output lines, read
 through `docker logs`, hold no exit report.
 
 A Claude Code container never proves its turn (ADR 0011). A lost reply there
-is an exit, and the visit keeps only what it started from, on both
-placements.
+is an exit, on both placements.
 
 ### 4. The discard is logged
 
@@ -217,6 +277,13 @@ terminal output, and `status` prints only those. It would need a field on
 reason, carried on the wire and in the journal and the catalogue, and printed
 by `status`. Older homes' strict decoders refuse an unknown field, so it would
 need the same compatibility handling as rule 6.
+
+Such fields exist since 2026-12-19, as `exit.lost`. A client names the later
+fields it knows in the `Sproozi-Known-Fields` header, and the executor leaves the
+others out of its answers (`profile.ForClient`, whose `laterFields` lists them).
+So one session with such a field doesn't cost an older client its whole session
+list. The older client then doesn't hear that work was lost; it still sees an
+exit with code 1.
 
 ### 5. A first visit that bound a conversation may keep no checkpoint
 

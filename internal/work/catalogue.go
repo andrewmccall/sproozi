@@ -486,8 +486,16 @@ func (o *Owner) view(r record, rec *session.Record) View {
 		v.AllocationID, v.Placement = launch.AllocationID, launch.Placement
 	}
 	v.Incarnation = incarnation
+	if v.CheckpointInfo == nil && rec.Checkpoint.Path != "" {
+		v.CheckpointInfo = &rec.Checkpoint.Metadata
+	}
 	if rec.Phase == session.PhaseIdle {
 		v.Exit = lastExit(*rec)
+		if v.Exit != nil && v.CheckpointInfo == nil && v.CheckpointDigest != "" {
+			// Whether the agent ended in the middle of a turn.
+			info := rec.Checkpoint.Metadata
+			v.CheckpointInfo = &info
+		}
 	}
 	if v.Problem == "" {
 		v.Problem = executionProblem(*rec, r.Intent.Mode == ModeInteractive)

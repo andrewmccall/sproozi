@@ -27,6 +27,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	policyengine "github.com/andrewmccall/sproozi/internal/policy/kubernetes"
+	"github.com/andrewmccall/sproozi/internal/privatefs"
 	runtimekube "github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
@@ -47,6 +48,11 @@ const nativeContainer = sandboxpod.AgentContainer
 const helperPath = "/usr/local/bin/checkpoint"
 const nativePath = "/usr/local/bin/native-session"
 const helperCapture = "capture-stopped"
+const helperCaptureInterrupted = "capture-interrupted"
+const helperCaptureFiles = "capture-files"
+
+// helperCheck says whether helperCapture could save a visit that still runs.
+const helperCheck = "check-stopped"
 const helperFinish = "finish"
 const helperPrepare = "prepare"
 const helperPrepareWorkspace = "prepare-workspace"
@@ -164,7 +170,8 @@ func (p *Placement) Close() error {
 	if p.lock == nil {
 		return nil
 	}
-	err := p.lock.Close()
+	// A process that starts meanwhile can share the lock until it runs.
+	err := privatefs.UnlockClose(p.lock)
 	p.lock = nil
 	return err
 }

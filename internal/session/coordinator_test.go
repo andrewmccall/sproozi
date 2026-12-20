@@ -258,6 +258,37 @@ func TestTurnlessStopKeepsWorkspaceAndRestartsFromIt(t *testing.T) {
 	}
 }
 
+// A first visit stopped at its deadline without a conversation restarts from
+// the files it left, not from those it started with.
+func TestAVisitWithoutAConversationRestartsFromTheFilesItLeft(t *testing.T) {
+	t.Parallel()
+	c, _, local, _, start := setup(t)
+	first := start.Source
+	first.ExecutionID, first.OperationID, first.AllocationID = uuid.NewString(), uuid.NewString(), uuid.NewString()
+	first.ThreadID, first.CheckpointDigest = "", ""
+	r, err := c.Create(first, []byte("captured git workspace"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := r.Workspace
+	if _, err = c.Recover(t.Context(), first.ExecutionID); err != nil {
+		t.Fatal(err)
+	}
+	local.turnless, local.files = true, []byte("files at the deadline")
+	if r, err = c.Finalize(t.Context(), first.ExecutionID, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	if r.Phase != PhaseIdle || r.hasCheckpoint() || r.Workspace == before {
+		t.Fatalf("stop = %+v", r)
+	}
+	if r, err = c.Move(t.Context(), first.ExecutionID, uuid.NewString(), testLocal); err != nil || r.Phase != PhaseActive {
+		t.Fatalf("restart = %+v %v", r, err)
+	}
+	if got := local.restored; !bytes.Equal(got, local.files) {
+		t.Fatalf("restarted from %q", got)
+	}
+}
+
 // A stop that gave up waiting for the native turn stays pending with the
 // writer running; repeating it finishes once the turn completes.
 func TestStopWaitingForTurnStaysStopping(t *testing.T) {
@@ -348,6 +379,23 @@ func TestAStopEndedWhileItAsksAboutADialogRecordsNothing(t *testing.T) {
 	}
 }
 
+// A deadline never asks: the agent has ended by then, and nothing may hold the
+// save of its work.
+func TestAnOpenDialogNeverHoldsAStopPastTheDeadline(t *testing.T) {
+	t.Parallel()
+	c, _, _, remote, start := setup(t)
+	r, err := c.Move(t.Context(), start.Source.ExecutionID, uuid.NewString(), testRemote)
+	if err != nil || r.Phase != PhaseActive {
+		t.Fatalf("active execution: %+v %v", r.Phase, err)
+	}
+	remote.dialog = "an open dialog to be closed"
+	remote.asked = func() { t.Error("asked about a dialog past the deadline") }
+	c.now = func() time.Time { return r.Deadline }
+	if r, err = c.Finalize(t.Context(), r.ID, uuid.NewString()); err != nil || r.Phase != PhaseIdle {
+		t.Fatalf("stop past the deadline: %+v %v", r.Phase, err)
+	}
+}
+
 func TestAnOpenDialogNeverRefusesACancel(t *testing.T) {
 	t.Parallel()
 	c, _, _, remote, start := setup(t)
@@ -386,7 +434,11 @@ type fakePlacement struct {
 	unsealed                  bool
 	// turnless stops a visit from the retained workspace with no native
 	// conversation: no thread and no checkpoint.
-	turnless    bool
+	turnless bool
+	// files is what such a visit left on disk at its deadline.
+	files []byte
+	// restored is what the last new visit started from.
+	restored    []byte
 	pendingTurn bool
 	// abortUnreachable fails Abort; abortSealed makes it seal the usage.
 	abortUnreachable, abortSealed bool
@@ -431,6 +483,7 @@ func (p *fakePlacement) Prepare(_ context.Context, l Launch, data []byte) (Incar
 		return o.Incarnation, nil
 	}
 	p.prepared++
+	p.restored = data
 	i := Incarnation{ExecutionID: l.AllocationID, ResourceUID: uuid.NewString()}
 	p.records[l.AllocationID] = Observation{Launch: l, Incarnation: i, State: PlacementPrepared}
 	if p.partialPrepare {
@@ -512,6 +565,7 @@ func (p *fakePlacement) Stop(_ context.Context, l Launch, i Incarnation) (Stoppe
 	stopped := Stopped{Launch: l, Incarnation: i, ActualStopped: true, ThreadID: cmp.Or(p.moved, l.ThreadID, testThread), Receipt: r, Checkpoint: p.data, CheckpointDigest: p.digest}
 	if p.turnless && l.ThreadID == "" {
 		stopped.ThreadID, stopped.Checkpoint, stopped.CheckpointDigest = "", nil, ""
+		stopped.Workspace = p.files
 	}
 	o.State = PlacementStopped
 	o.Stopped = &stopped

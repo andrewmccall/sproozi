@@ -82,7 +82,10 @@ Help does not list `service run`, which runs the service in the foreground;
   runs; `service stop` prints `Stopped the Sproozi service.`, or `The Sproozi
   service was not running.` It stops the process that answers on the
   service's control socket, whether `service start`, a session command or
-  `sproozi service run` in a terminal started it. On Windows it cannot stop
+  `sproozi service run` in a terminal started it. A service that runs but
+  can't list its sessions says why in `service start`, `status` and `stop`, and
+  `service stop --leave-running` stops it. One that has the control socket but
+  doesn't answer can't name its process, so `service stop` fails. On Windows it cannot stop
   the service; stop `sproozi service run` where it runs.
 - **Plain names.** This machine is `local` everywhere: in `move --local`, in
   the `placement`, `ownership` and `executor` values, and in text output.
@@ -257,9 +260,30 @@ recover ID` instead). The session stays `stopping`, on this machine and on a
 cluster executor alike. Running `stop` again, with
 any operation, continues the same stop, and `recover`, `attach` and `resume`
 name `sproozi stop ID` too, so there is one way on. A session with no
-conversation yet stops within a few seconds; `resume` then starts a new
-conversation from the workspace it started from. A resumed session stopped
+conversation yet stops within a few seconds and keeps its files; `resume` then
+starts a new conversation with them. A resumed session stopped
 without a new prompt stops at once and keeps its conversation.
+
+A checkpoint holds the conversation and the workspace, and `maxCheckpointBytes`
+bounds both together in base64. So 64 MiB, the default and the highest value,
+saves about 48 MiB of conversation, less with a large workspace; 32 MiB, the
+default before 0.4.0, saves about 24 MiB. Images and PDFs count in full, and some
+agents store them twice. When your session is larger than its limit, or its volume
+has no room to save it, the stop waits with the agent still running and says so:
+
+| The stop waits for | What to do |
+| --- | --- |
+| `a higher local.maxCheckpointBytes (64 MiB at most): …` | 1. In the installation's `config.json`, raise `local.maxCheckpointBytes`, up to `67108864`, and keep `local.retainedBytes` at least twice it. 2. Run `sproozi service stop --leave-running`, then `sproozi service start`. 3. Run `sproozi stop ID` again. |
+| `a higher maxCheckpointBytes in the cluster executor's configuration: …` | Ask the administrator to raise `maxCheckpointBytes` in the executor's configuration file and restart the executor, then stop again. To run the session on this machine afterwards, `local.maxCheckpointBytes` must hold it too. |
+| `room to copy the Git history: delete files in its workspace with docker exec NAME, then stop again` | The session's volume is full and its Git history is over about 15 MiB. Find large files with `docker exec NAME du -a /workspace/session/workspace`, delete some with `docker exec NAME rm FILE`, then run `sproozi stop ID` again. |
+| `room to copy the Git history: ask the administrator to delete workspace files in Pod NAME, then stop again` | As above, with `kubectl exec NAME -c agent -- rm FILE` in the sessions' namespace. |
+| `Codex, whose conversation files are damaged` or `Codex, whose home holds more threads than a stop can check` | Run `sproozi stop ID` again: these often show only while the files settle, and the stop then finishes. If it still waits after a minute, Sproozi can't tell which conversation to keep. Copy what you need from the terminal, then `sproozi cancel ID`, which discards the session. |
+
+A conversation that no limit saves, or whose files are damaged, doesn't hold the
+stop. The session stops and keeps its files, with the conversation as it was when
+it last started, and `stop` and `status` say `Lost`. Commands such as `/new` can't help once a stop has begun,
+because the terminal's input is paused. Before you stop, `/new` and a prompt start
+a conversation that a stop can save; the large one is then left behind.
 
 A turn that ended without completing does not hold a stop: one that failed on a
 provider error, a rejected key or a spent allowance, one you interrupted with
@@ -270,7 +294,7 @@ the agent is still retrying a failed model call its turn is running, so `stop`
 waits: Claude Code repeats a refused call up to ten times, which takes about
 three minutes, and Copilot up to five, about one. Press Esc first to stop
 sooner. A first visit of Claude Code or Copilot whose only turns failed, or for
-Copilot were interrupted, has no conversation to keep.
+Copilot were interrupted, has no conversation to keep; its files are kept.
 
 `cancel` ends a stop that still waits, and it discards the session.
 
@@ -284,7 +308,8 @@ one has no turn yet: then the older one is kept. After `/resume`, `/fork` or
 Codex and Copilot don't record a `/resume` until you prompt again: until then the
 conversation you prompted last is kept. In Copilot, a turn or command still
 running in a session you left with `/new` or `/fork` holds the stop too, and so
-does a turn in another conversation open on the same Codex.
+does a turn in another conversation open on the same Codex. After you go back in
+Codex with Esc, `resume` opens the conversation as you left it.
 
 If you queue a prompt in a Copilot conversation and then leave it with `/new` or
 `/fork`, a stop can keep that conversation instead of the newer one. Let the
@@ -325,24 +350,25 @@ recreate what the agent needs, such as cloning the repository again. With
 `reason`. A cluster executor's own sessions do not list it in the cluster's
 `stop` or `status` output yet; `pull` the session and `status` shows it.
 
-If the agent exits by itself, for example on an argument it rejects or after
-Codex's `/quit`, the service notices within about five seconds and stops the
-session through the same path. A nonzero exit code leaves it `failed`;
+If the agent exits by itself, for example after `/exit`, `/quit` or Ctrl-D or on
+an argument it rejects, the service notices within about five seconds, stops the
+session through the same path and saves its files and conversation as they were,
+with every managed harness; `resume` continues both. A nonzero exit code leaves it `failed`;
 `status` prints `Exited     code N` and the last lines the agent printed, and
 `attach` refuses with `session ID stopped because its agent exited with code
 N; see "sproozi status ID", then "sproozi resume ID" to continue it or
-"sproozi rm ID" to remove it`. Code 0 leaves it `retained`. Codex keeps the
-conversation of a completed turn it reported before exiting; otherwise, or
-when the capture helper refuses it, as for a turn it left unfinished, the
-session keeps its previous checkpoint, or the workspace it started from, and
-the service logs `Discarded the captured state of stopped visit …`. A capture
+"sproozi rm ID" to remove it`. Code 0 leaves it `retained`. `stop` and `status` add
+one of the lines in the table below when something was cut short or
+lost, and the service logs `Discarded the captured state of stopped visit …`
+when it could not save the conversation. A capture
 that fails for any other reason fails the stop; `sproozi stop ID` tries
 again, and `sproozi cancel ID` ends a stop that cannot finish
 ([what a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps)).
 A stop that fails leaves the session `stopping` or `unknown-stop`. The
 service on this machine does not repeat it by itself, unlike a cluster
 executor, which retries its own: run `sproozi stop ID` or `sproozi recover
-ID` to try again, or `sproozi cancel ID`.
+ID` to try again, or `sproozi cancel ID`. Once the session's deadline passes,
+both repeat it while its work can still be saved, and once more after that.
 This holds on this machine and for a session moved to a cluster: the service
 asks the cluster executor, and an executor older than this Sproozi reports no
 exits, so its sessions stay `active` until `stop`.
@@ -353,6 +379,33 @@ the session is `retained`, not `failed`: `status` prints `Stopped    at its dead
 its JSON `exit` has `"deadline": true`. The deadline is wall-clock time. If the
 computer slept past it, the service stops the agent within about five seconds
 of waking.
+
+The agent's files and conversation are saved as they were at the deadline, with
+every managed harness, on this machine and on a cluster, and `resume` continues
+both ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). A deadline doesn't
+wait for a higher `maxCheckpointBytes`: a conversation over the limit is lost, and
+the files are saved.
+
+A session whose last turn is unfinished can't be moved or pulled to v0.3.2 or
+earlier: upgrade that Sproozi first.
+
+However the agent ended, `status` adds a line when something was cut short or
+lost:
+
+| Line | Meaning | In JSON |
+| --- | --- | --- |
+| `Unfinished its last turn` | The agent ended in the middle of a turn, at the deadline or because it was quit. The conversation is saved up to there, without any reply text the agent had not yet written down. | `checkpointInfo.interrupted` |
+| `Lost       its conversation since the last save` | The conversation could not be read, or is too large to save. The files are saved, with the conversation as last saved. | `exit.lost` is `conversation` |
+| `Lost       its work since the last save` | Nothing could be saved, as with a sandbox image from an earlier Sproozi. | `exit.lost` is `all` |
+
+The agent ends at the deadline, and the service on this machine, or the cluster
+executor, then has 5 minutes to save the work. Time this computer sleeps doesn't
+count, so a laptop that slept past the deadline saves the work when it wakes. If
+it can't, the session is
+`failed`, its message says the work since the last save is lost, and `resume`
+continues from that save. That happens when the service or the executor was down
+for all of that time, or when the sandbox Pod was evicted or deleted first
+([ADR 0100](../adr/0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md)).
 
 A deadline can also pass before the session starts at its destination: a
 `run` or `resume` interrupted before its agent started and retried later, or
@@ -529,6 +582,7 @@ retry hint:
 | `workspace: the repository has no commits; make a first commit in PATH, then run again` | `git commit`, then `sproozi run`. |
 | `workspace: "NAME" is unsupported: REASON`, such as `a symbolic link` or `a nested Git repository` | Remove or move `NAME`, or list it in `.gitignore` so the session does not copy it, then `sproozi run`. A stop leaves such an entry out instead. |
 | `workspace: byte limit exceeded: expanded Git objects total N MiB, and M MiB remains after working files; local.maxCheckpointBytes is L MiB: raise it ...` | Raise `local.maxCheckpointBytes` in `config.json` (at most 64 MiB, with `local.retainedBytes` at least twice it), then `sproozi service stop` and `sproozi service start`. |
+| `the sessions kept on this machine would take N MiB, but local.retainedBytes is M MiB; ...` | Remove sessions you no longer need with `sproozi rm`, or raise `local.retainedBytes` in `config.json`, then run `sproozi service stop --leave-running` and `sproozi service start`. Running sessions still stop and are kept. |
 
 ## Cluster commands
 

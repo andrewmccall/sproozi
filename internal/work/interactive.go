@@ -420,18 +420,24 @@ func (o *Owner) watchExits(ctx context.Context) {
 			continue
 		}
 		for _, id := range ids {
-			if ctx.Err() != nil {
-				return
+			// Each in its own goroutine: a session past its deadline has
+			// minutes to be saved, whatever the others' stops take.
+			if _, running := o.exitChecks.LoadOrStore(id, struct{}{}); running {
+				continue
 			}
-			if _, err = o.settleExit(ctx, id); err != nil && ctx.Err() == nil {
-				o.logf("Could not stop exited work session %s: %v", id, err)
-			}
+			o.wg.Go(func() {
+				defer o.exitChecks.Delete(id)
+				if _, err := o.settleExit(ctx, id); err != nil && ctx.Err() == nil {
+					o.logf("Could not stop exited work session %s: %v", id, err)
+				}
+			})
 		}
 	}
 }
 
 // settleExit stops an interactive session whose current active visit's
-// harness exited on its own. It reports whether it did.
+// harness exited on its own, or repeats its unfinished stop once its deadline
+// has passed. It reports whether it did.
 func (o *Owner) settleExit(ctx context.Context, id string) (bool, error) {
 	r, err := o.read(id)
 	if err != nil || r.Intent.Mode != ModeInteractive || r.Transfer != "" {
@@ -443,17 +449,34 @@ func (o *Owner) settleExit(ctx context.Context, id string) (bool, error) {
 		// Removed since the read: nothing exited.
 		return false, nil
 	}
+	if err == nil && rec != nil && o.lateStops.Due(*rec, time.Now()) {
+		return o.repeatStop(ctx, id, rec.ID)
+	}
 	if err != nil || rec == nil || rec.Phase != session.PhaseActive || rec.Active == nil || o.config.Terminal == nil {
 		return false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, exitCheckTimeout)
-	defer cancel()
-	exited, err := o.config.Terminal.Exited(ctx, rec.Active.Launch, rec.Active.Incarnation)
+	check, cancel := context.WithTimeout(ctx, exitCheckTimeout)
+	exited, err := o.config.Terminal.Exited(check, rec.Active.Launch, rec.Active.Incarnation)
+	cancel()
 	if err != nil || !exited {
 		return false, err
 	}
+	// The check's bound is not the stop's: saving takes as long as a stop does.
+	ctx, cancel = context.WithTimeout(ctx, profile.StopBound)
+	defer cancel()
 	_, err = o.stop(ctx, id, derivedOperation(rec.ID, "exited"))
 	return err == nil, err
+}
+
+// repeatStop repeats a stop that had not finished by the session's deadline.
+func (o *Owner) repeatStop(ctx context.Context, id, execution string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, profile.StopBound)
+	defer cancel()
+	if _, err := o.config.Coordinator.Recover(ctx, execution); err != nil {
+		return false, err
+	}
+	o.setProblem(id, "")
+	return true, nil
 }
 
 // validateUpload checks an uploaded workspace as the placement checks a

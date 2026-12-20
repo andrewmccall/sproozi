@@ -176,12 +176,15 @@ func TestPrepareDoesNotUseAPodBeingDeleted(t *testing.T) {
 	}
 }
 
-func TestStopNeedsTheCaptureHelperRunning(t *testing.T) {
+// A helper that may still start is waited for by a retry. One that ended is
+// not: TestASessionWhoseSandboxEndedUnsavedEndsFailedAndResumable.
+func TestStopNeedsTheCaptureHelperObserved(t *testing.T) {
 	t.Parallel()
 	p, kube, _, l, data := setup(t)
 	i := activeVisit(t, p, l, data)
 	everyRead(kube, func(pod *corev1.Pod) {
-		pod.Status.ContainerStatuses[1].State = fixtureTermination(pod.Status.ContainerStatuses[1].ContainerID, 0)
+		pod.Status.ContainerStatuses[1].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			ExitCode: 137, Reason: containerStatusUnknown, Message: unknownTerminationMessage}}
 	})
 	_, err := p.Stop(t.Context(), l, i)
 	if err == nil || !strings.Contains(err.Error(), "capture helper unavailable") {

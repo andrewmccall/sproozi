@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
 )
@@ -43,9 +44,17 @@ type placementRecord struct {
 	// native conversation to keep; its stop captures no checkpoint.
 	Turnless bool `json:"turnless,omitempty"`
 	// Exited records a harness that exited on its own before the stop.
-	Exited           *session.Exit    `json:"exited,omitempty"`
+	Exited *session.Exit `json:"exited,omitempty"`
+	// Open is what the supervisor reported, with the exit, of the conversation
+	// that was open. One that the exit did not name counts as lost.
+	Open harness.NativeOpen `json:"open,omitempty"`
+	// Kept is what the stop kept, once decided.
+	Kept             session.Kept     `json:"kept,omitempty"`
 	Receipt          *session.Receipt `json:"receipt,omitempty"`
 	CheckpointDigest string           `json:"checkpointDigest,omitempty"`
+	// FilesDigest names the workspace a first visit with no conversation to
+	// keep left.
+	FilesDigest string `json:"filesDigest,omitempty"`
 	// Removing is saved after the placement confirmed every recorded container
 	// stopped and before it removes any of them. From then on an absent
 	// container is one this placement removed, not missing writer evidence.
@@ -117,14 +126,76 @@ func OpenPlacement(dir string, engine *Engine, cfg PlacementConfig, authority Au
 	existing, err := p.read(placementConfigFile, maxRecordBytes)
 	if os.IsNotExist(err) {
 		err = p.write(placementConfigFile, encoded)
-	} else if err == nil && !bytes.Equal(existing, encoded) {
-		err = p.reconfigure(existing, encoded)
+	} else if err == nil {
+		err = p.adopt(existing, encoded)
 	}
 	if err != nil {
 		_ = p.Close()
 		return nil, err
 	}
 	return p, nil
+}
+
+// storageLimitsFile holds the storageLimits last in effect, when they are not
+// those of placementConfigFile. It is no execution record, so it has no .json.
+const storageLimitsFile = "storage-limits"
+
+// storageLimits are the settings that say only how much is stored. No container
+// was made with either, so live executions go on when they change.
+type storageLimits struct {
+	MaxCheckpointBytes int64
+	RetainedBytes      int64
+}
+
+// with is the encoded settings of cfg under these limits.
+func (l storageLimits) with(cfg PlacementConfig) ([]byte, error) {
+	cfg.MaxCheckpointBytes, cfg.RetainedBytes = l.MaxCheckpointBytes, l.RetainedBytes
+	return json.Marshal(cfg)
+}
+
+// adopt opens the placement with the encoded settings, although its records
+// were prepared under the existing ones, when they differ only in storageLimits
+// and the checkpoint limit is no lower than the last one in effect: a lower one
+// could not read every checkpoint. The records stay bound to the existing
+// settings. Any other change is reconfigure's to decide.
+func (p *Placement) adopt(existing, encoded []byte) error {
+	var before PlacementConfig
+	if err := json.Unmarshal(existing, &before); err != nil {
+		return p.reconfigure(existing, encoded)
+	}
+	first := storageLimits{before.MaxCheckpointBytes, before.RetainedBytes}
+	last, next := first, storageLimits{p.config.MaxCheckpointBytes, p.config.RetainedBytes}
+	data, err := p.read(storageLimitsFile, maxRecordBytes)
+	if err == nil {
+		err = json.Unmarshal(data, &last)
+	} else if os.IsNotExist(err) {
+		err = nil
+	}
+	if err != nil {
+		path := filepath.Join(p.dir, storageLimitsFile)
+		return fmt.Errorf("%s, which holds the storage limits last in effect, can't be read (%w); restore it from a backup, "+
+			"or delete it and set local.maxCheckpointBytes in config.json no lower than it has been since the sessions "+
+			"on this machine were made, then start the service again", path, err)
+	}
+	latest, err := last.with(before)
+	if err != nil {
+		return err
+	}
+	bound, err := first.with(p.config)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(bound, existing) || next.MaxCheckpointBytes < last.MaxCheckpointBytes {
+		return p.reconfigure(latest, encoded)
+	}
+	p.digest = fmt.Sprintf("%x", sha256.Sum256(existing))
+	if next == last {
+		return nil
+	}
+	if data, err = json.Marshal(next); err != nil {
+		return err
+	}
+	return p.write(storageLimitsFile, data)
 }
 
 // reconfigure accepts changed settings only while no live execution record
@@ -138,7 +209,13 @@ func (p *Placement) reconfigure(existing, encoded []byte) error {
 		return err
 	}
 	if records == 0 {
-		return p.write(placementConfigFile, encoded)
+		if err = p.write(placementConfigFile, encoded); err != nil {
+			return err
+		}
+		if err = os.Remove(filepath.Join(p.dir, storageLimitsFile)); os.IsNotExist(err) {
+			return nil
+		}
+		return err
 	}
 	noun := "execution records in %s were"
 	if records == 1 {
@@ -297,13 +374,19 @@ func (p *Placement) save(r placementRecord) error {
 	return p.write(operationKey(r.Launch)+".json", data)
 }
 
+// name is that of the container with this role in the execution.
+func (r placementRecord) name(role string) string { return r.Execution + "-" + role }
+
 // fresh reports a first visit started from a Git workspace rather than a checkpoint.
 func (r placementRecord) fresh() bool { return r.Launch.CheckpointDigest == "" }
 
 // thread is the native thread the visit runs, once known.
 func (r placementRecord) thread() string { return cmp.Or(r.Thread, r.Launch.ThreadID) }
 
-func (p *Placement) retain(name string, data []byte) error {
+// retain keeps what a visit starts from, or with stopped what its stop saved. A
+// stop is never refused for room, because its harness has ended: the placement
+// can exceed its limit by what was running.
+func (p *Placement) retain(name string, data []byte, stopped bool) error {
 	p.storageMu.Lock()
 	defer p.storageMu.Unlock()
 	existing, err := p.read(name, p.config.MaxCheckpointBytes)
@@ -335,8 +418,15 @@ func (p *Placement) retain(name string, data []byte) error {
 			records++
 		}
 	}
-	if total+int64(len(data)) > p.config.RetainedBytes || records > 1000 {
-		return errors.New("docker placement retention limit reached")
+	if total += int64(len(data)); !stopped && total > p.config.RetainedBytes {
+		return &session.StartRefused{Reason: fmt.Sprintf("the sessions kept on this machine would take %.1f MiB, but "+
+			"local.retainedBytes is %.1f MiB; remove sessions you no longer need with \"sproozi rm\", or raise it in "+
+			"config.json, then run sproozi service stop --leave-running and sproozi service start",
+			float64(total)/(1<<20), float64(p.config.RetainedBytes)/(1<<20))}
+	}
+	if !stopped && records > 1000 {
+		return &session.StartRefused{Reason: "this machine keeps as many visits as it can; remove sessions you no " +
+			"longer need with \"sproozi rm\""}
 	}
 	return p.writeUnlocked(name, data)
 }

@@ -2,6 +2,7 @@ package kubernetes_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -142,5 +143,43 @@ func TestManagedRunFinderRevalidatesNativeWorkerAndTrustedInstructions(t *testin
 				t.Fatalf("changed native ownership retained grant: %v", err)
 			}
 		})
+	}
+}
+
+// The controller may keep an expired session's sandbox while its work is
+// saved (ADR 0100). Everything else about the run is still live then: it is
+// Running, its registration active and its agent container running. The
+// deadline alone refuses a new request and a session already open.
+func TestExpiredManagedRunIsRefusedWhileItsWorkIsSaved(t *testing.T) {
+	f := managedExecution(t, true)
+	grant, err := f.finder.Find(t.Context(), f.subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cm corev1.ConfigMap
+	key := client.ObjectKey{Namespace: testNamespace, Name: registry.NameForRun(f.run.Name)}
+	if err = f.kube.Get(t.Context(), key, &cm); err != nil {
+		t.Fatal(err)
+	}
+	for name, document := range cm.Data {
+		var doc map[string]any
+		if err = json.Unmarshal([]byte(document), &doc); err != nil {
+			t.Fatal(err)
+		}
+		doc["registration"].(map[string]any)["originalDeadline"] = time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cm.Data[name] = string(data)
+	}
+	if err = f.kube.Update(t.Context(), &cm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.finder.Find(t.Context(), f.subject); !errors.Is(err, registry.ErrExpired) {
+		t.Fatalf("expired session got a grant: %v", err)
+	}
+	if err = f.finder.Revalidate(t.Context(), grant); err == nil {
+		t.Fatal("an open gateway session outlived its deadline")
 	}
 }

@@ -409,7 +409,7 @@ func testArtifact(t *testing.T, repo string, includeIgnored ...string) ([]byte, 
 	if err := harness.RestoreCodexState(home, state, testLimit); err != nil {
 		t.Fatal(err)
 	}
-	data, meta, err := checkpoint.CaptureStopped(t.Context(), harness.NativeCodex, home, repo, testNativeUUID, includeIgnored, testLimit)
+	data, meta, err := checkpoint.CaptureStopped(t.Context(), harness.NativeCodex, home, repo, testNativeUUID, includeIgnored, MaxCheckpointBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +424,7 @@ func testService(t *testing.T) (*Service, *placementFixture, *placementFixture, 
 	dir := filepath.Join(testutil.PrivateDir(t), "home")
 	config := Config{Directory: dir, Local: runtimedocker.PlacementConfig{Harness: harness.NativeCodex, Name: testLocal, InstructionDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(testInstructions))), MaxCheckpointBytes: testLimit, RetainedBytes: 64 << 20}, Allowances: map[string]session.Allowance{testCapability: {Units: session.Limit{Bounded: true, Value: 10}}}}
 	placements := map[string]session.Placement{testLocal: local, testRemote: remote}
-	coordinator, err := session.Open(filepath.Join(dir, "journal"), placements, testLimit)
+	coordinator, err := session.Open(filepath.Join(dir, "journal"), placements, MaxCheckpointBytes)
 	if err != nil {
 		t.Fatal(err)
 	}

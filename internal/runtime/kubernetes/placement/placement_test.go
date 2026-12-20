@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,8 +31,10 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -220,6 +223,7 @@ func admittedPod(run *api.AgentRun) *corev1.Pod {
 			UID:        types.UID(uuid.NewString()),
 			Finalizers: []string{runtimekube.ManagedWriterFenceFinalizer},
 			Labels: map[string]string{
+				runtimekube.ManagedByLabel:    runtimekube.ManagedByValue,
 				runtimekube.RunUIDLabel:       string(run.UID),
 				runtimekube.RunNamespaceLabel: run.Namespace,
 			},
@@ -255,10 +259,13 @@ func (c *admissionClient) Delete(ctx context.Context, obj client.Object, options
 	for index := range current.Status.ContainerStatuses {
 		current.Status.ContainerStatuses[index].State = fixtureTermination(current.Status.ContainerStatuses[index].ContainerID, 137)
 	}
+	current.Status.Phase = corev1.PodFailed
 	return c.Client.Status().Update(ctx, &current)
 }
 
 type protocolExecutor struct {
+	// helperCaptures, when set, answers the checkpoint helper's captures.
+	helperCaptures             func(ctx context.Context, args []string) ([]byte, error)
 	kube                       client.Client
 	data                       []byte
 	meta                       checkpoint.Metadata
@@ -285,13 +292,16 @@ type protocolExecutor struct {
 	// are not a checkpoint, as a captured state that does not validate.
 	captureErr      error
 	captureFailures int
-	// captureExit makes the capture helper end with that code;
-	// captureFrom runs the helper's capture on a fixture state instead.
+	// captureExit makes the capture helper end with that code.
 	captureExit    int
-	captureFrom    func(context.Context) ([]byte, error)
 	captureInvalid bool
 	captures       int
 	captureArgs    []string
+	// needs is how large a checkpoint of the visit's work is, 0 for one that
+	// any limit saves.
+	needs int64
+	// noRoom says that the session's volume is full.
+	noRoom bool
 	// finishOutcome, when set, carries out finish in place of the helper
 	// ending with code 0 and the exec reporting success: it changes the Pod
 	// as the helper's end would and returns what the exec reports.
@@ -327,9 +337,39 @@ func (e *protocolExecutor) Execute(ctx context.Context, namespace, pod, containe
 	return e.supervisor(ctx, namespace, pod, args, output)
 }
 
+// fit is the helper's answer for work that needs e.needs bytes under the limits
+// in args.
+func (e *protocolExecutor) fit(args []string) checkpoint.Fit {
+	limit := func(flag string) int64 {
+		at := slices.Index(args, flag)
+		if at < 0 {
+			return 0
+		}
+		n, _ := strconv.ParseInt(args[at+1], 10, 64)
+		return n
+	}
+	switch {
+	case e.noRoom:
+		return checkpoint.FitNoRoom
+	case e.needs <= limit("--max-bytes"):
+		return checkpoint.FitSaves
+	case e.needs <= limit("--most-bytes"):
+		return checkpoint.FitOverLimit
+	}
+	return checkpoint.FitTooLarge
+}
+
 // helper answers the fixed capture helper's commands, and reports false for
 // any other command.
 func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, args []string, input io.Reader, output io.Writer) (bool, error) {
+	if e.helperCaptures != nil && strings.HasPrefix(args[1], "capture-") {
+		e.captures++
+		data, err := e.helperCaptures(ctx, args[1:])
+		if err == nil {
+			_, err = output.Write(data)
+		}
+		return true, err
+	}
 	switch args[1] {
 	case helperPrepareWorkspace:
 		if slices.Contains(args, "--instruction-digest") {
@@ -346,9 +386,14 @@ func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, ar
 			return true, errors.New("invalid input")
 		}
 		return true, json.NewEncoder(output).Encode(e.meta)
-	case helperCapture:
+	case helperCheck:
+		return true, json.NewEncoder(output).Encode(e.fit(args))
+	case helperCapture, helperCaptureInterrupted:
 		e.captureArgs = append([]string(nil), args...)
 		e.captures++
+		if e.fit(args) != checkpoint.FitSaves {
+			return true, exitStatus(checkpoint.ExitStateRefused)
+		}
 		if e.captureErr != nil {
 			return true, e.captureErr
 		}
@@ -363,16 +408,11 @@ func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, ar
 		if e.captureExit != 0 {
 			return true, exitStatus(e.captureExit)
 		}
-		if e.captureFrom != nil {
-			data, err := e.captureFrom(ctx)
-			if err != nil {
-				return true, exitStatus(checkpoint.CaptureExitCode(err))
-			}
-			_, err = output.Write(data)
-			return true, err
-		}
 		_, err := output.Write(e.data)
 		return true, err
+	case helperCaptureFiles:
+		// This fake has no files; helperCaptures answers with real ones.
+		return true, exitStatus(checkpoint.ExitStateRefused)
 	case helperFinish:
 		e.finishes++
 		if e.finishOutcome != nil {
@@ -527,7 +567,7 @@ func TestMoveStopWaitsForNativeTurnBeforeGatewayRevocationAndSeal(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "gate status quiesce seal capture-stopped finish"
+	want := "gate status check-stopped quiesce seal capture-interrupted finish"
 	if strings.Join(events, " ") != want || s.Receipt.Usage["model.inference"].Units != 2 {
 		t.Fatalf("stop order/turn usage: %v %+v", events, s.Receipt)
 	}
@@ -554,8 +594,10 @@ func TestStopOfAResumedVisitKeepsTheConversationItMovedTo(t *testing.T) {
 			e.data, e.meta = buildFixtureArtifactKind(t, harness.NativeCodex, "moved", thread)
 			stopped, err := p.Stop(t.Context(), l, i)
 			if thread != moved {
-				if err == nil && len(stopped.Checkpoint) != 0 {
-					t.Fatalf("a checkpoint of another conversation was kept: %+v", stopped.ThreadID)
+				// The session goes on with the conversation the visit started from, and is told.
+				if err != nil || stopped.CheckpointDigest == e.meta.SHA256 || stopped.ThreadID != l.ThreadID ||
+					stopped.Exit == nil || stopped.Exit.Lost == "" {
+					t.Fatalf("a checkpoint of another conversation was taken for it: thread %s exit %+v: %v", stopped.ThreadID, stopped.Exit, err)
 				}
 				return
 			}
@@ -681,7 +723,7 @@ func TestStoppingRetryReusesDurableQuietHandoffAfterCaptureFailure(t *testing.T)
 	var commands []string
 	e.onCommand = func(command string) error {
 		commands = append(commands, command)
-		if command == helperCapture && !failedCapture {
+		if command == helperCaptureInterrupted && !failedCapture {
 			failedCapture = true
 			return errors.New("lost helper response")
 		}
@@ -705,7 +747,7 @@ func TestStoppingRetryReusesDurableQuietHandoffAfterCaptureFailure(t *testing.T)
 	if err != nil || !s.ActualStopped {
 		t.Fatalf("same stopped writer recovery: %+v %v", s, err)
 	}
-	want := "gate status quiesce capture-stopped capture-stopped finish"
+	want := "gate status check-stopped quiesce capture-interrupted capture-interrupted finish"
 	if strings.Join(commands, " ") != want {
 		t.Fatalf("retry reopened native execution: %v", commands)
 	}
@@ -756,6 +798,14 @@ func cachedFixtureArtifact(t *testing.T, kind harness.NativeKind, note string) (
 
 func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note, thread string) ([]byte, checkpoint.Metadata) {
 	t.Helper()
+	if kind == harness.NativeCopilot {
+		data := interrupted.New(t, kind, "").Start
+		meta, err := checkpoint.Inspect(data, fixtureMax)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data, meta
+	}
 	repo := testutil.PrivateDir(t)
 	git := func(args ...string) {
 		t.Helper()
@@ -818,6 +868,9 @@ func setupKind(t *testing.T, kind harness.NativeKind) (*Placement, *admissionCli
 		t.Fatal(err)
 	}
 	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := networkingv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	template := &api.AgentTemplate{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: fixtureTemplate, Annotations: map[string]string{registry.ManagedTemplateAnnotation: "true"}}, Spec: api.AgentTemplateSpec{Instructions: fixtureInstruction, PolicyRef: api.AgentPolicyReference{Name: fixturePolicy}, RuntimeRef: api.AgentRuntimeReference{Name: fixtureRuntimeName}}}
@@ -1432,10 +1485,9 @@ func TestClaudePlacementRetainsKindPinAndUsesClaudeCheckpointHome(t *testing.T) 
 }
 
 // A stopped container never proves a completed Claude turn (ADR 0011), so a
-// resumed Claude visit whose container ended without the graceful
-// acknowledgement captures nothing: its stop keeps the checkpoint the visit
-// started from, as the Docker placement does (ADR 0038).
-func TestExitedClaudeVisitKeepsItsPreviousCheckpoint(t *testing.T) {
+// Claude visit whose container ended without the graceful acknowledgement is an
+// exit, whose work is captured as it was (ADR 0101).
+func TestExitedClaudeVisitIsCapturedAsItWas(t *testing.T) {
 	t.Parallel()
 	for _, lostReply := range []bool{false, true} {
 		name := "already-terminated"
@@ -1479,7 +1531,7 @@ func TestExitedClaudeVisitKeepsItsPreviousCheckpoint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(e.captureArgs) != 0 || stopped.Exit == nil || stopped.ThreadID != fixtureThread ||
+			if len(e.captureArgs) < 2 || e.captureArgs[1] != helperCaptureInterrupted || stopped.Exit == nil || stopped.ThreadID != fixtureThread ||
 				stopped.CheckpointDigest != l.CheckpointDigest || stopped.Receipt == nil ||
 				!bytes.Equal(stopped.Checkpoint, data) {
 				t.Fatalf("exited Claude visit: captured %v, stopped %+v", e.captureArgs, stopped)

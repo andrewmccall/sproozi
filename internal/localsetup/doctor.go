@@ -145,7 +145,7 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 	}
 	detail := fmt.Sprintf("%s provides helper contract %s", inst.Image.ID, helperContract)
 	if release := ReleaseImageChange(inst); release != "" {
-		detail += fmt.Sprintf("; this release of sproozi has another, %s: run sproozi images prepare to change to it", release)
+		detail += fmt.Sprintf("; this release of sproozi has another, %s; %s", release, EarlierImageLoses)
 	}
 	r.add("image", err, detail)
 	network, err := inspectNetwork(ctx, docker, inst.Network.Name, inst.ID)
@@ -167,6 +167,10 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 		return r
 	}
 	service := ServiceState(ctx, l, config)
+	if err = service.notReady(); err != nil {
+		r.add("service", err, "")
+		return r
+	}
 	if !service.Running {
 		r.add("service", fail("service", errors.New("the service is not running, so the path check cannot run"),
 			"sproozi service start, then sproozi doctor"), "")

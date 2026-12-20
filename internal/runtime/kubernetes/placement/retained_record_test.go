@@ -58,7 +58,7 @@ func describeRetained(r retained) string {
 		name string
 		set  bool
 	}{{"reference", r.Reference.UID != ""}, {recordedWorkspace, r.WorkspaceDigest != ""}, {factQuiet, r.NativeQuiet},
-		{factTurnless, r.Turnless}, {factExited, r.Exited != nil}, {factOutput, r.OutputDigest != ""},
+		{factTurnless, r.Turnless}, {factExited, r.Exited != nil}, {factOutput, r.OutputDigest != ""}, {"files", r.FilesDigest != ""},
 		{factFenced, r.WriterFenced}, {"aborted", r.PreparationAborted},
 		{factThread, idValid(r.Thread)}, {"path-as-thread", r.Thread != "" && !idValid(r.Thread)}} {
 		if fact.set {
@@ -290,6 +290,14 @@ func TestRetainedRecordsMatchTheRecordedTable(t *testing.T) {
 		for _, thread := range []string{"87654321-4321-4321-4321-cba987654321", "../elsewhere"} {
 			for _, phase := range recordedPhases(launch.l.CheckpointDigest == "") {
 				record(launch.name, launch.l, retained{NativeQuiet: true, Thread: thread}, phase)
+			}
+		}
+	}
+	// Files kept without a conversation come only with a fenced first visit.
+	for _, launch := range launches {
+		for _, fenced := range []bool{false, true} {
+			for _, phase := range recordedPhases(launch.l.CheckpointDigest == "") {
+				record(launch.name, launch.l, retained{NativeQuiet: true, WriterFenced: fenced, FilesDigest: recordedDigest}, phase)
 			}
 		}
 	}

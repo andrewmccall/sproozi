@@ -72,8 +72,7 @@ func TestIgnoredQuitIsForcedAtTheQuitBound(t *testing.T) {
 			completedCodexTurn(t)
 			setQuitWait(t, 500*time.Millisecond)
 			native := startNative(t, ignoresQuit, time.Time{})
-			s := watched(t, native)
-			s.config.Deadline, s.deadline = until, until
+			s := watched(t, native, func(s *server) { s.config.Deadline, s.deadline = until, until })
 			second := make(chan response, 1)
 			var r response
 			reports := ended(t, s, func() {
@@ -126,8 +125,7 @@ func TestDeadlineBeforeTheQuitBoundIsReportedAsDeadline(t *testing.T) {
 	setQuitWait(t, time.Hour)
 	until := time.Now().Add(700 * time.Millisecond)
 	native := startNative(t, ignoresQuit, time.Time{})
-	s := watched(t, native)
-	s.config.Deadline, s.deadline = until, until
+	s := watched(t, native, func(s *server) { s.config.Deadline, s.deadline = until, until })
 	var r response
 	reports := ended(t, s, func() { r = quiesceWithin(t, s, 10*time.Second) })
 	if r.State != harness.NativeStopping || !strings.Contains(r.Error, "deadline") {

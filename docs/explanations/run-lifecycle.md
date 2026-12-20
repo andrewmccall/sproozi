@@ -60,7 +60,10 @@ Long-running ordinary sidecars prevent completion. Review the task result
 separately. A PR or agent summary does not determine run success.
 
 Explicit cancellation and deadline expiry record `Cancelled` or `TimedOut` and
-start Pod cleanup. They do not depend on the agent reporting an outcome.
+start Pod cleanup. They do not depend on the agent reporting an outcome. An
+interactive session's run keeps its Pod for up to 5 minutes after its deadline,
+with the agent stopped, so that its work can be saved
+([ADR 0100](../adr/0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md)).
 
 ## Cleanup and retention
 

@@ -74,6 +74,11 @@ type NativeReply struct {
 // passes the stop reports what it waits for instead of waiting silently.
 const NativeQuiesceWait = 2 * time.Minute
 
+// NativeCheckWait bounds the check, before a stop ends the harness, that its
+// work can be saved. The sandbox controls what is checked, so a check that
+// takes longer is left out.
+const NativeCheckWait = 30 * time.Second
+
 // The supervisor's other bounds on a graceful stop, which a placement's own
 // bounds must cover (ADR 0035): the wait for the harness to exit after its
 // quit, the wait after killing one that did not, and how long a stopped
@@ -228,6 +233,9 @@ func NativeDialog(ctx context.Context, control NativeControl) (string, error) {
 // a conversation in the visit's own home, and grants nothing. The returned
 // thread is the bound native UUID.
 //
+// ready, which may be nil, hears that conversation once it is bound, while the
+// harness still runs. Its error leaves the harness running and is returned.
+//
 // A first visit whose supervisor reports it turnless has no conversation to
 // bind or keep: quiesce stops its harness and QuiesceNative returns an empty
 // thread with no error. Only that outcome returns an empty thread.
@@ -235,7 +243,7 @@ func NativeDialog(ctx context.Context, control NativeControl) (string, error) {
 // Gateway access stays open throughout so the admitted turn and its tools can
 // finish. Revocation, physical fencing and accounting remain backend steps.
 func QuiesceNative(ctx context.Context, control NativeControl, thread string, executionDeadline time.Time,
-	bind func(context.Context, string) error) (string, error) {
+	bind, ready func(context.Context, string) error) (string, error) {
 	output, err := control(ctx, NativeGate)
 	if err != nil {
 		return "", err
@@ -257,6 +265,11 @@ func QuiesceNative(ctx context.Context, control NativeControl, thread string, ex
 		}
 	}
 	thread = observed
+	if ready != nil && thread != "" {
+		if err = ready(ctx, thread); err != nil {
+			return thread, err
+		}
+	}
 	output, err = control(ctx, NativeQuiesce)
 	if err != nil {
 		return thread, fmt.Errorf("%w: %w", ErrQuiesceUnacknowledged, err)
@@ -340,6 +353,18 @@ func (c NativeExitCause) valid() bool {
 	return false
 }
 
+// NativeOpen is what an exit report says of the conversation the person had open
+// when Thread alone doesn't name it for certain.
+type NativeOpen string
+
+const (
+	// NativeOpenNone: the visit is known to have had no conversation.
+	NativeOpenNone NativeOpen = "none"
+	// NativeOpenUnknown: the supervisor could not find out. Thread is the last
+	// one it knew, which the person may have left.
+	NativeOpenUnknown NativeOpen = "unknown"
+)
+
 // NativeExitReport is what the supervisor writes to its standard output when
 // its harness ends without a graceful stop: by itself, at the deadline, or
 // stopped by the supervisor. A graceful stop writes none. It is a workload
@@ -349,7 +374,10 @@ type NativeExitReport struct {
 	Code   int             `json:"code"`
 	Cause  NativeExitCause `json:"cause"`
 	Thread string          `json:"thread,omitempty"`
-	Output string          `json:"output,omitempty"`
+	// Open qualifies Thread. Without either, whether the visit had a conversation
+	// is unknown.
+	Open   NativeOpen `json:"open,omitempty"`
+	Output string     `json:"output,omitempty"`
 }
 
 // NativeExitReportPrefix starts the supervisor's exit report line.
@@ -389,12 +417,15 @@ func NativeExitOutput(raw []byte, lines int) string {
 		if i := strings.IndexByte(out, '\n'); i >= 0 {
 			out = out[i+1:]
 		}
+		// The cut can fall inside a character.
+		out = strings.ToValidUTF8(out, "")
 	}
 	return out
 }
 
 // ParseNativeExitReport finds the last exit report in container output and
-// bounds what it may claim. A report without a known cause, such as one from
+// bounds what it may claim. Output over the bound is shortened, because the rest
+// of the report decides what the stop can save. A report without a known cause, such as one from
 // a supervisor older than the cause, is ignored.
 func ParseNativeExitReport(logs []byte) (NativeExitReport, bool) {
 	var found NativeExitReport
@@ -405,7 +436,7 @@ func ParseNativeExitReport(logs []byte) (NativeExitReport, bool) {
 			continue
 		}
 		var r NativeExitReport
-		if json.Unmarshal(rest, &r) != nil || len(r.Output) > NativeExitOutputMax || !r.Cause.valid() ||
+		if json.Unmarshal(rest, &r) != nil || !r.Cause.valid() ||
 			r.Thread != "" && !codexThreadID.MatchString(r.Thread) {
 			continue
 		}

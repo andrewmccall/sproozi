@@ -15,6 +15,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/google/uuid"
 )
 
 const (
@@ -398,14 +399,20 @@ var errClaudeUnanswered = errors.New("claude transcript has no settled final ans
 // A task's stop is its completion, so only its own turn's Stop counts.
 func (s *server) observeClaudeTurn() (string, string, error) {
 	v := s.claudeView()
-	if id, turn, ended, err := v.recordedEnd(); ended {
+	if id, turn, written, ended, err := v.recordedEnd(); ended {
+		if err != nil && s.endsUnsaved(err, written) {
+			return id, "", nil
+		}
 		return id, turn, err
 	}
 	if category := v.unfinished(); category != "" {
 		return "", "", claudeUnfinished(category)
 	}
 	current := v.conversations.current
-	turn, _, err := v.conversations.read(current)
+	turn, written, err := v.conversations.read(current)
+	if err != nil && s.endsUnsaved(err, written) {
+		return current, "", nil
+	}
 	if err == nil && !turn.Completed && !v.restored {
 		err = errClaudeUnanswered
 	}
@@ -440,7 +447,7 @@ func (s *server) claudeView() claudeView {
 	v := claudeView{record: record, lifecycle: c, task: s.config.Task != "",
 		idle: found && record.Status == claudeStatusIdle, busy: found && record.Status == claudeStatusBusy,
 		conversations: claudeConversations{current: hooked, kept: cmp.Or(c.kept, s.config.ThreadID), last: c.id,
-			maxBytes: s.config.RolloutMaxBytes},
+			interrupted: s.interrupted, maxBytes: s.config.RolloutMaxBytes},
 		settled: s.inputSettled(), typed: s.lastInputAt.After(c.lastPrompt), moved: s.inputGeneration != c.input,
 		ready: s.claudeTurnReady(), restored: s.claudeRestoredUnchanged()}
 	v.unclear = err != nil || found && !v.idle && !v.busy
@@ -452,23 +459,23 @@ func (s *server) claudeView() claudeView {
 }
 
 // recordedEnd is the conversation and turn to keep, once Claude Code's own
-// records show that the turn ended.
-func (v claudeView) recordedEnd() (id, row string, ended bool, err error) {
+// records show that the turn ended, and when the conversation was last written.
+func (v claudeView) recordedEnd() (id, row string, written time.Time, ended bool, err error) {
 	if v.task || !v.settled || v.busy || v.conversations.current == "" {
-		return "", "", false, nil
+		return "", "", written, false, nil
 	}
 	if since := time.UnixMilli(v.record.UpdatedAt); v.idle {
 		if !since.After(v.lifecycle.lastPrompt) || time.Since(since) < turnlessSettle {
-			return "", "", false, nil
+			return "", "", written, false, nil
 		}
-		id, turn, _, err := v.conversations.turn()
-		return id, turn.Row, true, err
+		id, turn, written, err := v.conversations.turn()
+		return id, turn.Row, written, true, err
 	}
 	if v.lifecycle.turn == turnRunning || len(v.lifecycle.pending) != 0 || v.unclear && v.typed {
-		return "", "", false, nil
+		return "", "", written, false, nil
 	}
 	id, turn, written, err := v.conversations.turn()
-	return id, turn.Row, err == nil && turn.Recorded && time.Since(written) >= turnlessSettle, nil
+	return id, turn.Row, written, err == nil && turn.Recorded && time.Since(written) >= turnlessSettle, nil
 }
 
 // unfinished is the category of the work that may still run, empty when the
@@ -502,7 +509,9 @@ type claudeConversations struct {
 	// current is the open conversation, kept the last one with a completed
 	// turn, and last the last one that reported a hook.
 	current, kept, last string
-	maxBytes            int64
+	// interrupted is the restored conversation's unended turn, if any.
+	interrupted string
+	maxBytes    int64
 }
 
 // turn is the last turn of the conversation to keep, and when its transcript
@@ -527,6 +536,40 @@ func (c claudeConversations) turn() (id string, turn harness.ClaudeTurn, written
 	return id, turn, written, err
 }
 
+// claudeOpen is the open conversation, or the one before it when that has no
+// message yet.
+func (s *server) claudeOpen() (thread string, known bool) {
+	c := s.claudeView().conversations
+	for _, id := range []string{c.current, c.kept, c.last} {
+		if id == "" {
+			continue
+		}
+		if _, _, err := c.read(id); !errors.Is(err, harness.ErrClaudeNoMessage) && !errors.Is(err, os.ErrNotExist) {
+			return id, true
+		}
+	}
+	// None is certain only when no transcript says otherwise: the hooks name
+	// the conversations, and may have failed.
+	project, err := harness.ClaudeProjectPath(workspace, uuid.Nil.String())
+	if err != nil {
+		return "", false
+	}
+	entries, err := os.ReadDir(filepath.Dir(filepath.Join(claudeHome, project)))
+	if err != nil {
+		return "", errors.Is(err, os.ErrNotExist)
+	}
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
+		if _, err = harness.ClaudeProjectPath(workspace, id); !ok || err != nil {
+			continue
+		}
+		if _, _, err = c.read(id); !errors.Is(err, harness.ErrClaudeNoMessage) && !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+	}
+	return "", true
+}
+
 func (c claudeConversations) read(id string) (harness.ClaudeTurn, time.Time, error) {
 	path, err := harness.ClaudeProjectPath(workspace, id)
 	if err != nil {
@@ -534,10 +577,10 @@ func (c claudeConversations) read(id string) (harness.ClaudeTurn, time.Time, err
 	}
 	data, written, err := readNativeFile(claudeHome, path, c.maxBytes)
 	if err != nil {
-		return harness.ClaudeTurn{}, time.Time{}, err
+		return harness.ClaudeTurn{}, written, err
 	}
 	turn, err := harness.ReadClaudeTurn(harness.ClaudeState{ThreadID: id, Workspace: workspace, Path: path,
-		Transcript: data}, c.maxBytes)
+		Transcript: data, InterruptedTurn: c.interrupted}, c.maxBytes)
 	return turn, written, err
 }
 
@@ -572,12 +615,12 @@ func readNativeFile(home, relative string, maxBytes int64) ([]byte, time.Time, e
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	if int64(len(data)) > maxBytes {
-		return nil, time.Time{}, errors.New("native file exceeds its limit")
-	}
 	info, err := f.Stat()
 	if err != nil {
 		return nil, time.Time{}, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, info.ModTime(), fmt.Errorf("%w: %w", harness.ErrStateRefused, harness.ErrStateTooLarge)
 	}
 	return data, info.ModTime(), nil
 }

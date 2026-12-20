@@ -255,8 +255,11 @@ const ReservedHome = "home"
 // LocalAlias is the name commands use for this machine's placement.
 const LocalAlias = "local"
 
-// MaxCheckpointBytes is the largest checkpoint home's Docker placement
-// captures. Remote entries must match local.maxCheckpointBytes, so it bounds them too.
+// MaxCheckpointBytes is the highest limit a placement can have, here or in a
+// cluster (work.Config). Home stores and reads checkpoints up to it, whatever
+// local.maxCheckpointBytes is: that one bounds what this machine's placement
+// captures and starts from, and must never keep a session from being stopped,
+// cancelled or listed.
 const MaxCheckpointBytes = maxCapture
 
 // executorName is a DNS label: executor names appear in commands, output and URLs.

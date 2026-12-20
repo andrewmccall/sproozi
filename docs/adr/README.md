@@ -163,6 +163,10 @@ an unknown record blocks a stop, and ADR 0048's rule that the supervisor never
 follows a session Copilot opened itself: a stop waits only for evidence of
 unfinished work, and keeps the conversation the person is in.
 
+ADR 0101 changes what ADR 0038 and ADR 0083 keep of a session whose agent ended
+without a graceful stop, at its deadline or by itself: its files and
+conversation, for every managed harness and in the middle of a turn.
+
 | Decision | Topic |
 | --- | --- |
 | [0001](0001-mcp-capabilities-through-shared-gateway.md) | MCP access through the shared gateway. |
@@ -189,7 +193,7 @@ unfinished work, and keeps the conversation the person is in.
 | [0029](0029-local-provisioning-and-lifecycle.md) | Local provisioning, per-harness local placements and home-owned certificates. |
 | [0030](0030-kubernetes-release-assets-and-certificates.md) | Kubernetes release assets and a self-managed certificate controller. |
 | [0031](0031-user-profile-for-managed-sessions.md) | One user profile, sent with each Docker launch and stored by digest for Kubernetes, replacing the shared agent files. |
-| [0032](0032-stopping-a-visit-with-no-native-conversation.md) | A first visit with no harness conversation stops at once without a checkpoint, and its usage seals without a bound conversation ID. |
+| [0032](0032-stopping-a-visit-with-no-native-conversation.md) | A first visit with no harness conversation stops at once without a checkpoint, and its usage seals without a bound conversation ID. Amended 2026-12-20: it keeps its files. |
 | [0033](0033-harness-arguments-from-the-command-line.md) | Arguments after `--` on start and resume go to the harness, refusing flags Sproozi controls; Codex upgrade prompts are acknowledged from its own catalogue. |
 | [0034](0034-resume-continues-every-home-session.md) | Every home session is catalogued, and `resume` continues a stopped one in a new execution, including sessions created with `start` and after the old deadline. |
 | [0035](0035-bounded-graceful-stops-and-settled-input.md) | Graceful stops report what they wait for after a bounded time, settled terminal input no longer blocks them, and Claude system request caches are accepted. Amended: a turn that failed or was interrupted is a stop boundary, for Codex, Claude Code and Copilot. |
@@ -244,6 +248,8 @@ unfinished work, and keeps the conversation the person is in.
 | [0096](0096-renovate-proposes-dependency-updates.md) | Partly replaces ADR 0021, whose pins and code-owner review stand. The Renovate app proposes dependency updates as pull requests, configured in `renovate.json`. Minor and patch updates of Go modules and agent clients merge themselves once seven days old and green, and security fixes skip the wait; a person merges the rest. Titles are conventional: `fix(deps)` for what a release ships (root Go modules, the `hack/clients` pins and the native image's base), `ci(deps)` for actions and `chore(deps)` otherwise. Actions stay pinned by SHA and images by digest. The Go toolchain pin moves by hand. Renovate never touches `api/`, `config/` or `examples/`. npm releases wait seven days. |
 | [0097](0097-cluster-says-where-remote-says-who-controls.md) | Amends ADRs 0036 and 0037. "Cluster" is where a session runs and "remote" is controlling it from a phone or browser: `--cluster` replaces `--remote` with no alias, a remote executor is called a cluster executor, and the label, JSON fields, stored records and Go names are unchanged. |
 | [0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md) | A stop waits only for evidence of unfinished work, never for a row it does not know, keeps the conversation the person is in after commands such as `/clear`, and says why when it can't finish. |
+| [0100](0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md) | Amends ADRs 0056 and 0060 for interactive sessions on Kubernetes. The deadline ends the agent and its gateway access; the controller then keeps the sandbox up to 5 minutes, counted from the registration's deadline, so the executor can save the work, repeating a save that fails, and ends it at once if the agent is not proven stopped within 30 seconds or can no longer be captured. The checkpoint helper shares the bound. A session whose sandbox ended unsaved ends `failed`, says so and resumes from its last checkpoint. Tasks are unchanged. |
+| [0101](0101-a-deadline-saves-the-work-as-it-was.md) | Amends ADR 0038 and ADR 0083 for an interactive session whose agent ended without a graceful stop: at its deadline, because the person quit it, or in a crash. On Docker and Kubernetes and for every managed harness, its work is saved once the agent has ended: files as they are on disk, and the open conversation with a cut last turn marked as interrupted. Docker holds the checkpoint helper for the same 5 minutes as ADR 0100. A conversation that cannot be read does not take the files with it, and `status` says what was lost. Also amends ADR 0032: a `stop` before any conversation keeps the files too. Tasks are unchanged. |
 
 ## Reserved numbers
 
@@ -253,6 +259,7 @@ These numbers belong to records that are not on `main` yet. Do not use them.
 | --- | --- |
 | 0055 | Release Please, proposed on an unmerged branch; superseded by ADR 0095, which chose merge commits and pull request titles over its squash merges. |
 | 0059 | Renovate proposes pin updates, proposed on an unmerged branch; superseded by ADR 0096, which starts from Renovate's recommended preset with conventional titles. |
+| 0098 | Remote control per session, on the branch `feat/sproozi-remote`. |
 
 ## Removed
 

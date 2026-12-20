@@ -63,11 +63,14 @@ func watching(t *testing.T, native *nativepty.Supervisor, watch func()) {
 }
 
 // watched is an active supervisor whose exit watcher runs, as activate
-// leaves it.
-func watched(t *testing.T, native *nativepty.Supervisor) *server {
+// leaves it. configure changes it before the watcher starts, which reads it.
+func watched(t *testing.T, native *nativepty.Supervisor, configure ...func(*server)) *server {
 	t.Helper()
 	s := &server{native: native, life: lifecycle{phase: phaseActive}, threadID: selected, done: make(chan struct{}),
 		config: config{Harness: harness.NativeCodex, ThreadID: selected}, reports: &bytes.Buffer{}}
+	for _, set := range configure {
+		set(s)
+	}
 	watching(t, native, func() { s.watch(native, func() {}) })
 	return s
 }
@@ -126,11 +129,23 @@ func TestSupervisorStopsAreNotReportedAsSelfExits(t *testing.T) {
 // terminal has no deadline of its own; the supervisor's stops it.
 func TestExecutionDeadlineIsReportedAsDeadline(t *testing.T) {
 	native := startNative(t, "exec sleep 30", time.Time{})
-	s := watched(t, native)
-	s.deadline = time.Now().Add(300 * time.Millisecond)
+	s := watched(t, native, func(s *server) { s.deadline = time.Now().Add(300 * time.Millisecond) })
 	reports := ended(t, s, func() { go s.watchDeadline() })
 	if len(reports) != 1 || reports[0].Cause != harness.NativeExitDeadline {
 		t.Fatalf("deadline reports: %+v", reports)
+	}
+}
+
+// The host stops a late sandbox with a signal, which can come between the
+// deadline and the supervisor's next look at its clock. That stop is the
+// deadline's too, so it names the open conversation.
+func TestASignalAfterTheDeadlineIsReportedAsDeadline(t *testing.T) {
+	for want, left := range map[harness.NativeExitCause]time.Duration{
+		harness.NativeExitDeadline: -time.Millisecond, harness.NativeExitTerminated: time.Hour} {
+		s := watched(t, startIdleNative(t), func(s *server) { s.deadline = time.Now().Add(left) })
+		if reports := ended(t, s, s.terminate); len(reports) != 1 || reports[0].Cause != want {
+			t.Errorf("signal %s before the deadline: %+v, want %s", left, reports, want)
+		}
 	}
 }
 
@@ -160,8 +175,9 @@ func TestTurnlessStopWritesNoReport(t *testing.T) {
 	setTurnlessSettle(t, 0)
 	native := startIdleNative(t)
 	deadline := time.Now().Add(time.Minute)
-	s := watched(t, native)
-	s.config, s.threadID, s.deadline = config{Harness: harness.NativeCodex, Deadline: deadline}, "", deadline
+	s := watched(t, native, func(s *server) {
+		s.config, s.threadID, s.deadline = config{Harness: harness.NativeCodex, Deadline: deadline}, "", deadline
+	})
 	var r response
 	reports := ended(t, s, func() {
 		r = s.quiesce()

@@ -14,15 +14,24 @@ import (
 // result. It supplies no authority and is never evidence that every
 // native/workspace writer stopped.
 func ValidateCodexContinuity(state CodexState, instructionDigest string, maxBytes int64) error {
-	if _, _, err := EndedCodexTurn(state, maxBytes); err != nil {
+	turn, _, err := EndedCodexTurn(state, maxBytes)
+	if err != nil {
 		return err
 	}
 	history, err := state.history()
 	if err != nil {
 		return err
 	}
-	return validateCodexToolsAndInstructions(history, instructionDigest)
+	err = validateCodexToolsAndInstructions(history, instructionDigest)
+	if errors.Is(err, errCodexToolsPending) && turn == state.InterruptedTurn {
+		// The deadline stopped the tool with its turn.
+		return nil
+	}
+	return err
 }
+
+// errCodexToolsPending reports a tool call with no result.
+var errCodexToolsPending = errors.New("native tools remain pending")
 
 const codexMessage = "message"
 
@@ -135,7 +144,7 @@ func validateCodexToolsAndInstructions(data []byte, digest string) error {
 		return errors.New("native initial instructions do not match trusted launch")
 	}
 	if len(pending) > 0 {
-		return errors.New("native tools remain pending")
+		return errCodexToolsPending
 	}
 	return nil
 }

@@ -73,7 +73,6 @@ client certificate. Whatever context you use, the executor sees the
 | `the cluster executor … could not authenticate the sproozi-cli token` | The executor's TokenReview rejected the minted token. An executor older than this client does not accept the `sproozi-remote-executor` audience; ask the administrator to upgrade it. |
 | `… has no ready Pod` | The executor is not running; check its Pods. |
 | `the cluster executor's certificate is not trusted` | The executor's certificate must be issued by the published CA and cover `SERVICE.NAMESPACE.svc`. |
-| `the cluster executor … accepts checkpoints up to N bytes, but local.maxCheckpointBytes is M` | Make the two limits equal. |
 | `the cluster executor is named "local", which is this machine's own name` | Ask the administrator to give the executor another `placementName`. |
 | `the Sproozi service does not know which cluster holds session …` | Pass `--context` to `pull`. |
 
@@ -192,7 +191,7 @@ the answer to arrive
 
 | Request | The executor takes at most | The client waits |
 | --- | --- | --- |
-| Placement `stop`; owner `stop` and `recover` | 9 minutes 43 seconds: two 2-minute waits, for the conversation to name and then its turn to end, the supervisor's 30-second wait for the agent to quit, 3 seconds after killing one that did not, and 10 seconds for its reply to be read ([native control](native-control.md)), then 5 minutes to end the container (at most 1 minute), seal usage and capture the checkpoint | 10 minutes 43 seconds |
+| Placement `stop`; owner `stop` and `recover` | 10 minutes 13 seconds: two 2-minute waits, for the conversation to name and then its turn to end, up to 30 seconds to check that it can be saved, the supervisor's 30-second wait for the agent to quit, 3 seconds after killing one that did not, and 10 seconds for its reply to be read ([native control](native-control.md)), then 5 minutes to end the container (at most 1 minute), seal usage and capture the checkpoint | 11 minutes 13 seconds |
 | Placement `prepare` | 2 minutes for an interactive visit's Pod to run, plus sending and restoring the checkpoint | 8 minutes |
 | Placement `abort`; owner `cancel` | The Pod's termination grace period, 30 seconds by default, and sealing usage. A wait for a deleted Pod's agent container to be seen to stop ends after 90 seconds, as on a lost node; the cancellation is then `unknown-stop`, and `recover` waits again ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)) | 2 minutes |
 | Placement `abort-preparation` | 30 seconds once no other operation on the same visit holds it ([cancelling a preparation](#cancelling-a-preparation)) | 2 minutes |
@@ -218,15 +217,15 @@ same way: the stop still finishes on the executor.
 
 On `SIGTERM` the executor stops accepting requests, gives those in flight 10
 seconds and closes their connections, attachments included. It then waits up
-to 9 minutes 43 seconds for the stops it carries on and refuses new ones,
+to 10 minutes 13 seconds for the stops it carries on and refuses new ones,
 interrupts any still running, waits up to 15 seconds for them to return, and
 exits. For a stop in flight at a rollout to finish, set the executor Pod's
-`terminationGracePeriodSeconds` above 608 seconds; the
-[examples](../../examples/portable-workflows/kubernetes/owner.yaml) set 620.
+`terminationGracePeriodSeconds` above 638 seconds; the
+[examples](../../examples/portable-workflows/kubernetes/owner.yaml) set 660.
 With less, the kubelet kills the executor at the grace period. That is
 safe, since nothing half-written is kept, but like an interrupted stop it
-loses the reply of an agent's stop in flight: a Claude Code visit then keeps
-the checkpoint it started from; a Codex visit whose supervisor finished the
+loses the reply of an agent's stop in flight: the retry then saves a Claude Code
+visit as one whose agent ended by itself; a Codex visit whose supervisor finished the
 handoff is stopped gracefully by the retry, which captures its conversation
 ([native control](native-control.md#exit-reports)). The
 executor logs `Interrupted stops still running after … at shutdown; repeat
@@ -490,17 +489,14 @@ that pulled it still holds it: remove the cluster's record first.
 Every 15 seconds the executor checks each active interactive session's Pod.
 When the agent's native container has ended, the executor stops the session
 through the ordinary stop, which reads the
-[exit report](native-control.md#exit-reports) and keeps a Codex
-conversation whose last turn ended. A stopped container never proves a completed Claude Code
-turn, so a Claude Code session keeps no turns from that visit, even one whose
-earlier stop bound its conversation and was waiting for its turn: the
-workspace it started from after a first visit, its previous checkpoint after a
-resumed one. A Codex conversation the capture helper refuses, such as a turn
-the agent left unfinished, is kept the same way, and the executor logs the
+[exit report](native-control.md#exit-reports) and saves the session's files and
+conversation as they were, with every managed harness, also in the middle of a
+turn. When the capture helper refuses the conversation, the session keeps its
+files with the conversation as last saved, and the executor logs the
 discard. A capture that fails otherwise fails the stop and leaves the
 session stopping: the sweep acts only on active sessions, so
 `sproozi stop ID --cluster` or `sproozi recover ID --cluster` retries it.
-With a runtime image older than the helper's result codes, a refused Codex
+With a runtime image older than the helper's result codes, a refused
 conversation fails the stop on every such retry instead, as before; update
 the image, or `cancel` the session
 ([what a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps)).
@@ -545,8 +541,16 @@ To replace the CA, delete the ConfigMap and create it again the same way.
 
 The executor describes itself on request: its placement name, harness and
 `maxCheckpointBytes`. The placement name is the executor's name in session rows
-and commands, whatever the context is called; its checkpoint limit must equal
-the service's `local.maxCheckpointBytes`.
+and commands, whatever the context is called. Its checkpoint limit can be higher
+or lower than the service's `local.maxCheckpointBytes`. A session larger than
+the executor's limit is refused when it is moved there, and stays on this
+machine: `the session holds N MiB, but the cluster executor accepts at most M
+MiB (its maxCheckpointBytes)`. One larger than this machine's limit still
+starts, stops and lists in the cluster; `pull` refuses it and changes nothing
+there. An executor before 0.4.0 doesn't say how large a session is, so `pull`
+from one with a higher limit than this machine's is refused whatever the size.
+`move --local` stops a larger session with its work kept on this machine. Raise
+`local.maxCheckpointBytes`, then pull or resume it.
 
 ## The CLI's ServiceAccount
 

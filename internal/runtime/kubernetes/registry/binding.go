@@ -12,6 +12,7 @@ import (
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
+	"github.com/andrewmccall/sproozi/internal/session"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,6 +21,16 @@ import (
 // ManagedTemplateAnnotation is set only on an administrator-owned template.
 // A Run annotation cannot opt an execution out of required registration.
 const ManagedTemplateAnnotation = "sessions.sproozi.com/managed"
+
+// AgentStopGrace is how long after the deadline the agent container may take to
+// be seen ended. Its supervisor ends it at the deadline; one that has not ended
+// by then loses the rest of session.SaveGrace.
+const AgentStopGrace = 30 * time.Second
+
+// HelperDeadline is when a visit's checkpoint helper ends by itself.
+func (r Registration) HelperDeadline() deadline.Deadline {
+	return session.SaveBy(r.OriginalDeadline, r.Task)
+}
 
 var ErrBindingPending = errors.New("session registration awaits exact Run binding")
 
@@ -32,6 +43,7 @@ func InstructionsDigest(instructions string) string {
 // means an ordinary template, never a missing managed record. The service alone
 // writes records in the Run namespace; checkpoints and Run metadata cannot grant
 // this binding. Fresh policy evaluation remains the controller's responsibility.
+// ErrExpired and ErrSessionStopped come with the record, which grants nothing.
 func ResolveRun(ctx context.Context, kube client.Client, run *api.AgentRun, template *api.AgentTemplate) (*Record, error) {
 	managed := template.Annotations[ManagedTemplateAnnotation]
 	if managed == "" {
@@ -60,7 +72,7 @@ func ResolveRun(ctx context.Context, kube client.Client, run *api.AgentRun, temp
 	// rather than timed out. Every caller still refuses ErrSessionStopped.
 	stopped := record.Phase == Stopped && record.RunUID == string(run.UID)
 	if !stopped && deadline.At(record.OriginalDeadline).Passed(time.Now()) {
-		return nil, ErrExpired
+		return &record, ErrExpired
 	}
 	if record.Phase == Creating && record.RunUID == "" {
 		return nil, ErrBindingPending

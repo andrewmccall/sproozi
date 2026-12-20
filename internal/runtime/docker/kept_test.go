@@ -11,16 +11,17 @@ import (
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
-// The Docker stop decides what it keeps by the shared rule
+// The Docker stop of a task decides what it keeps by the shared rule
 // (session.StopKeeps, ADR 0083) with the outcome of the rule it had before:
-// it captures exactly when the earlier needsCapture did, and only an exited
-// harness's capture may keep what the visit started from instead of failing
-// the stop. Which failures do is session.FallsBack's, below.
+// it captures exactly when the earlier rule did, and a capture may keep
+// what the visit started from instead of failing the stop. Which failures do is
+// session.FallsBack's, below.
 func TestNeedsCaptureKeepsTheEarlierDockerRule(t *testing.T) {
 	t.Parallel()
 	thread := "019a0000-0000-7000-8000-000000000001"
 	for bits := range 64 {
 		r := placementRecord{Turnless: bits&1 != 0}
+		r.Launch.Task = "task"
 		if bits&2 != 0 {
 			r.Exited = &session.Exit{}
 		}
@@ -37,12 +38,11 @@ func TestNeedsCaptureKeepsTheEarlierDockerRule(t *testing.T) {
 		// The rule as it was before the shared one.
 		exitedWithout := r.Exited != nil && (!proves || r.thread() == "")
 		before := r.CheckpointDigest == "" && !r.Turnless && !exitedWithout
-		if got := r.needsCapture(proves); got != before {
-			t.Fatalf("record %d (proves %v): needsCapture %v, before %v", bits, proves, got, before)
+		keep, onFailure := session.StopKeeps(r.end(proves))
+		if got := r.CheckpointDigest == "" && keep == session.KeptCapture; got != before {
+			t.Fatalf("record %d (proves %v): captures %v, before %v", bits, proves, got, before)
 		}
-		// Before, a failed capture failed the stop exactly when nothing
-		// exited; now only an exited one may fall back.
-		if _, onFailure := r.kept(proves); before && (onFailure != 0) != (r.Exited != nil) {
+		if before && onFailure == 0 {
 			t.Fatalf("record %d: a failed capture falls back to %v", bits, onFailure)
 		}
 	}
@@ -84,13 +84,13 @@ func TestExitedDockerVisitWhoseHelperFailsCapturesOnRetry(t *testing.T) {
 	}
 	f.failCapture = false
 	stopped, err := p.Stop(t.Context(), l, i)
-	if err != nil || !bytes.Equal(stopped.Checkpoint, data) || stopped.Exit == nil {
+	if err != nil || !bytes.Equal(stopped.Checkpoint, data) || stopped.Exit == nil || stopped.Exit.Lost != "" {
 		t.Fatalf("retry: digest %q, exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
 	}
 }
 
-// A captured state that does not validate after an exit keeps no new
-// checkpoint, once, and the discard is logged.
+// A captured state that does not validate, with files that can't be captured
+// either, keeps no new checkpoint, once, and the discard is logged.
 func TestExitedDockerVisitWhoseStateIsInvalidKeepsWhatItStartedFrom(t *testing.T) {
 	t.Parallel()
 	p, f, l, i, _ := exitedDockerVisit(t)
@@ -98,14 +98,16 @@ func TestExitedDockerVisitWhoseStateIsInvalidKeepsWhatItStartedFrom(t *testing.T
 	p.SetLog(&log)
 	f.capture = []byte(`{"version":2,"harness":"codex"}`)
 	stopped, err := p.Stop(t.Context(), l, i)
-	if err != nil || stopped.CheckpointDigest != "" || len(stopped.Checkpoint) != 0 || stopped.Exit == nil {
+	if err != nil || stopped.CheckpointDigest != "" || len(stopped.Checkpoint) != 0 || stopped.Exit == nil ||
+		stopped.Exit.Lost != session.LostAll {
 		t.Fatalf("invalid state: digest %q, exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
 	}
 	if !strings.Contains(log.String(), "Discarded the captured state of stopped visit "+l.AllocationID) ||
 		!strings.Contains(log.String(), "kept the checkpoint it started from") {
 		t.Fatalf("the discard was not logged: %q", log.String())
 	}
-	if again, err := p.Stop(t.Context(), l, i); err != nil || again.CheckpointDigest != "" {
+	if again, err := p.Stop(t.Context(), l, i); err != nil || again.CheckpointDigest != "" ||
+		again.Exit.Lost != session.LostAll {
 		t.Fatalf("stop replay: digest %q: %v", again.CheckpointDigest, err)
 	}
 }

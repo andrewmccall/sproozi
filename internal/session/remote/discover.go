@@ -85,17 +85,6 @@ func Discover(ctx context.Context, sel Selection) (Executor, error) {
 	return c.discover(ctx)
 }
 
-// CheckpointProblem explains a checkpoint limit that differs from home's own,
-// or returns nil. Moves go both ways, so the two limits must be equal.
-func (e Executor) CheckpointProblem(local int64) error {
-	if local == e.MaxCheckpointBytes {
-		return nil
-	}
-	return fmt.Errorf("the cluster executor %q accepts checkpoints up to %d bytes, but local.maxCheckpointBytes is %d; "+
-		"they must be equal so a session can move both ways. Change local.maxCheckpointBytes, or ask the administrator "+
-		"to change the executor's maxCheckpointBytes", e.Name, e.MaxCheckpointBytes, local)
-}
-
 // cluster is one connection attempt's view of the executor's namespace.
 type cluster struct {
 	sel    Selection

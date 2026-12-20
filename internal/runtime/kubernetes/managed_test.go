@@ -15,6 +15,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
+	"github.com/andrewmccall/sproozi/internal/session"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -55,8 +56,8 @@ func TestManagedPodKeepsHelperOutsideWorkloadAuthority(t *testing.T) {
 		t.Fatal("native command was not fixed by the managed runtime")
 	}
 	if !reflect.DeepEqual(helper.Command, []string{"/usr/local/bin/checkpoint"}) ||
-		!reflect.DeepEqual(helper.Args, []string{"hold", "--deadline", binding.OriginalDeadline.Format(time.RFC3339Nano)}) {
-		t.Fatal("helper did not retain the original absolute deadline")
+		!reflect.DeepEqual(helper.Args, []string{"hold", "--deadline", binding.OriginalDeadline.Add(session.SaveGrace).Format(time.RFC3339Nano)}) {
+		t.Fatal("helper does not outlast the original deadline by exactly the time to save the work")
 	}
 	wanted := []corev1.VolumeMount{{Name: "workspace", MountPath: "/workspace"},
 		{Name: "checkpoint-tmp", MountPath: "/tmp"}}

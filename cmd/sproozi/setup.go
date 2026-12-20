@@ -259,6 +259,10 @@ func (s serviceReport) text(w io.Writer) {
 		_, _ = fmt.Fprintln(w, "The Sproozi service was not running.")
 	case s.verb == verbStart && s.Changed:
 		_, _ = fmt.Fprintf(w, "Started the Sproozi service (process %d).\n", s.PID)
+	case s.Running && s.Error != "":
+		_, _ = fmt.Fprintf(w, "The Sproozi service is running (process %d) but cannot list its sessions.\n", s.PID)
+	case !s.Running && s.Error != "":
+		_, _ = fmt.Fprintln(w, "A Sproozi service has the control socket but does not answer.")
 	case s.Running:
 		_, _ = fmt.Fprintf(w, "The Sproozi service is running (process %d) with %d active session(s).\n",
 			s.PID, len(s.Active))
@@ -523,7 +527,7 @@ func (r imageReport) text(w io.Writer) {
 	}
 }
 
-// releaseImageNotice tells a person starting a session, once for each start,
+// releaseImageNotice tells a person starting or resuming a session, once for each start,
 // that an upgraded CLI's release has another agent image than the
 // installation, and how to change to it. It never changes the image.
 func (q *options) releaseImageNotice() {
@@ -532,8 +536,7 @@ func (q *options) releaseImageNotice() {
 	}
 	l := localsetup.Layout{Root: filepath.Dir(q.configPath)}
 	if inst, err := localsetup.LoadInstallation(l); err == nil && localsetup.ReleaseImageChange(inst) != "" {
-		_, _ = fmt.Fprintln(plainStderr(), "This release of sproozi has another agent image; this session uses the "+
-			"earlier one. To change it: sproozi images prepare")
+		_, _ = fmt.Fprintln(plainStderr(), "This release of sproozi has another agent image; "+localsetup.EarlierImageLoses)
 	}
 }
 
@@ -593,7 +596,12 @@ func (q *options) certificatesCommand(ctx context.Context, l localsetup.Layout, 
 		// session has the new trust or has independently stopped.
 		err = store.PrepareRotation()
 	case verbReplaceCA:
-		if status := localsetup.ServiceState(ctx, l, c); len(status.Active) > 0 {
+		status := localsetup.ServiceState(ctx, l, c)
+		if status.Error != "" {
+			return nil, fmt.Errorf("the service can't say which sessions are active, so the authority was "+
+				"not replaced: %s", status.Error)
+		}
+		if len(status.Active) > 0 {
 			return nil, fmt.Errorf("replacing the authority would remove trust from %d running session(s); "+
 				"cancel them first", len(status.Active))
 		}

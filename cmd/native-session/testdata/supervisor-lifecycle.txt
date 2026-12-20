@@ -1086,7 +1086,7 @@ configured > activate > quiesce, finish ignored and kill never confirmed
 configured > activate > quiesce, harness exits while waiting for its turn
   reply {"op":"quiesce","error":"native process stopped before completed turn observation","state":"stopping"}
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > quiesce, terminated while finishing
@@ -1105,14 +1105,14 @@ configured > activate > quiesce, harness exits while finishing
 
 configured > activate > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > configure
@@ -1171,7 +1171,7 @@ configured > activate > gate > quiesce, finish ignored and kill never confirmed
 configured > activate > gate > quiesce, harness exits while waiting for its turn
   reply {"op":"quiesce","error":"native process stopped before completed turn observation","state":"stopping"}
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > quiesce, terminated while finishing
@@ -1190,14 +1190,14 @@ configured > activate > gate > quiesce, harness exits while finishing
 
 configured > activate > gate > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > quiesce > configure
@@ -1450,14 +1450,14 @@ configured > activate > gate > status > quiesce, harness exits while finishing
 
 configured > activate > gate > status > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, turnless, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > status > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, gated, turnless, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 ## codex, first visit, a deadline
@@ -1662,7 +1662,7 @@ configured > activate > quiesce, finish ignored and kill never confirmed
 configured > activate > quiesce, harness exits while waiting for its turn
   reply {"op":"quiesce","error":"native process stopped before completed turn observation","state":"stopping"}
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > quiesce, deadline passes while waiting for its turn
@@ -1670,7 +1670,7 @@ configured > activate > quiesce, deadline passes while waiting for its turn
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > quiesce, deadline passes while waiting for the finish
@@ -1705,21 +1705,21 @@ configured > activate > quiesce, deadline raised while finishing
 
 configured > activate > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > deadline
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > configure
@@ -1778,7 +1778,7 @@ configured > activate > gate > quiesce, finish ignored and kill never confirmed
 configured > activate > gate > quiesce, harness exits while waiting for its turn
   reply {"op":"quiesce","error":"native process stopped before completed turn observation","state":"stopping"}
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > quiesce, deadline passes while waiting for its turn
@@ -1786,7 +1786,7 @@ configured > activate > gate > quiesce, deadline passes while waiting for its tu
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > quiesce, deadline passes while waiting for the finish
@@ -1821,21 +1821,21 @@ configured > activate > gate > quiesce, deadline raised while finishing
 
 configured > activate > gate > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > deadline
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > quiesce > configure
@@ -2154,21 +2154,21 @@ configured > activate > gate > status > quiesce, deadline raised while finishing
 
 configured > activate > gate > status > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, turnless, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > status > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, gated, turnless, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > status > deadline
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, turnless, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 ## claude-code, resumed visit, a deadline
@@ -2894,7 +2894,7 @@ configured > activate > quiesce, finish ignored and kill never confirmed
 configured > activate > quiesce, harness exits while waiting for its turn
   reply {"op":"quiesce","error":"native process stopped before completed turn observation","state":"stopping"}
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > quiesce, deadline passes while waiting for its turn
@@ -2902,7 +2902,7 @@ configured > activate > quiesce, deadline passes while waiting for its turn
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > quiesce, deadline passes while waiting for the finish
@@ -2937,21 +2937,21 @@ configured > activate > quiesce, deadline raised while finishing
 
 configured > activate > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > deadline
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > configure
@@ -3011,7 +3011,7 @@ configured > activate > gate > quiesce, finish ignored and kill never confirmed
 configured > activate > gate > quiesce, harness exits while waiting for its turn
   reply {"op":"quiesce","error":"native process stopped before completed turn observation","state":"stopping"}
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > quiesce, deadline passes while waiting for its turn
@@ -3019,7 +3019,7 @@ configured > activate > gate > quiesce, deadline passes while waiting for its tu
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > quiesce, deadline passes while waiting for the finish
@@ -3054,21 +3054,21 @@ configured > activate > gate > quiesce, deadline raised while finishing
 
 configured > activate > gate > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > deadline
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > quiesce > configure
@@ -3387,21 +3387,21 @@ configured > activate > gate > status > quiesce, deadline raised while finishing
 
 configured > activate > gate > status > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, turnless, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > status > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, gated, turnless, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > status > deadline
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, turnless, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 ## copilot, resumed visit, a deadline
@@ -4127,7 +4127,7 @@ configured > activate > quiesce, finish ignored and kill never confirmed
 configured > activate > quiesce, harness exits while waiting for its turn
   reply {"op":"quiesce","error":"native process stopped before completed turn observation","state":"stopping"}
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > quiesce, deadline passes while waiting for its turn
@@ -4135,7 +4135,7 @@ configured > activate > quiesce, deadline passes while waiting for its turn
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > quiesce, deadline passes while waiting for the finish
@@ -4170,21 +4170,21 @@ configured > activate > quiesce, deadline raised while finishing
 
 configured > activate > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > deadline
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > configure
@@ -4244,7 +4244,7 @@ configured > activate > gate > quiesce, finish ignored and kill never confirmed
 configured > activate > gate > quiesce, harness exits while waiting for its turn
   reply {"op":"quiesce","error":"native process stopped before completed turn observation","state":"stopping"}
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > quiesce, deadline passes while waiting for its turn
@@ -4252,7 +4252,7 @@ configured > activate > gate > quiesce, deadline passes while waiting for its tu
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > quiesce, deadline passes while waiting for the finish
@@ -4287,21 +4287,21 @@ configured > activate > gate > quiesce, deadline raised while finishing
 
 configured > activate > gate > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > deadline
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > quiesce > configure
@@ -4620,21 +4620,21 @@ configured > activate > gate > status > quiesce, deadline raised while finishing
 
 configured > activate > gate > status > harness exits
   harness ended 3 native-exit
-  out sproozi-native-exit {"code":3,"cause":"exited","output":"ready"}
+  out sproozi-native-exit {"code":3,"cause":"exited","open":"none","output":"ready"}
   then state stopped, cause exited, gated, turnless, harness exited, input closed, login stopping, saved, store has the harness's login, supervisor exited 3
 
 configured > activate > gate > status > terminated
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"terminated","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"terminated","open":"none","output":"ready"}
   then state stopped, cause terminated, gated, turnless, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 configured > activate > gate > status > deadline
   sent kill (login forced)
   killed 1
   harness ended -1 forced-stop
-  out sproozi-native-exit {"code":-1,"cause":"deadline","output":"ready"}
+  out sproozi-native-exit {"code":-1,"cause":"deadline","open":"none","output":"ready"}
   then state stopped, cause deadline, gated, turnless, harness exited, input closed, login forced, saved, store unchanged, supervisor exited -1
 
 ## codex, resumed visit, a deadline that passes

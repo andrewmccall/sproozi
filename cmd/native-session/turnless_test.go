@@ -338,6 +338,7 @@ func TestEveryManagedKindHasAnAdapter(t *testing.T) {
 var optionalAdapterFields = map[string]string{
 	"dialog":     "no dialog of the harness's holds a stop that its person could end",
 	"completion": "the harness reports no lifecycle diagnostics in status; only Claude Code's hooks give any",
+	"note":       "the journals alone name the open conversation; only Copilot marks it with its process",
 }
 
 // adapterProblems names each required function a supervisor adapter leaves
@@ -389,7 +390,7 @@ func TestEveryAdapterSetsEveryRequiredFunction(t *testing.T) {
 				"optionalAdapterFields", kind, name)
 		}
 	}
-	want := []string{"prepare", "observe", "turnless", "waiting", "finish", "settle"}
+	want := []string{"prepare", "observe", "turnless", "open", "waiting", "finish", "settle"}
 	if got := adapterProblems(nativeAdapter{}); !slices.Equal(got, want) {
 		t.Errorf("an empty adapter misses %v; want the required functions %v", got, want)
 	}

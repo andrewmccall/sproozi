@@ -20,7 +20,9 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 
+	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
@@ -60,9 +62,10 @@ type fakeContainer struct {
 		RW                      bool
 	}
 	State struct {
-		Running bool
-		Status  string
-		Pid     int
+		Running  bool
+		Status   string
+		Pid      int
+		ExitCode int
 	}
 	nativeState harness.NativeState
 	configured  []byte
@@ -70,6 +73,10 @@ type fakeContainer struct {
 	logs []byte
 }
 type fakeDocker struct {
+	// prepareFails is what the helper's restore of a visit's input fails with.
+	prepareFails error
+	// helper, when set, answers the checkpoint helper's captures.
+	helper     func(ctx context.Context, args []string) ([]byte, error)
 	containers map[string]*fakeContainer
 	volumes    map[string]map[string]any
 	next       int
@@ -78,14 +85,22 @@ type fakeDocker struct {
 	// launch's, as after /clear.
 	moved                                    string
 	failStop, failCapture, failActivationAck bool
-	// captureExit makes the capture helper end with that code;
-	// captureFrom runs the helper's capture on a fixture state instead.
+	// now is the engine's clock, the placement's, by which a checkpoint helper
+	// ends itself as the real one does.
+	now func() time.Time
+	// captureExit makes the capture helper end with that code.
 	captureExit int
+	// needs is how large a checkpoint of the visit's work is, 0 for one that
+	// any limit saves.
+	needs int64
+	// pendingQuiesce says that a turn still runs when the stop asks.
+	pendingQuiesce bool
+	// noRoom says that the session's volume is full.
+	noRoom bool
 	// cliFails makes the docker CLI itself fail the capture with code 1.
 	cliFails bool
 	// failLogs makes reading a container\'s output fail.
 	failLogs                bool
-	captureFrom             func(context.Context) ([]byte, error)
 	failRemove              bool
 	rejectNativeActivation  bool
 	quiesceAcknowledgesOnly bool
@@ -115,6 +130,7 @@ func (f *fakeDocker) running(id string) bool {
 }
 func (f *fakeDocker) run(ctx context.Context, input []byte, _ int, args []string) ([]byte, error) {
 	f.calls = append(f.calls, strings.Join(args, " "))
+	f.endHelpers()
 	switch args[0] {
 	case volumeCommand:
 		return f.volumeCommand(args)
@@ -128,6 +144,18 @@ func (f *fakeDocker) run(ctx context.Context, input []byte, _ int, args []string
 		return nil, nil
 	}
 	return nil, errors.New("unexpected Docker command")
+}
+
+// endHelpers ends each checkpoint helper whose own deadline has passed.
+func (f *fakeDocker) endHelpers() {
+	for _, c := range f.containers {
+		if f.now == nil || !c.State.Running || len(c.Config.Cmd) != 3 || c.Config.Cmd[0] != holdCommand {
+			continue
+		}
+		if until, err := deadline.Parse(c.Config.Cmd[2]); err != nil || until.Passed(f.now()) {
+			c.State.Running, c.State.Pid, c.State.Status = false, 0, exitedStatus
+		}
+	}
 }
 func (f *fakeDocker) volumeCommand(args []string) ([]byte, error) {
 	if args[1] == createCommand {
@@ -315,6 +343,65 @@ func (f *fakeDocker) finish(c *fakeContainer) error {
 	return nil
 }
 
+// fit is the helper's answer for work that needs f.needs bytes under the limits
+// in args.
+func (f *fakeDocker) fit(args []string) checkpoint.Fit {
+	limit := func(flag string) int64 {
+		at := slices.Index(args, flag)
+		if at < 0 {
+			return 0
+		}
+		n, _ := strconv.ParseInt(args[at+1], 10, 64)
+		return n
+	}
+	switch {
+	case f.noRoom:
+		return checkpoint.FitNoRoom
+	case f.needs <= limit("--max-bytes"):
+		return checkpoint.FitSaves
+	case f.needs <= limit("--most-bytes"):
+		return checkpoint.FitOverLimit
+	}
+	return checkpoint.FitTooLarge
+}
+
+// helperCommand answers a checkpoint helper's command.
+func (f *fakeDocker) helperCommand(ctx context.Context, c *fakeContainer, args []string, input []byte) ([]byte, error) {
+	capture := strings.HasPrefix(args[0], "capture-")
+	if capture && args[0] != captureFilesCommand && f.fit(args) != checkpoint.FitSaves {
+		return nil, exitCoded(checkpoint.ExitStateRefused)
+	}
+	if capture && f.helper != nil {
+		return f.helper(ctx, args)
+	}
+	switch args[0] {
+	case prepareCommand, "prepare-workspace":
+		if f.prepareFails != nil {
+			return nil, f.prepareFails
+		}
+		return json.Marshal(map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256(input)), "bytes": len(input)})
+	case "check-stopped":
+		return json.Marshal(f.fit(args))
+	case "capture-stopped", "capture-interrupted":
+		if f.failCapture {
+			return nil, errors.New("capture failed")
+		}
+		if f.cliFails {
+			return nil, cliFailure{}
+		}
+		if f.captureExit != 0 {
+			return nil, exitCoded(f.captureExit)
+		}
+		return f.capture, nil
+	case captureFilesCommand:
+		// This fake has no files; helper answers with real ones.
+		return nil, exitCoded(checkpoint.ExitStateRefused)
+	case "finish":
+		return nil, f.finish(c)
+	}
+	return nil, errors.New("unexpected helper command")
+}
+
 func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byte) ([]byte, error) {
 	c := f.containers[args[2]]
 	if c == nil || !c.State.Running {
@@ -325,30 +412,7 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		return nil, nil
 	}
 	if args[3] == checkpointCommandPath {
-		switch op {
-		case prepareCommand, "prepare-workspace":
-			return json.Marshal(map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256(input)), "bytes": len(input)})
-		case "capture-stopped":
-			if f.failCapture {
-				return nil, errors.New("capture failed")
-			}
-			if f.cliFails {
-				return nil, cliFailure{}
-			}
-			if f.captureExit != 0 {
-				return nil, exitCoded(f.captureExit)
-			}
-			if f.captureFrom != nil {
-				data, err := f.captureFrom(ctx)
-				if err != nil {
-					return nil, exitCoded(checkpoint.CaptureExitCode(err))
-				}
-				return data, nil
-			}
-			return f.capture, nil
-		case "finish":
-			return nil, f.finish(c)
-		}
+		return f.helperCommand(ctx, c, args[4:], input)
 	}
 	switch op {
 	case "configure":
@@ -375,6 +439,10 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		return json.Marshal(map[string]any{"op": op, stateField: c.nativeState, threadField: cmp.Or(f.moved, fixtureThread),
 			"waiting": f.dialog})
 	case string(harness.NativeQuiesce):
+		if f.pendingQuiesce {
+			return json.Marshal(harness.NativeReply{Op: harness.NativeQuiesce, State: c.nativeState, ThreadID: fixtureThread,
+				Waiting: "the native turn to complete"})
+		}
 		if f.turnless {
 			c.State.Running, c.State.Status, c.State.Pid = false, exitedStatus, 0
 			return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, "turnless": true})
@@ -440,7 +508,7 @@ func (a *fakeAuthority) Revoke(context.Context, session.Launch, session.Incarnat
 	return nil
 }
 func (a *fakeAuthority) BindNative(_ context.Context, l session.Launch, _ session.Incarnation, id string) error {
-	if l.ThreadID != "" || id != fixtureThread {
+	if l.ThreadID != "" || id != fixtureThread && id != interrupted.Thread {
 		return errors.New("invalid first binding")
 	}
 	a.bound = true
@@ -545,6 +613,7 @@ func openFixtureWith(t *testing.T, dir string, f *fakeDocker, a *fakeAuthority, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
+	f.now = func() time.Time { return p.now() }
 	return p
 }
 
@@ -574,7 +643,7 @@ func TestIgnoredSelectionBindsDockerVisitAndFixedCapture(t *testing.T) {
 	}
 	capture := ""
 	for _, call := range f.calls {
-		if strings.Contains(call, "/usr/local/bin/checkpoint capture-stopped ") {
+		if strings.Contains(call, "/usr/local/bin/checkpoint capture-interrupted ") {
 			capture = call
 		}
 	}
@@ -951,8 +1020,8 @@ func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
 }
 
 // A first visit whose supervisor reports it turnless stops promptly: usage is
-// sealed without a bound thread and nothing is captured, because the
-// execution keeps the workspace the visit started from.
+// sealed without a bound thread and only its files are captured. This fake's
+// files can't be, so the visit says that they are lost.
 func TestTurnlessFirstVisitStopsWithoutThreadOrCheckpoint(t *testing.T) {
 	t.Parallel()
 	data := fixtureArtifact(t)
@@ -987,9 +1056,12 @@ func TestTurnlessFirstVisitStopsWithoutThreadOrCheckpoint(t *testing.T) {
 		stopped.CheckpointDigest != "" || !stopped.ActualStopped {
 		t.Fatalf("turnless stop: %+v", stopped)
 	}
+	if !stopped.Exit.Stopped() || stopped.Exit.Lost != session.LostAll {
+		t.Fatalf("turnless stop says %+v of the files it could not save", stopped.Exit)
+	}
 	for _, call := range f.calls {
-		if strings.Contains(call, "capture-stopped") {
-			t.Fatal("turnless stop captured a checkpoint")
+		if strings.Contains(call, " capture-") && !strings.Contains(call, " "+captureFilesCommand) {
+			t.Fatalf("turnless stop captured a conversation: %s", call)
 		}
 	}
 	if replay, err := p.Stop(t.Context(), l, inc); err != nil || replay.Receipt == nil || replay.ThreadID != "" {

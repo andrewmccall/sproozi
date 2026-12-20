@@ -14,12 +14,27 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 )
 
 var codexThreadID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
-var codexRolloutPath = regexp.MustCompile(`^sessions/[0-9]{4}/[0-9]{2}/[0-9]{2}/rollout-[0-9T-]+-[0-9a-f-]+\.jsonl$`)
+
+// codexRolloutPath matches a rollout's path: when it was made, its thread and,
+// after the person went back in the conversation, its own ID.
+var codexRolloutPath = regexp.MustCompile(`^sessions/[0-9]{4}/[0-9]{2}/[0-9]{2}/rollout-([0-9T-]+)-` +
+	codexID + `(?:_` + codexID + `)?\.jsonl$`)
+
+const codexID = `([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})`
+
+// codexRolloutNames reads the parts of a rollout's path. A rollout with no ID
+// of its own has its thread's.
+func codexRolloutNames(name string) (made, thread, id string, ok bool) {
+	parts := codexRolloutPath.FindStringSubmatch(name)
+	if parts == nil {
+		return "", "", "", false
+	}
+	return parts[1], parts[2], cmp.Or(parts[3], parts[2]), true
+}
 
 // CodexState contains conversation data, never authority. Launch configuration,
 // authentication, hooks and plugins must be generated independently on restore.
@@ -30,20 +45,30 @@ type CodexState struct {
 	Workspace string
 	Path      string
 	Rollout   []byte
-	// Bases are the rollouts a fork continues, nearest first. A fork's own
-	// rollout holds only what came after it.
+	// Bases are the rollouts that this one continues, nearest first: a fork's,
+	// or the thread's own after the person went back. Rollout then holds only
+	// what came after them.
 	Bases []CodexBase `json:",omitempty"`
+	// InterruptedTurn is the final turn when a deadline stopped it before
+	// Codex recorded its end (UnendedTurn).
+	InterruptedTurn string `json:",omitempty"`
 }
 
-// CodexBase is one rollout a fork continues.
+// CodexBase is one rollout that another continues.
 type CodexBase struct {
+	// ThreadID is the rollout's own ID, which its thread shares unless the
+	// person went back.
 	ThreadID string
 	Path     string
 	Rollout  []byte
 }
 
-// codexMaxBases bounds how many rollouts a conversation's forks may chain.
-const codexMaxBases = 64
+// codexMaxBases bounds the files that a restore writes and syncs one by one,
+// so that a home of tiny rollouts can't hold one for long. Each time the person
+// goes back adds a rollout. Codex starts each with its instructions, about
+// 28 KiB, so the byte limit ends an ordinary conversation long before. Tests
+// replace it.
+var codexMaxBases = 4096
 
 // CaptureCodexState selects one native conversation after the supervisor has
 // stopped every native writer. An ended-turn marker alone does not prove process stop.
@@ -51,12 +76,21 @@ const codexMaxBases = 64
 // no home or index DB is copied.
 // A final row the stopped writer did not finish is left out (stoppedJournal).
 func CaptureCodexState(home, threadID string, maxBytes int64) (CodexState, error) {
+	return captureCodexState(home, threadID, "", maxBytes)
+}
+
+func captureCodexState(home, threadID string, unended UnendedTurn, maxBytes int64) (CodexState, error) {
 	state, err := ReadCodexState(home, threadID, maxBytes)
 	if err != nil {
 		return CodexState{}, err
 	}
 	state.Rollout = stoppedJournal(state.Rollout)
-	state.Workspace, _, _, err = inspectCodexState(state, maxBytes)
+	var turn string
+	state.Workspace, turn, _, err = inspectCodexState(state, maxBytes)
+	if errors.Is(err, errCodexUnended) && unended.accepts(turn) {
+		state.InterruptedTurn = turn
+		state.Workspace, _, _, err = inspectCodexState(state, maxBytes)
+	}
 	if err != nil {
 		return CodexState{}, refusedState(err)
 	}
@@ -73,67 +107,108 @@ func ReadCodexState(home, threadID string, maxBytes int64) (CodexState, error) {
 	if err != nil {
 		return CodexState{}, err
 	}
-	state, seen := CodexState{ThreadID: threadID}, map[string]bool{}
-	for next, left := threadID, maxBytes; next != ""; {
+	state := CodexState{ThreadID: threadID}
+	current, data, err := currentCodexRollout(home, rollouts, threadID, maxBytes)
+	if err != nil {
+		return CodexState{}, err
+	}
+	state.Path, state.Rollout = current.Path, data
+	byID := make(map[string][]CodexRollout, len(rollouts))
+	for _, rollout := range rollouts {
+		byID[rollout.ID] = append(byID[rollout.ID], rollout)
+	}
+	seen := map[string]bool{current.ID: true}
+	for left := maxBytes - int64(len(data)); ; left -= int64(len(data)) {
+		next := codexMetaOf(data).Base.ThreadID
+		if next == "" {
+			return state, nil
+		}
 		if seen[next] {
-			return CodexState{}, refusedState(fmt.Errorf("native conversation repeats a thread it continues"))
+			return CodexState{}, refusedState(fmt.Errorf("native conversation repeats a rollout it continues"))
 		}
 		seen[next] = true
 		if len(state.Bases) == codexMaxBases {
-			return CodexState{}, refusedState(fmt.Errorf("native conversation has too many forks"))
+			return CodexState{}, refusedState(ErrStateTooLarge)
 		}
-		name, data, err := readCodexRollout(home, rollouts, next, left)
-		if err != nil {
+		base := byID[next]
+		if len(base) > 1 {
+			return CodexState{}, refusedState(errCodexAmbiguous)
+		}
+		if len(base) == 0 {
+			return CodexState{}, refusedState(errCodexUnavailable)
+		}
+		if data, err = readCodexRollout(home, base[0], left); err != nil {
 			return CodexState{}, err
 		}
-		left -= int64(len(data))
-		if next == threadID {
-			state.Path, state.Rollout = name, data
-		} else {
-			state.Bases = append(state.Bases, CodexBase{ThreadID: next, Path: name, Rollout: stoppedJournal(data)})
-		}
-		next = codexMetaOf(data).Base.ThreadID
+		state.Bases = append(state.Bases, CodexBase{ThreadID: next, Path: base[0].Path, Rollout: stoppedJournal(data)})
 	}
-	return state, nil
 }
 
-// readCodexRollout reads the one rollout of a thread.
-func readCodexRollout(home string, rollouts []CodexRollout, threadID string, maxBytes int64) (string, []byte, error) {
-	var found string
+var (
+	errCodexAmbiguous   = errors.New("ambiguous native thread state")
+	errCodexUnavailable = errors.New("native thread state is unavailable")
+)
+
+// currentCodexRollout reads the rollout that a thread goes on in. That is the
+// newest, as Codex chooses it. Once the person went back to the start and
+// prompted nothing, it holds no conversation: then it is the one before, so
+// that what they said is kept.
+func currentCodexRollout(home string, rollouts []CodexRollout, threadID string, maxBytes int64) (CodexRollout, []byte, error) {
+	var own []CodexRollout
 	for _, rollout := range rollouts {
-		if rollout.ThreadID != threadID {
-			continue
+		if rollout.ThreadID == threadID {
+			own = append(own, rollout)
 		}
-		if found != "" {
-			return "", nil, refusedState(fmt.Errorf("ambiguous native thread state"))
-		}
-		found = rollout.Path
 	}
-	if found == "" {
+	if len(own) == 0 {
 		// The agent can delete its own rollout before it exits.
-		return "", nil, refusedState(fmt.Errorf("native thread state is unavailable"))
+		return CodexRollout{}, nil, refusedState(errCodexUnavailable)
 	}
-	name := filepath.Join(home, filepath.FromSlash(found))
+	slices.SortFunc(own, func(a, b CodexRollout) int { return cmp.Or(cmp.Compare(b.made, a.made), cmp.Compare(b.ID, a.ID)) })
+	for i := range own {
+		if i > 0 && own[i].ID == own[i-1].ID {
+			return CodexRollout{}, nil, refusedState(errCodexAmbiguous)
+		}
+	}
+	for i, rollout := range own {
+		data, err := readCodexRollout(home, rollout, maxBytes)
+		if err != nil {
+			return CodexRollout{}, nil, err
+		}
+		if i == len(own)-1 || codexMetaOf(data).Base.ThreadID != "" || bytes.Contains(data, []byte(`"`+codexTurnStarted+`"`)) {
+			return rollout, data, nil
+		}
+		maxBytes -= int64(len(data))
+	}
+	return CodexRollout{}, nil, refusedState(errCodexUnavailable)
+}
+
+// readCodexRollout reads one rollout, which maxBytes bounds.
+func readCodexRollout(home string, rollout CodexRollout, maxBytes int64) ([]byte, error) {
+	name := filepath.Join(home, filepath.FromSlash(rollout.Path))
 	info, err := os.Lstat(name)
 	if err != nil {
-		return "", nil, stateFileError(err)
+		return nil, stateFileError(err)
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxBytes {
-		return "", nil, refusedState(fmt.Errorf("native state exceeds checkpoint limit"))
+	if !info.Mode().IsRegular() {
+		return nil, refusedState(fmt.Errorf("native session is not a regular file"))
+	}
+	if info.Size() > maxBytes {
+		return nil, refusedState(ErrStateTooLarge)
 	}
 	file, err := os.Open(name)
 	if err != nil {
-		return "", nil, stateFileError(err)
+		return nil, stateFileError(err)
 	}
 	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
 	if err != nil {
-		return "", nil, stateFileError(err)
+		return nil, stateFileError(err)
 	}
 	if int64(len(data)) > maxBytes {
-		return "", nil, refusedState(fmt.Errorf("native state exceeds checkpoint limit"))
+		return nil, refusedState(ErrStateTooLarge)
 	}
-	return found, data, nil
+	return data, nil
 }
 
 // codexThreadMeta is the first row of a rollout, as far as Sproozi reads it.
@@ -146,7 +221,8 @@ type codexThreadMeta struct {
 	// or a compaction.
 	Source       json.RawMessage `json:"source"`
 	ThreadSource string          `json:"thread_source"`
-	// Base is where a fork left the thread it continues.
+	// Base is where this rollout left the one it continues. Its thread_id is
+	// that rollout's ID.
 	Base struct {
 		ThreadID string `json:"thread_id"`
 		End      int    `json:"end_byte_offset"`
@@ -192,9 +268,15 @@ func (m codexThreadMeta) kind() CodexThreadKind {
 	return CodexOther
 }
 
-// CodexRollout is one thread's rollout in a Codex home.
+// CodexRollout is one rollout in a Codex home. A thread has another each time
+// the person goes back in it, and goes on in the newest.
 type CodexRollout struct {
 	ThreadID string
+	// ID is the rollout's own: ThreadID, unless the person went back.
+	ID string
+	// Superseded: the thread goes on in a newer one.
+	Superseded bool
+	made       string
 	// Path is relative to the home, with slashes.
 	Path    string
 	Written time.Time
@@ -218,7 +300,7 @@ func CodexRollouts(home string) ([]CodexRollout, error) {
 			return stateFileError(walkErr)
 		}
 		if files++; files > codexMaxRollouts {
-			return ErrCodexThreads
+			return refusedState(ErrCodexThreads)
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return refusedState(fmt.Errorf("native session symlinks are unsupported"))
@@ -228,9 +310,8 @@ func CodexRollouts(home string) ([]CodexRollout, error) {
 			return err
 		}
 		relative = filepath.ToSlash(relative)
-		stem := strings.TrimSuffix(path.Base(relative), ".jsonl")
-		thread := stem[max(0, len(stem)-codexThreadIDLength):]
-		if entry.IsDir() || !codexRolloutPath.MatchString(relative) || !codexThreadID.MatchString(thread) {
+		made, thread, id, ok := codexRolloutNames(relative)
+		if entry.IsDir() || !ok {
 			return nil
 		}
 		if !entry.Type().IsRegular() {
@@ -240,14 +321,27 @@ func CodexRollouts(home string) ([]CodexRollout, error) {
 		if err != nil {
 			return stateFileError(err)
 		}
-		rollouts = append(rollouts, CodexRollout{ThreadID: thread, Path: relative, Written: info.ModTime()})
+		rollouts = append(rollouts, CodexRollout{ThreadID: thread, ID: id, made: made, Path: relative, Written: info.ModTime()})
 		return nil
 	})
+	newest := map[string]CodexRollout{}
+	for _, rollout := range rollouts {
+		if rollout.after(newest[rollout.ThreadID]) {
+			newest[rollout.ThreadID] = rollout
+		}
+	}
+	for i, rollout := range rollouts {
+		rollouts[i].Superseded = newest[rollout.ThreadID].after(rollout)
+	}
 	slices.SortStableFunc(rollouts, func(a, b CodexRollout) int { return b.Written.Compare(a.Written) })
 	return rollouts, err
 }
 
-const codexThreadIDLength = len("00000000-0000-0000-0000-000000000000")
+// after reports that a thread's rollout r was made after b, by the rule Codex
+// finds a thread's current one with.
+func (r CodexRollout) after(b CodexRollout) bool {
+	return cmp.Or(cmp.Compare(r.made, b.made), cmp.Compare(r.ID, b.ID)) > 0
+}
 
 // codexMetaMaxBytes bounds a rollout's first row, which holds the base
 // instructions: about 22 KiB.
@@ -281,40 +375,48 @@ const codexTailBytes = 64 << 10
 
 // CodexLastTurn reports when a thread's last turn began, zero if it had none,
 // and whether it still runs, which is so unless the rollout shows its end. A
-// turn with no date began when the rollout was last written.
-func CodexLastTurn(home string, rollout CodexRollout, maxBytes int64) (began time.Time, running bool, err error) {
+// turn with no date began when the rollout was last written. long is how much
+// it read when that turn is longer than the end of a rollout it reads first.
+func CodexLastTurn(home string, rollout CodexRollout, maxBytes int64) (began time.Time, running bool, long int64, err error) {
 	file, err := os.Open(filepath.Join(home, filepath.FromSlash(rollout.Path)))
 	if err != nil {
-		return time.Time{}, false, stateFileError(err)
+		return time.Time{}, false, long, stateFileError(err)
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
-		return time.Time{}, false, stateFileError(err)
+		return time.Time{}, false, long, stateFileError(err)
 	}
+	ended := false
 	for _, size := range []int64{codexTailBytes, maxBytes} {
 		from := max(0, info.Size()-size)
 		data, err := io.ReadAll(io.NewSectionReader(file, from, size))
 		if err != nil {
-			return time.Time{}, false, stateFileError(err)
+			return time.Time{}, false, long, stateFileError(err)
 		}
 		if from > 0 {
 			_, data, _ = bytes.Cut(data, []byte{'\n'})
 		}
+		if size > codexTailBytes {
+			long = int64(len(data))
+		}
 		started, date, running := codexTailTurn(data)
+		ended = !running
 		if started && date.IsZero() {
 			date = rollout.Written
 		}
 		if started || from == 0 {
-			return date, running, nil
+			return date, started && running, long, nil
 		}
 	}
-	return time.Time{}, true, nil
+	return rollout.Written, !ended, long, nil
 }
 
 // codexTailTurn reads the end of a rollout: whether a turn starts in it, when
-// the last one did, and whether it still runs.
+// the last one did, and whether it still runs, which is so when neither its
+// start nor its end shows.
 func codexTailTurn(rows []byte) (started bool, date time.Time, running bool) {
+	unknown := true
 	for line := range bytes.SplitSeq(rows, []byte{'\n'}) {
 		var row struct {
 			Timestamp string `json:"timestamp"`
@@ -328,20 +430,23 @@ func codexTailTurn(rows []byte) (started bool, date time.Time, running bool) {
 		}
 		switch row.Payload.Type {
 		case codexTurnStarted:
-			started, running = true, true
+			started, running, unknown = true, true, false
 			date, _ = time.Parse(time.RFC3339, row.Timestamp)
 		case codexTurnComplete, codexTurnAborted:
-			running = false
+			running, unknown = false, false
 		}
 	}
-	return started, date, running
+	return started, date, running || unknown
 }
 
 // captureCodex is Codex's Harness.CaptureState; Codex finds its rollout by
 // thread wherever the workspace was.
-func captureCodex(home, _, threadID string, maxBytes int64) (ConversationState, error) {
-	return capturedState(CaptureCodexState(home, threadID, maxBytes))
+func captureCodex(home, _, threadID string, unended UnendedTurn, maxBytes int64) (ConversationState, error) {
+	return capturedState(captureCodexState(home, threadID, unended, maxBytes))
 }
+
+// Interrupted is the turn a deadline stopped before Codex recorded its end.
+func (s CodexState) Interrupted() string { return s.InterruptedTurn }
 
 // Kind is NativeCodex.
 func (s CodexState) Kind() NativeKind { return NativeCodex }
@@ -358,20 +463,20 @@ func (s CodexState) Size() int {
 	return size
 }
 
-// history is the whole conversation: for a fork, each base's rows up to where
+// history is the whole conversation: each base's rows up to where
 // the next one left it, then its own. A rollout alone is returned as it is.
 func (s CodexState) history() ([]byte, error) {
 	parts, next := [][]byte{s.Rollout}, codexMetaOf(s.Rollout).Base
 	for _, base := range s.Bases {
 		if next.ThreadID != base.ThreadID || next.End <= 0 || next.End > len(base.Rollout) ||
 			base.Rollout[next.End-1] != '\n' {
-			return nil, fmt.Errorf("native fork does not continue its base")
+			return nil, refusedState(fmt.Errorf("native fork does not continue its base"))
 		}
 		parts = append(parts, base.Rollout[:next.End])
 		next = codexMetaOf(base.Rollout).Base
 	}
 	if next.ThreadID != "" {
-		return nil, fmt.Errorf("native fork lacks its base")
+		return nil, refusedState(fmt.Errorf("native fork lacks its base"))
 	}
 	if len(parts) == 1 {
 		return s.Rollout, nil
@@ -451,8 +556,10 @@ func codexTurnFailed(failure json.RawMessage) bool {
 // supervisor must separately block input and confirm native
 // process/descendant termination.
 func EndedCodexTurn(state CodexState, maxBytes int64) (turn string, completed bool, err error) {
-	_, turn, completed, err = inspectCodexState(state, maxBytes)
-	return turn, completed, err
+	if _, turn, completed, err = inspectCodexState(state, maxBytes); err != nil {
+		return "", false, err
+	}
+	return turn, completed, nil
 }
 
 // RestoreCodexState installs only conversation data into a prepared native home.
@@ -483,6 +590,9 @@ func RestoreCodexState(home string, state CodexState, maxBytes int64) error {
 	return nil
 }
 
+// errCodexUnended reports a rollout with no end of its final turn.
+var errCodexUnended = errors.New("native state has no ended final turn")
+
 // inspectCodexState returns the rollout's workspace, its final turn, which
 // has ended, and whether that turn completed. It reads the first row, which
 // names the thread, and the events that start and end a turn; every other row
@@ -493,7 +603,7 @@ func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string
 	}
 	meta := codexMetaOf(state.Rollout)
 	if meta.ID != state.ThreadID || meta.Version == "" || (!path.IsAbs(meta.Cwd) && !filepath.IsAbs(meta.Cwd)) {
-		return "", "", false, fmt.Errorf("incompatible native session metadata")
+		return "", "", false, refusedState(fmt.Errorf("incompatible native session metadata"))
 	}
 	history, err := state.history()
 	if err != nil {
@@ -506,7 +616,7 @@ func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string
 		}
 		var event map[string]json.RawMessage
 		if err := json.Unmarshal(line, &event); err != nil {
-			return "", "", false, fmt.Errorf("malformed native rollout: %w", err)
+			return "", "", false, refusedState(fmt.Errorf("malformed native rollout: %w", err))
 		}
 		var kind string
 		var value struct {
@@ -531,8 +641,11 @@ func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string
 			}
 		}
 	}
-	if !ended || (state.Workspace != "" && state.Workspace != meta.Cwd) {
-		return "", "", false, fmt.Errorf("native state has no ended final turn")
+	if state.Workspace != "" && state.Workspace != meta.Cwd {
+		return "", "", false, errors.New("incompatible native session metadata")
+	}
+	if !ended && (turn == "" || turn != state.InterruptedTurn) {
+		return meta.Cwd, turn, false, errCodexUnended
 	}
 	return meta.Cwd, turn, completed, nil
 }
@@ -541,20 +654,26 @@ func validateCodexSelection(state CodexState, maxBytes int64) error {
 	if maxBytes <= 0 || int64(state.Size()) > maxBytes || len(state.Bases) > codexMaxBases {
 		return fmt.Errorf("invalid or oversized native checkpoint")
 	}
+	_, thread, id, ok := codexRolloutNames(state.Path)
+	if !ok {
+		return fmt.Errorf("invalid native checkpoint path")
+	}
+	if thread != state.ThreadID {
+		return fmt.Errorf("native path does not identify selected thread")
+	}
 	seen := map[string]bool{}
-	for _, file := range append([]CodexBase{{ThreadID: state.ThreadID, Path: state.Path, Rollout: state.Rollout}},
-		state.Bases...) {
-		if !codexThreadID.MatchString(file.ThreadID) || len(file.Rollout) == 0 || seen[file.ThreadID] {
-			return fmt.Errorf("invalid or oversized native checkpoint")
-		}
-		seen[file.ThreadID] = true
-		clean := filepath.ToSlash(filepath.Clean(file.Path))
-		if clean != file.Path || filepath.IsAbs(file.Path) || !codexRolloutPath.MatchString(clean) {
+	for _, file := range append([]CodexBase{{ThreadID: id, Path: state.Path, Rollout: state.Rollout}}, state.Bases...) {
+		_, _, id, ok = codexRolloutNames(file.Path)
+		if !ok {
 			return fmt.Errorf("invalid native checkpoint path")
 		}
-		if !strings.HasSuffix(clean, "-"+file.ThreadID+".jsonl") {
-			return fmt.Errorf("native path does not identify selected thread")
+		if id != file.ThreadID {
+			return fmt.Errorf("native path does not identify its rollout")
 		}
+		if len(file.Rollout) == 0 || seen[id] {
+			return refusedState(fmt.Errorf("invalid or oversized native checkpoint"))
+		}
+		seen[id] = true
 	}
 	return nil
 }

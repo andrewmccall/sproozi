@@ -67,6 +67,8 @@ type Service struct {
 	// workSourceOf, when set, replaces the work catalogue an executor's
 	// client reaches; tests set it.
 	workSourceOf func(*remote.Client) WorkSource
+	// catalogFails, when set, is the result of every catalogue write; tests set it.
+	catalogFails atomic.Pointer[error]
 	closeOnce    sync.Once
 	closeError   error
 	workSources  map[string]WorkSource
@@ -78,6 +80,17 @@ type Service struct {
 	// exitChecks holds the sessions whose exit check runs, and exitProblems
 	// the reason each failing one last logged (sweepExits).
 	exitChecks, exitProblems sync.Map
+	// lateStops are the unfinished stops settleExit repeats.
+	lateStops session.LateStops
+	// described is what checkpointInfo read of each retained checkpoint, by
+	// digest, which names the same bytes for good.
+	describedMu sync.Mutex
+	described   map[string]describedCheckpoint
+}
+
+type describedCheckpoint struct {
+	meta    checkpoint.Metadata
+	omitted *workspace.Omissions
 }
 
 // imageResolver is the part of the Docker engine CheckDocker needs.
@@ -173,8 +186,12 @@ func (s *Service) createExecution(first session.Launch, owner string, input func
 	if executions >= maxRetainedExecutions {
 		return session.Record{}, errors.New("home: execution retention count reached")
 	}
-	if size > s.config.Local.RetainedBytes-s.config.Local.MaxCheckpointBytes {
-		return session.Record{}, errors.New("home: execution retention byte limit reached")
+	problem := retainedProblem(size+s.config.Local.MaxCheckpointBytes, s.config.Local.RetainedBytes)
+	if problem == "" {
+		problem = s.catalogProblem(0)
+	}
+	if problem != "" {
+		return session.Record{}, rejectedError(problem)
 	}
 	data, err := input()
 	if err != nil {

@@ -72,7 +72,17 @@ func (s *Service) sourceOf(client *remote.Client) WorkSource {
 	if s.workSourceOf != nil {
 		return s.workSourceOf(client)
 	}
-	return work.ClientFor(client)
+	return executorSource{work.ClientFor(client), client}
+}
+
+// executorSource is an executor's work catalogue and its checkpoint limit.
+type executorSource struct {
+	*work.Client
+	executor *remote.Client
+}
+
+func (e executorSource) CheckpointLimit(ctx context.Context) (int64, error) {
+	return e.executor.CheckpointLimit(ctx)
 }
 
 // registerExecutor makes an executor's client a placement and its work
@@ -125,9 +135,6 @@ func (s *Service) reachPullSource(ctx context.Context, id string, sel remote.Sel
 		return rejectedError(fmt.Sprintf("home: this context reaches the cluster executor %q, but the pull of "+
 			"session %s began with %q; pass a context that reaches %q, and nothing was changed", e.Name, id,
 			r.Source, r.Source))
-	}
-	if err = e.CheckpointProblem(s.config.Local.MaxCheckpointBytes); err != nil {
-		return rejectedError(err.Error())
 	}
 	if problem := s.executorNameProblem(e.Name); problem != "" {
 		return rejectedError(problem)
@@ -183,15 +190,12 @@ func (s *Service) localPlacementName(name string) bool {
 }
 
 // reachExecutor finds the executor a context selects, from this service's own
-// environment, so exec credential plugins run here. It checks the checkpoint
-// limit, records the executor and returns its name. A known name is pointed at
+// environment, so exec credential plugins run here. It records the executor and
+// returns its name. A known name is pointed at
 // the new selection: the executor's name, not the context, identifies it.
 func (s *Service) reachExecutor(ctx context.Context, sel remote.Selection) (string, error) {
 	e, err := s.discover(ctx, sel)
 	if err != nil {
-		return "", rejectedError(err.Error())
-	}
-	if err = e.CheckpointProblem(s.config.Local.MaxCheckpointBytes); err != nil {
 		return "", rejectedError(err.Error())
 	}
 	if problem := s.executorNameProblem(e.Name); problem != "" {

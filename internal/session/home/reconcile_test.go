@@ -1,6 +1,7 @@
 package home
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,30 +13,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// fillCatalogue fills the catalogue directory to its entry limit, so the next
-// catalogue write fails as it does once 512 entries are kept. The returned
-// function empties it again.
-func fillCatalogue(t *testing.T, s *Service) func() {
-	t.Helper()
-	dir, err := s.catalogDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for i := range 512 {
-		name := filepath.Join(dir, fmt.Sprintf("filler-%d.tmp", i))
-		if err = os.WriteFile(name, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-		names = append(names, name)
-	}
-	return func() {
-		for _, name := range names {
-			if err := os.Remove(name); err != nil {
-				t.Error(err)
-			}
-		}
-	}
+// breakCatalogue makes every catalogue write fail, as on a full disk, until the
+// returned function is called.
+func breakCatalogue(s *Service) func() {
+	full := errors.New("no space left on device")
+	s.catalogFails.Store(&full)
+	return func() { s.catalogFails.Store(nil) }
 }
 
 // A stop whose catalogue write failed after the execution's journal recorded
@@ -100,17 +83,17 @@ func TestAStopWhoseCatalogueWriteFailedReadsAsStopped(t *testing.T) {
 }
 
 // interruptedResume stops a started session and resumes it while the
-// catalogue is full, so the resume retains its new execution but cannot
+// catalogue can't be written, so the resume retains its new execution but cannot
 // record it in the session's catalogue entry.
 func interruptedResume(t *testing.T, s *Service, id string) string {
 	t.Helper()
 	if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
-	release := fillCatalogue(t, s)
+	release := breakCatalogue(s)
 	operation := uuid.NewString()
 	if _, err := s.Resume(t.Context(), id, operation, nil); err == nil {
-		t.Fatal("resume recorded its execution past the catalogue's limit")
+		t.Fatal("resume recorded its execution although the catalogue can't be written")
 	}
 	release()
 	ids, err := s.coordinator.List()

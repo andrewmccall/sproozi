@@ -16,14 +16,17 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
 )
@@ -296,8 +299,100 @@ func TestExitSweepStopsAnInteractiveSessionWhoseHarnessEnded(t *testing.T) {
 	}
 }
 
-// An interactive session the coordinator could not settle waits for
-// "recover"; the executor never retries it by itself.
+// Sessions that reach their deadline together each have minutes to be saved:
+// one whose stop takes long holds up no other's.
+func TestExitSweepStopsSessionsBesideOneWhoseStopIsSlow(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	c.exitInterval = 5 * time.Millisecond
+	o := openOwner(t, c)
+	slow, other := startInteractive(t, o, interactiveRequest()), startInteractive(t, o, interactiveRequest())
+	release := make(chan struct{})
+	p.mu.Lock()
+	p.exit = &session.Exit{Code: 137, Cause: harness.NativeExitDeadline, Deadline: true}
+	p.heldStop, p.stopStarted = release, make(chan struct{}, 1)
+	started := p.stopStarted
+	p.exited = map[string]bool{slow.AllocationID: true}
+	p.mu.Unlock()
+	<-started
+	p.mu.Lock()
+	p.heldStop, p.stopStarted = nil, nil
+	p.exited[other.AllocationID] = true
+	p.mu.Unlock()
+	// Its status can say whether the deadline interrupted the last turn.
+	if saved := waitPhase(t, o, other.ID, PhaseRetained); saved.Exit == nil || !saved.Exit.Deadline || saved.CheckpointInfo == nil {
+		t.Errorf("saved at its deadline: %+v", saved)
+	}
+	close(release)
+	waitPhase(t, o, slow.ID, PhaseRetained)
+}
+
+// A save that failed at the deadline is repeated while the sandbox is held for
+// it, by this executor or the next, and once more after that.
+func TestAFailedSaveAtTheDeadlineIsRepeated(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		restart bool
+		after   time.Duration
+		// failing is whether saving still fails at first after the deadline.
+		failing bool
+		want    Phase
+	}{
+		{"within the hold", false, time.Minute, false, PhaseRetained},
+		{"by a restarted executor", true, time.Minute, false, PhaseRetained},
+		{"more than once within the hold", false, time.Minute, true, PhaseRetained},
+		{"once after the hold", false, time.Hour, false, PhaseRetained},
+		{"not twice after the hold", false, time.Hour, true, phaseUnknownStop},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				c, p := fixture(t)
+				c.MaxDuration = time.Hour
+				o := openOwner(t, c)
+				q := interactiveRequest()
+				q.MaxDuration = "10m"
+				v, err := o.SubmitAs(t.Context(), CallerHome, q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				fails := func(fail bool) {
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					p.missingFence = fail
+				}
+				fails(true)
+				if _, err := o.Stop(t.Context(), v.ID, uuid.NewString()); err == nil {
+					t.Fatal("an unproven stop succeeded")
+				}
+				if test.restart {
+					if err := o.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				fails(test.failing)
+				time.Sleep(time.Until(v.Deadline) + test.after)
+				if test.restart {
+					o = openOwner(t, c)
+				}
+				synctest.Wait()
+				time.Sleep(2 * exitWatchInterval)
+				synctest.Wait()
+				fails(false)
+				time.Sleep(2 * exitWatchInterval)
+				synctest.Wait()
+				if got, err := o.Info(t.Context(), v.ID); err != nil || got.Phase != test.want {
+					t.Fatalf("phase %s, want %s: %v", got.Phase, test.want, err)
+				}
+			})
+		})
+	}
+}
+
+// An interactive session the coordinator could not settle before its deadline
+// waits for "recover"; the executor does not retry it by itself.
 func TestInteractiveSessionIsNotRecoveredAutomatically(t *testing.T) {
 	t.Parallel()
 	c, p := fixture(t)
@@ -853,3 +948,83 @@ type noTerminal struct{}
 
 func (noTerminal) CallOwner(context.Context, string, any, any) error { return nil }
 func (noTerminal) Close()                                            {}
+
+// olderView is a session as v0.3.2 decodes it, refusing any field it doesn't know.
+type olderView struct {
+	View
+	CheckpointInfo *struct {
+		Harness   harness.NativeKind `json:"harness"`
+		ThreadID  string             `json:"threadId"`
+		TurnID    string             `json:"turnId"`
+		SHA256    string             `json:"sha256"`
+		Bytes     int                `json:"bytes"`
+		Workspace workspace.Metadata `json:"workspace"`
+	} `json:"checkpointInfo,omitempty"`
+	Exit *struct {
+		Code     int                     `json:"code"`
+		Output   string                  `json:"output,omitempty"`
+		Deadline bool                    `json:"deadline,omitempty"`
+		Cause    harness.NativeExitCause `json:"cause,omitempty"`
+	} `json:"exit,omitempty"`
+}
+
+// A session saved in the middle of a turn, or whose work was lost, doesn't cost
+// an older client its session list or the answer to its stop: both leave out the
+// fields that it refuses, for that client only.
+func TestAnswersAreReadableToOlderClients(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	s := interrupted.New(t, harness.NativeCodex, testInstructions)
+	data, err := s.Capture(t.Context(), []string{"capture-interrupted", "--thread", interrupted.Thread, "--unended-turn", "*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := checkpoint.Inspect(data, testLimit)
+	if err != nil || !meta.Interrupted {
+		t.Fatalf("checkpoint %+v: %v", meta, err)
+	}
+	o := openOwner(t, c)
+	v := startInteractive(t, o, interactiveRequest())
+	p.mu.Lock()
+	p.checkpointFor = func(session.Launch) ([]byte, checkpoint.Metadata, string, error) {
+		return data, meta, interrupted.Thread, nil
+	}
+	p.exited = map[string]bool{v.AllocationID: true}
+	p.exit = (*session.Exit)(nil).CouldNotSave()
+	p.mu.Unlock()
+	home := strings.Repeat("h", 32)
+	h, err := NewHandler(o, strings.Repeat("t", 32), homeToken(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(action, body, known string) []byte {
+		r := httptest.NewRequest(http.MethodPost, "/work/"+action, strings.NewReader(body))
+		r.TLS = &tls.ConnectionState{Version: tls.VersionTLS13}
+		r.Header.Set("Authorization", "Bearer "+home)
+		r.Header.Set("Content-Type", "application/json")
+		if known != "" {
+			r.Header.Set("Sproozi-Known-Fields", known)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", action, w.Code, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+	stop := `{"id":"` + v.ID + `","operationId":"` + uuid.NewString() + `"}`
+	var stopped olderView
+	if err = decode(ask(actionStop, stop, ""), &stopped); err != nil || stopped.ID != v.ID ||
+		stopped.Exit == nil || stopped.CheckpointInfo == nil || stopped.CheckpointInfo.SHA256 != meta.SHA256 {
+		t.Errorf("stop for an older client: %+v %v", stopped, err)
+	}
+	var listed []olderView
+	if err = decode(ask("list", "{}", ""), &listed); err != nil || len(listed) != 1 || listed[0].ID != v.ID {
+		t.Errorf("list for an older client: %+v %v", listed, err)
+	}
+	var current []View
+	if err = decode(ask("list", "{}", "exit.lost,checkpointInfo.interrupted"), &current); err != nil ||
+		len(current) != 1 || !current[0].CheckpointInfo.Interrupted || current[0].Exit.Lost != session.LostAll {
+		t.Errorf("list for a current client: %+v %v", current, err)
+	}
+}

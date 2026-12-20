@@ -168,6 +168,10 @@ verify-mcp-kind: ## Prove configured MCP with stock Codex in an owned Kind clust
 verify-local-onboarding: ## Prove sproozi init, both harnesses, profile instructions and renewal on this Docker engine with local providers; SIGN_IN=1 uses each harness's own sign-in.
 	python3 hack/verify/local-onboarding.py $(if $(SIGN_IN),--sign-in)
 
+.PHONY: verify-session-deadline
+verify-session-deadline: ## Prove on this Docker engine that a deadline, or quitting the agent, saves each stock client's files and conversation, idle, mid-turn and with the service away.
+	python3 hack/verify/session-deadline.py
+
 .PHONY: verify-kubernetes-release
 verify-kubernetes-release: ## Install the release Kubernetes assets in an owned Kind cluster; prove first check, renewal, rotation and RBAC.
 	KIND_NODE_IMAGE='$(KIND_NODE_IMAGE)' python3 hack/verify/kubernetes-release.py

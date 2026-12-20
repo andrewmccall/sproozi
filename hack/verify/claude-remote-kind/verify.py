@@ -337,8 +337,17 @@ class Proof:
         records = self.check_requests("upload", "upload turn")
         check(any(r.get("uploadMarkerSeen") for r in records), "Claude Code's Bash did not read the uploaded file")
         _, retained, seen, elapsed = self.exit_claude(terminal, session, "upload-exit")
-        check(not retained.get("threadId"), "A first visit that exited kept a conversation")
-        self.record("upload", passed=True, noDialog=True, uploadedFileRead=True,
+        check(retained.get("threadId"), "Quitting a first visit lost its conversation")
+        self.claude_checkpoint(retained, "upload exit")
+        self.resume(session, "upload-resume")
+        terminal = self.attach(session, "upload-resumed-attach")
+        self.wait_ready(terminal, "upload resumed visit")
+        self.turn(terminal, "upload-resumed", "upload resumed turn")
+        self.detach(terminal, "upload resumed visit")
+        stopped, _, _ = self.stop(session, "upload-stop")
+        check(stopped.get("threadId") == retained["threadId"], "The resumed visit changed the conversation that was quit")
+        self.check_requests("upload-resumed", "upload resumed turn")
+        self.record("upload", passed=True, noDialog=True, uploadedFileRead=True, resumedAfterExit=True,
                     exitAfterTurn={"phases": seen, "seconds": round(elapsed, 1)})
 
     def exit_first(self):
@@ -356,9 +365,8 @@ class Proof:
         terminal = self.attach(session, "resumed-exit-attach")
         self.wait_ready(terminal, "resumed visit")
         _, retained, seen, elapsed = self.exit_claude(terminal, session, "resumed-exit")
-        check(retained.get("threadId") == stopped["threadId"] and
-              retained.get("checkpointDigest") == stopped["checkpointDigest"],
-              "An exited resumed visit did not keep the checkpoint it started from")
+        check(retained.get("threadId") == stopped["threadId"], "Quitting a resumed visit changed the conversation")
+        self.claude_checkpoint(retained, "resumed exit")
         self.record("resumed", sessionId=session, passed=True,
                     exitInResumedVisit={"phases": seen, "seconds": round(elapsed, 1)})
 

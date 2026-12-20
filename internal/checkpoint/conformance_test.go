@@ -75,7 +75,7 @@ func TestEveryManagedKindConformsToTheCheckpointFormat(t *testing.T) {
 			if err = state.Restore(home, repository, checkpointLimit); err != nil {
 				t.Fatalf("Restore: %v", err)
 			}
-			captured, err := h.CaptureState(home, repository, state.Thread(), checkpointLimit)
+			captured, err := h.CaptureState(home, repository, state.Thread(), "", checkpointLimit)
 			if err != nil || !sameConversation(t, captured, state) {
 				t.Fatalf("CaptureState does not return the state Restore published: %v", err)
 			}
@@ -102,7 +102,7 @@ func TestEveryManagedKindConformsToTheCheckpointFormat(t *testing.T) {
 				t.Fatal(err)
 			}
 			again, err := h.CaptureState(filepath.Join(target, h.NativeDirectory), filepath.Join(target, "workspace"),
-				state.Thread(), checkpointLimit)
+				state.Thread(), "", checkpointLimit)
 			if err != nil || !sameConversation(t, again, state) {
 				t.Fatalf("the restored placement does not hold the same conversation: %v", err)
 			}

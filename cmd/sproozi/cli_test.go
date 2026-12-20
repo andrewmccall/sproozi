@@ -15,11 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/work"
 	"github.com/google/uuid"
 )
 
@@ -291,6 +293,37 @@ func TestStatusTextNamesADeadlineStop(t *testing.T) {
 	}
 }
 
+// A session saved at its deadline says what was cut short or lost, the same on
+// this machine and on a cluster, and nothing when all of it was saved.
+func TestStatusTextNamesWhatADeadlineCutShort(t *testing.T) {
+	for _, test := range []struct {
+		lost        session.Lost
+		interrupted bool
+		want        string
+	}{
+		{want: ""}, {interrupted: true, want: "Unfinished its last turn"},
+		{lost: session.LostConversation, want: "Lost       its conversation since the last save"},
+		{lost: session.LostAll, want: "Lost       its work since the last save"},
+	} {
+		exit := &session.Exit{Code: -1, Cause: harness.NativeExitDeadline, Deadline: true, Lost: test.lost}
+		info := &checkpoint.Metadata{Interrupted: test.interrupted}
+		var cluster bytes.Buffer
+		if err := (&options{out: &cluster}).printView("dev", work.View{ID: uuid.NewString(), Mode: work.ModeInteractive,
+			Harness: harness.NativeCodex, Phase: work.PhaseRetained, Exit: exit, CheckpointInfo: info}); err != nil {
+			t.Fatal(err)
+		}
+		s := home.Status{ID: uuid.NewString(), Harness: "codex", Phase: "retained", Placement: localName,
+			Exit: exit, CheckpointInfo: info}
+		for where, text := range map[string]string{"status": statusText(cmdStatus, s, false),
+			"stop": statusText(cmdStop, s, false), "cluster": cluster.String()} {
+			if !strings.Contains(text, "at its deadline") || !strings.Contains(text, test.want) ||
+				test.want == "" && (strings.Contains(text, "Unfinished") || strings.Contains(text, "Lost")) {
+				t.Errorf("%s: %q, want %q", where, text, test.want)
+			}
+		}
+	}
+}
+
 // A harness its supervisor stopped reads as kept, not as a crashed agent.
 func TestStatusTextNamesASupervisorStop(t *testing.T) {
 	for cause, want := range map[harness.NativeExitCause]string{
@@ -303,6 +336,48 @@ func TestStatusTextNamesASupervisorStop(t *testing.T) {
 		}
 		if text := statusText(cmdStop, s, false); strings.Contains(text, "code 137") {
 			t.Errorf("%s stop: %q names the exit code", cause, text)
+		}
+	}
+}
+
+// A session whose agent quit and whose conversation could not be saved says so,
+// the same on this machine and on a cluster.
+func TestStatusTextSaysWhatAnExitLost(t *testing.T) {
+	const want = "Lost       its work since the last save, which could not be saved"
+	for _, exit := range []*session.Exit{{Cause: harness.NativeExitSelf}, {Code: 1, Cause: harness.NativeExitSelf},
+		{Code: 1, Deadline: true}, {Code: 137, Cause: harness.NativeExitFailed}} {
+		for _, lost := range []session.Lost{"", session.LostAll} {
+			exit.Lost = lost
+			s := home.Status{ID: uuid.NewString(), Harness: "codex", Phase: "retained", Placement: localName, Exit: exit}
+			var cluster bytes.Buffer
+			if err := (&options{out: &cluster}).printView("dev", work.View{ID: s.ID, Mode: work.ModeInteractive,
+				Harness: harness.NativeCodex, Phase: work.PhaseRetained, Exit: exit}); err != nil {
+				t.Fatal(err)
+			}
+			for name, text := range map[string]string{cmdStatus: statusText(cmdStatus, s, false),
+				cmdStop: statusText(cmdStop, s, false), "cluster": cluster.String()} {
+				if strings.Contains(text, want) != (lost != "") || lost != "" && strings.Contains(text, "its work is kept") {
+					t.Errorf("%+v, %s: %q", exit, name, text)
+				}
+			}
+		}
+	}
+}
+
+// A stop that could not save the work says so, and not that the agent failed.
+func TestStatusTextSaysWhatAGracefulStopLost(t *testing.T) {
+	exit := (*session.Exit)(nil).CouldNotSave()
+	s := home.Status{ID: uuid.NewString(), Harness: "codex", Phase: "retained", Placement: localName, Exit: exit}
+	var cluster bytes.Buffer
+	if err := (&options{out: &cluster}).printView("dev", work.View{ID: s.ID, Mode: work.ModeInteractive,
+		Harness: harness.NativeCodex, Phase: work.PhaseRetained, Exit: exit}); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{cmdStatus: statusText(cmdStatus, s, false),
+		cmdStop: statusText(cmdStop, s, false), "cluster": cluster.String()} {
+		if !strings.Contains(text, "could not be saved") || strings.Contains(text, "code 1") ||
+			strings.Contains(text, "its work is kept") {
+			t.Errorf("%s: %q", name, text)
 		}
 	}
 }

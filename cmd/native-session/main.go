@@ -75,6 +75,10 @@ type server struct {
 	// threadID is the conversation the visit resumed, and once a graceful
 	// stop ended the harness, the one it kept.
 	threadID string
+	// interrupted is the final turn of the resumed conversation when an earlier
+	// visit's deadline cut it short. Its journal records no end of it, and
+	// nothing can be running it.
+	interrupted string
 	// named is the conversation a status reply named for a gated stop. The
 	// placement binds it, so the stop keeps that one or none is kept at all.
 	named string
@@ -218,7 +222,7 @@ func serve(c config, bootstrap bool) error {
 	go func() {
 		select {
 		case <-ctx.Done():
-			s.stop(evTerminate)
+			s.terminate()
 		case <-s.done:
 		}
 	}()
@@ -458,6 +462,7 @@ func (s *server) activate() response {
 		thread = uuid.NewString()
 		s.launchID = thread
 	}
+	s.interrupted = interruptedTurn(adapter, s.config, s.threadID)
 	args, env, err := prepareLaunch(adapter, s.config, thread, env, login)
 	if err != nil {
 		login.stop()
@@ -503,6 +508,20 @@ func prepareLaunch(adapter nativeAdapter, c config, thread string, env []string,
 	return args, env, nil
 }
 
+// interruptedTurn is the final turn of the restored conversation thread when it
+// has no end. It is read before the harness starts, so no turn can be running.
+func interruptedTurn(adapter nativeAdapter, c config, thread string) string {
+	h, err := harness.Managed(c.Harness)
+	if err != nil || thread == "" {
+		return ""
+	}
+	state, err := h.CaptureState(*adapter.home, workspace, thread, harness.AnyTurn, c.RolloutMaxBytes)
+	if err != nil {
+		return ""
+	}
+	return state.Interrupted()
+}
+
 // terminalLaunch is the harness's terminal. Every kill its supervisor sends
 // is recorded in the login sync first, so the harness's login file is no
 // longer copied out once a kill may land (loginSync). It has no deadline of
@@ -512,22 +531,43 @@ func terminalLaunch(executable string, args, env []string, login *loginSync) nat
 		Size: nativepty.Size{Rows: 40, Columns: 140}, BeforeKill: login.forced}
 }
 
+// errTurnKilled: the supervisor ended the harness without waiting for its turn.
+var errTurnKilled = errors.New("the harness was killed")
+
 // reportExit writes, for a harness that ended without a graceful stop, why it
 // ended, its exit code, the last lines of its terminal and the thread of a
 // completed turn, so the placement can explain the exit and keep a finished
-// conversation.
+// conversation. Without such a turn it is the open conversation.
 func (s *server) reportExit(n *nativepty.Supervisor, cause harness.NativeExitCause, code int) {
 	report := harness.NativeExitReport{Code: code, Cause: cause,
 		Output: harness.NativeExitOutput(n.Tail(16<<10), 20)}
 	s.mu.Lock()
 	report.Thread = s.threadID
+	task := s.config.Task != ""
 	s.mu.Unlock()
-	// The person may have moved to another conversation before the exit.
-	if id, _, err := s.observeNativeTurn(); err == nil {
-		report.Thread = id
+	// The person may have moved to another conversation before the exit. One the
+	// supervisor killed may be in a turn, so it is not asked for an ended one:
+	// with the host's clock ahead, a signal is the deadline's too (ADR 0101).
+	killed := !task && (cause == harness.NativeExitDeadline || cause == harness.NativeExitTerminated)
+	id, err := "", errTurnKilled
+	if !killed {
+		id, _, err = s.observeNativeTurn()
 	}
-	data, err := json.Marshal(report)
 	if err == nil {
+		report.Thread = id
+	} else if !task {
+		// The placement saves the open conversation, or says that it is lost.
+		if thread, known := s.openAtEnd(); known {
+			report.Thread = cmp.Or(thread, report.Thread)
+			if report.Thread == "" {
+				report.Open = harness.NativeOpenNone
+			}
+		} else {
+			report.Open = harness.NativeOpenUnknown
+			s.diagnose("Did not find the open conversation")
+		}
+	}
+	if data, err := json.Marshal(report); err == nil {
 		out := s.reports
 		if out == nil {
 			out = os.Stdout

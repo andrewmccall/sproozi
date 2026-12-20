@@ -1005,6 +1005,10 @@ func TestSupervisorLifecycleRecord(t *testing.T) {
 		recordedFinishes[kind] = nativeAdapters[kind].finish
 		withAdapter(t, kind, func(a *nativeAdapter) {
 			a.observe = func(s *server) (string, string, error) { return recordingOf(s).observe() }
+			a.open = func(s *server) (string, bool) {
+				id, _, _ := recordingOf(s).observe()
+				return id, true
+			}
 			a.turnless = func(s *server) bool { return !recordingOf(s).current().conversation }
 			a.finish = func(n *nativepty.Supervisor, ctx context.Context) (nativepty.Exit, error) {
 				return recordingOf(n).finish(n, ctx)

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -29,6 +30,10 @@ var heldLock *os.File
 const (
 	fakeServiceSocket  = "SPROOZI_TEST_FAKE_SERVICE_SOCKET"
 	fakeEarlierService = "SPROOZI_TEST_FAKE_EARLIER_SERVICE"
+	// fakeServiceError is what its session listing fails with, or
+	// fakeSilent for one that never answers.
+	fakeServiceError = "SPROOZI_TEST_FAKE_SERVICE_ERROR"
+	fakeSilent       = "silent"
 )
 
 // The test binary doubles as "sproozi service run". The first copy to take
@@ -47,7 +52,7 @@ func init() {
 	if socket == "" {
 		return
 	}
-	reply := home.Response{PID: os.Getpid()}
+	reply := home.Response{PID: os.Getpid(), Error: os.Getenv(fakeServiceError)}
 	if root := os.Getenv(fakeEarlierService); root != "" {
 		reply = home.Response{}
 		if privatefs.Replace(root, "service.pid", []byte(strconv.Itoa(os.Getpid())+"\n")) != nil {
@@ -78,6 +83,9 @@ func init() {
 		go func() {
 			defer func() { _ = c.Close() }()
 			_, _ = bufio.NewReader(c).ReadBytes('\n')
+			if reply.Error == fakeSilent {
+				return
+			}
 			_ = json.NewEncoder(c).Encode(reply)
 		}()
 	}
@@ -175,5 +183,47 @@ func TestServiceStopStopsAnEarlierReleasesService(t *testing.T) {
 	}
 	if ServiceState(t.Context(), l, c).Running {
 		t.Fatal("the service still runs after service stop")
+	}
+}
+
+// A service that runs but can't list its sessions says why when it is started,
+// asked or stopped, and --leave-running stops it: it can't say what is active.
+func TestServiceThatCannotListItsSessionsSaysWhyAndStops(t *testing.T) {
+	l, c, executable := fakeInstallation(t)
+	const cause = "checkpoint exceeds the limit"
+	t.Setenv(fakeServiceError, cause)
+	for range 2 {
+		status, err := StartService(t.Context(), l, c, executable, 10*time.Second)
+		if err == nil || !strings.Contains(err.Error(), cause) || !status.Running || status.PID <= 0 {
+			t.Fatalf("start: %+v %v", status, err)
+		}
+	}
+	if _, err := RestartIdle(t.Context(), l, c, executable); err == nil || !strings.Contains(err.Error(), cause) {
+		t.Fatalf("restart: %v", err)
+	}
+	if _, err := StopService(t.Context(), l, c, false, 5*time.Second); err == nil || !strings.Contains(err.Error(), "--leave-running") {
+		t.Fatalf("stop: %v", err)
+	}
+	if status, err := StopService(t.Context(), l, c, true, 5*time.Second); err != nil || status.Running {
+		t.Fatalf("stop --leave-running: %+v %v", status, err)
+	}
+	if status := ServiceState(t.Context(), l, c); status.Running || status.Error != "" {
+		t.Fatalf("it still runs: %+v", status)
+	}
+}
+
+// A process that has the control socket and doesn't answer is no stopped service.
+func TestServiceThatDoesNotAnswerIsNotReportedStopped(t *testing.T) {
+	l, c, executable := fakeInstallation(t)
+	t.Setenv(fakeServiceError, fakeSilent)
+	// Five seconds are enough for the fake to take its socket on a busy machine.
+	if _, err := StartService(t.Context(), l, c, executable, 5*time.Second); err == nil || !strings.Contains(err.Error(), "did not become ready: ") {
+		t.Fatalf("start: %v", err)
+	}
+	if _, err := StopService(t.Context(), l, c, true, time.Second); err == nil || !strings.Contains(err.Error(), "does not answer") {
+		t.Fatalf("stop: %v", err)
+	}
+	if _, err := StartService(t.Context(), l, c, executable, time.Second); err == nil || !strings.Contains(err.Error(), "does not answer") {
+		t.Fatalf("start again: %v", err)
 	}
 }

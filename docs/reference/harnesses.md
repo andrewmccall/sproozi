@@ -168,10 +168,8 @@ local Docker session does: the supervisor writes onboarding as complete and
 the workspace as trusted before launch, so no first-run or folder-trust
 dialog waits for input. Its first stop after a completed turn binds the
 conversation Claude Code reported through its hooks. If Claude Code exits by
-itself, for example on `/exit`, the session keeps no turns from that visit:
-a first visit keeps the workspace it started from, and a resumed visit keeps
-its previous checkpoint
-([ADR 0038](../adr/0038-exited-agents-and-one-recovery-path.md)).
+itself, for example on `/exit`, the session's files and conversation are saved
+([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)).
 Managed launches also receive the user's [profile](profile.md): Codex in
 `$CODEX_HOME/AGENTS.md` and `$CODEX_HOME/skills`, and Claude Code as a section
 appended to its system prompt and a `profile` plugin, because its isolated
@@ -192,7 +190,7 @@ don't accept Copilot tasks yet.
 
 | Managed selector | Selected native state | Completed-turn observation |
 | --- | --- | --- |
-| `codex` | The rollout of the conversation in use, and of those it was forked from | The last turn's recorded end, its tool calls settled, no subagent in a turn, and the initial developer instruction digest |
+| `codex` | The rollout of the conversation in use, and those it continues after a fork or after going back | The last turn's recorded end, its tool calls settled, no subagent in a turn, and the initial developer instruction digest |
 | `claude-code` | One primary project transcript, of the conversation in use | Its status record `idle`, or its prompt, tool and Stop hooks, plus a settled transcript whose last reply has a result for every tool call |
 | `copilot` | One `session-state/<id>/events.jsonl` journal, of the session in use; the supervisor chooses the first one's ID with `--session-id` | The main agent's last `assistant.turn_end` after an answer with no tool requests, every tool and `!` command finished and no error or abort after it, once terminal input has settled ([ADR 0048](../adr/0048-github-copilot-cli-is-a-managed-harness.md)) |
 

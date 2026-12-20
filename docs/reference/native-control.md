@@ -96,8 +96,8 @@ therefore finishes and keeps the visit's completed turns
 A first visit with no task that the supervisor reports `turnless` records no
 ID: `quiesce` stops the harness and replies `stopped` with `turnless` and no
 `threadId`. Both placements then revoke access, confirm the writer stopped and
-finalize usage as for any stop, but capture no checkpoint; the session keeps
-the workspace the visit started from
+finalize usage as for any stop, but capture no checkpoint; the visit's files
+become the session's workspace
 ([ADR 0032](../adr/0032-stopping-a-visit-with-no-native-conversation.md)). Only
 that reply may end a stop without an ID.
 
@@ -119,7 +119,8 @@ sproozi-native-exit {"code":2,"cause":"exited","thread":"<id>","output":"<last l
 | --- | --- |
 | `code` | The harness's own exit code; `-1` when a signal ended it. |
 | `cause` | Why the harness ended, decided once by the supervisor (below). Required. |
-| `thread` | The conversation of an ended turn, when the supervisor observed one; a task's must have completed. Codex only; the placement still validates it. |
+| `thread` | The conversation of an ended turn, when the supervisor observed one; a task's must have completed. In an interactive session that had none, or that the supervisor killed, the conversation the person had open, whatever its last turn's state. The placement still validates it. |
+| `open` | `none` when the visit is known to have had no conversation. `unknown` when the supervisor couldn't find the open one, as when the conversation files can't be listed or finding it takes more than 10 seconds: `thread` is then the last one it knew, which the stop saves, and the session says that its conversation is lost, because the person may have left that one. Absent otherwise. |
 | `output` | At most the last 20 terminal lines as plain text, at most 2,048 bytes. |
 
 | `cause` | Decided when | Session after the stop |
@@ -142,10 +143,9 @@ container as ended through `Exited` while the visit is still active, so the
 cluster executor's exit sweep, or home's exit watcher through the placement
 protocol's `exited` action, can stop it
 ([cluster executors](cluster-executors.md#noticing-an-exit)). A visit of a
-harness whose state proves completion (Codex, Copilot) binds the thread a
-report names; the supervisor reports one only for Codex today. A Claude Code
-visit binds no thread from a report. The report is a workload diagnostic,
-never a writer fence or accounting fact.
+interactive session binds the thread a report names. A task's does only when its
+harness's state proves completion (Codex, Copilot). The report is a workload
+diagnostic, never a writer fence or accounting fact.
 
 A stop whose quiesce reply was lost, of a harness whose state proves
 completion, is a graceful stop on both placements: the agent's container is
@@ -165,13 +165,26 @@ no checkpoint: the session keeps the workspace the visit started from.
 
 | How the visit ended | Kept | If the stopped state is refused | If the capture fails otherwise |
 | --- | --- | --- | --- |
-| Graceful stop, with a conversation | A new checkpoint | The stop fails | The stop fails |
-| Turnless first visit | What it started from | Nothing is captured | Nothing is captured |
-| Harness exited, its state proves completion (Codex, Copilot) and it has a conversation | A new checkpoint | What it started from; the stop finishes | The stop fails |
-| Harness exited, and its state does not prove completion (Claude Code) | What it started from, even when the visit bound a conversation before it exited | Nothing is captured | Nothing is captured |
-| Harness exited before any conversation | What it started from | Nothing is captured | Nothing is captured |
+| Graceful stop of an interactive session, with a conversation | A new checkpoint; a last turn without an end is marked unfinished | Its files, with the conversation it started from, if any; the stop finishes and says that the conversation is lost | The stop fails |
+| Graceful stop of a task, with a conversation | A new checkpoint | What it started from; the stop finishes and says that the work is lost | The stop fails |
+| The agent of an interactive session ended otherwise (it quit or crashed, or its deadline passed), with a conversation | A new checkpoint; its last turn may be unfinished | Its files, with the conversation it started from, if any | The stop fails |
+| An interactive session without one: a graceful stop of a turnless first visit, or any other end | Its files, as the session's workspace | What it started from; the stop finishes and says that the work is lost | The stop fails |
+| A task's harness exited, its state proves completion (Codex, Copilot) and it has a conversation | A new checkpoint | What it started from; the stop finishes | The stop fails |
+| A task's harness exited, and its state does not prove completion (Claude Code) | What it started from, even when the visit bound a conversation before it exited | Nothing is captured | Nothing is captured |
+| A task's harness exited before any conversation | What it started from | Nothing is captured | Nothing is captured |
+| Sandbox ended, checkpoint helper included, before a capture | What it started from; the session is `failed` and says the work is lost | Nothing is captured | Nothing is captured |
 
-The stopped state is refused when the checkpoint helper's `capture-stopped`
+When the files of an interactive session can't be saved either, because they exceed
+the limit, the stop keeps what the visit started from and says that the work is lost.
+With no room left to copy the Git history, in the helper's `/tmp` or on the session's
+volume, that is always so: nothing since the last save can be kept.
+
+The rows of an interactive session hold for every managed harness. The
+placement asks the helper for `capture-interrupted` or `capture-files` instead of `capture-stopped`
+([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). An
+older helper that does not know them keeps what it kept before.
+
+The stopped state is refused when the checkpoint helper's capture command
 exits 65, or when what it returned does not validate in the placement's own
 checks. The writer is fenced, so capturing again would be refused the same
 way. The helper's exit codes
@@ -181,17 +194,27 @@ way. The helper's exit codes
 | --- | --- | --- | --- |
 | 65 | The stopped state was refused: no completed turn, or for Codex no ended one, as when the agent left its turn unfinished; another conversation; a conversation file the agent deleted, made unreadable or replaced, or a native directory that fails the safety checks; a failed continuity check; a state over the checkpoint bound. | Refused | Refused |
 | 74 | The capture could not be carried out, such as a file it could not read. | The stop fails | The stop fails |
-| 1 | Any failure of a helper image older than these codes. Docker counts it only when the failure carries the helper's line `Checkpoint operation failed:`; the docker CLI's own code 1 fails the stop. | Refused, as before them | The stop fails, as before them |
+| 1 | Any failure of a helper image older than these codes. Docker counts it only when the failure carries the helper's line `Checkpoint operation failed:`; the docker CLI's own code 1 fails the stop. | Refused after an exit, as before them; a graceful stop fails | The stop fails, as before them |
 
 Everything else fails the stop too, and repeating it captures again: the
-stop's bound or an abort cutting the capture off, any other exit code or a
-killed helper, an exec or Docker failure, a failed write. A stop that kept
-what the visit started from still reports the visit's `exit`, and the
+stop's bound or an abort cutting the capture off, any other exit code, an exec or
+Docker failure, a failed write. A capture whose helper is killed (code 137), as
+when it runs out of memory, is tried once more, and then counts as refused. A stop that kept
+its files or what the visit started from still reports the visit's `exit`, and the
 placement logs `Discarded the captured state of stopped visit ALLOCATION of
 execution EXECUTION and kept the checkpoint it started from: ...` (or `the
 workspace`) to the service's or the executor's log. A stop that fails on
 every repeat, as a Kubernetes stop of a refused state with an older helper
 image does, ends with `cancel`, or with a newer image.
+
+Before a graceful stop asks the agent to quit, the placement runs the helper's
+`check-stopped`, which makes the same capture under the same
+`maxCheckpointBytes` and keeps only the answer. If only a higher limit, up to
+64 MiB, would save the work, the stop waits with the agent running and says which
+setting to raise. It waits too when neither the helper's `/tmp` nor the session's
+volume has room for the capture's copy of Git's objects, and says where to delete
+files. It goes on in every other case, including a check that fails or
+takes over 30 seconds. A task's stop and a deadline never wait for this.
 
 A working-tree entry the capture refuses for its own content does not fail
 the stop: the capture leaves it out, keeps everything else, and the

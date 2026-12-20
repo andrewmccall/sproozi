@@ -226,7 +226,11 @@ type Owner struct {
 	closeOnce sync.Once
 	// unproven holds each session and cause of an unproven end of a
 	// refused start already logged.
-	unproven   sync.Map
+	unproven sync.Map
+	// exitChecks holds the sessions whose exit check is running.
+	exitChecks sync.Map
+	// lateStops are the unfinished stops settleExit repeats.
+	lateStops  session.LateStops
 	closeError error
 }
 

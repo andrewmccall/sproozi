@@ -17,13 +17,14 @@ and `bytes`; it describes continuity, not authority or finalized usage.
 The trusted runtime starts this command as the helper container's PID 1:
 
 ```sh
-/usr/local/bin/checkpoint hold --deadline ORIGINAL_RFC3339NANO_DEADLINE
+/usr/local/bin/checkpoint hold --deadline RFC3339NANO_DEADLINE
 ```
 
 It retains the bounded workspace mount after the agent stops. The helper's
 `/tmp/sproozi-checkpoint` directory, control socket and restore receipt are private
-to that container, not shared with the native worker. The original deadline also
-ends the helper. The placement supplies a managed checkpoint on stdin while the
+to that container, not shared with the native worker. The deadline also
+ends the helper: the execution's for a task, and 5 minutes after it for an
+interactive session, whose work is saved in that time. The placement supplies a managed checkpoint on stdin while the
 agent remains inert:
 
 ```sh
@@ -84,17 +85,39 @@ capture; the artifact's workspace manifest counts and lists what was left out
 (`omitted`), and `checkpoint.Omitted` reads it. Anything else unsafe, in the
 working tree as a whole or in Git's history and index, fails capture.
 
+A session stopped at its deadline is captured with one of two other commands,
+which take the same options except as noted
+([ADR 0101](../../docs/adr/0101-a-deadline-saves-the-work-as-it-was.md)):
+
+- `capture-interrupted` also takes `--unended-turn`. With `'*'` the
+  conversation's last turn may lack an end, and the checkpoint marks it as
+  interrupted. The placements use this for every interactive session. With a turn ID only that turn may, for a visit that resumed an
+  interrupted conversation and had no turn of its own.
+- `capture-files` takes no `--thread`. It captures the workspace alone.
+
 ### Capture results
 
-`capture-stopped` says why it failed with its exit code, defined in
+Each capture command says why it failed with its exit code, defined in
 `internal/checkpoint` (`exit_codes.go`), which the placements import
 ([ADR 0083](../../docs/adr/0083-a-stop-leaves-out-what-its-capture-refuses.md)):
 
 | Code | Meaning |
 | --- | --- |
 | 0 | The artifact is on stdout, including when it left working-tree entries out. |
-| 65 | The stopped state was refused: it is a property of the fenced bytes, so capturing again fails the same way. The conversation file has no completed turn, names another conversation, is not a plain file, is absent, or cannot be read because of its own permissions; a native directory fails the safety checks; the state exceeds `--max-bytes`; or the continuity check against `--instruction-digest` fails. |
+| 65 | The stopped state was refused: it is a property of the fenced bytes, so capturing again fails the same way. The conversation file has no completed turn, names another conversation, is not a plain file, is absent, or cannot be read because of its own permissions; a native directory fails the safety checks; the state exceeds `--max-bytes`; neither `/tmp` nor the volume has room for a copy of Git's objects; or the continuity check against `--instruction-digest` fails. |
 | 74 | The capture could not be carried out: an I/O error from the volume, a Git failure, anything else. Repeating it may succeed. |
+
+`check-stopped` takes the same flags and `--most-bytes`, the highest limit a
+person can set. It runs beside the agent and prints, as a JSON string, what
+`capture-stopped` would find: `saves`, `over_limit` (only a limit above
+`--max-bytes`, up to `--most-bytes`, saves it), `no_room` (neither place below has
+room for Git's objects), `too_large` or `damaged`.
+
+The helper limits its own memory use to about 256 MiB beyond what a checkpoint
+itself needs. With a 63 MiB checkpoint it peaks below 400 MB, so give it at least
+512 MiB. The capture commands copy Git's objects to `/tmp`, or to the session's
+volume when they don't fit. `check-stopped` chooses the same place, but only adds up
+their sizes when that is the volume, which the running agent can write to.
 
 Every other command exits 1 on any failure, as every command of a helper
 older than these codes does. The reason is on stderr either way, after the

@@ -176,10 +176,6 @@ func TestDiscoverReachesTheExecutorWithAMintedAudienceToken(t *testing.T) {
 	if len(*dialed) != 1 || (*dialed)[0] != "sproozi-work-0" {
 		t.Fatalf("dialed %v", *dialed)
 	}
-	if e.CheckpointProblem(8<<20) != nil || e.CheckpointProblem(1<<20) == nil ||
-		!strings.Contains(e.CheckpointProblem(1<<20).Error(), "local.maxCheckpointBytes is 1048576") {
-		t.Fatal("checkpoint limits not compared")
-	}
 }
 
 func forbidden(resource string) k8stesting.ReactionFunc {
