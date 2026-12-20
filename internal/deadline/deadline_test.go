@@ -228,6 +228,27 @@ func TestHeldCountsOnlyTimeAwake(t *testing.T) {
 	}
 }
 
+// A wait that was stopped first does not reach its deadline, even when it only
+// gets to run after the deadline, as on a busy machine.
+func TestAStoppedWaitNeverReachesAPassedDeadline(t *testing.T) {
+	stop := make(chan struct{})
+	close(stop)
+	for range 100 {
+		synctest.Test(t, func(t *testing.T) {
+			d := At(time.Now())
+			held, done := d.Held(stop), d.Done(stop)
+			time.Sleep(time.Minute)
+			select {
+			case <-held:
+				t.Fatal("Held reached it")
+			case <-done:
+				t.Fatal("Done reached it")
+			default:
+			}
+		})
+	}
+}
+
 func TestDoneStopsWithoutReaching(t *testing.T) {
 	stop := make(chan struct{})
 	reached := At(time.Now().Add(time.Hour)).Done(stop)
