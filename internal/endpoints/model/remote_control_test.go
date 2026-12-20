@@ -482,6 +482,8 @@ func TestAttachmentsAreStreamedAndBounded(t *testing.T) {
 	followed := make(chan struct{})
 	size, declared := 0, false
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// This answer may outlast its case, so it keeps the case's own values.
+		size, declared := size, declared
 		if size < 0 {
 			http.Redirect(w, r, "/elsewhere", http.StatusFound)
 			return
