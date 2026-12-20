@@ -74,7 +74,6 @@ func TestRemoteWaitsForTheLinkAndReturns(t *testing.T) {
 	code, out, errOut := runCLI(cmdRemote, testSocketFlag, socket)
 	if code != 0 || !strings.Contains(out, "\n  "+testRemoteLink+"\n") ||
 		!strings.Contains(out, "sproozi attach 0a7c5e1e") ||
-		!strings.Contains(out, "the owner of the account that the agent uses can prompt it") ||
 		!strings.Contains(out, "sproozi remote 0a7c5e1e --off") {
 		t.Fatalf("exited %d: %q %q", code, out, errOut)
 	}
@@ -425,6 +424,7 @@ func TestStatusAndListShowRemoteControl(t *testing.T) {
 	if !strings.Contains(out, "sproozi remote "+shortID(remoteTestID)+" --cluster --off") {
 		t.Errorf("status in a cluster:\n%s%s", out, errOut)
 	}
+}
 
 // Whoever switches remote control off wins over a command that still waits for
 // it: that one asks once to switch it on, then only whether it is on.
@@ -450,4 +450,29 @@ func TestSwitchingOffEndsACommandThatWaits(t *testing.T) {
 		})
 	}
 }
+
+// The warning comes as soon as the gateway may serve remote control, once, and
+// not where it stays closed.
+func TestRemoteWarnsWheneverTheGatewayIsOpen(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status harness.RemoteStatus
+		warns  int
+	}{
+		"on":          {harness.RemoteStatus{State: harness.RemoteOn, Link: testRemoteLink}, 1},
+		"sign-in":     {harness.RemoteStatus{State: harness.RemoteSignIn}, 1},
+		"connecting":  {harness.RemoteStatus{State: harness.RemoteConnecting}, 1},
+		"refused":     {harness.RemoteStatus{State: harness.RemoteFailed, Reason: harness.RemoteReasonRefused}, 0},
+		"unavailable": {harness.RemoteUnoffered(harness.RemoteReasonLaunch), 0},
+	} {
+		for _, json := range []bool{false, true} {
+			socket, _ := remoteService(t, []string{firstRunning}, tc.status)
+			args := []string{cmdRemote, firstRunning, testSocketFlag, socket}
+			if json {
+				args = append(args, "--json")
+			}
+			if errOut := captureStderr(t, func() { runCLI(args...) }); strings.Count(errOut, remoteWarning) != tc.warns {
+				t.Errorf("%s, --json %v: %q", name, json, errOut)
+			}
+		}
+	}
 }

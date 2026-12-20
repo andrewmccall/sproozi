@@ -271,7 +271,13 @@ together.
   sends. The guard for sign-in values finds plain copies only, and nothing that
   an agent sends over Codex's WebSocket can be checked. The first value a
   session presents proves nothing, because the agent chooses it. So the command
-  warns each time it switches remote control on.
+  warns each time it switches remote control on, as soon as the gateway may serve
+  it, also while the agent still connects or isn't signed in.
+- The guard doesn't know refresh tokens, or access tokens that the session hasn't
+  used yet. An agent that reads its own sign-in file can send the refresh token
+  out in plain text, for example into a remote session of another account. It
+  stays usable until it is revoked. Learning refresh tokens from the sign-in
+  requests belongs with the account check under "Revisit conditions".
 - The agent's code can read the profile and roles of the account it is signed
   in to, which hold the email address and the organisation's name. It could
   already use that account's sign-in for model calls.

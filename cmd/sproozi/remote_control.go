@@ -142,8 +142,8 @@ func (q *options) controlRemotely(ctx context.Context, c controlled) error {
 	return err
 }
 
-// remoteWarning is what a person must know while remote control is on. The
-// gateway doesn't check whose account the agent is signed in to (ADR 0098).
+// remoteWarning is what a person must know as soon as the gateway serves remote
+// control. It doesn't check whose account the agent is signed in to (ADR 0098).
 const remoteWarning = "Until you switch it off, the owner of the account that the agent uses can prompt it and " +
 	"read what it sends."
 
@@ -151,7 +151,7 @@ const remoteWarning = "Until you switch it off, the owner of the account that th
 // returns the address that a QR code holds, if any.
 func remoteOpens(c controlled, status harness.RemoteStatus, now time.Time) (text, scan string) {
 	remote := harness.RemoteControlled(c.kind)
-	text = fmt.Sprintf("Remote control is on for session %s. "+remoteWarning+"\n", c.id)
+	text = fmt.Sprintf("Remote control is on for session %s.\n", c.id)
 	if status.Link != "" {
 		return text + fmt.Sprintf("Open it in %s:\n  %s\n", remote.App, status.Link), status.Link
 	}
@@ -196,12 +196,13 @@ func connected(ctx context.Context, c controlled, order session.RemoteOrder) (ha
 			// The link comes from the sandbox: only the vendor's own is shown.
 			err = status.Validate(c.kind)
 		}
+		if err == nil && status.Open() && !noticed {
+			// From now on the vendor's requests may pass, also before it connects.
+			noticed = true
+			_, _ = fmt.Fprintf(plainStderr(), "Switching on remote control for session %s. %s\n", shortID(c.id), remoteWarning)
+		}
 		if err != nil || status.Settled() || time.Now().After(until) {
 			return status, err
-		}
-		if !noticed {
-			noticed = true
-			_, _ = fmt.Fprintf(plainStderr(), "Switching on remote control for session %s\n", shortID(c.id))
 		}
 		select {
 		case <-ctx.Done():
@@ -254,10 +255,10 @@ func remoteProblem(c controlled, status harness.RemoteStatus) string {
 			c.command(cmdRemote))
 	}
 	switch status.Reason {
-	case harness.RemoteReasonHarness:
 	case harness.RemoteReasonSwitchedOff:
 		return fmt.Sprintf("remote control of session %s was switched off while this command waited for it, and stays "+
 			"off; the session is running. To switch it on, %s", c.id, retry)
+	case harness.RemoteReasonHarness:
 		return fmt.Sprintf("session %s runs %s, which sproozi can't control remotely; use its terminal with \"%s\"",
 			c.id, name, c.command(cmdAttach))
 	case harness.RemoteReasonCredential:
