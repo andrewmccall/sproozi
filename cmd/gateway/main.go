@@ -55,6 +55,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	gatewaykubernetes "github.com/andrewmccall/sproozi/internal/gateway/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	modelauthkube "github.com/andrewmccall/sproozi/internal/modelauth/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
@@ -685,10 +686,27 @@ func modelRoutes(cfg *startupConfig, auditLogger audit.Writer, modelClient *http
 	var routes []modelgateway.ServedRoute
 	for _, provider := range modelgateway.Providers() {
 		if auth, ok := credentials[provider.Name]; ok {
+			config := config
+			if remote != nil {
+				config.Remote = ownRemote(provider.RemoteHarness, remote)
+			}
 			routes = append(routes, provider.Routes(auth, config)...)
 		}
 	}
 	return routes
+}
+
+// ownRemote serves kind's remote control only to a session registered for kind.
+// This gateway serves every provider, so without it a session with its own
+// remote control on could use another harness's.
+func ownRemote(kind harness.NativeKind, remote func(context.Context, *gateway.ExecutionGrant) modelgateway.RemoteAccess,
+) func(context.Context, *gateway.ExecutionGrant) modelgateway.RemoteAccess {
+	return func(ctx context.Context, grant *gateway.ExecutionGrant) modelgateway.RemoteAccess {
+		if grant == nil || grant.Harness == "" || grant.Harness != kind {
+			return modelgateway.RemoteNone
+		}
+		return remote(ctx, grant)
+	}
 }
 
 // unroutedDestinations explains each egress profile destination that

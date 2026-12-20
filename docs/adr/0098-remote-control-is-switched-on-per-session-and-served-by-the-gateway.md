@@ -39,6 +39,12 @@ word remote for it. The constraints are:
   request that a closed gateway refuses. It has two seconds. Then the gateway
   closes, also when the harness didn't answer or the caller has gone. The
   gateway also closes when switching on is reported as failed.
+- **A session is served only its own harness's remote control.** The cluster's
+  gateway serves every provider, and an agent can hold a sign-in for another
+  one. So it compares the harness in the session's registration with the one that
+  the provider's remote control belongs to, for every request and the WebSocket,
+  and refuses a session whose registration names none. On Docker each session's
+  gateway serves only its harness's provider.
 - **The gateway serves only recorded requests.** Each provider lists the exact
   methods, paths and query parameters that the pinned client uses. The vendor
   serves more on some of these paths: Claude Code's

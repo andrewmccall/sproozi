@@ -523,7 +523,8 @@ own provider credential, where a gateway-held key never enters the sandbox.
   split copy, and a copy inside a compressed request body get past it. So do a
   refresh token and an access token that the run hasn't used yet: the gateway
   learns a value only from the `Authorization` or `X-Api-Key` header of a request
-  that carries the sign-in, and forgets them all when it restarts. Keep egress
+  that carries the sign-in, and forgets them all when it restarts. With several
+  gateway replicas, each knows only the values that passed through it. Keep egress
   profiles narrow for runs that use a harness sign-in.
 - A credential belongs to the first provider the run sends it to. If a misled
   agent sends it to another provider first, the run's own model calls with
@@ -599,7 +600,8 @@ While it is on:
 - The gateway refuses a request for remote control that carries a sign-in value
   it knows anywhere but in its own header. It knows only access tokens and keys
   that this session already used in an `Authorization` or `X-Api-Key` header, and
-  a gateway restart empties that list. It doesn't know a refresh token, or an
+  a gateway restart empties that list. With several gateway replicas, each knows
+  only the values that passed through it. It doesn't know a refresh token, or an
   access token that the session hasn't used yet. So an agent that reads its own
   sign-in file can send the refresh token out in plain text, and whoever gets it
   can use the account until the token is revoked. An encoded or split copy of any

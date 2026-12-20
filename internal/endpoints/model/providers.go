@@ -8,6 +8,7 @@ import (
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 )
 
@@ -62,6 +63,9 @@ type Provider struct {
 	// RemoteAuthority, one of Models.
 	RemoteAuthority string
 	Remote          []RemoteRoute
+	// RemoteHarness is the harness whose remote control Remote and RemoteRelay
+	// are. A gateway that serves several providers checks it.
+	RemoteHarness harness.NativeKind
 	// RemoteRelay is the one path on RemoteAuthority where remote control
 	// opens a WebSocket, or empty for a harness that opens none.
 	RemoteRelay string
@@ -98,7 +102,7 @@ var providers = []Provider{
 			{Method: http.MethodPost, Path: "/oauth/revoke"},
 		},
 		APIKey:          func(key string) modelauth.Authenticator { return modelauth.APIKey{Key: key} },
-		RemoteAuthority: ChatGPTBackendAuthority, Remote: codexRoutes, RemoteRelay: codexRemoteRelay},
+		RemoteAuthority: ChatGPTBackendAuthority, RemoteHarness: harness.NativeCodex, Remote: codexRoutes, RemoteRelay: codexRemoteRelay},
 	{Name: ProviderAnthropic,
 		Models: []ModelRoute{
 			{Authority: AnthropicAuthority, UpstreamURL: AnthropicUpstreamURL,
@@ -108,7 +112,7 @@ var providers = []Provider{
 		SignInRoutes:    []RelayRoute{{Method: http.MethodPost, Path: "/v1/oauth/token"}},
 		TokenHeaders:    map[string]string{"Anthropic-Beta": "oauth-2025-04-20"},
 		APIKey:          func(key string) modelauth.Authenticator { return modelauth.AnthropicAPIKey{Key: key} },
-		RemoteAuthority: AnthropicAuthority, Remote: claudeRemoteRoutes},
+		RemoteAuthority: AnthropicAuthority, RemoteHarness: harness.NativeClaude, Remote: claudeRemoteRoutes},
 	// Copilot has no API-key host: a client signs in to GitHub, and its
 	// sign-in or a gateway-held GitHub token reaches its plan's host.
 	{Name: ProviderCopilot,

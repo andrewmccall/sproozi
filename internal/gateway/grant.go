@@ -8,6 +8,7 @@ import (
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/budget"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"k8s.io/apimachinery/pkg/api/equality"
 )
 
@@ -66,7 +67,11 @@ type ExecutionGrant struct {
 	Managed      bool
 	// RemoteName is the name a managed session has in its vendor's list while
 	// remote control is on, or empty if it can't be switched on (ADR 0098).
-	RemoteName  string
+	RemoteName string
+	// Harness is the harness a managed session is registered for. The shared
+	// gateway sets it, since it serves every provider; a Docker session's own
+	// gateway serves only its harness's.
+	Harness     harness.NativeKind
 	Allocations map[api.CapabilityKind]Allocation
 }
 
