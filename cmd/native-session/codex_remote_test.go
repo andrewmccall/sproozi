@@ -367,6 +367,9 @@ func TestCodexTurnsThatStillRun(t *testing.T) {
 // the two scripts.
 func visitWithCompanion(t *testing.T, terminal, second string) (*server, *companion) {
 	t.Helper()
+	// Both watchers end before the test restores the bounds that they read.
+	var watchers sync.WaitGroup
+	t.Cleanup(watchers.Wait)
 	cmd := exec.Command("/bin/sh", "-c", second)
 	c, err := startCompanion(cmd, nil, func() bool { return true })
 	if err != nil {
@@ -377,13 +380,17 @@ func visitWithCompanion(t *testing.T, terminal, second string) (*server, *compan
 	s := &server{native: native, companion: c, life: lifecycle{phase: phaseActive}, threadID: selected,
 		done: make(chan struct{}), config: config{Harness: harness.NativeCodex}, reports: &firstBytes{},
 		diagnostics: &firstBytes{}}
-	go s.watchCompanion(c)
-	go s.watch(native, s.endLogin)
+	watchers.Go(func() { s.watchCompanion(c) })
+	watchers.Go(func() { s.watch(native, s.endLogin) })
 	return s, c
 }
 
+// gone reports whether c and its whole group ended. A killed child still counts
+// as running until the system reaps it, shortly after c's own exit.
 func gone(c *companion) bool {
-	return c.exited(10*time.Second) && syscall.Kill(-c.cmd.Process.Pid, 0) != nil
+	return c.exited(10*time.Second) && testutil.Eventually(10*time.Second, func() bool {
+		return syscall.Kill(-c.cmd.Process.Pid, 0) != nil
+	})
 }
 
 // Whatever ends the visit ends both processes, and neither outlives the other.
