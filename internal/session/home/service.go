@@ -147,6 +147,15 @@ type Status struct {
 	StillRunning bool `json:"stillRunning,omitempty"`
 }
 
+// Verdict is what a person who confirms the removal of a session that can't be used
+// was told about it, or "" for one that can.
+func (s Status) Verdict() string {
+	if s.Problem == "" {
+		return ""
+	}
+	return s.Phase + ": " + s.Problem
+}
+
 // executionStatus reports an execution and its current visit: the active one,
 // otherwise the last stopped one, otherwise the first visit still starting.
 func executionStatus(r session.Record) Status {

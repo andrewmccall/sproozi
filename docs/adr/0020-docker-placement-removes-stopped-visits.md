@@ -126,6 +126,11 @@ session. A whole file that this release refuses **needs an update**. Everything 
 such as a file's mode, owner or link, or an error nobody thought of, makes the session
 **unusable** for now. For both, `rm` refuses and the message names the way back.
 
+The proof must hold when the session is deleted. So the request carries the verdict that
+the person confirmed, home refuses if it has changed, and it judges again after it
+stopped the containers. While an entry can't be read but may be whole, no execution that
+may be its own is called damaged.
+
 The default is to keep, because a wrong `rm` can't be undone and a wrong refusal can.
 The cost is that a file damaged into other valid JSON has no way out but a backup.
 

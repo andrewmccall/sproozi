@@ -94,6 +94,18 @@ func TestRemoveAsksBeforeDeletingKeptWork(t *testing.T) {
 	}
 }
 
+// What the person was told of a damaged session goes with the request, so the service can
+// refuse one that has changed while the question waited.
+func TestRemoveSendsTheVerdictThatWasConfirmed(t *testing.T) {
+	damaged := home.Status{ID: remoteTestID, Phase: string(home.PhaseDamaged), Problem: "x.json is empty"}
+	socket, requests := fakeService(t, func(home.Request) home.Response { return home.Response{Status: &damaged} })
+	code, _, shown := runAtTerminal(t, "y\n", "rm", remoteTestID, testSocketFlag, socket)
+	last := (*requests)[len(*requests)-1]
+	if code != 0 || last.Action != home.ActionRemove || last.Confirmed == "" || last.Confirmed != damaged.Verdict() {
+		t.Fatalf("exited %d after %+v: %q", code, last, shown)
+	}
+}
+
 // Without a terminal rm deletes as before, with the same output.
 func TestRemoveWithoutATerminalDoesNotAsk(t *testing.T) {
 	socket, requests := fakeService(t, func(home.Request) home.Response {
