@@ -51,6 +51,10 @@ type catalogueRow struct {
 	Deadline     time.Time            `json:"deadline,omitzero"`
 	// Login is the named login of a harness that signs in itself.
 	Login string `json:"login,omitempty"`
+	// Problem says why a damaged session can't be used, and Next is the command
+	// that gets out of it.
+	Problem string `json:"problem,omitempty"`
+	Next    string `json:"next,omitempty"`
 }
 type executorAvailability struct {
 	Executor string `json:"executor,omitempty"`
@@ -178,6 +182,7 @@ func (q *options) discoverLocal(ctx context.Context) discovered {
 			Phase: status.Phase, Harness: status.Harness, ExecutionID: status.ExecutionID,
 			AllocationID: status.AllocationID, Incarnation: status.Incarnation, Placement: status.Placement,
 			ThreadID: status.ThreadID, Deadline: status.Deadline, Login: status.Login,
+			Problem: status.Problem, Next: status.Next,
 		})
 	}
 	return v

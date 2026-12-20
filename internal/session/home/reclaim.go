@@ -2,12 +2,14 @@ package home
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/work"
 )
 
 // visitPruner is implemented by placements that keep files of each visit on this
@@ -31,7 +33,7 @@ func (s *Service) reclaim() {
 		return
 	}
 	err := s.collectCheckpoints()
-	s.noteProblem("reclaim", err, "Deleted no kept checkpoint, because a file that says which are needed can't be used: %v\n",
+	s.noteProblem("reclaim", err, "Deleted no kept checkpoint: %v\n",
 		"Deletes checkpoints that no session needs again\n")
 	problems := []error{err}
 	for name, placement := range s.placementsSnapshot() {
@@ -60,7 +62,7 @@ func (s *Service) held() string {
 // heldNote adds to a refusal for lack of room why clean-up makes none.
 func (s *Service) heldNote() string {
 	if reason := s.held(); reason != "" {
-		return "; some of it may be unneeded, but stays until this file can be used: " + reason
+		return "; some of it may be unneeded, but nothing is cleaned up: " + reason
 	}
 	return ""
 }
@@ -75,7 +77,7 @@ func (s *Service) catalogEntries(dir string) ([]localSession, error) {
 	var sessions []localSession
 	for _, entry := range entries {
 		id, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok {
+		if !ok || !work.CanonicalID(id) {
 			continue
 		}
 		r, err := s.readCatalog(id)
@@ -92,72 +94,47 @@ func (s *Service) catalogEntries(dir string) ([]localSession, error) {
 
 // names reports whether r says that execution is one of its own.
 func (r localSession) names(execution string) bool {
-	return r.Current == execution || slices.Contains(r.Executions, execution)
+	return execution != "" && (r.Current == execution || slices.Contains(r.Executions, execution))
 }
 
 // collectCheckpoints deletes the checkpoints and workspaces that no session
-// needs, or nothing at all while a session, a journal or a checkpoint that one
-// needs is missing or can't be used.
+// needs, or nothing at all while any session is damaged: what that one needs, or
+// could be repaired from, is unknown.
 func (s *Service) collectCheckpoints() error {
 	dir, err := s.catalogDir()
 	if err != nil {
 		return err
 	}
+	damaged, err := s.survey(dir)
+	if err != nil {
+		return err
+	}
+	if len(damaged) != 0 {
+		texts := make([]string, len(damaged))
+		for i, d := range damaged {
+			texts[i] = d.text()
+		}
+		return errors.New(strings.Join(texts, "; "))
+	}
 	sessions, err := s.catalogEntries(dir)
 	if err != nil {
 		return err
 	}
-	// A session names an execution only once its journal exists, and rm deletes
-	// the session first.
-	journals, err := s.coordinator.List()
-	if err != nil {
+	needed := needs(sessions)
+	if err = s.coordinator.Collect(func(id string) session.Need { return needed[id] }); err != nil {
 		return err
 	}
-	superseded := map[string]bool{}
-	for _, r := range sessions {
-		for _, execution := range r.Executions {
-			if !slices.Contains(journals, execution) {
-				if _, err = s.readCatalog(r.ID); os.IsNotExist(err) {
-					break
-				}
-				return &session.HeldError{Path: filepath.Join(s.config.Directory, "journal", execution+".json"),
-					Err: os.ErrNotExist}
-			}
-			superseded[execution] = execution != r.Current && execution != r.Committed.Launch.ExecutionID
-		}
-	}
-	// A damaged checkpoint here may have its best copy among the executions'.
-	if err = s.collectCatalogArtifacts(dir, false); err != nil {
-		return err
-	}
-	if err = s.coordinator.Collect(func(r session.Record) bool { return superseded[r.ID] }); err != nil {
-		return err
-	}
-	return s.collectCatalogArtifacts(dir, true)
+	return s.collectCatalogArtifacts(dir)
 }
 
-// collectCatalogArtifacts checks that the catalogue holds the checkpoint of every
-// session's last stop and, with remove, deletes the others.
-func (s *Service) collectCatalogArtifacts(dir string, remove bool) error {
+// collectCatalogArtifacts deletes the catalogue's checkpoints that no session's
+// last stop names.
+func (s *Service) collectCatalogArtifacts(dir string) error {
 	s.storageMu.Lock()
 	defer s.storageMu.Unlock()
 	sessions, err := s.catalogEntries(dir)
 	if err != nil {
 		return err
-	}
-	needed := map[string]bool{}
-	for _, r := range sessions {
-		digest := r.Committed.CheckpointDigest
-		if digest == "" || needed[digest] {
-			continue
-		}
-		needed[digest] = true
-		if err = s.artifactIntact(dir, digest); err != nil {
-			return &session.HeldError{Path: filepath.Join(dir, digest+".checkpoint"), Err: err}
-		}
-	}
-	if !remove {
-		return nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -165,7 +142,8 @@ func (s *Service) collectCatalogArtifacts(dir string, remove bool) error {
 	}
 	for _, entry := range entries {
 		digest, ok := strings.CutSuffix(entry.Name(), ".checkpoint")
-		if !ok || !validDigest(digest) || needed[digest] {
+		if !ok || !validDigest(digest) ||
+			slices.ContainsFunc(sessions, func(r localSession) bool { return r.Committed.CheckpointDigest == digest }) {
 			continue
 		}
 		if err = os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {
@@ -175,44 +153,26 @@ func (s *Service) collectCatalogArtifacts(dir string, remove bool) error {
 	return nil
 }
 
-// artifactIntact reads a checkpoint once, the first time a clean-up relies on it,
-// and then compares its size only. The caller holds storageMu.
-func (s *Service) artifactIntact(dir, digest string) error {
-	info, err := os.Stat(filepath.Join(dir, digest+".checkpoint"))
-	if err != nil {
-		return err
-	}
-	if size, ok := s.intact[digest]; ok && size == info.Size() {
-		return nil
-	}
-	if _, err = s.catalogArtifact(digest); err != nil {
-		return err
-	}
-	if s.intact == nil {
-		s.intact = map[string]int64{}
-	}
-	s.intact[digest] = info.Size()
-	return nil
-}
-
-// visitClosed says whether nothing asks for l's visit again. A missing journal
-// means that its session was removed, unless the catalogue still names the
-// execution: then it was lost, and the visit's files may be all that is left.
+// visitClosed says whether nothing asks for l's visit again. Without a journal that
+// can be used, that is so if the session went on without the execution or has its
+// checkpoint, or if it was removed: then nothing names the execution and its
+// journal is gone.
 func (s *Service) visitClosed(l session.Launch) (bool, error) {
 	closed, err := s.coordinator.VisitClosed(l)
-	if !os.IsNotExist(err) {
+	if !os.IsNotExist(err) && !errors.Is(err, session.ErrJournalInvalid) {
 		return closed, err
 	}
-	dir, err := s.catalogDir()
-	if err != nil {
-		return false, err
+	dir, entriesErr := s.catalogDir()
+	if entriesErr != nil {
+		return false, entriesErr
 	}
-	sessions, err := s.catalogEntries(dir)
-	if err != nil {
-		return false, err
+	sessions, entriesErr := s.catalogEntries(dir)
+	if entriesErr != nil {
+		return false, entriesErr
 	}
-	if slices.ContainsFunc(sessions, func(r localSession) bool { return r.names(l.ExecutionID) }) {
-		return false, errors.New("home: the execution's journal is missing, but a session names it")
+	need, named := needs(sessions)[l.ExecutionID]
+	if named && need != session.NeedLast || !named && os.IsNotExist(err) {
+		return true, nil
 	}
-	return true, nil
+	return false, fmt.Errorf("home: the execution's journal can't be used: %w", err)
 }

@@ -400,7 +400,7 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 		response.Status = &status
 	}
 	if err != nil {
-		err = needsRecovery(err, subject, s.continueCommand(q))
+		err = needsRecovery(s.damageError(q, err), subject, s.continueCommand(q))
 		response.Error = err.Error()
 		response.Rejected = errors.Is(err, ErrRejected)
 		if unknown, ok := s.unknownSession(q, err); ok {

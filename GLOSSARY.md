@@ -915,6 +915,13 @@ execution's journal: `importing` until a pull's claim is recorded, `retained`
 or `failed` once stopped, and otherwise the execution's own phase. See
 [status and listing output](docs/reference/session-commands.md#status-and-listing-output).
 
+### Damaged session
+
+A session on this machine that can't go on because a file of its own is missing or
+can't be used: its catalogue entry, its execution's journal, or the checkpoint or
+workspace it starts again from. Other sessions work as before. See
+[damaged sessions](docs/reference/session-commands.md#damaged-sessions).
+
 ### Persistent assistant
 
 A long-running assistant outside Sproozi, currently Hermes, that starts

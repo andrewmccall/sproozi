@@ -90,13 +90,97 @@ func (c *Coordinator) RemoveJournals(ids []string, release func() error) error {
 	return c.removeJournals(ids, release)
 }
 
+// Need is what an execution's owner still needs of its retained content.
+type Need int
+
+const (
+	// NeedLast is what it starts again from: the checkpoint of its last stop, or
+	// with none its workspace.
+	NeedLast Need = iota
+	// NeedCopy is the same, as a second copy of what the owner keeps itself, so a
+	// damaged one matters to nobody.
+	NeedCopy
+	// NeedNothing is an execution its session went on without.
+	NeedNothing
+)
+
 // Collect deletes the retained content that nothing needs any more while its
-// execution stays. An execution that stopped and settled needs the checkpoint it
-// kept, or with none the workspace it starts again from, and one that superseded
-// reports needs neither. What any other journal or operation in progress names
-// stays. If a journal can't be used, or what a stopped execution needs is missing
-// or damaged, nothing is deleted and the error is a *HeldError.
-func (c *Coordinator) Collect(superseded func(Record) bool) error { return c.collect(superseded) }
+// execution stays. An execution in progress needs all that its journal names.
+// If a journal that says what is needed can't be used, or what a stopped
+// execution needs is missing or damaged, nothing is deleted and the error is a
+// *HeldError.
+func (c *Coordinator) Collect(need func(id string) Need) error { return c.collect(need) }
+
+// Intact returns an execution's record once its journal, and what it starts again
+// from if it stopped, can be used; otherwise the error is a *HeldError.
+func (c *Coordinator) Intact(id string) (Record, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if err := c.ready(); err != nil {
+		return Record{}, err
+	}
+	c.content.Lock()
+	defer c.content.Unlock()
+	r, err := c.load(id)
+	if err != nil {
+		return r, &HeldError{filepath.Join(c.dir, id+".json"), err}
+	}
+	if path := r.startsFrom(); path != "" && r.Phase == PhaseIdle {
+		if err = c.intact(path); err != nil {
+			return r, &HeldError{filepath.Join(c.dir, path), err}
+		}
+	}
+	return r, nil
+}
+
+// CheckpointCopy returns the checkpoint with this digest, if an execution kept it.
+func (c *Coordinator) CheckpointCopy(digest string) ([]byte, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if err := c.ready(); err != nil {
+		return nil, err
+	}
+	data, err := readFile(filepath.Join(c.dir, checkpointPath(digest)), c.maxCheckpoint)
+	if err == nil && fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
+		return nil, errContentChanged
+	}
+	return data, err
+}
+
+var errContentChanged = errors.New("session: retained content changed")
+
+// startsFrom names the content that a stopped execution starts again from.
+func (r Record) startsFrom() string {
+	switch {
+	case r.hasCheckpoint():
+		return checkpointPath(r.Checkpoint.Metadata.SHA256)
+	case r.Workspace != "":
+		return workspacePath(r.Workspace)
+	}
+	return ""
+}
+
+// RemoveUnusable deletes the journal of an execution that can't be loaded, so
+// that its session can be removed. The caller has ended what it may still run.
+func (c *Coordinator) RemoveUnusable(id string) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if err := c.ready(); err != nil {
+		return err
+	}
+	unlock, err := c.lockJournals([]string{id}, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, err = c.load(id); err == nil {
+		return fmt.Errorf("session: the journal of execution %s can be used", id)
+	}
+	if err = os.Remove(filepath.Join(c.dir, id+".json")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return privatefs.SyncDir(c.dir)
+}
 
 // VisitClosed reports whether the execution's journal is done with l's visit: the
 // operation that made it ended, and the visit is not the active one, so what its
@@ -141,10 +225,10 @@ func (c *Coordinator) removeJournals(ids []string, release func() error) error {
 	return privatefs.SyncDir(c.dir)
 }
 
-// collect is Collect; without superseded, each journal needs all it names. It
+// collect is Collect; without need, each journal needs all it names. It
 // holds the content lock, so no operation writes content or forgets what it
 // wrote while the journals are read.
-func (c *Coordinator) collect(superseded func(Record) bool) error {
+func (c *Coordinator) collect(need func(id string) Need) error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if err := c.ready(); err != nil {
@@ -164,26 +248,32 @@ func (c *Coordinator) collect(superseded func(Record) bool) error {
 		if !ok || !validUUID(id) {
 			continue
 		}
+		needs := NeedLast
+		if need != nil {
+			needs = need(id)
+		}
+		if needs == NeedNothing {
+			continue
+		}
 		r, err := c.load(id)
-		if os.IsNotExist(err) {
-			// Removed beside this clean-up.
+		if os.IsNotExist(err) || err != nil && needs == NeedCopy {
+			// Removed beside this clean-up, or only a copy.
 			continue
 		}
 		if err != nil {
 			return &HeldError{filepath.Join(c.dir, entry.Name()), err}
 		}
 		switch {
-		case superseded == nil || !r.Phase.Settled():
+		case need == nil || !r.Phase.Settled():
 			text, err := json.Marshal(r)
 			if err != nil {
 				return err
 			}
 			references = append(references, string(text))
-		case superseded(r):
-		case r.hasCheckpoint():
-			last = append(last, checkpointPath(r.Checkpoint.Metadata.SHA256))
-		case r.Workspace != "":
-			last = append(last, workspacePath(r.Workspace))
+		case needs == NeedLast && r.Phase == PhaseIdle && r.startsFrom() != "":
+			last = append(last, r.startsFrom())
+		default:
+			references = append(references, r.startsFrom())
 		}
 	}
 	references = append(references, last...)
@@ -235,7 +325,7 @@ func (c *Coordinator) intact(path string) error {
 		return err
 	}
 	if digest, _, _ := strings.Cut(filepath.Base(path), "."); fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
-		return errors.New("session: retained content changed")
+		return errContentChanged
 	}
 	if c.checked == nil {
 		c.checked = map[string]int64{}

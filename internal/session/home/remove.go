@@ -1,12 +1,15 @@
 package home
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/google/uuid"
 
 	"github.com/andrewmccall/sproozi/internal/session"
 )
@@ -20,6 +23,8 @@ import (
 // Accounting and grant records are kept. Executions of the session that its
 // entry never recorded are released first (releaseOrphans), so none outlives
 // the session.
+//
+// A damaged session goes the way of removeDamaged.
 func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 	unlock, err := s.lockSession(id)
 	if err != nil {
@@ -31,6 +36,9 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 		return Status{}, err
 	}
 	status.Session = nil
+	if status.Phase == string(PhaseDamaged) {
+		return status, s.removeDamaged(ctx, id, status)
+	}
 	catalogued := false
 	var executions []string
 	var c *localSession
@@ -54,10 +62,7 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 			return Status{}, err
 		}
 		catalogued, c = true, &r
-		executions = slices.Clone(r.Executions)
-		if r.Current != "" && !slices.Contains(executions, r.Current) {
-			executions = append(executions, r.Current)
-		}
+		executions = r.allExecutions()
 	case os.IsNotExist(err):
 		execution, inspectErr := s.coordinator.Inspect(id)
 		if inspectErr != nil {
@@ -83,7 +88,10 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 	}
 	for _, execution := range executions {
 		record, inspectErr := s.coordinator.Inspect(execution)
-		if os.IsNotExist(inspectErr) {
+		if os.IsNotExist(inspectErr) || errors.Is(inspectErr, session.ErrJournalInvalid) {
+			if err = s.endUnusable(ctx, execution); err != nil {
+				return Status{}, err
+			}
 			continue
 		}
 		if inspectErr != nil {
@@ -93,24 +101,75 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 			return Status{}, problem(id, derive(c, &record, s.coordinator.PastDeadline))
 		}
 	}
-	err = s.coordinator.RemoveJournals(executions, func() error {
+	if err = s.removeFiles(id, executions, catalogued); err != nil {
+		return Status{}, err
+	}
+	return status, nil
+}
+
+// removeFiles deletes the session's entry and its executions' journals, and then
+// what nothing else needs.
+func (s *Service) removeFiles(id string, executions []string, catalogued bool) error {
+	err := s.coordinator.RemoveJournals(executions, func() error {
 		if !catalogued {
 			return nil
 		}
 		return s.removeCatalog(id)
 	})
 	if errors.Is(err, session.ErrNotRemovable) {
-		return Status{}, rejectedError(fmt.Sprintf("home: session %s changed while being removed; "+
+		return rejectedError(fmt.Sprintf("home: session %s changed while being removed; "+
 			"run \"sproozi status %s\"", id, id))
 	}
 	if errors.Is(err, session.ErrBusy) {
-		return Status{}, rejectedError("home: another operation is in progress; run the command again shortly")
+		return rejectedError("home: another operation is in progress; run the command again shortly")
 	}
 	if err != nil {
-		return Status{}, err
+		return err
 	}
 	s.reclaim()
-	return status, nil
+	return nil
+}
+
+// allExecutions lists the session's executions, its current one included.
+func (r localSession) allExecutions() []string {
+	executions := slices.Clone(r.Executions)
+	if r.Current != "" && !slices.Contains(executions, r.Current) {
+		executions = append(executions, r.Current)
+	}
+	return executions
+}
+
+// removeDamaged removes a damaged session without reading what it kept, whatever it
+// was doing: what may still run of it on this machine is stopped first. Without its
+// journal, what it may run on a cluster is unknown and goes on until its deadline.
+// The damaged copy of an unfinished pull is only dropped: its cluster keeps the
+// session, so another pull can bring it. The caller holds the session's lock.
+func (s *Service) removeDamaged(ctx context.Context, id string, status Status) error {
+	if status.ID != id {
+		return rejectedError(fmt.Sprintf("home: %s belongs to session %s; remove that session", id, status.ID))
+	}
+	if status.Next == "" {
+		return rejectedError("home: " + status.Problem + "; correct that, then try again")
+	}
+	r, entryErr := s.readCatalog(id)
+	var executions []string
+	var err error
+	if entryErr == nil {
+		executions, err = r.allExecutions(), s.releaseOrphans(ctx, r)
+	} else {
+		executions, err = s.cancelExecutions(ctx, id)
+	}
+	if err != nil {
+		return err
+	}
+	for _, execution := range executions {
+		if _, err = s.coordinator.Inspect(execution); err != nil {
+			if err = s.endUnusable(ctx, execution); err != nil {
+				return err
+			}
+		}
+	}
+	return s.removeFiles(id, executions, !os.IsNotExist(entryErr))
 }
 
 // removeUnfinishedPull removes the entry of a pull its source refused for
@@ -171,4 +230,53 @@ func (s *Service) removeCatalog(id string) error {
 		return err
 	}
 	return nil
+}
+
+// cancelExecutions stops what runs of session id, whose entry can't be used or which
+// is an execution without a session, and returns its executions, as their journals tell.
+func (s *Service) cancelExecutions(ctx context.Context, id string) ([]string, error) {
+	journals, err := s.coordinator.List()
+	if err != nil {
+		return nil, err
+	}
+	// Its first execution has its ID, even if that journal can't be used either.
+	executions := []string{id}
+	for _, journal := range journals {
+		r, err := s.coordinator.Inspect(journal)
+		if err != nil || r.ID != id && r.Session != id {
+			continue
+		}
+		if journal != id {
+			executions = append(executions, journal)
+		}
+		if session.Removable(r) {
+			continue
+		}
+		if r, err = s.coordinator.Cancel(ctx, journal, cmp.Or(r.CancelOperation, uuid.NewString()), nil); err != nil {
+			return nil, fmt.Errorf("home: stopping execution %s of damaged session %s: %w", journal, id, err)
+		}
+		if !session.Removable(r) {
+			return nil, fmt.Errorf("home: execution %s of damaged session %s is still %s", journal, id, r.Phase)
+		}
+	}
+	return executions, nil
+}
+
+// visitEnder is implemented by placements that can end an execution's visits from
+// their own records.
+type visitEnder interface {
+	EndVisits(ctx context.Context, execution string) error
+}
+
+// endUnusable stops what an execution may still run on this machine and deletes
+// its journal, which can't say so itself.
+func (s *Service) endUnusable(ctx context.Context, execution string) error {
+	for name, placement := range s.placementsSnapshot() {
+		if ender, ok := placement.(visitEnder); ok {
+			if err := ender.EndVisits(ctx, execution); err != nil {
+				return fmt.Errorf("home: ending execution %s on %s: %w", execution, name, err)
+			}
+		}
+	}
+	return s.coordinator.RemoveUnusable(execution)
 }

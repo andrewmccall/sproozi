@@ -321,15 +321,10 @@ func (c *Coordinator) retainImmutable(execution, path string, data []byte) error
 	defer c.content.RUnlock()
 	c.remember(execution, path)
 	existing, err := readFile(filepath.Join(c.dir, path), c.maxCheckpoint)
-	if err == nil {
-		if !bytes.Equal(existing, data) {
-			return errors.New("session: retained input collision")
-		}
+	if err == nil && bytes.Equal(existing, data) {
 		return nil
 	}
-	if !os.IsNotExist(err) {
-		return err
-	}
+	// The name is the data's digest, so anything else there is damaged.
 	return privatefs.Replace(filepath.Join(c.dir, filepath.Dir(path)), filepath.Base(path), data)
 }
 

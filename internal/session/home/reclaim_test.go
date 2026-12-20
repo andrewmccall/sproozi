@@ -1,6 +1,7 @@
 package home
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -8,12 +9,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // prunedPlacement is a placement that bounds and prunes what it keeps.
@@ -21,6 +24,13 @@ type prunedPlacement struct {
 	*placementFixture
 	refuse error
 	closed map[string]bool
+	// ended lists the executions that EndVisits was asked to end.
+	ended []string
+}
+
+func (p *prunedPlacement) EndVisits(_ context.Context, execution string) error {
+	p.ended = append(p.ended, execution)
+	return nil
 }
 
 func (p *prunedPlacement) RoomFor(int64) error { return p.refuse }
@@ -77,6 +87,7 @@ func TestStoppingAndResumingNeverFillsThisMachine(t *testing.T) {
 func TestAVisitOfALostJournalIsNotClosed(t *testing.T) {
 	t.Parallel()
 	s, local, _, repo := testService(t)
+	local.turnless = true
 	p := &prunedPlacement{placementFixture: local}
 	s.placements[s.config.Local.Name] = p
 	id, gone := uuid.NewString(), uuid.NewString()
@@ -159,8 +170,10 @@ func TestReclaimKeepsEverythingWhenANeededCheckpointIsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(s.config.Directory, "sessions")
-	if err := os.Remove(filepath.Join(dir, local.digest+".checkpoint")); err != nil {
-		t.Fatal(err)
+	last := []string{filepath.Join(dir, local.digest+".checkpoint"),
+		filepath.Join(s.config.Directory, "journal", "checkpoints", local.digest+".json")}
+	for _, name := range last {
+		remove(t, name)
 	}
 	s.reclaim()
 	for _, name := range []string{filepath.Join(dir, first+".checkpoint"),
@@ -185,110 +198,353 @@ func keptContent(t *testing.T, s *Service) []string {
 	return kept
 }
 
-// Nothing is deleted, not even by rm, while one file that says what is needed, or
-// holds it, can't be used; the listing and every refusal for lack of room name that
-// file. Once it can be used again, clean-up goes on.
-func TestOneUnusableFileHoldsAllDeletion(t *testing.T) {
+// damagedMachine is a machine with a pulled session, one stopped session and a running one
+// whose file a test damages, and another stopped and another running session.
+type damagedMachine struct {
+	*Service
+	local             *prunedPlacement
+	source            *workSourceFixture
+	id, pulled, other string
+	running           string
+}
+
+// newDamagedMachine leaves the machine's session id "stopped", "files" for one stopped with
+// no conversation, "running", or "unretired" for a stop its entry doesn't have yet.
+func newDamagedMachine(t *testing.T, state string) damagedMachine {
+	t.Helper()
+	s, local, source := importedFixture(t)
+	p := &prunedPlacement{placementFixture: local}
+	s.placements[s.config.Local.Name] = p
+	m := damagedMachine{Service: s, local: p, source: source, id: uuid.NewString(), pulled: source.export.ID,
+		other: uuid.NewString(), running: uuid.NewString()}
+	if _, err := s.Pull(t.Context(), m.pulled, source.export.OperationID, testRemote); err != nil {
+		t.Fatal(err)
+	}
+	repo, _, _ := testWorkspace(t)
+	for _, id := range []string{m.id, m.other, m.running} {
+		startSetup(t, s, id, uuid.NewString(), repo)
+	}
+	stop := func(id string) {
+		t.Helper()
+		local.artifact, local.digest = largeArtifact(t, 1)
+		if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	switch state {
+	case "files":
+		local.turnless = true
+		stop(m.id)
+		local.turnless = false
+	case "stopped":
+		stop(m.id)
+	case "unretired":
+		local.artifact, local.digest = largeArtifact(t, 1)
+		if _, err := s.coordinator.Finalize(t.Context(), m.id, uuid.NewString()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop(m.other)
+	return m
+}
+
+// file is the path of one of the machine's files.
+func (m damagedMachine) file(parts ...string) string {
+	return filepath.Join(append([]string{m.config.Directory}, parts...)...)
+}
+
+func (m damagedMachine) last(t *testing.T, id string) string {
+	t.Helper()
+	r, err := m.readCatalog(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Committed.CheckpointDigest
+}
+
+func halve(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err == nil {
+		err = os.Truncate(path, info.Size()/2)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One damaged session keeps no other from being listed, resumed or stopped. The
+// listing says what is wrong with it and which command gets out of it. Until that
+// command nothing is deleted, and after it clean-up goes on.
+func TestTheWayOutOfADamagedSession(t *testing.T) {
 	t.Parallel()
-	empty := func(data []byte) []byte { return data[:0] }
 	for name, test := range map[string]struct {
-		// path names the file of the session that damage changes; nil removes it.
-		path     func(t *testing.T, s *Service, id, pulled string) string
-		damage   func([]byte) []byte
-		turnless bool
-		// running leaves the session's last stop out of the catalogue.
-		running bool
+		state string
+		// damage changes a file of one session and returns that session and the
+		// file's name.
+		damage func(t *testing.T, m damagedMachine) (id, file string)
+		// ended says that what may still run is stopped without its journal.
+		ended bool
 	}{
-		"empty entry of a pulled session": {damage: empty, path: func(_ *testing.T, _ *Service, _, pulled string) string {
-			return "sessions/" + pulled + ".json"
+		"empty entry of a pulled session": {state: "stopped", ended: true, damage: func(t *testing.T, m damagedMachine) (string, string) {
+			empty(t, m.file("sessions", m.pulled+".json"))
+			return m.pulled, m.pulled + ".json"
 		}},
-		"entry that is no JSON": {damage: func(d []byte) []byte { return d[:len(d)/2] },
-			path: func(_ *testing.T, _ *Service, id, _ string) string { return "sessions/" + id + ".json" }},
-		"empty journal without a conversation": {damage: empty, turnless: true,
-			path: func(_ *testing.T, _ *Service, id, _ string) string { return "journal/" + id + ".json" }},
-		"missing journal without a conversation": {turnless: true,
-			path: func(_ *testing.T, _ *Service, id, _ string) string { return "journal/" + id + ".json" }},
-		"empty journal of a stop not retired": {damage: empty, running: true,
-			path: func(_ *testing.T, _ *Service, id, _ string) string { return "journal/" + id + ".json" }},
-		"truncated last checkpoint": {damage: func(d []byte) []byte { return d[:len(d)/2] },
-			path: func(t *testing.T, s *Service, id, _ string) string {
-				r, err := s.readCatalog(id)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return "sessions/" + r.Committed.CheckpointDigest + ".checkpoint"
-			}},
-		"truncated last checkpoint of an execution": {damage: func(d []byte) []byte { return d[:len(d)/2] },
-			path: func(t *testing.T, s *Service, id, _ string) string {
-				r, err := s.coordinator.Inspect(id)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return "journal/" + r.Checkpoint.Path
-			}},
+		"entry cut short": {state: "stopped", damage: func(t *testing.T, m damagedMachine) (string, string) {
+			halve(t, m.file("sessions", m.id+".json"))
+			return m.id, m.id + ".json"
+		}},
+		"empty entry of a running session": {state: "running", damage: func(t *testing.T, m damagedMachine) (string, string) {
+			empty(t, m.file("sessions", m.id+".json"))
+			return m.id, m.id + ".json"
+		}},
+		"empty entry and journal": {state: "files", ended: true, damage: func(t *testing.T, m damagedMachine) (string, string) {
+			empty(t, m.file("sessions", m.id+".json"))
+			empty(t, m.file("journal", m.id+".json"))
+			return m.id, m.id + ".json"
+		}},
+		"empty journal without a conversation": {state: "files", ended: true, damage: func(t *testing.T, m damagedMachine) (string, string) {
+			empty(t, m.file("journal", m.id+".json"))
+			return m.id, m.id + ".json"
+		}},
+		"missing journal without a conversation": {state: "files", ended: true, damage: func(t *testing.T, m damagedMachine) (string, string) {
+			remove(t, m.file("journal", m.id+".json"))
+			return m.id, m.id + ".json"
+		}},
+		"empty journal of a running session": {state: "running", ended: true, damage: func(t *testing.T, m damagedMachine) (string, string) {
+			empty(t, m.file("journal", m.id+".json"))
+			return m.id, m.id + ".json"
+		}},
+		"empty journal of a stop not retired": {state: "unretired", ended: true, damage: func(t *testing.T, m damagedMachine) (string, string) {
+			empty(t, m.file("journal", m.id+".json"))
+			return m.id, m.id + ".json"
+		}},
+		"journal no session has": {state: "stopped", ended: true, damage: func(t *testing.T, m damagedMachine) (string, string) {
+			id := uuid.NewString()
+			if err := testutil.WriteFile(m.file("journal", id+".json"), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return id, id + ".json"
+		}},
+		"workspace cut short": {state: "files", damage: func(t *testing.T, m damagedMachine) (string, string) {
+			r, err := m.coordinator.Inspect(m.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names, err := filepath.Glob(m.file("journal", "workspaces", r.Workspace+"*"))
+			if err != nil || len(names) != 1 {
+				t.Fatalf("workspace: %v %v", names, err)
+			}
+			halve(t, names[0])
+			return m.id, filepath.Base(names[0])
+		}},
+		"only copy of a checkpoint cut short": {state: "stopped", damage: func(t *testing.T, m damagedMachine) (string, string) {
+			m.onlyCopy(t, m.pulled)
+			halve(t, m.file("sessions", m.last(t, m.pulled)+".checkpoint"))
+			return m.pulled, m.last(t, m.pulled) + ".checkpoint"
+		}},
+		"only copy of a checkpoint missing": {state: "stopped", damage: func(t *testing.T, m damagedMachine) (string, string) {
+			m.onlyCopy(t, m.pulled)
+			remove(t, m.file("sessions", m.last(t, m.pulled)+".checkpoint"))
+			return m.pulled, m.last(t, m.pulled) + ".checkpoint"
+		}},
+		"both copies of a checkpoint cut short": {state: "stopped", damage: func(t *testing.T, m damagedMachine) (string, string) {
+			halve(t, m.file("sessions", m.last(t, m.id)+".checkpoint"))
+			halve(t, m.file("journal", "checkpoints", m.last(t, m.id)+".json"))
+			return m.id, m.last(t, m.id) + ".checkpoint"
+		}},
+		"checkpoint of an unfinished pull": {state: "stopped", damage: func(t *testing.T, m damagedMachine) (string, string) {
+			r, err := m.readCatalog(m.pulled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Claimed = false
+			if err = m.saveCatalog(r); err != nil {
+				t.Fatal(err)
+			}
+			m.onlyCopy(t, m.pulled)
+			halve(t, m.file("sessions", m.last(t, m.pulled)+".checkpoint"))
+			return m.pulled, m.last(t, m.pulled) + ".checkpoint"
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s, local, source := importedFixture(t)
-			pulled := source.export.ID
-			if _, err := s.Pull(t.Context(), pulled, source.export.OperationID, testRemote); err != nil {
+			m := newDamagedMachine(t, test.state)
+			id, file := test.damage(t, m)
+			before := keptContent(t, m.Service)
+			m.reclaim()
+			if after := keptContent(t, m.Service); !slices.Equal(after, before) {
+				t.Fatalf("deleted beside a damaged session:\n%v\nleft\n%v", before, after)
+			}
+
+			next := m.listed(t, id, file)
+			r := exchange(t, m.Service, Request{Action: ActionResume, ID: id, OperationID: uuid.NewString()})
+			if !r.Rejected || !strings.Contains(r.Error, next) {
+				t.Fatalf("resume of the damaged session doesn't say what to do: %+v", r)
+			}
+			if _, err := m.Resume(t.Context(), m.other, uuid.NewString(), nil); err != nil {
+				t.Fatalf("resume of another session: %v", err)
+			}
+			if _, err := m.Stop(t.Context(), m.running, uuid.NewString()); err != nil {
+				t.Fatalf("stop of another session: %v", err)
+			}
+
+			// What the listing says to do.
+			command, ok := strings.CutPrefix(next, "sproozi rm ")
+			if !ok || command != id {
+				t.Fatalf("the next command is %q", next)
+			}
+			if r = exchange(t, m.Service, Request{Action: ActionRemove, ID: command}); r.Error != "" || r.Status.Problem == "" {
+				t.Fatalf("%s: %+v", next, r)
+			}
+			if test.ended != slices.Contains(m.local.ended, id) {
+				t.Fatalf("ended by the placement alone: %v, want %v", m.local.ended, test.ended)
+			}
+			for _, o := range m.local.rows {
+				if !test.ended && o.Launch.ExecutionID == id && o.State != session.PlacementStopped {
+					t.Fatalf("a visit of the removed session still runs: %+v", o)
+				}
+			}
+			r = exchange(t, m.Service, Request{Action: ActionSessions})
+			if r.Error != "" || r.CleanupHeld != "" ||
+				slices.ContainsFunc(r.Sessions, func(s Status) bool { return s.ID == id || s.Problem != "" }) {
+				t.Fatalf("after %s: %+v", next, r)
+			}
+			m.collected(t, r.Sessions)
+		})
+	}
+}
+
+// listed checks that only session id is damaged by file, and returns the command that
+// its listing, its status and the held clean-up name.
+func (m damagedMachine) listed(t *testing.T, id, file string) string {
+	t.Helper()
+	r := exchange(t, m.Service, Request{Action: ActionSessions})
+	next := ""
+	for _, s := range r.Sessions {
+		if s.Problem == "" != (s.ID != id) || s.Phase == string(PhaseDamaged) != (s.ID == id) {
+			t.Fatalf("listed %+v; only %s is damaged", s, id)
+		}
+		if s.ID == id {
+			next = s.Next
+			if !strings.Contains(s.Problem, file) {
+				t.Fatalf("the problem %q doesn't name %s", s.Problem, file)
+			}
+		}
+	}
+	for _, want := range []string{id, m.id, m.pulled, m.other, m.running} {
+		if n := slices.IndexFunc(r.Sessions, func(s Status) bool { return s.ID == want }); r.Error != "" || n < 0 {
+			t.Fatalf("the listing lacks %s: %+v", want, r)
+		}
+	}
+	if !strings.Contains(r.CleanupHeld, file) || !strings.Contains(r.CleanupHeld, next) {
+		t.Fatalf("clean-up is held by %q, want %s and %q", r.CleanupHeld, file, next)
+	}
+	if r = exchange(t, m.Service, Request{Action: ActionStatus, ID: id}); r.Error != "" || r.Status.Next != next {
+		t.Fatalf("status: %+v", r)
+	}
+	return next
+}
+
+// collected checks that the catalogue keeps only the checkpoints of sessions.
+func (m damagedMachine) collected(t *testing.T, sessions []Status) {
+	t.Helper()
+	wanted := map[string]bool{}
+	for _, s := range sessions {
+		if s.CheckpointInfo != nil {
+			wanted[s.CheckpointInfo.SHA256] = true
+		}
+	}
+	catalogue, err := filepath.Glob(m.file("sessions", "*.checkpoint"))
+	if err != nil || len(catalogue) > len(wanted) {
+		t.Fatalf("clean-up didn't go on: %v for %v, %v", catalogue, wanted, err)
+	}
+}
+
+// onlyCopy deletes the copies that executions keep of a session's last checkpoint.
+func (m damagedMachine) onlyCopy(t *testing.T, id string) {
+	t.Helper()
+	err := os.Remove(m.file("journal", "checkpoints", m.last(t, id)+".json"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
+func empty(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func remove(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Damage to what a session doesn't need, or has twice, takes nothing from anyone:
+// the session goes on and clean-up does too.
+func TestDamageThatLosesNothingIsNoDamage(t *testing.T) {
+	t.Parallel()
+	for name, damage := range map[string]func(t *testing.T, m damagedMachine){
+		"journal of an execution with its checkpoint kept": func(t *testing.T, m damagedMachine) {
+			empty(t, m.file("journal", m.id+".json"))
+		},
+		"that journal missing": func(t *testing.T, m damagedMachine) { remove(t, m.file("journal", m.id+".json")) },
+		"checkpoint cut short, with a copy": func(t *testing.T, m damagedMachine) {
+			halve(t, m.file("sessions", m.last(t, m.id)+".checkpoint"))
+		},
+		"checkpoint missing, with a copy": func(t *testing.T, m damagedMachine) {
+			remove(t, m.file("sessions", m.last(t, m.id)+".checkpoint"))
+		},
+		"the copy cut short": func(t *testing.T, m damagedMachine) {
+			halve(t, m.file("journal", "checkpoints", m.last(t, m.id)+".json"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newDamagedMachine(t, "stopped")
+			digest := m.last(t, m.id)
+			damage(t, m)
+			r := exchange(t, m.Service, Request{Action: ActionSessions})
+			if r.Error != "" || slices.ContainsFunc(r.Sessions, func(s Status) bool { return s.Problem != "" }) {
+				t.Fatalf("listed %+v", r)
+			}
+			m.reclaim()
+			if reason := m.held(); reason != "" {
+				t.Fatalf("held by %s", reason)
+			}
+			if _, err := readArtifact(m.file("sessions"), digest); err != nil {
 				t.Fatal(err)
 			}
-			repo, _, _ := testWorkspace(t)
-			id, other := uuid.NewString(), uuid.NewString()
-			startSetup(t, s, id, uuid.NewString(), repo)
-			startSetup(t, s, other, uuid.NewString(), repo)
-			local.artifact, local.digest = largeArtifact(t, 1)
-			local.turnless = test.turnless
-			if test.running {
-				if _, err := s.coordinator.Finalize(t.Context(), id, uuid.NewString()); err != nil {
+			data, err := m.catalogArtifact(digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.local.artifact, m.local.digest = data, digest
+			for range 2 {
+				if _, err := m.Resume(t.Context(), m.id, uuid.NewString(), nil); err != nil {
 					t.Fatal(err)
 				}
-			} else if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
+				if _, err := m.Stop(t.Context(), m.id, uuid.NewString()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := m.Remove(t.Context(), m.id); err != nil {
 				t.Fatal(err)
-			}
-			local.turnless = false
-			local.artifact, local.digest = largeArtifact(t, 1)
-			if _, err := s.Stop(t.Context(), other, uuid.NewString()); err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(s.config.Directory, test.path(t, s, id, pulled))
-			good, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if test.damage == nil {
-				err = os.Remove(path)
-			} else {
-				err = os.WriteFile(path, test.damage(good), 0o600)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			before := keptContent(t, s)
-			s.reclaim()
-			if _, err = s.Remove(t.Context(), other); err != nil {
-				t.Fatalf("rm of another session: %v", err)
-			}
-			if after := keptContent(t, s); !slices.Equal(after, before) {
-				t.Fatalf("deleted beside an unusable file:\n%v\nleft\n%v", before, after)
-			}
-			if r := exchange(t, s, Request{Action: ActionSessions}); !strings.Contains(r.CleanupHeld, path) {
-				t.Fatalf("the listing says clean-up is held by %q, want %s", r.CleanupHeld, path)
-			}
-			s.config.Local.RetainedBytes = 1
-			if _, err = s.Start(t.Context(), uuid.NewString(), uuid.NewString(), repo, "", nil, nil); !errors.Is(err, ErrRejected) ||
-				!strings.Contains(err.Error(), path) {
-				t.Fatalf("a refusal for lack of room doesn't name %s: %v", path, err)
-			}
-			if err = os.WriteFile(path, good, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			s.reclaim()
-			if after := keptContent(t, s); len(after) >= len(before) || s.held() != "" {
-				t.Fatalf("with the file back, clean-up left %v, held by %q", after, s.held())
 			}
 		})
+	}
+}
+
+// A file the system won't read just now may be whole, so rm doesn't delete it.
+func TestAnUnreadableFileIsNotRemoved(t *testing.T) {
+	t.Parallel()
+	d := &damage{id: uuid.NewString(), path: "journal/x.json", err: &os.PathError{Op: "open", Path: "x", Err: syscall.EMFILE}}
+	if d.next() != "" || d.status().Next != "" || !strings.Contains(d.text(), "try again") {
+		t.Fatalf("%+v: %s", d.status(), d.text())
 	}
 }
 

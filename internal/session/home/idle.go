@@ -115,6 +115,8 @@ func ImageUses(c Config, statuses []Status) []ImageUse {
 		switch use.Phase {
 		case PhaseImporting, Phase(session.PhaseCancelled):
 			continue
+		case PhaseDamaged:
+			use.Command = "rm"
 		case PhaseRetained, PhaseFailed, Phase(session.PhaseIdle):
 			if !local[s.Placement] {
 				continue

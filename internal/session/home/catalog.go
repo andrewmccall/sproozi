@@ -267,17 +267,11 @@ func (s *Service) retainCatalogArtifact(dir string, data []byte, digest string) 
 	if fmt.Sprintf("%x", sha256.Sum256(data)) != digest || int64(len(data)) > MaxCheckpointBytes {
 		return errors.New("home: imported checkpoint digest or size is invalid")
 	}
-	path := filepath.Join(dir, digest+".checkpoint")
-	existing, err := readPrivate(path, MaxCheckpointBytes)
-	if err == nil {
-		if !slices.Equal(existing, data) {
-			return errors.New("home: retained checkpoint changed")
-		}
+	existing, err := readPrivate(filepath.Join(dir, digest+".checkpoint"), MaxCheckpointBytes)
+	if err == nil && slices.Equal(existing, data) {
 		return nil
 	}
-	if !os.IsNotExist(err) {
-		return err
-	}
+	// The name is the data's digest, so anything else there is damaged.
 	return s.writeCatalog(dir, digest+".checkpoint", data)
 }
 
@@ -289,6 +283,17 @@ func (s *Service) catalogArtifact(digest string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	data, err := readArtifact(dir, digest)
+	if err != nil {
+		// The execution that kept it has a copy, until clean-up repairs this one.
+		if saved, copyErr := s.coordinator.CheckpointCopy(digest); copyErr == nil {
+			return saved, nil
+		}
+	}
+	return data, err
+}
+
+func readArtifact(dir, digest string) ([]byte, error) {
 	data, err := readPrivate(filepath.Join(dir, digest+".checkpoint"), MaxCheckpointBytes)
 	if err == nil && fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
 		return nil, errors.New("home: retained checkpoint changed")
@@ -623,6 +628,10 @@ func (s *Service) reconcileForResume(ctx context.Context, r *localSession) error
 func (s *Service) replayResume(ctx context.Context, r *localSession, operation string) (Status, bool, error) {
 	for _, execution := range r.Executions {
 		prior, err := s.coordinator.Inspect(execution)
+		if err != nil && execution != r.Current && r.Operations[operation].Execution != execution {
+			// The session went on without it, and it isn't what is asked for.
+			continue
+		}
 		if err != nil {
 			return Status{}, false, err
 		}
@@ -855,6 +864,9 @@ func (s *Service) lockSessionExecution(id, action string) (string, string, func(
 }
 
 func (s *Service) Status(id string) (Status, error) {
+	if d := s.damageOf(id); d != nil {
+		return d.status(), nil
+	}
 	r, err := s.readCatalog(id)
 	if err == nil {
 		return s.catalogStatus(r)
@@ -1029,13 +1041,28 @@ func (s *Service) Sessions(q work.SessionQuery) ([]Status, error) {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		r, readErr := s.readCatalog(strings.TrimSuffix(entry.Name(), ".json"))
-		if readErr != nil {
-			return nil, readErr
+		id := strings.TrimSuffix(entry.Name(), ".json")
+		if !work.CanonicalID(id) {
+			continue
 		}
-		status, readErr := s.catalogStatus(r)
+		r, readErr := s.readCatalog(id)
+		if os.IsNotExist(readErr) {
+			continue
+		}
+		internal[id] = true
+		status, statusErr := s.Status(id)
+		if os.IsNotExist(statusErr) {
+			continue
+		}
+		if statusErr != nil {
+			// One session never keeps the others from being listed.
+			status = (&damage{id: id, path: filepath.Join(dir, entry.Name()), err: statusErr, entry: &r}).status()
+		}
 		if readErr != nil {
-			return nil, readErr
+			if q.Project == "" {
+				statuses = append(statuses, status)
+			}
+			continue
 		}
 		// Discovery exposes compact facts; detailed execution journals use Status.
 		status.Session = nil
@@ -1055,8 +1082,14 @@ func (s *Service) Sessions(q work.SessionQuery) ([]Status, error) {
 			continue
 		}
 		execution, readErr := s.coordinator.Inspect(id)
+		if os.IsNotExist(readErr) {
+			continue
+		}
 		if readErr != nil {
-			return nil, readErr
+			if d := s.damageOf(id); d != nil && d.id == id && q.Project == "" {
+				statuses = append(statuses, d.status())
+			}
+			continue
 		}
 		// An execution that a catalogued session never recorded (an interrupted
 		// resume) is not a session of its own.

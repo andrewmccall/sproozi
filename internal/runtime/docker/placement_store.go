@@ -436,7 +436,8 @@ func (p *Placement) room(size int64) error {
 			return err
 		}
 		if !info.Mode().IsRegular() {
-			return errors.New("unexpected Docker placement storage entry")
+			// Not the placement's; Prune names one that is in the way.
+			continue
 		}
 		total += info.Size()
 		if filepath.Ext(entry.Name()) == recordSuffix {

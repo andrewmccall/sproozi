@@ -25,6 +25,9 @@ const (
 	// PhaseFailed is a stopped session whose agent exited by itself with a
 	// failure (session.Exit.Failed).
 	PhaseFailed Phase = "failed"
+	// PhaseDamaged is a session whose own files can't be used (damageOf), so what
+	// it was doing is unknown or can't go on. derive never returns it.
+	PhaseDamaged Phase = "damaged"
 )
 
 // Ownership in a session's status: this machine's service, or, while a pull

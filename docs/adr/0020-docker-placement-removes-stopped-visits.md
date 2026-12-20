@@ -109,17 +109,25 @@ Home keeps two more copies of each checkpoint, in its catalogue and its executio
 journal, under the same limit. They follow the same rule: a stopped session needs
 only the checkpoint of its last stop, or the workspace it starts again from.
 
-What a file that can't be used would have named is unknown. So home deletes no
-checkpoint or workspace at all, not even in `sproozi rm`, while any of these is
-missing or can't be read:
+A session is damaged when a file that it can't go on without is missing or can't be
+used:
 
-- a session's catalogue entry,
-- an execution's journal, including one that a session names,
-- the checkpoint or workspace that a stopped session needs. Home compares it with
-  its digest once, the first time a clean-up relies on it.
+- its catalogue entry,
+- the journal of its current execution, or of its last one if home has no checkpoint
+  of that,
+- the checkpoint or workspace that it starts again from. Home compares it with its
+  digest once, the first time it relies on it, and repairs its own copy of a
+  checkpoint from the execution's if that is whole.
 
-The service log, `sproozi doctor`, `sproozi service status` and a refusal for lack
-of room name the file. `rm` still removes its session's entry and journals.
+What such a file would have named is unknown, so home deletes no checkpoint or
+workspace at all while any session is damaged. No other session depends on it: each
+is listed, stopped, resumed and removed as before, and the damaged one is listed with
+the file and the way out. That is `sproozi rm ID`, which reads none of its content.
+It cancels the executions whose journals can be read. One whose journal can't is
+ended from the placement's own records. `sproozi doctor` names the same command.
+
+A file that the system refuses to read may be whole, so `rm` refuses that session
+until it can be read.
 
 The service does all of this when it starts, every five minutes, at `rm`, and before
 it decides whether there is room for a run, resume or pull. So files that earlier

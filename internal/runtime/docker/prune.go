@@ -2,6 +2,7 @@ package docker
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,11 +29,11 @@ type visitFiles struct {
 	names   []string
 	records map[string]placementRecord
 	damaged map[string]error
-	texts   []string
+	texts   map[string]string
 }
 
 func (p *Placement) visitFiles() (visitFiles, error) {
-	v := visitFiles{records: map[string]placementRecord{}, damaged: map[string]error{}}
+	v := visitFiles{records: map[string]placementRecord{}, damaged: map[string]error{}, texts: map[string]string{}}
 	entries, err := os.ReadDir(p.dir)
 	if err != nil {
 		return v, err
@@ -60,7 +61,7 @@ func (p *Placement) visitFiles() (visitFiles, error) {
 		if err != nil {
 			v.damaged[key] = fmt.Errorf("visit record %s can't be used, so it and its files stay: %w",
 				filepath.Join(p.dir, entry.Name()), err)
-			v.texts = append(v.texts, string(data))
+			v.texts[key] = string(data)
 			continue
 		}
 		v.records[key] = peek
@@ -90,7 +91,12 @@ func (v visitFiles) shared(ended placementRecord) bool {
 		}
 	}
 	digest := cmp.Or(ended.CheckpointDigest, ended.FilesDigest)
-	return digest != "" && slices.ContainsFunc(v.texts, func(text string) bool { return strings.Contains(text, digest) })
+	for _, text := range v.texts {
+		if digest != "" && strings.Contains(text, digest) {
+			return true
+		}
+	}
+	return false
 }
 
 // Prune deletes what the placement keeps of every visit that nothing can ask
@@ -206,4 +212,33 @@ func (p *Placement) pruneFiles(v visitFiles, ended map[string]bool) error {
 		problems = append(problems, privatefs.SyncDir(p.dir))
 	}
 	return errors.Join(problems...)
+}
+
+// EndVisits stops and removes every visit of an execution whose journal is lost,
+// without capturing anything.
+func (p *Placement) EndVisits(ctx context.Context, execution string) error {
+	v, err := p.visitFiles()
+	if err != nil {
+		return err
+	}
+	for key, r := range v.records {
+		if r.Launch.ExecutionID != execution || r.Removed {
+			continue
+		}
+		if err = p.AbortPreparation(ctx, r.Launch); err != nil {
+			return err
+		}
+		if r, err = p.load(r.Launch); err != nil {
+			return err
+		}
+		if !r.ActualStopped {
+			return fmt.Errorf("visit %s is not known to have stopped", key)
+		}
+	}
+	for key, text := range v.texts {
+		if strings.Contains(text, execution) {
+			return v.damaged[key]
+		}
+	}
+	return nil
 }

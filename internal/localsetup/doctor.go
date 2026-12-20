@@ -167,9 +167,7 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 		return r
 	}
 	service := ServiceState(ctx, l, config)
-	if service.CleanupHeld != "" {
-		r.add("storage", cleanupHeld(service.CleanupHeld), "")
-	}
+	checkStorage(&r, service)
 	if err = service.notReady(); err != nil {
 		r.add("service", err, "")
 		return r
@@ -204,12 +202,21 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 	return r
 }
 
-// cleanupHeld says that sessions kept on this machine use more and more of
-// local.retainedBytes, and which file to fix.
-func cleanupHeld(reason string) error {
-	return fail("storage", errors.New("files that no session needs are kept, because what needs them is unknown: "+reason),
-		"restore that file from a backup; or, if you no longer need its session, remove it with sproozi rm, "+
-			"or delete the file if rm can't read it")
+// checkStorage names each damaged session with the command that gets out of it,
+// and otherwise what keeps the service from deleting what no session needs.
+func checkStorage(r *Report, service ServiceStatus) {
+	damaged := false
+	for _, s := range service.sessions {
+		if s.Phase == string(home.PhaseDamaged) {
+			damaged = true
+			r.add("storage", fail("storage", fmt.Errorf("session %s is damaged, and until it is removed nothing is "+
+				"cleaned up: %s", s.ID, s.Problem), s.Next), "")
+		}
+	}
+	if !damaged && service.CleanupHeld != "" {
+		r.add("storage", fail("storage", errors.New("some files that no session needs are kept: "+service.CleanupHeld),
+			"restore the file from a backup, or, if no session needs it, move it out of the folder"), "")
+	}
 }
 
 // checkConfiguredImage fails when the configuration, which sessions follow,

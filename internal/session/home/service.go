@@ -130,6 +130,10 @@ type Status struct {
 	// Exit describes a harness that exited on its own and stopped the session.
 	Exit    *session.Exit   `json:"exit,omitempty"`
 	Session *session.Record `json:"session,omitempty"`
+	// Problem says why a damaged session can't be used, and Next is the command
+	// that gets out of it.
+	Problem string `json:"problem,omitempty"`
+	Next    string `json:"next,omitempty"`
 }
 
 // executionStatus reports an execution and its current visit: the active one,

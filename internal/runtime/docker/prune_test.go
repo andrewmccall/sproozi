@@ -231,6 +231,9 @@ func TestAnUndeletableFileStopsNoOtherFromGoing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := p.RoomFor(1); err != nil {
+		t.Fatalf("a directory is in the way of a resume: %v", err)
+	}
 	err := p.Prune(closedTo(true, nil))
 	for _, name := range odd {
 		if err == nil || !strings.Contains(err.Error(), name) {
@@ -294,5 +297,34 @@ func TestPruneAfterEveryEnding(t *testing.T) {
 				t.Fatalf("prune left %v: %v", visitNames(t, v.p.dir), err)
 			}
 		})
+	}
+}
+
+// An execution whose journal is lost is ended from the placement's own records: its
+// visits stop and their containers go, and no other execution's do.
+func TestEndVisitsNeedsNoJournal(t *testing.T) {
+	t.Parallel()
+	for _, activated := range []bool{true, false} {
+		data := fixtureArtifact(t)
+		f := newFakeDocker()
+		f.capture = data
+		p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
+		l := fixtureLaunch(t, data)
+		i, err := p.Prepare(t.Context(), l, data)
+		if err == nil && activated {
+			err = p.Activate(t.Context(), l, i)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = p.EndVisits(t.Context(), uuid.NewString()); err != nil || len(f.containers) != 3 {
+			t.Fatalf("another execution's end left %d containers: %v", len(f.containers), err)
+		}
+		for range 2 {
+			if err = p.EndVisits(t.Context(), l.ExecutionID); err != nil {
+				t.Fatal(err)
+			}
+			assertReleased(t, p, f, l)
+		}
 	}
 }
