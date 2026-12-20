@@ -59,7 +59,7 @@ func TestCoordinatorRunsFirstKubernetesVisitFromWorkspace(t *testing.T) {
 				t.Fatalf("finalized visit: %+v", visit)
 			}
 			if test.turnless {
-				if r.ThreadID != "" || visit.CheckpointDigest != "" || r.Checkpoint.Metadata.SHA256 != "" || r.Workspace == "" {
+				if r.ThreadID != "" || visit.CheckpointDigest != e.meta.SHA256 || r.Checkpoint.Metadata.SHA256 != e.meta.SHA256 {
 					t.Fatalf("turnless visit kept a conversation: %+v", r)
 				}
 			} else if r.ThreadID != fixtureThread || visit.CheckpointDigest != e.meta.SHA256 || r.Checkpoint.Metadata.SHA256 != e.meta.SHA256 {

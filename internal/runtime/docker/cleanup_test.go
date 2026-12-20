@@ -211,7 +211,7 @@ func TestCancelledPreparationRemovesCreatedResources(t *testing.T) {
 	}
 	l := fixtureLaunch(t, fixtureArtifact(t))
 	l.ThreadID, l.CheckpointDigest = "", ""
-	if _, err := p.Prepare(t.Context(), l, []byte("workspace-continuity")); err == nil {
+	if _, err := p.Prepare(t.Context(), l, freshWorkspace(t)); err == nil {
 		t.Fatal("expected failed preparation")
 	}
 	if err := p.AbortPreparation(t.Context(), l); err != nil {
@@ -222,7 +222,7 @@ func TestCancelledPreparationRemovesCreatedResources(t *testing.T) {
 	if err := p.AbortPreparation(t.Context(), l); err != nil || len(f.calls) != calls {
 		t.Fatalf("cancellation replay after removal: %v", err)
 	}
-	if _, err := p.Prepare(t.Context(), l, []byte("workspace-continuity")); err == nil {
+	if _, err := p.Prepare(t.Context(), l, freshWorkspace(t)); err == nil {
 		t.Fatal("cancelled preparation reopened")
 	}
 }
@@ -355,7 +355,7 @@ func TestCancelledPreparationRemovesVolumeMissingFromRecord(t *testing.T) {
 	}
 	l := fixtureLaunch(t, fixtureArtifact(t))
 	l.ThreadID, l.CheckpointDigest = "", ""
-	if _, err := p.Prepare(t.Context(), l, []byte("workspace-continuity")); err == nil {
+	if _, err := p.Prepare(t.Context(), l, freshWorkspace(t)); err == nil {
 		t.Fatal("expected failed preparation")
 	}
 	r, err := p.load(l)

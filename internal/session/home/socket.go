@@ -446,7 +446,7 @@ func needsRecovery(err error, id, continueWith string) error {
 	switch {
 	case errors.Is(err, harness.ErrNativeDialogOpen):
 		return rejectedError(fmt.Sprintf("%v. The session runs on as it was: attach with \"sproozi attach %s\", "+
-			"close the dialog or answer the question, and try again. If you can't, \"sproozi cancel %s\" ends the "+
+			"close the dialog, answer the question or finish the turn, and try again. If you can't, \"sproozi cancel %s\" ends the "+
 			"session and discards its work", err, id, id))
 	case errors.Is(err, harness.ErrNativeTurnPending):
 		return rejectedError(fmt.Sprintf("%v; the session keeps running with its terminal input paused: run "+

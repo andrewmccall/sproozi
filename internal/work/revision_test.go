@@ -4,10 +4,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 
 	"github.com/andrewmccall/sproozi/internal/session/profile"
-	"github.com/andrewmccall/sproozi/internal/workspace"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/google/uuid"
 )
 
@@ -44,10 +45,11 @@ func TestFreshNativeWorkStartsAtRecordedCommitAndKeepsSourceReceipt(t *testing.T
 		t.Fatal(err)
 	}
 	target := filepath.Join(testutil.PrivateDir(t), "checkout")
-	if err = workspace.Restore(t.Context(), data, target, testLimit); err != nil {
+	if target, err = savedsession.Restore(t.Context(), data, target, testLimit); err != nil {
 		t.Fatal(err)
 	}
-	info, err := workspace.Inspect(data, testLimit)
+	meta, err := checkpoint.Inspect(data, testLimit)
+	info := meta.Workspace
 	if err != nil || info.Revision != source.CheckpointInfo.Workspace.Revision {
 		t.Fatalf("Fresh native input changed the recorded commit: %#v %v", info, err)
 	}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -33,8 +35,8 @@ func (cliFailure) Error() string {
 func (cliFailure) ExitCode() int { return 1 }
 
 // What the helper's exit code makes the Docker stop of an exited visit keep:
-// a refused state, and code 1 from a helper older than the codes, keep what
-// the visit started from, once and logged; a capture the helper could not
+// a refused state, and a helper that knows neither this release's capture nor an
+// earlier one's, keep what the visit started from, once and logged; a capture the helper could not
 // carry out fails the stop, and its retry captures.
 func TestDockerStopReadsTheCaptureHelpersExitCode(t *testing.T) {
 	t.Parallel()
@@ -130,34 +132,24 @@ func TestDockerCLIFailureWithCodeOneIsNotALegacyRefusal(t *testing.T) {
 	}
 }
 
-// helperSays is the failure of a helper's command that wrote that line.
-type helperSays string
-
-func (e helperSays) Error() string {
-	return "docker fixed operation failed: exit status 1: " + checkpoint.HelperFailurePrefix + " " + string(e)
-}
-func (helperSays) ExitCode() int { return 1 }
-
-// A session whose saved conversation the machine's earlier agent image can't
-// read, as one pulled from an updated cluster, is refused for good, naming what
-// to do, and leaves nothing behind that would keep that image. Any other failure
-// of the restore can be repeated.
-func TestAConversationTheAgentImageCannotReadIsRefused(t *testing.T) {
+// An agent image of an earlier release can't read what this one saves: a start in it
+// is refused for good, naming what to do, and leaves nothing behind that would keep
+// that image. Any other failure of the restore can be repeated.
+func TestAStartInAnEarlierImageIsRefused(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
-		says    string
+		code    exitCoded
 		refused bool
 	}{
-		// v0.3.2's own words for a checkpoint with an unfinished turn.
-		"earlier image": {`checkpoint: invalid artifact: json: unknown field "InterruptedTurn"`, true},
-		"other failure": {"write /workspace/session: no space left on device", false},
+		"earlier image": {1, true},
+		"other failure": {checkpoint.ExitPrepareFailed, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			data := fixtureArtifact(t)
 			l := fixtureLaunch(t, data)
 			f := newFakeDocker()
-			f.prepareFails = helperSays(test.says)
+			f.prepareFails = test.code
 			p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
 			_, err := p.Prepare(t.Context(), l, data)
 			refused, ok := errors.AsType[*session.StartRefused](err)
@@ -176,5 +168,29 @@ func TestAConversationTheAgentImageCannotReadIsRefused(t *testing.T) {
 			}
 			assertReleasedPreparation(t, p, f, l)
 		})
+	}
+}
+
+// A start asks the image's label, before anything exists, and the agent image that is
+// built from this source states the current format.
+func TestOnlyAnImageOfThisFormatIsAdmitted(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile("image/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if label := fmt.Sprintf("LABEL %s=%d\n", savedSessionLabel, checkpoint.FormatVersion); !strings.Contains(string(source), label) {
+		t.Fatalf("image/Dockerfile lacks %q", label)
+	}
+	for label, admitted := range map[string]bool{strconv.Itoa(checkpoint.FormatVersion): true,
+		strconv.Itoa(checkpoint.FormatVersion - 1): false, "": false, "<no value>": false} {
+		f := newFakeDocker()
+		f.savedSessions = label
+		p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
+		err := p.AdmitStart(t.Context())
+		if refused := errors.Is(err, session.ErrStartRefused); admitted && err != nil || !admitted && !refused ||
+			refused && !strings.Contains(err.Error(), "sproozi images prepare") {
+			t.Errorf("label %q: %v", label, err)
+		}
 	}
 }

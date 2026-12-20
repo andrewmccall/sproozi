@@ -94,7 +94,7 @@ func captureClaudeState(home, workspace, threadID string, unended UnendedTurn, m
 	if err != nil || maxBytes <= 0 {
 		return ClaudeState{}, errors.New("invalid Claude checkpoint selection")
 	}
-	if err = stateDirectories(home, filepath.Dir(path), false, claudeUnsafeDirectory); err != nil {
+	if err = stateDirectories(home, filepath.Dir(path), claudeUnsafeDirectory); err != nil {
 		return ClaudeState{}, err
 	}
 	name := filepath.Join(home, filepath.FromSlash(path))
@@ -145,9 +145,6 @@ func (s ClaudeState) Kind() NativeKind { return NativeClaude }
 // Thread is the harness conversation ID (`threadId`).
 func (s ClaudeState) Thread() string { return s.ThreadID }
 
-// Size is the transcript's length.
-func (s ClaudeState) Size() int { return len(s.Transcript) }
-
 // FinalTurn is EndedClaudeTurn's row, whether or not its turn completed:
 // Claude Code resumes both. Claude Code writes no row for every end, so only
 // the supervisor's acknowledged stop shows that the turn ended.
@@ -156,35 +153,12 @@ func (s ClaudeState) FinalTurn(maxBytes int64) (string, error) {
 	return row, err
 }
 
-// Restore is RestoreClaudeState, at the destination workspace's project
-// path.
-func (s ClaudeState) Restore(home, workspace string, maxBytes int64) error {
-	return RestoreClaudeState(home, workspace, s, maxBytes)
-}
-
 // FinalText is ClaudeFinalText.
 func (s ClaudeState) FinalText(maxBytes int64) (string, error) { return ClaudeFinalText(s, maxBytes) }
 
 // ValidateContinuity has nothing more to check: the trusted launch supplies
 // the approved instructions fresh (ADR 0011).
 func (s ClaudeState) ValidateContinuity(int64) error { return nil }
-
-// RestoreClaudeState publishes the same transcript bytes at the destination's
-// exact native project path. Configuration and approved instructions are supplied
-// independently by the destination. Existing transcripts are never overwritten.
-func RestoreClaudeState(home, workspace string, state ClaudeState, maxBytes int64) error {
-	if _, _, err := EndedClaudeTurn(state, maxBytes); err != nil {
-		return err
-	}
-	path, err := ClaudeProjectPath(workspace, state.ThreadID)
-	if err != nil {
-		return err
-	}
-	if err = stateDirectories(home, filepath.Dir(path), true, claudeUnsafeDirectory); err != nil {
-		return err
-	}
-	return writeStateFile(filepath.Join(home, filepath.FromSlash(path)), state.Transcript)
-}
 
 // claudeUnsafeDirectory refuses a link or non-directory on the transcript's
 // path.

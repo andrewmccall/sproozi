@@ -259,8 +259,8 @@ func TestPruneAfterEveryEnding(t *testing.T) {
 		"quit":                          {report: quit, kept: ".checkpoint"},
 		"quit, the service died":        {report: quit, kept: ".checkpoint", crash: true},
 		"crashed":                       {report: `{"code":1,"cause":"exited","thread":"` + interrupted.Thread + `"}`, kept: ".checkpoint"},
-		"files only":                    {first: true, report: `{"code":0,"cause":"exited","open":"none"}`, kept: ".workspace"},
-		"files only, the service died":  {first: true, report: `{"code":0,"cause":"exited","open":"none"}`, kept: ".workspace", crash: true},
+		"files only":                    {first: true, report: `{"code":0,"cause":"exited","open":"none"}`, kept: ".checkpoint"},
+		"files only, the service died":  {first: true, report: `{"code":0,"cause":"exited","open":"none"}`, kept: ".checkpoint", crash: true},
 		"nothing kept":                  {report: deadlineReport, older: true},
 		"nothing kept of a first visit": {first: true, report: deadlineReport, older: true},
 	} {

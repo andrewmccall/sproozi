@@ -146,11 +146,8 @@ func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (se
 		return session.Incarnation{}, &session.StartRefused{Reason: fmt.Sprintf("the session holds %.1f MiB, but the cluster "+
 			"executor accepts at most %.1f MiB (its maxCheckpointBytes)", float64(size)/(1<<20), float64(c.maxCheckpoint)/(1<<20))}
 	}
-	if err := validateCheckpoint(data, l, l.CheckpointDigest, c.maxCheckpoint); err != nil {
-		return session.Incarnation{}, err
-	}
-	if err := c.takesConversation(ctx, l, data); err != nil {
-		return session.Incarnation{}, err
+	if meta, err := checkpoint.Inspect(data, c.maxCheckpoint); err != nil || !l.StartsFrom(meta) {
+		return session.Incarnation{}, errors.New("profile: checkpoint identity/digest mismatch")
 	}
 	input := request{Launch: l, Checkpoint: data}
 	if l.ProfileDigest != "" {
@@ -171,25 +168,6 @@ func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (se
 		return session.Incarnation{}, err
 	}
 	return *r.Incarnation, nil
-}
-
-// takesConversation refuses for good a conversation that an executor before
-// 0.4.0 refuses at every attempt, with an answer that doesn't say why: one that
-// didn't begin with the approved instructions, as when an app started it. A
-// running session's conversation can't be read before its stop, so this is the
-// first moment that shows it. The session then stays stopped with its work at
-// the home.
-func (c *Client) takesConversation(ctx context.Context, l session.Launch, data []byte) error {
-	holds, err := checkpoint.HoldsInstructions(data, l.InstructionDigest, c.maxCheckpoint)
-	if err != nil || holds {
-		return err
-	}
-	d, err := c.Describe(ctx)
-	if err != nil || d.RemoteNames {
-		return err
-	}
-	return &session.StartRefused{Reason: "its conversation was started from an app or under other instructions, and the " +
-		"cluster's executor is older than 0.4.0, which can't continue it"}
 }
 
 func (c *Client) Activate(ctx context.Context, l session.Launch, i session.Incarnation) error {
@@ -479,14 +457,6 @@ func errorResponse(r response, status int) bool {
 		return status == http.StatusServiceUnavailable
 	}
 	return false
-}
-
-func validateCheckpoint(data []byte, l session.Launch, digest string, max int64) error {
-	meta, err := checkpoint.Inspect(data, max)
-	if err != nil || meta.Harness != l.Harness || meta.ThreadID != l.ThreadID || meta.SHA256 != digest {
-		return errors.New("profile: checkpoint identity/digest mismatch")
-	}
-	return nil
 }
 
 var (

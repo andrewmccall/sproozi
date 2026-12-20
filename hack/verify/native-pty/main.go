@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -164,7 +165,11 @@ func transferCheckpoint(s *nativepty.Supervisor, q request) (response, error) {
 	if _, _, err = harness.EndedCodexTurn(state, 8<<20); err != nil {
 		return r, err
 	}
-	if err = harness.RestoreCodexState(q.RestoreHome, state, 8<<20); err != nil {
+	name := filepath.Join(q.RestoreHome, filepath.FromSlash(state.Path))
+	if err = os.MkdirAll(filepath.Dir(name), 0o700); err == nil {
+		err = os.WriteFile(name, state.Rollout, 0o600)
+	}
+	if err != nil {
 		return r, err
 	}
 	r.Digest = fmt.Sprintf("%x", sha256.Sum256(state.Rollout))

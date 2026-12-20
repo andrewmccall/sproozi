@@ -31,7 +31,7 @@ func remoteFixtureOn(t *testing.T, f *fakeDocker, change func(*PlacementConfig, 
 	l.Harness, l.ThreadID, l.CheckpointDigest, l.RemoteName = harness.NativeClaude, "", "", "repository 0a7c5e1e"
 	change(&c, &l)
 	p := openFixtureWith(t, testutil.PrivateDir(t), f, a, c)
-	i, err := p.Prepare(t.Context(), l, []byte("workspace-continuity"))
+	i, err := p.Prepare(t.Context(), l, freshWorkspace(t))
 	if err != nil {
 		t.Fatal(err)
 	}

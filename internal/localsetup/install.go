@@ -626,7 +626,7 @@ func renderConfig(l Layout, inst Installation, instructions string) home.Config 
 			NetworkName: inst.Network.Name, GatewayIPv4: inst.Endpoint.GatewayIPv4, GatewayPort: primary.Port,
 			Instructions: instructions, InstructionDigest: digest,
 			AgentLimits: agentLimits, HelperLimits: helperLimits, AnchorLimits: anchorLimits,
-			VolumeBytes: 512 << 20, MaxCheckpointBytes: session.MaxRaisedCheckpointBytes, RetainedBytes: 512 << 20},
+			VolumeBytes: 512 << 20, MaxCheckpointBytes: home.MaxCheckpointBytes, RetainedBytes: 512 << 20},
 		Allowances: map[string]session.Allowance{string(api.CapabilityModelInference): {}},
 		Model:      primary.Model, NativeOptions: nativeOptions(primary.Harness, primary.Credential == ""),
 		Gateway: home.GatewayConfig{Listen: fmt.Sprintf("%s:%d", inst.Endpoint.ListenHost, primary.Port), PKIDirectory: l.PKI(),

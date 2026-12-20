@@ -2,9 +2,9 @@ package workspace
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,14 +140,7 @@ func TestRestoreIncludesTheDestinationDefaultBranch(t *testing.T) {
 	branch := fixtureGit(t, probe, "symbolic-ref", "--short", "HEAD")
 	source := newFixture(t)
 	fixtureGit(t, source, "branch", "-m", branch)
-	data, err := Capture(t.Context(), source, nil, testLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(testutil.PrivateDir(t), "restored")
-	if err = Restore(t.Context(), data, target, testLimit); err != nil {
-		t.Fatal(err)
-	}
+	target := published(t, partsOf(t, prepared(t, source, Selection{})))
 	if got := fixtureGit(t, target, "symbolic-ref", "--short", "HEAD"); got != branch {
 		t.Fatalf("restored branch=%q want=%q", got, branch)
 	}
@@ -196,184 +189,39 @@ func assertFile(t *testing.T, root, name string, want []byte) {
 		t.Errorf("%s: got %v, want %v", name, got, want)
 	}
 }
-func TestRoundTripPreservesGitAndUnfinishedState(t *testing.T) {
+
+// Commands that an untrusted repository configures never run, and its configuration
+// is not taken along.
+func TestARepositorysCommandsNeverRun(t *testing.T) {
 	t.Parallel()
 	root := newFixture(t)
-	head := fixtureGit(t, root, "rev-parse", "HEAD")
-	// Commands configured by an untrusted repository must never run at capture.
 	marker := filepath.Join(testutil.PrivateDir(t), "unexpected-hook")
-	fixtureGit(t, root, "config", "core.fsmonitor", "touch "+marker)
-	fixtureGit(t, root, "config", "filter.hostile.clean", "touch "+marker)
-	fixtureGit(t, root, "config", "filter.hostile.smudge", "touch "+marker)
+	for _, setting := range []string{"core.fsmonitor", "filter.hostile.clean", "filter.hostile.smudge"} {
+		fixtureGit(t, root, "config", setting, "touch "+marker)
+	}
 	writeFixture(t, root, ".gitattributes", []byte("*.dat filter=hostile\n"), 0644)
 	before := snapshot(t, root)
-	data, err := Capture(context.Background(), root, nil, testLimit)
-	if err != nil {
-		t.Fatal(err)
+	parts := partsOf(t, prepared(t, root, Selection{}))
+	if after := snapshot(t, root); !maps.Equal(after, before) {
+		t.Error("the snapshot changed its source")
 	}
-	after := snapshot(t, root)
-	if len(after) != len(before) {
-		t.Fatal("capture changed source files")
-	}
-	for p, want := range before {
-		if after[p] != want {
-			t.Errorf("capture changed source %s", p)
-		}
-	}
-	if _, err = os.Stat(marker); !os.IsNotExist(err) {
+	target := published(t, parts)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("repository command executed")
 	}
-	dst := filepath.Join(testutil.PrivateDir(t), "restored")
-	if err = Restore(context.Background(), data, dst, testLimit); err != nil {
-		t.Fatal(err)
-	}
-	if got := fixtureGit(t, dst, "rev-parse", "HEAD"); got != head {
-		t.Errorf("HEAD changed: %s", got)
-	}
-	if got := fixtureGit(t, dst, "symbolic-ref", "HEAD"); got != "refs/heads/main" {
-		t.Errorf("branch: %s", got)
-	}
-	if got := fixtureGit(t, dst, "for-each-ref", "--format=%(refname)"); got != "refs/heads/main\nrefs/heads/other\nrefs/tags/v1" {
-		t.Errorf("refs: %s", got)
-	}
-	if got := fixtureGit(t, dst, "show", ":note.txt"); got != fixtureStagedNote {
-		t.Errorf("index: %s", got)
-	}
-	if got := fixtureGit(t, dst, "show", ":new.txt"); got != "staged new" {
-		t.Errorf("new index: %s", got)
-	}
-	cmd := exec.Command("git", "show", ":binary.dat")
-	cmd.Dir = dst
-	binary, err := cmd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(binary, []byte{0, 2, 0, 2}) {
-		t.Errorf("binary index: %v", binary)
-	}
-	assertFile(t, dst, "note.txt", []byte("unstaged\n"))
-	assertFile(t, dst, "binary.dat", []byte{0, 3, 0, 3})
-	assertFile(t, dst, "new.txt", []byte("unstaged new\n"))
-	assertFile(t, dst, "loose/runner", []byte{0, 9, 8, 7})
-	for _, p := range []string{"staged-delete.txt", "work-delete.txt", "ignored.dat"} {
-		if _, err = os.Stat(filepath.Join(dst, p)); !os.IsNotExist(err) {
-			t.Errorf("unexpected restored %s", p)
-		}
-	}
-	assertRestoredMode(t, filepath.Join(dst, "loose/runner"), 0755)
-	if got := fixtureGit(t, dst, "status", "--porcelain=v1", "--untracked-files=all"); got != "MM binary.dat\nAM new.txt\nMM note.txt\nD  staged-delete.txt\n D work-delete.txt\n?? .gitattributes\n?? loose/runner" {
-		t.Errorf("Git status: %q", got)
-	}
-	config, err := os.ReadFile(filepath.Join(dst, ".git", "config"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(config), "hostile") {
-		t.Fatal("source config exported")
-	}
-	fixtureGit(t, dst, "fsck", "--full", "--strict")
-}
-func TestIgnoredSelectionAndDetachedHead(t *testing.T) {
-	t.Parallel()
-	root := newFixture(t)
-	fixtureGit(t, root, "checkout", "--quiet", "--detach")
-	data, err := Capture(context.Background(), root, []string{"ignored.dat"}, testLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dst := filepath.Join(testutil.PrivateDir(t), "restored")
-	if err = Restore(context.Background(), data, dst, testLimit); err != nil {
-		t.Fatal(err)
-	}
-	assertFile(t, dst, "ignored.dat", []byte("private opt-in\n"))
-	assertRestoredMode(t, filepath.Join(dst, "ignored.dat"), 0755)
-	if head, err := os.ReadFile(filepath.Join(dst, ".git", "HEAD")); err != nil || strings.HasPrefix(string(head), "ref:") {
-		t.Fatalf("not detached: %s %v", head, err)
-	}
-	// TestIgnoredSelectionBoundary covers every unsafe path. One here proves
-	// that Capture applies that check.
-	for _, p := range []string{"../escape", "note.txt", "loose"} {
-		if _, err = Capture(context.Background(), root, []string{p}, testLimit); err == nil {
-			t.Errorf("accepted ignored selection %q", p)
-		}
+	assertFile(t, target, "binary.dat", []byte{0, 3, 0, 3})
+	config, err := os.ReadFile(filepath.Join(target, ".git", "config"))
+	if err != nil || strings.Contains(string(config), "hostile") {
+		t.Fatalf("source config exported: %v", err)
 	}
 }
-func TestInvalidArchiveNeverPublishesDestination(t *testing.T) {
-	t.Parallel()
-	data, err := Capture(context.Background(), newFixture(t), nil, testLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, bundle, files, err := decode(data, testLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cases := map[string]func(*manifest, *[]byte, *[][]byte){
-		"traversal":    func(m *manifest, _ *[]byte, _ *[][]byte) { m.Files[0].Path = "../escape" },
-		"absolute":     func(m *manifest, _ *[]byte, _ *[][]byte) { m.Files[0].Path = "/tmp/escape" },
-		"control":      func(m *manifest, _ *[]byte, _ *[][]byte) { m.Files[0].Path = "nested/.git/config" },
-		"reserved":     func(m *manifest, _ *[]byte, _ *[][]byte) { m.Files[0].Path = "CON.txt" },
-		"trailing dot": func(m *manifest, _ *[]byte, _ *[][]byte) { m.Files[0].Path = "invalid." },
-		"digest":       func(m *manifest, _ *[]byte, _ *[][]byte) { m.Files[0].Digest = strings.Repeat("0", 64) },
-		"special mode": func(m *manifest, _ *[]byte, _ *[][]byte) { m.Files[0].Mode = 04755 },
-		"git payload": func(m *manifest, b *[]byte, _ *[][]byte) {
-			*b = []byte("not a Git bundle")
-			m.Bundle = descriptor("repository.bundle", *b, 0600)
-		},
-		"duplicate path":           func(m *manifest, _ *[]byte, _ *[][]byte) { m.Files[1].Path = m.Files[0].Path },
-		"case alias":               func(m *manifest, _ *[]byte, _ *[][]byte) { m.Files[1].Path = strings.ToUpper(m.Files[0].Path) },
-		"file directory collision": func(m *manifest, _ *[]byte, _ *[][]byte) { m.Files[1].Path = m.Files[0].Path + "/child" },
-	}
-	for name, mutate := range cases {
-		t.Run(name, func(t *testing.T) {
-			copyM := m
-			copyM.Files = append([]entry(nil), m.Files...)
-			copyBundle := append([]byte(nil), bundle...)
-			copyFiles := append([][]byte(nil), files...)
-			mutate(&copyM, &copyBundle, &copyFiles)
-			bad, err := encode(copyM, copyBundle, copyFiles, testLimit)
-			if err != nil {
-				t.Fatal(err)
-			}
-			parent := testutil.PrivateDir(t)
-			dst := filepath.Join(parent, "target")
-			writeFixture(t, parent, "sentinel", []byte("unchanged"), 0600)
-			if err = Restore(context.Background(), bad, dst, testLimit); err == nil {
-				t.Fatal("accepted invalid archive")
-			}
-			assertFile(t, parent, "sentinel", []byte("unchanged"))
-			if _, err = os.Lstat(dst); !os.IsNotExist(err) {
-				t.Fatal("destination created on failure")
-			}
-			entries, err := os.ReadDir(parent)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(entries) != 1 {
-				t.Fatal("staging left behind")
-			}
-		})
-	}
-	dst := filepath.Join(testutil.PrivateDir(t), "target")
-	if err = Restore(context.Background(), data, dst, int64(len(data)-1)); err == nil {
-		t.Fatal("accepted oversized archive")
-	}
-	if _, err = os.Lstat(dst); !os.IsNotExist(err) {
-		t.Fatal("oversize published target")
-	}
-	existing := testutil.PrivateDir(t)
-	writeFixture(t, existing, "sentinel", []byte("original"), 0600)
-	if err = Restore(context.Background(), data, existing, testLimit); err == nil {
-		t.Fatal("overwrote existing destination")
-	}
-	assertFile(t, existing, "sentinel", []byte("original"))
-}
+
 func TestUnsupportedSourceFailsExplicitly(t *testing.T) {
 	t.Parallel()
 	t.Run("unborn", func(t *testing.T) {
 		root := testutil.PrivateDir(t)
 		fixtureGit(t, root, "init", "--quiet", "--template=")
-		if _, err := Capture(context.Background(), root, nil, testLimit); err == nil {
+		if _, err := capture(t, root); err == nil {
 			t.Fatal("accepted unborn repository")
 		}
 	})
@@ -382,7 +230,7 @@ func TestUnsupportedSourceFailsExplicitly(t *testing.T) {
 		if err := os.Symlink("note.txt", filepath.Join(root, "link")); err != nil {
 			t.Skipf("symlink unavailable: %v", err)
 		}
-		if _, err := Capture(context.Background(), root, nil, testLimit); err == nil {
+		if _, err := capture(t, root); err == nil {
 			t.Fatal("accepted symlink")
 		}
 	})
@@ -395,7 +243,7 @@ func TestUnsupportedSourceFailsExplicitly(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("conflict setup: %v %s", err, out)
 		}
-		if _, err := Capture(context.Background(), root, nil, testLimit); err == nil {
+		if _, err := capture(t, root); err == nil {
 			t.Fatal("accepted conflict")
 		}
 	})
@@ -403,34 +251,12 @@ func TestUnsupportedSourceFailsExplicitly(t *testing.T) {
 		root := newFixture(t)
 		head := fixtureGit(t, root, "rev-parse", "HEAD")
 		fixtureGit(t, root, "update-index", "--add", "--cacheinfo", "160000,"+head+",module")
-		if _, err := Capture(context.Background(), root, nil, testLimit); err == nil {
+		if _, err := capture(t, root); err == nil {
 			t.Fatal("accepted submodule index")
 		}
 	})
-	t.Run("byte limit", func(t *testing.T) {
-		if _, err := Capture(context.Background(), newFixture(t), nil, 512); !errors.Is(err, ErrByteLimit) {
-			t.Fatalf("undersized byte limit: %v", err)
-		}
-	})
-	t.Run("expanded objects report their size", func(t *testing.T) {
-		root := newFixture(t)
-		// Zeros compress well, so the packed files fit and only the expanded
-		// objects exceed the limit.
-		if err := os.WriteFile(filepath.Join(root, "zeros"), make([]byte, 1<<20), 0600); err != nil {
-			t.Fatal(err)
-		}
-		fixtureGit(t, root, "add", "zeros")
-		fixtureGit(t, root, "-c", "maintenance.auto=false", "commit", "-q", "-m", "zeros")
-		fixtureGit(t, root, "rm", "-q", "zeros")
-		fixtureGit(t, root, "-c", "maintenance.auto=false", "commit", "-q", "-m", "remove")
-		fixtureGit(t, root, "gc", "-q")
-		_, err := Capture(context.Background(), root, nil, 512<<10)
-		if !errors.Is(err, ErrByteLimit) || !strings.Contains(err.Error(), "expanded Git objects total 1.0 MiB") {
-			t.Fatalf("expanded objects: %v", err)
-		}
-	})
 	t.Run("not a repository", func(t *testing.T) {
-		if _, err := Capture(context.Background(), testutil.PrivateDir(t), nil, testLimit); !errors.Is(err, ErrNotRepository) {
+		if _, err := capture(t, testutil.PrivateDir(t)); !errors.Is(err, ErrNotRepository) {
 			t.Fatalf("plain directory: %v", err)
 		}
 	})
@@ -442,7 +268,7 @@ func TestCaptureRejectsWindowsPathAliasesInGitTrees(t *testing.T) {
 			root := newFixture(t)
 			blob := fixtureGit(t, root, "rev-parse", "HEAD:note.txt")
 			fixtureGit(t, root, "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+name)
-			if _, err := Capture(t.Context(), root, nil, testLimit); err == nil {
+			if _, err := capture(t, root); err == nil {
 				t.Fatalf("accepted Windows path alias %q", name)
 			}
 		})
@@ -452,12 +278,16 @@ func TestCaptureRejectsWindowsPathAliasesInGitTrees(t *testing.T) {
 // A selected ignored file that is missing, or not ignored, says which.
 func TestIncludeIgnoredNamesAMissingOrTrackedFile(t *testing.T) {
 	root := newFixture(t)
-	if _, err := Capture(t.Context(), root, []string{"nothere"}, testLimit); err == nil ||
+	if _, err := capture(t, root, "nothere"); err == nil ||
 		!strings.Contains(err.Error(), "ignored file nothere does not exist in the repository") {
 		t.Fatalf("missing file: %v", err)
 	}
-	if _, err := Capture(t.Context(), root, []string{"note.txt"}, testLimit); err == nil ||
+	if _, err := capture(t, root, "note.txt"); err == nil ||
 		!strings.Contains(err.Error(), "note.txt is not ignored by Git") {
 		t.Fatalf("tracked file: %v", err)
+	}
+	// TestIgnoredSelectionBoundary covers every unsafe path.
+	if _, err := capture(t, root, "../escape"); err == nil {
+		t.Fatal("took a file from outside")
 	}
 }

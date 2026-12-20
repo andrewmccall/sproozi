@@ -3,7 +3,6 @@
 package workspace
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,10 +14,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A stop's capture leaves out each working-tree entry Capture refuses for
-// its own content, lists it with why, and restores everything else; Capture
-// itself still fails on each.
-func TestCaptureStoppedLeavesOutRefusedEntries(t *testing.T) {
+// A stopped visit's snapshot leaves out each working-tree entry that is refused for
+// its own content, lists it with why, and keeps everything else. Any other fails on
+// each.
+func TestAStoppedVisitLeavesOutRefusedEntries(t *testing.T) {
 	root := newFixture(t)
 	outside := filepath.Join(testutil.PrivateDir(t), "secret")
 	writeFixture(t, filepath.Dir(outside), "secret", []byte("outside the root\n"), 0600)
@@ -50,17 +49,10 @@ func TestCaptureStoppedLeavesOutRefusedEntries(t *testing.T) {
 	writeFixture(t, root, "aux.txt", []byte("a Windows device name\n"), 0644)
 	writeFixture(t, root, "kept.txt", []byte("kept\n"), 0644)
 
-	if _, err := Capture(t.Context(), root, nil, testLimit); err == nil {
-		t.Fatal("Capture accepted the workspace")
+	if _, err := capture(t, root); err == nil {
+		t.Fatal("accepted the workspace")
 	}
-	data, err := CaptureStopped(t.Context(), root, []string{"ignored.dat", "gone.dat"}, testLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	omitted, err := Omitted(data, testLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
+	taken := prepared(t, root, Selection{Stopped: true, Ignored: []string{"ignored.dat", "gone.dat"}})
 	want := Omissions{Count: 7, Listed: []Omission{
 		{"aux.txt", reasonName},
 		{"binary.dat", reasonLink},
@@ -70,10 +62,10 @@ func TestCaptureStoppedLeavesOutRefusedEntries(t *testing.T) {
 		{"tracked/inner.txt", reasonInNested},
 		{"vendor-src", reasonNested},
 	}}
-	if !reflect.DeepEqual(omitted, want) {
-		t.Fatalf("omitted\n%+v\nwant\n%+v", omitted, want)
+	if !reflect.DeepEqual(taken.Omitted(), want) {
+		t.Fatalf("omitted\n%+v\nwant\n%+v", taken.Omitted(), want)
 	}
-	restored := restoredFiles(t, data)
+	restored := published(t, partsOf(t, taken))
 	assertFile(t, restored, "kept.txt", []byte("kept\n"))
 	assertFile(t, restored, "ignored.dat", []byte("private opt-in\n"))
 	for _, name := range []string{"aux.txt", "binary.dat", "leak", "link", "pipe", "tracked/inner.txt", "vendor-src"} {
@@ -89,7 +81,7 @@ func TestCaptureStoppedLeavesOutRefusedEntries(t *testing.T) {
 
 // The list is bounded: the first entries by path, each cut to a bound, and
 // a count of all of them.
-func TestCaptureStoppedBoundsItsList(t *testing.T) {
+func TestTheListOfWhatWasLeftOutIsBounded(t *testing.T) {
 	root := newFixture(t)
 	long := strings.Repeat("l", 250)
 	for i := range maxOmittedListed + 5 {
@@ -97,14 +89,7 @@ func TestCaptureStoppedBoundsItsList(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	data, err := CaptureStopped(t.Context(), root, nil, testLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	omitted, err := Omitted(data, testLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
+	omitted := prepared(t, root, Selection{Stopped: true}).Omitted()
 	if omitted.Count != maxOmittedListed+5 || len(omitted.Listed) != maxOmittedListed {
 		t.Fatalf("count %d, listed %d", omitted.Count, len(omitted.Listed))
 	}
@@ -113,25 +98,21 @@ func TestCaptureStoppedBoundsItsList(t *testing.T) {
 	}
 }
 
-// What is wrong with the whole capture still fails a stop's capture: a byte
-// limit, and a link in the index, which is Git's history rather than an entry
-// it can leave out.
-func TestCaptureStoppedStillFailsTheWholeCapture(t *testing.T) {
-	if _, err := CaptureStopped(t.Context(), newFixture(t), nil, 512); !errors.Is(err, ErrByteLimit) {
-		t.Fatalf("byte limit: %v", err)
-	}
+// A link in the index fails a stopped visit's snapshot too: it is Git's history
+// rather than an entry that can be left out.
+func TestALinkInTheIndexIsNotLeftOut(t *testing.T) {
 	root := newFixture(t)
 	if err := os.Symlink("note.txt", filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
 	fixtureGit(t, root, "add", "link")
-	if _, err := CaptureStopped(t.Context(), root, nil, testLimit); err == nil {
+	if _, err := Prepare(t.Context(), root, Selection{Stopped: true}, testLimit); err == nil {
 		t.Fatal("accepted a link in the index")
 	}
 }
 
-// Restore refuses a list over capture's bounds, as it is untrusted input.
-func TestRestoreRefusesAnUnboundedList(t *testing.T) {
+// A list over the bounds is refused, as it is untrusted input.
+func TestReadingRefusesAnUnboundedList(t *testing.T) {
 	for name, o := range map[string]*Omissions{
 		"no entries":        {Count: 0},
 		"more than counted": {Count: 1, Listed: []Omission{{"a", "r"}, {"b", "r"}}},

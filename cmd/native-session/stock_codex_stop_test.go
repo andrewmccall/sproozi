@@ -18,6 +18,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"golang.org/x/sys/unix"
 )
 
@@ -319,7 +320,7 @@ func TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete(t *testing.T) {
 			if err = harness.ValidateCodexContinuity(state, 8<<20); err != nil {
 				t.Fatal(err)
 			}
-			if err = harness.RestoreCodexState(next, state, 8<<20); err != nil {
+			if err = savedsession.WriteConversation(next, state); err != nil {
 				t.Fatal(err)
 			}
 			codexHome = next

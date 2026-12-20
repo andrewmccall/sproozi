@@ -2,7 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +16,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
-	"github.com/andrewmccall/sproozi/internal/workspace"
+	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 )
 
 const testLimit = int64(8 << 20)
@@ -52,15 +56,21 @@ func workspaceArtifact(t *testing.T) []byte {
 			t.Fatalf("git %v: %v: %s", args, err, out)
 		}
 	}
-	data, err := workspace.CaptureLocal(t.Context(), root, nil, testLimit)
+	data, err := checkpoint.CaptureLocal(t.Context(), root, nil, testLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return data
 }
 
-func initialMetadata(data []byte) checkpoint.Metadata {
-	return checkpoint.Metadata{Harness: harness.NativeCodex, SHA256: artifactDigest(data), Bytes: len(data)}
+func acknowledged(data []byte) checkpoint.Acknowledgement {
+	return checkpoint.Acknowledgement{Harness: harness.NativeCodex, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+}
+
+// prepareAs runs the helper's prepare command.
+func prepareAs(kind harness.NativeKind, data []byte, output io.Writer) error {
+	return run([]string{checkpoint.PrepareCommand, "--harness", string(kind), "--sha256", acknowledged(data).SHA256},
+		bytes.NewReader(data), output)
 }
 
 func receiptStage(t *testing.T) string {
@@ -74,8 +84,8 @@ func receiptStage(t *testing.T) string {
 
 func assertPrepared(t *testing.T, data []byte, output []byte) {
 	t.Helper()
-	var meta checkpoint.Metadata
-	if err := json.Unmarshal(output, &meta); err != nil || meta != initialMetadata(data) {
+	var meta checkpoint.Acknowledgement
+	if err := json.Unmarshal(output, &meta); err != nil || meta != acknowledged(data) {
 		t.Fatalf("acknowledgement %s: %v", output, err)
 	}
 	if stage := receiptStage(t); stage != stageRestored {
@@ -96,14 +106,13 @@ func TestPrepareRecordsRestoringBeforePublishing(t *testing.T) {
 	data := workspaceArtifact(t)
 	var during string
 	var output bytes.Buffer
-	err := restoreOnce(initialMetadata(data), "conflict", &output, func() error {
+	err := restoreOnce(acknowledged(data), &output, func() error {
 		during = receiptStage(t)
-		return publishWorkspace(t.Context(), "codex", data, testLimit)
+		return os.MkdirAll(filepath.Join(helperTarget, "workspace"), 0o700)
 	})
 	if err != nil || during != stageRestoring {
 		t.Fatalf("publish saw stage %q: %v", during, err)
 	}
-	assertPrepared(t, data, output.Bytes())
 	entries, err := os.ReadDir(helperDirectory)
 	if err != nil || len(entries) != 1 || entries[0].Name() != helperReceiptName {
 		t.Fatalf("helper directory holds %v: %v", entries, err)
@@ -116,7 +125,7 @@ func TestPrepareRecordsRestoringBeforePublishing(t *testing.T) {
 func TestPrepareRedoesARestoreInterruptedAfterPublishing(t *testing.T) {
 	privateHelper(t)
 	data := workspaceArtifact(t)
-	if err := writeReceipt(restoreReceipt{Stage: stageRestoring, Metadata: initialMetadata(data)}); err != nil {
+	if err := writeReceipt(restoreReceipt{Stage: stageRestoring, Metadata: acknowledged(data)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(helperTarget, "workspace"), 0700); err != nil {
@@ -129,7 +138,7 @@ func TestPrepareRedoesARestoreInterruptedAfterPublishing(t *testing.T) {
 		t.Fatal("finish allowed during an unfinished restore")
 	}
 	var output bytes.Buffer
-	if err := prepareWorkspace(t.Context(), harness.NativeCodex, data, testLimit, &output); err != nil {
+	if err := prepareAs(harness.NativeCodex, data, &output); err != nil {
 		t.Fatal(err)
 	}
 	assertPrepared(t, data, output.Bytes())
@@ -146,22 +155,22 @@ func TestPrepareRedoesARestoreInterruptedAfterPublishing(t *testing.T) {
 func TestPrepareCompletesARestoreInterruptedBeforePublishing(t *testing.T) {
 	privateHelper(t)
 	data := workspaceArtifact(t)
-	if err := writeReceipt(restoreReceipt{Stage: stageRestoring, Metadata: initialMetadata(data)}); err != nil {
+	if err := writeReceipt(restoreReceipt{Stage: stageRestoring, Metadata: acknowledged(data)}); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	if err := prepareWorkspace(t.Context(), harness.NativeCodex, data, testLimit, &output); err != nil {
+	if err := prepareAs(harness.NativeCodex, data, &output); err != nil {
 		t.Fatal(err)
 	}
 	assertPrepared(t, data, output.Bytes())
 	// An identical retry returns the same acknowledgement.
 	var again bytes.Buffer
-	if err := prepareWorkspace(t.Context(), harness.NativeCodex, data, testLimit, &again); err != nil ||
+	if err := prepareAs(harness.NativeCodex, data, &again); err != nil ||
 		!bytes.Equal(again.Bytes(), output.Bytes()) {
 		t.Fatalf("identical retry: %s %v", again.Bytes(), err)
 	}
 	// Another artifact conflicts, whatever the stage.
-	if err := prepareWorkspace(t.Context(), harness.NativeClaude, data, testLimit, &again); err == nil ||
+	if err := prepareAs(harness.NativeClaude, data, &again); err == nil ||
 		!strings.Contains(err.Error(), "conflicts") {
 		t.Fatalf("conflicting artifact: %v", err)
 	}
@@ -174,7 +183,7 @@ func TestPrepareRefusesATargetWithoutAReceipt(t *testing.T) {
 	if err := os.MkdirAll(helperTarget, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareWorkspace(t.Context(), harness.NativeCodex, data, testLimit, &bytes.Buffer{}); err == nil {
+	if err := prepareAs(harness.NativeCodex, data, &bytes.Buffer{}); err == nil {
 		t.Fatal("existing target adopted")
 	}
 	if _, ok, err := readReceipt(); ok || err != nil {
@@ -182,30 +191,78 @@ func TestPrepareRefusesATargetWithoutAReceipt(t *testing.T) {
 	}
 }
 
-// Capture needs an acknowledged restore; a receipt that is not one of ours
-// fails closed.
-func TestCaptureRequiresAnAcknowledgedRestore(t *testing.T) {
+// damage changes one byte of a saved session.
+func damage(data []byte) []byte {
+	data = bytes.Clone(data)
+	data[len(data)/2] ^= 1
+	return data
+}
+
+// A restore's failure has a code of its own: 1 is an earlier helper's, which can't
+// read what this release saves.
+func TestPrepareNamesItsFailure(t *testing.T) {
 	privateHelper(t)
-	c := command{kind: harness.NativeCodex, home: "/workspace/session/codex", repository: "/workspace/session/workspace",
-		thread: "01234567-89ab-cdef-0123-456789abcdef", limit: testLimit}
-	refused := func() bool {
-		err := c.capture(t.Context(), &bytes.Buffer{})
-		return err != nil && strings.Contains(err.Error(), "acknowledged restore")
+	data := workspaceArtifact(t)
+	args := []string{checkpoint.PrepareCommand, "--harness", "codex", "--sha256", acknowledged(data).SHA256}
+	err := run(args, bytes.NewReader(damage(data)), io.Discard)
+	if code := exitCode(args, err); code != checkpoint.ExitPrepareFailed {
+		t.Fatalf("exit code %d: %v", code, err)
 	}
-	if !refused() {
-		t.Fatal("capture ran without a restore")
+	if _, err = os.Lstat(helperTarget); !os.IsNotExist(err) {
+		t.Fatalf("published a damaged session: %v", err)
 	}
-	meta := checkpoint.Metadata{Harness: harness.NativeCodex, SHA256: strings.Repeat("0", 64), Bytes: 1}
-	if err := writeReceipt(restoreReceipt{Stage: stageRestoring, Metadata: meta}); err != nil {
+	if code := exitCode([]string{"finish"}, errors.New("failed")); code != 1 {
+		t.Fatalf("another command's exit code is %d", code)
+	}
+}
+
+// The helper captures only after its own acknowledged restore. A chat file that can't
+// be read to its end is left out of the next capture.
+func TestCapture(t *testing.T) {
+	privateHelper(t)
+	s := interrupted.New(t, harness.NativeCodex)
+	args := []string{checkpoint.CaptureCommand, "--harness", string(s.Kind), "--home", s.Home,
+		"--workspace", s.Workspace, "--thread", interrupted.Thread}
+	code := func(args []string, out io.Writer) int { return exitCode(args, run(args, nil, out)) }
+	refused := func(when string) {
+		t.Helper()
+		if code(args, io.Discard) != checkpoint.ExitCaptureFailed {
+			t.Fatalf("captured %s", when)
+		}
+	}
+	refused("without a restore")
+	ack := checkpoint.Acknowledgement{Harness: s.Kind, SHA256: strings.Repeat("0", 64)}
+	if err := writeReceipt(restoreReceipt{Stage: stageRestoring, Metadata: ack}); err != nil {
 		t.Fatal(err)
 	}
-	if !refused() {
-		t.Fatal("capture ran during a restore")
-	}
-	if err := os.WriteFile(filepath.Join(helperDirectory, helperReceiptName), []byte(`{"sha256":"x"}`), 0600); err != nil {
+	refused("during a restore")
+	if err := writeReceipt(restoreReceipt{Stage: stageRestored, Metadata: ack}); err != nil {
 		t.Fatal(err)
 	}
-	if err := finishAllowed(); err == nil {
-		t.Fatal("unreadable receipt accepted")
+	if got := code(append(args, "--proven"), io.Discard); got != checkpoint.ExitStateRefused {
+		t.Fatalf("a task's unended turn: exit code %d", got)
+	}
+	if err := os.RemoveAll(filepath.Join(s.Workspace, ".git", "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+	refused("a workspace without Git")
+	if err := os.WriteFile(filepath.Join(s.Workspace, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	name, err := filepath.Rel(s.Home, s.Journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = skip([]string{filepath.ToSlash(name)}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if got := code(args, &out); got != 0 {
+		t.Fatalf("exit code %d", got)
+	}
+	summary, err := checkpoint.Describe(out.Bytes(), testLimit)
+	if err != nil || summary.ThreadID != "" || summary.Unopened == nil || summary.LeftOut == nil {
+		t.Fatalf("saved %+v: %v", summary, err)
 	}
 }

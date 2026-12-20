@@ -12,23 +12,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/boundedio"
 )
 
-// CaptureLocal is Capture for a workspace on the user's own machine. It also
-// applies the effective core.excludesFile that the user's Git would apply, so
-// a file ignored only by the repository config, the global config or the
-// default global ignore file is not copied unless selectedIgnored names it.
-// Call it only in a trusted process that runs as the workspace owner.
-func CaptureLocal(ctx context.Context, root string, selectedIgnored []string, maxBytes int64) ([]byte, error) {
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return nil, err
-	}
-	excludes, err := userExcludesFile(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	return capture(ctx, root, selectedIgnored, excludes, "", maxBytes, nil)
-}
-
 // userExcludesFile resolves core.excludesFile as Git does for root: the
 // repository value wins over the global value, which wins over the XDG
 // default. It reads values with --no-includes and never runs Git inside the

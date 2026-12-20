@@ -1,16 +1,10 @@
 package workspace
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/andrewmccall/sproozi/internal/privatefs"
 )
 
 // Bounds of the list a stop's capture keeps of the entries it left out. The
@@ -56,9 +50,9 @@ type Omissions struct {
 }
 
 // refusal is a working-tree entry that capture refuses for its own content,
-// such as a symbolic link or a nested repository. Capture fails on it;
-// CaptureStopped leaves the entry out and records it. Every other error,
-// such as an unreadable root, a Git failure or a byte limit, fails both.
+// such as a symbolic link or a nested repository. A stopped visit's leaves the
+// entry out and records it. Every other error, such as an unreadable root, a Git
+// failure or a byte limit, fails any capture.
 type refusal struct {
 	path   string
 	reason string
@@ -86,77 +80,6 @@ func (o *Omissions) leaveOut(err error) error {
 		o.Listed = append(o.Listed, Omission{Path: strings.ToValidUTF8(p, "?"), Reason: r.reason})
 	}
 	return nil
-}
-
-// CaptureStopped is Capture for a stopped visit's workspace. Instead of
-// failing on a working-tree entry it refuses for its own content, it leaves
-// the entry out, so a restore lacks it, and records it in the archive, which
-// Omitted reads. Nothing Capture refuses is stored. Every other refusal,
-// including a byte or entry limit on the whole archive and anything in Git's
-// history or index, fails as Capture does.
-//
-// It copies Git's objects to the first of scratch with room for them, and fails
-// with ErrNoRoom when none has it. Without any it uses the system's temporary
-// directory.
-func CaptureStopped(ctx context.Context, root string, selectedIgnored []string, maxBytes int64, scratch ...string) ([]byte, error) {
-	if len(scratch) == 0 {
-		return capture(ctx, root, selectedIgnored, "", "", maxBytes, &Omissions{})
-	}
-	for {
-		dir, err := ScratchFor(root, maxBytes, scratch)
-		if err != nil {
-			return nil, err
-		}
-		data, err := capture(ctx, root, selectedIgnored, "", dir, maxBytes, &Omissions{})
-		if !outOfRoom(err) {
-			return data, err
-		}
-		// Something else filled it meanwhile: go on with the next.
-		if scratch = scratch[slices.Index(scratch, dir)+1:]; len(scratch) == 0 {
-			return nil, fmt.Errorf("%w: %w", ErrNoRoom, err)
-		}
-	}
-}
-
-// MeasureStopped is about how many bytes CaptureStopped would save. It copies no
-// Git objects, so it needs no room for them. It counts objects that a capture
-// leaves out because nothing refers to them, so it gives them apart from files,
-// the working files, which are exact.
-func MeasureStopped(ctx context.Context, root string, selectedIgnored []string, maxBytes int64) (objects, files int64, err error) {
-	if err := ValidateIgnoredPaths(selectedIgnored); err != nil {
-		return 0, 0, err
-	}
-	scratch, err := privatefs.TempDir("", scratchPrefix+"measure-")
-	if err != nil {
-		return 0, 0, err
-	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-	g, repo := gitRunner{home: scratch, limit: maxBytes}, filepath.Join(scratch, "repo")
-	if err = os.Mkdir(repo, 0o700); err != nil {
-		return 0, 0, err
-	}
-	if _, err = g.run(ctx, repo, "init", "--quiet", "--template="); err != nil {
-		return 0, 0, err
-	}
-	objects, err = copyGit(root, repo, maxBytes, false)
-	if err != nil {
-		return 0, 0, err
-	}
-	run := func(a ...string) ([]byte, error) {
-		return g.run(ctx, scratch, append([]string{"--git-dir=" + filepath.Join(repo, ".git"), "--work-tree=" + root}, a...)...)
-	}
-	_, _, files, err = captureWorkingFiles(run, root, selectedIgnored, maxBytes, &Omissions{})
-	return objects, files, err
-}
-
-// Omitted reads the entries a stop's capture left out of a validated
-// archive; it is empty for one that left nothing out.
-func Omitted(data []byte, maxBytes int64) (Omissions, error) {
-	m, _, _, err := decode(data, maxBytes)
-	if err != nil || m.Omitted == nil {
-		return Omissions{}, err
-	}
-	return *m.Omitted, nil
 }
 
 // validOmissions checks a manifest's list against the bounds capture keeps.

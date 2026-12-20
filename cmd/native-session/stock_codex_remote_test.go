@@ -30,6 +30,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/pki"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/gorilla/websocket"
 	"github.com/klauspost/compress/zstd"
 )
@@ -429,7 +430,7 @@ func codexRemoteServer(t *testing.T, v *codexVendor, store string, state *harnes
 		InstructionDigest: digest(),
 		SignInDirectory:   store, ClientConfig: &harness.NativeClientConfig{MCPGateway: controlServer(t).URL}}
 	if state != nil {
-		if err := harness.RestoreCodexState(codexHome, *state, 8<<20); err != nil {
+		if err := savedsession.WriteConversation(codexHome, state); err != nil {
 			t.Fatal(err)
 		}
 		c.ThreadID = state.ThreadID

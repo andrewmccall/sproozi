@@ -12,6 +12,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 )
 
 // stockBack is the step that takes back the last prompt.
@@ -113,7 +114,7 @@ func TestStockCodexDeadlineAfterGoingBack(t *testing.T) {
 		t.Fatalf("stop of the resumed visit: %+v", r)
 	}
 	kept := capture(t, v.s, homes[1], thread, harness.UnendedTurn(state.Interrupted()))
-	if err := kept.Restore(homes[2], workspace, 8<<20); err != nil {
+	if err := savedsession.WriteConversation(homes[2], kept); err != nil {
 		t.Fatal(err)
 	}
 	v = resumeStock(t, c, homes[2], thread)
@@ -291,7 +292,7 @@ func (c stockSession) movesTo(t *testing.T, v stockVisit, next string) string {
 	if turn, err := state.FinalTurn(8 << 20); err != nil || turn != r.TurnID {
 		t.Fatalf("captured turn %q, %v; the stop reported %q", turn, err, r.TurnID)
 	}
-	if err = state.Restore(next, workspace, 8<<20); err != nil {
+	if err = savedsession.WriteConversation(next, state); err != nil {
 		t.Fatal(err)
 	}
 	return r.ThreadID

@@ -16,7 +16,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/andrewmccall/sproozi/internal/workspace"
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
+	"github.com/klauspost/compress/zstd"
 )
 
 // Most tests need a session that has started, not a start of one: Owner.start
@@ -73,7 +74,7 @@ func retainedInput(t *testing.T) []byte {
 		if retained.tree, retained.err = treeFiles(template.repo); retained.err != nil {
 			return
 		}
-		retained.input, retained.err = workspace.Capture(context.Background(), template.repo, nil, testLimit)
+		retained.input, retained.err = checkpoint.CaptureLocal(context.Background(), template.repo, nil, testLimit)
 		retained.sum = sha256.Sum256(retained.input)
 	})
 	if retained.err != nil {
@@ -219,13 +220,18 @@ func TestRetainedInputIsWhatStartCaptures(t *testing.T) {
 	}
 }
 
-// archiveDifferences names the members of the tar archives a and b that
-// differ, leaving out the bundle, whose digest the manifest records.
+// archiveDifferences names the members of the saved sessions a and b that differ,
+// leaving out Git's pack, which need not be the same for the same objects.
 func archiveDifferences(t *testing.T, a, b []byte) []string {
 	t.Helper()
 	read := func(data []byte) map[string]string {
 		members := map[string]string{}
-		r := tar.NewReader(bytes.NewReader(data))
+		plain, err := zstd.NewReader(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer plain.Close()
+		r := tar.NewReader(plain)
 		for {
 			h, err := r.Next()
 			if err == io.EOF {
@@ -239,14 +245,14 @@ func archiveDifferences(t *testing.T, a, b []byte) []string {
 				t.Fatal(err)
 			}
 			switch h.Name {
-			case "repository.bundle":
+			case "workspace/repository.pack":
 				body = nil
-			case "manifest.json":
+			case "workspace/manifest.json":
 				var manifest map[string]any
 				if err = json.Unmarshal(body, &manifest); err != nil {
 					t.Fatal(err)
 				}
-				delete(manifest, "bundle")
+				delete(manifest, "pack")
 				if body, err = json.Marshal(manifest); err != nil {
 					t.Fatal(err)
 				}

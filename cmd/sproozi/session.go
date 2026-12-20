@@ -493,6 +493,9 @@ func (q *options) submitRemote(ctx context.Context) error {
 	}
 	client := target.Client
 	defer func() { _ = client.Close() }()
+	if target.Admits != nil {
+		return target.Admits
+	}
 	if q.operation == "" {
 		q.operation = uuid.NewString()
 	}

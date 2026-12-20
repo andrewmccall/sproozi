@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -12,6 +14,24 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 )
+
+// legacyVersion is what 0.3 wrote.
+const legacyVersion = 2
+
+type codexArtifact struct {
+	Version   int                `json:"version"`
+	Native    harness.CodexState `json:"native"`
+	Workspace []byte             `json:"workspace"`
+}
+
+type nativeArtifact struct {
+	Version   int                   `json:"version"`
+	Harness   harness.NativeKind    `json:"harness"`
+	Codex     *harness.CodexState   `json:"codex,omitempty"`
+	Claude    *harness.ClaudeState  `json:"claude,omitempty"`
+	Copilot   *harness.CopilotState `json:"copilot,omitempty"`
+	Workspace []byte                `json:"workspace"`
+}
 
 // maxLegacy is the most that a release before 0.4.0 could save.
 const maxLegacy = 256 << 20
@@ -66,6 +86,55 @@ func readLegacy(from io.Reader) (io.ReadCloser, error) {
 		_ = out.CloseWithError(err)
 	}()
 	return archive, nil
+}
+
+// state returns the artifact's one native state, refusing none, more than
+// one, or one of another kind than Harness.
+func (a nativeArtifact) state() (harness.ConversationState, error) {
+	var states []harness.ConversationState
+	if a.Codex != nil {
+		states = append(states, *a.Codex)
+	}
+	if a.Claude != nil {
+		states = append(states, *a.Claude)
+	}
+	if a.Copilot != nil {
+		states = append(states, *a.Copilot)
+	}
+	if len(states) != 1 || states[0].Kind() != a.Harness {
+		return nil, errors.New("checkpoint: inconsistent native harness state")
+	}
+	return states[0], nil
+}
+
+func decodeArtifact(data []byte) (nativeArtifact, error) {
+	var header struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return nativeArtifact{}, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var artifact nativeArtifact
+	switch header.Version {
+	case 1:
+		var old codexArtifact
+		if err := decoder.Decode(&old); err != nil {
+			return artifact, err
+		}
+		artifact = nativeArtifact{Version: legacyVersion, Harness: harness.NativeCodex, Codex: &old.Native, Workspace: old.Workspace}
+	case legacyVersion:
+		if err := decoder.Decode(&artifact); err != nil {
+			return artifact, err
+		}
+	default:
+		return artifact, errors.New("checkpoint: unsupported artifact version")
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return artifact, errors.New("checkpoint: trailing artifact data")
+	}
+	return artifact, nil
 }
 
 // openOf describes the conversation that was open.

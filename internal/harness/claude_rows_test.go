@@ -5,8 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // claudeInventedRows are rows no client writes, in every shape a later one
@@ -125,7 +123,7 @@ func TestClaudeDequeuedPromptIsNotCompleted(t *testing.T) {
 }
 
 // Straight after /clear the new conversation holds only the command, so it is
-// nothing to keep or restore.
+// nothing to keep.
 func TestClaudeClearedConversationHasNoMessage(t *testing.T) {
 	state := claudeEndedFixture(t, "interrupted-before-output")
 	rows := claudeInventedRows(state.ThreadID)
@@ -133,7 +131,7 @@ func TestClaudeClearedConversationHasNoMessage(t *testing.T) {
 	if _, err := ReadClaudeTurn(state, 1<<20); !errors.Is(err, ErrClaudeNoMessage) {
 		t.Fatal(err)
 	}
-	if err := RestoreClaudeState(testutil.PrivateDir(t), state.Workspace, state, 1<<20); err == nil {
-		t.Fatal("restored a conversation with no message")
+	if _, err := state.FinalTurn(1 << 20); err == nil {
+		t.Fatal("kept a conversation with no message")
 	}
 }

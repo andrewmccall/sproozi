@@ -172,6 +172,31 @@ func Publish(ctx context.Context, source Source, target string, maxBytes int64) 
 	return m.metadata(), os.Rename(repo, target)
 }
 
+func restoreDestination(target string) (string, string, error) {
+	target, err := filepath.Abs(target)
+	if err != nil {
+		return "", "", err
+	}
+	if _, err = os.Lstat(target); !os.IsNotExist(err) {
+		return "", "", errors.New("workspace: destination must not exist")
+	}
+	parent := filepath.Dir(target)
+	parentInfo, err := os.Lstat(parent)
+	if err != nil {
+		return "", "", err
+	}
+	if _, reparse, inspectErr := inspectFilesystemPath(parent, parentInfo); inspectErr != nil {
+		return "", "", inspectErr
+	} else if reparse {
+		return "", "", errors.New("workspace: restore parent must not be a reparse point")
+	}
+	canonical, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", "", err
+	}
+	return canonical, filepath.Join(canonical, filepath.Base(target)), nil
+}
+
 func (f workingFile) create(repo string, body io.Reader) error {
 	name := filepath.Join(repo, filepath.FromSlash(f.Path))
 	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {

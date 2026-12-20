@@ -18,7 +18,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
-	"github.com/andrewmccall/sproozi/internal/workspace"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -29,24 +29,20 @@ const (
 	fixtureRemote      = "remote"
 )
 
-// initialWorkspaces holds the workspace of each checkpoint, by the digest of the
-// workspace in it: many visits start from the same one, so it is made once.
+// initialWorkspaces holds the workspace of each checkpoint, by its digest: many
+// visits start from the same one, so it is made once.
 var initialWorkspaces sync.Map
 
 func initialWorkspace(t *testing.T, data []byte) []byte {
 	t.Helper()
-	held, _, err := checkpoint.Workspace(data, fixtureMax)
-	if err != nil {
-		t.Fatal(err)
-	}
 	build := sync.OnceValues(func() ([]byte, error) {
-		pair := filepath.Join(testutil.PrivateDir(t), "pair")
-		if _, err := checkpoint.Restore(t.Context(), data, pair, fixtureMax); err != nil {
+		repo, err := savedsession.Restore(t.Context(), data, filepath.Join(testutil.PrivateDir(t), "session"), fixtureMax)
+		if err != nil {
 			return nil, err
 		}
-		return workspace.Capture(t.Context(), filepath.Join(pair, "workspace"), nil, fixtureMax)
+		return checkpoint.CaptureLocal(t.Context(), repo, nil, fixtureMax)
 	})
-	found, _ := initialWorkspaces.LoadOrStore(sha256.Sum256(held), build)
+	found, _ := initialWorkspaces.LoadOrStore(sha256.Sum256(data), build)
 	artifact, err := found.(func() ([]byte, error))()
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +215,8 @@ func validIncarnation(i session.Incarnation) bool {
 	return idValid(i.ExecutionID) && i.ResourceUID != ""
 }
 
-func TestTurnlessFirstVisitStopsWithoutCheckpoint(t *testing.T) {
+// Its files are saved without a conversation.
+func TestTurnlessFirstVisitStopsWithoutConversation(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []harness.NativeKind{harness.NativeCodex, harness.NativeClaude} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -242,10 +239,10 @@ func TestTurnlessFirstVisitStopsWithoutCheckpoint(t *testing.T) {
 				t.Fatalf("turnless stop has no sealed receipt: %+v", stopped)
 			}
 			usage, ok := stopped.Receipt.Usage[string(api.CapabilityModelInference)]
-			if !stopped.ActualStopped || !ok || stopped.ThreadID != "" || stopped.Checkpoint != nil || stopped.CheckpointDigest != "" || stopped.Incarnation != i {
+			if !stopped.ActualStopped || !ok || stopped.ThreadID != "" || stopped.CheckpointDigest != e.meta.SHA256 || stopped.Incarnation != i {
 				t.Fatalf("turnless stop: %+v", stopped)
 			}
-			if usage.Units != 0 || e.captureArgs != nil || e.finishes != 1 {
+			if usage.Units != 0 || slices.Contains(e.captureArgs, "--thread") || e.finishes != 1 {
 				t.Fatalf("turnless stop usage %+v, capture %v, finishes %d", usage, e.captureArgs, e.finishes)
 			}
 			var pod corev1.Pod

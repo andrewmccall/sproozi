@@ -1,10 +1,13 @@
 package home
 
 import (
+	"archive/tar"
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -33,25 +37,75 @@ func (m damagedMachine) sole(t *testing.T, kind string) string {
 	return m.file("sessions", m.last(t, m.id)+".checkpoint")
 }
 
+// editSummary changes the first entry of a saved session, which describes it.
+func editSummary(t *testing.T, data []byte, change func([]byte) []byte) []byte {
+	t.Helper()
+	z, err := zstd.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	from := tar.NewReader(z)
+	header, err := from.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := io.ReadAll(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary = change(summary)
+	header.Size = int64(len(summary))
+	var out bytes.Buffer
+	w, err := zstd.NewWriter(&out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := tar.NewWriter(w)
+	if err = to.WriteHeader(header); err == nil {
+		_, err = to.Write(summary)
+	}
+	for err == nil {
+		if header, err = from.Next(); err == nil {
+			if err = to.WriteHeader(header); err == nil {
+				_, err = io.Copy(to, from)
+			}
+		}
+	}
+	if !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	if err = errors.Join(to.Close(), w.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
 // edit changes a field of the JSON in the session's file. A checkpoint that another
 // release wrote is whole, so it has the name that its digest gives it.
 func (m damagedMachine) edit(t *testing.T, path, field string, value any) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
-	fields := map[string]json.RawMessage{}
-	if err == nil {
-		err = json.Unmarshal(data, &fields)
-	}
-	if err == nil {
-		fields[field], err = json.Marshal(value)
-	}
-	if err == nil {
-		data, err = json.Marshal(fields)
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.HasSuffix(path, ".checkpoint") {
+	change := func(data []byte) []byte {
+		fields := map[string]json.RawMessage{}
+		if err = json.Unmarshal(data, &fields); err == nil {
+			fields[field], err = json.Marshal(value)
+		}
+		if err == nil {
+			data, err = json.Marshal(fields)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if !strings.HasSuffix(path, ".checkpoint") {
+		data = change(data)
+	} else {
+		data = editSummary(t, data, change)
 		r, err := m.readCatalog(m.id)
 		if err != nil {
 			t.Fatal(err)

@@ -27,6 +27,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/privatefs/privatefstest"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/google/uuid"
 )
 
@@ -333,10 +334,10 @@ func buildTemplate() error {
 		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"task-turn"}}` + "\n" +
 		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"task-turn","last_agent_message":"` + testResult + `"}}` + "\n"
 	state := harness.CodexState{ThreadID: testThread, Path: "sessions/2026/10/12/rollout-2026-10-12T12-00-00-" + testThread + ".jsonl", Rollout: []byte(rollout)}
-	if err = harness.RestoreCodexState(home, state, testLimit); err != nil {
+	if err = testutil.WriteUnder(home, state.Path, state.Rollout); err != nil {
 		return err
 	}
-	template.data, template.meta, err = checkpoint.CaptureStopped(context.Background(), harness.NativeCodex, home, repo, testThread, nil, testLimit)
+	template.data, template.meta, err = savedsession.Capture(context.Background(), harness.NativeCodex, home, repo, testThread, nil, testLimit)
 	template.repo = repo
 	return err
 }

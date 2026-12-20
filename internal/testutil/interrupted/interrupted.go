@@ -4,6 +4,7 @@
 package interrupted
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -20,7 +21,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
-	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 const (
@@ -94,10 +94,9 @@ type Sandbox struct {
 	// repeated one finds the same.
 	mu       sync.Mutex
 	captures map[string]captured
-	// Older: the helper predates the interrupted and files-only captures.
+	// Older: the helper is an earlier release's, which saves only a conversation
+	// whose last turn ended.
 	Older bool
-	// NoSpace: no capture has room for its copy of Git's objects.
-	NoSpace bool
 	// Operations are the captures asked for.
 	Operations []string
 }
@@ -132,8 +131,7 @@ func New(t *testing.T, kind harness.NativeKind) *Sandbox {
 	s.path, s.completed, s.cut = path, first, second
 	s.Rewrite(t, first)
 	start, _ := starts.LoadOrStore(kind, sync.OnceValues(func() ([]byte, error) {
-		data, _, err := checkpoint.CaptureStopped(t.Context(), kind, s.Home, s.Workspace, Thread, nil, maxBytes)
-		return data, err
+		return s.save(t.Context(), checkpoint.Selection{Thread: Thread, Proven: true})
 	}))
 	data, err := start.(func() ([]byte, error))()
 	if err != nil {
@@ -230,44 +228,44 @@ func (s *Sandbox) capture(ctx context.Context, args []string) ([]byte, error) {
 		}
 		return ""
 	}
-	switch {
-	case s.NoSpace:
-		return nil, checkpoint.RefuseState(workspace.ErrNoRoom)
-	case args[0] == "capture-stopped":
-	case s.Older:
-		return nil, ErrOlder
-	case args[0] == "capture-files":
-		return checkpoint.CaptureFiles(ctx, s.Workspace, nil, maxBytes)
-	case flag("--unended-turn") == "":
-		return nil, errors.New("no unended turn named")
+	switch args[0] {
+	case checkpoint.CaptureCommand:
+		if s.Older {
+			return nil, ErrOlder
+		}
+		return s.save(ctx, checkpoint.Selection{Thread: flag("--thread"), Proven: slices.Contains(args, "--proven")})
+	case "capture-stopped":
+		if !s.Older {
+			return nil, errors.New("a current helper has no such command")
+		}
+		return s.save(ctx, checkpoint.Selection{Thread: flag("--thread"), Proven: true})
 	}
-	data, _, err := checkpoint.CaptureInterrupted(ctx, s.Kind, s.Home, s.Workspace, flag("--thread"),
-		harness.UnendedTurn(flag("--unended-turn")), nil, maxBytes)
-	return data, err
+	return nil, fmt.Errorf("unexpected capture command %q", args[0])
 }
 
-// CheckFile checks that a captured workspace holds want in File.
-func CheckFile(t *testing.T, files []byte, want string) {
+// save captures the sandbox as it is.
+func (s *Sandbox) save(ctx context.Context, take checkpoint.Selection) ([]byte, error) {
+	take.Harness, take.Home, take.Workspace = s.Kind, s.Home, s.Workspace
+	var out bytes.Buffer
+	_, err := checkpoint.Capture(ctx, &out, take, maxBytes)
+	return out.Bytes(), err
+}
+
+// CheckFile checks that a saved session holds want in File.
+func CheckFile(t *testing.T, data []byte, want string) {
 	t.Helper()
-	if got := text(t, files); got != want {
+	if got := text(t, data); got != want {
 		t.Fatalf("%s = %q, want %q", File, got, want)
 	}
 }
 
-// CheckCheckpoint checks a checkpoint's changed file, its last completed
-// answer and whether it records an interrupted turn.
+// CheckCheckpoint checks a checkpoint's conversation, its changed file and whether
+// it records an interrupted turn.
 func CheckCheckpoint(t *testing.T, data []byte, file string, unfinished bool) {
 	t.Helper()
 	meta, err := checkpoint.Inspect(data, maxBytes)
 	if err != nil || meta.ThreadID != Thread || meta.Interrupted != unfinished {
 		t.Fatalf("checkpoint %+v, want thread %s, interrupted %v: %v", meta, Thread, unfinished, err)
 	}
-	if text, _, err := checkpoint.FinalText(data, maxBytes); err != nil || text != Answer {
-		t.Fatalf("final text %q, want the completed turn's %q: %v", text, Answer, err)
-	}
-	files, _, err := checkpoint.Workspace(data, maxBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	CheckFile(t, files, file)
+	CheckFile(t, data, file)
 }

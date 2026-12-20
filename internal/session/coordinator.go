@@ -67,7 +67,10 @@ func (c *Coordinator) Create(first Launch, input []byte, session string) (Record
 	if first.CheckpointDigest == "" {
 		r.Workspace, err = c.retainWorkspace(first.ExecutionID, input)
 	} else {
-		r.Checkpoint, err = c.commitCheckpoint(first.ExecutionID, input, first.Harness, first.ThreadID, first.CheckpointDigest)
+		r.Checkpoint, err = c.commitCheckpoint(first.ExecutionID, input, first.Harness, first.CheckpointDigest)
+		if err == nil && r.Checkpoint.Metadata.ThreadID != first.ThreadID {
+			err = errors.New("session: the launch names another conversation than its checkpoint")
+		}
 	}
 	if err != nil {
 		return Record{}, err
@@ -170,6 +173,9 @@ func (c *Coordinator) Move(ctx context.Context, id, operationID, destination str
 	planned.Operations = append(slices.Clone(r.Operations), Operation{ID: operationID, Destination: destination, Launch: &launch})
 	if roomToStart(planned) != nil {
 		return r, errMoveRoom
+	}
+	if err = c.admitStart(ctx, destination); err != nil {
+		return r, err
 	}
 	if err = c.refuseDialog(ctx, r); err != nil {
 		return r, err
@@ -450,13 +456,13 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 		}
 		// A harness that exited on its own may leave no new checkpoint; the
 		// previous one, or the retained workspace, stays the session's state.
-		if len(stopped.Checkpoint) == 0 && stopped.Exit == nil && (r.hasCheckpoint() || stoppedThread(stopped) != "") {
+		if len(stopped.Checkpoint) == 0 && stopped.Exit == nil && (r.hasCheckpoint() || stopped.ThreadID != "") {
 			return r, errors.New("session: graceful stop returned no checkpoint")
 		}
 		if stopped.Exit != nil && len(stopped.Exit.Output) > ExitOutputMax {
 			return r, errors.New("session: harness exit report exceeds its bound")
 		}
-		thread, cp, err := c.commitStopped(r, stopped)
+		cp, err := c.commitStopped(r, stopped)
 		if err != nil {
 			return r, err
 		}
@@ -466,12 +472,7 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 		}
 		r.Visits = append(r.Visits, Visit{Launch: source.Launch, Incarnation: source.Incarnation, Receipt: stopped.Receipt, ActualStopped: true, CheckpointDigest: cp.Metadata.SHA256, Exit: stopped.Exit})
 		r.Remaining = remaining
-		r.ThreadID, r.Checkpoint = thread, cp
-		if len(stopped.Workspace) != 0 && !r.hasCheckpoint() {
-			if r.Workspace, err = c.retainWorkspace(r.ID, stopped.Workspace); err != nil {
-				return r, err
-			}
-		}
+		r.ThreadID, r.Checkpoint = cp.Metadata.ThreadID, cp
 		r.Active = nil
 		op.Stage = stagePrepare
 		if err = c.commit(&r, evStopped); err != nil {
@@ -481,19 +482,17 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 	return r, nil
 }
 
-// commitStopped commits a stop's checkpoint and the native thread it holds,
-// which the next visit resumes. The checkpoint must be of the thread the stop
-// reported. A stop without a checkpoint keeps the previous one.
-func (c *Coordinator) commitStopped(r Record, s Stopped) (string, Checkpoint, error) {
+// commitStopped commits a stop's checkpoint, which names the conversation that the
+// next visit opens, if any. A stop without a checkpoint keeps the previous one.
+func (c *Coordinator) commitStopped(r Record, s Stopped) (Checkpoint, error) {
 	if len(s.Checkpoint) == 0 {
-		return r.ThreadID, r.Checkpoint, nil
+		return r.Checkpoint, nil
 	}
-	thread := stoppedThread(s)
-	if !validUUID(thread) {
-		return "", Checkpoint{}, errors.New("session: stopped visit names no native thread")
+	cp, err := c.commitCheckpoint(r.ID, s.Checkpoint, r.Harness, s.CheckpointDigest)
+	if err == nil && s.ThreadID != "" && cp.Metadata.ThreadID != s.ThreadID {
+		err = errors.New("session: the stopped visit names another conversation than its checkpoint")
 	}
-	cp, err := c.commitCheckpoint(r.ID, s.Checkpoint, r.Harness, thread, s.CheckpointDigest)
-	return thread, cp, err
+	return cp, err
 }
 
 // nextLaunch is the launch of move op's destination visit, continuing r.
@@ -501,22 +500,14 @@ func nextLaunch(r Record, op Operation) Launch {
 	return Launch{Harness: r.Harness, ExecutionID: r.ID, OperationID: op.ID, AllocationID: uuid.NewString(), Epoch: r.Epoch + 1, Placement: op.Destination, ThreadID: r.ThreadID, InstructionDigest: r.InstructionDigest, IncludeIgnored: append([]string(nil), r.IncludeIgnored...), HarnessArgs: append([]string(nil), r.HarnessArgs...), Login: r.Login, RemoteName: r.RemoteName, Deadline: r.Deadline, Allowances: cloneAllowances(r.Remaining), CheckpointDigest: r.Checkpoint.Metadata.SHA256}
 }
 
-// dropRemoteName launches a visit without remote control at an executor from
-// before 0.4.0, which refuses a launch that names it. The session keeps its
-// name, so its next visit elsewhere can have remote control again.
-func (c *Coordinator) dropRemoteName(ctx context.Context, l *Launch) error {
-	p, _ := c.placement(l.Placement)
-	executor, ok := p.(interface {
-		TakesRemoteNames(ctx context.Context) (bool, error)
-	})
-	if !ok || l.RemoteName == "" {
-		return nil
+// admitStart has a placement refuse a start that it can never prepare, before
+// anything is stopped or recorded for it.
+func (c *Coordinator) admitStart(ctx context.Context, placement string) error {
+	p, _ := c.placement(placement)
+	if a, ok := p.(StartAdmitter); ok {
+		return a.AdmitStart(ctx)
 	}
-	takes, err := executor.TakesRemoteNames(ctx)
-	if err == nil && !takes {
-		l.RemoteName = ""
-	}
-	return err
+	return nil
 }
 
 func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index int) (Record, error) {
@@ -543,7 +534,7 @@ func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index in
 			// Without a kept conversation the visit starts again from the
 			// retained workspace, with no thread or checkpoint.
 			launch := nextLaunch(r, *op)
-			if err := c.dropRemoteName(ctx, &launch); err != nil {
+			if err := c.admitStart(ctx, op.Destination); err != nil {
 				return r, err
 			}
 			digest, err := c.retainProfile(r.ID)

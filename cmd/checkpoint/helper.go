@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +19,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/reaper"
-	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 const helperReceiptName = "restore.json"
@@ -45,8 +42,8 @@ const (
 // restoreReceipt is the helper's private record of the one artifact it
 // restores. It cannot be supplied by the native worker or the checkpoint.
 type restoreReceipt struct {
-	Stage    string              `json:"stage"`
-	Metadata checkpoint.Metadata `json:"metadata"`
+	Stage    string                     `json:"stage"`
+	Metadata checkpoint.Acknowledgement `json:"metadata"`
 }
 
 // readReceipt reads the receipt; ok is false when there is none.
@@ -75,6 +72,30 @@ func writeReceipt(r restoreReceipt) error {
 		return err
 	}
 	return privatefs.Replace(helperDirectory, helperReceiptName, data)
+}
+
+// The chat files that could not be read to their end, which the next capture leaves
+// out.
+const skippedName = "skipped.json"
+
+func skipped() ([]string, error) {
+	var paths []string
+	data, err := privatefs.ReadFile(filepath.Join(helperDirectory, skippedName), 64<<10)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &paths)
+	}
+	return paths, err
+}
+
+func skip(paths []string) error {
+	data, err := json.Marshal(paths)
+	if err != nil {
+		return err
+	}
+	return privatefs.Replace(helperDirectory, skippedName, data)
 }
 
 // requireRestored refuses capture before an acknowledged restore.
@@ -209,17 +230,12 @@ func finish() error {
 	return nil
 }
 
-// prepare retains an exact restore acknowledgement in the helper's private
-// filesystem. It cannot be supplied by the native worker or the checkpoint.
-func prepare(ctx context.Context, data []byte, maxBytes int64, output io.Writer) error {
-	meta, err := checkpoint.Inspect(data, maxBytes)
-	if err != nil {
-		return err
-	}
-	return restoreOnce(meta, "checkpoint helper restore intent conflicts", output, func() error {
-		_, err := checkpoint.Restore(ctx, data, helperTarget, maxBytes)
-		return err
-	})
+// prepare restores the saved session with that digest and retains an exact
+// acknowledgement in the helper's private filesystem. It cannot be supplied by the
+// native worker or the checkpoint.
+func prepare(ctx context.Context, from *checkpoint.Reader, kind harness.NativeKind, digest string, output io.Writer) error {
+	ack := checkpoint.Acknowledgement{Harness: kind, ThreadID: from.Summary.ThreadID, SHA256: digest}
+	return restoreOnce(ack, output, func() error { return from.Restore(ctx, kind, helperTarget, digest) })
 }
 
 // restoreOnce publishes the pair for meta through publish at most once per
@@ -229,13 +245,13 @@ func prepare(ctx context.Context, data []byte, maxBytes int64, output io.Writer)
 // the agent stays inert until prepare succeeds, so whatever is at the target
 // is that restore's own unfinished work. A target with no receipt was not
 // published by this helper and is refused.
-func restoreOnce(meta checkpoint.Metadata, conflict string, output io.Writer, publish func() error) error {
+func restoreOnce(meta checkpoint.Acknowledgement, output io.Writer, publish func() error) error {
 	r, ok, err := readReceipt()
 	if err != nil {
 		return err
 	}
 	if ok && r.Metadata != meta {
-		return errors.New(conflict)
+		return errors.New("checkpoint helper restore intent conflicts")
 	}
 	switch {
 	case ok && r.Stage == stageRestored:
@@ -268,7 +284,7 @@ func restoreOnce(meta checkpoint.Metadata, conflict string, output io.Writer, pu
 }
 
 // writeMetadata writes the restore acknowledgement the placement reads.
-func writeMetadata(meta checkpoint.Metadata, output io.Writer) error {
+func writeMetadata(meta checkpoint.Acknowledgement, output io.Writer) error {
 	document, err := json.Marshal(meta)
 	if err != nil {
 		return err
@@ -306,47 +322,4 @@ func validateRestoredPair(kind harness.NativeKind) error {
 		}
 	}
 	return nil
-}
-
-func artifactDigest(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
-func prepareWorkspace(ctx context.Context, kind harness.NativeKind,
-	data []byte, maxBytes int64, output io.Writer) error {
-	if len(data) == 0 || int64(len(data)) > maxBytes {
-		return errors.New("initial workspace exceeds checkpoint limit")
-	}
-	directory, err := harness.NativeDirectory(kind)
-	if err != nil {
-		return err
-	}
-	meta := checkpoint.Metadata{Harness: kind, SHA256: artifactDigest(data), Bytes: len(data)}
-	return restoreOnce(meta, "checkpoint helper initial workspace conflicts", output, func() error {
-		return publishWorkspace(ctx, directory, data, maxBytes)
-	})
-}
-
-// publishWorkspace stages the workspace beside an empty native home and
-// publishes both together at the absent target.
-func publishWorkspace(ctx context.Context, directory string, data []byte, maxBytes int64) error {
-	staging, err := os.MkdirTemp(filepath.Dir(helperTarget), ".initial-session-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(staging) }()
-	if err = os.Chmod(staging, 0700); err != nil {
-		return err
-	}
-	if err = workspace.Restore(ctx, data, filepath.Join(staging, "workspace"), maxBytes); err != nil {
-		return err
-	}
-	if err = os.Mkdir(filepath.Join(staging, directory), 0700); err != nil {
-		return err
-	}
-	if err = os.Chmod(filepath.Join(staging, directory), 0700); err != nil {
-		return err
-	}
-	return os.Rename(staging, helperTarget)
 }

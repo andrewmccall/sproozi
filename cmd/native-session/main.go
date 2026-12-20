@@ -625,6 +625,9 @@ func (s *server) status() response {
 			r.Waiting = s.waitingFor()
 		}
 	}
+	if id == "" && p == phaseActive {
+		r.Turnless = true
+	}
 	adapter, err := adapterFor(kind)
 	if err == nil && adapter.completion != nil {
 		r.Completion = adapter.completion(s)

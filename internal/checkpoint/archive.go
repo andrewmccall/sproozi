@@ -1,3 +1,6 @@
+// Package checkpoint saves a stopped session: its unfinished Git workspace and every
+// conversation of its agent. Authority and launch configuration are supplied
+// independently by each placement.
 package checkpoint
 
 import (
@@ -5,14 +8,18 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,10 +35,10 @@ import (
 // its path below the agent's home. It is written and read in one pass, so neither
 // needs more memory for a large session (ADR 0103).
 const (
-	archiveVersion = 3
-	summaryEntry   = "sproozi.json"
-	workspaceDir   = "workspace/"
-	chatsDir       = "chats/"
+	FormatVersion = 3
+	summaryEntry  = "sproozi.json"
+	workspaceDir  = "workspace/"
+	chatsDir      = "chats/"
 	// archiveWindow is how far back the compression finds a repeat, such as a
 	// picture sent twice. It is most of the memory both directions need.
 	archiveWindow = 8 << 20
@@ -72,9 +79,10 @@ type Open struct {
 	// FinalText is a task's answer, cut at 32 KiB.
 	FinalText    string `json:"finalText,omitempty"`
 	FinalTextCut bool   `json:"finalTextCut,omitempty"`
-	// Damaged is the path of the conversation that was open when it can't be
-	// read. Its file is saved as it is.
-	Damaged string `json:"damaged,omitempty"`
+	// Unopened is the conversation that was open, when it can't be opened again.
+	// Its file is saved as it is unless LeftOut names it too, and Path is empty
+	// when the agent deleted it.
+	Unopened *LeftOutFile `json:"unopened,omitempty"`
 }
 
 // Contents is what Write saves.
@@ -86,6 +94,8 @@ type Contents struct {
 	Open Open
 	// Skip names chat files that an earlier try could not read to the end.
 	Skip []string
+	// unreadable: the conversation to open can't be read.
+	unreadable bool
 	// chats are used instead of Home's.
 	chats []chatFile
 }
@@ -107,7 +117,7 @@ func Write(ctx context.Context, w io.Writer, c Contents, maxBytes int64) (Summar
 }
 
 func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Summary, error) {
-	s := Summary{Version: archiveVersion, Harness: c.Harness, Open: c.Open, Workspace: c.Workspace.Metadata()}
+	s := Summary{Version: FormatVersion, Harness: c.Harness, Open: c.Open, Workspace: c.Workspace.Metadata()}
 	if o := c.Workspace.Omitted(); o.Count > 0 {
 		s.Omitted = &o
 	}
@@ -132,13 +142,13 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 		files = choose(files, h.Chats, c.Open.ThreadID, room, left)
 	}
 	s.Bytes = c.Workspace.Size()
-	opens := false
 	for _, f := range files {
 		s.Bytes += f.size
-		opens = opens || f.chat == s.ThreadID
 	}
-	if !opens {
-		s.ThreadID, s.TurnID, s.Interrupted = "", "", false
+	if s.ThreadID != "" {
+		if i := slices.IndexFunc(files, func(f chatFile) bool { return f.chat == s.ThreadID }); i < 0 || c.unreadable {
+			s.Open = Open{Unopened: unopened(s.ThreadID, files, left)}
+		}
 	}
 	if left.Count > 0 {
 		s.LeftOut = left
@@ -214,7 +224,30 @@ type Reader struct {
 	left    int64
 	max     int64
 	close   func()
+	// from is the stored file, as far as it was read.
+	from *digested
 }
+
+// digested counts and digests what is read of a stored file.
+type digested struct {
+	*bufio.Reader
+	sum  hash.Hash
+	size int64
+}
+
+func newDigested(from io.Reader) *digested {
+	d := &digested{sum: sha256.New()}
+	d.Reader = bufio.NewReader(io.TeeReader(from, d))
+	return d
+}
+
+func (d *digested) Write(data []byte) (int, error) {
+	d.size += int64(len(data))
+	return d.sum.Write(data)
+}
+
+// errArtifactTooLarge is a state whose artifact is larger than the limit.
+var errArtifactTooLarge = fmt.Errorf("checkpoint: artifact exceeds byte limit: %w", harness.ErrStateTooLarge)
 
 var errInvalid = errors.New("checkpoint: invalid saved session")
 
@@ -225,29 +258,29 @@ func invalid(format string, args ...any) error {
 // NewReader reads the summary of a saved session that unpacks to at most maxBytes.
 // It also reads what releases before 0.4.0 saved.
 func NewReader(from io.Reader, maxBytes int64) (*Reader, error) {
-	buffered := bufio.NewReader(from)
-	old, err := isLegacy(buffered)
+	file := newDigested(from)
+	old, err := isLegacy(file.Reader)
 	if err != nil {
 		return nil, err
 	}
 	if old {
-		pipe, err := readLegacy(buffered)
+		pipe, err := readLegacy(file)
 		if err != nil {
 			return nil, err
 		}
-		return newReader(pipe, func() { _ = pipe.Close() }, maxBytes)
+		return newReader(pipe, func() { _ = pipe.Close() }, file, maxBytes)
 	}
-	z, err := zstd.NewReader(buffered, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true),
+	z, err := zstd.NewReader(file, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true),
 		zstd.WithDecoderMaxWindow(archiveWindow))
 	if err != nil {
 		return nil, err
 	}
-	return newReader(z, z.Close, maxBytes)
+	return newReader(z, z.Close, file, maxBytes)
 }
 
-// newReader reads the tar stream, and ends it with close.
-func newReader(stream io.Reader, end func(), maxBytes int64) (*Reader, error) {
-	r := &Reader{max: maxBytes, close: end, raw: &bounded{from: stream, left: 2 * maxSummary}}
+// newReader reads the tar stream of a stored file, and ends it with end.
+func newReader(stream io.Reader, end func(), file *digested, maxBytes int64) (*Reader, error) {
+	r := &Reader{max: maxBytes, close: end, from: file, raw: &bounded{from: stream, left: 2 * maxSummary}}
 	r.tar = tar.NewReader(r.raw)
 	if err := r.readSummary(); err != nil {
 		r.Close()
@@ -280,7 +313,7 @@ func (r *Reader) readSummary() error {
 	if err = json.Unmarshal(data, &version); err != nil {
 		return invalid("%w", err)
 	}
-	if version.Version != archiveVersion {
+	if version.Version != FormatVersion {
 		return invalid("version %d is not supported; a newer Sproozi may read it", version.Version)
 	}
 	s := &r.Summary
@@ -295,7 +328,8 @@ func (r *Reader) readSummary() error {
 		r.chats = h.Chats
 	}
 	if s.Bytes <= 0 || s.ThreadID != "" && (s.Harness == "" || !chatUUID.MatchString(s.ThreadID)) ||
-		len(s.FinalText) > maxFinalText || s.LeftOut != nil && len(s.LeftOut.Listed) > maxLeftOut {
+		len(s.FinalText) > maxFinalText || s.LeftOut != nil && len(s.LeftOut.Listed) > maxLeftOut ||
+		s.Unopened != nil && s.ThreadID != "" {
 		return invalid("its summary is inconsistent")
 	}
 	if s.Bytes > r.max {
@@ -331,14 +365,14 @@ func (r *Reader) next() (string, *tar.Header, io.Reader, error) {
 // Check reads the rest without writing it, and reports anything that Restore would
 // refuse, except for Git's objects.
 func (r *Reader) Check() error {
-	if _, err := workspace.Check(r.workspace); err != nil {
+	if _, err := workspace.Check(r.Workspace); err != nil {
 		return err
 	}
 	return r.eachChat(func(string, time.Time, io.Reader) error { return nil })
 }
 
-// workspace is the source of the workspace's parts.
-func (r *Reader) workspace() (string, int64, io.Reader, error) {
+// Workspace is the source of the workspace's parts.
+func (r *Reader) Workspace() (string, int64, io.Reader, error) {
 	name, h, body, err := r.next()
 	if err != nil {
 		return "", 0, nil, err
@@ -383,13 +417,24 @@ func (r *Reader) eachChat(write func(name string, written time.Time, body io.Rea
 	if n, err := io.Copy(io.Discard, r.raw); err != nil || n != 0 {
 		return invalid("data follows its end: %v", err)
 	}
+	if _, err := io.Copy(io.Discard, r.from); err != nil {
+		return invalid("%w", err)
+	}
 	return nil
+}
+
+// Metadata describes the stored file, once Check or Restore has read all of it.
+func (r *Reader) Metadata() Metadata {
+	s := r.Summary
+	return Metadata{Harness: s.Harness, ThreadID: s.ThreadID, TurnID: s.TurnID, Interrupted: s.Interrupted,
+		SHA256: hex.EncodeToString(r.from.sum.Sum(nil)), Bytes: int(r.from.size), Unpacked: s.Bytes, Workspace: s.Workspace}
 }
 
 // Restore publishes the workspace and the chat files for harness kind below
 // target, which must not exist and whose parent only the caller writes to. It
-// appears only once it is complete. The caller bounds Git's time and memory.
-func (r *Reader) Restore(ctx context.Context, kind harness.NativeKind, target string) error {
+// appears only once it is complete and the stored file had that digest, unless
+// digest is empty. The caller bounds Git's time and memory.
+func (r *Reader) Restore(ctx context.Context, kind harness.NativeKind, target, digest string) error {
 	if r.Summary.Harness != "" && r.Summary.Harness != kind {
 		return invalid("it is a session of another agent")
 	}
@@ -402,7 +447,7 @@ func (r *Reader) Restore(ctx context.Context, kind harness.NativeKind, target st
 		return err
 	}
 	defer func() { _ = os.RemoveAll(staging) }()
-	if _, err = workspace.Publish(ctx, r.workspace, filepath.Join(staging, "workspace"), r.max); err != nil {
+	if _, err = workspace.Publish(ctx, r.Workspace, filepath.Join(staging, "workspace"), r.max); err != nil {
 		return err
 	}
 	if err = os.Mkdir(filepath.Join(staging, directory), 0o700); err != nil {
@@ -420,6 +465,9 @@ func (r *Reader) Restore(ctx context.Context, kind harness.NativeKind, target st
 		return restoreChat(home, name, written, body)
 	}); err != nil {
 		return err
+	}
+	if digest != "" && r.Metadata().SHA256 != digest {
+		return invalid("its digest is another one")
 	}
 	if _, err = os.Lstat(target); !os.IsNotExist(err) {
 		return errors.New("checkpoint: destination appeared during restore")

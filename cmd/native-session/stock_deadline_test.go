@@ -13,6 +13,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 )
 
 // answerCodex streams part of an answer that never ends, or a tool call.
@@ -109,7 +110,7 @@ func TestStockClientsAreSavedAtTheirDeadline(t *testing.T) {
 				if kept.Interrupted() != state.Interrupted() {
 					t.Fatalf("kept turn %q as interrupted, want %q", kept.Interrupted(), state.Interrupted())
 				}
-				if err := kept.Restore(homes[2], workspace, 8<<20); err != nil {
+				if err := savedsession.WriteConversation(homes[2], kept); err != nil {
 					t.Fatal(err)
 				}
 
@@ -209,7 +210,7 @@ func saveAtDeadline(t *testing.T, v stockVisit, next string) (harness.Conversati
 	}
 	thread := openConversation(t, v.s)
 	state := capture(t, v.s, v.home, thread, harness.AnyTurn)
-	if err := state.Restore(next, workspace, 8<<20); err != nil {
+	if err := savedsession.WriteConversation(next, state); err != nil {
 		t.Fatal(err)
 	}
 	return state, thread

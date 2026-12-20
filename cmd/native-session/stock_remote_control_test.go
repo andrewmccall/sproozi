@@ -32,6 +32,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/nativepty"
 	"github.com/andrewmccall/sproozi/internal/pki"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 )
 
 const (
@@ -636,7 +637,7 @@ func conversationBegunFromThePhone(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := testutil.PrivateDir(t)
-	if err = state.Restore(next, workspace, 8<<20); err != nil {
+	if err = savedsession.WriteConversation(next, state); err != nil {
 		t.Fatal(err)
 	}
 	resumed := remoteVisit(t, v, next, state.Thread(), true)
@@ -696,7 +697,7 @@ func TestStockClaudeRemoteControl(t *testing.T) {
 		v.on.Store(false)
 		state := stoppedRemote(t, visit)
 		next := testutil.PrivateDir(t)
-		if err := state.Restore(next, workspace, 8<<20); err != nil {
+		if err := savedsession.WriteConversation(next, state); err != nil {
 			t.Fatal(err)
 		}
 		resumed := remoteVisit(t, v, next, state.Thread(), true)
@@ -921,7 +922,7 @@ func TestStockClaudeRemoteControlAfterAResume(t *testing.T) {
 	resume := func(t *testing.T, v *vendorFixture, state harness.ConversationState) stockVisit {
 		t.Helper()
 		home := testutil.PrivateDir(t)
-		if err := state.Restore(home, workspace, 8<<20); err != nil {
+		if err := savedsession.WriteConversation(home, state); err != nil {
 			t.Fatal(err)
 		}
 		visit := remoteVisit(t, v, home, state.Thread(), true)

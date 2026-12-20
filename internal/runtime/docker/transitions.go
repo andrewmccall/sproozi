@@ -202,7 +202,7 @@ func checkStop(r placementRecord) string {
 		return string(r.Phase) + " without an actual stop"
 	case r.Phase == phaseStopped && r.Receipt == nil:
 		return "stopped without a usage receipt"
-	case !inStop && (r.NativeQuiet || r.Turnless || r.Exited != nil || r.Thread != "" || r.Receipt != nil || r.CheckpointDigest != "" || r.FilesDigest != ""):
+	case !inStop && (r.NativeQuiet || r.Turnless || r.Exited != nil || r.Thread != "" || r.Receipt != nil || r.CheckpointDigest != ""):
 		return string(r.Phase) + " carries stop state"
 	}
 	return ""
@@ -233,12 +233,8 @@ func checkReceipt(r placementRecord) string {
 			return "usage receipt for another visit"
 		}
 	}
-	if r.CheckpointDigest != "" && (r.Receipt == nil || r.Turnless || !objectID.MatchString(r.CheckpointDigest)) {
-		return "checkpoint without a receipt, on a turnless visit or with a malformed digest"
-	}
-	if r.FilesDigest != "" && (r.Receipt == nil || !r.fresh() || r.Exited == nil && !r.Turnless || r.CheckpointDigest != "" ||
-		!objectID.MatchString(r.FilesDigest)) {
-		return "files that are not a first visit's, kept after its receipt"
+	if r.CheckpointDigest != "" && (r.Receipt == nil || !objectID.MatchString(r.CheckpointDigest)) {
+		return "checkpoint without a receipt or with a malformed digest"
 	}
 	return ""
 }

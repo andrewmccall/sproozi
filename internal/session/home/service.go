@@ -212,7 +212,7 @@ func atomicWrite(directory, name string, data []byte) error {
 // createExecution retains a new execution within the configured retention
 // bounds. input supplies the first visit's restored bytes and runs only once
 // the bounds admit another execution.
-func (s *Service) createExecution(first session.Launch, owner string, input func() ([]byte, error)) (session.Record, error) {
+func (s *Service) createExecution(ctx context.Context, first session.Launch, owner string, input func() ([]byte, error)) (session.Record, error) {
 	s.retentionMu.Lock()
 	defer s.retentionMu.Unlock()
 	s.reclaim()
@@ -230,12 +230,19 @@ func (s *Service) createExecution(first session.Launch, owner string, input func
 	if problem != "" {
 		return session.Record{}, rejectedError(problem + s.heldNote())
 	}
+	var refused *session.StartRefused
+	if p, ok := s.placement(first.Placement).(session.StartAdmitter); ok {
+		if err = p.AdmitStart(ctx); errors.As(err, &refused) {
+			return session.Record{}, rejectedError("home: " + refused.Reason)
+		} else if err != nil {
+			return session.Record{}, err
+		}
+	}
 	data, err := input()
 	if err != nil {
 		return session.Record{}, err
 	}
 	if p, ok := s.placement(first.Placement).(roomKeeper); ok {
-		var refused *session.StartRefused
 		if err = p.RoomFor(int64(len(data))); errors.As(err, &refused) {
 			return session.Record{}, rejectedError("home: " + refused.Reason + s.heldNote())
 		} else if err != nil {
@@ -410,9 +417,9 @@ func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID,
 		InstructionDigest: local.InstructionDigest, IncludeIgnored: slices.Clone(includeIgnored),
 		HarnessArgs: slices.Clone(harnessArgs), Login: login,
 		RemoteName: remoteName, Deadline: until, Allowances: maps.Clone(s.config.Allowances)}
-	return s.createExecution(first, "", func() ([]byte, error) {
+	return s.createExecution(ctx, first, "", func() ([]byte, error) {
 		limit := s.config.Local.MaxCheckpointBytes
-		data, err := workspace.CaptureLocal(ctx, path, includeIgnored, limit)
+		data, err := checkpoint.CaptureLocal(ctx, path, includeIgnored, limit)
 		if err != nil && ctx.Err() == nil {
 			// Nothing is recorded yet, so repeating the request cannot help.
 			return nil, rejectedError(workspaceProblem(path, err, limit))

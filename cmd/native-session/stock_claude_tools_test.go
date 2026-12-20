@@ -18,6 +18,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 )
 
 const (
@@ -348,7 +349,7 @@ func TestStockClaudeToolsHoldAStopAndResume(t *testing.T) {
 			if text, err := state.FinalText(8 << 20); err != nil || text != "STOCK_ANSWER" {
 				t.Fatalf("captured answer %q, %v", text, err)
 			}
-			if err = state.Restore(homes+"2", workspace, 8<<20); err != nil {
+			if err = savedsession.WriteConversation(homes+"2", state); err != nil {
 				t.Fatal(err)
 			}
 			v = visit(homes+"2", r.ThreadID)
@@ -571,7 +572,7 @@ func TestStockClaudeResumesAnEarlierSessionWithTheNewTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v; stop %+v", err, r)
 	}
-	if err = state.Restore(next, workspace, 8<<20); err != nil {
+	if err = savedsession.WriteConversation(next, state); err != nil {
 		t.Fatal(err)
 	}
 	client.start = start
@@ -705,7 +706,7 @@ func TestStockClaudeCompletesATaskFromASubdirectory(t *testing.T) {
 	if text, err := state.FinalText(8 << 20); err != nil || text != "STOCK_ANSWER" {
 		t.Fatalf("result %q, %v", text, err)
 	}
-	if err = state.Restore(next, workspace, 8<<20); err != nil {
+	if err = savedsession.WriteConversation(next, state); err != nil {
 		t.Fatal(err)
 	}
 	v = visit(next, r.ThreadID)
@@ -788,7 +789,7 @@ func TestStockClaudeResumesWithWhatItsAgentWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = state.Restore(next, workspace, 8<<20); err != nil {
+	if err = savedsession.WriteConversation(next, state); err != nil {
 		t.Fatal(err)
 	}
 	v = visit(next, r.ThreadID)
@@ -868,7 +869,7 @@ func TestStockClaudeUsesItsToolsUnderRemoteControl(t *testing.T) {
 		}
 	}
 	next := testutil.PrivateDir(t)
-	if err := state.Restore(next, workspace, 8<<20); err != nil {
+	if err := savedsession.WriteConversation(next, state); err != nil {
 		t.Fatal(err)
 	}
 	visit = remoteVisit(t, v, next, state.Thread(), true)

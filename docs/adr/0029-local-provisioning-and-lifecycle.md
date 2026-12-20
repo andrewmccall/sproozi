@@ -310,12 +310,12 @@ recorded the new image before the configuration step refused it. `doctor` then
 passed on the recorded image while sessions ran the earlier one.
 
 **Sessions bind the image, not files.** A session binds it while its containers
-run or may run it, and when it stopped on this machine, because its conversation
-was written by that image's harness client. A cancelled session never runs
-again. An unfinished pull, and a session stopped in a cluster, hold a
-conversation another image wrote, and resuming them here already crosses
-images, so they do not bind; requiring their removal could destroy the only
-copy. The placement's records of visits that are not removed also bind, since
+run or may run it. A stopped one does not, wherever it ran: it resumes in the
+image that this machine then has, as one from a cluster always did. Corrected
+2026-12-20: one stopped on this machine used to bind, because that image's
+client wrote its conversation, so the only way to a new image was to delete
+such a session. An image from before 0.4.0 can't open what 0.4.0 saves, so that
+rule would have left those sessions with no way on. The placement's records of visits that are not removed also bind, since
 the service refuses changed settings while it has any.
 
 **The change holds the state directory.** The CLI stops an idle service, takes

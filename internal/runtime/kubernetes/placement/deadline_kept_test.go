@@ -29,7 +29,7 @@ func stopAt(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration
 		t.Fatalf("stop: exit %+v: %v", stopped.Exit, err)
 	}
 	again, err := p.Stop(t.Context(), l, i)
-	if err != nil || again.CheckpointDigest != stopped.CheckpointDigest || len(again.Workspace) != len(stopped.Workspace) {
+	if err != nil || again.CheckpointDigest != stopped.CheckpointDigest || len(again.Checkpoint) != len(stopped.Checkpoint) {
 		t.Fatalf("the stop's replay differs: %v", err)
 	}
 	return stopped
@@ -86,7 +86,6 @@ func reachEnd(t *testing.T, s *interrupted.Sandbox, first bool, past time.Durati
 		}
 		return data, nil
 	}
-	e.noRoom = s.NoSpace // a check would hold the stop
 	endNative(t, p, kube, l, 137)
 	if report != "" {
 		e.logs = []byte(harness.NativeExitReportPrefix + report + "\n")
@@ -139,20 +138,15 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 // keeps the files that were changed in it, as on Docker.
 func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 	t.Parallel()
-	for _, state := range interrupted.UnpromptedStates {
-		t.Run(string(state), func(t *testing.T) {
-			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex)
-			s.LeaveUnprompted(t, state)
-			p, _, l, i := reachDeadline(t, s, true, -30*time.Minute, "")
-			endNativeContainer(t, p, l)
-			stopped, err := p.Stop(t.Context(), l, i)
-			if err != nil {
-				t.Fatal(err)
-			}
-			s.CheckUnprompted(t, state, stopped)
-		})
+	s := interrupted.New(t, harness.NativeCodex)
+	s.LeaveUnprompted(t)
+	p, _, l, i := reachDeadline(t, s, true, -30*time.Minute, "")
+	endNativeContainer(t, p, l)
+	stopped, err := p.Stop(t.Context(), l, i)
+	if err != nil {
+		t.Fatal(err)
 	}
+	s.CheckUnprompted(t, stopped)
 }
 
 // However an interactive visit ended, its stop finishes, what it kept agrees
@@ -214,14 +208,14 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 		report         string
 		damaged, older bool
 		lost           session.Lost
-		// files and checkpoint are the file each holds, empty for none.
-		files, checkpoint string
+		// file is what the checkpoint holds, empty for none.
+		file string
 	}{
-		{"damaged conversation", false, deadlineReport, true, false, session.LostConversation, "", "after"},
-		{"damaged conversation of a first visit", true, deadlineReport, true, false, session.LostConversation, "after", ""},
-		{"first visit that never had a turn", true, noThread, false, false, "", "after", ""},
-		{"older helper", false, deadlineReport, false, true, session.LostAll, "", "before"},
-		{"older helper, first visit", true, deadlineReport, false, true, session.LostAll, "", ""},
+		{"damaged conversation", false, deadlineReport, true, false, session.LostConversation, "after"},
+		{"damaged conversation of a first visit", true, deadlineReport, true, false, session.LostConversation, "after"},
+		{"first visit that never had a turn", true, noThread, false, false, "", "after"},
+		{"older helper", false, deadlineReport, false, true, session.LostAll, "before"},
+		{"older helper, first visit", true, deadlineReport, false, true, session.LostAll, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -231,15 +225,11 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 				s.Rewrite(t, "{damaged}\n{}\n")
 			}
 			stopped := stopAtDeadline(t, s, test.first, test.report)
-			if !stopped.Exit.Deadline || stopped.Exit.Lost != test.lost ||
-				(len(stopped.Workspace) != 0) != (test.files != "") || (len(stopped.Checkpoint) != 0) != (test.checkpoint != "") {
-				t.Fatalf("digest %q, %d files bytes, exit %+v", stopped.CheckpointDigest, len(stopped.Workspace), stopped.Exit)
+			if !stopped.Exit.Deadline || stopped.Exit.Lost != test.lost || (len(stopped.Checkpoint) != 0) != (test.file != "") {
+				t.Fatalf("digest %q, exit %+v", stopped.CheckpointDigest, stopped.Exit)
 			}
-			if test.files != "" {
-				interrupted.CheckFile(t, stopped.Workspace, test.files)
-			}
-			if test.checkpoint != "" {
-				interrupted.CheckCheckpoint(t, stopped.Checkpoint, test.checkpoint, false)
+			if test.file != "" {
+				interrupted.CheckFile(t, stopped.Checkpoint, test.file)
 			}
 		})
 	}

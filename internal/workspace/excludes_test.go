@@ -25,15 +25,6 @@ func userHome(t *testing.T) string {
 	return home
 }
 
-func restoredFiles(t *testing.T, data []byte) string {
-	t.Helper()
-	dst := filepath.Join(testutil.PrivateDir(t), "restored")
-	if err := Restore(t.Context(), data, dst, testLimit); err != nil {
-		t.Fatal(err)
-	}
-	return dst
-}
-
 func assertAbsent(t *testing.T, root, name string) {
 	t.Helper()
 	if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
@@ -86,19 +77,19 @@ func TestCaptureLocalAppliesUserExcludesFile(t *testing.T) {
 	writeFixture(t, root, fixtureSecret, []byte("TOKEN=secret\n"), 0600)
 	writeFixture(t, home, ".config/git/ignore", []byte(fixtureSecret+"\n"), 0600)
 
-	data, err := CaptureLocal(t.Context(), root, nil, testLimit)
+	data, err := captureLocal(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dst := restoredFiles(t, data)
+	dst := published(t, data)
 	assertAbsent(t, dst, fixtureSecret)
 	assertFile(t, dst, "new.txt", []byte("unstaged new\n"))
 
-	data, err = CaptureLocal(t.Context(), root, []string{fixtureSecret}, testLimit)
+	data, err = captureLocal(t, root, fixtureSecret)
 	if err != nil {
 		t.Fatalf("explicit selection of a globally ignored file: %v", err)
 	}
-	assertFile(t, restoredFiles(t, data), fixtureSecret, []byte("TOKEN=secret\n"))
+	assertFile(t, published(t, data), fixtureSecret, []byte("TOKEN=secret\n"))
 }
 
 func TestCaptureLocalRepositoryExcludesFileOverridesGlobal(t *testing.T) {
@@ -109,12 +100,12 @@ func TestCaptureLocalRepositoryExcludesFileOverridesGlobal(t *testing.T) {
 	writeFixture(t, home, "empty-rules", nil, 0600)
 	fixtureGit(t, root, "config", "core.excludesFile", filepath.Join(home, "empty-rules"))
 
-	data, err := CaptureLocal(t.Context(), root, nil, testLimit)
+	data, err := captureLocal(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Git uses the repository value instead of the default global file.
-	assertFile(t, restoredFiles(t, data), fixtureSecret, []byte("TOKEN=secret\n"))
+	assertFile(t, published(t, data), fixtureSecret, []byte("TOKEN=secret\n"))
 }
 
 func TestCaptureLocalIgnoresGlobalIncludes(t *testing.T) {
@@ -125,11 +116,11 @@ func TestCaptureLocalIgnoresGlobalIncludes(t *testing.T) {
 	writeFixture(t, home, "included", []byte("[core]\n\texcludesFile = /nonexistent\n"), 0600)
 	writeFixture(t, home, ".gitconfig", []byte("[include]\n\tpath = ~/included\n"), 0600)
 
-	data, err := CaptureLocal(t.Context(), root, nil, testLimit)
+	data, err := captureLocal(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertAbsent(t, restoredFiles(t, data), fixtureSecret)
+	assertAbsent(t, published(t, data), fixtureSecret)
 }
 
 func TestCaptureLeavesUserExcludesToCaptureLocal(t *testing.T) {
@@ -138,10 +129,10 @@ func TestCaptureLeavesUserExcludesToCaptureLocal(t *testing.T) {
 	writeFixture(t, root, fixtureSecret, []byte("TOKEN=secret\n"), 0600)
 	writeFixture(t, home, ".config/git/ignore", []byte(fixtureSecret+"\n"), 0600)
 
-	data, err := Capture(t.Context(), root, nil, testLimit)
+	data, err := capture(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Sandbox checkpoints run in a helper without the user's Git config.
-	assertFile(t, restoredFiles(t, data), fixtureSecret, []byte("TOKEN=secret\n"))
+	assertFile(t, published(t, data), fixtureSecret, []byte("TOKEN=secret\n"))
 }

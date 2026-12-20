@@ -63,7 +63,9 @@ type NativeReply struct {
 	// Turnless reports, once input is gated and has settled, that a first
 	// visit has no native conversation to keep: no turn ever started, or
 	// its only turn ended without completing. Quiesce then stops the
-	// harness without one.
+	// harness without one. In an active status reply it says that the visit has no
+	// conversation yet, and that a stop can save the session without one. A
+	// supervisor before 0.4.0 can't, and leaves it out there.
 	Turnless bool `json:"turnless,omitempty"`
 	// Waiting says, while a graceful stop waits for the native turn, what it
 	// waits for. A quiesce reply with it stopped waiting without stopping the
@@ -79,11 +81,6 @@ type NativeReply struct {
 // observing the first visit's thread, and the supervisor's quiesce. When it
 // passes the stop reports what it waits for instead of waiting silently.
 const NativeQuiesceWait = 2 * time.Minute
-
-// NativeCheckWait bounds the check, before a stop ends the harness, that its
-// work can be saved. The sandbox controls what is checked, so a check that
-// takes longer is left out.
-const NativeCheckWait = 30 * time.Second
 
 // The supervisor's other bounds on a graceful stop, which a placement's own
 // bounds must cover (ADR 0035): the wait for the harness to exit after its
@@ -133,6 +130,9 @@ const nativeWaitingMax = 160
 // genericNativeWaiting stands in for a waiting description that is not plain,
 // bounded text.
 const genericNativeWaiting = "the native turn to complete"
+
+// nativeFirstTurn is what a stop waits for in an agent image before 0.4.0.
+const nativeFirstTurn = "a first turn, because the session's agent image is from before 0.4.0 and can't save it sooner"
 
 // NativeWaiting is s when it is plain printable text within nativeWaitingMax
 // bytes, and a generic description otherwise. s comes from a socket the
@@ -220,13 +220,17 @@ var ErrQuiesceUnacknowledged = errors.New("native quiesce reply unavailable")
 
 // NativeDialog asks the supervisor of a running visit what only its person can
 // end and a stop begun now would wait for. It is empty when there is nothing,
-// and for a supervisor that doesn't say.
-func NativeDialog(ctx context.Context, control NativeControl) (string, error) {
+// and for a supervisor that doesn't say. An interactive visit under a supervisor
+// before 0.4.0 also waits for a conversation, without which its stop saves nothing.
+func NativeDialog(ctx context.Context, control NativeControl, interactive bool) (string, error) {
 	output, err := control(ctx, NativeStatus)
 	if err != nil {
 		return "", err
 	}
 	status, err := decodeNativeReply(output, NativeStatus, NativeActive)
+	if err == nil && interactive && !status.Turnless && status.ThreadID == "" {
+		return nativeFirstTurn, nil
+	}
 	return status.Waiting, err
 }
 
@@ -239,9 +243,6 @@ func NativeDialog(ctx context.Context, control NativeControl) (string, error) {
 // a conversation in the visit's own home, and grants nothing. The returned
 // thread is the bound native UUID.
 //
-// ready, which may be nil, hears that conversation once it is bound, while the
-// harness still runs. Its error leaves the harness running and is returned.
-//
 // A first visit whose supervisor reports it turnless has no conversation to
 // bind or keep: quiesce stops its harness and QuiesceNative returns an empty
 // thread with no error. Only that outcome returns an empty thread.
@@ -249,7 +250,7 @@ func NativeDialog(ctx context.Context, control NativeControl) (string, error) {
 // Gateway access stays open throughout so the admitted turn and its tools can
 // finish. Revocation, physical fencing and accounting remain backend steps.
 func QuiesceNative(ctx context.Context, control NativeControl, thread string, executionDeadline time.Time,
-	bind, ready func(context.Context, string) error) (string, error) {
+	bind func(context.Context, string) error) (string, error) {
 	output, err := control(ctx, NativeGate)
 	if err != nil {
 		return "", err
@@ -271,11 +272,6 @@ func QuiesceNative(ctx context.Context, control NativeControl, thread string, ex
 		}
 	}
 	thread = observed
-	if ready != nil && thread != "" {
-		if err = ready(ctx, thread); err != nil {
-			return thread, err
-		}
-	}
 	output, err = control(ctx, NativeQuiesce)
 	if err != nil {
 		return thread, fmt.Errorf("%w: %w", ErrQuiesceUnacknowledged, err)

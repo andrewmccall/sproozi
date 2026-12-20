@@ -55,6 +55,47 @@ func TestMoveRefusedByTheDestinationStopsTheSessionWithItsWork(t *testing.T) {
 	wantStoppedAndResumable(t, s, id, local.digest, testNativeUUID)
 }
 
+// A placement that can't start a session of this release refuses before anything is
+// created or stopped: nothing is left of a run, a stopped session stays stopped, and
+// one to be moved runs on.
+func TestAStartThatIsNotAdmittedChangesNothing(t *testing.T) {
+	t.Parallel()
+	s, local, remote, repo := testService(t)
+	id := startedOn(t, s, repo, testLocal)
+	refuse := &session.StartRefused{Reason: "its image is too old"}
+	wantRefused := func(q Request, phase string) {
+		t.Helper()
+		if r := exchange(t, s, q); !r.Rejected || !strings.Contains(r.Error, refuse.Reason) {
+			t.Fatalf("%s: %+v", q.Action, r)
+		}
+		if got, err := s.Status(q.ID); err != nil || got.Phase != phase {
+			t.Fatalf("after the refused %s: %+v %v", q.Action, got, err)
+		}
+	}
+	remote.admit = refuse
+	wantRefused(Request{Action: ActionMove, ID: id, OperationID: uuid.NewString(), Destination: testRemote}, string(session.PhaseActive))
+	if local.stops != 0 {
+		t.Fatal("a move that can't start there stopped the session here")
+	}
+	if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	local.admit = refuse
+	prepares := local.prepares
+	wantRefused(Request{Action: ActionResume, ID: id, OperationID: uuid.NewString()}, string(PhaseRetained))
+	another := uuid.NewString()
+	if _, err := s.Start(t.Context(), another, uuid.NewString(), repo, "", nil, nil); err == nil || !strings.Contains(err.Error(), refuse.Reason) {
+		t.Fatalf("run: %v", err)
+	}
+	if _, err := s.Status(another); err == nil || local.prepares != prepares {
+		t.Fatalf("the refused run left a session: %v, %d prepared", err, local.prepares-prepares)
+	}
+	local.admit = nil
+	if r := exchange(t, s, Request{Action: ActionResume, ID: id, OperationID: uuid.NewString()}); r.Error != "" {
+		t.Fatalf("resume after the fix: %+v", r)
+	}
+}
+
 // A session whose move was refused is stopped with its work kept, so cancel
 // refuses it, naming resume, as for any stopped session; rm removes it.
 func TestASessionWhoseMoveWasRefusedIsKeptUntilRemoved(t *testing.T) {

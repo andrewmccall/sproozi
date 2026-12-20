@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
@@ -85,7 +86,7 @@ func captureUpload(ctx context.Context, path string, includeIgnored []string, li
 		return nil, errors.New("the cluster executor did not report its checkpoint limit, so nothing " +
 			"was uploaded; update the executor, or leave out PATH to start from the approved repository")
 	}
-	data, err := workspace.CaptureLocal(ctx, path, includeIgnored, limit)
+	data, err := checkpoint.CaptureLocal(ctx, path, includeIgnored, limit)
 	switch {
 	case err == nil:
 		return data, nil
@@ -340,6 +341,9 @@ func (q *options) resumeRemote(ctx context.Context, target remoteTarget) error {
 		if err = q.refuseRemote(known.Harness); err != nil {
 			return err
 		}
+	}
+	if target.Admits != nil {
+		return target.Admits
 	}
 	v, err := target.Client.Resume(ctx, q.id, q.operation, q.maxDuration, q.remote)
 	if err != nil {

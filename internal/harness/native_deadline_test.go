@@ -29,7 +29,7 @@ func TestQuiesceNativeWithoutDeadline(t *testing.T) {
 		return nil, errors.New("unexpected operation")
 	}
 	bind := func(context.Context, string) error { return nil }
-	got, err := QuiesceNative(t.Context(), control, "", time.Time{}, bind, nil)
+	got, err := QuiesceNative(t.Context(), control, "", time.Time{}, bind)
 	if err != nil || got != thread {
 		t.Fatalf("thread=%q error=%v", got, err)
 	}

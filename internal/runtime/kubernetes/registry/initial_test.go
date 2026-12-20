@@ -148,13 +148,16 @@ func TestStopWithoutCheckpointNeedsInitialVisit(t *testing.T) {
 		}
 	})
 	t.Run("unbound initial with checkpoint", func(t *testing.T) {
+		// A visit whose agent had no conversation keeps its files.
 		s, _ := registry(t, nil)
 		r := activeInitial(t, s)
 		if _, err := s.Stop(t.Context(), r.Reference); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.CompleteStop(t.Context(), r.Reference, strings.Repeat("d", 64), seals); err == nil {
-			t.Fatal("a checkpoint was kept with no native identity")
+		digest := strings.Repeat("d", 64)
+		if stopped, err := s.CompleteStop(t.Context(), r.Reference, digest, seals); err != nil ||
+			stopped.Receipt == nil || stopped.Receipt.CheckpointDigest != digest || stopped.NativeUUID != "" {
+			t.Fatalf("files without a conversation: %+v %v", stopped.Receipt, err)
 		}
 	})
 	t.Run("checkpoint visit", func(t *testing.T) {

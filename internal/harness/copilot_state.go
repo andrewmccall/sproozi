@@ -76,20 +76,11 @@ func (s CopilotState) Kind() NativeKind { return NativeCopilot }
 // Thread is the harness conversation ID (`threadId`).
 func (s CopilotState) Thread() string { return s.ThreadID }
 
-// Size is the journal's length.
-func (s CopilotState) Size() int { return len(s.Events) }
-
 // FinalTurn is EndedCopilotTurn's turn, completed or not: Copilot resumes
 // both.
 func (s CopilotState) FinalTurn(maxBytes int64) (string, error) {
 	turn, _, err := EndedCopilotTurn(s, maxBytes)
 	return turn, err
-}
-
-// Restore is RestoreCopilotState; the journal's path does not depend on the
-// workspace.
-func (s CopilotState) Restore(home, _ string, maxBytes int64) error {
-	return RestoreCopilotState(home, s, maxBytes)
 }
 
 // ValidateContinuity has nothing more to check: the supervisor writes
@@ -122,7 +113,7 @@ func readCopilotEvents(home, threadID string, maxBytes int64) ([]byte, error) {
 	if err != nil || maxBytes <= 0 {
 		return nil, errors.New("invalid Copilot checkpoint selection")
 	}
-	if err = stateDirectories(home, filepath.Dir(relative), false, copilotUnsafeDirectory); err != nil {
+	if err = stateDirectories(home, filepath.Dir(relative), copilotUnsafeDirectory); err != nil {
 		return nil, err
 	}
 	name := filepath.Join(home, filepath.FromSlash(relative))
@@ -149,22 +140,6 @@ func readCopilotEvents(home, threadID string, maxBytes int64) ([]byte, error) {
 		return nil, refusedState(ErrStateTooLarge)
 	}
 	return data, nil
-}
-
-// RestoreCopilotState publishes the same journal bytes at the destination's
-// session path. An existing journal is never overwritten.
-func RestoreCopilotState(home string, state CopilotState, maxBytes int64) error {
-	if _, _, err := EndedCopilotTurn(state, maxBytes); err != nil {
-		return err
-	}
-	relative, err := CopilotEventsPath(state.ThreadID)
-	if err != nil {
-		return err
-	}
-	if err = stateDirectories(home, filepath.Dir(relative), true, copilotUnsafeDirectory); err != nil {
-		return err
-	}
-	return writeStateFile(filepath.Join(home, filepath.FromSlash(relative)), state.Events)
 }
 
 // copilotUnsafeDirectory refuses a link or non-directory on the journal's

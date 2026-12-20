@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/google/uuid"
 )
 
@@ -270,22 +272,37 @@ func TestAVisitWithoutAConversationRestartsFromTheFilesItLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := r.Workspace
 	if _, err = c.Recover(t.Context(), first.ExecutionID); err != nil {
 		t.Fatal(err)
 	}
-	local.turnless, local.files = true, []byte("files at the deadline")
+	// The checkpoint of a sandbox whose agent had no conversation.
+	root := filepath.Join(testutil.PrivateDir(t), "session")
+	repo, err := savedsession.Restore(t.Context(), local.data, root, testMaxCheckpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, meta, err := savedsession.Capture(t.Context(), harness.NativeCodex, "", repo, "", nil, testMaxCheckpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local.turnless, local.files, local.filesDigest = true, data, meta.SHA256
 	if r, err = c.Finalize(t.Context(), first.ExecutionID, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
-	if r.Phase != PhaseIdle || r.hasCheckpoint() || r.Workspace == before {
+	if r.Phase != PhaseIdle || !r.hasCheckpoint() || r.ThreadID != "" {
 		t.Fatalf("stop = %+v", r)
 	}
 	if r, err = c.Move(t.Context(), first.ExecutionID, uuid.NewString(), testLocal); err != nil || r.Phase != PhaseActive {
 		t.Fatalf("restart = %+v %v", r, err)
 	}
-	if got := local.restored; !bytes.Equal(got, local.files) {
-		t.Fatalf("restarted from %q", got)
+	if got := local.restored; !bytes.Equal(got, local.files) || r.Active.Launch.ThreadID != "" ||
+		r.Active.Launch.CheckpointDigest != meta.SHA256 {
+		t.Fatalf("restarted from %d bytes as %+v", len(got), r.Active.Launch)
+	}
+	// Its next stop binds the conversation that the person began there.
+	local.turnless = false
+	if r, err = c.Finalize(t.Context(), first.ExecutionID, uuid.NewString()); err != nil || r.ThreadID != testThread {
+		t.Fatalf("stop with a conversation = %+v %v", r, err)
 	}
 }
 
@@ -442,7 +459,8 @@ type fakePlacement struct {
 	// conversation: no thread and no checkpoint.
 	turnless bool
 	// files is what such a visit left on disk at its deadline.
-	files []byte
+	files       []byte
+	filesDigest string
 	// restored is what the last new visit started from.
 	restored    []byte
 	pendingTurn bool
@@ -475,7 +493,7 @@ func (p *fakePlacement) Prepare(_ context.Context, l Launch, data []byte) (Incar
 	if p.refuse != nil {
 		return Incarnation{}, p.refuse
 	}
-	if l.CheckpointDigest == "" && len(data) == 0 || l.CheckpointDigest != "" && (l.CheckpointDigest != p.digest || string(data) != string(p.data)) {
+	if l.CheckpointDigest == "" && len(data) == 0 || l.CheckpointDigest != "" && l.CheckpointDigest != fmt.Sprintf("%x", sha256.Sum256(data)) {
 		return Incarnation{}, errors.New("wrong checkpoint")
 	}
 	if o, ok := p.records[l.AllocationID]; ok {
@@ -570,8 +588,7 @@ func (p *fakePlacement) Stop(_ context.Context, l Launch, i Incarnation) (Stoppe
 	}
 	stopped := Stopped{Launch: l, Incarnation: i, ActualStopped: true, ThreadID: cmp.Or(p.moved, l.ThreadID, testThread), Receipt: r, Checkpoint: p.data, CheckpointDigest: p.digest}
 	if p.turnless && l.ThreadID == "" {
-		stopped.ThreadID, stopped.Checkpoint, stopped.CheckpointDigest = "", nil, ""
-		stopped.Workspace = p.files
+		stopped.ThreadID, stopped.Checkpoint, stopped.CheckpointDigest = "", p.files, p.filesDigest
 	}
 	o.State = PlacementStopped
 	o.Stopped = &stopped
@@ -644,10 +661,10 @@ func buildArtifact(t *testing.T, thread string) ([]byte, string) {
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture-turn"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture-turn"}}
 `)}
-	if err := harness.RestoreCodexState(home, state, testMaxCheckpoint); err != nil {
+	if err := testutil.WriteUnder(home, state.Path, state.Rollout); err != nil {
 		t.Fatal(err)
 	}
-	data, meta, err := checkpoint.CaptureStopped(context.Background(), harness.NativeCodex, home, repo, thread, nil, testMaxCheckpoint)
+	data, meta, err := savedsession.Capture(context.Background(), harness.NativeCodex, home, repo, thread, nil, testMaxCheckpoint)
 	if err != nil {
 		t.Fatal(err)
 	}

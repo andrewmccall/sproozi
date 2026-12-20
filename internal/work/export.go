@@ -1,8 +1,6 @@
 package work
 
 import (
-	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 
@@ -16,7 +14,7 @@ import (
 // launch and receipt name the native thread to resume. The placement reports a
 // first visit's genuine thread separately because its launch never changes.
 func exportedStop(s session.Stopped) session.Stopped {
-	thread := cmp.Or(s.ThreadID, s.Launch.ThreadID)
+	thread := s.ThreadID
 	s.Launch.ThreadID, s.ThreadID = thread, ""
 	if s.Receipt != nil {
 		receipt := *s.Receipt
@@ -57,14 +55,12 @@ func ValidateExport(e Export, max int64) error {
 		return &profile.Rejection{Code: profile.CodeUnsupported}
 	}
 	if e.CheckpointInfo != nil {
-		a, _ := json.Marshal(e.CheckpointInfo)
-		b, _ := json.Marshal(meta)
-		if !bytes.Equal(a, b) {
+		// An executor before 0.4.0 doesn't say how much it holds unpacked.
+		info := *e.CheckpointInfo
+		info.Unpacked = meta.Unpacked
+		if info != meta {
 			return &profile.Rejection{Code: profile.CodeUnsupported}
 		}
-	}
-	if checkpoint.ValidateContinuity(e.Checkpoint, e.Harness, max) != nil {
-		return &profile.Rejection{Code: profile.CodeUnsupported}
 	}
 	return nil
 }

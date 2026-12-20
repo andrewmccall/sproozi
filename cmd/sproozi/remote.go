@@ -25,6 +25,8 @@ type remoteTarget struct {
 	// MaxCheckpointBytes is the executor's checkpoint limit, which bounds an
 	// uploaded workspace.
 	MaxCheckpointBytes int64
+	// Admits is what refuses a start there, if anything does.
+	Admits error
 	// Err says why the cluster could not be reached; Context then names it,
 	// since its executor's name is unknown.
 	Err     error
@@ -56,7 +58,7 @@ func reachRemote(ctx context.Context, kubeContext, namespace string) (remoteTarg
 		return remoteTarget{}, err
 	}
 	return remoteTarget{Name: executor.Name, Client: work.ClientFor(client), Harness: executor.Harness,
-		MaxCheckpointBytes: executor.MaxCheckpointBytes}, nil
+		MaxCheckpointBytes: executor.MaxCheckpointBytes, Admits: executor.Admits}, nil
 }
 
 // A cluster's client attaches to its interactive sessions.

@@ -1,26 +1,15 @@
-// Package workspace checkpoints Git history, the index and selected working files.
-// Call Capture only after every workspace writer has stopped. Restore publishes a
-// new, absent destination; it never merges into an existing worktree. Git config,
-// hooks, credentials and linked worktree metadata are not transferred.
-//
-// maxBytes bounds the encoded archive, selected file bytes and inspected Git object
-// sizes. Git fetches the bundle before object-size inspection, so it stores at
-// most the bundle's compressed objects before Restore rejects an oversized
-// archive and before any checkout. That inspection does not bound Git's time or
-// memory: callers handling untrusted archives must pass a context with a
-// deadline, and should run under process limits where the platform offers them.
+// Package workspace saves a Git repository's history, its index and its working
+// files, and publishes them again. Prepare only once every writer has stopped. No
+// configuration, hook, credential or linked worktree is taken along. Publish makes a
+// new directory and never merges into one that exists.
 package workspace
 
 import (
-	"archive/tar"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -30,35 +19,23 @@ import (
 	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/boundedio"
-	"github.com/andrewmccall/sproozi/internal/privatefs"
 )
 
-const version = 1
 const sha1Format = "sha1"
 const sha256Format = "sha256"
 const gitFalse = "false"
 const headRef = "HEAD"
 const indexRef = "refs/sproozi-checkpoint/index"
 const maxEntries = 10000
+const scratchPrefix = "sproozi-workspace-"
 
-type entry struct {
-	Path   string `json:"path"`
-	Size   int64  `json:"size"`
-	Mode   int64  `json:"mode"`
-	Digest string `json:"digest"`
+// Metadata is the committed Git revision of a saved workspace.
+type Metadata struct {
+	Revision     string `json:"revision"`
+	ObjectFormat string `json:"objectFormat"`
+	SHA256       string `json:"sha256"`
 }
-type manifest struct {
-	Version int     `json:"version"`
-	Head    string  `json:"head"`
-	Branch  string  `json:"branch"`
-	Index   string  `json:"index"`
-	Format  string  `json:"format"`
-	Exclude string  `json:"exclude"`
-	Bundle  entry   `json:"bundle"`
-	Files   []entry `json:"files"`
-	// Omitted is what CaptureStopped left out; restore only reads it.
-	Omitted *Omissions `json:"omitted,omitempty"`
-}
+
 type gitRunner struct {
 	home     string
 	limit    int64
@@ -168,10 +145,6 @@ func recordPortablePath(seen map[string]string, name string) error {
 	}
 	return nil
 }
-func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
-func descriptor(p string, b []byte, mode int64) entry {
-	return entry{p, int64(len(b)), mode, digest(b)}
-}
 func oid(s, format string) bool {
 	n := 40
 	if format == sha256Format {
@@ -182,70 +155,6 @@ func oid(s, format string) bool {
 	}
 	b, err := hex.DecodeString(s)
 	return err == nil && len(b) == n/2 && strings.ToLower(s) == s
-}
-func readBounded(name string, max int64) ([]byte, error) {
-	f, err := os.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(b)) > max {
-		return nil, ErrByteLimit
-	}
-	return b, nil
-}
-
-// inspect rejects unsupported filesystem layouts rather than following them.
-func inspect(root string) error {
-	base, err := os.Lstat(root)
-	if err != nil {
-		return err
-	}
-	if !base.IsDir() || base.Mode()&os.ModeSymlink != 0 {
-		return errors.New("workspace: root must be a real directory")
-	}
-	volume, reparse, err := inspectFilesystemPath(root, base)
-	if err != nil {
-		return err
-	}
-	if reparse {
-		return errors.New("workspace: root must not be a reparse point")
-	}
-	count := 0
-	return filepath.WalkDir(root, func(p string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		count++
-		if count > maxEntries {
-			return errors.New("workspace: too many filesystem entries")
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		entryVolume, entryReparse, err := inspectFilesystemPath(p, info)
-		if err != nil {
-			return err
-		}
-		if entryVolume != volume {
-			return errors.New("workspace: external mounts are unsupported")
-		}
-		if entryReparse || info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
-			return errors.New("workspace: special permissions unsupported")
-		}
-		if !info.IsDir() && !info.Mode().IsRegular() {
-			return fmt.Errorf("workspace: unsupported file type at %s", p)
-		}
-		if p != root && d.IsDir() && d.Name() == ".git" && filepath.Dir(p) != root {
-			return errors.New("workspace: nested repositories are unsupported")
-		}
-		return nil
-	})
 }
 
 // sourceEntry inspects only selected paths and their parents. Excluded ignored
@@ -306,116 +215,6 @@ func sourceEntry(root, relative string) (os.FileInfo, error) {
 	return nil, errors.New("workspace: empty source selection")
 }
 
-// Capture returns a bounded archive without altering root or its Git metadata.
-// selectedIgnored names individual ignored regular files relative to root.
-// Unborn, conflicted, shallow/partial, sparse/split-index, submodule, symlink and
-// linked-worktree repositories are unsupported in this first version.
-// Capture applies .gitignore files and .git/info/exclude but no core.excludesFile;
-// use CaptureLocal for a workspace on the user's own machine.
-func Capture(ctx context.Context, root string, selectedIgnored []string, maxBytes int64) ([]byte, error) {
-	return capture(ctx, root, selectedIgnored, "", "", maxBytes, nil)
-}
-
-// capture fails on a working-tree entry it refuses, or, when omitted is not
-// nil, leaves it out and records it there and in the archive. It copies Git's
-// objects below parent, or the system's temporary directory when that is empty.
-func capture(ctx context.Context, root string, selectedIgnored []string, excludes, parent string, maxBytes int64,
-	omitted *Omissions) ([]byte, error) {
-	if err := ValidateIgnoredPaths(selectedIgnored); err != nil {
-		return nil, err
-	}
-	if maxBytes < 1 {
-		return nil, errors.New("workspace: positive byte limit required")
-	}
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return nil, err
-	}
-	gi, err := sourceEntry(root, ".git")
-	if err != nil || gi == nil || !gi.IsDir() {
-		return nil, ErrNotRepository
-	}
-	scratch, err := privatefs.TempDir(parent, scratchPrefix+"capture-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-	g := gitRunner{home: scratch, limit: maxBytes, excludes: excludes}
-	// Read only this specific config value; never execute commands with source config.
-	format := sha1Format
-	if _, err = sourceEntry(root, ".git/config"); err != nil {
-		return nil, err
-	}
-	configured, configErr := g.run(ctx, scratch, "config", "--no-includes", "--file", filepath.Join(root, ".git", "config"), "--get", "extensions.objectFormat")
-	if configErr == nil {
-		format = strings.TrimSpace(string(configured))
-	}
-	if format != sha1Format && format != sha256Format {
-		return nil, errors.New("workspace: unsupported Git object format")
-	}
-	repo := filepath.Join(scratch, "repo")
-	if err = os.Mkdir(repo, 0700); err != nil {
-		return nil, err
-	}
-	if _, err = g.run(ctx, repo, "init", "--quiet", "--template=", "--object-format="+format); err != nil {
-		return nil, err
-	}
-	if _, err = copyGit(root, repo, maxBytes, true); err != nil {
-		return nil, err
-	}
-	args := []string{"--git-dir=" + filepath.Join(repo, ".git"), "--work-tree=" + root}
-	run := func(a ...string) ([]byte, error) { return g.run(ctx, scratch, append(args, a...)...) }
-	head, err := run("rev-parse", "--verify", headRef)
-	if err != nil {
-		return nil, ErrUnbornRepository
-	}
-	branch, _ := run("symbolic-ref", "--quiet", headRef)
-	if err = checkIndexLayout(run); err != nil {
-		return nil, err
-	}
-	tree, err := run("write-tree")
-	if err != nil {
-		return nil, err
-	}
-	treeID := strings.TrimSpace(string(tree))
-	m := manifest{Version: version, Head: strings.TrimSpace(string(head)), Branch: strings.TrimSpace(string(branch)), Index: treeID, Format: format}
-	if err = checkTree(ctx, g, repo, m.Head); err != nil {
-		return nil, err
-	}
-	if err = checkTree(ctx, g, repo, m.Index); err != nil {
-		return nil, err
-	}
-	commit, err := run("commit-tree", treeID, "-p", m.Head, "-m", "Workspace index checkpoint")
-	if err != nil {
-		return nil, err
-	}
-	if _, err = run("update-ref", indexRef, strings.TrimSpace(string(commit))); err != nil {
-		return nil, err
-	}
-	bundle, err := run("bundle", "create", "-", "--all", headRef)
-	if err != nil {
-		return nil, err
-	}
-	m.Bundle = descriptor("repository.bundle", bundle, 0600)
-	if exclude, err := readBounded(filepath.Join(root, ".git", "info", "exclude"), maxBytes); err == nil {
-		m.Exclude = string(exclude)
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-	entries, files, total, err := captureWorkingFiles(run, root, selectedIgnored, maxBytes, omitted)
-	if err != nil {
-		return nil, err
-	}
-	m.Files = entries
-	if omitted != nil && omitted.Count > 0 {
-		m.Omitted = omitted
-	}
-	if err = checkObjects(ctx, g, repo, maxBytes-total); err != nil {
-		return nil, err
-	}
-	return encode(m, bundle, files, maxBytes)
-}
-
 // mebibytes formats a byte count for an error message.
 func mebibytes(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
 
@@ -427,78 +226,71 @@ func splitZero(b []byte) []string {
 	return strings.Split(s, "\x00")
 }
 
-// gitMetadata is what a capture reads below .git.
-var gitMetadata = []string{"objects", "refs", headRef, "index", "packed-refs", "info/exclude"}
-
-// copyGit copies what a capture reads of Git's metadata, and returns its size.
-// Without objects it only counts those.
-func copyGit(root, repo string, max int64, objects bool) (int64, error) {
+// copyMetadata copies what Git needs of root's metadata to read the objects where
+// they are.
+func copyMetadata(root, repo string) error {
 	gitRoot := filepath.Join(root, ".git")
 	for _, name := range []string{"shallow", "commondir", "objects/info/alternates", "objects/info/http-alternates"} {
 		if _, err := os.Lstat(filepath.Join(gitRoot, name)); err == nil {
-			return 0, fmt.Errorf("workspace: unsupported Git layout: %s", name)
+			return fmt.Errorf("workspace: unsupported Git layout: %s", name)
 		} else if !os.IsNotExist(err) {
-			return 0, err
+			return err
 		}
 	}
-	size := int64(0)
 	count := 0
-	for _, name := range gitMetadata {
+	for _, name := range []string{"objects", "refs", headRef, "index", "packed-refs"} {
 		src := filepath.Join(gitRoot, name)
 		if _, err := os.Lstat(src); os.IsNotExist(err) {
 			continue
 		} else if err != nil {
-			return 0, err
+			return err
 		}
-		if err := filepath.WalkDir(src, func(p string, d os.DirEntry, e error) error {
-			if e != nil {
-				return e
+		if err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
 			}
 			if strings.HasSuffix(d.Name(), ".promisor") {
 				return errors.New("workspace: partial repositories unsupported")
 			}
-			rel, e := filepath.Rel(gitRoot, p)
-			if e != nil {
-				return e
-			}
-			count++
-			if count > maxEntries {
+			if count++; count > maxEntries {
 				return errors.New("workspace: too many Git metadata entries")
 			}
-			info, e := sourceEntry(root, filepath.Join(".git", rel))
-			if e != nil || info == nil {
-				return fmt.Errorf("workspace: selected Git metadata unavailable: %w", e)
+			rel, err := filepath.Rel(gitRoot, p)
+			if err != nil {
+				return err
+			}
+			if info, err := sourceEntry(root, filepath.Join(".git", rel)); err != nil || info == nil {
+				return fmt.Errorf("workspace: selected Git metadata unavailable: %w", err)
 			}
 			dst := filepath.Join(repo, ".git", rel)
 			if d.IsDir() {
-				return os.MkdirAll(dst, 0700)
+				return os.MkdirAll(dst, 0o700)
 			}
-			if !objects && (rel == "objects" || strings.HasPrefix(rel, "objects"+string(filepath.Separator))) {
-				size += info.Size()
+			if name == "objects" {
 				return nil
 			}
-			b, e := readBounded(p, max-size)
-			if e != nil {
-				return e
+			from, err := os.Open(p)
+			if err != nil {
+				return err
 			}
-			size += int64(len(b))
-			if e = os.MkdirAll(filepath.Dir(dst), 0700); e != nil {
-				return e
+			defer func() { _ = from.Close() }()
+			to, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+			if err != nil {
+				return err
 			}
-			return os.WriteFile(dst, b, 0600)
+			_, err = io.Copy(to, from)
+			return errors.Join(err, to.Close())
 		}); err != nil {
-			return 0, err
+			return err
 		}
 	}
 	shared, err := filepath.Glob(filepath.Join(gitRoot, "sharedindex.*"))
-	if err != nil {
-		return 0, err
+	if err == nil && len(shared) > 0 {
+		err = errors.New("workspace: split index unsupported")
 	}
-	if len(shared) > 0 {
-		return 0, errors.New("workspace: split index unsupported")
-	}
-	return size, nil
+	return err
 }
+
 func checkTree(ctx context.Context, g gitRunner, repo, tree string) error {
 	out, err := g.run(ctx, repo, "ls-tree", "-rz", tree)
 	if err != nil {
@@ -520,63 +312,6 @@ func checkTree(ctx context.Context, g gitRunner, repo, tree string) error {
 	}
 	return nil
 }
-func checkObjects(ctx context.Context, g gitRunner, repo string, max int64) error {
-	out, err := g.run(ctx, repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectsize)")
-	if err != nil {
-		return err
-	}
-	// Sum every object, so the error can say how far over the limit it is.
-	total := int64(0)
-	for line := range strings.FieldsSeq(string(out)) {
-		n, err := strconv.ParseInt(line, 10, 64)
-		if err != nil || n < 0 || n > math.MaxInt64-total {
-			return errors.New("workspace: invalid Git object size")
-		}
-		total += n
-	}
-	if total > max {
-		return fmt.Errorf("%w: expanded Git objects total %s, and %s remains after working files",
-			ErrByteLimit, mebibytes(total), mebibytes(max))
-	}
-	_, err = g.run(ctx, repo, "fsck", "--full", "--strict", "--no-reflogs")
-	return err
-}
-func encode(m manifest, bundle []byte, files [][]byte, max int64) ([]byte, error) {
-	meta, err := json.Marshal(m)
-	if err != nil {
-		return nil, err
-	}
-	out := &boundedio.Buffer{Max: max}
-	tw := tar.NewWriter(out)
-	write := func(name string, b []byte) error {
-		err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(b)), Typeflag: tar.TypeReg, Format: tar.FormatUSTAR})
-		if err == nil {
-			_, err = tw.Write(b)
-		}
-		if out.Exceeded() {
-			return ErrByteLimit
-		}
-		return err
-	}
-	if err = write("manifest.json", meta); err != nil {
-		return nil, err
-	}
-	if err = write("repository.bundle", bundle); err != nil {
-		return nil, err
-	}
-	for i, b := range files {
-		if err = write(fmt.Sprintf("files/%08d", i), b); err != nil {
-			return nil, err
-		}
-	}
-	if err = tw.Close(); out.Exceeded() {
-		return nil, ErrByteLimit
-	} else if err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
-}
-
 func checkIndexLayout(run func(...string) ([]byte, error)) error {
 	conflict, err := run("ls-files", "--unmerged", "-z")
 	if err != nil {
@@ -600,31 +335,9 @@ func checkIndexLayout(run func(...string) ([]byte, error)) error {
 	return nil
 }
 
-// captureWorkingFiles reads the index's and the untracked working files, and
-// the selected ignored ones. omitted is as for capture.
-func captureWorkingFiles(run func(...string) ([]byte, error), root string, selectedIgnored []string, maxBytes int64,
-	omitted *Omissions) ([]entry, [][]byte, int64, error) {
-	chosen, err := selectWorkingFiles(run, root, selectedIgnored, omitted)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	var entries []entry
-	files := make([][]byte, 0, len(chosen))
-	total := int64(0)
-	for _, f := range chosen {
-		b, err := readBounded(filepath.Join(root, filepath.FromSlash(f.Path)), maxBytes-total)
-		if err != nil {
-			return nil, nil, 0, err
-		}
-		total += int64(len(b))
-		entries = append(entries, descriptor(f.Path, b, f.Mode))
-		files = append(files, b)
-	}
-	return entries, files, total, nil
-}
-
 // selectWorkingFiles lists the files a capture takes from the working tree, by
-// path, as they are now. omitted is as for capture.
+// path, as they are now. It fails on an entry that it refuses, or, when omitted is
+// not nil, leaves it out and records it there.
 func selectWorkingFiles(run func(...string) ([]byte, error), root string, selectedIgnored []string,
 	omitted *Omissions) ([]workingFile, error) {
 	names, err := run("ls-files", "--cached", "--others", "--exclude-standard", "-z")

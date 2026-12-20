@@ -243,7 +243,7 @@ func (h *handler) describe(w http.ResponseWriter, r *http.Request) {
 	}
 	encoded, err := json.Marshal(response{Version: protocolVersion, Executor: &Description{
 		Placement: h.config.Placement, Harness: h.config.Harness, MaxCheckpointBytes: h.config.MaxCheckpointBytes,
-		RemoteNames: true,
+		SavedSessions: checkpoint.FormatVersion,
 	}})
 	if err == nil {
 		encoded, err = ForClient(r, encoded)

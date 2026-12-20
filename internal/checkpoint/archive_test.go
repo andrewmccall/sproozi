@@ -30,6 +30,12 @@ const (
 
 var chatDate = time.Date(2026, 3, 1, 10, 0, 0, 123456000, time.UTC)
 
+const (
+	checkpointLimit = int64(8 << 20)
+	// checkpointArtifactDir holds what the releases before 0.4.0 saved.
+	checkpointArtifactDir = "testdata/checkpoint-artifacts"
+)
+
 func codexChat(chat string) string {
 	return "sessions/2026/03/01/rollout-2026-03-01T10-00-00-" + chat + ".jsonl"
 }
@@ -158,7 +164,7 @@ func TestArchiveKeepsEveryChatAndNothingElse(t *testing.T) {
 				t.Fatalf("summary %+v, wrote %+v", r.Summary, wrote)
 			}
 			target := filepath.Join(testutil.PrivateDir(t), "session")
-			if err = r.Restore(t.Context(), tc.kind, target); err != nil {
+			if err = r.Restore(t.Context(), tc.kind, target, ""); err != nil {
 				t.Fatal(err)
 			}
 			directory, _ := harness.NativeDirectory(tc.kind)
@@ -482,7 +488,7 @@ func TestReaderRefusesWhatWriteNeverMakes(t *testing.T) {
 			archive := pack(t, change(slices.Clone(good)), nil)
 			parent := testutil.PrivateDir(t)
 			for _, read := range []func(*Reader) error{(*Reader).Check, func(r *Reader) error {
-				return r.Restore(t.Context(), harness.NativeCodex, filepath.Join(parent, "session"))
+				return r.Restore(t.Context(), harness.NativeCodex, filepath.Join(parent, "session"), "")
 			}} {
 				r, err := NewReader(bytes.NewReader(archive), checkpointLimit)
 				if err == nil {
@@ -552,7 +558,7 @@ func FuzzReader(f *testing.F) {
 	const limit = 1 << 20
 	f.Fuzz(func(t *testing.T, data []byte) {
 		// The tar stream itself, so that a change is one to an entry.
-		r, err := newReader(bytes.NewReader(data), func() {}, limit)
+		r, err := newReader(bytes.NewReader(data), func() {}, newDigested(bytes.NewReader(nil)), limit)
 		if len(data) > 0 && data[0] == '{' {
 			r, err = NewReader(bytes.NewReader(data), limit)
 		}
@@ -574,7 +580,7 @@ func TestReaderReadsWhatEarlierReleasesSaved(t *testing.T) {
 	if err != nil || len(artifacts) == 0 {
 		t.Fatalf("no artifacts: %v", err)
 	}
-	for _, name := range append(artifacts, checkpointWorkspaceFile) {
+	for _, name := range append(artifacts, "testdata/checkpoint-workspace.tar") {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			t.Parallel()
 			data, err := os.ReadFile(name)
@@ -589,15 +595,16 @@ func TestReaderReadsWhatEarlierReleasesSaved(t *testing.T) {
 					t.Fatal(err)
 				}
 				kind = old.Harness
-				meta, err := Inspect(data, checkpointLimit)
+				state, err := old.state()
 				if err != nil {
 					t.Fatal(err)
 				}
-				text, _, err := FinalText(data, checkpointLimit)
-				if err != nil {
+				turn, turnErr := state.FinalTurn(checkpointLimit)
+				text, err := state.FinalText(checkpointLimit)
+				if err = errors.Join(turnErr, err); err != nil {
 					t.Fatal(err)
 				}
-				open = Open{ThreadID: meta.ThreadID, TurnID: meta.TurnID, FinalText: text}
+				open = Open{ThreadID: state.Thread(), TurnID: turn, FinalText: text}
 				for _, f := range old.files() {
 					want[f.Path] = string(f.Rollout)
 				}
@@ -618,7 +625,7 @@ func TestReaderReadsWhatEarlierReleasesSaved(t *testing.T) {
 					continue
 				}
 				target := filepath.Join(testutil.PrivateDir(t), "session")
-				if err = r.Restore(t.Context(), kind, target); err != nil {
+				if err = r.Restore(t.Context(), kind, target, ""); err != nil {
 					t.Fatal(err)
 				}
 				directory, _ := harness.NativeDirectory(kind)

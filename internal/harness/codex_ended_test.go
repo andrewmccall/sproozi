@@ -1,8 +1,6 @@
 package harness
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,7 +70,7 @@ func captureAndRestore(t *testing.T, state CodexState) error {
 		return err
 	}
 	destination := testutil.PrivateDir(t)
-	if err = RestoreCodexState(destination, captured, 1<<20); err != nil {
+	if err = testutil.WriteUnder(destination, captured.Path, captured.Rollout); err != nil {
 		return err
 	}
 	again, err := CaptureCodexState(destination, nativeThread, 1<<20)
@@ -144,26 +142,19 @@ func TestCodexTurnWithoutAnEndIsNotKept(t *testing.T) {
 // A conversation that an app started holds the app's instructions. It is kept
 // like any other, and the launch that resumes it supplies the approved ones.
 func TestCodexConversationWithoutTheApprovedInstructions(t *testing.T) {
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(codexApproved)))
 	other := strings.ReplaceAll(codexCompleted, codexApproved, "The app's instructions.")
-	for name, tc := range map[string]struct {
-		state CodexState
-		holds bool
-	}{
-		"approved":                {codexJournal(codexCompleted), true},
-		"commands alone":          {codexJournal(codexShell), true},
-		"commands, then a turn":   {codexJournal(codexShell, codexCompleted), true},
-		"an app's":                {codexJournal(other), false},
-		"commands, then an app's": {codexJournal(codexShell, other), false},
-		"none":                    {codexJournal(strings.ReplaceAll(codexCompleted, codexContext, "")), false},
-		"approved too late":       {codexJournal(other, strings.SplitAfter(codexContext, "\n")[0]), false},
+	for name, state := range map[string]CodexState{
+		"approved":                codexJournal(codexCompleted),
+		"commands alone":          codexJournal(codexShell),
+		"commands, then a turn":   codexJournal(codexShell, codexCompleted),
+		"an app's":                codexJournal(other),
+		"commands, then an app's": codexJournal(codexShell, other),
+		"none":                    codexJournal(strings.ReplaceAll(codexCompleted, codexContext, "")),
+		"approved too late":       codexJournal(other, strings.SplitAfter(codexContext, "\n")[0]),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := captureAndRestore(t, tc.state); err != nil {
+			if err := captureAndRestore(t, state); err != nil {
 				t.Fatalf("not kept: %v", err)
-			}
-			if holds := CodexHoldsInstructions(tc.state, digest); holds != tc.holds {
-				t.Fatalf("holds the approved instructions: %v, want %v", holds, tc.holds)
 			}
 		})
 	}

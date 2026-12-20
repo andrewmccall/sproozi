@@ -68,12 +68,8 @@ Upgrading the CLI replaces only the `sproozi` program. An installation made by
 its agent image, which holds the coding agents and the programs that run them
 in the container, and the background service, if it is running.
 
-1. Finish with your sessions. `sproozi ls` lists them. A session stopped on this
-   machine, or not finished, keeps the agent image, because its conversation was
-   written by the agent in it. Save what you need, then delete each one with
-   `sproozi rm ID`, which deletes its saved work. End an unfinished one with
-   `sproozi cancel ID`. A cancelled session, and one stopped in a cluster, can
-   stay.
+1. Stop your sessions. `sproozi ls` lists them, and `sproozi stop ID` stops one and
+   keeps its work. Stopped sessions stay, and resume in the new agent image.
 2. Stop the service and upgrade the CLI:
 
    ```sh
@@ -95,15 +91,15 @@ in the container, and the background service, if it is running.
 earlier one running, `sproozi images prepare` restarts it only when it changes
 the image.
 
-To upgrade without giving up your sessions, skip the first step. The new CLI
-keeps running them, and new ones, in the earlier image. `sproozi images prepare`
-then changes nothing: it names the sessions that keep the image and the command
-that frees it from each. Until you change the image, a session can lose its work
-since the last save when you quit the agent or it crashes, at its deadline in the
-middle of a turn, or when it is too large to save. `status` then says so. `sproozi run` and `sproozi resume` remind
-you that the release has another image. A session that you pull from an updated
-cluster may not resume here before you change it; the message then says so, and
-its work is kept.
+If you upgrade the CLI while a session runs, the session goes on in the earlier
+image, and `sproozi images prepare` names it and changes nothing until you stop
+it. A stop then keeps what that release kept: the files and the chat that is
+open, once its turn has ended. Before the first turn has ended there is nothing
+that the earlier image can save, so `sproozi stop` says so and leaves the session running.
+
+After the upgrade to 0.4.0, `sproozi run` and `sproozi resume` need the new image.
+Until you change it, they refuse and say how to. Your stopped sessions are kept
+meanwhile.
 
 An image you chose with `--image` or `--build` is yours to change: `sproozi run`
 does not mention the release's, and `sproozi images prepare` without options

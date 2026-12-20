@@ -1,9 +1,9 @@
 package profile
 
 import (
-	"cmp"
 	"errors"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/session"
 )
 
@@ -90,10 +90,10 @@ func validateStopped(l session.Launch, i session.Incarnation, s *session.Stopped
 	}
 	if len(data) > 0 {
 		// The visit may have ended in another conversation than it started.
-		kept := l
-		kept.ThreadID = cmp.Or(s.ThreadID, l.ThreadID)
-		if err := validateCheckpoint(data, kept, s.CheckpointDigest, max); err != nil {
-			return err
+		meta, err := checkpoint.Inspect(data, max)
+		if err != nil || meta.Harness != l.Harness || meta.SHA256 != s.CheckpointDigest ||
+			s.ThreadID != "" && meta.ThreadID != s.ThreadID {
+			return errors.New("profile: checkpoint identity/digest mismatch")
 		}
 	} else if s.CheckpointDigest != "" && !validDigest(s.CheckpointDigest) {
 		return errors.New("profile: invalid checkpoint digest")

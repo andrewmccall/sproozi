@@ -4,17 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +29,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -263,6 +261,9 @@ func (c *admissionClient) Delete(ctx context.Context, obj client.Object, options
 	return c.Client.Status().Update(ctx, &current)
 }
 
+// olderCapture is how a helper before 0.4.0 saved a visit.
+const olderCapture = "capture-stopped"
+
 type protocolExecutor struct {
 	// helperCaptures, when set, answers the checkpoint helper's captures.
 	helperCaptures             func(ctx context.Context, args []string) ([]byte, error)
@@ -297,11 +298,6 @@ type protocolExecutor struct {
 	captureInvalid bool
 	captures       int
 	captureArgs    []string
-	// needs is how large a checkpoint of the visit's work is, 0 for one that
-	// any limit saves.
-	needs int64
-	// noRoom says that the session's volume is full.
-	noRoom bool
 	// finishOutcome, when set, carries out finish in place of the helper
 	// ending with code 0 and the exec reporting success: it changes the Pod
 	// as the helper's end would and returns what the exec reports.
@@ -339,82 +335,46 @@ func (e *protocolExecutor) Execute(ctx context.Context, namespace, pod, containe
 	return e.supervisor(ctx, namespace, pod, args, output)
 }
 
-// fit is the helper's answer for work that needs e.needs bytes under the limits
-// in args.
-func (e *protocolExecutor) fit(args []string) checkpoint.Fit {
-	limit := func(flag string) int64 {
-		at := slices.Index(args, flag)
-		if at < 0 {
-			return 0
-		}
-		n, _ := strconv.ParseInt(args[at+1], 10, 64)
-		return n
-	}
-	switch {
-	case e.noRoom:
-		return checkpoint.FitNoRoom
-	case e.needs <= limit("--max-bytes"):
-		return checkpoint.FitSaves
-	case e.needs <= limit("--most-bytes"):
-		return checkpoint.FitOverLimit
-	}
-	return checkpoint.FitTooLarge
-}
-
 // helper answers the fixed capture helper's commands, and reports false for
 // any other command.
 func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, args []string, input io.Reader, output io.Writer) (bool, error) {
-	if e.helperCaptures != nil && strings.HasPrefix(args[1], "capture-") {
-		e.captures++
-		data, err := e.helperCaptures(ctx, args[1:])
-		if err == nil {
-			_, err = output.Write(data)
-		}
-		return true, err
-	}
 	switch args[1] {
-	case helperPrepareWorkspace:
-		if slices.Contains(args, "--instruction-digest") {
-			return true, errors.New("initial workspace restore cannot accept resume-only instructions")
-		}
+	case checkpoint.PrepareCommand:
 		data, err := io.ReadAll(input)
-		if err != nil || string(data) != string(e.initial) {
-			return true, errors.New("invalid initial input")
+		if err == nil && !bytes.Equal(data, e.data) && !bytes.Equal(data, e.initial) {
+			err = errors.New("invalid input")
 		}
-		return true, json.NewEncoder(output).Encode(checkpoint.Metadata{Harness: e.meta.Harness, SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Bytes: len(data)})
-	case helperPrepare:
-		data, err := io.ReadAll(input)
-		if err != nil || string(data) != string(e.data) {
-			return true, errors.New("invalid input")
-		}
-		return true, json.NewEncoder(output).Encode(e.meta)
-	case helperCheck:
-		return true, json.NewEncoder(output).Encode(e.fit(args))
-	case helperCapture, helperCaptureInterrupted:
-		e.captureArgs = append([]string(nil), args...)
-		e.captures++
-		if e.fit(args) != checkpoint.FitSaves {
-			return true, exitStatus(checkpoint.ExitStateRefused)
-		}
-		if e.captureErr != nil {
-			return true, e.captureErr
-		}
-		if e.captureFailures > 0 {
-			e.captureFailures--
-			return true, errors.New("capture helper failed")
-		}
-		if e.captureInvalid {
-			_, err := output.Write([]byte(`{"version":2,"harness":"codex"}`))
+		if err != nil {
 			return true, err
 		}
-		if e.captureExit != 0 {
-			return true, exitStatus(e.captureExit)
+		meta, err := checkpoint.Inspect(data, fixtureMax)
+		if err != nil {
+			return true, err
 		}
-		_, err := output.Write(e.data)
+		return true, json.NewEncoder(output).Encode(checkpoint.Acknowledgement{Harness: harness.NativeKind(args[3]),
+			ThreadID: meta.ThreadID, SHA256: meta.SHA256})
+	case checkpoint.CaptureCommand, olderCapture:
+		e.captureArgs = append([]string(nil), args...)
+		e.captures++
+		data, err := e.data, error(nil)
+		switch {
+		case e.helperCaptures != nil:
+			data, err = e.helperCaptures(ctx, args[1:])
+		case e.captureErr != nil:
+			err = e.captureErr
+		case e.captureFailures > 0:
+			e.captureFailures--
+			err = errors.New("capture helper failed")
+		case e.captureInvalid:
+			data = []byte(`{"version":2,"harness":"codex"}`)
+		case e.captureExit != 0:
+			err = exitStatus(e.captureExit)
+		}
+		if err != nil {
+			return true, err
+		}
+		_, err = output.Write(data)
 		return true, err
-	case helperCaptureFiles:
-		// This fake has no files; helperCaptures answers with real ones.
-		return true, exitStatus(checkpoint.ExitStateRefused)
 	case helperFinish:
 		e.finishes++
 		if e.finishOutcome != nil {
@@ -476,7 +436,7 @@ func (e *protocolExecutor) supervisor(ctx context.Context, namespace, pod string
 	}
 	if e.turnless {
 		reply := map[string]any{"op": args[1], "state": e.state}
-		if e.state == harness.NativeStopping || e.state == harness.NativeStopped {
+		if e.state != harness.NativePrepared {
 			reply["turnless"] = true
 		}
 		return json.NewEncoder(output).Encode(reply)
@@ -572,7 +532,7 @@ func TestMoveStopWaitsForNativeTurnBeforeGatewayRevocationAndSeal(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "gate status check-stopped quiesce seal capture-interrupted finish"
+	want := "gate status quiesce seal capture finish"
 	if strings.Join(events, " ") != want || s.Receipt.Usage["model.inference"].Units != 2 {
 		t.Fatalf("stop order/turn usage: %v %+v", events, s.Receipt)
 	}
@@ -728,7 +688,7 @@ func TestStoppingRetryReusesDurableQuietHandoffAfterCaptureFailure(t *testing.T)
 	var commands []string
 	e.onCommand = func(command string) error {
 		commands = append(commands, command)
-		if command == helperCaptureInterrupted && !failedCapture {
+		if command == checkpoint.CaptureCommand && !failedCapture {
 			failedCapture = true
 			return errors.New("lost helper response")
 		}
@@ -752,7 +712,7 @@ func TestStoppingRetryReusesDurableQuietHandoffAfterCaptureFailure(t *testing.T)
 	if err != nil || !s.ActualStopped {
 		t.Fatalf("same stopped writer recovery: %+v %v", s, err)
 	}
-	want := "gate status check-stopped quiesce capture-interrupted capture-interrupted finish"
+	want := "gate status quiesce capture capture finish"
 	if strings.Join(commands, " ") != want {
 		t.Fatalf("retry reopened native execution: %v", commands)
 	}
@@ -836,7 +796,7 @@ func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note, threa
 `
 	if kind == harness.NativeCodex {
 		state := harness.CodexState{ThreadID: thread, Path: "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + thread + ".jsonl", Rollout: []byte(rollout)}
-		if err := harness.RestoreCodexState(home, state, fixtureMax); err != nil {
+		if err := testutil.WriteUnder(home, state.Path, state.Rollout); err != nil {
 			t.Fatal(err)
 		}
 	} else {
@@ -854,11 +814,11 @@ func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note, threa
 		}
 		state := harness.ClaudeState{ThreadID: thread, Workspace: repo, Path: path,
 			Transcript: append(append(append(user, '\n'), assistant...), '\n')}
-		if err := harness.RestoreClaudeState(home, repo, state, fixtureMax); err != nil {
+		if err := testutil.WriteUnder(home, state.Path, state.Transcript); err != nil {
 			t.Fatal(err)
 		}
 	}
-	data, meta, err := checkpoint.CaptureStopped(context.Background(), kind, home, repo, thread, nil, fixtureMax)
+	data, meta, err := savedsession.Capture(context.Background(), kind, home, repo, thread, nil, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1537,7 +1497,7 @@ func TestExitedClaudeVisitIsCapturedAsItWas(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(e.captureArgs) < 2 || e.captureArgs[1] != helperCaptureInterrupted || stopped.Exit == nil || stopped.ThreadID != fixtureThread ||
+			if len(e.captureArgs) < 2 || e.captureArgs[1] != checkpoint.CaptureCommand || stopped.Exit == nil || stopped.ThreadID != fixtureThread ||
 				stopped.CheckpointDigest != l.CheckpointDigest || stopped.Receipt == nil ||
 				!bytes.Equal(stopped.Checkpoint, data) {
 				t.Fatalf("exited Claude visit: captured %v, stopped %+v", e.captureArgs, stopped)

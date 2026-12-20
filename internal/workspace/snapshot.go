@@ -128,7 +128,7 @@ func (s *Snapshot) Omitted() Omissions { return s.omitted }
 func (m stored) metadata() Metadata { return Metadata{Revision: m.Head, ObjectFormat: m.Format} }
 
 // PrepareLocal is Prepare for a workspace on the user's own machine, with the
-// excludes file that the user's Git applies (CaptureLocal).
+// excludes file that the user's Git applies.
 func PrepareLocal(ctx context.Context, root string, ignored []string, maxBytes int64) (*Snapshot, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -229,7 +229,7 @@ func (s *Snapshot) link(ctx context.Context, repo string) error {
 		return err
 	}
 	// Without the objects, which stay where they are.
-	if _, err := copyGit(s.root, repo, 1<<40, false); err != nil {
+	if err := copyMetadata(s.root, repo); err != nil {
 		return err
 	}
 	objects := filepath.ToSlash(filepath.Join(s.root, ".git", "objects"))
@@ -455,9 +455,9 @@ func readExclude(root string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", &refusal{name, reasonSpecial}
 	}
-	data, err := readBounded(filepath.Join(root, filepath.FromSlash(name)), maxExclude)
-	if errors.Is(err, ErrByteLimit) {
+	if info.Size() > maxExclude {
 		return "", &refusal{name, reasonExclude}
 	}
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 	return string(data), err
 }

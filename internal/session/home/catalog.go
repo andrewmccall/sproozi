@@ -21,7 +21,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/project"
-	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
@@ -341,7 +340,7 @@ func (s *Service) validateExport(e work.Export, id, operation string) error {
 		return err
 	}
 	if e.ID != id || e.OperationID != operation || e.Harness != local.Harness ||
-		!work.CanonicalID(launch.ThreadID) || launch.InstructionDigest != local.InstructionDigest ||
+		launch.ThreadID != "" && !work.CanonicalID(launch.ThreadID) || launch.InstructionDigest != local.InstructionDigest ||
 		e.Stopped.Incarnation.ResourceUID == "" || len(launch.Allowances) == 0 {
 		return errors.New("home: export does not match this pull or this home's native binding")
 	}
@@ -600,21 +599,22 @@ func (s *Service) ResumeWithMaxDuration(ctx context.Context, id, operation strin
 	if err != nil {
 		return Status{}, err
 	}
-	data, err := s.resumeInput(r, local)
+	data, err := s.resumeInput(r)
 	if err != nil {
 		return Status{}, err
 	}
 	first := session.Launch{Harness: local.Harness, ExecutionID: uuid.NewString(), OperationID: operation,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
-		ThreadID: cmp.Or(r.Committed.ThreadID, r.Committed.Launch.ThreadID), InstructionDigest: local.InstructionDigest,
-		IncludeIgnored: slices.Clone(r.Committed.Launch.IncludeIgnored), HarnessArgs: slices.Clone(harnessArgs),
+		InstructionDigest: local.InstructionDigest,
+		IncludeIgnored:    slices.Clone(r.Committed.Launch.IncludeIgnored), HarnessArgs: slices.Clone(harnessArgs),
 		Login: r.Committed.Launch.Login, RemoteName: r.remoteName(remote),
 		Deadline: until, Allowances: allowances, CheckpointDigest: r.Committed.CheckpointDigest}
-	if first.CheckpointDigest == "" {
-		// Stopped with no conversation: start one again from its workspace.
-		first.ThreadID = ""
+	if info, _, err := s.checkpointInfo(r.Committed); err != nil {
+		return Status{}, err
+	} else if info != nil {
+		first.ThreadID = info.ThreadID
 	}
-	execution, err := s.createExecution(first, id, func() ([]byte, error) { return data, nil })
+	execution, err := s.createExecution(ctx, first, id, func() ([]byte, error) { return data, nil })
 	if err != nil {
 		return Status{}, err
 	}
@@ -728,7 +728,7 @@ const (
 // resumeInput is what a resumed execution restores: the session's last
 // checkpoint, or, for a session stopped with no conversation, the workspace
 // its last execution started from.
-func (s *Service) resumeInput(r localSession, local runtimedocker.PlacementConfig) ([]byte, error) {
+func (s *Service) resumeInput(r localSession) ([]byte, error) {
 	if r.Committed.CheckpointDigest == "" {
 		if r.Committed.Launch.ExecutionID == "" {
 			return nil, errors.New("home: session has no stopped execution to resume")
@@ -742,7 +742,7 @@ func (s *Service) resumeInput(r localSession, local runtimedocker.PlacementConfi
 	if problem := s.sizeProblem(r.ID, int64(len(data))); problem != "" {
 		return nil, rejectedError(problem)
 	}
-	return data, checkpoint.ValidateContinuity(data, local.Harness, local.MaxCheckpointBytes)
+	return data, nil
 }
 
 // checkpointInfo describes a stop's checkpoint: the bytes it carries, or the
@@ -770,14 +770,11 @@ func (s *Service) checkpointInfo(stopped session.Stopped) (*checkpoint.Metadata,
 	if err != nil {
 		return nil, nil, err
 	}
-	omitted, err := checkpoint.Omitted(data, MaxCheckpointBytes)
+	summary, err := checkpoint.Describe(data, MaxCheckpointBytes)
 	if err != nil {
-		return &meta, nil, err
+		return nil, nil, err
 	}
-	known := describedCheckpoint{meta: meta}
-	if omitted.Count != 0 {
-		known.omitted = &omitted
-	}
+	known := describedCheckpoint{meta: meta, omitted: summary.Omitted}
 	if meta.SHA256 == stopped.CheckpointDigest {
 		if s.described == nil {
 			s.described = map[string]describedCheckpoint{}
@@ -814,11 +811,15 @@ func (s *Service) catalogStatus(r localSession) (Status, error) {
 	if st.phase == PhaseImporting {
 		ownership = ownershipSource
 	}
+	thread := cmp.Or(committed.ThreadID, committed.Launch.ThreadID)
+	if info != nil {
+		thread = info.ThreadID
+	}
 	return Status{Association: r.Original.Association, CheckpointInfo: info, Omitted: omitted,
 		ID: r.ID, Ownership: ownership, ExecutionID: committed.Launch.ExecutionID,
 		AllocationID: committed.Launch.AllocationID, Incarnation: &committed.Incarnation,
 		Placement: committed.Launch.Placement, Phase: string(st.phase), Harness: committed.Launch.Harness,
-		InitialStage: string(st.phase), ThreadID: cmp.Or(committed.ThreadID, committed.Launch.ThreadID),
+		InitialStage: string(st.phase), ThreadID: thread,
 		Deadline: committed.Launch.Deadline, Login: committed.Launch.Login, Exit: committed.Exit}, nil
 }
 

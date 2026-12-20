@@ -36,6 +36,9 @@ COPY --from=builder /native-session /usr/local/bin/native-session
 COPY --from=builder /checkpoint /usr/local/bin/checkpoint
 COPY --from=builder /sproozi-network /usr/local/bin/sproozi-network
 COPY --from=builder /session-profile /usr/local/bin/session-profile
+# The form of a saved session that the checkpoint helper reads and writes
+# (checkpoint.FormatVersion).
+LABEL com.sproozi.saved-sessions=3
 USER 1000:1000
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/native-session"]

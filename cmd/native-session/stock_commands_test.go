@@ -15,6 +15,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 )
 
 const stockThirdPrompt = "STOCK_THIRD remember amber-heron-415."
@@ -246,7 +247,7 @@ func stopAfterCommand(t *testing.T, c stockSession, command stockCommand, prompt
 	if text, err := state.FinalText(8 << 20); err != nil || text != "STOCK_ANSWER" {
 		t.Fatalf("captured answer %q, %v", text, err)
 	}
-	if err = state.Restore(next, workspace, 8<<20); err != nil {
+	if err = savedsession.WriteConversation(next, state); err != nil {
 		t.Fatal(err)
 	}
 

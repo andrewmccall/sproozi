@@ -679,23 +679,12 @@ func validateStored(r stored) error {
 }
 
 // validateStopReceipt keeps a graceful stop's outcomes explicit. A resumed
-// visit always keeps a checkpoint of its conversation, a new one or the one
-// it started from. Only a first visit, from a Git workspace, may stop without
-// one, and then its workspace input is the execution's state: a turnless one
-// with no native identity bound (ADR 0032), or one whose harness exited
-// without proving the conversation it bound (ADR 0083).
+// visit always keeps a checkpoint, a new one or the one it started from. Only a
+// first visit, from a Git workspace, may stop without one, and then its workspace
+// input is the execution's state (ADR 0032, ADR 0083).
 func validateStopReceipt(r *StopReceipt, registration Registration) error {
-	if r == nil {
-		return fmt.Errorf("incomplete mobility stop receipt")
-	}
-	first := registration.WorkspaceDigest != ""
-	turnless := first && registration.NativeUUID == ""
-	switch {
-	case turnless && r.CheckpointDigest != "":
-		return fmt.Errorf("turnless stop receipt names a checkpoint")
-	case !turnless && !uuidPattern.MatchString(registration.NativeUUID):
-		return fmt.Errorf("stopped execution has no native identity")
-	case r.CheckpointDigest == "" && !first, r.CheckpointDigest != "" && !digestPattern.MatchString(r.CheckpointDigest):
+	if r == nil || r.CheckpointDigest == "" && registration.WorkspaceDigest == "" ||
+		r.CheckpointDigest != "" && !digestPattern.MatchString(r.CheckpointDigest) {
 		return fmt.Errorf("incomplete mobility stop receipt")
 	}
 	return validateSeals(r.Seals, registration.Ceilings)
@@ -738,7 +727,7 @@ func validateNativeInput(r Registration) error {
 		if !digestPattern.MatchString(r.WorkspaceDigest) || r.CheckpointDigest != "" || r.NativeUUID != "" && !uuidPattern.MatchString(r.NativeUUID) {
 			return fmt.Errorf("invalid initial workspace registration")
 		}
-	} else if !uuidPattern.MatchString(r.NativeUUID) || !digestPattern.MatchString(r.CheckpointDigest) {
+	} else if r.NativeUUID != "" && !uuidPattern.MatchString(r.NativeUUID) || !digestPattern.MatchString(r.CheckpointDigest) {
 		return fmt.Errorf("invalid checkpoint registration")
 	}
 	return nil

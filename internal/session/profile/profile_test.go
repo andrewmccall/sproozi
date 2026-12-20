@@ -27,6 +27,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/google/uuid"
 )
 
@@ -166,7 +167,7 @@ func buildArtifactKind(t *testing.T, kind harness.NativeKind) ([]byte, string) {
 {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"` + fixtureInstructions + `"}]}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture"}}
 `)}
-		if err := harness.RestoreCodexState(home, state, testMax); err != nil {
+		if err := testutil.WriteUnder(home, state.Path, state.Rollout); err != nil {
 			t.Fatal(err)
 		}
 	} else {
@@ -184,11 +185,11 @@ func buildArtifactKind(t *testing.T, kind harness.NativeKind) ([]byte, string) {
 		}
 		state := harness.ClaudeState{ThreadID: testThread, Workspace: repo, Path: path,
 			Transcript: append(append(append(user, '\n'), assistant...), '\n')}
-		if err := harness.RestoreClaudeState(home, repo, state, testMax); err != nil {
+		if err := testutil.WriteUnder(home, state.Path, state.Transcript); err != nil {
 			t.Fatal(err)
 		}
 	}
-	data, meta, err := checkpoint.CaptureStopped(context.Background(), kind, home, repo, testThread, nil, testMax)
+	data, meta, err := savedsession.Capture(context.Background(), kind, home, repo, testThread, nil, testMax)
 	if err != nil {
 		t.Fatal(err)
 	}

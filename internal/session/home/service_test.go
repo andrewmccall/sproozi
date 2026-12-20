@@ -29,7 +29,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/privatefs/privatefstest"
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
-	"github.com/andrewmccall/sproozi/internal/workspace"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/google/uuid"
 )
 
@@ -43,6 +43,8 @@ const testClaudeLocal = "local-claude"
 const testIgnoredFile = "needed.bin"
 
 type placementFixture struct {
+	// admit is why it refuses every start before anything is created or stopped.
+	admit                                          error
 	rows                                           map[string]session.Observation
 	artifact                                       []byte
 	digest                                         string
@@ -117,7 +119,8 @@ func (p *placementFixture) Prepare(ctx context.Context, l session.Launch, data [
 			return session.Incarnation{}, errors.New("partial initial preparation")
 		}
 	} else {
-		if l.ThreadID != testNativeUUID || l.CheckpointDigest != p.digest || string(data) != string(p.artifact) {
+		meta, err := checkpoint.Inspect(data, MaxCheckpointBytes)
+		if err != nil || !l.StartsFrom(meta) {
 			return session.Incarnation{}, errors.New("native continuity changed")
 		}
 		p.prepares++
@@ -316,7 +319,7 @@ func testWorkspace(t *testing.T) (string, []byte, string) {
 		template.repo = filepath.Join(root, "repository")
 		createWorkspace(t, template.repo)
 		template.data, template.digest = testArtifact(t, template.repo)
-		captured, err := workspace.CaptureLocal(t.Context(), template.repo, nil, testLimit)
+		captured, err := checkpoint.CaptureLocal(t.Context(), template.repo, nil, testLimit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -382,7 +385,7 @@ func startSetup(t *testing.T, s *Service, id, operationID, repo string) {
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
 		InstructionDigest: local.InstructionDigest, Deadline: until, Allowances: maps.Clone(s.config.Allowances),
 		RemoteName: harness.RemoteName(local.Harness, filepath.Base(repo), id, false)}
-	if _, err = s.createExecution(first, "", func() ([]byte, error) { return bytes.Clone(template.captured), nil }); err != nil {
+	if _, err = s.createExecution(t.Context(), first, "", func() ([]byte, error) { return bytes.Clone(template.captured), nil }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.Start(t.Context(), id, operationID, repo, "", nil, nil); err != nil {
@@ -419,15 +422,17 @@ func testArtifact(t *testing.T, repo string, includeIgnored ...string) ([]byte, 
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture-turn"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture-turn"}}
 `)}
-	if err := harness.RestoreCodexState(home, state, testLimit); err != nil {
+	if err := testutil.WriteUnder(home, state.Path, state.Rollout); err != nil {
 		t.Fatal(err)
 	}
-	data, meta, err := checkpoint.CaptureStopped(t.Context(), harness.NativeCodex, home, repo, testNativeUUID, includeIgnored, MaxCheckpointBytes)
+	data, meta, err := savedsession.Capture(t.Context(), harness.NativeCodex, home, repo, testNativeUUID, includeIgnored, MaxCheckpointBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return data, meta.SHA256
 }
+
+func (p *placementFixture) AdmitStart(context.Context) error { return p.admit }
 
 func testService(t *testing.T) (*Service, *placementFixture, *placementFixture, string) {
 	t.Helper()
@@ -492,7 +497,7 @@ func TestStartIgnoredOptInRetainsBytesAndImmutableSelectionAcrossVisits(t *testi
 		t.Fatal(err)
 	}
 	restored := filepath.Join(testutil.PrivateDir(t), "restored")
-	if err = workspace.Restore(t.Context(), input, restored, testLimit); err != nil {
+	if restored, err = savedsession.Restore(t.Context(), input, restored, testLimit); err != nil {
 		t.Fatal(err)
 	}
 	selected, err := os.ReadFile(filepath.Join(restored, testIgnoredFile))
@@ -874,7 +879,7 @@ func TestStartRejectsWorkspaceProblemsWithRepair(t *testing.T) {
 		"subdirectory": {filepath.Join(repo, "sub"), testLimit, "is inside the repository at " + repo +
 			"; try: sproozi run " + repo},
 		"not git":   {plain, testLimit, "must be the top-level directory of a Git repository"},
-		"too large": {repo, 1024, "local.maxCheckpointBytes is 0.0 MiB: raise it"},
+		"too large": {repo, 100, "local.maxCheckpointBytes is 0.0 MiB: raise it"},
 	} {
 		if name == "subdirectory" {
 			if err := os.MkdirAll(tc.path, 0o700); err != nil {

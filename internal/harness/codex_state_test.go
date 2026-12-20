@@ -1,8 +1,6 @@
 package harness
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,13 +21,10 @@ func completedNativeState() CodexState {
 	}
 }
 
-func TestCodexConversationCaptureAndRestore(t *testing.T) {
-	source, destination := testutil.PrivateDir(t), testutil.PrivateDir(t)
+func TestCodexConversationCapture(t *testing.T) {
+	source := testutil.PrivateDir(t)
 	state := completedNativeState()
-	if err := RestoreCodexState(source, state, 8192); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(source, "auth.json"), []byte("not-portable"), 0600); err != nil {
+	if err := writeCodexState(source, state); err != nil {
 		t.Fatal(err)
 	}
 	captured, err := CaptureCodexState(source, nativeThread, 8192)
@@ -39,19 +34,6 @@ func TestCodexConversationCaptureAndRestore(t *testing.T) {
 	turn, _, err := EndedCodexTurn(captured, 8192)
 	if err != nil || turn != "turn-one" || captured.Workspace != "/workspace" || string(captured.Rollout) != string(state.Rollout) {
 		t.Fatalf("unexpected checkpoint: %+v, turn=%q, err=%v", captured, turn, err)
-	}
-	if err = RestoreCodexState(destination, captured, 8192); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(destination, state.Path))
-	if err != nil || string(data) != string(state.Rollout) {
-		t.Fatalf("conversation changed: %s, %v", data, err)
-	}
-	if _, err = os.Stat(filepath.Join(destination, "auth.json")); !os.IsNotExist(err) {
-		t.Fatalf("auth transferred: %v", err)
-	}
-	if err = RestoreCodexState(destination, captured, 8192); err == nil {
-		t.Fatal("existing conversation was replaced")
 	}
 }
 
@@ -66,14 +48,10 @@ func TestCodexIncompleteAndIncompatibleStateRejected(t *testing.T) {
 		func(s *CodexState) { s.Workspace = "/different" },
 		func(s *CodexState) { s.ThreadID = "00000000-0000-0000-0000-000000000000" },
 	} {
-		state, home := completedNativeState(), testutil.PrivateDir(t)
+		state := completedNativeState()
 		change(&state)
-		if err := RestoreCodexState(home, state, 8192); err == nil {
+		if _, err := state.FinalTurn(8192); err == nil {
 			t.Fatalf("accepted incompatible state: %+v", state)
-		}
-		files, err := os.ReadDir(home)
-		if err != nil || len(files) != 0 {
-			t.Fatalf("invalid restore modified home: %v, %v", files, err)
 		}
 	}
 	state := completedNativeState()
@@ -82,25 +60,11 @@ func TestCodexIncompleteAndIncompatibleStateRejected(t *testing.T) {
 	}
 }
 
-func TestCodexRestoreRejectsSymlink(t *testing.T) {
-	home, outside := testutil.PrivateDir(t), testutil.PrivateDir(t)
-	if err := os.Symlink(outside, filepath.Join(home, "sessions")); err != nil {
-		t.Fatal(err)
-	}
-	if err := RestoreCodexState(home, completedNativeState(), 8192); err == nil {
-		t.Fatal("restored through a symlink")
-	}
-	files, err := os.ReadDir(outside)
-	if err != nil || len(files) != 0 {
-		t.Fatalf("outside directory changed: %v, %v", files, err)
-	}
-}
-
-func TestCodexRestoreUsesStateContractNotClientVersion(t *testing.T) {
+func TestCodexCaptureUsesStateContractNotClientVersion(t *testing.T) {
 	state := completedNativeState()
 	state.Rollout = []byte(strings.ReplaceAll(string(state.Rollout), "0.161.0", "upstream-default"))
 	home := testutil.PrivateDir(t)
-	if err := RestoreCodexState(home, state, 8192); err != nil {
+	if err := writeCodexState(home, state); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := CaptureCodexState(home, nativeThread, 8192)

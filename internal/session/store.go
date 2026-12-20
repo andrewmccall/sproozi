@@ -299,12 +299,15 @@ func ParseJournal(id string, data []byte) (Record, error) {
 	}
 	return r, nil
 }
-func (c *Coordinator) commitCheckpoint(execution string, data []byte, kind harness.NativeKind, thread, digest string) (Checkpoint, error) {
+
+// commitCheckpoint retains a saved session. The conversation that it opens is the
+// one its own summary names, which may be none.
+func (c *Coordinator) commitCheckpoint(execution string, data []byte, kind harness.NativeKind, digest string) (Checkpoint, error) {
 	meta, err := checkpoint.Inspect(data, c.maxCheckpoint)
 	if err != nil {
 		return Checkpoint{}, err
 	}
-	if meta.Harness != kind || meta.ThreadID != thread || meta.SHA256 != digest {
+	if meta.Harness != kind || meta.SHA256 != digest {
 		return Checkpoint{}, errors.New("session: checkpoint identity/digest mismatch")
 	}
 	path := checkpointPath(meta.SHA256)
@@ -363,7 +366,7 @@ func (c *Coordinator) checkpointBytes(r Record) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if meta != r.Checkpoint.Metadata {
+	if meta.SHA256 != r.Checkpoint.Metadata.SHA256 {
 		return nil, errors.New("session: committed checkpoint changed")
 	}
 	return data, nil

@@ -12,7 +12,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
-	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 // verdict is what a file that can't be used means for its session. Only judge makes
@@ -47,18 +46,14 @@ func judge(path string, err error) verdict {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return lost("is empty")
 	}
-	name, kind, _ := strings.Cut(filepath.Base(path), ".")
+	name, _, _ := strings.Cut(filepath.Base(path), ".")
 	var refused error
 	switch {
 	case validDigest(name):
 		if fmt.Sprintf("%x", sha256.Sum256(data)) != name {
 			return lost("is damaged: its content doesn't match its digest")
 		}
-		if kind == "workspace" {
-			_, refused = workspace.Inspect(data, MaxCheckpointBytes)
-		} else {
-			_, refused = checkpoint.Inspect(data, MaxCheckpointBytes)
-		}
+		_, refused = checkpoint.Inspect(data, MaxCheckpointBytes)
 	case !json.Valid(data):
 		return lost("is cut short or isn't valid JSON")
 	default:

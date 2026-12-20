@@ -406,12 +406,12 @@ func TestAlreadyStuckJournalTakesTheExit(t *testing.T) {
 			// The earlier coordinator saved the launch, then refused to
 			// prepare it; a Prepare that fails before creating anything
 			// leaves the same journal.
-			remote.digest = "refused"
+			remote.refuse = errors.New("refused preparation")
 			if r, err := c.Move(t.Context(), id, uuid.NewString(), testRemote); err == nil || r.Phase != PhasePreparing ||
 				r.Operations[len(r.Operations)-1].Launch == nil {
 				t.Fatalf("stuck journal fixture: %s %v", r.Phase, err)
 			}
-			remote.digest = local.digest
+			remote.refuse = nil
 			if err := c.Close(); err != nil {
 				t.Fatal(err)
 			}

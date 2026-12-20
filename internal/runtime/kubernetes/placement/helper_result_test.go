@@ -8,6 +8,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/session"
 )
 
 // exitStatus is an exec whose command ended with that code, as the
@@ -20,10 +21,10 @@ func (e exitStatus) Error() string {
 func (e exitStatus) ExitStatus() int { return int(e) }
 
 // What the helper's exit code makes the Kubernetes stop of an exited visit
-// keep: a refused state, and refused files, keep what the visit started from,
-// once and logged, and so does a helper killed twice. A capture the helper could
-// not carry out, and code 1 from a helper older than the codes, fail the stop,
-// and its retry captures.
+// keep: a refused state, a helper that knows neither this release's capture nor an
+// earlier one's, and one killed twice keep what the visit started from, once and
+// logged. A capture the helper could not carry out fails the stop, and its retry
+// captures.
 func TestKubernetesStopReadsTheCaptureHelpersExitCode(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -34,7 +35,7 @@ func TestKubernetesStopReadsTheCaptureHelpersExitCode(t *testing.T) {
 	}{
 		{"state refused", checkpoint.ExitStateRefused, true, 1},
 		{"could not be carried out", checkpoint.ExitCaptureFailed, false, 0},
-		{"older helper", 1, false, 0},
+		{"older helper", 1, true, 2},
 		{"helper killed twice", 137, true, 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -68,5 +69,20 @@ func TestKubernetesStopReadsTheCaptureHelpersExitCode(t *testing.T) {
 				t.Fatalf("stop replay: digest %q, %d captures: %v", again.CheckpointDigest, e.captures, err)
 			}
 		})
+	}
+}
+
+// A helper that is killed each time it captures ends the session: the stop says
+// that the work is lost.
+func TestStopThatCannotSaveEndsWithTheLossReported(t *testing.T) {
+	t.Parallel()
+	p, _, e, l, data := setup(t)
+	i := activeVisit(t, p, l, data)
+	e.captureExit = 137
+	for range 2 {
+		stopped, err := p.Stop(t.Context(), l, i)
+		if err != nil || stopped.CheckpointDigest != l.CheckpointDigest || !stopped.Exit.Stopped() || stopped.Exit.Lost != session.LostAll {
+			t.Fatalf("stop: digest %q exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
+		}
 	}
 }

@@ -61,6 +61,38 @@ func prepared(t *testing.T, root string, take Selection) *Snapshot {
 	return s
 }
 
+// captured writes the snapshot that Prepare made, if it did.
+func captured(t *testing.T, s *Snapshot, err error) ([]part, error) {
+	t.Helper()
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close()
+	return partsOf(t, s), nil
+}
+
+func capture(t *testing.T, root string, ignored ...string) ([]part, error) {
+	t.Helper()
+	s, err := Prepare(t.Context(), root, Selection{Ignored: ignored}, testLimit)
+	return captured(t, s, err)
+}
+
+func captureLocal(t *testing.T, root string, ignored ...string) ([]part, error) {
+	t.Helper()
+	s, err := PrepareLocal(t.Context(), root, ignored, testLimit)
+	return captured(t, s, err)
+}
+
+// published is the workspace that parts hold.
+func published(t *testing.T, parts []part) string {
+	t.Helper()
+	target := filepath.Join(testutil.PrivateDir(t), "restored")
+	if _, err := Publish(t.Context(), sourceOf(parts), target, testLimit); err != nil {
+		t.Fatal(err)
+	}
+	return target
+}
+
 func TestSnapshotKeepsEveryState(t *testing.T) {
 	// Not parallel: one case replaces packMemory.
 	for name, change := range map[string]func(t *testing.T, root string){
@@ -185,6 +217,10 @@ func TestPublishRefusesWhatCaptureNeverWrites(t *testing.T) {
 		"path in .git":       replace(`"path":"note.txt"`, `"path":".git/hooks/post-checkout"`),
 		"two of a name":      replace(`"path":"note.txt"`, `"path":"new.txt"`),
 		"file as directory":  replace(`"path":"note.txt"`, `"path":"loose/runner/x"`),
+		"a device's name":    replace(`"path":"note.txt"`, `"path":"CON.txt"`),
+		"a name with a dot":  replace(`"path":"note.txt"`, `"path":"invalid."`),
+		"a name's alias":     replace(`"path":"note.txt"`, `"path":"NEW.txt"`),
+		"a key repeated":     replace(`"version":2`, `"version":2,"Head":"x"`),
 		"a setuid file":      replace(`"mode":420`, `"mode":2541`),
 		"unknown field":      replace(`"version":2`, `"version":2,"hooks":"x"`),
 		"another version":    replace(`"version":2`, `"version":3`),
@@ -204,6 +240,16 @@ func TestPublishRefusesWhatCaptureNeverWrites(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPublishReplacesNothing(t *testing.T) {
+	t.Parallel()
+	existing := testutil.PrivateDir(t)
+	writeFixture(t, existing, "sentinel", []byte("original"), 0o600)
+	if _, err := Publish(t.Context(), sourceOf(partsOf(t, prepared(t, newFixture(t), Selection{}))), existing, testLimit); err == nil {
+		t.Fatal("overwrote a directory")
+	}
+	assertFile(t, existing, "sentinel", []byte("original"))
 }
 
 func TestSnapshotsMadeFromAnother(t *testing.T) {

@@ -34,7 +34,7 @@ func TestDoctorNamesTheWayOutOfADamagedSession(t *testing.T) {
 
 // A session that only a newer release can use is never to be removed for its image.
 func TestAnImageANewerReleasesSessionNeeds(t *testing.T) {
-	uses := home.ImageUses(home.Config{}, []home.Status{{ID: "c", Phase: string(home.PhaseNeedsUpdate)}})
+	uses := home.ImageUses([]home.Status{{ID: "c", Phase: string(home.PhaseNeedsUpdate)}})
 	if next := (&ImageInUseError{Uses: uses}).Next(); len(uses) != 1 || !strings.Contains(next, "sproozi ls") ||
 		strings.Contains(next, "rm") {
 		t.Fatalf("%+v: %s", uses, next)

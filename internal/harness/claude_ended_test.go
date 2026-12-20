@@ -100,7 +100,7 @@ func TestClaudeKeepsAConversationHoweverItsLastTurnEnded(t *testing.T) {
 				t.Fatalf("final text %q, %v; want %q", text, err, want.text)
 			}
 			home := testutil.PrivateDir(t)
-			if err = RestoreClaudeState(home, state.Workspace, state, 1<<20); err != nil {
+			if err = testutil.WriteUnder(home, state.Path, state.Transcript); err != nil {
 				t.Fatal(err)
 			}
 			captured, err := CaptureClaudeState(home, state.Workspace, state.ThreadID, 1<<20)
@@ -135,9 +135,6 @@ func TestClaudeRefusesAnUnfinishedFinalTurn(t *testing.T) {
 			}
 			if text, err := state.FinalText(1 << 20); err == nil || text != "" {
 				t.Fatalf("final text %q of an unfinished turn, %v", text, err)
-			}
-			if err := RestoreClaudeState(testutil.PrivateDir(t), state.Workspace, state, 1<<20); err == nil {
-				t.Fatal("unfinished turn restored")
 			}
 		})
 	}

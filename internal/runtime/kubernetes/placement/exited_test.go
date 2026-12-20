@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -128,8 +130,8 @@ func TestExitedWithoutAReportUsesTheContainerExitCode(t *testing.T) {
 	}
 }
 
-// A first visit whose harness exited before any conversation stops turnless:
-// no conversation is captured and, with no files either, the session keeps the workspace it started from.
+// A first visit whose harness exited before any conversation stops turnless: its
+// files are saved without one.
 func TestExitedFirstVisitWithoutConversationStopsTurnless(t *testing.T) {
 	t.Parallel()
 	p, kube, e, l, data := setup(t)
@@ -142,7 +144,8 @@ func TestExitedFirstVisitWithoutConversationStopsTurnless(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stopped.ThreadID != "" || stopped.CheckpointDigest != "" || stopped.Receipt == nil || e.captureArgs != nil {
+	if stopped.ThreadID != "" || stopped.CheckpointDigest != e.meta.SHA256 || stopped.Receipt == nil ||
+		slices.Contains(e.captureArgs, "--thread") {
 		t.Fatalf("a turnless exit captured a conversation: %+v", stopped)
 	}
 	if stopped.Exit == nil || stopped.Exit.Failed() {
@@ -265,7 +268,7 @@ func TestExitedVisitWhoseCaptureRanOutOfTimeCapturesOnRetry(t *testing.T) {
 	e.logs = exitedReport(1, "")
 	ctx, cancel := context.WithCancel(t.Context())
 	e.onCommand = func(command string) error {
-		if command == helperCaptureInterrupted {
+		if command == checkpoint.CaptureCommand {
 			cancel()
 			e.captureInvalid = true
 		}

@@ -4,21 +4,18 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime/debug"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
-	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 type selections []string
@@ -36,54 +33,31 @@ const memoryLimit = 256 << 20
 
 func main() {
 	debug.SetMemoryLimit(memoryLimit)
-	if len(os.Args) > 1 && (captures(os.Args[1]) || os.Args[1] == checkStopped) {
-		// Make room: what one before it left is of no use to anyone.
-		workspace.RemoveScratch(scratch)
-	}
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, checkpoint.HelperFailurePrefix, err)
 		os.Exit(exitCode(os.Args[1:], err))
 	}
 }
 
-// The commands that capture a fenced visit, and the one that checks whether it
-// could be. A helper older than the last three fails them with 1, as any
-// unknown command.
-const (
-	// captureStopped captures its checkpoint.
-	captureStopped = "capture-stopped"
-	// captureInterrupted captures its checkpoint when its final turn may lack
-	// its end: --unended-turn names which.
-	captureInterrupted = "capture-interrupted"
-	// captureFiles captures its Git workspace alone.
-	captureFiles = "capture-files"
-	// checkStopped says, before a stop ends the harness, what the stop's capture
-	// would find.
-	checkStopped = "check-stopped"
-)
-
-// captures reports a command that captures a fenced visit.
-func captures(command string) bool {
-	return command == captureStopped || command == captureInterrupted || command == captureFiles
-}
-
-// exitCode is the code the helper ends with after err. Only a capture
-// says why it failed (checkpoint.ExitStateRefused or ExitCaptureFailed),
-// because only its failure decides what a stop keeps; every other command
-// fails with 1, as every command of an older helper does.
+// exitCode is the code the helper ends with after err. A capture says why it failed
+// (checkpoint.ExitStateRefused and the codes beside it), because that decides what a
+// stop keeps, and a restore has a code of its own. Every other command fails with 1,
+// as an older helper does for a command that it doesn't know.
 func exitCode(args []string, err error) int {
 	switch {
 	case err == nil:
 		return 0
-	case len(args) > 0 && captures(args[0]):
+	case len(args) > 0 && args[0] == checkpoint.CaptureCommand:
 		return checkpoint.CaptureExitCode(err)
+	case len(args) > 0 && args[0] == checkpoint.PrepareCommand:
+		return checkpoint.ExitPrepareFailed
 	}
 	return 1
 }
 
 func run(args []string, input io.Reader, output io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("capture-stopped or restore is required")
+		return fmt.Errorf("capture or restore is required")
 	}
 	if len(args) == 1 && args[0] == "finish" {
 		return finish()
@@ -105,19 +79,10 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 	defer cancel()
 	switch args[0] {
-	case "prepare":
+	case checkpoint.PrepareCommand:
 		return c.prepare(ctx, input, output)
-	case "prepare-workspace":
-		return c.prepareWorkspace(ctx, input, output)
-	case captureStopped, captureInterrupted:
-		if (c.unended != "") != (args[0] == captureInterrupted) {
-			return fmt.Errorf("only capture-interrupted names an unended turn")
-		}
+	case checkpoint.CaptureCommand:
 		return c.capture(ctx, output)
-	case captureFiles:
-		return c.captureFiles(ctx, output)
-	case checkStopped:
-		return c.check(ctx, output)
 	case "restore":
 		return c.restore(ctx, input)
 	default:
@@ -125,135 +90,93 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	}
 }
 
-// scratch is where a capture may copy Git's objects: the helper's own /tmp,
-// which holds only 16 MiB, and then the session's volume. No agent is left
-// during a capture that could change the copy there.
-var scratch = []string{os.TempDir(), filepath.Dir(helperTarget)}
-
 type command struct {
-	kind                                           harness.NativeKind
-	home, repository, thread, instructions, target string
-	limit                                          int64
-	timeout                                        time.Duration
-	ignored                                        selections
-	unended                                        harness.UnendedTurn
-	most                                           int64
+	checkpoint.Selection
+	target, digest string
+	limit          int64
+	timeout        time.Duration
 }
 
 func parseCommand(operation string, args []string) (command, error) {
 	flags := flag.NewFlagSet(operation, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	kind := flags.String("harness", "", "explicit native harness")
-	home := flags.String("home", "", "source Codex home after writer fencing")
-	repository := flags.String("workspace", "", "source Git workspace after writer fencing")
-	thread := flags.String("thread", "", "exact native UUID")
-	// A placement still names the digest to prepare, for a helper that compares it.
-	instructions := flags.String("instruction-digest", "", "approved instruction digest; accepted and not compared")
-	target := flags.String("destination", "", "absent inert destination directory")
-	unended := flags.String("unended-turn", "", "final turn that may lack its end: an ID, or * for any")
-	limit := flags.Int64("max-bytes", 64<<20, "maximum encoded checkpoint bytes")
-	timeout := flags.Duration("timeout", time.Minute, "maximum checkpoint operation duration")
-	most := flags.Int64("most-bytes", 0, "highest limit a person can set, for check-stopped")
+	kind := flags.String("harness", "", "the managed harness")
+	home := flags.String("home", "", "the stopped agent's home")
+	repository := flags.String("workspace", "", "the stopped agent's Git workspace")
+	thread := flags.String("thread", "", "the conversation that was open, if any")
+	proven := flags.Bool("proven", false, "refuse a conversation whose last turn didn't end, as a task's")
+	target := flags.String("destination", "", "the directory to restore to, which must not exist")
+	digest := flags.String("sha256", "", "the digest of the saved session to restore")
+	limit := flags.Int64("max-bytes", 64<<20, "the most that a saved session may hold, before compression")
+	timeout := flags.Duration("timeout", defaultTimeout, "the longest that the operation may take")
 	var ignored selections
-	flags.Var(&ignored, "include-ignored", "individual ignored file explicitly selected for transfer; repeatable")
+	flags.Var(&ignored, "include-ignored", "an ignored file to save as well; repeatable")
 	if err := flags.Parse(args); err != nil {
 		return command{}, err
 	}
-	if flags.NArg() != 0 || *limit <= 0 || *limit > 1<<30 || *timeout <= 0 || *timeout > 10*time.Minute ||
-		(operation == checkStopped) != (*most != 0) || *most < 0 || *most > 1<<30 {
+	if flags.NArg() != 0 || *limit <= 0 || *limit > maxLimit || *timeout <= 0 || *timeout > time.Hour {
 		return command{}, fmt.Errorf("invalid checkpoint limits or arguments")
 	}
-	return command{harness.NativeKind(*kind), *home, *repository, *thread, *instructions,
-		*target, *limit, *timeout, ignored, harness.UnendedTurn(*unended), *most}, nil
+	return command{Selection: checkpoint.Selection{Harness: harness.NativeKind(*kind), Home: *home, Workspace: *repository,
+		Thread: *thread, Proven: *proven, IncludeIgnored: ignored},
+		target: *target, digest: *digest, limit: *limit, timeout: *timeout}, nil
 }
 
-func (c command) fixedDestination() bool {
-	return c.target == "" && c.home == "" && c.repository == "" && c.thread == "" && len(c.ignored) == 0
+// maxLimit is the largest volume that a session can have.
+const maxLimit = 4 << 30
+
+// defaultTimeout leaves time for a full volume on a busy machine. A placement bounds
+// the command itself.
+const defaultTimeout = 10 * time.Minute
+
+// captures reports an option that only a capture takes.
+func (c command) captures() bool {
+	return c.Home != "" || c.Workspace != "" || c.Thread != "" || c.Proven || len(c.IncludeIgnored) != 0
 }
-func (c command) read(input io.Reader) ([]byte, error) {
-	return io.ReadAll(io.LimitReader(input, c.limit+1))
-}
+
 func (c command) prepare(ctx context.Context, input io.Reader, output io.Writer) error {
-	if !c.fixedDestination() || c.kind.Validate() != nil {
-		return fmt.Errorf("prepare requires only a harness and limits")
+	if c.captures() || c.target != "" || c.digest == "" || c.Harness.Validate() != nil {
+		return fmt.Errorf("prepare requires only a harness, a digest and limits")
 	}
-	data, err := c.read(input)
+	r, err := checkpoint.NewReader(input, c.limit)
 	if err != nil {
 		return err
 	}
-	if err = checkpoint.ValidateContinuity(data, c.kind, c.limit); err != nil {
+	defer r.Close()
+	if err = prepare(ctx, r, c.Harness, c.digest, output); err != nil {
 		return err
 	}
-	return prepare(ctx, data, c.limit, output)
+	// An acknowledged restore that is repeated reads nothing more itself.
+	_, err = io.Copy(io.Discard, input)
+	return err
 }
-func (c command) prepareWorkspace(ctx context.Context, input io.Reader, output io.Writer) error {
-	if !c.fixedDestination() || c.instructions != "" || c.kind.Validate() != nil {
-		return fmt.Errorf("prepare-workspace requires only fixed destination and limits")
-	}
-	data, err := c.read(input)
-	if err != nil {
-		return err
-	}
-	return prepareWorkspace(ctx, c.kind, data, c.limit, output)
-}
+
 func (c command) capture(ctx context.Context, output io.Writer) error {
-	if c.home == "" || c.repository == "" || c.thread == "" || c.target != "" || c.kind.Validate() != nil {
-		return fmt.Errorf("capture requires source home, workspace and thread")
+	if c.Home == "" || c.Workspace == "" || c.target != "" || c.digest != "" || c.Harness.Validate() != nil {
+		return fmt.Errorf("capture requires a harness, its home and its workspace")
 	}
 	if err := requireRestored(); err != nil {
 		return err
 	}
-	data, _, err := checkpoint.CaptureInterrupted(ctx, c.kind, c.home, c.repository, c.thread, c.unended,
-		c.ignored, c.limit, scratch...)
-	if err != nil {
+	var err error
+	if c.Skip, err = skipped(); err != nil {
 		return err
 	}
-	if err = checkpoint.ValidateContinuity(data, c.kind, c.limit); err != nil {
-		return checkpoint.RefuseState(err)
+	_, err = checkpoint.Capture(ctx, output, c.Selection, c.limit)
+	if changed, ok := errors.AsType[*checkpoint.ChatChanged](err); ok {
+		return errors.Join(err, skip(append(c.Skip, changed.Path)))
 	}
-	_, err = io.Copy(output, bytes.NewReader(data))
 	return err
 }
 
-func (c command) captureFiles(ctx context.Context, output io.Writer) error {
-	if c.repository == "" || c.home != "" || c.thread != "" || c.target != "" || c.unended != "" {
-		return fmt.Errorf("capture-files requires only the source workspace and limits")
-	}
-	if err := requireRestored(); err != nil {
-		return err
-	}
-	data, err := checkpoint.CaptureFiles(ctx, c.repository, c.ignored, c.limit, scratch...)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(output, bytes.NewReader(data))
-	return err
-}
-
-func (c command) check(ctx context.Context, output io.Writer) error {
-	if c.home == "" || c.repository == "" || c.thread == "" || c.target != "" || c.kind.Validate() != nil {
-		return fmt.Errorf("check requires source home, workspace and thread")
-	}
-	if err := requireRestored(); err != nil {
-		return err
-	}
-	fit, err := checkpoint.Check(ctx, checkpoint.Selection{Harness: c.kind, Home: c.home, Workspace: c.repository,
-		Thread: c.thread, Unended: c.unended, IncludeIgnored: c.ignored,
-		Scratch: scratch}, c.limit, c.most)
-	if err != nil {
-		return err
-	}
-	return json.NewEncoder(output).Encode(fit)
-}
 func (c command) restore(ctx context.Context, input io.Reader) error {
-	if c.target == "" || c.home != "" || c.repository != "" || c.thread != "" ||
-		len(c.ignored) != 0 || c.instructions != "" || c.kind != "" {
-		return fmt.Errorf("restore requires only an absent destination and limits")
+	if c.target == "" || c.captures() || c.Harness.Validate() != nil {
+		return fmt.Errorf("restore requires a harness, an absent destination and limits")
 	}
-	data, err := c.read(input)
+	r, err := checkpoint.NewReader(input, c.limit)
 	if err != nil {
 		return err
 	}
-	_, err = checkpoint.Restore(ctx, data, c.target, c.limit)
-	return err
+	defer r.Close()
+	return r.Restore(ctx, c.Harness, c.target, c.digest)
 }

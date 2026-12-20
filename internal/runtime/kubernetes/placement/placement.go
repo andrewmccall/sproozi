@@ -2,6 +2,7 @@
 package placement
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -47,15 +47,7 @@ const fixedTask = "Continue the admitted native session"
 const nativeContainer = sandboxpod.AgentContainer
 const helperPath = "/usr/local/bin/checkpoint"
 const nativePath = "/usr/local/bin/native-session"
-const helperCapture = "capture-stopped"
-const helperCaptureInterrupted = "capture-interrupted"
-const helperCaptureFiles = "capture-files"
-
-// helperCheck says whether helperCapture could save a visit that still runs.
-const helperCheck = "check-stopped"
 const helperFinish = "finish"
-const helperPrepare = "prepare"
-const helperPrepareWorkspace = "prepare-workspace"
 
 // DefaultBudgetNamespace is where the installed gateway keeps its BudgetLedger
 // resources (ADR 0045). The executor initializes and seals the accounts the
@@ -386,7 +378,7 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 		// allocation.
 		return session.Incarnation{}, p.abortedRefusal(ctx, local)
 	}
-	if l.ThreadID == "" && l.CheckpointDigest == "" {
+	if l.Fresh() {
 		return p.prepareWorkspace(ctx, l, data)
 	}
 	ceilings, err := p.prepareProfile(ctx, l, false)
@@ -394,10 +386,7 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 		return session.Incarnation{}, err
 	}
 	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
-	if err != nil || meta.Harness != l.Harness || meta.ThreadID != l.ThreadID || meta.SHA256 != l.CheckpointDigest {
-		return session.Incarnation{}, &profile.Rejection{Code: profile.CodeInvalid}
-	}
-	if err = checkpoint.ValidateContinuity(data, l.Harness, p.config.MaxCheckpointBytes); err != nil {
+	if err != nil || !l.StartsFrom(meta) {
 		return session.Incarnation{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
 	if err = p.requireProfile(ctx, l); err != nil {
@@ -518,22 +507,12 @@ func (p *Placement) prepare(ctx context.Context, local retained, r registry.Reco
 	if err != nil {
 		return session.Incarnation{}, err
 	}
-	operation := helperPrepare
-	if local.fresh() {
-		operation = helperPrepareWorkspace
-	}
-	arguments := []string{helperPath, operation, "--harness", string(r.Harness),
-		"--max-bytes", strconv.FormatInt(p.config.MaxCheckpointBytes, 10)}
-	if !local.fresh() {
-		arguments = append(arguments, "--instruction-digest", r.InstructionDigest)
-	}
-	output, err := p.control(ctx, pod, runtimekube.CaptureContainer, arguments, data, 64<<10)
-	if err != nil {
+	digest := cmp.Or(r.CheckpointDigest, local.WorkspaceDigest)
+	if err = p.helper(ctx, pod, 64<<10).Prepare(r.Harness, r.NativeUUID, digest, data, p.config.MaxCheckpointBytes); errors.Is(err, checkpoint.ErrOlderHelper) {
+		return session.Incarnation{}, refuse("the cluster's agent image is from before 0.4.0 and can't keep a session of this " +
+			"release; have its administrator update the AgentRuntime's image")
+	} else if err != nil {
 		return session.Incarnation{}, err
-	}
-	var meta checkpoint.Metadata
-	if err = decode(output, &meta); err != nil || meta.Harness != r.Harness || (!local.fresh() && (meta.ThreadID != r.NativeUUID || meta.SHA256 != r.CheckpointDigest) || local.fresh() && (meta.ThreadID != "" || meta.SHA256 != local.WorkspaceDigest)) {
-		return session.Incarnation{}, errors.New("placement: restored checkpoint metadata mismatch")
 	}
 	for name := range r.Ceilings {
 		if err = p.ledger.Initialize(ctx, account(r, name)); err != nil {
@@ -617,7 +596,7 @@ func (p *Placement) validateInput(l session.Launch, initial bool) error {
 	if workspace.ValidateIgnoredPaths(l.IncludeIgnored) != nil {
 		return &profile.Rejection{Code: profile.CodeDenied}
 	}
-	if l.Harness != p.config.Harness || !idValid(l.ExecutionID) || !idValid(l.OperationID) || !idValid(l.AllocationID) || (!initial && !idValid(l.ThreadID) || initial && l.ThreadID != "") || l.Epoch == 0 || l.Placement != p.config.Name || (!initial && !digestValid(l.CheckpointDigest) || initial && l.CheckpointDigest != "") || l.InstructionDigest != p.config.InstructionDigest || len(l.Allowances) == 0 || len(l.Allowances) > 32 {
+	if l.Harness != p.config.Harness || !idValid(l.ExecutionID) || !idValid(l.OperationID) || !idValid(l.AllocationID) || (!initial && l.ThreadID != "" && !idValid(l.ThreadID) || initial && l.ThreadID != "") || l.Epoch == 0 || l.Placement != p.config.Name || (!initial && !digestValid(l.CheckpointDigest) || initial && l.CheckpointDigest != "") || l.InstructionDigest != p.config.InstructionDigest || len(l.Allowances) == 0 || len(l.Allowances) > 32 {
 		return &profile.Rejection{Code: profile.CodeDenied}
 	}
 	if utf8.RuneCountInString(l.Task) > agentcontract.MaxTaskRunes || strings.ContainsRune(l.Task, 0) || l.Task != "" && (strings.TrimSpace(l.Task) == "" || !l.Harness.TakesTask()) {

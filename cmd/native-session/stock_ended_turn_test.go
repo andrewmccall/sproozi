@@ -21,6 +21,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 )
 
 // stockHookSocket names, in the environment of a Claude Code this test
@@ -488,7 +489,7 @@ func TestStockClientsStopAndResumeAfterATurnThatDidNotComplete(t *testing.T) {
 				if text, err := state.FinalText(8 << 20); err != nil || text != "STOCK_ANSWER" {
 					t.Fatalf("captured answer %q, %v", text, err)
 				}
-				if err = state.Restore(next, workspace, 8<<20); err != nil {
+				if err = savedsession.WriteConversation(next, state); err != nil {
 					t.Fatal(err)
 				}
 

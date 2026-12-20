@@ -44,7 +44,7 @@ type placementRecord struct {
 	ActualStopped         bool `json:"actualStopped"`
 	NativeQuiet           bool `json:"nativeQuiet,omitempty"`
 	// Turnless records that the supervisor stopped a first visit with no
-	// native conversation to keep; its stop captures no checkpoint.
+	// native conversation to keep.
 	Turnless bool `json:"turnless,omitempty"`
 	// Exited records a harness that exited on its own before the stop.
 	Exited *session.Exit `json:"exited,omitempty"`
@@ -55,9 +55,6 @@ type placementRecord struct {
 	Kept             session.Kept     `json:"kept,omitempty"`
 	Receipt          *session.Receipt `json:"receipt,omitempty"`
 	CheckpointDigest string           `json:"checkpointDigest,omitempty"`
-	// FilesDigest names the workspace a first visit with no conversation to
-	// keep left.
-	FilesDigest string `json:"filesDigest,omitempty"`
 	// Removing is saved after the placement confirmed every recorded container
 	// stopped and before it removes any of them. From then on an absent
 	// container is one this placement removed, not missing writer evidence.

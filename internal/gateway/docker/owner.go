@@ -250,8 +250,8 @@ func (o *Owner) validateIntent(launch session.Launch, instance session.Incarnati
 		if launch.CheckpointDigest != "" || (launch.ThreadID != "" && !nativeUUID.MatchString(launch.ThreadID)) {
 			return errors.New("docker gateway: invalid initial native binding")
 		}
-	} else if !nativeUUID.MatchString(launch.ThreadID) || !hexDigest.MatchString(launch.CheckpointDigest) {
-		return errors.New("docker gateway: resumed native identity and checkpoint required")
+	} else if launch.ThreadID != "" && !nativeUUID.MatchString(launch.ThreadID) || !hexDigest.MatchString(launch.CheckpointDigest) {
+		return errors.New("docker gateway: resumed checkpoint required")
 	}
 	for name, a := range launch.Allowances {
 		if err := o.validateAllocation(name, a); err != nil {

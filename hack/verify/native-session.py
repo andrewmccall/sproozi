@@ -123,7 +123,7 @@ def main():
                 "temporaryRoot": str(base), "stateSelection": args.state,
                 "instructionMode": "changed" if CHANGE_INSTRUCTIONS else "invariant",
                 "expectedFailureDiagnostic": CHANGE_INSTRUCTIONS,
-                "checkpointAdapter": "internal/harness.CaptureCodexState/RestoreCodexState/CompletedCodexTurn",
+                "checkpointAdapter": "internal/harness.CaptureCodexState/EndedCodexTurn",
                 "checkpointBuildCommand": build_command, "turns": [],
                 "sourceDigests": {str(p.relative_to(Path(__file__).resolve().parents[2])): hashlib.sha256(p.read_bytes()).hexdigest()
                                   for p in [Path(__file__).resolve(),

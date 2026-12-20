@@ -20,12 +20,6 @@ type ConversationState interface {
 	// Interrupted is the final turn when the execution's deadline stopped it
 	// before it ended, and empty otherwise. Such a turn is never completed.
 	Interrupted() string
-	// Size is the number of native bytes the state carries.
-	Size() int
-	// Restore publishes the state in an owned, prepared native home, for a
-	// destination workspace at workspace. It never replaces an existing
-	// conversation file.
-	Restore(home, workspace string, maxBytes int64) error
 	// FinalText is the conversation's last answer, untrusted workload
 	// output; empty when the harness recorded none. It validates the state
 	// as FinalTurn does first, and returns that error for a state with

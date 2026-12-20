@@ -26,8 +26,8 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/andrewmccall/sproozi/internal/work"
-	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -588,7 +588,8 @@ func TestRemoteRunUploadsTheLocalRepository(t *testing.T) {
 		t.Fatalf("submission %+v", submitted)
 	}
 	restored := filepath.Join(testutil.PrivateDir(t), "restored")
-	if err := workspace.Restore(t.Context(), submitted.Workspace, restored, 1<<20); err != nil {
+	restored, err := savedsession.Restore(t.Context(), submitted.Workspace, restored, 1<<20)
+	if err != nil {
 		t.Fatalf("upload is not a valid capture: %v", err)
 	}
 	for _, name := range []string{"README.md", ".env"} {

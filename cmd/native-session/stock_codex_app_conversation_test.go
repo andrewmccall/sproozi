@@ -18,6 +18,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 )
 
 const appInstructions = "FIXTURE_APP_INSTRUCTIONS"
@@ -228,7 +229,7 @@ func TestStockCodexSuppliesAnOlderConversation(t *testing.T) {
 	terminal, app := conversationsWithoutTheFile(t, v, store)
 	codexRequirements = path
 	s := codexRemoteServer(t, v, store, &terminal, false)
-	if err := harness.RestoreCodexState(codexHome, app, 8<<20); err != nil {
+	if err := savedsession.WriteConversation(codexHome, app); err != nil {
 		t.Fatal(err)
 	}
 	if r := s.activate(); r.Error != "" {

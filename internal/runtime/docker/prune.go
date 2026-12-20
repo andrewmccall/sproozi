@@ -1,7 +1,6 @@
 package docker
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,7 +19,7 @@ import (
 // inputFile and keptFile match what a visit started from and what its stop kept.
 var (
 	inputFile = regexp.MustCompile(`^([0-9a-f]{64})\.input$`)
-	keptFile  = regexp.MustCompile(`^out-[0-9a-f]{64}\.(checkpoint|workspace)$`)
+	keptFile  = regexp.MustCompile(`^out-[0-9a-f]{64}\.checkpoint$`)
 )
 
 // visitFiles is the directory's visit records by operation key: those that can
@@ -71,28 +70,26 @@ func (p *Placement) visitFiles() (visitFiles, error) {
 
 // kept names the file that holds what r's stop kept, or is "".
 func (r placementRecord) kept() string {
-	switch {
-	case r.CheckpointDigest != "":
-		return "out-" + r.CheckpointDigest + ".checkpoint"
-	case r.FilesDigest != "":
-		return "out-" + r.FilesDigest + ".workspace"
+	if r.CheckpointDigest == "" {
+		return ""
 	}
-	return ""
+	return "out-" + r.CheckpointDigest + ".checkpoint"
 }
 
 // shared reports whether another visit may need the file that ended's stop kept:
 // one whose stop runs and may have found it already there, but not have recorded
 // it yet, or one whose record can't be used but names it.
 func (v visitFiles) shared(ended placementRecord) bool {
+	if ended.CheckpointDigest == "" {
+		return false
+	}
 	for _, r := range v.records {
-		if r.Phase == phaseStopping && (ended.FilesDigest != "" && r.fresh() ||
-			ended.CheckpointDigest != "" && r.thread() == ended.thread()) {
+		if r.Phase == phaseStopping && (ended.thread() == "" || r.thread() == ended.thread()) {
 			return true
 		}
 	}
-	digest := cmp.Or(ended.CheckpointDigest, ended.FilesDigest)
 	for _, text := range v.texts {
-		if digest != "" && strings.Contains(text, digest) {
+		if strings.Contains(text, ended.CheckpointDigest) {
 			return true
 		}
 	}

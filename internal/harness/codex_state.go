@@ -454,8 +454,8 @@ func (s CodexState) Kind() NativeKind { return NativeCodex }
 // Thread is the harness conversation ID (`threadId`).
 func (s CodexState) Thread() string { return s.ThreadID }
 
-// Size is the length of the rollout and of those it was forked from.
-func (s CodexState) Size() int {
+// size is the length of the rollout and of those it was forked from.
+func (s CodexState) size() int {
 	size := len(s.Rollout)
 	for _, base := range s.Bases {
 		size += len(base.Rollout)
@@ -489,12 +489,6 @@ func (s CodexState) history() ([]byte, error) {
 func (s CodexState) FinalTurn(maxBytes int64) (string, error) {
 	turn, _, err := EndedCodexTurn(s, maxBytes)
 	return turn, err
-}
-
-// Restore is RestoreCodexState; the rollout's path does not depend on the
-// workspace.
-func (s CodexState) Restore(home, _ string, maxBytes int64) error {
-	return RestoreCodexState(home, s, maxBytes)
 }
 
 // ValidateContinuity is ValidateCodexContinuity.
@@ -561,34 +555,6 @@ func EndedCodexTurn(state CodexState, maxBytes int64) (turn string, completed bo
 	return turn, completed, nil
 }
 
-// RestoreCodexState installs only conversation data into a prepared native home.
-// The caller owns that home exclusively until activation and supplies fresh
-// trusted configuration separately. Existing conversation files are never replaced.
-func RestoreCodexState(home string, state CodexState, maxBytes int64) error {
-	if _, _, _, err := inspectCodexState(state, maxBytes); err != nil {
-		return err
-	}
-	info, err := os.Lstat(home)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("native home must be an owned directory")
-	}
-	files := []CodexBase{{Path: state.Path, Rollout: state.Rollout}}
-	files = append(files, state.Bases...)
-	for _, file := range slices.Backward(files) {
-		// The conversation itself is written last.
-		if err = stateDirectories(home, path.Dir(file.Path), true, "unsafe native restore directory"); err != nil {
-			return err
-		}
-		if err = writeStateFile(filepath.Join(home, filepath.FromSlash(file.Path)), file.Rollout); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // errCodexUnended reports a rollout with no end of its final turn.
 var errCodexUnended = errors.New("native state has no ended final turn")
 
@@ -650,7 +616,7 @@ func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string
 }
 
 func validateCodexSelection(state CodexState, maxBytes int64) error {
-	if maxBytes <= 0 || int64(state.Size()) > maxBytes || len(state.Bases) > codexMaxBases {
+	if maxBytes <= 0 || int64(state.size()) > maxBytes || len(state.Bases) > codexMaxBases {
 		return fmt.Errorf("invalid or oversized native checkpoint")
 	}
 	_, thread, id, ok := codexRolloutNames(state.Path)

@@ -35,6 +35,8 @@ const (
 	leftNoRow      = "it has no complete row"
 	leftName       = "its name is not one that can be restored"
 	leftChanged    = "it changed while it was being saved"
+	leftDamaged    = "it is damaged"
+	leftGone       = "its file is gone"
 )
 
 // LeftOutFile is one chat file that a stop could not save. Everything but the
@@ -55,6 +57,29 @@ type LeftOut struct {
 }
 
 const maxLeftOut = 20
+
+// unopened describes the conversation thread, which was open and can't be opened.
+func unopened(thread string, files []chatFile, left *LeftOut) *LeftOutFile {
+	for _, f := range left.Listed {
+		if f.Chat == thread {
+			return &f
+		}
+	}
+	kept := LeftOutFile{Chat: thread, Reason: leftGone}
+	var newest time.Time
+	for _, f := range files {
+		if f.chat == thread && f.row() && !f.written.Before(newest) {
+			newest = f.written
+			kept.Path, kept.Bytes, kept.Reason = printable(f.path, 200), f.size, leftDamaged
+		}
+	}
+	return &kept
+}
+
+// row reports a file that holds a conversation's rows, not one beside it.
+func (f chatFile) row() bool {
+	return path.Ext(f.path) == ".jsonl" && !strings.Contains(f.path, "/subagents/")
+}
 
 func (l *LeftOut) add(f chatFile, reason string) {
 	l.Count++

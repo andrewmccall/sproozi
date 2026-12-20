@@ -15,7 +15,7 @@ import (
 // command that, once it has run, does.
 func TestImageUsesNameTheCommandThatFreesTheImage(t *testing.T) {
 	t.Parallel()
-	free := map[step]bool{stepImporting: true, stepCancelled: true}
+	free := map[step]bool{stepImporting: true, stepRetained: true, stepFailed: true, stepCancelled: true}
 	for row, fixture := range stateFixtures {
 		t.Run(string(row), func(t *testing.T) {
 			t.Parallel()
@@ -25,7 +25,7 @@ func TestImageUsesNameTheCommandThatFreesTheImage(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return ImageUses(s.config, []Status{status})
+				return ImageUses([]Status{status})
 			}
 			found := uses()
 			if free[row] {
@@ -53,9 +53,8 @@ func refusalOf(s *Service, id, command string) error {
 	return s.refuseIn(r, map[string]string{"rm": ActionRemove, "cancel": ActionCancel, "stop": ActionStop}[command])
 }
 
-// A session stopped in a cluster, or pulled from one, kept a conversation the
-// cluster's image wrote, so it leaves this machine's image free; one running
-// in a cluster needs only a stop, which keeps its work.
+// A session stopped in a cluster, or pulled from one, leaves this machine's image
+// free; one that runs in a cluster needs only a stop, which keeps its work.
 func TestSessionsFromAClusterLeaveTheImageFree(t *testing.T) {
 	t.Parallel()
 	s, _, _, repo := testService(t)
@@ -64,13 +63,13 @@ func TestSessionsFromAClusterLeaveTheImageFree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if uses := ImageUses(s.config, []Status{status}); len(uses) != 1 || uses[0].Command != "stop" {
+	if uses := ImageUses([]Status{status}); len(uses) != 1 || uses[0].Command != "stop" {
 		t.Fatalf("running in a cluster: %+v", uses)
 	}
 	if status, err = s.Stop(t.Context(), id, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
-	if uses := ImageUses(s.config, []Status{status}); len(uses) != 0 {
+	if uses := ImageUses([]Status{status}); len(uses) != 0 {
 		t.Fatalf("stopped in a cluster: %+v", uses)
 	}
 	pulled, local, source := importedFixture(t)
@@ -78,7 +77,7 @@ func TestSessionsFromAClusterLeaveTheImageFree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if uses := ImageUses(pulled.config, []Status{status}); len(uses) != 0 || status.Phase != string(PhaseRetained) {
+	if uses := ImageUses([]Status{status}); len(uses) != 0 || status.Phase != string(PhaseRetained) {
 		t.Fatalf("pulled (%s): %+v", status.Phase, uses)
 	}
 	// One this machine's image can't read is refused, and doesn't keep that image.
@@ -90,14 +89,14 @@ func TestSessionsFromAClusterLeaveTheImageFree(t *testing.T) {
 	if status, err = pulled.Status(status.ID); err != nil {
 		t.Fatal(err)
 	}
-	if uses := ImageUses(pulled.config, []Status{status}); len(uses) != 0 || status.Phase != string(PhaseRetained) {
+	if uses := ImageUses([]Status{status}); len(uses) != 0 || status.Phase != string(PhaseRetained) {
 		t.Fatalf("refused here (%s): %+v", status.Phase, uses)
 	}
 	local.refuse = nil
 	if status, err = pulled.Resume(t.Context(), status.ID, uuid.NewString(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if uses := ImageUses(pulled.config, []Status{status}); len(uses) != 1 || uses[0].Command != "cancel" {
+	if uses := ImageUses([]Status{status}); len(uses) != 1 || uses[0].Command != "stop" {
 		t.Fatalf("pulled and resumed here: %+v", uses)
 	}
 }

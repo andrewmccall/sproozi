@@ -183,11 +183,18 @@ The change is refused while a session needs the current image:
 
 | Session | Keeps the image | Command that frees it |
 | --- | --- | --- |
-| Stopped or failed on this machine | Yes: the agent in that image wrote its conversation | `sproozi rm ID`, which deletes its saved work |
-| Active, or with an unfinished operation, on this machine | Yes | `sproozi cancel ID` |
-| Active in a cluster | Yes: it may move back | `sproozi stop ID`, which keeps its work |
-| Stopped in a cluster, or pulled from one and not resumed here | No: a resume here uses the new image | |
+| Active, on this machine or in a cluster | Yes | `sproozi stop ID`, which keeps its work |
+| With an unfinished operation | Yes | `sproozi cancel ID` |
+| Damaged: its record can't be read | Yes | `sproozi rm ID` |
+| Stopped or failed, wherever it ran | No: a resume uses the new image | |
 | Cancelled, or an unfinished pull | No | |
+
+The agent in the new image opens the conversations that an earlier one wrote. If you
+choose an image with an older agent, check that it can read them.
+
+A session starts only in an image from 0.4.0 or later. `sproozi run` and
+`sproozi resume` refuse an earlier one, with nothing created or lost, and name this
+command.
 
 The refusal names each session and its command. It also waits for the service
 to finish removing the containers and workspaces of sessions that ended.

@@ -1,6 +1,7 @@
 package work
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -21,7 +22,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/project"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
-	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -308,9 +308,6 @@ func (o *Owner) resumedExecution(r record, last session.Record, operation, choic
 		if input, err = o.config.Coordinator.Checkpoint(last.ID); err != nil {
 			return session.Record{}, err
 		}
-		if err = checkpoint.ValidateContinuity(input, first.Harness, o.config.MaxCheckpointBytes); err != nil {
-			return session.Record{}, &profile.Rejection{Code: profile.CodeUnsupported}
-		}
 		first.ThreadID, first.CheckpointDigest = last.ThreadID, last.Checkpoint.Metadata.SHA256
 	} else if input, err = o.config.Coordinator.Workspace(last.ID); err != nil {
 		// Stopped with no conversation: start one again from its workspace.
@@ -540,9 +537,14 @@ func (o *Owner) repeatStop(ctx context.Context, id, execution string) (bool, err
 // and malformed archives are refused.
 func (o *Owner) validateUpload(ctx context.Context, data []byte) error {
 	limit := o.config.MaxCheckpointBytes
-	if _, err := workspace.Inspect(data, limit); err != nil {
+	if meta, err := checkpoint.Inspect(data, limit); err != nil || !(session.Launch{}).StartsFrom(meta) {
 		return &profile.Rejection{Code: profile.CodeInvalid}
 	}
+	from, err := checkpoint.NewReader(bytes.NewReader(data), limit)
+	if err != nil {
+		return &profile.Rejection{Code: profile.CodeInvalid}
+	}
+	defer from.Close()
 	dir, err := privatefs.TempDir(o.config.Directory, ".sproozi-upload-")
 	if err != nil {
 		return err
@@ -555,7 +557,7 @@ func (o *Owner) validateUpload(ctx context.Context, data []byte) error {
 	// deadline bounds Git's time on it.
 	ctx, cancel := context.WithTimeout(ctx, revisionTimeout)
 	defer cancel()
-	if err = workspace.Restore(ctx, data, filepath.Join(dir, "workspace"), limit); err != nil {
+	if err = from.Restore(ctx, o.config.Harness, filepath.Join(dir, "session"), ""); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

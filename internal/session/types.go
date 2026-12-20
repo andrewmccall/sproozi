@@ -137,19 +137,14 @@ type Stopped struct {
 	Receipt          *Receipt    `json:"receipt,omitempty"`
 	Checkpoint       []byte      `json:"-"`
 	CheckpointDigest string      `json:"checkpointDigest"`
-	// Workspace is what a first visit with no conversation to keep left on
-	// disk, however it ended; the session then starts again from it. Only a
-	// visit that resumed a conversation runs on another machine's placement,
-	// so it never crosses the profile protocol.
-	Workspace []byte `json:"-"`
 }
 
 // Lost is what an exit could not save.
 type Lost string
 
 const (
-	// LostConversation: the visit's conversation did not validate. Its files
-	// were saved, with the conversation as last saved before the visit.
+	// LostConversation: the conversation that was open can't be opened again, or
+	// isn't known. The visit's files and every conversation's are saved.
 	LostConversation Lost = "conversation"
 	// LostAll: nothing the visit did was saved.
 	LostAll Lost = "all"
@@ -527,4 +522,11 @@ type Record struct {
 	Operations       []Operation          `json:"operations"`
 	PendingOperation string               `json:"pendingOperation,omitempty"`
 	CancelOperation  string               `json:"cancelOperation,omitempty"`
+}
+
+// StartAdmitter is a placement that can tell before anything is created or stopped
+// for a start that it could never prepare one, as when what it runs is from an
+// earlier release. The error is then a StartRefused whose reason names the fix.
+type StartAdmitter interface {
+	AdmitStart(ctx context.Context) error
 }

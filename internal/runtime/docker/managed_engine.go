@@ -3,7 +3,6 @@ package docker
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,9 +24,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
-// captureFilesCommand is the helper's command that captures the workspace alone.
-const captureFilesCommand = "capture-files"
-
 const (
 	harnessFlag       = "--harness"
 	exitedStatus      = "exited"
@@ -37,7 +33,6 @@ const (
 	maxBytesFlag      = "--max-bytes"
 	execCommand       = "exec"
 	createCommand     = "create"
-	prepareCommand    = "prepare"
 	allCapabilities   = "ALL"
 	canonicalNetAdmin = "CAP_NET_ADMIN"
 )
@@ -347,57 +342,16 @@ func (e *Engine) NativeOperation(ctx context.Context, i Instance, op harness.Nat
 	}
 	return e.exec(ctx, i, []string{nativeCommandPath, string(op)}, input, 64<<10)
 }
-func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, maxBytes int64) ([]byte, error) {
-	command := "capture-stopped"
-	if unended != "" {
-		command = "capture-interrupted"
-	}
-	return e.captureCommand(ctx, i, []string{command}, kind, thread, unended, includeIgnored, maxBytes, int(maxBytes))
-}
 
-// CheckCheckpoint says whether a capture with those limits could save the
-// visit as it is now; most is the highest limit a person can set.
-func (e *Engine) CheckCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, maxBytes, most int64) (checkpoint.Fit, error) {
-	data, err := e.captureCommand(ctx, i, []string{"check-stopped", "--most-bytes",
-		strconv.FormatInt(most, 10)}, kind, thread, unended, includeIgnored, maxBytes, 1<<10)
-	if err != nil {
-		return "", err
+// CaptureCheckpoint has the helper save a stopped visit.
+func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, visit checkpoint.Selection, maxBytes int64) (checkpoint.Saved, error) {
+	if err := workspace.ValidateIgnoredPaths(visit.IncludeIgnored); err != nil {
+		return checkpoint.Saved{}, err
 	}
-	return checkpoint.ParseFit(data)
-}
-
-// CaptureFiles captures only the stopped visit's Git workspace.
-func (e *Engine) CaptureFiles(ctx context.Context, i Instance, includeIgnored []string, maxBytes int64) ([]byte, error) {
-	if err := workspace.ValidateIgnoredPaths(includeIgnored); err != nil {
-		return nil, err
+	if visit.Thread != "" && !resourceName.MatchString(visit.Thread) || maxBytes <= 0 || maxBytes > 1<<30 {
+		return checkpoint.Saved{}, errors.New("invalid checkpoint capture selection")
 	}
-	if maxBytes <= 0 || maxBytes > 1<<30 {
-		return nil, errors.New("invalid workspace capture bound")
-	}
-	args := []string{checkpointCommandPath, captureFilesCommand, "--workspace", "/workspace/session/workspace", maxBytesFlag, strconv.FormatInt(maxBytes, 10)}
-	for _, name := range includeIgnored {
-		args = append(args, "--include-ignored", name)
-	}
-	return e.exec(ctx, i, args, nil, int(maxBytes))
-}
-
-func (e *Engine) captureCommand(ctx context.Context, i Instance, command []string, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, maxBytes int64, maxOutput int) ([]byte, error) {
-	if err := workspace.ValidateIgnoredPaths(includeIgnored); err != nil {
-		return nil, err
-	}
-	dir, kindErr := harness.NativeDirectory(kind)
-	if kindErr != nil || !resourceName.MatchString(thread) || maxBytes <= 0 || maxBytes > 1<<30 {
-		return nil, errors.New("invalid checkpoint capture selection")
-	}
-	args := append([]string{checkpointCommandPath}, command...)
-	args = append(args, harnessFlag, string(kind), "--home", "/workspace/session/"+dir, "--workspace", "/workspace/session/workspace", "--thread", thread, maxBytesFlag, strconv.FormatInt(maxBytes, 10))
-	if unended != "" {
-		args = append(args, "--unended-turn", string(unended))
-	}
-	for _, name := range includeIgnored {
-		args = append(args, "--include-ignored", name)
-	}
-	return e.exec(ctx, i, args, nil, maxOutput)
+	return e.helper(ctx, i, int(maxBytes)).Capture(visit, maxBytes)
 }
 func (e *Engine) exec(ctx context.Context, i Instance, command []string, input []byte, maxOutput int) ([]byte, error) {
 	state, err := e.Observe(ctx, i)
@@ -487,26 +441,19 @@ func mutatesDocker(args []string) bool {
 	}
 }
 
-func (e *Engine) PrepareArtifact(ctx context.Context, i Instance, kind harness.NativeKind, data []byte, maxBytes int64, digest string, initial bool) error {
+// helper runs the checkpoint helper in i, whose answers maxOutput bounds.
+func (e *Engine) helper(ctx context.Context, i Instance, maxOutput int) checkpoint.Helper {
+	return checkpoint.Helper{Failed: olderHelper, Run: func(args []string, input []byte) ([]byte, error) {
+		return e.exec(ctx, i, append([]string{checkpointCommandPath}, args...), input, maxOutput)
+	}}
+}
+
+// PrepareArtifact has the helper restore the saved session with that digest.
+func (e *Engine) PrepareArtifact(ctx context.Context, i Instance, kind harness.NativeKind, thread, digest string, data []byte, maxBytes int64) error {
 	if kind.Validate() != nil || maxBytes <= 0 || int64(len(data)) > maxBytes {
 		return errors.New("artifact restore exceeds limit")
 	}
-	command := []string{checkpointCommandPath, prepareCommand, harnessFlag, string(kind), maxBytesFlag, strconv.FormatInt(maxBytes, 10), "--instruction-digest", digest}
-	if initial {
-		command = []string{checkpointCommandPath, "prepare-workspace", harnessFlag, string(kind), maxBytesFlag, strconv.FormatInt(maxBytes, 10)}
-	}
-	output, err := e.exec(ctx, i, command, data, 64<<10)
-	if err != nil {
-		return err
-	}
-	var receipt struct {
-		SHA256 string `json:"sha256"`
-		Bytes  int    `json:"bytes"`
-	}
-	if json.Unmarshal(output, &receipt) != nil || receipt.SHA256 != fmt.Sprintf("%x", sha256.Sum256(data)) || receipt.Bytes != len(data) {
-		return errors.New("trusted helper restore receipt did not match input")
-	}
-	return nil
+	return e.helper(ctx, i, 64<<10).Prepare(kind, thread, digest, data, maxBytes)
 }
 func (e *Engine) FinishHelper(ctx context.Context, i Instance) error {
 	_, err := e.exec(ctx, i, []string{checkpointCommandPath, "finish"}, nil, 4096)

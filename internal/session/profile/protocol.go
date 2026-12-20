@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -68,8 +69,7 @@ func RemoteAction(on bool) string {
 // How long the executor and its client take over each placement action (ADR
 // 0036, amendment of 2026-11-16). A stop's graceful handoff lasts at most
 // stopHandoffBound: it waits up to harness.NativeQuiesceWait for the
-// conversation to keep and as long again for its turn (ADR 0035), checks within
-// harness.NativeCheckWait that it can be saved, then the
+// conversation to keep and as long again for its turn (ADR 0035), then the
 // supervisor waits harness.NativeQuitWait for the harness to exit after its
 // quit, harness.NativeForcedStopWait after killing it, and
 // harness.NativeQuiesceReplyGrace for its reply to be read.
@@ -79,7 +79,7 @@ func RemoteAction(on bool) string {
 // answerMargin longer than an executor may take, so even an answer at the
 // bound arrives.
 const (
-	stopHandoffBound = 2*harness.NativeQuiesceWait + harness.NativeCheckWait + harness.NativeQuitWait +
+	stopHandoffBound = 2*harness.NativeQuiesceWait + harness.NativeQuitWait +
 		harness.NativeForcedStopWait + harness.NativeQuiesceReplyGrace
 	stopSettleBound = 5 * time.Minute
 	// StopBound is how long an executor carries one stop on, whether or not
@@ -253,9 +253,19 @@ type Description struct {
 	Placement          string             `json:"placement"`
 	Harness            harness.NativeKind `json:"harness"`
 	MaxCheckpointBytes int64              `json:"maxCheckpointBytes"`
-	// RemoteNames: it takes a launch with a RemoteName. One before 0.4.0
-	// refuses every request for such a launch as invalid.
-	RemoteNames bool `json:"remoteNames,omitempty"`
+	// SavedSessions is the newest form of a saved session that it can start from
+	// (checkpoint.FormatVersion). One before 0.4.0 states none.
+	SavedSessions int `json:"savedSessions,omitempty"`
+}
+
+// AdmitStart refuses an executor that can't start a session of this release. It can
+// still stop one that runs there, and hand one over.
+func (d Description) AdmitStart() error {
+	if d.SavedSessions >= checkpoint.FormatVersion {
+		return nil
+	}
+	return &session.StartRefused{Reason: "the cluster's executor is older than 0.4.0 and can't start a session of this " +
+		"release; have its administrator update it, then try again"}
 }
 
 type response struct {
@@ -314,7 +324,7 @@ func validateLaunch(l session.Launch) error {
 	if err := workspace.ValidateIgnoredPaths(l.IncludeIgnored); err != nil {
 		return err
 	}
-	if l.Harness.Validate() != nil || !validID(l.ExecutionID) || !validID(l.OperationID) || !validID(l.AllocationID) || !validID(l.ThreadID) || l.Epoch == 0 || !validName(l.Placement) || !validDigest(l.InstructionDigest) || !validDigest(l.CheckpointDigest) || len(l.Allowances) == 0 || len(l.Allowances) > 32 ||
+	if l.Harness.Validate() != nil || !validID(l.ExecutionID) || !validID(l.OperationID) || !validID(l.AllocationID) || l.ThreadID != "" && !validID(l.ThreadID) || l.Epoch == 0 || !validName(l.Placement) || !validDigest(l.InstructionDigest) || !validDigest(l.CheckpointDigest) || len(l.Allowances) == 0 || len(l.Allowances) > 32 ||
 		l.ProfileDigest != "" && !agentprofile.ValidDigest(l.ProfileDigest) {
 		return errors.New("profile: invalid launch")
 	}

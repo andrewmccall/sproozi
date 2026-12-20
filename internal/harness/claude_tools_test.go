@@ -112,7 +112,7 @@ func TestClaudeStockTranscriptWithMCPAndFailedToolsSettles(t *testing.T) {
 				t.Fatalf("final text %q: %v", text, err)
 			}
 			home := testutil.PrivateDir(t)
-			if err = RestoreClaudeState(home, claudeToolsWorkspace, tc.state, 1<<20); err != nil {
+			if err = testutil.WriteUnder(home, tc.state.Path, tc.state.Transcript); err != nil {
 				t.Fatal(err)
 			}
 			restored, err := CaptureClaudeState(home, claudeToolsWorkspace, tc.state.ThreadID, 1<<20)
