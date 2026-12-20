@@ -295,6 +295,11 @@ func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data [
 		return err
 	}
 	if err := p.engine.PrepareArtifact(ctx, *r.Helper, p.config.Harness, data, p.config.MaxCheckpointBytes, p.config.InstructionDigest, r.fresh()); err != nil {
+		if olderHelper(err) && strings.Contains(err.Error(), "json: unknown field") {
+			// This version could read it, or Prepare would have refused it.
+			return &session.StartRefused{Reason: "its saved conversation needs this release's agent image, and this machine " +
+				"still has an earlier one; run sproozi images prepare first"}
+		}
 		return err
 	}
 	if login := p.login(r.Launch); login != nil {

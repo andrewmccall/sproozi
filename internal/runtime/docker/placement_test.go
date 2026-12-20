@@ -73,6 +73,8 @@ type fakeContainer struct {
 	logs []byte
 }
 type fakeDocker struct {
+	// prepareFails is what the helper's restore of a visit's input fails with.
+	prepareFails error
 	// helper, when set, answers the checkpoint helper's captures.
 	helper     func(ctx context.Context, args []string) ([]byte, error)
 	containers map[string]*fakeContainer
@@ -374,6 +376,9 @@ func (f *fakeDocker) helperCommand(ctx context.Context, c *fakeContainer, args [
 	}
 	switch args[0] {
 	case prepareCommand, "prepare-workspace":
+		if f.prepareFails != nil {
+			return nil, f.prepareFails
+		}
 		return json.Marshal(map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256(input)), "bytes": len(input)})
 	case "check-stopped":
 		return json.Marshal(f.fit(args))

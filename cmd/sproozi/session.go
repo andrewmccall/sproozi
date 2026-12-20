@@ -50,6 +50,8 @@ func (q *options) session(ctx context.Context) error {
 		if err := q.prepareRun(); err != nil {
 			return err
 		}
+	}
+	if q.action() == cmdRun || q.action() == cmdResume {
 		q.releaseImageNotice()
 	}
 	if slices.Contains(mutations, q.action()) && q.action() != cmdPull && q.operation == "" {

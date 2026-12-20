@@ -171,3 +171,15 @@ func TestHoldUntilItSaves(t *testing.T) {
 		})
 	}
 }
+
+// A task must prove its result, so no capture of its visit accepts an unfinished
+// turn. A session's accepts any.
+func TestOnlyASessionsUnfinishedTurnIsAccepted(t *testing.T) {
+	t.Parallel()
+	if turn := (Launch{Task: "task"}).UnendedTurn(); turn != "" {
+		t.Errorf("a task's capture accepts the unfinished turn %q", turn)
+	}
+	if turn := (Launch{}).UnendedTurn(); turn != harness.AnyTurn {
+		t.Errorf("a session's capture accepts only the unfinished turn %q", turn)
+	}
+}

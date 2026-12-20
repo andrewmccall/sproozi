@@ -2,11 +2,13 @@ package docker
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
@@ -125,5 +127,54 @@ func TestDockerCLIFailureWithCodeOneIsNotALegacyRefusal(t *testing.T) {
 	stopped, err := p.Stop(t.Context(), l, i)
 	if err != nil || !bytes.Equal(stopped.Checkpoint, data) || log.Len() != 0 {
 		t.Fatalf("retry: digest %q, log %q: %v", stopped.CheckpointDigest, log.String(), err)
+	}
+}
+
+// helperSays is the failure of a helper's command that wrote that line.
+type helperSays string
+
+func (e helperSays) Error() string {
+	return "docker fixed operation failed: exit status 1: " + checkpoint.HelperFailurePrefix + " " + string(e)
+}
+func (helperSays) ExitCode() int { return 1 }
+
+// A session whose saved conversation the machine's earlier agent image can't
+// read, as one pulled from an updated cluster, is refused for good, naming what
+// to do, and leaves nothing behind that would keep that image. Any other failure
+// of the restore can be repeated.
+func TestAConversationTheAgentImageCannotReadIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		says    string
+		refused bool
+	}{
+		// v0.3.2's own words for a checkpoint with an unfinished turn.
+		"earlier image": {`checkpoint: invalid artifact: json: unknown field "InterruptedTurn"`, true},
+		"other failure": {"write /workspace/session: no space left on device", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			data := fixtureArtifact(t)
+			l := fixtureLaunch(t, data)
+			f := newFakeDocker()
+			f.prepareFails = helperSays(test.says)
+			p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
+			_, err := p.Prepare(t.Context(), l, data)
+			refused, ok := errors.AsType[*session.StartRefused](err)
+			if err == nil || ok != test.refused || ok && !strings.Contains(refused.Reason, "sproozi images prepare") {
+				t.Fatalf("prepare: %v", err)
+			}
+			if !ok {
+				f.prepareFails = nil
+				if _, err = p.Prepare(t.Context(), l, data); err != nil {
+					t.Fatalf("repeated: %v", err)
+				}
+				return
+			}
+			if err = p.AbortPreparation(t.Context(), l); err != nil {
+				t.Fatal(err)
+			}
+			assertReleasedPreparation(t, p, f, l)
+		})
 	}
 }

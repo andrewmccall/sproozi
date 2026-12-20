@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -48,6 +50,14 @@ func main() {
         return
     }
     _ = json.NewEncoder(os.Stdout).Encode(map[string]any{"args": args, "env": os.Environ()})
+    if payload[len(payload)-1] == "attach" {
+        key := make([]byte, 1)
+        for {
+            if _, err := os.Stdin.Read(key); err != nil { return }
+            fmt.Print(string(key))
+            if key[0] == 'q' { fmt.Print("goodbye"); return }
+        }
+    }
 }
 `, logPath, osType)
 	if err := os.WriteFile(source, []byte(program), 0600); err != nil {
@@ -128,7 +138,11 @@ func TestDockerCommandsUseFixedEndpointAndSanitizedEnvironment(t *testing.T) {
 	if err = engine.AttachNative(context.Background(), Instance{ID: containerID, Execution: "fixture-execution"}, strings.NewReader("input"), &attached); err != nil {
 		t.Fatal(err)
 	}
-	attach := decodeHelperInvocation(t, attached.Bytes())
+	line, echoed, _ := bytes.Cut(attached.Bytes(), []byte("\n"))
+	if string(echoed) != "input" {
+		t.Fatalf("the agent read %q", echoed)
+	}
+	attach := decodeHelperInvocation(t, line)
 	wantAttach := append(wantPrefix, execCommand, "--interactive", containerID, nativeCommandPath, "attach")
 	if !slices.Equal(attach.Args, wantAttach) {
 		t.Fatalf("attach argv=%q", attach.Args)
@@ -162,5 +176,33 @@ func TestDockerChecksLinuxBeforeFirstMutation(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(logData)); got != "info --format {{.OSType}}" {
 		t.Fatalf("commands before denial=%q", got)
+	}
+}
+
+// The person quits the agent and presses nothing more: the attachment ends, after
+// the last key has reached the agent and its last output the person.
+func TestAttachmentEndsWithTheAgent(t *testing.T) {
+	engine, err := NewEngine(buildDockerCommandHelper(t, "linux", filepath.Join(testutil.PrivateDir(t), "log")),
+		fixtureDockerEndpoint(t), privateDockerConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, keys := io.Pipe()
+	defer func() { _ = keys.Close() }()
+	var output bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- engine.AttachNative(t.Context(), Instance{ID: strings.Repeat("a", 64), Execution: "fixture-execution"}, input, &output)
+	}()
+	if _, err = keys.Write([]byte("xyq")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("still attached after the agent ended")
+	}
+	if err != nil || !strings.HasSuffix(output.String(), "\nxyqgoodbye") {
+		t.Fatalf("attachment ended with %v after %q", err, output.String())
 	}
 }

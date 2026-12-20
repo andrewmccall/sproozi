@@ -509,6 +509,12 @@ func (e *Engine) CheckAnchor(ctx context.Context, i Instance, ip string, port ui
 	_, err := e.exec(ctx, i, []string{networkCommandPath, "check", ip, strconv.Itoa(int(port))}, nil, 4096)
 	return err
 }
+
+// AttachNative carries a terminal to the agent until either end closes. input
+// can block for as long as the person presses no key, so the command has a pipe
+// of its own: when the agent ends, the attachment ends once its output is
+// copied, without waiting for input. The copy of input ends when its caller
+// closes the connection.
 func (e *Engine) AttachNative(ctx context.Context, i Instance, input io.Reader, output io.Writer) error {
 	state, err := e.Observe(ctx, i)
 	if err != nil {
@@ -521,8 +527,19 @@ func (e *Engine) AttachNative(ctx context.Context, i Instance, input io.Reader, 
 		return err
 	}
 	cmd := e.dockerCommand(ctx, execCommand, "--interactive", i.ID, nativeCommandPath, string(harness.NativeAttach))
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, &boundedio.Buffer{Max: 4096, Truncate: true}
-	if err = cmd.Run(); err != nil {
+	cmd.Stdout, cmd.Stderr = output, &boundedio.Buffer{Max: 4096, Truncate: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err = cmd.Start(); err != nil {
+		return errors.New("docker native attachment failed")
+	}
+	go func() {
+		_, _ = io.Copy(stdin, input)
+		_ = stdin.Close()
+	}()
+	if err = cmd.Wait(); err != nil {
 		return errors.New("docker native attachment failed")
 	}
 	return nil
