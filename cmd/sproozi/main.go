@@ -295,10 +295,14 @@ func attachTerminal(ctx context.Context, id, flags string, allowClipboard bool, 
 		_, _ = fmt.Fprint(os.Stderr, "Attached to the agent's terminal; Ctrl-] detaches\r\n")
 	})
 	restore()
-	if err == nil {
-		// The agent is still running: name the session and the next
-		// commands below the cursor.
+	// Name the session and the next commands below the cursor.
+	switch {
+	case err == nil:
+		// The person left, and the agent still runs.
 		_, _ = fmt.Fprintln(plainStderr(), detachedLine(id, flags))
+	case errors.Is(err, home.ErrTerminalClosed):
+		_, _ = fmt.Fprintln(plainStderr(), closedLine(id, flags))
+		return nil
 	}
 	return err
 }
@@ -334,13 +338,18 @@ const terminalReset = "\x1b[?2026l" +
 	"\x1b[?25h\x1b[0m" +
 	"\r\n\x1b[J"
 
-// detachedLine names the session and the next commands after its terminal
-// closes; flags, when set, follow the session in each command.
+// closedLine is detachedLine for a terminal that closed by itself, nearly always
+// because the agent ended, which attach can't go back to.
+func closedLine(id, flags string) string {
+	short := strings.TrimSpace(shortID(id) + " " + flags)
+	return fmt.Sprintf("Session %s closed its terminal, as it does when the agent ends. Continue it: sproozi resume %s   "+
+		"See its state: sproozi status %s   List: %s", id, short, short, strings.TrimSpace("sproozi ls "+flags))
+}
+
+// detachedLine names the session and the next commands after its person
+// detaches; flags, when set, follow the session in each command.
 func detachedLine(id, flags string) string {
-	short := shortID(id)
-	if flags != "" {
-		short += " " + flags
-	}
+	short := strings.TrimSpace(shortID(id) + " " + flags)
 	return fmt.Sprintf("Left session %s. Back to it: sproozi attach %s   Stop it: sproozi stop %s   List: %s",
 		id, short, short, strings.TrimSpace("sproozi ls "+flags))
 }

@@ -31,9 +31,14 @@ type terminalFrame struct {
 	Gap     bool   `json:"gap,omitempty"`
 }
 
+// ErrTerminalClosed ends an attachment that the session's side closed and its
+// person didn't: the agent has ended, or the service carrying the terminal has.
+var ErrTerminalClosed = errors.New("home: the session's terminal closed")
+
 // AttachTerminal converts byte input to the fixed native terminal frames. Ctrl-]
 // detaches locally. Partial/busy writes retain their suffix; closing the socket
 // ends only this attachment, while the home daemon and native process continue.
+// It returns ErrTerminalClosed when the other side ended the attachment.
 func AttachTerminal(ctx context.Context, path, id string, input io.Reader, output io.Writer, sizes <-chan TerminalSize) error {
 	return AttachTerminalNotify(ctx, path, id, input, output, sizes, nil)
 }
@@ -127,7 +132,7 @@ func runTerminal(ctx context.Context, id, flags string, conn io.WriteCloser, rea
 				return ctx.Err()
 			}
 			if errors.Is(err, io.EOF) {
-				return nil
+				return ErrTerminalClosed
 			}
 			return err
 		}

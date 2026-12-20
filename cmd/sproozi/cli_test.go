@@ -796,6 +796,10 @@ func TestDocumentationPathsBecomeLinks(t *testing.T) {
 	if line := detachedLine(uuid.Nil.String(), ""); !strings.Contains(line, "sproozi attach 00000000") {
 		t.Fatalf("detached line: %s", line)
 	}
+	line := closedLine(uuid.Nil.String(), "--cluster")
+	if !strings.Contains(line, "sproozi resume 00000000 --cluster") || strings.Contains(line, "sproozi attach") {
+		t.Fatalf("closed line: %s", line)
+	}
 }
 
 // "help help" describes help instead of suggesting the name just typed.

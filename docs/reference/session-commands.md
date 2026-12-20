@@ -698,7 +698,9 @@ While the session starts, `run` and `attach` print `Waiting for session ID to
 start in cluster NAME; Ctrl-C stops waiting and leaves it starting`, then
 attach. `Ctrl-]` detaches and leaves the session running; the CLI prints
 `Left session ID. Back to it: sproozi attach ID --cluster   Stop it: sproozi
-stop ID --cluster   List: sproozi ls --cluster`. The suggested commands repeat
+stop ID --cluster   List: sproozi ls --cluster`. When the terminal closes by
+itself, as it does when you quit the agent, the line names `sproozi resume`
+instead. The suggested commands repeat
 `--context` and `--namespace` when you gave them. The terminal behaves as on
 this machine: raw mode, resizing and output replay after reconnecting, within
 the executor's per-attachment bounds of 8 MiB of input and 64 MiB of output.
