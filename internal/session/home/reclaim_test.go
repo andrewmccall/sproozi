@@ -1,7 +1,9 @@
 package home
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 )
 
@@ -381,5 +384,56 @@ func TestAPullBesideCleanUpKeepsItsCheckpoint(t *testing.T) {
 	<-stopped
 	if reason := s.held(); reason != "" {
 		t.Fatalf("held by %s", reason)
+	}
+}
+
+// However each visit ended, the clean-up leaves what the next one starts from and
+// nothing else: the conversation a quit agent saved, files only, or, when a visit
+// kept nothing, what it had started from itself.
+func TestCleanUpKeepsWhatEachEndingLeft(t *testing.T) {
+	t.Parallel()
+	s, local, _, repo := testService(t)
+	id := uuid.NewString()
+	startSetup(t, s, id, uuid.NewString(), repo)
+	files, conversation := "", ""
+	for i, ending := range []string{"nothing", "files", "nothing", "files", "quit", "nothing", "quit", "nothing"} {
+		if ending == "quit" {
+			local.artifact, local.digest = largeArtifact(t, 1)
+			conversation = local.digest
+		}
+		local.ended = func(stopped *session.Stopped) {
+			stopped.Exit = &session.Exit{Cause: harness.NativeExitSelf}
+			if ending == "quit" {
+				return
+			}
+			stopped.ThreadID, stopped.Checkpoint, stopped.CheckpointDigest = stopped.Launch.ThreadID, nil, ""
+			stopped.Exit.Lost = session.LostAll
+			if ending == "files" {
+				stopped.Exit.Lost, stopped.Workspace = "", fmt.Appendf(nil, "files %d", i)
+				files = fmt.Sprintf("%x", sha256.Sum256(stopped.Workspace))
+			}
+		}
+		if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
+			t.Fatalf("%d, %s: %v", i, ending, err)
+		}
+		s.reclaim()
+		// The first visit's files are what start captured of the repository.
+		want, kept := 1, keptContent(t, s)
+		if conversation != "" {
+			want = 2
+		}
+		if len(kept) != want || s.held() != "" {
+			t.Fatalf("%d, %s: kept %v, want %d, held by %q", i, ending, kept, want, s.held())
+		}
+		status, err := s.Resume(t.Context(), id, uuid.NewString(), nil)
+		if err != nil {
+			t.Fatalf("%d, %s: resume: %v", i, ending, err)
+		}
+		active := status.Session.Active.Launch
+		if active.CheckpointDigest != conversation ||
+			conversation == "" && files != "" && status.Session.Workspace != files {
+			t.Fatalf("%d, %s: the next visit starts from checkpoint %q, files %q; want %q, %q", i, ending,
+				active.CheckpointDigest, status.Session.Workspace, conversation, files)
+		}
 	}
 }

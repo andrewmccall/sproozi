@@ -11,8 +11,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 )
 
 // visitNames lists the files the placement keeps of visits.
@@ -238,5 +240,59 @@ func TestAnUndeletableFileStopsNoOtherFromGoing(t *testing.T) {
 	want := slices.Sorted(slices.Values(append(odd, operationKey(l)+recordSuffix)))
 	if left := visitNames(t, dir); !slices.Equal(left, want) {
 		t.Fatalf("left %v, want %v", left, want)
+	}
+}
+
+// However a visit ended, and also when the service died between its decision what
+// to keep and the record of it, its files stay until the journal is done with it.
+func TestPruneAfterEveryEnding(t *testing.T) {
+	t.Parallel()
+	quit := `{"code":0,"cause":"exited","thread":"` + interrupted.Thread + `"}`
+	for name, test := range map[string]struct {
+		first        bool
+		report, kept string
+		older, crash bool
+	}{
+		"quit":                          {report: quit, kept: ".checkpoint"},
+		"quit, the service died":        {report: quit, kept: ".checkpoint", crash: true},
+		"crashed":                       {report: `{"code":1,"cause":"exited","thread":"` + interrupted.Thread + `"}`, kept: ".checkpoint"},
+		"files only":                    {first: true, report: `{"code":0,"cause":"exited","open":"none"}`, kept: ".workspace"},
+		"files only, the service died":  {first: true, report: `{"code":0,"cause":"exited","open":"none"}`, kept: ".workspace", crash: true},
+		"nothing kept":                  {report: deadlineReport, older: true},
+		"nothing kept of a first visit": {first: true, report: deadlineReport, older: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v := newDeadlineVisit(t, harness.NativeClaude, test.first, test.report)
+			if v.s.Older = test.older; test.older {
+				v.past()
+			}
+			stays := func(when string, closed bool) {
+				t.Helper()
+				before := visitNames(t, v.p.dir)
+				if err := v.p.Prune(closedTo(closed, nil)); err != nil || !slices.Equal(visitNames(t, v.p.dir), before) {
+					t.Fatalf("%s: prune left %v of %v: %v", when, visitNames(t, v.p.dir), before, err)
+				}
+			}
+			stays("ended, not stopped", true)
+			if test.crash {
+				v.crash(t)
+				stays("decided, not recorded", true)
+			}
+			stopped := v.stop(t)
+			stays("stopped, and the journal not told", false)
+			kept := ""
+			for _, name := range visitNames(t, v.p.dir) {
+				if keptFile.MatchString(name) {
+					kept += filepath.Ext(name)
+				}
+			}
+			if kept != test.kept {
+				t.Fatalf("the stop kept %q, want %q: %+v", kept, test.kept, stopped.Exit)
+			}
+			if err := v.p.Prune(closedTo(true, nil)); err != nil || len(visitNames(t, v.p.dir)) != 0 {
+				t.Fatalf("prune left %v: %v", visitNames(t, v.p.dir), err)
+			}
+		})
 	}
 }
