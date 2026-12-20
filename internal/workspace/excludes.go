@@ -21,7 +21,7 @@ func userExcludesFile(ctx context.Context, root string) (string, error) {
 	if _, err := (tree{root: root}).entry(".git/config"); err != nil {
 		return "", err
 	}
-	value, err := configPath(ctx, "--file", filepath.Join(root, ".git", "config"))
+	value, err := configPath(ctx, "--file", filepath.Join(root, gitDir, "config"))
 	if err != nil {
 		return "", err
 	}

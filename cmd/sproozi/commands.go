@@ -157,7 +157,8 @@ var commands = []command{
 		summary: "Move a running session between this machine and a cluster",
 		about: "Move a running session after the agent's current turn: --local brings it to this machine,\n" +
 			"--cluster sends it to a cluster. It asks first, as stop does, when the save would leave something out.",
-		flags: []string{anywayFlag, "local", "cluster", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
+		flags:       []string{anywayFlag, "local", "cluster", "context", "namespace", "json", "root"},
+		hiddenFlags: sessionPlumbing(true)},
 	{name: cmdPull, operands: "ID", group: groupRemote, session: true,
 		summary: "Bring a stopped session from a cluster to this machine",
 		flags:   []string{"context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},

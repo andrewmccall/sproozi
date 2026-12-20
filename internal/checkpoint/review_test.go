@@ -1,14 +1,14 @@
 package checkpoint
 
 import (
-	"strings"
-	"slices"
-	"syscall"
-	"io/fs"
-	"io"
 	"bytes"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"

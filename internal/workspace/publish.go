@@ -208,7 +208,7 @@ func Publish(ctx context.Context, source Source, target string, maxBytes int64) 
 	g := gitRunner{home: staging, limit: maxListing}
 	var m stored
 	m, err = source.each(func(m stored) error {
-		_, err := g.run(ctx, repo, "init", "--quiet", "--template=", "--object-format="+m.Format)
+		_, err := g.run(ctx, repo, "init", quietFlag, "--template=", "--object-format="+m.Format)
 		return err
 	}, func(pack io.Reader) error {
 		return g.stream(ctx, repo, pack, io.Discard, "index-pack", "--stdin", "--strict", "--threads=1")
@@ -264,16 +264,16 @@ func (f workingFile) create(repo string, body io.Reader) error {
 	var name string
 	var file *os.File
 	var err error
-	path := f.Path
+	at := f.Path
 	for i, suffix := 1, ""; i <= maxCase; i++ {
-		top, rest, _ := strings.Cut(path, "/")
+		top, rest, _ := strings.Cut(at, "/")
 		name = filepath.Join(repo, top+suffix, filepath.FromSlash(rest))
 		if err = os.MkdirAll(filepath.Dir(name), 0o700); err == nil {
 			file, err = os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(f.Mode)|0o200)
 		}
-		if errors.Is(err, syscall.EILSEQ) && path == f.Path {
+		if errors.Is(err, syscall.EILSEQ) && at == f.Path {
 			// macOS holds no name that isn't UTF-8.
-			path = encodeName(f.Path)
+			at = encodeName(f.Path)
 			i--
 			continue
 		}
@@ -310,7 +310,7 @@ func publishGit(ctx context.Context, g gitRunner, repo string, m stored, maxByte
 	}
 	// Git reads the references back from the one file that can hold each name that it
 	// listed, on any disk, and passes over one that it would not have listed.
-	if err := os.WriteFile(filepath.Join(repo, ".git", "packed-refs"), []byte(packed.String()), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, gitDir, "packed-refs"), []byte(packed.String()), 0o600); err != nil {
 		return err
 	}
 	listed, err := listRefs(func(a ...string) ([]byte, error) { return g.run(ctx, repo, a...) })
@@ -336,7 +336,7 @@ func publishGit(ctx context.Context, g gitRunner, repo string, m stored, maxByte
 			return err
 		}
 	}
-	info := filepath.Join(repo, ".git", "info")
+	info := filepath.Join(repo, gitDir, "info")
 	if err := os.MkdirAll(info, 0o700); err != nil {
 		return err
 	}

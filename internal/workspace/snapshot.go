@@ -226,7 +226,7 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 		err = s.stoppedGit(ctx, take, maxBytes)
 		s.nameWorktrees()
 		for _, name := range closed {
-			if name != ".git" && !strings.HasPrefix(name, ".git/") {
+			if name != gitDir && !strings.HasPrefix(name, gitDir+"/") {
 				_ = omitted.leaveOut(&refusal{name, reasonClosed})
 			}
 		}
@@ -255,7 +255,7 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 	if take.Stopped {
 		s.leaveOutLargest(maxBytes)
 		if s.lost != "" {
-			s.omitted.first(".git", reasonHistory+s.lost)
+			s.omitted.first(gitDir, reasonHistory+s.lost)
 		}
 		if take.Beforehand {
 			return s, nil
@@ -302,7 +302,7 @@ func (s *Snapshot) leaveOutLargest(maxBytes int64) {
 
 func (s *Snapshot) run(ctx context.Context, a ...string) ([]byte, error) {
 	return s.git.run(ctx, s.scratch,
-		append([]string{"--git-dir=" + filepath.Join(s.repo, ".git"), "--work-tree=" + s.root}, a...)...)
+		append([]string{"--git-dir=" + filepath.Join(s.repo, gitDir), "--work-tree=" + s.root}, a...)...)
 }
 
 // stoppedGit reads and measures the history of a stopped visit's workspace. When that
@@ -407,7 +407,7 @@ func (s *Snapshot) indexFromHead(ctx context.Context) error {
 	if err := s.link(ctx); err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(s.repo, ".git", "index")); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(filepath.Join(s.repo, gitDir, "index")); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	_, err := s.run(ctx, "read-tree", headRef)
@@ -417,11 +417,11 @@ func (s *Snapshot) indexFromHead(ctx context.Context) error {
 // nameUnfinished lists what a saved history doesn't keep of Git's own state.
 func (s *Snapshot) nameUnfinished() {
 	if s.unfinished() {
-		s.omitted.first(".git", reasonUnfinished)
+		s.omitted.first(gitDir, reasonUnfinished)
 	}
 	for _, name := range []string{"rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"} {
-		if exists(filepath.Join(s.root, ".git", filepath.FromSlash(name))) {
-			s.omitted.first(".git/"+name, reasonSetAside)
+		if exists(filepath.Join(s.root, gitDir, filepath.FromSlash(name))) {
+			s.omitted.first(gitDir+"/"+name, reasonSetAside)
 		}
 	}
 	// A log that is larger holds many.
@@ -465,7 +465,7 @@ func exists(name string) bool {
 // unfinished reports that Git was in the middle of an operation over several commits.
 func (s *Snapshot) unfinished() bool {
 	return slices.ContainsFunc([]string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG", "sequencer"},
-		func(name string) bool { return exists(filepath.Join(s.root, ".git", name)) })
+		func(name string) bool { return exists(filepath.Join(s.root, gitDir, name)) })
 }
 
 // withoutFiles makes the snapshot of a workspace whose files can't be saved for the
@@ -532,8 +532,8 @@ func (s *Snapshot) emptyGit(ctx context.Context) error {
 		return err
 	}
 	s.large = false
-	for _, a := range [][]string{{"init", "--quiet", "--template=", "--object-format=" + sha1Format, "--initial-branch=main"},
-		{"commit", "--quiet", "--allow-empty", "--message", "Files saved by Sproozi without their Git history"}} {
+	for _, a := range [][]string{{"init", quietFlag, "--template=", "--object-format=" + sha1Format, "--initial-branch=main"},
+		{"commit", quietFlag, "--allow-empty", "--message", "Files saved by Sproozi without their Git history"}} {
 		if _, err := s.git.run(ctx, s.repo, a...); err != nil {
 			return err
 		}
@@ -544,7 +544,7 @@ func (s *Snapshot) emptyGit(ctx context.Context) error {
 // link makes the scratch repository one with root's references and index, which
 // reads Git's objects where they are.
 func (s *Snapshot) link(ctx context.Context) error {
-	if info, err := s.entry(".git"); err == nil && (info == nil || !info.IsDir()) {
+	if info, err := s.entry(gitDir); err == nil && (info == nil || !info.IsDir()) {
 		return ErrNotRepository
 	} else if _, refused := errors.AsType[*refusal](err); refused {
 		return ErrNotRepository
@@ -564,7 +564,7 @@ func (s *Snapshot) link(ctx context.Context) error {
 	}
 	format := sha1Format
 	if configured, err := s.git.run(ctx, s.scratch, "config", "--no-includes", "--file",
-		filepath.Join(s.root, ".git", "config"), "--get", "extensions.objectFormat"); err == nil {
+		filepath.Join(s.root, gitDir, "config"), "--get", "extensions.objectFormat"); err == nil {
 		format = strings.TrimSpace(string(configured))
 	}
 	if format != sha1Format && format != sha256Format {
@@ -574,14 +574,14 @@ func (s *Snapshot) link(ctx context.Context) error {
 	if err := os.Mkdir(repo, 0o700); err != nil {
 		return err
 	}
-	if _, err := s.git.run(ctx, repo, "init", "--quiet", "--template=", "--object-format="+format); err != nil {
+	if _, err := s.git.run(ctx, repo, "init", quietFlag, "--template=", "--object-format="+format); err != nil {
 		return err
 	}
-	objects := filepath.ToSlash(filepath.Join(s.root, ".git", "objects"))
+	objects := filepath.ToSlash(filepath.Join(s.root, gitDir, "objects"))
 	if strings.ContainsAny(objects, "\r\n") {
 		return errors.New("workspace: the repository's path contains a line break")
 	}
-	info := filepath.Join(repo, ".git", "objects", "info")
+	info := filepath.Join(repo, gitDir, "objects", "info")
 	if err := os.MkdirAll(info, 0o700); err != nil {
 		return err
 	}
@@ -600,7 +600,7 @@ func (s *Snapshot) readGit(ctx context.Context, maxBytes int64) error {
 	} else if err != nil {
 		return err
 	}
-	branch, _ := run("symbolic-ref", "--quiet", "HEAD")
+	branch, _ := run("symbolic-ref", quietFlag, "HEAD")
 	if err = checkIndexLayout(run); err != nil {
 		return err
 	}
@@ -750,7 +750,7 @@ func (s *Snapshot) measurePack(ctx context.Context, maxBytes int64) error {
 // packTo writes every object that the references, HEAD and the index need. It
 // uses one thread, so it writes the same bytes again, and little memory.
 func (s *Snapshot) packTo(ctx context.Context, out io.Writer) error {
-	args := []string{"pack-objects", "--stdout", "--revs", "--quiet", "--threads=1", "--delta-base-offset"}
+	args := []string{"pack-objects", "--stdout", "--revs", quietFlag, "--threads=1", "--delta-base-offset"}
 	if s.large {
 		// A file over bigFile stored as a difference from another needs both in memory
 		// on restore. Written again, it is whole, as bigFile keeps it out of the search

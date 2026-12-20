@@ -38,10 +38,10 @@ func TestAPartThatKeepsFailingIsLeftOutInSteps(t *testing.T) {
 			return s.ThreadID != "" && s.Omitted == nil && s.LeftOut == nil
 		}},
 		"the workspace was killed twice": {"failed workspace\nruns workspace\n", func(s checkpoint.Summary) bool {
-			return s.ThreadID != "" && s.Omitted.Listed[0].Path == ".git" && strings.Contains(s.Omitted.Listed[0].Reason, "memory") && s.LeftOut == nil
+			return s.ThreadID != "" && withoutHistory(s, "memory") && s.LeftOut == nil
 		}},
 		"the workspace ran out of time in a hurry": {"slow workspace\nslow workspace\n", func(s checkpoint.Summary) bool {
-			return s.Omitted.Listed[0].Path == ".git" && strings.Contains(s.Omitted.Listed[0].Reason, "too long") && s.LeftOut == nil
+			return withoutHistory(s, "too long") && s.LeftOut == nil
 		}},
 		"the workspace failed four times": {strings.Repeat("failed workspace\n", 4), func(s checkpoint.Summary) bool {
 			return s.ThreadID != "" && s.Omitted.Listed[0].Path == "." && s.LeftOut == nil
@@ -55,42 +55,58 @@ func TestAPartThatKeepsFailingIsLeftOutInSteps(t *testing.T) {
 		"the chats failed four times": {strings.Repeat("failed chats\n", 4), func(s checkpoint.Summary) bool {
 			return s.ThreadID == "" && s.Unopened != nil && s.Omitted == nil && s.LeftOut.Count == 2
 		}},
-		"the workspace and the chats failed twice": {"failed workspace\nfailed chats\nfailed workspace\nfailed chats\n", func(s checkpoint.Summary) bool {
-			return s.ThreadID != "" && s.Omitted.Listed[0].Path == ".git" && s.LeftOut.Count == 1
+		"both failed twice": {strings.Repeat("failed workspace\nfailed chats\n", 2), func(s checkpoint.Summary) bool {
+			return s.ThreadID != "" && withoutHistory(s, "") && s.LeftOut.Count == 1
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := interrupted.New(t, harness.NativeCodex)
-			args := restoredHelper(t, s)
-			rows, err := os.ReadFile(s.Journal)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rows = bytes.ReplaceAll(rows, []byte(interrupted.Thread), []byte(other))
-			if err = os.WriteFile(strings.ReplaceAll(s.Journal, interrupted.Thread, other), rows, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err = privatefs.Replace(helperDirectory, notesName, []byte(test.notes)); err != nil {
-				t.Fatal(err)
-			}
-			var out bytes.Buffer
-			if err = run(args, nil, &out); err != nil {
-				t.Fatal(err)
-			}
-			r, err := checkpoint.NewReader(bytes.NewReader(out.Bytes()), 64<<20)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer r.Close()
-			if err = r.Check(); err != nil || !test.saved(r.Summary) {
-				t.Errorf("saved %+v (%+v, %+v, %+v), %v", r.Summary.Open, r.Summary.Unopened, r.Summary.Omitted, r.Summary.LeftOut, err)
+			if s := capturedAfter(t, test.notes, other); !test.saved(s) {
+				t.Errorf("saved %+v (%+v, %+v, %+v)", s.Open, s.Unopened, s.Omitted, s.LeftOut)
 			}
 			// What it went by stays for a later stop's try; what ran is no failure.
-			if data, err := os.ReadFile(filepath.Join(helperDirectory, notesName)); err != nil || strings.Contains(string(data), noteRuns) {
+			data, err := os.ReadFile(filepath.Join(helperDirectory, notesName))
+			if err != nil || strings.Contains(string(data), noteRuns) {
 				t.Errorf("notes %q, %v", data, err)
 			}
 		})
 	}
+}
+
+// withoutHistory reports whether s left out only Git's history, for a reason with word.
+func withoutHistory(s checkpoint.Summary, word string) bool {
+	return s.Omitted != nil && s.Omitted.Listed[0].Path == ".git" && strings.Contains(s.Omitted.Listed[0].Reason, word)
+}
+
+// capturedAfter is what the helper saves, with notes from earlier tries, of a Codex
+// session with a second chat, other.
+func capturedAfter(t *testing.T, notes, other string) checkpoint.Summary {
+	t.Helper()
+	s := interrupted.New(t, harness.NativeCodex)
+	args := restoredHelper(t, s)
+	rows, err := os.ReadFile(s.Journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = bytes.ReplaceAll(rows, []byte(interrupted.Thread), []byte(other))
+	if err = os.WriteFile(strings.ReplaceAll(s.Journal, interrupted.Thread, other), rows, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = privatefs.Replace(helperDirectory, notesName, []byte(notes)); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err = run(args, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	r, err := checkpoint.NewReader(bytes.NewReader(out.Bytes()), 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err = r.Check(); err != nil {
+		t.Fatal(err)
+	}
+	return r.Summary
 }
 
 // A try whose time runs out notes its part, twice when there is no time for another.
@@ -169,7 +185,8 @@ func TestACaptureThatDoesNotEndIsKilled(t *testing.T) {
 	if _, err = bufio.NewReader(ready).ReadString('\n'); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(helperDirectory, lockName), []byte(strconv.Itoa(running.Process.Pid)), 0o600); err != nil {
+	pid := []byte(strconv.Itoa(running.Process.Pid))
+	if err = os.WriteFile(filepath.Join(helperDirectory, lockName), pid, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ended := make(chan error, 1)

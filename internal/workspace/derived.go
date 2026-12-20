@@ -34,10 +34,10 @@ func PrepareRevision(ctx context.Context, source Source, revision, scratch strin
 		if err = checkTreeSize(ctx, g, repo, revision, maxBytes); err != nil {
 			return err
 		}
-		if _, err = g.run(ctx, repo, "checkout", "--quiet", "--force", "--detach", revision); err != nil {
+		if _, err = g.run(ctx, repo, "checkout", quietFlag, "--force", "--detach", revision); err != nil {
 			return err
 		}
-		_, err = g.run(ctx, repo, "clean", "--quiet", "-fdx")
+		_, err = g.run(ctx, repo, "clean", quietFlag, "-fdx")
 		return err
 	})
 }
@@ -46,10 +46,10 @@ func PrepareRevision(ctx context.Context, source Source, revision, scratch strin
 // native worker fetches its own source.
 func PrepareEmpty(ctx context.Context, scratch string) (*Snapshot, error) {
 	return prepareMade(ctx, scratch, maxListing, func(g gitRunner, dir, repo string) error {
-		if _, err := g.run(ctx, dir, "init", "--quiet", "--template=", repo); err != nil {
+		if _, err := g.run(ctx, dir, "init", quietFlag, "--template=", repo); err != nil {
 			return err
 		}
-		_, err := g.run(ctx, repo, "commit", "--quiet", "--allow-empty", "-m", "Initialize controlled workspace")
+		_, err := g.run(ctx, repo, "commit", quietFlag, "--allow-empty", "-m", "Initialize controlled workspace")
 		return err
 	})
 }

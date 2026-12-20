@@ -104,7 +104,7 @@ func validPath(p string) bool {
 		}
 	}
 	for part := range strings.SplitSeq(p, "/") {
-		if part == ".." || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || windowsReservedName(part) || strings.EqualFold(strings.TrimRight(part, ". "), ".git") || strings.EqualFold(part, ".gitmodules") {
+		if part == ".." || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || windowsReservedName(part) || strings.EqualFold(strings.TrimRight(part, ". "), gitDir) || strings.EqualFold(part, ".gitmodules") {
 			return false
 		}
 	}
@@ -208,8 +208,8 @@ func (t tree) entry(relative string) (os.FileInfo, error) {
 		case !last && !info.IsDir() || !info.IsDir() && !info.Mode().IsRegular():
 			return nil, &refusal{relative, reasonSpecial}
 		}
-		if info.IsDir() && current != filepath.Join(root, ".git") {
-			if _, err := os.Lstat(filepath.Join(current, ".git")); err == nil && last {
+		if info.IsDir() && current != filepath.Join(root, gitDir) {
+			if _, err := os.Lstat(filepath.Join(current, gitDir)); err == nil && last {
 				return nil, &refusal{relative, reasonNested}
 			} else if err == nil {
 				return nil, &refusal{relative, reasonInNested}
@@ -247,7 +247,7 @@ const (
 // copyMetadata copies what Git needs of the tree's metadata to read the objects where
 // they are.
 func (t tree) copyMetadata(ctx context.Context, repo string) error {
-	gitRoot := filepath.Join(t.root, ".git")
+	gitRoot := filepath.Join(t.root, gitDir)
 	for _, name := range []string{"shallow", "commondir", "objects/info/alternates", "objects/info/http-alternates"} {
 		if _, err := os.Lstat(filepath.Join(gitRoot, name)); err == nil {
 			return fmt.Errorf("workspace: unsupported Git layout: %s", name)
@@ -280,11 +280,11 @@ func (t tree) copyMetadata(ctx context.Context, repo string) error {
 			if err != nil {
 				return err
 			}
-			info, err := t.entry(filepath.Join(".git", rel))
+			info, err := t.entry(filepath.Join(gitDir, rel))
 			if err != nil || info == nil {
 				return fmt.Errorf("workspace: selected Git metadata unavailable: %w", err)
 			}
-			dst := filepath.Join(repo, ".git", rel)
+			dst := filepath.Join(repo, gitDir, rel)
 			if d.IsDir() {
 				return os.MkdirAll(dst, 0o700)
 			}
@@ -406,6 +406,31 @@ func checkIndexLayout(run func(...string) ([]byte, error)) error {
 	return nil
 }
 
+// workingFile is the entry name of the working tree, which a stop that leaves out
+// (leaving) can read, or a *refusal.
+func (t tree) workingFile(ctx context.Context, name string, take Selection, leaving bool, aliases map[string]string,
+	indexModes map[string]string) (os.FileInfo, error) {
+	info, err := t.workingEntry(name, aliases, indexModes)
+	if !leaving {
+		return info, err
+	}
+	if err == nil && info != nil {
+		err = t.readable(ctx, filepath.Join(t.root, filepath.FromSlash(name)), len(take.Skip) > 0)
+	}
+	if _, refused := errors.AsType[*refusal](err); err == nil || refused {
+		return info, err
+	}
+	switch {
+	case ctx.Err() != nil:
+		return info, &refusal{name, reasonNoTime}
+	case take.Beforehand && errors.Is(err, fs.ErrPermission):
+		// The save makes it readable, as its owner.
+		return info, nil
+	default:
+		return info, &refusal{name, reasonUnreadable}
+	}
+}
+
 // selectWorkingFiles lists the files a capture takes from the working tree, by
 // path, as they are now. It fails on an entry that it refuses, or, when omitted is
 // not nil, leaves it out and records it there, also one of more than room bytes or one
@@ -459,21 +484,7 @@ func (t tree) selectWorkingFiles(ctx context.Context, run func(...string) ([]byt
 		case slices.Contains(take.Skip, name):
 			err = &refusal{name, reasonChanged}
 		default:
-			info, err = t.workingEntry(name, aliases, indexModes)
-			if err == nil && info != nil && omitted != nil {
-				err = t.readable(ctx, filepath.Join(t.root, filepath.FromSlash(name)), len(take.Skip) > 0)
-			}
-			if _, refused := errors.AsType[*refusal](err); err != nil && !refused && omitted != nil {
-				switch {
-				case ctx.Err() != nil:
-					err = &refusal{name, reasonNoTime}
-				case take.Beforehand && errors.Is(err, fs.ErrPermission):
-					// The save makes it readable, as its owner.
-					err = nil
-				default:
-					err = &refusal{name, reasonUnreadable}
-				}
-			}
+			info, err = t.workingFile(ctx, name, take, omitted != nil, aliases, indexModes)
 			if r, ok := errors.AsType[*refusal](err); ok && r.reason == reasonLink && indexModes[name] == modeLink && !changed[name] {
 				r.reason = reasonLinkKept
 			}
@@ -609,3 +620,10 @@ func capturedIndexModes(run func(...string) ([]byte, error)) (map[string]string,
 	}
 	return modes, nil
 }
+
+const (
+	// gitDir is the name of Git's directory in a working tree.
+	gitDir = ".git"
+	// quietFlag makes a Git command print only what it was asked for.
+	quietFlag = "--quiet"
+)
