@@ -88,6 +88,34 @@ func (s *Sandbox) CheckGraceful(t *testing.T, state State, stopped session.Stopp
 	CheckFile(t, files, file)
 }
 
+// LeaveUnprompted leaves the sandbox of a first visit that nobody prompted.
+func (s *Sandbox) LeaveUnprompted(t *testing.T, state State) {
+	t.Helper()
+	s.end(t, Ending{First: true, Open: openNone, State: state})
+}
+
+// CheckUnprompted checks that a graceful stop of such a visit kept the files it
+// changed and claims no loss, or says so when there was no room to save them.
+func (s *Sandbox) CheckUnprompted(t *testing.T, state State, stopped session.Stopped) {
+	t.Helper()
+	if stopped.ThreadID != "" || len(stopped.Checkpoint) != 0 {
+		t.Fatalf("kept a conversation: %+v", stopped)
+	}
+	if state == noSpace {
+		if len(stopped.Workspace) != 0 || !stopped.Exit.Stopped() || stopped.Exit.Lost != session.LostAll {
+			t.Fatalf("%d bytes of files, exit %+v", len(stopped.Workspace), stopped.Exit)
+		}
+		return
+	}
+	if stopped.Exit != nil {
+		t.Fatalf("exit %+v", stopped.Exit)
+	}
+	CheckFile(t, stopped.Workspace, "after")
+}
+
+// UnpromptedStates are those that a visit nobody prompted can be left in.
+var UnpromptedStates = []State{endedTurn, noSpace}
+
 // Ending is one way for a visit to end without a graceful stop.
 type Ending struct {
 	First bool

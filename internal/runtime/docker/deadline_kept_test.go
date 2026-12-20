@@ -152,6 +152,22 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 	}
 }
 
+// A stop of a session that nobody prompted has no conversation to keep, but
+// keeps the files that were changed in it.
+func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
+	t.Parallel()
+	for _, state := range interrupted.UnpromptedStates {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			s := interrupted.New(t, harness.NativeCodex, fixtureInstructions)
+			s.LeaveUnprompted(t, state)
+			v := newDeadlineVisitIn(t, s, true, "")
+			v.f.containers[v.i.ResourceUID].State.ExitCode = 0
+			s.CheckUnprompted(t, state, v.stopGracefully(t))
+		})
+	}
+}
+
 // However an interactive visit ended, its stop finishes, what it kept agrees
 // with itself, and the session says what it lost.
 func TestEveryEndingIsToldAsItIs(t *testing.T) {
@@ -287,6 +303,19 @@ func TestAVisitWhoseHelperEndedUnsavedEndsHonestly(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The same for a graceful stop of a session that nobody prompted: without its
+// helper the files are gone, and it says so.
+func TestAnUnpromptedSessionWithoutItsHelperSaysItsFilesAreLost(t *testing.T) {
+	t.Parallel()
+	v := newDeadlineVisit(t, harness.NativeCodex, true, "")
+	v.f.containers[v.i.ResourceUID].State.ExitCode = 0
+	v.p.now = func() time.Time { return v.l.Deadline.Add(session.SaveGrace) }
+	stopped := v.stopGracefully(t)
+	if stopped.Exit == nil || stopped.Exit.Lost != session.LostAll || len(stopped.Workspace) != 0 {
+		t.Fatalf("stopped %+v, exit %+v", stopped, stopped.Exit)
 	}
 }
 

@@ -96,8 +96,8 @@ therefore finishes and keeps the visit's completed turns
 A first visit with no task that the supervisor reports `turnless` records no
 ID: `quiesce` stops the harness and replies `stopped` with `turnless` and no
 `threadId`. Both placements then revoke access, confirm the writer stopped and
-finalize usage as for any stop, but capture no checkpoint; the session keeps
-the workspace the visit started from
+finalize usage as for any stop, but capture no checkpoint; the visit's files
+become the session's workspace
 ([ADR 0032](../adr/0032-stopping-a-visit-with-no-native-conversation.md)). Only
 that reply may end a stop without an ID.
 
@@ -179,8 +179,7 @@ no checkpoint: the session keeps the workspace the visit started from.
 | Graceful stop of an interactive session, with a conversation | A new checkpoint; a last turn without an end is marked unfinished | Its files, with the conversation it started from, if any; the stop finishes and says that the conversation is lost | The stop fails |
 | Graceful stop of a task, with a conversation | A new checkpoint | What it started from; the stop finishes and says that the work is lost | The stop fails |
 | The agent of an interactive session ended otherwise (it quit or crashed, or its deadline passed), with a conversation | A new checkpoint; its last turn may be unfinished | Its files, with the conversation it started from, if any | The stop fails |
-| The same, without one | Its files, as the session's workspace | What it started from | The stop fails |
-| Turnless first visit | What it started from | Nothing is captured | Nothing is captured |
+| An interactive session without one: a graceful stop of a turnless first visit, or any other end | Its files, as the session's workspace | What it started from; the stop finishes and says that the work is lost | The stop fails |
 | A task's harness exited, its state proves completion (Codex, Copilot) and it has a conversation | A new checkpoint | What it started from; the stop finishes | The stop fails |
 | A task's harness exited, and its state does not prove completion (Claude Code) | What it started from, even when the visit bound a conversation before it exited | Nothing is captured | Nothing is captured |
 | A task's harness exited before any conversation | What it started from | Nothing is captured | Nothing is captured |

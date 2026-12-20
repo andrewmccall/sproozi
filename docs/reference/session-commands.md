@@ -343,8 +343,8 @@ recover ID` instead). The session stays `stopping`, on this machine and on a
 cluster executor alike. Running `stop` again, with
 any operation, continues the same stop, and `recover`, `attach` and `resume`
 name `sproozi stop ID` too, so there is one way on. A session with no
-conversation yet stops within a few seconds; `resume` then starts a new
-conversation from the workspace it started from. A resumed session stopped
+conversation yet stops within a few seconds and keeps its files; `resume` then
+starts a new conversation with them. A resumed session stopped
 without a new prompt stops at once and keeps its conversation.
 
 A checkpoint holds the conversation and the workspace, and `maxCheckpointBytes`
@@ -377,7 +377,7 @@ the agent is still retrying a failed model call its turn is running, so `stop`
 waits: Claude Code repeats a refused call up to ten times, which takes about
 three minutes, and Copilot up to five, about one. Press Esc first to stop
 sooner. A first visit of Claude Code or Copilot whose only turns failed, or for
-Copilot were interrupted, has no conversation to keep.
+Copilot were interrupted, has no conversation to keep; its files are kept.
 
 `cancel` ends a stop that still waits, and it discards the session.
 

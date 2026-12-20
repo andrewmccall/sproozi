@@ -138,7 +138,7 @@ type Stopped struct {
 	Checkpoint       []byte      `json:"-"`
 	CheckpointDigest string      `json:"checkpointDigest"`
 	// Workspace is what a first visit with no conversation to keep left on
-	// disk at its deadline; the session then starts again from it. Only a
+	// disk, however it ended; the session then starts again from it. Only a
 	// visit that resumed a conversation runs on another machine's placement,
 	// so it never crosses the profile protocol.
 	Workspace []byte `json:"-"`
@@ -394,6 +394,7 @@ func cancelled(r Record) error {
 //   - nil error: the writer is fenced, Receipt is sealed and Checkpoint is
 //     captured. A turnless visit from the retained workspace returns no
 //     ThreadID and no Checkpoint: it had no native conversation to keep.
+//     An interactive one returns its files as Workspace.
 //   - an error wrapping ErrUsageUnsealed: Stopped reports ActualStopped with a
 //     nil Receipt. The writer is fenced; only accounting is unknown.
 //   - any other error: whether the writer stopped is unknown.
@@ -497,8 +498,8 @@ func (o Operation) done() bool { return o.Stage == stageComplete || o.Stage == s
 // Checkpoint when the execution resumes a conversation, or the retained Git
 // Workspace for a new one; ThreadID and Checkpoint are then empty until a
 // stop binds the genuine thread. Each later stop sets both to the conversation
-// it kept. A turnless stop keeps neither, so the next visit starts again from
-// the retained workspace. Session names the durable session that
+// it kept. A turnless stop keeps neither, so the next visit starts a new
+// conversation from the retained workspace, which then has the files it left. Session names the durable session that
 // owns the execution; it is empty when the execution is the session itself.
 // PendingOperation names the one unfinished operation, always the last one.
 type Record struct {

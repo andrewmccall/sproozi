@@ -77,9 +77,9 @@ func TestFallsBackOnlyOnAnInvalidStateWhileTheStopLives(t *testing.T) {
 	}
 }
 
-// Over every input: an interactive visit that exited, or that had a conversation
-// to capture, is captured whatever its harness and state, and loses at most its
-// conversation to a refusal. Any other stop that does not capture keeps what the
+// Over every input: an interactive visit is captured whatever its harness and
+// state and however it ended, its files alone when it had no conversation, and
+// loses at most its conversation to a refusal. Any other stop that does not capture keeps what the
 // visit started from, a capture falls back to the same, and a task's stopped
 // container whose state proves nothing is never captured.
 func TestStopKeepsOverEveryInput(t *testing.T) {
@@ -97,7 +97,7 @@ func TestStopKeepsOverEveryInput(t *testing.T) {
 			if keep != KeptCapture || onFailure != KeptFiles {
 				t.Fatalf("%+v keeps %v, %v", e, keep, onFailure)
 			}
-		case e.Interactive && e.Exited:
+		case e.Interactive && (e.Exited || e.Turnless):
 			if keep != KeptFiles || onFailure != start {
 				t.Fatalf("%+v keeps %v, %v", e, keep, onFailure)
 			}

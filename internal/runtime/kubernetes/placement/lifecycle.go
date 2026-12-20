@@ -1098,8 +1098,8 @@ func captureFailure(err error) error {
 }
 
 // keep retains what the fenced visit keeps, by the rule every placement
-// shares (session.StopKeeps, ADR 0083). A turnless first visit keeps no
-// checkpoint: the session keeps the workspace it started from. An exited
+// shares (session.StopKeeps, ADR 0083). An interactive first visit with no
+// conversation keeps its files as the session's workspace. An exited
 // harness whose captured state does not validate keeps less instead of
 // failing the stop on every retry (session.FallsBack), and the discard is
 // logged; every other capture failure fails the stop, and its retry captures
@@ -1135,10 +1135,10 @@ func (p *Placement) keep(ctx context.Context, local retained, r registry.Record,
 }
 
 // keepWithoutHelper retains what a fenced visit keeps once its checkpoint
-// helper has ended, which nothing restarts. The visit keeps what it started from and, unless it had
-// nothing else to keep, its exit says so (Exit.Unsaved).
+// helper has ended, which nothing restarts. The visit keeps what it started from and
+// its exit says so (Exit.Unsaved). A task that had no turn had nothing to lose.
 func (p *Placement) keepWithoutHelper(local retained, r registry.Record) (retained, error) {
-	if local.OutputDigest != "" || local.Turnless && (local.Exited == nil || local.Launch.Task != "") {
+	if local.OutputDigest != "" || local.Turnless && local.Launch.Task != "" {
 		return local, nil
 	}
 	local.Exited = local.Exited.Unsaved()

@@ -5,7 +5,9 @@ Date: 2026-12-19
 
 Amends [ADR 0083](0083-a-stop-leaves-out-what-its-capture-refuses.md), rules 1
 to 6, for an interactive session, and adds what rule 1a doesn't save. Amends
-[ADR 0038](0038-exited-agents-and-one-recovery-path.md) on what an exit keeps. Extends
+[ADR 0038](0038-exited-agents-and-one-recovery-path.md) on what an exit keeps, and
+[ADR 0032](0032-stopping-a-visit-with-no-native-conversation.md) on what a stop
+without a conversation keeps. Extends
 [ADR 0064](0064-the-supervisor-alone-stops-a-harness-at-its-deadline.md) and
 [ADR 0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md), and uses
 the time [ADR 0100](0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md)
@@ -71,7 +73,8 @@ running turn still holds the stop.
 
 **What cannot be saved does not take the rest with it.** If the conversation
 does not validate or is too large for `maxCheckpointBytes`, the checkpoint has the new files and the conversation as last
-saved. A visit that never had a turn keeps its files as the session's workspace.
+saved. A visit with no conversation, which nobody prompted or whose only turns failed,
+keeps its files as the session's workspace, whether `stop`, its deadline or the person ended it.
 When the files alone can't be saved either, the session keeps what it started from.
 That is so when they exceed the limit, and always when neither the helper's `/tmp`
 nor the session's volume has room to copy their Git history: then nothing since the
@@ -153,7 +156,7 @@ Revisit if a harness cannot resume its own journal after a kill, or starts to
 write partial answers.
 
 Evidence: `TestEveryManagedHarnessIsSavedAtItsDeadline`,
-`TestAGracefulStopKeepsWhatItCan` and `TestADeadlineKeepsWhatItCan`, on
+`TestAGracefulStopKeepsWhatItCan`, `TestAStopOfAnUnpromptedSessionKeepsItsFiles` and `TestADeadlineKeepsWhatItCan`, on
 both placements; `TestEveryManagedKindKeepsAnInterruptedTurn` for the format;
 and `TestStockClientsAreSavedAtTheirDeadline`, which kills the installed clients
 while idle, in a dialog, streaming, waiting, running a tool and running a "!"
@@ -167,7 +170,8 @@ its conversation. `TestTheAgentCannotPutOffItsDeadline` fills a home with journa
 `TestHeldCountsOnlyTimeAwake` steps the wall clock past the helper's time.
 `make verify-session-deadline` runs the stock clients past real deadlines on
 Docker, with the service running, with a save that fails, and with the service away for
-a while and too long, and quits them with their own commands in the middle of a turn.
+a while and too long, and quits them with their own commands in the middle of a turn. It also ends
+sessions that nobody prompted, by a deadline, a quit and a `stop`.
 
 Implementation: [the rule](../../internal/session/kept.go),
 [capture](../../internal/checkpoint/artifact.go),

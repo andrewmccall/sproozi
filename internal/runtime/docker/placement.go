@@ -1188,10 +1188,8 @@ func olderHelper(err error) bool {
 }
 
 // keep retains what the fenced visit keeps, by the rule every placement
-// shares (session.StopKeeps). A turnless visit had no conversation; its
-// workspace is the one it started from, which the execution retains, so
-// nothing is captured. An interactive visit whose agent ended otherwise keeps its
-// files and the conversation that was open in it. A task's keeps a checkpoint only
+// shares (session.StopKeeps). An interactive visit keeps its files and the
+// conversation that was open in it, if any, however its agent ended. A task's keeps a checkpoint only
 // when a harness whose state proves completion, such as Codex, reported a
 // completed conversation that validates. A captured state that does not validate is
 // given up and logged; any other failure fails the stop, and its retry captures
@@ -1230,10 +1228,10 @@ func (p *Placement) retainKept(r *placementRecord, k session.Kept, digest string
 // keepWithoutHelper retains what a fenced visit keeps once its checkpoint
 // helper has ended, as at the end of session.SaveGrace: nothing restarts it and
 // the workspace it held is gone. The session keeps what the visit started from
-// and, unless the visit had nothing else to keep, its exit says so, as on the
-// Kubernetes placement.
+// and its exit says so, as on the Kubernetes placement. A task that had no turn
+// had nothing to lose.
 func (p *Placement) keepWithoutHelper(r *placementRecord) error {
-	if r.Turnless {
+	if r.Turnless && r.Launch.Task != "" {
 		return nil
 	}
 	r.Exited = r.Exited.Unsaved()
