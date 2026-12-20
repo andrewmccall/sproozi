@@ -208,7 +208,7 @@ func validateJournalIdentity(r Record) error {
 	if err := workspace.ValidateIgnoredPaths(r.IncludeIgnored); err != nil {
 		return err
 	}
-	if r.Harness.Validate() != nil || r.Version != journalVersion || !validUUID(r.ID) || r.Session != "" && !validUUID(r.Session) || !validDigest(r.InstructionDigest) || len(r.Operations) == 0 || len(r.Operations) > maxOperations {
+	if r.Harness.Validate() != nil || r.Version != JournalVersion || !validUUID(r.ID) || r.Session != "" && !validUUID(r.Session) || !validDigest(r.InstructionDigest) || len(r.Operations) == 0 || len(r.Operations) > maxOperations {
 		return errors.New("session: invalid journal identity")
 	}
 	if r.Workspace != "" && !validDigest(r.Workspace) {

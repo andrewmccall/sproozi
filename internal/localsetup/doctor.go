@@ -167,6 +167,7 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 		return r
 	}
 	service := ServiceState(ctx, l, config)
+	checkStorage(&r, service)
 	if err = service.notReady(); err != nil {
 		r.add("service", err, "")
 		return r
@@ -199,6 +200,28 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 		r.add("path", err, fmt.Sprintf("%s worker verified gateway TLS at %s and %d forbidden paths were denied", h.Harness, report.Gateway, denied))
 	}
 	return r
+}
+
+// checkStorage names each damaged session with the command that gets out of it,
+// and otherwise what keeps the service from deleting what no session needs.
+func checkStorage(r *Report, service ServiceStatus) {
+	damaged := false
+	for _, s := range service.sessions {
+		switch s.Phase {
+		case string(home.PhaseNeedsUpdate):
+			damaged = true
+			r.add("storage", fail("storage", fmt.Errorf("session %s needs a newer Sproozi, and until then nothing is "+
+				"cleaned up: %s", s.ID, s.Problem), s.Next), "")
+		case string(home.PhaseDamaged):
+			damaged = true
+			r.add("storage", fail("storage", fmt.Errorf("session %s is damaged, and until it is removed nothing is "+
+				"cleaned up: %s", s.ID, s.Problem), s.Next), "")
+		}
+	}
+	if !damaged && service.CleanupHeld != "" {
+		r.add("storage", fail("storage", errors.New("some files that no session needs are kept: "+service.CleanupHeld),
+			"restore the file from a backup, or, if no session needs it, move it out of the folder"), "")
+	}
 }
 
 // checkConfiguredImage fails when the configuration, which sessions follow,

@@ -39,6 +39,15 @@ func (q *options) confirmLocalRemoval(ctx context.Context) error {
 	if err != nil {
 		return q.homeError(err)
 	}
+	if s := response.Status; s != nil && s.Phase == string(home.PhaseDamaged) {
+		_, _ = fmt.Fprintf(plainStderr(), "Session %s is damaged: %s\nSproozi can't continue it. Deleting it stops "+
+			"anything it still runs on this machine and loses the commits, files and conversation it kept.\n",
+			shortID(q.id), s.Problem)
+		if s.ClusterUnknown {
+			_, _ = fmt.Fprintln(plainStderr(), clusterUnknownText)
+		}
+		return q.askRemoval(ctx)
+	}
 	if s := response.Status; s == nil || s.CheckpointInfo == nil || !keptPhase(s.Phase) {
 		return nil
 	}
@@ -69,11 +78,17 @@ func keptPhase(phase string) bool {
 }
 
 // confirmRemoval says what rm would delete and how to copy it out, with any
-// step that comes first, and returns an error unless the answer is yes.
+// step that comes first, and asks.
 func (q *options) confirmRemoval(ctx context.Context, first string) error {
 	_, _ = fmt.Fprintf(plainStderr(), "The commits and files of session %s may exist nowhere else, and deleting them "+
-		"cannot be undone.\nTo copy them into your repository first, %ssee\n  %s\nDelete session %s? [y/N] ",
-		shortID(q.id), first, copyOutDoc, shortID(q.id))
+		"cannot be undone.\nTo copy them into your repository first, %ssee\n  %s\n",
+		shortID(q.id), first, copyOutDoc)
+	return q.askRemoval(ctx)
+}
+
+// askRemoval returns an error unless the person answers yes.
+func (q *options) askRemoval(ctx context.Context) error {
+	_, _ = fmt.Fprintf(plainStderr(), "Delete session %s? [y/N] ", shortID(q.id))
 	answer, err := interruptible(ctx, func() (string, error) { return bufio.NewReader(os.Stdin).ReadString('\n') })
 	if err != nil {
 		// End the question's line, which Ctrl-C or Ctrl-D left open.

@@ -108,6 +108,7 @@ func TestAttachRestoresTerminalOnEveryExit(t *testing.T) {
 		end  func(cancel context.CancelFunc) error
 	}{
 		{"detached", func(context.CancelFunc) error { return nil }},
+		{"agent ended", func(context.CancelFunc) error { return home.ErrTerminalClosed }},
 		{"connection lost", func(context.CancelFunc) error { return errors.New("home: control socket closed") }},
 		{"signal", func(cancel context.CancelFunc) error { cancel(); return context.Canceled }},
 		{"panic", func(context.CancelFunc) error { panic("attachment failed") }},
@@ -132,6 +133,15 @@ func TestAttachRestoresTerminalOnEveryExit(t *testing.T) {
 				t.Errorf("terminal left in raw mode after attach ended (%v)", err)
 			}
 		})
+	}
+}
+
+// An agent that ends is no failure of attach.
+func TestAttachSucceedsWhenTheAgentEnds(t *testing.T) {
+	_, tty, _ := openTerminal(t)
+	ended := writes(func() error { return home.ErrTerminalClosed }, "bye")
+	if _, err := attachOn(t, t.Context(), tty, false, ended); err != nil {
+		t.Fatal(err)
 	}
 }
 

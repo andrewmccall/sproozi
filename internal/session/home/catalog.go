@@ -145,6 +145,12 @@ func (s *Service) catalogDir() (string, error) {
 	return dir, nil
 }
 
+// catalogVersion is the version of a session's entry.
+const catalogVersion = 1
+
+// journalDirectory holds the executions' journals in the state directory.
+const journalDirectory = "journal"
+
 func (s *Service) readCatalog(id string) (localSession, error) {
 	var r localSession
 	if !work.CanonicalID(id) {
@@ -161,7 +167,7 @@ func (s *Service) readCatalog(id string) (localSession, error) {
 	if err = decode(data, &r); err != nil {
 		return r, err
 	}
-	if r.Version != 1 || r.ID != id || r.Original.ID != id || !work.CanonicalID(r.Operation) ||
+	if r.Version != catalogVersion || r.ID != id || r.Original.ID != id || !work.CanonicalID(r.Operation) ||
 		r.Original.OperationID != r.Operation || r.Source == "" ||
 		(r.Current != "" && !work.CanonicalID(r.Current)) || len(r.Executions) > 256 {
 		return r, errors.New("home: invalid retained session binding")
@@ -189,7 +195,11 @@ func (s *Service) readCatalog(id string) (localSession, error) {
 	return r, nil
 }
 
-func (s *Service) saveCatalog(r localSession) error {
+func (s *Service) saveCatalog(r localSession) error { return s.saveStopped(r, nil, "") }
+
+// saveStopped saves r and, before it, the checkpoint with this digest that r now
+// names, if any, so that nothing finds the checkpoint without the entry.
+func (s *Service) saveStopped(r localSession, artifact []byte, digest string) error {
 	dir, err := s.catalogDir()
 	if err != nil {
 		return err
@@ -200,6 +210,11 @@ func (s *Service) saveCatalog(r localSession) error {
 	}
 	s.storageMu.Lock()
 	defer s.storageMu.Unlock()
+	if digest != "" {
+		if err = s.retainCatalogArtifact(dir, artifact, digest); err != nil {
+			return err
+		}
+	}
 	return s.writeCatalog(dir, r.ID+".json", data)
 }
 
@@ -268,27 +283,17 @@ func validDigest(digest string) bool {
 	return err == nil && len(data) == sha256.Size && strings.ToLower(digest) == digest
 }
 
-func (s *Service) retainCatalogArtifact(data []byte, digest string) error {
+// retainCatalogArtifact stores a checkpoint. The caller holds storageMu until it
+// has saved the entry that names it, or reclaim could delete it.
+func (s *Service) retainCatalogArtifact(dir string, data []byte, digest string) error {
 	if fmt.Sprintf("%x", sha256.Sum256(data)) != digest || int64(len(data)) > MaxCheckpointBytes {
 		return errors.New("home: imported checkpoint digest or size is invalid")
 	}
-	dir, err := s.catalogDir()
-	if err != nil {
-		return err
-	}
-	s.storageMu.Lock()
-	defer s.storageMu.Unlock()
-	path := filepath.Join(dir, digest+".checkpoint")
-	existing, err := readPrivate(path, MaxCheckpointBytes)
-	if err == nil {
-		if !slices.Equal(existing, data) {
-			return errors.New("home: retained checkpoint changed")
-		}
+	existing, err := readPrivate(filepath.Join(dir, digest+".checkpoint"), MaxCheckpointBytes)
+	if err == nil && slices.Equal(existing, data) {
 		return nil
 	}
-	if !os.IsNotExist(err) {
-		return err
-	}
+	// The name is the data's digest, so anything else there is damaged.
 	return s.writeCatalog(dir, digest+".checkpoint", data)
 }
 
@@ -300,6 +305,17 @@ func (s *Service) catalogArtifact(digest string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	data, err := readArtifact(dir, digest)
+	if err != nil {
+		// The execution that kept it has a copy, until clean-up repairs this one.
+		if saved, copyErr := s.coordinator.CheckpointCopy(digest); copyErr == nil {
+			return saved, nil
+		}
+	}
+	return data, err
+}
+
+func readArtifact(dir, digest string) ([]byte, error) {
 	data, err := readPrivate(filepath.Join(dir, digest+".checkpoint"), MaxCheckpointBytes)
 	if err == nil && fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
 		return nil, errors.New("home: retained checkpoint changed")
@@ -382,11 +398,8 @@ func (s *Service) Pull(ctx context.Context, id, operation, sourceName string) (S
 		if err = s.validateExport(e, id, operation); err != nil {
 			return Status{}, err
 		}
-		if err = s.retainCatalogArtifact(e.Checkpoint, e.Stopped.CheckpointDigest); err != nil {
-			return Status{}, err
-		}
 		r = localSession{Version: 1, ID: id, Source: sourceName, Operation: operation, Original: e, Committed: e.Stopped}
-		if err = s.saveCatalog(r); err != nil {
+		if err = s.saveStopped(r, e.Checkpoint, e.Stopped.CheckpointDigest); err != nil {
 			return Status{}, err
 		}
 	}
@@ -426,8 +439,9 @@ func (s *Service) admitPull(ctx context.Context, source WorkSource, id string) e
 				float64(limit)/(1<<20), float64(home)/(1<<20), raiseLimit) + unchanged)
 		}
 	}
+	s.reclaim()
 	if problem := s.catalogProblem(size); problem != "" {
-		return rejectedError(problem + unchanged)
+		return rejectedError(problem + s.heldNote() + unchanged)
 	}
 	return nil
 }
@@ -637,6 +651,10 @@ func (s *Service) reconcileForResume(ctx context.Context, r *localSession) error
 func (s *Service) replayResume(ctx context.Context, r *localSession, operation string) (Status, bool, error) {
 	for _, execution := range r.Executions {
 		prior, err := s.coordinator.Inspect(execution)
+		if err != nil && execution != r.Current && r.Operations[operation].Execution != execution {
+			// The session went on without it, and it isn't what is asked for.
+			continue
+		}
 		if err != nil {
 			return Status{}, false, err
 		}
@@ -869,6 +887,9 @@ func (s *Service) lockSessionExecution(id, action string) (string, string, func(
 }
 
 func (s *Service) Status(id string) (Status, error) {
+	if d := s.damageOf(id); d != nil {
+		return d.status(), nil
+	}
 	r, err := s.readCatalog(id)
 	if err == nil {
 		return s.catalogStatus(r)
@@ -898,6 +919,7 @@ func (s *Service) Move(ctx context.Context, id, operation, destination string) (
 		return Status{}, err
 	}
 	defer unlock()
+	s.reclaim()
 	if err = s.bindSessionOperation(sessionID, operation, ActionMove, execution, destination); err != nil {
 		return Status{}, err
 	}
@@ -1042,13 +1064,28 @@ func (s *Service) Sessions(q work.SessionQuery) ([]Status, error) {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		r, readErr := s.readCatalog(strings.TrimSuffix(entry.Name(), ".json"))
-		if readErr != nil {
-			return nil, readErr
+		id := strings.TrimSuffix(entry.Name(), ".json")
+		if !work.CanonicalID(id) {
+			continue
 		}
-		status, readErr := s.catalogStatus(r)
+		r, readErr := s.readCatalog(id)
+		if os.IsNotExist(readErr) {
+			continue
+		}
+		internal[id] = true
+		status, statusErr := s.Status(id)
+		if os.IsNotExist(statusErr) {
+			continue
+		}
+		if statusErr != nil {
+			// One session never keeps the others from being listed.
+			status = (&damage{id: id, path: filepath.Join(dir, entry.Name()), err: statusErr, entry: &r}).status()
+		}
 		if readErr != nil {
-			return nil, readErr
+			if q.Project == "" {
+				statuses = append(statuses, status)
+			}
+			continue
 		}
 		// Discovery exposes compact facts; detailed execution journals use Status.
 		status.Session = nil
@@ -1068,8 +1105,14 @@ func (s *Service) Sessions(q work.SessionQuery) ([]Status, error) {
 			continue
 		}
 		execution, readErr := s.coordinator.Inspect(id)
+		if os.IsNotExist(readErr) {
+			continue
+		}
 		if readErr != nil {
-			return nil, readErr
+			if d := s.damageOf(id); d != nil && d.id == id && q.Project == "" {
+				statuses = append(statuses, d.status())
+			}
+			continue
 		}
 		// An execution that a catalogued session never recorded (an interrupted
 		// resume) is not a session of its own.

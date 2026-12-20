@@ -14,14 +14,14 @@ func TestListingReadsEachCheckpointOnce(t *testing.T) {
 	t.Parallel()
 	s, local, _, _ := testService(t)
 	digest := local.digest
-	if err := s.retainCatalogArtifact(local.artifact, digest); err != nil {
-		t.Fatal(err)
-	}
-	first, _, err := s.checkpointInfo(session.Stopped{CheckpointDigest: digest})
+	dir, err := s.catalogDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := s.catalogDir()
+	if err = s.retainCatalogArtifact(dir, local.artifact, digest); err != nil {
+		t.Fatal(err)
+	}
+	first, _, err := s.checkpointInfo(session.Stopped{CheckpointDigest: digest})
 	if err != nil {
 		t.Fatal(err)
 	}

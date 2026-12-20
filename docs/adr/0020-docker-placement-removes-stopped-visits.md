@@ -5,6 +5,8 @@ Date: 2026-10-18
 
 Corrected 2026-11-24: failed removals have an owner. The local service retries them at start and every five minutes (see "A failed removal has an owner" below), so the consequence below that they stay until removed by hand no longer holds. A start-up sweep now exists, driven by the placement's records, not by labelled containers. This was recorded in ADR 0041 on 2026-10-21 and moved here when that record was removed.
 
+Extended 2026-12-19: the placement also deletes its files of an ended visit (see "Files of an ended visit go too" below). Until then nothing deleted them, so each resume left a copy of the session until `local.retainedBytes` refused the next one, and `sproozi rm` freed none of it.
+
 ## Problem and constraints
 
 Each Docker visit creates an agent, a checkpoint helper and a network anchor
@@ -77,8 +79,70 @@ A periodic sweep with no lock was rejected: it could race a concurrent `Stop`
 for the same visit. Reusing the operation lock and the existing idempotent
 removal avoids a second removal path.
 
+### Files of an ended visit go too
+
+The placement keeps three files for each visit. Who needs them, and until when:
+
+| File | Needed by | Until |
+| --- | --- | --- |
+| `KEY.input`, what the visit started from | a repeated `Prepare`, and a stop that saves only files | the stop |
+| `out-DIGEST.checkpoint` or `.workspace`, what the stop kept | a repeated `Stop`, `Abort` or `Inspect` | the execution's journal has stored it |
+| `KEY.json`, the record | all of these, the removal above and the certificate rotation | both of these, and the containers are removed |
+
+Everything else reads home's copies: the next visit's input, a repeated operation
+ID, a pull or move, and the status of an ended visit.
+
+`Placement.Prune` deletes all three once the record says `removed` and the
+execution's journal is done with the visit: the operation that made it has ended
+and the visit isn't the active one. The journal says so only after home has stored
+the checkpoint, and never takes it back. The record goes last, so an interrupted
+prune is finished by the next. Files that no record names, as an interrupted
+preparation, stop or prune leaves, go as well, unless a stop runs or a record is
+damaged.
+
+- A missing journal means that `sproozi rm` removed the session. If the catalogue
+  still names the execution, the journal was lost, and the files stay.
+- A record that can't be read or used stays with its files. The service log names
+  it.
+
+Home keeps two more copies of each checkpoint, in its catalogue and its execution
+journal, under the same limit. They follow the same rule: a stopped session needs
+only the checkpoint of its last stop, or the workspace it starts again from.
+
+A session is damaged when a file that it can't go on without is missing or can't be
+used:
+
+- its catalogue entry,
+- the journal of its current execution, or of its last one if home has no checkpoint
+  of that,
+- the checkpoint or workspace that it starts again from. Home compares it with its
+  digest once, the first time it relies on it, and repairs its own copy of a
+  checkpoint from the execution's if that is whole.
+
+What such a file would have named is unknown, so home deletes no checkpoint or
+workspace at all while any session is damaged. No other session depends on it: each
+is listed, stopped, resumed and removed as before, and the damaged one is listed with
+the file and the way out. That is `sproozi rm ID`, which reads none of its content.
+It cancels the executions whose journals can be read. One whose journal can't is
+ended from the placement's own records. `sproozi doctor` names the same command.
+
+A file that the system refuses to read may be whole, so `rm` refuses that session
+until it can be read. It also refuses one with a whole file that this release doesn't
+accept: complete JSON that names itself, of this version or a later one. A newer
+release probably wrote it, so the advice is to update. A crash or a bad disk leaves a
+file empty or cut short, which is never complete JSON. The cost is that a file damaged
+into other valid JSON has no way out but a backup.
+
+The service does all of this when it starts, every five minutes, at `rm`, and before
+it decides whether there is room for a run, resume or pull. So files that earlier
+releases left go the first time a service with this rule starts.
+
 ## Alternatives
 
+- **Delete the files inside `Stop`.** The coordinator hasn't stored the
+  checkpoint then, so a crash between the two would lose the only copy.
+- **Let the coordinator tell the placement after each stop.** A lost call leaves
+  the files for ever, and it needs another rule for what earlier releases left.
 - **Remove after the coordinator finalizes the visit.** This needs a new
   placement method and coordinator calls on every stop, move, cancel and
   recovery path, plus recovery for a crash between finalizing and removing.

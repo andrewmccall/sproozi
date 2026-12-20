@@ -44,6 +44,11 @@ type Service struct {
 	sessions    session.JournalLocks
 	retentionMu sync.Mutex
 	storageMu   sync.Mutex
+	// intact is the size of the catalogue checkpoints a clean-up has found
+	// undamaged, by digest; storageMu guards it.
+	intact map[string]int64
+	// heldBy is what kept the last clean-up from deleting (held).
+	heldBy      atomic.Pointer[string]
 	closed      bool
 	config      Config
 	duration    time.Duration
@@ -130,6 +135,13 @@ type Status struct {
 	// Exit describes a harness that exited on its own and stopped the session.
 	Exit    *session.Exit   `json:"exit,omitempty"`
 	Session *session.Record `json:"session,omitempty"`
+	// Problem says why a damaged session can't be used, and Next is the command
+	// that gets out of it.
+	Problem string `json:"problem,omitempty"`
+	Next    string `json:"next,omitempty"`
+	// ClusterUnknown says that a damaged session may still run in a cluster:
+	// what would tell is lost.
+	ClusterUnknown bool `json:"clusterUnknown,omitempty"`
 }
 
 // executionStatus reports an execution and its current visit: the active one,
@@ -185,6 +197,7 @@ func atomicWrite(directory, name string, data []byte) error {
 func (s *Service) createExecution(first session.Launch, owner string, input func() ([]byte, error)) (session.Record, error) {
 	s.retentionMu.Lock()
 	defer s.retentionMu.Unlock()
+	s.reclaim()
 	executions, size, err := s.coordinator.Retained()
 	if err != nil {
 		return session.Record{}, err
@@ -197,11 +210,19 @@ func (s *Service) createExecution(first session.Launch, owner string, input func
 		problem = s.catalogProblem(0)
 	}
 	if problem != "" {
-		return session.Record{}, rejectedError(problem)
+		return session.Record{}, rejectedError(problem + s.heldNote())
 	}
 	data, err := input()
 	if err != nil {
 		return session.Record{}, err
+	}
+	if p, ok := s.placement(first.Placement).(roomKeeper); ok {
+		var refused *session.StartRefused
+		if err = p.RoomFor(int64(len(data))); errors.As(err, &refused) {
+			return session.Record{}, rejectedError("home: " + refused.Reason + s.heldNote())
+		} else if err != nil {
+			return session.Record{}, err
+		}
 	}
 	return s.coordinator.Create(first, data, owner)
 }
@@ -360,14 +381,9 @@ func (s *Service) catalogStartedLocked(r session.Record, maxDuration, repository
 		if c.Committed, err = s.settledStop(c, r); err != nil {
 			return err
 		}
-		if c.Committed.CheckpointDigest != "" {
-			if err = s.retainCatalogArtifact(c.Committed.Checkpoint, c.Committed.CheckpointDigest); err != nil {
-				return err
-			}
-		}
 		c.Current = ""
 	}
-	return s.saveCatalog(c)
+	return s.saveStopped(c, c.Committed.Checkpoint, c.Committed.CheckpointDigest)
 }
 
 func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID, path string, local runtimedocker.PlacementConfig, includeIgnored, harnessArgs []string, login, remoteName string, until time.Time) (session.Record, error) {

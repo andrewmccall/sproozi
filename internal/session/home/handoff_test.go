@@ -208,11 +208,8 @@ func (m *machine) importing(t *testing.T, id string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = m.retainCatalogArtifact(e.Checkpoint, e.Stopped.CheckpointDigest); err != nil {
-		t.Fatal(err)
-	}
-	if err = m.saveCatalog(localSession{Version: 1, ID: id, Source: testRemote, Operation: e.OperationID, Original: e,
-		Committed: e.Stopped}); err != nil {
+	if err = m.saveStopped(localSession{Version: 1, ID: id, Source: testRemote, Operation: e.OperationID, Original: e,
+		Committed: e.Stopped}, e.Checkpoint, e.Stopped.CheckpointDigest); err != nil {
 		t.Fatal(err)
 	}
 }

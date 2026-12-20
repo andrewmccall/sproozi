@@ -21,9 +21,9 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session/internal/lifecycle"
 )
 
-// journalVersion 2 starts each execution at its first visit. Version 1
+// JournalVersion 2 starts each execution at its first visit. Version 1
 // journals, which began at an imported stopped visit, are not read.
-const journalVersion = 2
+const JournalVersion = 2
 const maxJournalBytes = int64(1 << 20)
 const maxOperations = 1000
 const checkpointsDir = "checkpoints"
@@ -58,8 +58,11 @@ type Coordinator struct {
 	// written, by execution ID, which its journal may not name yet. It is
 	// forgotten when the operation releases the execution's lock, after it
 	// has saved the journal that names the content, or failed to.
-	fresh    map[string][]string
-	freshMu  sync.Mutex
+	fresh   map[string][]string
+	freshMu sync.Mutex
+	// checked is the size of the content a clean-up has found intact, by path;
+	// content guards it.
+	checked  map[string]int64
 	graceful lifecycle.Control
 	closed   bool
 	// now reads the clock for original-deadline checks.
@@ -319,15 +322,10 @@ func (c *Coordinator) retainImmutable(execution, path string, data []byte) error
 	defer c.content.RUnlock()
 	c.remember(execution, path)
 	existing, err := readFile(filepath.Join(c.dir, path), c.maxCheckpoint)
-	if err == nil {
-		if !bytes.Equal(existing, data) {
-			return errors.New("session: retained input collision")
-		}
+	if err == nil && bytes.Equal(existing, data) {
 		return nil
 	}
-	if !os.IsNotExist(err) {
-		return err
-	}
+	// The name is the data's digest, so anything else there is damaged.
 	return privatefs.Replace(filepath.Join(c.dir, filepath.Dir(path)), filepath.Base(path), data)
 }
 

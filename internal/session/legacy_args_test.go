@@ -76,7 +76,6 @@ func rewriteLegacy(t *testing.T, dir, id, legacy string, local *fakePlacement) {
 // still be cancelled and then removed; a stop waits for the start's recovery,
 // as it does whatever the arguments.
 func TestARefusedPreparedVisitIsNeverActivated(t *testing.T) {
-	keep := func() ([]string, error) { return nil, nil }
 	admit := func() (func(), error) { return func() {}, nil }
 	prepared := func(t *testing.T, legacy string) (*Coordinator, string, *fakePlacement) {
 		t.Helper()
@@ -113,7 +112,7 @@ func TestARefusedPreparedVisitIsNeverActivated(t *testing.T) {
 			if _, err := c.Cancel(t.Context(), id, uuid.NewString(), admit); err != nil {
 				t.Fatalf("cancelling the refused activation: %v", err)
 			}
-			if err := c.Remove([]string{id}, keep); err != nil {
+			if err := c.Remove([]string{id}); err != nil {
 				t.Fatalf("removing the refused activation: %v", err)
 			}
 
@@ -130,7 +129,7 @@ func TestARefusedPreparedVisitIsNeverActivated(t *testing.T) {
 			if _, err := c.Cancel(t.Context(), id, uuid.NewString(), admit); err != nil {
 				t.Fatalf("cancelling after the refused stop: %v", err)
 			}
-			if err := c.Remove([]string{id}, keep); err != nil {
+			if err := c.Remove([]string{id}); err != nil {
 				t.Fatalf("removing the cancelled visit: %v", err)
 			}
 		})
@@ -142,7 +141,6 @@ func TestARefusedPreparedVisitIsNeverActivated(t *testing.T) {
 // 0066: a record never blocks an end). Only starting or moving a visit with
 // those arguments is refused, with the validator's message.
 func TestRefusedHarnessArgumentsNeverStrandASession(t *testing.T) {
-	keep := func() ([]string, error) { return nil, nil }
 	admit := func() (func(), error) { return func() {}, nil }
 	for _, legacy := range legacyHarnessArgs {
 		t.Run(legacy, func(t *testing.T) {
@@ -158,7 +156,7 @@ func TestRefusedHarnessArgumentsNeverStrandASession(t *testing.T) {
 			if _, err := c.Finalize(t.Context(), id, uuid.NewString()); err != nil {
 				t.Fatalf("stopping a session with old arguments: %v", err)
 			}
-			if err := c.Remove([]string{id}, keep); err != nil {
+			if err := c.Remove([]string{id}); err != nil {
 				t.Fatalf("removing a stopped session with old arguments: %v", err)
 			}
 
@@ -169,7 +167,7 @@ func TestRefusedHarnessArgumentsNeverStrandASession(t *testing.T) {
 			if _, err := c.Cancel(t.Context(), id, uuid.NewString(), admit); err != nil {
 				t.Fatalf("cancelling a running session with old arguments: %v", err)
 			}
-			if err := c.Remove([]string{id}, keep); err != nil {
+			if err := c.Remove([]string{id}); err != nil {
 				t.Fatalf("removing a cancelled session with old arguments: %v", err)
 			}
 
@@ -180,7 +178,7 @@ func TestRefusedHarnessArgumentsNeverStrandASession(t *testing.T) {
 			if _, err := c.Cancel(t.Context(), id, uuid.NewString(), admit); err != nil {
 				t.Fatalf("cancelling a refused start: %v", err)
 			}
-			if err := c.Remove([]string{id}, keep); err != nil {
+			if err := c.Remove([]string{id}); err != nil {
 				t.Fatalf("removing a refused start: %v", err)
 			}
 		})

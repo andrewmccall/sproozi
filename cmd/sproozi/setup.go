@@ -273,6 +273,9 @@ func (s serviceReport) text(w io.Writer) {
 	if s.Running && s.Proxy != "" {
 		_, _ = fmt.Fprintln(w, "Outgoing proxy: "+s.Proxy+".")
 	}
+	if s.CleanupHeld != "" {
+		_, _ = fmt.Fprintln(w, "Clean-up held: "+s.CleanupHeld+".")
+	}
 	if s.RestartPending != "" {
 		_, _ = fmt.Fprintln(w, "Restart pending: "+s.RestartPending+".")
 	}

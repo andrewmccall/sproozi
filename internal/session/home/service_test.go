@@ -55,6 +55,8 @@ type placementFixture struct {
 	// turnless stops a visit from a workspace with no conversation.
 	turnless bool
 	exited   *session.Exit
+	// ended, when set, changes what a stop found and kept.
+	ended func(*session.Stopped)
 	// attach, when set, runs inside Attach before it returns.
 	attach func(context.Context)
 	// exitedErr fails Exited; blockExited makes it wait for its context, as
@@ -200,6 +202,9 @@ func (p *placementFixture) Stop(ctx context.Context, l session.Launch, i session
 		if l.ThreadID == "" {
 			stopped.ThreadID = ""
 		}
+	}
+	if p.ended != nil {
+		p.ended(&stopped)
 	}
 	r.State = session.PlacementStopped
 	r.Stopped = &stopped
