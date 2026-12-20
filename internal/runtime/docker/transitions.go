@@ -139,7 +139,7 @@ func (p *Placement) commit(r *placementRecord, ev placementEvent) error {
 }
 
 // Stopping has three sub-states that decide what the stop retains: a visit
-// whose harness ended its first visit with no conversation (turnless), one
+// whose harness ended with no conversation (turnless), one
 // whose harness exited before the stop (exited), and one still to capture.
 
 // writerKnown reports whether the stop knows which native thread the visit
@@ -209,14 +209,14 @@ func checkStop(r placementRecord) string {
 }
 
 // checkNative keeps a bound thread to a native UUID and a turnless stop to a
-// quiet first visit that never had a thread. Its only exit is the one that says
+// quiet visit that never had a thread. Its only exit is the one that says
 // its files could not be saved.
 func checkNative(r placementRecord) string {
 	if r.Thread != "" && !validUUID(r.Thread) {
 		return "bound thread that is not a native UUID"
 	}
-	if r.Turnless && (!r.NativeQuiet || !r.fresh() || r.thread() != "" || r.Exited != nil && r.Exited.Lost == "") {
-		return "turnless visit that is not a quiet first visit without a thread"
+	if r.Turnless && (!r.NativeQuiet || r.thread() != "" || r.Exited != nil && r.Exited.Lost == "") {
+		return "turnless visit that is not quiet or has a thread"
 	}
 	return ""
 }

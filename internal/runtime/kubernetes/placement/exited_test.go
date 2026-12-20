@@ -372,6 +372,9 @@ func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
 		if waiting, err := p.OpenDialog(t.Context(), l, i); err != nil || waiting != want {
 			t.Fatalf("open dialog: %q %v, want %q", waiting, err, want)
 		}
+		if omitted, err := p.LeavesOut(t.Context(), l, i); err != nil || (omitted != nil) != (want != "") {
+			t.Fatalf("leaves out %+v, %v", omitted, err)
+		}
 	}
 	asks("")
 	e.dialog = "an open dialog to be closed"

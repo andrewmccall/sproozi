@@ -311,7 +311,7 @@ func TestArchiveLeavesOutTheOldestChats(t *testing.T) {
 	}
 	defer func() { _ = root.Close() }()
 	h, _ := harness.Managed(harness.NativeCodex)
-	files, err := readChats(t.Context(), root, h.Chats, nil, &LeftOut{})
+	files, err := readChats(t.Context(), root, Contents{}, h.Chats, 1<<20, &LeftOut{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +328,7 @@ func TestArchiveLeavesOutTheOldestChats(t *testing.T) {
 	} {
 		left := &LeftOut{}
 		var got, not []string
-		for _, f := range choose(files, h.Chats, tc.open, tc.room, left) {
+		for _, f := range choose(t.Context(), files, h.Chats, tc.open, tc.room, left) {
 			got = append(got, f.chat)
 		}
 		for _, f := range left.Listed {

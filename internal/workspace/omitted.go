@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -22,6 +23,7 @@ const (
 // is unsupported: ". Restore reads the reason as text, never as a rule.
 const (
 	reasonLink        = "a symbolic link"
+	reasonLinkKept    = "a symbolic link, which Git's history keeps: git checkout brings it back"
 	reasonNested      = "a nested Git repository"
 	reasonInNested    = "inside a nested Git repository"
 	reasonBelowLink   = "below a symbolic link"
@@ -33,7 +35,12 @@ const (
 	reasonSelection   = "a selected ignored file that is no longer an ignored regular file"
 	reasonExclude     = "longer than 1 MiB"
 	reasonTooLarge    = "too large for the space a saved session has"
-	reasonIndex       = "what was staged, as in an unfinished merge; the files are saved as they are"
+	reasonTooMany     = "more files than a saved session can list"
+	reasonNoTime      = "there was no time left to look at it"
+	reasonIndex       = "what was staged; the files are saved as they are"
+	reasonUnfinished  = "an unfinished merge, rebase or the like; the files and commits are saved as they are, and it has to be started again"
+	reasonStash       = "the earlier stashes; only the newest one is saved"
+	reasonNoFiles     = "the workspace can't be read"
 	reasonHistory     = "Git's history can't be saved, only the files: "
 )
 
@@ -50,6 +57,8 @@ type Omission struct {
 type Omissions struct {
 	Count  int        `json:"count"`
 	Listed []Omission `json:"listed,omitempty"`
+	// onlyLost leaves out of the list what Git's history still has.
+	onlyLost bool
 }
 
 // refusal is a working-tree entry that capture refuses for its own content,
@@ -65,12 +74,20 @@ func (r *refusal) Error() string {
 	return fmt.Sprintf("workspace: %q is unsupported: %s", r.path, r.reason)
 }
 
+// Is reports a file that is too large as ErrByteLimit.
+func (r *refusal) Is(target error) bool {
+	return target == ErrByteLimit && strings.HasPrefix(r.reason, reasonTooLarge)
+}
+
 // leaveOut records err's entry in o and returns nil when err is a refusal
 // and o collects them; otherwise it returns err.
 func (o *Omissions) leaveOut(err error) error {
 	var r *refusal
 	if o == nil || !errors.As(err, &r) {
 		return err
+	}
+	if o.onlyLost && r.reason == reasonLinkKept {
+		return nil
 	}
 	o.Count++
 	if len(o.Listed) < maxOmittedListed {
@@ -91,20 +108,28 @@ func omission(p, reason string) Omission {
 	}
 	// A run of invalid bytes becomes one "?", so the path stays within its bound and
 	// is never empty.
-	return Omission{Path: strings.ToValidUTF8(p, "?"), Reason: reason}
+	return Omission{Path: strings.Map(graphic, strings.ToValidUTF8(p, "?")), Reason: reason}
 }
 
-// validOmissions checks a manifest's list against the bounds capture keeps.
-func validOmissions(o *Omissions) bool {
+// graphic replaces a character that could change a person's terminal.
+func graphic(r rune) rune {
+	if !unicode.IsGraphic(r) {
+		return '?'
+	}
+	return r
+}
+
+// Valid checks a list against the bounds that a capture keeps.
+func (o *Omissions) Valid() bool {
 	if o == nil {
 		return true
 	}
-	if o.Count < 1 || o.Count > maxEntries || len(o.Listed) > min(o.Count, maxOmittedListed) {
+	if o.Count < 1 || len(o.Listed) > min(o.Count, maxOmittedListed) {
 		return false
 	}
 	for _, e := range o.Listed {
-		if e.Path == "" || len(e.Path) > maxOmittedPathBytes || !utf8.ValidString(e.Path) ||
-			e.Reason == "" || len(e.Reason) > maxOmittedReasonBytes || !utf8.ValidString(e.Reason) {
+		if e.Path == "" || len(e.Path) > maxOmittedPathBytes || !utf8.ValidString(e.Path) || strings.Map(graphic, e.Path) != e.Path ||
+			e.Reason == "" || len(e.Reason) > maxOmittedReasonBytes || !utf8.ValidString(e.Reason) || strings.Map(graphic, e.Reason) != e.Reason {
 			return false
 		}
 	}

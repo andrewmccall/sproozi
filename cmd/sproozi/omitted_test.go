@@ -44,7 +44,7 @@ func TestSessionOutputListsWhatTheCheckpointLeftOut(t *testing.T) {
 // that was not saved, by how it began. All of that is the agent's text.
 func TestSessionOutputNamesTheChatsThatWereNotSaved(t *testing.T) {
 	const file = "projects/-workspace/0badc0de-0000-4000-8000-000000000001.jsonl"
-	info := &checkpoint.Metadata{Unopened: &checkpoint.LeftOutFile{Title: "Fix the login\x1b[2J", Path: file, Reason: "it is damaged"},
+	info := &checkpoint.Metadata{OnlyOpen: true, Unopened: &checkpoint.LeftOutFile{Title: "Fix the login\x1b[2J", Path: file, Reason: "it is damaged"},
 		LeftOut: &checkpoint.LeftOut{Count: 3, Listed: []checkpoint.LeftOutFile{
 			{Chat: "0badc0de-0000-4000-8000-000000000002", Title: "Write the\u202e docs", Path: "a.jsonl", Bytes: 3 << 20, Reason: "it does not fit"},
 			{Chat: "0badc0de-0000-4000-8000-000000000003", Path: "b/photo.png", Bytes: 10, Reason: "it could not be read\x07"},
@@ -54,6 +54,7 @@ func TestSessionOutputNamesTheChatsThatWereNotSaved(t *testing.T) {
 		for _, want := range []string{
 			`resume opens a new chat, as the one that was open, "Fix the login?[2J", can't be opened again: it is damaged`,
 			`Its file is kept as it is, below the agent's home: "` + file + `"`,
+			"Not saved  any other chat than the one that was open, as the session ran in an earlier release's agent image",
 			"Not saved  3 chat files, which resume does not restore",
 			`           "Write the? docs" (3.0 MiB): it does not fit`,
 			`           "0badc0de-0000-4000-8000-000000000003" (1 KiB): it could not be read? ("b/photo.png")`,

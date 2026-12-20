@@ -71,18 +71,30 @@ func (o *Owner) interactive(id string) (record, error) {
 // execution, so a replay repeats the same stop. A stop still waiting for the
 // turn returns the session as stopping, with a problem that says so.
 func (o *Owner) Stop(ctx context.Context, id, operation string) (View, error) {
+	return o.stopInteractive(ctx, id, operation, o.config.Coordinator.Finalize)
+}
+
+// StopWhole is Stop for a person who can still act: when the save would leave out part
+// of the workspace it begins no stop, and the returned session's LeavesOut names it.
+func (o *Owner) StopWhole(ctx context.Context, id, operation string) (View, error) {
+	return o.stopInteractive(ctx, id, operation, o.config.Coordinator.FinalizeWhole)
+}
+
+type finalize func(ctx context.Context, execution, operation string) (session.Record, error)
+
+func (o *Owner) stopInteractive(ctx context.Context, id, operation string, end finalize) (View, error) {
 	if !CanonicalID(operation) {
 		return View{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
 	if _, err := o.interactive(id); err != nil {
 		return View{}, err
 	}
-	return o.stop(ctx, id, operation)
+	return o.stop(ctx, id, operation, end)
 }
 
 // stop binds operation to the session's current execution and finalizes it
 // through the coordinator.
-func (o *Owner) stop(ctx context.Context, id, operation string) (View, error) {
+func (o *Owner) stop(ctx context.Context, id, operation string, end finalize) (View, error) {
 	unlock := o.jobs.Lock(id)
 	r, err := o.read(id)
 	if err != nil {
@@ -95,10 +107,15 @@ func (o *Owner) stop(ctx context.Context, id, operation string) (View, error) {
 		return View{}, err
 	}
 	o.interleaveAt(stepStopBound, id)
-	_, err = o.config.Coordinator.Finalize(ctx, execution, operation)
+	_, err = end(ctx, execution, operation)
 	refused := errors.Is(err, harness.ErrNativeDialogOpen)
 	if bindErr := o.settleStopBinding(id, execution, operation, refused); bindErr != nil && !o.wasRemoved(id) {
 		return View{}, errors.Join(err, bindErr)
+	}
+	if whole, ok := errors.AsType[*session.LeavesOut](err); ok {
+		v, infoErr := o.Info(ctx, id)
+		v.LeavesOut = &whole.Omitted
+		return v, infoErr
 	}
 	switch {
 	case refused:
@@ -514,7 +531,7 @@ func (o *Owner) settleExit(ctx context.Context, id string) (bool, error) {
 	// The check's bound is not the stop's: saving takes as long as a stop does.
 	ctx, cancel = context.WithTimeout(ctx, profile.StopBound)
 	defer cancel()
-	_, err = o.stop(ctx, id, derivedOperation(rec.ID, "exited"))
+	_, err = o.stop(ctx, id, derivedOperation(rec.ID, "exited"), o.config.Coordinator.Finalize)
 	return err == nil, err
 }
 

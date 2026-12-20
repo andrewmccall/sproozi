@@ -185,11 +185,20 @@ func decodeManifest(meta []byte, max int64) (manifest, error) {
 	if err := strictjson.Decode(meta, 8, &m); err != nil {
 		return m, fmt.Errorf("workspace: manifest: %w", err)
 	}
-	if m.Version != version || (m.Format != sha1Format && m.Format != sha256Format) || !oid(m.Head, m.Format) || !oid(m.Index, m.Format) || len(m.Files) > maxEntries || int64(len(m.Exclude)) > max || !validOmissions(m.Omitted) {
+	if m.Version != version || (m.Format != sha1Format && m.Format != sha256Format) || !oid(m.Head, m.Format) || !oid(m.Index, m.Format) || len(m.Files) > maxEntries || int64(len(m.Exclude)) > max {
 		return m, errors.New("workspace: invalid manifest")
 	}
 	if m.Bundle.Path != "repository.bundle" || m.Bundle.Mode != 0600 {
 		return m, errors.New("workspace: invalid bundle descriptor")
+	}
+	if o := m.Omitted; o != nil {
+		// Names were stored as they were.
+		for i, e := range o.Listed {
+			o.Listed[i] = omission(e.Path, strings.Map(graphic, e.Reason))
+		}
+		if !o.Valid() {
+			return m, errors.New("workspace: invalid manifest")
+		}
 	}
 	return m, nil
 }

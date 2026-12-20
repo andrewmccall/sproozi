@@ -12,7 +12,7 @@ import (
 // it and its name there. A client names those it knows in knownFieldsHeader,
 // and an answer to it leaves out the others (ADR 0083).
 var laterFields = []string{"exit.lost", "checkpointInfo.interrupted", "checkpointInfo.unpacked",
-	"checkpointInfo.unopened", "checkpointInfo.leftOut", "executor.remoteNames", ".remoteOn"}
+	"checkpointInfo.unopened", "checkpointInfo.leftOut", "checkpointInfo.onlyOpen", ".remoteOn"}
 
 const knownFieldsHeader = "Sproozi-Known-Fields"
 

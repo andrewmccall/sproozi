@@ -19,6 +19,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -225,6 +226,44 @@ func TestPrepareOfFreshLaunchReplaysAndConflicts(t *testing.T) {
 
 func validIncarnation(i session.Incarnation) bool {
 	return idValid(i.ExecutionID) && i.ResourceUID != ""
+}
+
+// Two visits that nobody prompts: the second starts from the first one's saved session,
+// which has no conversation, and stops as the first did.
+func TestAResumedVisitWithoutAPromptStops(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []harness.NativeKind{harness.NativeCodex, harness.NativeClaude} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			p, _, e, l, data := setupKind(t, kind)
+			l = freshLaunch(t, e, l, data, "")
+			l.Epoch = 1
+			c, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			_, err = c.Create(l, e.initial, "")
+			if err == nil {
+				_, err = c.Recover(t.Context(), l.ExecutionID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.turnless = true
+			e.savesNoChat(t, kind)
+			if _, err = c.Finalize(t.Context(), l.ExecutionID, uuid.NewString()); err != nil {
+				t.Fatal(err)
+			}
+			e.state = harness.NativePrepared
+			if _, err = c.Move(t.Context(), l.ExecutionID, uuid.NewString(), l.Placement); err != nil {
+				t.Fatal(err)
+			}
+			if r, err := c.Finalize(t.Context(), l.ExecutionID, uuid.NewString()); err != nil {
+				t.Errorf("the second stop: %s, %v", r.Phase, err)
+			}
+		})
+	}
 }
 
 // Its files are saved without a conversation.

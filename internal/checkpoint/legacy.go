@@ -148,7 +148,7 @@ func openOf(state harness.ConversationState) (Open, error) {
 	if err != nil {
 		return Open{}, err
 	}
-	o := Open{ThreadID: state.Thread(), TurnID: turn, Interrupted: turn != "" && state.Interrupted() == turn, FinalText: text}
+	o := Open{ThreadID: state.Thread(), TurnID: harness.Printable(turn, maxTurn), Interrupted: turn != "" && state.Interrupted() == turn, FinalText: text}
 	if len(text) > maxFinalText {
 		o.FinalText, o.FinalTextCut = strings.ToValidUTF8(text[:maxFinalText], ""), true
 	}

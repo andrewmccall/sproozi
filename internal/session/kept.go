@@ -43,8 +43,7 @@ type VisitEnd struct {
 	// First is a first visit, started from a workspace rather than a
 	// checkpoint.
 	First bool
-	// Turnless is a first visit whose stop reported no conversation (ADR
-	// 0032).
+	// Turnless is a visit whose stop reported no conversation (ADR 0032).
 	Turnless bool
 	// Exited is a harness that ended by itself or at its deadline before the
 	// stop's graceful handoff (ADR 0038).
@@ -198,8 +197,8 @@ func (e *Exit) Unsaved() *Exit {
 // conversation that was open, and saved is what a resume opens, when k is a capture.
 // A graceful stop has no exit, and gets one when that conversation can't be opened.
 // The caller saves it with what it kept, once.
-func (e *Exit) Kept(l Launch, k Kept, open harness.NativeOpen, saved checkpoint.Open) *Exit {
-	opens, unopened := saved.ThreadID != "", saved.Unopened != nil
+func (e *Exit) Kept(l Launch, k Kept, open harness.NativeOpen, saved checkpoint.Saved) *Exit {
+	unopened := saved.Summary.Unopened != nil
 	if l.Task != "" {
 		return e
 	}
@@ -213,11 +212,12 @@ func (e *Exit) Kept(l Launch, k Kept, open harness.NativeOpen, saved checkpoint.
 	switch {
 	case k != KeptCapture:
 		kept.Lost = LostAll
-	case open == harness.NativeOpenNone && !unopened:
-		// There was none to open again.
-		kept.Lost = ""
-	case !opens || open == harness.NativeOpenUnknown:
+	case unopened, open == harness.NativeOpenUnknown && saved.OnlyOpen:
+		// An earlier release's helper can't look for the one that was open.
 		kept.Lost = LostConversation
+	default:
+		// It is saved, or there was none.
+		kept.Lost = ""
 	}
 	return &kept
 }

@@ -48,8 +48,8 @@ func inspectFilesystemPath(path string, _ os.FileInfo) (uint64, bool, error) {
 	return uint64(details.VolumeSerialNumber), details.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0, nil
 }
 
-func capturedFileMode(_ os.FileInfo, indexMode int64, tracked bool) int64 {
-	if tracked && indexMode == 0100755 {
+func capturedFileMode(_ os.FileInfo, executable bool) int64 {
+	if executable {
 		return 0755
 	}
 	return 0644
@@ -67,6 +67,5 @@ func gitPlatformEnvironment() []string {
 
 // isMachineError reports a failure of this machine rather than of what it read.
 func isMachineError(err error) bool {
-	return errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL) ||
-		errors.Is(err, windows.ERROR_NOT_ENOUGH_MEMORY) || errors.Is(err, windows.ERROR_TOO_MANY_OPEN_FILES)
+	return errors.Is(err, windows.ERROR_TOO_MANY_OPEN_FILES)
 }

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -85,6 +86,8 @@ type placementFixture struct {
 	onStop func()
 	// stopErr, when set, fails every Stop before it reaches the visit.
 	stopErr error
+	// leavesOut is what LeavesOut reports.
+	leavesOut *workspace.Omissions
 	// dialog is what OpenDialog reports.
 	dialog string
 	// refuse, when set, refuses every Prepare with it, as an executor whose
@@ -168,6 +171,9 @@ func (p *placementFixture) Inspect(_ context.Context, l session.Launch) (session
 	return session.Observation{Launch: l, State: session.PlacementAbsent}, nil
 }
 
+func (p *placementFixture) LeavesOut(context.Context, session.Launch, session.Incarnation) (*workspace.Omissions, error) {
+	return p.leavesOut, nil
+}
 func (p *placementFixture) OpenDialog(context.Context, session.Launch, session.Incarnation) (string, error) {
 	return p.dialog, nil
 }

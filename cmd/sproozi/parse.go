@@ -66,6 +66,7 @@ type options struct {
 	leaveRunning     bool
 	checkProvider    bool
 	yes              bool
+	anyway           bool
 	// confirmed is the verdict on a damaged session that the person confirmed rm for.
 	confirmed          string
 	detach, cluster    bool
@@ -150,7 +151,7 @@ func parse(args []string) (options, error) {
 	q.noService, q.json, q.leaveRunning = boolean("no-service"), boolean("json"), boolean("leave-running")
 	q.checkProvider, q.detach = boolean("check-provider"), boolean("detach")
 	q.remote, q.off = boolean("remote"), boolean("off")
-	q.allowClipboard, q.yes = boolean("allow-clipboard"), boolean(yesFlag)
+	q.allowClipboard, q.yes, q.anyway = boolean("allow-clipboard"), boolean(yesFlag), boolean(anywayFlag)
 	q.cluster = boolean("cluster") || q.context != "" || q.namespace != ""
 	if err = q.takePositionals(positionals); err != nil {
 		return options{}, err

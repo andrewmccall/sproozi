@@ -25,6 +25,9 @@ type Chats struct {
 	// Continues reads, from a conversation's first row, the part or conversation
 	// whose file it goes on from. Nil when each holds all of its own rows.
 	Continues func(row []byte) string
+	// Others reports, from its first row, a conversation that no person opened, such as
+	// a subagent's. Nil when the files' names already tell.
+	Others func(row []byte) bool
 	// Prompt reads what the person asked from a row that holds a prompt of theirs,
 	// and nothing from any other.
 	Prompt func(row []byte) string
@@ -67,6 +70,7 @@ var codexChats = Chats{
 			`(?:_(?P<part>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?\.jsonl`,
 		`session_index\.jsonl`),
 	Continues: func(row []byte) string { return codexMetaOf(row).Base.ThreadID },
+	Others:    func(row []byte) bool { m := codexMetaOf(row); return m.ID != "" && m.kind() != CodexPerson },
 	Prompt:    codexPrompt,
 }
 
@@ -133,6 +137,16 @@ var copilotChats = Chats{
 
 // maxChatPath bounds the path of a file, which the agent chooses in part.
 const maxChatPath = 1024
+
+// LongChat reports the conversation that the file at path would belong to if its path
+// were not longer than one may be.
+func (c Chats) LongChat(path string) (string, bool) {
+	if len(path) <= maxChatPath {
+		return "", false
+	}
+	chat, _, ok := c.Chat(strings.TrimRight(strings.ToValidUTF8(path[:maxChatPath], ""), "/"))
+	return chat, ok
+}
 
 // Chat reports the conversation that the file at path belongs to, and the file's
 // own ID, or that no file of a conversation has that path.

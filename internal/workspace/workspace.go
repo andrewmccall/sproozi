@@ -10,13 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/boundedio"
 )
@@ -79,6 +80,8 @@ func (g gitRunner) stream(ctx context.Context, root string, in io.Reader, out io
 	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
 	cmd.Dir = root
 	cmd.Env = append(gitPlatformEnvironment(), "PATH="+os.Getenv("PATH"), "HOME="+g.home, "XDG_CONFIG_HOME="+g.home, "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_AUTHOR_NAME=Sproozi", "GIT_AUTHOR_EMAIL=checkpoint@invalid", "GIT_COMMITTER_NAME=Sproozi", "GIT_COMMITTER_EMAIL=checkpoint@invalid")
+	// A process that Git left behind must not hold its output open.
+	cmd.WaitDelay = 5 * time.Second
 	stderr := &boundedio.Buffer{Max: 4096, Truncate: true}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, stderr
 	if err := cmd.Run(); err != nil {
@@ -226,9 +229,18 @@ func splitZero(b []byte) []string {
 	return strings.Split(s, "\x00")
 }
 
+const (
+	// maxMetadata is what is copied of it, which must fit in the checkpoint helper's
+	// temporary directory. The objects stay where they are.
+	maxMetadata = 12 << 20
+	// maxMetadataEntries is far more than the loose objects that Git leaves before it
+	// packs them.
+	maxMetadataEntries = 200000
+)
+
 // copyMetadata copies what Git needs of root's metadata to read the objects where
 // they are.
-func copyMetadata(root, repo string) error {
+func copyMetadata(ctx context.Context, root, repo string) error {
 	gitRoot := filepath.Join(root, ".git")
 	for _, name := range []string{"shallow", "commondir", "objects/info/alternates", "objects/info/http-alternates"} {
 		if _, err := os.Lstat(filepath.Join(gitRoot, name)); err == nil {
@@ -237,8 +249,8 @@ func copyMetadata(root, repo string) error {
 			return err
 		}
 	}
-	count := 0
-	for _, name := range []string{"objects", "refs", headRef, "index", "packed-refs"} {
+	count, room := 0, int64(maxMetadata)
+	for _, name := range []string{"objects", "refs", headRef, "packed-refs", "index"} {
 		src := filepath.Join(gitRoot, name)
 		if _, err := os.Lstat(src); os.IsNotExist(err) {
 			continue
@@ -252,14 +264,18 @@ func copyMetadata(root, repo string) error {
 			if strings.HasSuffix(d.Name(), ".promisor") {
 				return errors.New("workspace: partial repositories unsupported")
 			}
-			if count++; count > maxEntries {
+			if err = ctx.Err(); err != nil {
+				return err
+			}
+			if count++; count > maxMetadataEntries {
 				return errors.New("workspace: too many Git metadata entries")
 			}
 			rel, err := filepath.Rel(gitRoot, p)
 			if err != nil {
 				return err
 			}
-			if info, err := sourceEntry(root, filepath.Join(".git", rel)); err != nil || info == nil {
+			info, err := sourceEntry(root, filepath.Join(".git", rel))
+			if err != nil || info == nil {
 				return fmt.Errorf("workspace: selected Git metadata unavailable: %w", err)
 			}
 			dst := filepath.Join(repo, ".git", rel)
@@ -269,6 +285,12 @@ func copyMetadata(root, repo string) error {
 			if name == "objects" {
 				return nil
 			}
+			// The index is last, so that one which is too large costs no more than what
+			// was staged.
+			if info.Size() > room {
+				return fmt.Errorf("workspace: Git's %s is too large: %s", name, mebibytes(info.Size()))
+			}
+			room -= info.Size()
 			from, err := os.Open(p)
 			if err != nil {
 				return err
@@ -278,7 +300,7 @@ func copyMetadata(root, repo string) error {
 			if err != nil {
 				return err
 			}
-			_, err = io.Copy(to, from)
+			_, err = io.Copy(to, io.LimitReader(from, info.Size()))
 			return errors.Join(err, to.Close())
 		}); err != nil {
 			return err
@@ -291,19 +313,34 @@ func copyMetadata(root, repo string) error {
 	return err
 }
 
-func checkTree(ctx context.Context, g gitRunner, repo, tree string) error {
+// checkTree checks the paths and kinds of a tree that Git will write out. Of a person's
+// own repository (own) every one must be a file that each platform can hold, as a
+// session's agent works with all of them. What an agent committed is kept as it is:
+// nothing but the files that fileRules accept is ever written out, and Git itself
+// refuses, here and wherever it is restored, a path that could reach its own directory
+// (read-tree, and fsck in checkRepository).
+func checkTree(ctx context.Context, g gitRunner, repo, tree string, own bool) error {
 	out, err := g.run(ctx, repo, "ls-tree", "-rz", tree)
 	if err != nil {
 		return err
 	}
 	seen := map[string]string{}
 	for _, item := range splitZero(out) {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
 		parts := strings.SplitN(item, "\t", 2)
 		if len(parts) != 2 {
 			return errors.New("workspace: invalid tree")
 		}
 		fields := strings.Fields(parts[0])
-		if len(fields) != 3 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") || !validPath(parts[1]) {
+		if len(fields) != 3 || !slices.Contains([]string{modeFile, modeExecutable, modeLink, modeModule}, fields[0]) || !fs.ValidPath(parts[1]) {
+			return errors.New("workspace: unsupported tree path or mode")
+		}
+		if !own {
+			continue
+		}
+		if fields[0] != modeFile && fields[0] != modeExecutable || !validPath(parts[1]) {
 			return errors.New("workspace: unsupported tree path or mode")
 		}
 		if err = recordPortablePath(seen, parts[1]); err != nil {
@@ -312,6 +349,15 @@ func checkTree(ctx context.Context, g gitRunner, repo, tree string) error {
 	}
 	return nil
 }
+
+// The kinds of entry that a tree can have, as Git writes them.
+const (
+	modeFile       = "100644"
+	modeExecutable = "100755"
+	modeLink       = "120000"
+	modeModule     = "160000"
+)
+
 func checkIndexLayout(run func(...string) ([]byte, error)) error {
 	conflict, err := run("ls-files", "--unmerged", "-z")
 	if err != nil {
@@ -337,9 +383,10 @@ func checkIndexLayout(run func(...string) ([]byte, error)) error {
 
 // selectWorkingFiles lists the files a capture takes from the working tree, by
 // path, as they are now. It fails on an entry that it refuses, or, when omitted is
-// not nil, leaves it out and records it there.
-func selectWorkingFiles(run func(...string) ([]byte, error), root string, selectedIgnored []string,
-	omitted *Omissions) ([]workingFile, error) {
+// not nil, leaves it out and records it there, also one of more than room bytes or one
+// that it has no time for.
+func selectWorkingFiles(ctx context.Context, run func(...string) ([]byte, error), root string, selectedIgnored []string,
+	omitted *Omissions, room int64) ([]workingFile, error) {
 	names, err := run("ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, err
@@ -389,28 +436,38 @@ func selectWorkingFiles(run func(...string) ([]byte, error), root string, select
 		selected[name] = true
 	}
 	ordered := make([]string, 0, len(selected))
-	if len(selected) > maxEntries {
-		return nil, errors.New("workspace: too many selected entries")
-	}
 	for name := range selected {
 		ordered = append(ordered, name)
 	}
 	slices.Sort(ordered)
-	// The index's paths are portable (checkTree), so of an untracked path
-	// and an index path that alias each other, the untracked one is refused.
-	aliases := map[string]string{}
-	for name := range indexModes {
-		if err = recordPortablePath(aliases, name); err != nil {
-			return nil, err
+	// A person's own workspace can't have two paths that differ only in case.
+	var aliases map[string]string
+	var changed map[string]bool
+	if omitted == nil {
+		aliases = map[string]string{}
+		for name := range indexModes {
+			if err = recordPortablePath(aliases, name); err != nil {
+				return nil, err
+			}
 		}
+	} else if changed, err = changedLinks(run, indexModes); err != nil {
+		return nil, err
 	}
-	files := make([]workingFile, 0, len(ordered))
+	files, rules := make([]workingFile, 0, min(len(ordered), maxEntries)), newFileRules()
 	for _, name := range ordered {
 		var info os.FileInfo
-		if lost[name] {
+		switch {
+		case ctx.Err() != nil && omitted == nil:
+			return nil, ctx.Err()
+		case ctx.Err() != nil:
+			err = &refusal{name, reasonNoTime}
+		case lost[name]:
 			err = &refusal{name, reasonSelection}
-		} else {
+		default:
 			info, err = workingEntry(root, name, aliases, indexModes)
+			if r, ok := errors.AsType[*refusal](err); ok && r.reason == reasonLink && indexModes[name] == modeLink && !changed[name] {
+				r.reason = reasonLinkKept
+			}
 		}
 		if err = omitted.leaveOut(err); err != nil {
 			return nil, err
@@ -418,35 +475,42 @@ func selectWorkingFiles(run func(...string) ([]byte, error), root string, select
 		if info == nil {
 			continue
 		}
-		indexMode, tracked := indexModes[name]
-		files = append(files, workingFile{Path: name, Size: info.Size(),
-			Mode: capturedFileMode(info, indexMode, tracked), written: info.ModTime()})
+		f := workingFile{Path: name, Size: info.Size(), Mode: capturedFileMode(info, indexModes[name] == modeExecutable), written: info.ModTime()}
+		if err = rules.accept(f, room); err == nil {
+			files = append(files, f)
+		} else if err = omitted.leaveOut(err); err != nil {
+			return nil, err
+		}
 	}
 	return files, nil
 }
 
 // workingEntry checks one name Git listed for capture. It is nil, with no
 // error, for a tracked file deleted from the working tree. An accepted
-// untracked name is recorded in aliases. Git lists an untracked nested
+// untracked name is recorded in aliases, unless that is nil. Git lists an untracked nested
 // repository as its directory with a trailing slash.
-func workingEntry(root, name string, aliases map[string]string, indexModes map[string]int64) (os.FileInfo, error) {
+func workingEntry(root, name string, aliases, indexModes map[string]string) (os.FileInfo, error) {
 	if directory, ok := strings.CutSuffix(name, "/"); ok && validPath(directory) {
 		if _, err := sourceEntry(root, directory); err != nil {
 			return nil, err
 		}
 		return nil, &refusal{directory, reasonSpecial}
 	}
-	if !validPath(name) {
-		return nil, &refusal{name, reasonName}
-	}
 	info, err := sourceEntry(root, name)
+	if err == nil && info != nil && !validPath(name) {
+		err = &refusal{name, reasonName}
+	}
 	if err != nil || info == nil {
 		return nil, err
+	}
+	if info.IsDir() && indexModes[name] == modeModule {
+		// A submodule that was never checked out is an empty directory.
+		return nil, nil
 	}
 	if !info.Mode().IsRegular() {
 		return nil, &refusal{name, reasonSpecial}
 	}
-	if _, tracked := indexModes[name]; !tracked {
+	if _, tracked := indexModes[name]; !tracked && aliases != nil {
 		if err = recordPortablePath(aliases, name); err != nil {
 			return nil, &refusal{name, reasonAlias}
 		}
@@ -454,23 +518,38 @@ func workingEntry(root, name string, aliases map[string]string, indexModes map[s
 	return info, nil
 }
 
-func capturedIndexModes(run func(...string) ([]byte, error)) (map[string]int64, error) {
+// changedLinks are the links whose target is not the one that the index holds.
+func changedLinks(run func(...string) ([]byte, error), indexModes map[string]string) (map[string]bool, error) {
+	var links []string
+	for name, mode := range indexModes {
+		if mode == modeLink && len(links) < maxOmittedListed*50 {
+			links = append(links, name)
+		}
+	}
+	if len(links) == 0 {
+		return nil, nil
+	}
+	out, err := run(append([]string{"--literal-pathspecs", "diff-files", "--name-only", "--ignore-submodules=all", "-z", "--"}, links...)...)
+	changed := map[string]bool{}
+	for _, name := range splitZero(out) {
+		changed[name] = true
+	}
+	return changed, err
+}
+
+func capturedIndexModes(run func(...string) ([]byte, error)) (map[string]string, error) {
 	out, err := run("ls-files", "--stage", "-z")
 	if err != nil {
 		return nil, err
 	}
-	modes := make(map[string]int64)
+	modes := make(map[string]string)
 	for _, item := range splitZero(out) {
 		meta, name, ok := strings.Cut(item, "\t")
 		fields := strings.Fields(meta)
-		if !ok || len(fields) != 3 || fields[2] != "0" || (fields[0] != "100644" && fields[0] != "100755") {
+		if !ok || len(fields) != 3 || fields[2] != "0" {
 			return nil, errors.New("workspace: unsupported index path or mode")
 		}
-		mode, parseErr := strconv.ParseInt(fields[0], 8, 64)
-		if parseErr != nil {
-			return nil, errors.New("workspace: invalid index mode")
-		}
-		modes[name] = mode
+		modes[name] = fields[0]
 	}
 	return modes, nil
 }

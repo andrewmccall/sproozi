@@ -21,6 +21,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -393,6 +394,11 @@ func (f *fakeDocker) helperCommand(ctx context.Context, c *fakeContainer, args [
 		}
 		return json.Marshal(checkpoint.Acknowledgement{Harness: harness.NativeKind(args[2]), ThreadID: meta.ThreadID,
 			SHA256: fmt.Sprintf("%x", sha256.Sum256(input))})
+	case checkpoint.CheckCommand:
+		if f.dialog == "" {
+			return json.Marshal(workspace.Omissions{})
+		}
+		return json.Marshal(workspace.Omissions{Count: 1, Listed: []workspace.Omission{{Path: ".git", Reason: "an unfinished merge"}}})
 	case checkpoint.CaptureCommand, olderCapture:
 		switch {
 		case f.helper != nil:
@@ -1030,6 +1036,9 @@ func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
 		t.Helper()
 		if waiting, err := p.OpenDialog(t.Context(), l, inc); err != nil || waiting != want {
 			t.Fatalf("open dialog: %q %v, want %q", waiting, err, want)
+		}
+		if omitted, err := p.LeavesOut(t.Context(), l, inc); err != nil || (omitted != nil) != (want != "") {
+			t.Fatalf("leaves out %+v, %v", omitted, err)
 		}
 	}
 	asks("")

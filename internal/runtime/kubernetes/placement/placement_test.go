@@ -30,6 +30,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -353,6 +354,11 @@ func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, ar
 		}
 		return true, json.NewEncoder(output).Encode(checkpoint.Acknowledgement{Harness: harness.NativeKind(args[3]),
 			ThreadID: meta.ThreadID, SHA256: meta.SHA256})
+	case checkpoint.CheckCommand:
+		if e.dialog == "" {
+			return true, json.NewEncoder(output).Encode(workspace.Omissions{})
+		}
+		return true, json.NewEncoder(output).Encode(workspace.Omissions{Count: 1, Listed: []workspace.Omission{{Path: ".git", Reason: "an unfinished merge"}}})
 	case checkpoint.CaptureCommand, olderCapture:
 		e.captureArgs = append([]string(nil), args...)
 		e.captures++
@@ -366,7 +372,7 @@ func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, ar
 			e.captureFailures--
 			err = errors.New("capture helper failed")
 		case e.captureInvalid:
-			data = []byte(`{"version":2,"harness":"codex"}`)
+			err = exitStatus(checkpoint.ExitStateRefused)
 		case e.captureExit != 0:
 			err = exitStatus(e.captureExit)
 		}
@@ -561,12 +567,12 @@ func TestStopOfAResumedVisitKeepsTheConversationItMovedTo(t *testing.T) {
 			e.data, e.meta = buildFixtureArtifactKind(t, harness.NativeCodex, "moved", thread)
 			stopped, err := p.Stop(t.Context(), l, i)
 			if thread != moved {
-				// The session goes on with the conversation the visit started from, and is told.
-				if err != nil || stopped.CheckpointDigest == e.meta.SHA256 || stopped.ThreadID != l.ThreadID ||
-					stopped.Exit == nil || stopped.Exit.Lost == "" {
-					t.Fatalf("a checkpoint of another conversation was taken for it: thread %s exit %+v: %v", stopped.ThreadID, stopped.Exit, err)
+				// The visit's work is still in its Pod, and a repeated stop saves it.
+				if err == nil {
+					t.Fatalf("a checkpoint of another conversation was taken for it: thread %s exit %+v", stopped.ThreadID, stopped.Exit)
 				}
-				return
+				e.data, e.meta = buildFixtureArtifactKind(t, harness.NativeCodex, "moved", moved)
+				stopped, err = p.Stop(t.Context(), l, i)
 			}
 			if err != nil || stopped.ThreadID != moved || stopped.CheckpointDigest != e.meta.SHA256 ||
 				!session.SameLaunch(stopped.Launch, l) {

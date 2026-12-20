@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/strictjson"
@@ -30,37 +34,76 @@ func parseManifest(data []byte) (stored, error) {
 		return m, fmt.Errorf("workspace: manifest: %w", err)
 	}
 	if m.Version != storedVersion || (m.Format != sha1Format && m.Format != sha256Format) || !oid(m.Head, m.Format) ||
-		!oid(m.Index, m.Format) || m.Pack <= 0 || len(m.Exclude) > maxExclude || len(m.Refs) > maxRefs || len(m.Files) > maxEntries {
+		!oid(m.Index, m.Format) || m.Pack <= 0 || len(m.Exclude) > maxExclude {
 		return m, errors.New("workspace: invalid manifest")
 	}
-	branch := m.Branch == ""
-	for _, ref := range m.Refs {
-		if !oid(ref.ID, m.Format) || !strings.HasPrefix(ref.Name, "refs/") || strings.ContainsFunc(ref.Name, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-			return m, errors.New("workspace: invalid Git reference")
-		}
-		branch = branch || ref.Name == m.Branch && ref.ID == m.Head && strings.HasPrefix(m.Branch, "refs/heads/")
+	if err := m.checkRefs(); err != nil {
+		return m, err
 	}
-	if !branch {
-		return m, errors.New("workspace: HEAD branch identity mismatch")
-	}
-	seen, aliases := map[string]bool{}, map[string]string{}
+	rules := newFileRules()
 	for _, f := range m.Files {
-		if !validPath(f.Path) || seen[f.Path] || f.Size < 0 || f.Mode < 0 || f.Mode > 0o777 {
-			return m, errors.New("workspace: invalid file descriptor")
-		}
-		if err := recordPortablePath(aliases, f.Path); err != nil {
+		if err := rules.accept(f, math.MaxInt64); err != nil {
 			return m, err
-		}
-		seen[f.Path] = true
-	}
-	for name := range seen {
-		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
-			if seen[parent] {
-				return m, errors.New("workspace: file/directory collision")
-			}
 		}
 	}
 	return m, nil
+}
+
+// checkRefs checks the references and that HEAD's branch is one of them.
+func (m stored) checkRefs() error {
+	names, branch := 0, m.Branch == ""
+	for _, ref := range m.Refs {
+		if !oid(ref.ID, m.Format) || !strings.HasPrefix(ref.Name, "refs/") || strings.ContainsFunc(ref.Name, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+			return errors.New("workspace: invalid Git reference")
+		}
+		names += len(ref.Name)
+		branch = branch || ref.Name == m.Branch && ref.ID == m.Head && strings.HasPrefix(m.Branch, "refs/heads/")
+	}
+	if !branch {
+		return errors.New("workspace: HEAD branch identity mismatch")
+	}
+	if len(m.Refs) > maxRefs || names > maxListing/8 {
+		return errors.New("workspace: too many Git references")
+	}
+	return nil
+}
+
+// fileRules decide which files a stored workspace holds. A capture asks them before
+// it takes a file, and a restore before it writes one, so that a capture never
+// writes what a restore refuses.
+type fileRules struct {
+	seen, parents map[string]bool
+	// listed is how much of the manifest the paths take at most.
+	listed int
+}
+
+func newFileRules() *fileRules {
+	return &fileRules{seen: map[string]bool{}, parents: map[string]bool{}}
+}
+
+// accept takes f, of at most room bytes, or says as a *refusal why it can't.
+func (r *fileRules) accept(f workingFile, room int64) error {
+	switch {
+	case !validPath(f.Path) || f.Size < 0 || f.Mode < 0 || f.Mode > 0o777:
+		return &refusal{f.Path, reasonName}
+	case f.Size > room:
+		return &refusal{f.Path, reasonTooLarge + ", " + mebibytes(f.Size)}
+	case len(r.seen) == maxEntries || r.listed+len(f.Path) > maxListing/16:
+		return &refusal{f.Path, reasonTooMany}
+	case r.seen[f.Path] || r.parents[f.Path]:
+		return &refusal{f.Path, reasonAlias}
+	}
+	for parent := path.Dir(f.Path); parent != "."; parent = path.Dir(parent) {
+		if r.seen[parent] {
+			return &refusal{f.Path, reasonAlias}
+		}
+	}
+	for parent := path.Dir(f.Path); parent != "." && !r.parents[parent]; parent = path.Dir(parent) {
+		r.parents[parent] = true
+	}
+	r.seen[f.Path] = true
+	r.listed += len(f.Path)
+	return nil
 }
 
 // next reads the next part, which must have that name and, unless it is
@@ -172,6 +215,13 @@ func Publish(ctx context.Context, source Source, target string, maxBytes int64) 
 	return m.metadata(), os.Rename(repo, target)
 }
 
+// caseSuffix and a number follow the first part of a path that differs only in case from
+// one that is there already.
+const (
+	caseSuffix = ".case"
+	maxCase    = 100
+)
+
 func restoreDestination(target string) (string, string, error) {
 	target, err := filepath.Abs(target)
 	if err != nil {
@@ -197,12 +247,25 @@ func restoreDestination(target string) (string, string, error) {
 	return canonical, filepath.Join(canonical, filepath.Base(target)), nil
 }
 
+// create writes f, which is the first of that path. Where names that differ only in case
+// are the same one, as on macOS and Windows, a later one goes below a directory, or is
+// a file, with caseSuffix, so that neither is lost.
 func (f workingFile) create(repo string, body io.Reader) error {
-	name := filepath.Join(repo, filepath.FromSlash(f.Path))
-	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-		return err
+	var name string
+	var file *os.File
+	var err error
+	top, rest, _ := strings.Cut(f.Path, "/")
+	for i, suffix := 1, ""; i <= maxCase; i++ {
+		name = filepath.Join(repo, top+suffix, filepath.FromSlash(rest))
+		if err = os.MkdirAll(filepath.Dir(name), 0o700); err == nil {
+			file, err = os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(f.Mode)|0o200)
+		}
+		// The name is taken, or a file is where a directory has to be.
+		if !errors.Is(err, fs.ErrExist) && !errors.Is(err, syscall.ENOTDIR) {
+			break
+		}
+		suffix = caseSuffix + strconv.Itoa(i+1)
 	}
-	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(f.Mode)|0o200)
 	if err != nil {
 		return err
 	}
@@ -225,7 +288,7 @@ func publishGit(ctx context.Context, g gitRunner, repo string, m stored, maxByte
 		tips.WriteString(ref.ID + "\n")
 		updates.WriteString("create " + ref.Name + " " + ref.ID + "\n")
 	}
-	if _, err := checkRepository(ctx, g, repo, m, []byte(tips.String()), maxBytes); err != nil {
+	if _, err := checkRepository(ctx, g, repo, m, []byte(tips.String()), maxBytes, false); err != nil {
 		return err
 	}
 	if err := g.stream(ctx, repo, strings.NewReader(updates.String()), io.Discard, "update-ref", "--stdin"); err != nil {

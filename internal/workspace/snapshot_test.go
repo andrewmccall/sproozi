@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -205,7 +206,7 @@ func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
 		commits bool
 	}{
 		"as it was": {change: func(*testing.T, string) {}, commits: true},
-		"unfinished merge": {path: ".git/index", reason: reasonIndex, commits: true, change: func(t *testing.T, root string) {
+		"unfinished merge": {path: ".git", reason: reasonUnfinished, commits: true, change: func(t *testing.T, root string) {
 			fixtureGit(t, root, "checkout", "--quiet", "-f", "-b", "theirs")
 			for _, text := range []string{"theirs", "ours"} {
 				mustWrite(t, filepath.Join(root, "merged.txt"), text)
@@ -227,6 +228,73 @@ func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
 			id := strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD^{tree}"))
 			if err := os.Remove(filepath.Join(root, ".git", "objects", id[:2], id[2:])); err != nil {
 				t.Fatal(err)
+			}
+		}},
+		"branch without a commit": {path: ".git", reason: "its branch has no commit", change: func(t *testing.T, root string) {
+			fixtureGit(t, root, "checkout", "--quiet", "--orphan", "new")
+		}},
+		"committed link": {path: "link", reason: reasonLinkKept, commits: true, change: func(t *testing.T, root string) {
+			if err := os.Symlink("note.txt", filepath.Join(root, "link")); err != nil {
+				t.Skip(err)
+			}
+			fixtureGit(t, root, "add", "link")
+			fixtureGit(t, root, "commit", "--quiet", "-m", "link")
+		}},
+		"committed link that changed": {path: "link", reason: reasonLink, commits: true, change: func(t *testing.T, root string) {
+			link := filepath.Join(root, "link")
+			if err := os.Symlink("note.txt", link); err != nil {
+				t.Skip(err)
+			}
+			fixtureGit(t, root, "add", "link")
+			fixtureGit(t, root, "commit", "--quiet", "-m", "link")
+			if err := errors.Join(os.Remove(link), os.Symlink("elsewhere", link)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"committed names that differ in case": {commits: true, change: func(t *testing.T, root string) {
+			blob := strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD:note.txt"))
+			for _, name := range []string{"NOTE.TXT", "aux.c"} {
+				fixtureGit(t, root, "update-index", "--add", "--cacheinfo", "100644,"+blob+","+name)
+			}
+			fixtureGit(t, root, "commit", "--quiet", "-m", "case")
+		}},
+		"rebase that stopped": {path: ".git", reason: reasonUnfinished, commits: true, change: func(t *testing.T, root string) {
+			fixtureGit(t, root, "checkout", "--quiet", "-f", "--detach")
+			if err := os.Mkdir(filepath.Join(root, ".git", "rebase-merge"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"stashes": {path: ".git/logs/refs/stash", reason: reasonStash, commits: true, change: func(t *testing.T, root string) {
+			for range 2 {
+				mustWrite(t, filepath.Join(root, "note.txt"), time.Now().String())
+				fixtureGit(t, root, "stash", "push", "--quiet")
+			}
+		}},
+		"path that Git refuses": {path: ".git/index", reason: reasonIndex, commits: true, change: func(t *testing.T, root string) {
+			blob := strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD:note.txt"))
+			fixtureGit(t, root, "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", "100644,"+blob+",GIT~1/config")
+		}},
+		"submodule": {commits: true, change: func(t *testing.T, root string) {
+			fixtureGit(t, root, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("1", 40)+",module")
+			fixtureGit(t, root, "commit", "--quiet", "-m", "module")
+		}},
+		"damaged HEAD": {path: ".git", reason: "", change: func(t *testing.T, root string) {
+			mustWrite(t, filepath.Join(root, ".git", "HEAD"), "damaged")
+		}},
+		"assume unchanged": {path: ".git/index", reason: reasonIndex, commits: true, change: func(t *testing.T, root string) {
+			fixtureGit(t, root, "update-index", "--assume-unchanged", "note.txt")
+		}},
+		"commit with a bad date": {path: ".git", reason: "damaged", change: func(t *testing.T, root string) {
+			commit := "tree " + strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD^{tree}")) +
+				"\nauthor a <a@invalid> bad +0000\ncommitter a <a@invalid> bad +0000\n\nx\n"
+			file := filepath.Join(testutil.PrivateDir(t), "commit")
+			mustWrite(t, file, commit)
+			id := strings.TrimSpace(fixtureGit(t, root, "hash-object", "-t", "commit", "--literally", "-w", file))
+			mustWrite(t, filepath.Join(root, ".git", "refs", "heads", strings.TrimSpace(fixtureGit(t, root, "branch", "--show-current"))), id+"\n")
+		}},
+		"sparse HEAD": {path: ".git", reason: "", change: func(t *testing.T, root string) {
+			if err := os.Truncate(filepath.Join(root, ".git", "HEAD"), 1<<40); err != nil {
+				t.Skip(err)
 			}
 		}},
 		"no repository": {path: ".git", reason: "there is none", change: func(t *testing.T, root string) {
@@ -283,11 +351,7 @@ func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
 func TestAStoppedVisitsHistoryHasATimeLimit(t *testing.T) {
 	t.Parallel()
 	root := newFixture(t)
-	s := &Snapshot{root: root, scratch: testutil.PrivateDir(t), share: time.Nanosecond}
-	s.git = gitRunner{home: s.scratch, limit: maxListing}
-	if err := s.stoppedGit(t.Context(), testLimit); err != nil {
-		t.Fatal(err)
-	}
+	s := prepared(t, root, Selection{Stopped: true, WithoutHistory: true})
 	if got := s.Omitted().Listed; len(got) != 1 || !strings.Contains(got[0].Reason, "too long") {
 		t.Errorf("left out %+v", got)
 	}
@@ -339,7 +403,6 @@ func TestPublishRefusesWhatCaptureNeverWrites(t *testing.T) {
 		"file as directory":  replace(`"path":"note.txt"`, `"path":"loose/runner/x"`),
 		"a device's name":    replace(`"path":"note.txt"`, `"path":"CON.txt"`),
 		"a name with a dot":  replace(`"path":"note.txt"`, `"path":"invalid."`),
-		"a name's alias":     replace(`"path":"note.txt"`, `"path":"NEW.txt"`),
 		"a key repeated":     replace(`"version":2`, `"version":2,"Head":"x"`),
 		"a setuid file":      replace(`"mode":420`, `"mode":2541`),
 		"unknown field":      replace(`"version":2`, `"version":2,"hooks":"x"`),
@@ -400,5 +463,42 @@ func TestSnapshotsMadeFromAnother(t *testing.T) {
 	}
 	if left, err := os.ReadDir(scratch); err != nil || len(left) != 0 {
 		t.Errorf("scratch holds %v, %v", left, err)
+	}
+}
+
+// A visit whose workspace is gone can still be saved, with nothing in it.
+func TestAStoppedVisitWithoutAWorkspaceIsSaved(t *testing.T) {
+	t.Parallel()
+	s := prepared(t, filepath.Join(testutil.PrivateDir(t), "gone"), Selection{Stopped: true})
+	if got := s.Omitted().Listed; len(got) != 1 || got[0].Reason != reasonNoFiles {
+		t.Errorf("left out %+v", got)
+	}
+	published(t, partsOf(t, s))
+}
+
+// Files whose names differ only in case are both restored, also where one name can't be
+// both.
+func TestNamesThatDifferInCaseAreBothRestored(t *testing.T) {
+	t.Parallel()
+	repo := testutil.PrivateDir(t)
+	for _, name := range []string{"README.md", "readme.md", "Readme.md", "Dir/a", "dir/A", "dir/b", "File", "file/below"} {
+		if err := (workingFile{Path: name, Mode: 0o600}).create(repo, strings.NewReader(name)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	var got []string
+	if err := filepath.WalkDir(repo, func(name string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			var data []byte
+			data, err = os.ReadFile(name)
+			got = append(got, string(data))
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if want := []string{"Dir/a", "File", "README.md", "Readme.md", "dir/A", "dir/b", "file/below", "readme.md"}; !slices.Equal(got, want) {
+		t.Errorf("restored %q", got)
 	}
 }

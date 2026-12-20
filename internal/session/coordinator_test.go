@@ -20,6 +20,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -377,6 +378,47 @@ func TestAnOpenDialogRefusesAStopBeforeItBegins(t *testing.T) {
 	}
 }
 
+// A person's stop that would leave out part of the workspace is refused before anything
+// is recorded, unless they take it or it can't be told. Every other end goes on.
+func TestAStopThatWouldLeaveSomethingOutIsRefusedBeforeItBegins(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(*Coordinator, *fakePlacement, context.Context, string, string) (Record, error){
+		"repaired": func(c *Coordinator, p *fakePlacement, ctx context.Context, id, op string) (Record, error) {
+			p.leavesOut = nil
+			return c.FinalizeWhole(ctx, id, op)
+		},
+		"can't be told": func(c *Coordinator, p *fakePlacement, ctx context.Context, id, op string) (Record, error) {
+			p.dialogErr = errors.New("no answer")
+			return c.FinalizeWhole(ctx, id, op)
+		},
+		"anyway": func(c *Coordinator, _ *fakePlacement, ctx context.Context, id, op string) (Record, error) {
+			return c.Finalize(ctx, id, op)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, _, _, remote, start := setup(t)
+			id, op := start.Source.ExecutionID, uuid.NewString()
+			before, err := c.Move(t.Context(), id, uuid.NewString(), testRemote)
+			if err != nil || before.Phase != PhaseActive {
+				t.Fatalf("active execution: %+v %v", before.Phase, err)
+			}
+			remote.leavesOut = &workspace.Omissions{Count: 12, Listed: []workspace.Omission{{Path: ".git", Reason: "an unfinished merge"}}}
+			_, err = c.FinalizeWhole(t.Context(), id, op)
+			if left, ok := errors.AsType[*LeavesOut](err); !ok || left.Omitted.Count != 12 || !errors.Is(err, harness.ErrNativeDialogOpen) ||
+				!strings.Contains(err.Error(), `".git": an unfinished merge`) || !strings.Contains(err.Error(), "and 11 more") {
+				t.Fatalf("stop that would leave something out: %v", err)
+			}
+			if after, err := c.Inspect(id); err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("the refused stop changed the session: %+v %v", after, err)
+			}
+			if r, err := end(c, remote, t.Context(), id, op); err != nil || r.Phase != PhaseIdle {
+				t.Fatalf("stop: %+v %v", r.Phase, err)
+			}
+		})
+	}
+}
+
 // A service that shuts down while it asks about a dialog records no stop: the
 // session runs on, and the next stop asks again.
 func TestAStopEndedWhileItAsksAboutADialogRecordsNothing(t *testing.T) {
@@ -435,6 +477,8 @@ type fakePlacement struct {
 	// dialog is what OpenDialog reports, unless dialogErr fails it.
 	dialog    string
 	dialogErr error
+	// leavesOut is what LeavesOut reports, which fails as dialogErr does.
+	leavesOut *workspace.Omissions
 	// asked, when set, runs when OpenDialog is asked.
 	asked  func()
 	data   []byte
@@ -550,6 +594,9 @@ func (p *fakePlacement) OpenDialog(context.Context, Launch, Incarnation) (string
 		p.asked()
 	}
 	return p.dialog, p.dialogErr
+}
+func (p *fakePlacement) LeavesOut(context.Context, Launch, Incarnation) (*workspace.Omissions, error) {
+	return p.leavesOut, p.dialogErr
 }
 func (p *fakePlacement) Inspect(_ context.Context, l Launch) (Observation, error) {
 	p.inspections++

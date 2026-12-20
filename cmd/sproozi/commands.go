@@ -131,7 +131,7 @@ var commands = []command{
 		flags: []string{"off", "cluster", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(false)},
 	{name: cmdStop, operands: "ID", group: groupSessions, session: true,
 		summary: "Stop a session after the agent's current turn and keep its work",
-		flags:   []string{"cluster", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
+		flags:   []string{anywayFlag, "cluster", "context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
 	{name: cmdResume, operands: "ID [-- AGENT ARGS]", group: groupSessions, session: true, harnessArgs: true,
 		summary: "Continue a stopped session where it left off",
 		about: "Continue a stopped session where it left off and connect your terminal to it (-d skips that).\n" +
@@ -247,6 +247,7 @@ var flagSpecs = map[string]flagSpec{
 	"repository":            {value: "NAME", help: "approved repository for a --cluster run"},
 	"project":               {value: "ID", help: "approved project for a --cluster run"},
 	"json":                  {help: "print JSON instead of text"},
+	anywayFlag:              {help: "stop also when the save would leave something out"},
 	yesFlag:                 {help: "delete without asking"},
 	"root":                  {value: "PATH", help: "installation directory (default: $SPROOZI_ROOT or ~/.sproozi)"},
 	"local":                 {help: "move it to this machine"},

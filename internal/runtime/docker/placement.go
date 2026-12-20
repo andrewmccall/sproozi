@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,8 +39,9 @@ const (
 )
 
 var (
-	_ session.Placement      = (*Placement)(nil)
-	_ session.DialogObserver = (*Placement)(nil)
+	_ session.Placement        = (*Placement)(nil)
+	_ session.DialogObserver   = (*Placement)(nil)
+	_ session.OmissionObserver = (*Placement)(nil)
 )
 var _ session.TerminalPlacement = (*Placement)(nil)
 var _ session.PreparationAborter = (*Placement)(nil)
@@ -454,6 +456,13 @@ func (p *Placement) verify(ctx context.Context, r placementRecord) error {
 			i = r.Helper
 		}
 		if err := p.engine.VerifyManaged(ctx, *i, p.spec(r, role)); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(stoppingOrLater, r.Phase) {
+		// The network is the agent's, and an agent that ended needs none. All three
+		// end together when the computer restarts.
+		if agent, err := p.engine.Observe(ctx, *r.Agent); err != nil || !agent.Running {
 			return err
 		}
 	}
@@ -987,25 +996,44 @@ func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Inca
 // OpenDialog asks the active visit's supervisor what only its person can end
 // and a stop would wait for. Like an attachment it holds no lock meanwhile.
 func (p *Placement) OpenDialog(ctx context.Context, l session.Launch, i session.Incarnation) (string, error) {
-	unlock, err := p.lockOperation(l)
-	if err != nil {
-		return "", err
-	}
-	r, err := p.bound(l, i)
-	if err == nil && (r.Phase != phaseActive || r.Agent == nil) {
-		unlock()
-		return "", nil
-	}
-	if err == nil {
-		err = p.verify(ctx, r)
-	}
-	unlock()
-	if err != nil {
+	r, err := p.atWork(ctx, l, i)
+	if err != nil || r == nil {
 		return "", err
 	}
 	return harness.NativeDialog(ctx, func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
 		return p.engine.NativeOperation(ctx, *r.Agent, op, nil)
 	}, l.Task == "")
+}
+
+// LeavesOut asks the active visit's helper what a save would leave out of its workspace.
+func (p *Placement) LeavesOut(ctx context.Context, l session.Launch, i session.Incarnation) (*workspace.Omissions, error) {
+	r, err := p.atWork(ctx, l, i)
+	if err != nil || r == nil || r.Helper == nil {
+		return nil, err
+	}
+	visit, err := checkpoint.OfVisit(l.Harness, "", l.Task, l.IncludeIgnored)
+	if err != nil {
+		return nil, err
+	}
+	return p.engine.helper(ctx, *r.Helper, 64<<10).LeavesOut(visit, p.config.MaxCheckpointBytes)
+}
+
+// atWork is the record of an active visit, or nil when it isn't active. It holds no
+// lock when it returns.
+func (p *Placement) atWork(ctx context.Context, l session.Launch, i session.Incarnation) (*placementRecord, error) {
+	unlock, err := p.lockOperation(l)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	r, err := p.bound(l, i)
+	if err == nil && (r.Phase != phaseActive || r.Agent == nil) {
+		return nil, nil
+	}
+	if err == nil {
+		err = p.verify(ctx, r)
+	}
+	return &r, err
 }
 
 func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i session.Incarnation) error {
@@ -1040,7 +1068,7 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 		if err != nil {
 			return err
 		}
-		// Only a turnless first visit quiesces without a bound thread.
+		// Only a visit with no conversation quiesces without a bound thread.
 		r.Turnless = thread == ""
 	} else if p.endedGracefully(ctx, *r, state) {
 		// A stop whose quiesce reply was lost, and whose own call did not
@@ -1065,7 +1093,7 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 func (p *Placement) recordExit(ctx context.Context, r *placementRecord, i session.Incarnation, state Observation) error {
 	report, ok := p.engine.ExitReport(ctx, *r.Agent)
 	if !ok {
-		report = harness.NativeExitReport{Code: state.ExitCode}
+		report = harness.NativeExitReport{Code: state.ExitCode, Open: harness.NativeOpenUnknown}
 	}
 	r.Exited = &session.Exit{Code: report.Code, Output: report.Output, Cause: report.Cause}
 	r.Open = report.Open
@@ -1165,7 +1193,7 @@ func (p *Placement) keep(ctx context.Context, r *placementRecord) error {
 // repeat of the stop decides again. Only a capture holds the conversation the visit
 // ended in; anything else has the one it started from.
 func (p *Placement) retainKept(r *placementRecord, k session.Kept, saved checkpoint.Saved) error {
-	r.Exited = r.Exited.Kept(r.Launch, k, r.Open, saved.Summary.Open)
+	r.Exited = r.Exited.Kept(r.Launch, k, r.Open, saved)
 	if k != session.KeptCapture && !r.fresh() {
 		r.Thread = ""
 	}
@@ -1199,6 +1227,7 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	if err != nil {
 		return err
 	}
+	visit.Newest = r.Open == harness.NativeOpenUnknown
 	saved, err := p.engine.CaptureCheckpoint(ctx, *r.Helper, visit.SavedBy(session.SaveBy(r.Launch.Deadline, r.Launch.Task)), p.config.MaxCheckpointBytes)
 	if err != nil {
 		return err

@@ -42,7 +42,7 @@ func TestEveryHarnessSavesAConversationHoweverItWasLeft(t *testing.T) {
 				}
 				var none *session.Exit
 				s.CheckGraceful(t, state, session.Stopped{Checkpoint: saved.Data, CheckpointDigest: saved.SHA256,
-					ThreadID: saved.ThreadID, Exit: none.Kept(session.Launch{}, session.KeptCapture, "", saved.Summary.Open)})
+					ThreadID: saved.ThreadID, Exit: none.Kept(session.Launch{}, session.KeptCapture, "", saved)})
 				visit.Proven = true
 				saved, err = helperOf(t, s).Capture(visit, limit)
 				if i == 0 {
@@ -94,7 +94,8 @@ func TestAFailedCaptureIsRepeatedOnlyWhenThatCanHelp(t *testing.T) {
 		saves, refuse bool
 	}{
 		"killed once":               {[]error{killed}, 2, true, false},
-		"killed twice":              {[]error{killed, killed}, 2, false, true},
+		"killed in every part":      {[]error{killed, killed, killed, killed, killed}, 6, true, false},
+		"killed every time":         {[]error{killed, killed, killed, killed, killed, killed}, 6, false, true},
 		"files that change":         {[]error{changed, changed, killed, changed}, 5, true, false},
 		"files that always change":  {many, 10, false, false},
 		"refused state":             {[]error{ended(checkpoint.ExitStateRefused)}, 1, false, true},
@@ -149,6 +150,11 @@ func TestAnEarlierHelper(t *testing.T) {
 					t.Fatal(err)
 				}
 				interrupted.CheckCheckpoint(t, saved.Data, "after", false)
+				// The saved file doesn't say so itself, and is the same one when read again.
+				again, err := checkpoint.Inspect(saved.Data, limit)
+				if err != nil || !saved.OnlyOpen || again.OnlyOpen || !saved.Metadata.Equal(again) {
+					t.Errorf("it saved %+v, and reads as %+v, %v", saved.Metadata, again, err)
+				}
 			} else if !errors.Is(err, checkpoint.ErrStateRefused) {
 				t.Errorf("saved: %v", err)
 			}

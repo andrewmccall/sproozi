@@ -39,6 +39,8 @@ const (
 	leftChanged    = "it changed while it was being saved"
 	leftDamaged    = "it is damaged"
 	leftGone       = "its file is gone"
+	leftLongName   = "its path is too long"
+	leftNoTime     = "there was no time left to save it"
 )
 
 // LeftOutFile is one chat file that a stop could not save. Everything but the
@@ -79,7 +81,7 @@ func unopened(thread string, files []chatFile, left *LeftOut) *LeftOutFile {
 	for _, f := range files {
 		if f.chat == thread && f.row() && !f.written.Before(newest) {
 			newest = f.written
-			kept.Path, kept.Bytes, kept.Reason = harness.Printable(f.path, 200), f.size, leftDamaged
+			kept.Path, kept.Bytes, kept.Reason = harness.Printable(f.path, maxPath), f.size, leftDamaged
 		}
 	}
 	return &kept
@@ -107,7 +109,7 @@ func (f chatFile) row() bool {
 func (l *LeftOut) add(f chatFile, reason string) {
 	l.Count++
 	if len(l.Listed) < maxLeftOut {
-		l.Listed = append(l.Listed, LeftOutFile{Chat: f.chat, Path: harness.Printable(f.path, 200), Bytes: f.size, Reason: reason})
+		l.Listed = append(l.Listed, LeftOutFile{Chat: f.chat, Path: harness.Printable(f.path, maxPath), Bytes: f.size, Reason: reason})
 	}
 }
 
@@ -116,6 +118,7 @@ type chatFile struct {
 	path, chat, part string
 	size             int64
 	written          time.Time
+	info             os.FileInfo
 	open             func() (io.ReadCloser, error)
 }
 
@@ -131,20 +134,58 @@ func (c *ChatChanged) Error() string {
 }
 func (c *ChatChanged) Unwrap() error { return c.Err }
 
-// readChats lists the chat files of a native home, whose writers have stopped. One
-// that can't be read is left out and named.
-func readChats(ctx context.Context, home *os.Root, chats harness.Chats, skip []string, left *LeftOut) ([]chatFile, error) {
+// readChats lists the chat files of a native home, whose writers have stopped, the
+// ones of the conversation open first and then those written last. One that can't be
+// read, has more than room bytes or is not reached before look ends is left out and
+// named.
+func readChats(look context.Context, home *os.Root, c Contents, chats harness.Chats, room int64, left *LeftOut) ([]chatFile, error) {
+	files, err := listChats(look, home, c, chats, maxChatEntries, left)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(files, func(a, b chatFile) int {
+		if open := c.Open.ThreadID; open != "" && (a.chat == open) != (b.chat == open) {
+			if a.chat == open {
+				return -1
+			}
+			return 1
+		}
+		return b.written.Compare(a.written)
+	})
+	kept := files[:0]
+	for _, f := range files {
+		reason := ""
+		switch {
+		case look.Err() != nil || c.OnlyOpen && f.chat != c.Open.ThreadID:
+			reason = leftNoTime
+		case f.size > room:
+			reason = leftTooLarge
+		default:
+			reason = f.measure(look, home)
+		}
+		if reason != "" {
+			left.add(f, reason)
+		} else if f.size > 0 {
+			kept = append(kept, f)
+		}
+	}
+	return kept, nil
+}
+
+// listChats finds the chat files among the first most names, without opening one.
+func listChats(look context.Context, home *os.Root, c Contents, chats harness.Chats, most int, left *LeftOut) ([]chatFile, error) {
 	var files []chatFile
 	entries := 0
 	for _, top := range chats.Roots {
 		err := fs.WalkDir(home.FS(), top, func(name string, entry fs.DirEntry, err error) error {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
-			if entries++; entries > maxChatEntries {
+			if look.Err() != nil {
+				left.add(chatFile{path: name}, leftNoTime)
+				return fs.SkipAll
+			}
+			if entries++; entries > most {
 				left.add(chatFile{path: name}, leftTooMany)
 				return fs.SkipAll
 			}
@@ -158,12 +199,15 @@ func readChats(ctx context.Context, home *os.Root, chats harness.Chats, skip []s
 			if entry.IsDir() {
 				return nil
 			}
-			file, reason := readChat(home, chats, name, skip)
-			switch {
-			case reason != "":
-				left.add(file, reason)
-			case file.size > 0:
-				files = append(files, file)
+			f := chatFile{path: name}
+			reason, ok := f.find(home, chats, c.Skip)
+			if !ok {
+				return nil
+			}
+			if reason != "" {
+				left.add(f, reason)
+			} else if f.size > 0 {
+				files = append(files, f)
 			}
 			return nil
 		})
@@ -174,44 +218,50 @@ func readChats(ctx context.Context, home *os.Root, chats harness.Chats, skip []s
 	return files, nil
 }
 
-// readChat measures one file of a native home. It has no size when it is no chat
-// file, and a reason when it is one that can't be saved.
-func readChat(home *os.Root, chats harness.Chats, name string, skip []string) (chatFile, string) {
-	chat, part, ok := chats.Chat(name)
-	if !ok {
-		// A name that only its characters rule out is a chat's all the same.
-		if _, _, clean := chats.Chat(portable(name)); clean {
-			return chatFile{path: name}, leftName
+// find fills in what f's path and entry say. It reports false for a file that is no
+// chat's, and a reason for one that can't be saved.
+func (f *chatFile) find(home *os.Root, chats harness.Chats, skip []string) (string, bool) {
+	var ok bool
+	if f.chat, f.part, ok = chats.Chat(f.path); !ok {
+		// A name that only its characters or its length rule out is a chat's all the same.
+		name := portable(f.path)
+		if f.chat, ok = chats.LongChat(name); ok {
+			return leftLongName, true
 		}
-		return chatFile{}, ""
+		_, _, ok = chats.Chat(name)
+		return leftName, ok
 	}
-	f := chatFile{path: name, chat: chat, part: part}
-	info, err := home.Lstat(name)
+	info, err := home.Lstat(f.path)
 	switch {
 	case err != nil:
-		return f, leftUnreadable
+		return leftUnreadable, true
 	case !info.Mode().IsRegular():
-		return f, leftNotRegular
+		return leftNotRegular, true
 	}
-	f.size, f.written = info.Size(), info.ModTime()
-	if slices.Contains(skip, name) {
-		return f, leftChanged
+	f.info, f.size, f.written = info, info.Size(), info.ModTime()
+	if slices.Contains(skip, f.path) {
+		return leftChanged, true
 	}
-	if f.size == 0 {
-		return f, ""
-	}
+	return "", true
+}
+
+// measure decides how much of f is saved, and says why when nothing is.
+func (f *chatFile) measure(look context.Context, home *os.Root) string {
+	name, info := f.path, f.info
 	file, err := home.Open(name)
 	if err != nil {
-		return f, leftUnreadable
+		return leftUnreadable
 	}
 	defer func() { _ = file.Close() }()
 	if path.Ext(name) == ".jsonl" {
-		whole, err := wholeRows(file, f.size)
-		if err != nil {
-			return f, leftUnreadable
-		}
-		if whole == 0 {
-			return f, leftNoRow
+		whole, err := wholeRows(look, file, f.size)
+		switch {
+		case look.Err() != nil:
+			return leftNoTime
+		case err != nil:
+			return leftUnreadable
+		case whole == 0:
+			return leftNoRow
 		}
 		f.size = whole
 	}
@@ -226,15 +276,18 @@ func readChat(home *os.Root, chats harness.Chats, name string, skip []string) (c
 		}
 		return again, nil
 	}
-	return f, ""
+	return ""
 }
 
 // wholeRows is how much of a journal of size bytes its writer finished. Every
 // client appends one row a line, so a last line without its end was cut short, and
 // the client would append its next row to it.
-func wholeRows(file io.ReaderAt, size int64) (int64, error) {
+func wholeRows(look context.Context, file io.ReaderAt, size int64) (int64, error) {
 	block := make([]byte, 64<<10)
 	for end := size; end > 0; {
+		if err := look.Err(); err != nil {
+			return 0, err
+		}
 		start := max(0, end-int64(len(block)))
 		piece := block[:end-start]
 		if _, err := file.ReadAt(piece, start); err != nil && !errors.Is(err, io.EOF) {
@@ -249,22 +302,19 @@ func wholeRows(file io.ReaderAt, size int64) (int64, error) {
 }
 
 // choose puts the chats in the order they are saved, the one to open first and
-// then the one used last, and leaves out those that don't fit in room. A chat
-// takes the ones it continues along.
-func choose(files []chatFile, chats harness.Chats, open string, room int64, left *LeftOut) []chatFile {
+// then the one used last, and leaves out those that don't fit in room or that it has
+// no time for. A chat takes the ones it continues along.
+func choose(look context.Context, files []chatFile, chats harness.Chats, open string, room int64, left *LeftOut) []chatFile {
 	byChat, parts, total := map[string][]chatFile{}, map[string]string{}, int64(0)
+	last := map[string]time.Time{}
 	for _, f := range files {
 		byChat[f.chat] = append(byChat[f.chat], f)
 		parts[cmp.Or(f.part, f.chat)] = f.chat
+		// Each has at most the room of a volume, and there are too few to overflow.
 		total += f.size
-	}
-	last := func(chat string) (at time.Time) {
-		for _, f := range byChat[chat] {
-			if f.written.After(at) {
-				at = f.written
-			}
+		if f.written.After(last[f.chat]) {
+			last[f.chat] = f.written
 		}
-		return at
 	}
 	order := make([]string, 0, len(byChat))
 	for chat := range byChat {
@@ -277,31 +327,57 @@ func choose(files []chatFile, chats harness.Chats, open string, room int64, left
 			}
 			return 1
 		}
-		if c := last(b).Compare(last(a)); c != 0 {
+		if c := last[b].Compare(last[a]); c != 0 {
 			return c
 		}
 		return strings.Compare(a, b)
 	})
 	fits := total <= room && len(files) <= maxChatFiles
 	taken, chosen := map[string]bool{}, make([]chatFile, 0, len(files))
+	// bases remembers what each chat goes on from, as its first row says.
+	bases := map[string][]string{}
+	basesOf := func(chat string) []string {
+		known, ok := bases[chat]
+		if !ok {
+			for _, f := range byChat[chat] {
+				if base := parts[chats.Continues(firstRow(f))]; base != "" && base != chat {
+					known = append(known, base)
+				}
+			}
+			bases[chat] = known
+		}
+		return known
+	}
 	for _, chat := range order {
-		need := []string{chat}
-		if !fits {
-			need = continued(byChat, parts, chats, chat)
+		if taken[chat] {
+			continue
+		}
+		need, seen := []string{chat}, map[string]bool{chat: true}
+		for i := 0; !fits && i < len(need) && chats.Continues != nil && look.Err() == nil; i++ {
+			for _, base := range basesOf(need[i]) {
+				// What was taken has its own bases.
+				if !seen[base] && !taken[base] {
+					seen[base] = true
+					need = append(need, base)
+				}
+			}
 		}
 		size, count := int64(0), len(chosen)
 		for _, one := range need {
 			for _, f := range byChat[one] {
-				if !taken[one] {
-					size, count = size+f.size, count+1
-				}
+				size, count = size+f.size, count+1
 			}
 		}
-		if size > room || count > maxChatFiles {
-			reason := leftTooLarge
-			if size <= room {
-				reason = leftTooMany
-			}
+		reason := ""
+		switch {
+		case !fits && look.Err() != nil:
+			reason = leftNoTime
+		case size > room:
+			reason = leftTooLarge
+		case count > maxChatFiles:
+			reason = leftTooMany
+		}
+		if reason != "" {
 			whole := chatFile{chat: chat, path: byChat[chat][0].path}
 			for _, f := range byChat[chat] {
 				whole.size += f.size
@@ -309,35 +385,18 @@ func choose(files []chatFile, chats harness.Chats, open string, room int64, left
 					whole.path = f.path
 				}
 			}
-			if !taken[chat] {
-				left.add(whole, reason)
-			}
+			left.add(whole, reason)
 			continue
 		}
 		room -= size
 		for _, one := range need {
-			if !taken[one] {
-				taken[one] = true
-				own := byChat[one]
-				slices.SortFunc(own, func(a, b chatFile) int { return strings.Compare(a.path, b.path) })
-				chosen = append(chosen, own...)
-			}
+			taken[one] = true
+			own := byChat[one]
+			slices.SortFunc(own, func(a, b chatFile) int { return strings.Compare(a.path, b.path) })
+			chosen = append(chosen, own...)
 		}
 	}
 	return chosen
-}
-
-// continued lists chat and the chats whose files it goes on from.
-func continued(byChat map[string][]chatFile, parts map[string]string, chats harness.Chats, chat string) []string {
-	need := []string{chat}
-	for i := 0; i < len(need) && chats.Continues != nil; i++ {
-		for _, f := range byChat[need[i]] {
-			if base := parts[chats.Continues(firstRow(f))]; base != "" && !slices.Contains(need, base) {
-				need = append(need, base)
-			}
-		}
-	}
-	return need
 }
 
 func firstRow(f chatFile) []byte {

@@ -209,6 +209,10 @@ func (s *Sandbox) Capture(ctx context.Context, args []string) ([]byte, error) {
 	defer s.mu.Unlock()
 	s.Operations = append(s.Operations, args[0])
 	key := strings.Join(args, "\n")
+	if i := slices.Index(args, "--timeout"); i >= 0 {
+		// How long it may take changes nothing of what it finds.
+		key = strings.Join(slices.Delete(slices.Clone(args), i, i+2), "\n")
+	}
 	found, ok := s.captures[key]
 	if !ok {
 		found.data, found.err = s.capture(ctx, args)
@@ -233,7 +237,7 @@ func (s *Sandbox) capture(ctx context.Context, args []string) ([]byte, error) {
 		if s.Older {
 			return nil, ErrOlder
 		}
-		return s.save(ctx, checkpoint.Selection{Thread: flag("--thread"), Proven: slices.Contains(args, "--proven")})
+		return s.save(ctx, checkpoint.Selection{Thread: flag("--thread"), Proven: slices.Contains(args, "--proven"), Newest: slices.Contains(args, "--newest")})
 	case "capture-stopped":
 		if !s.Older {
 			return nil, errors.New("a current helper has no such command")

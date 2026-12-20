@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -136,6 +137,19 @@ func TestValidatorsStillRefuseAnUnfinishedFinalRow(t *testing.T) {
 		unterminated := append(bytes.Clone(j.complete), row...)
 		if err := j.validate(unterminated); (err == nil) != (name == NativeCodex) {
 			t.Fatalf("%s: a complete final row without its newline: %v", name, err)
+		}
+	}
+}
+
+// A client that was killed in the middle of a row starts the next one behind it, and
+// goes on from there. The tests with the real clients show that they open such a
+// conversation (TestStockClientsOpenAChatWithABrokenRow).
+func TestABrokenRowInTheMiddleIsSkipped(t *testing.T) {
+	for name, j := range journalFormats(t) {
+		first := bytes.IndexByte(j.complete, '\n') + 1
+		broken := slices.Concat(j.complete[:first], []byte(`{"type":"event_msg","payl{"type":"x"}`+"\n"), j.complete[first:])
+		if err := j.validate(broken); err != nil {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -96,7 +97,12 @@ func TestExitedDockerVisitWhoseStateIsInvalidKeepsWhatItStartedFrom(t *testing.T
 	p, f, l, i, _ := exitedDockerVisit(t)
 	var log bytes.Buffer
 	p.SetLog(&log)
+	// An answer that can't be read says nothing of the visit, whose work is still there.
 	f.capture = []byte(`{"version":2,"harness":"codex"}`)
+	if stopped, err := p.Stop(t.Context(), l, i); err == nil || log.Len() != 0 {
+		t.Fatalf("an answer that can't be read: %+v, log %q", stopped.Exit, log.String())
+	}
+	f.captureExit = checkpoint.ExitStateRefused
 	stopped, err := p.Stop(t.Context(), l, i)
 	if err != nil || stopped.CheckpointDigest != "" || len(stopped.Checkpoint) != 0 || stopped.Exit == nil ||
 		stopped.Exit.Lost != session.LostAll {

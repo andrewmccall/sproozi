@@ -209,27 +209,23 @@ func (e Ending) moved() bool { return !e.First && e.Open != openSame }
 // conversation that a resume opens, if it was named and can be read. Then lost is
 // what the session must be told. Only an earlier release's helper loses the files.
 func (e Ending) keeps() (opens string, files bool, lost session.Lost) {
-	named := e.thread()
-	if e.Open == openUnknown || e.Cause == "" && e.First {
-		// The supervisor still names the one that the person left.
-		if named = Thread; e.First {
-			named = ""
-		}
-	}
+	// Without a word of the supervisor, it is the one that was written last.
+	unknown := e.Open == openUnknown || e.Cause == ""
 	switch {
 	case e.State == olderHelper && e.Open == openUnknown && !e.First:
-		// Its turn ended.
-		return named, true, session.LostConversation
+		// Only the one that the visit started from is known, and its turn ended.
+		return Thread, true, session.LostConversation
 	case e.State == olderHelper:
 		return "", false, session.LostAll
-	case e.Open == openNone && e.Cause != "":
+	case e.Open == openNone, e.State == gone && unknown && e.First:
+		// There is none to open, and nothing says that there was one.
 		return "", true, ""
-	case e.Open == openUnknown, named == "":
-		return named, true, session.LostConversation
+	case e.State == gone && unknown && e.moved():
+		return Thread, true, ""
 	case e.State == damaged, e.State == gone:
 		return "", true, session.LostConversation
 	}
-	return named, true, ""
+	return e.thread(), true, ""
 }
 
 // Report is the supervisor's exit report, empty when there was none.
@@ -306,7 +302,7 @@ func (s *Sandbox) check(t *testing.T, e Ending, stopped session.Stopped) {
 	if files && opens != want {
 		t.Errorf("a resume opens the conversation %q, not %q", opens, want)
 	}
-	if files && lost == session.LostConversation && e.Open != openUnknown && e.thread() != "" && e.Cause != "" {
+	if files && lost == session.LostConversation && e.State != olderHelper {
 		s.checkUnopened(t, e.State, stopped.Checkpoint)
 	}
 	if want := opens == e.thread() && opens != "" && e.State == cutTurn; cut != want {

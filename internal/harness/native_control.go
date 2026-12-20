@@ -132,7 +132,9 @@ const nativeWaitingMax = 160
 const genericNativeWaiting = "the native turn to complete"
 
 // nativeFirstTurn is what a stop waits for in an agent image before 0.4.0.
-const nativeFirstTurn = "a first turn, because the session's agent image is from before 0.4.0 and can't save it sooner"
+// In Claude Code after /clear, no turn ends the wait.
+const nativeFirstTurn = "a first turn, as the session's agent image is from before 0.4.0. " +
+	"If that can't end the wait, copy its files out before you cancel (docs/guides/install.md)"
 
 // NativeWaiting is s when it is plain printable text within nativeWaitingMax
 // bytes, and a generic description otherwise. s comes from a socket the

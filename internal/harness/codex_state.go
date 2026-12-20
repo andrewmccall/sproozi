@@ -606,7 +606,12 @@ func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string
 		}
 		var event map[string]json.RawMessage
 		if err := json.Unmarshal(line, &event); err != nil {
-			return "", "", false, refusedState(fmt.Errorf("malformed native rollout: %w", err))
+			if json.Valid(line) || len(line) == len(history)-bytes.LastIndexByte(history, '\n')-1 {
+				// The last row may still be being written.
+				return "", "", false, refusedState(fmt.Errorf("malformed native rollout: %w", err))
+			}
+			// Codex skips a row that is no JSON, as Claude Code does.
+			continue
 		}
 		var kind string
 		var value struct {

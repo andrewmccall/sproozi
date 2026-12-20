@@ -31,7 +31,7 @@ type retained struct {
 	Reference       registry.Reference `json:"reference"`
 	OutputDigest    string             `json:"outputDigest,omitempty"`
 	NativeQuiet     bool               `json:"nativeQuiet,omitempty"`
-	// Turnless records that the supervisor quiesced a first visit with no
+	// Turnless records that the supervisor quiesced a visit with no
 	// native conversation (ADR 0032): its stop captures nothing.
 	Turnless     bool `json:"turnless,omitempty"`
 	WriterFenced bool `json:"writerFenced,omitempty"`
@@ -133,7 +133,7 @@ func (p *Placement) load(l session.Launch) (retained, error) {
 // needs the facts before it. The record holds its registration's reference
 // once the registration exists. A stop that reached the active source then
 // records it quiet (nativeQuiet) and, while quieting it, a harness that had
-// exited (exited) and a first visit with no conversation (turnless). Once
+// exited (exited) and a visit with no conversation (turnless). Once
 // the registration records a stop or a cancellation and the native
 // container is seen ended, the writer is fenced (writerFenced). Only then is
 // what the stop keeps retained (outputDigest). The tombstone of an aborted
@@ -195,8 +195,8 @@ var retainedRules = []struct {
 	{"names a conversation that is not a native UUID, or a first visit's, which its registration names",
 		func(r retained, _ *registry.Record) bool { return r.Thread != "" && (r.fresh() || !idValid(r.Thread)) },
 		func(r *retained, _ *registry.Record) { r.Thread = "" }},
-	{"is turnless, but the launch resumes a checkpoint",
-		func(r retained, _ *registry.Record) bool { return r.Turnless && !r.fresh() },
+	{"is turnless, but the launch resumes a conversation",
+		func(r retained, _ *registry.Record) bool { return r.Turnless && r.Launch.ThreadID != "" },
 		func(r *retained, _ *registry.Record) { r.Turnless = false }},
 	{"is turnless before the source was quiet",
 		func(r retained, _ *registry.Record) bool { return r.Turnless && !r.NativeQuiet },

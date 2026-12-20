@@ -11,6 +11,8 @@ import (
 // the workspace that they were captured from.
 func WriteConversation(home string, state harness.ConversationState) error {
 	switch s := state.(type) {
+	case *harness.CodexState:
+		return WriteConversation(home, *s)
 	case harness.CodexState:
 		err := testutil.WriteUnder(home, s.Path, s.Rollout)
 		for _, base := range s.Bases {

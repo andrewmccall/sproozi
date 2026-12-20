@@ -28,6 +28,8 @@ type reference struct {
 	ID          string `json:"id"`
 	OperationID string `json:"operationId,omitempty"`
 	Digest      string `json:"digest,omitempty"`
+	// Anyway lets a stop begin although the save would leave something out.
+	Anyway bool `json:"anyway,omitempty"`
 }
 
 // resumption asks for a new execution of an interactive session: its
@@ -357,7 +359,10 @@ func (h *ownerHandler) detachedStop(ctx context.Context, action string, q refere
 	ctx, done := h.stops.Detach(ctx)
 	defer done()
 	if action == actionStop {
-		return h.owner.Stop(ctx, q.ID, q.OperationID)
+		if q.Anyway {
+			return h.owner.Stop(ctx, q.ID, q.OperationID)
+		}
+		return h.owner.StopWhole(ctx, q.ID, q.OperationID)
 	}
 	return h.owner.Recover(ctx, q.ID)
 }
@@ -420,8 +425,8 @@ func (c *Client) Recover(ctx context.Context, id string) (v View, e error) {
 	e = c.transport.CallOwner(ctx, "recover", reference{ID: id}, &v)
 	return
 }
-func (c *Client) Stop(ctx context.Context, id, op string) (v View, e error) {
-	e = c.transport.CallOwner(ctx, "stop", reference{ID: id, OperationID: op}, &v)
+func (c *Client) Stop(ctx context.Context, id, op string, anyway bool) (v View, e error) {
+	e = c.transport.CallOwner(ctx, "stop", reference{ID: id, OperationID: op, Anyway: anyway}, &v)
 	return
 }
 func (c *Client) Resume(ctx context.Context, id, op, maxDuration string, remote bool) (v View, e error) {

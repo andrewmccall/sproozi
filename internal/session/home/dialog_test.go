@@ -10,6 +10,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 // A stop or move refused for an open dialog leaves the session and its
@@ -45,5 +46,31 @@ func TestAnOpenDialogLeavesTheSessionAsItWas(t *testing.T) {
 	local.dialog = ""
 	if st, err := s.Stop(t.Context(), id, op); err != nil || local.stops != 1 {
 		t.Fatalf("stop once the dialog is closed: %+v %v", st, err)
+	}
+}
+
+// A stop refused for what its save would leave out leaves the session and its operations
+// as they were, and names both ways on: the same operation stops it either way.
+func TestAStopThatWouldLeaveSomethingOutLeavesTheSessionAsItWas(t *testing.T) {
+	t.Parallel()
+	s, local, _, repo := testService(t)
+	id := startedOn(t, s, repo, testLocal)
+	before, err := s.readCatalog(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local.leavesOut = &workspace.Omissions{Count: 1, Listed: []workspace.Omission{{Path: "a link", Reason: "a symbolic link"}}}
+	op := uuid.NewString()
+	_, err = s.StopWhole(t.Context(), id, op)
+	told := needsRecovery(err, id, ActionStop)
+	if !errors.Is(told, ErrRejected) || !strings.Contains(told.Error(), `"a link": a symbolic link`) ||
+		!strings.Contains(told.Error(), "sproozi attach "+id) || !strings.Contains(told.Error(), "sproozi stop "+id+" --anyway") {
+		t.Fatalf("stop that would leave something out: %v", told)
+	}
+	if after, err := s.readCatalog(id); err != nil || len(after.Operations) != len(before.Operations) {
+		t.Fatalf("the refused stop changed the session: %+v %v", after, err)
+	}
+	if st, err := s.Stop(t.Context(), id, op); err != nil || local.stops != 1 {
+		t.Fatalf("stop anyway: %+v %v", st, err)
 	}
 }

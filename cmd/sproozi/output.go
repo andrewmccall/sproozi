@@ -277,6 +277,10 @@ func chatsText(c *checkpoint.Metadata) string {
 		return ""
 	}
 	var text strings.Builder
+	if c.OnlyOpen {
+		text.WriteString("\nNot saved  any other chat than the one that was open, " +
+			"as the session ran in an earlier release's agent image")
+	}
 	name := func(f checkpoint.LeftOutFile) string {
 		called := cmp.Or(f.Title, f.Chat, f.Path)
 		return strconv.Quote(harness.Printable(called, 100))

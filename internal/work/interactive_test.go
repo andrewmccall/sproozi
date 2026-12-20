@@ -225,6 +225,29 @@ func TestAnOpenDialogRefusesAnInteractiveStop(t *testing.T) {
 	}
 }
 
+// A stop refused for what its save would leave out names it, leaves the session running
+// and spends none of its operations.
+func TestAnInteractiveStopThatWouldLeaveSomethingOutIsRefused(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	o := openOwner(t, c)
+	v := startInteractive(t, o, interactiveRequest())
+	p.mu.Lock()
+	p.leavesOut = &workspace.Omissions{Count: 1, Listed: []workspace.Omission{{Path: "a link", Reason: "a symbolic link"}}}
+	p.mu.Unlock()
+	op := uuid.NewString()
+	if running, err := o.StopWhole(t.Context(), v.ID, op); err != nil || running.Phase != phaseActive ||
+		running.LeavesOut == nil || running.LeavesOut.Listed[0].Path != "a link" {
+		t.Fatalf("stop that would leave something out: %+v %v", running, err)
+	}
+	if r, err := o.read(v.ID); err != nil || len(r.Operations) != 0 || r.Problem != "" {
+		t.Fatalf("the refused stop changed the session: %+v %v", r, err)
+	}
+	if stopped, err := o.Stop(t.Context(), v.ID, op); err != nil || stopped.Phase != PhaseRetained || stopped.LeavesOut != nil {
+		t.Fatalf("stop anyway: %+v %v", stopped, err)
+	}
+}
+
 // A stop of a stopped session reports it stopped and binds nothing, so any
 // number of them succeed and leave the session's operations for resume. It
 // still clears the session's recorded problem, as every stop does.

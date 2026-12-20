@@ -2,16 +2,21 @@ package checkpoint
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"reflect"
+	"slices"
 	"strconv"
 
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/strictjson"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 	"time"
 )
@@ -36,10 +41,16 @@ type Metadata struct {
 	// LeftOut are the chat files that could not be saved.
 	Unopened *LeftOutFile `json:"unopened,omitempty"`
 	LeftOut  *LeftOut     `json:"leftOut,omitempty"`
+	// OnlyOpen: the visit ran in an earlier release's image, whose helper saved no
+	// chat but the open one.
+	OnlyOpen bool `json:"onlyOpen,omitempty"`
 }
 
-// Equal reports the same description of the same bytes.
-func (m Metadata) Equal(other Metadata) bool { return reflect.DeepEqual(m, other) }
+// Equal reports the same description of the same bytes. OnlyOpen is not in them.
+func (m Metadata) Equal(other Metadata) bool {
+	m.OnlyOpen, other.OnlyOpen = false, false
+	return reflect.DeepEqual(m, other)
+}
 
 // Acknowledgement is how the helper answers that it restored a saved session.
 type Acknowledgement struct {
@@ -54,22 +65,77 @@ type Selection struct {
 	Home, Workspace string
 	// Thread is the conversation that was open, or empty for none.
 	Thread string
+	// Newest is for an agent that ended without saying which conversation was open:
+	// the one that was written last is opened, and Thread only when there is none.
+	Newest bool
 	// Proven is for a task: the capture fails unless that conversation's last turn
 	// ended and left no tool call without its result.
 	Proven         bool
 	IncludeIgnored []string
 	// Skip names chat files that an earlier try could not read to the end.
 	Skip []string
-	// within is the helper's time limit when it is shorter than usual.
-	within time.Duration
+	// Without are the parts that an earlier try did not live through.
+	Without []Part
+	// Begin, if set, is told which part begins.
+	Begin func(Part)
+	// until is when the helper ends by itself.
+	until deadline.Deadline
+}
+
+// Part is a part of a capture whose size an agent decides. A try that hangs, runs out
+// of time or memory, or is ended in one is repeated without it, so that the rest is
+// saved.
+type Part string
+
+const (
+	// PartOpen reads the conversation that was open. Without it a resume begins a new
+	// one, and its file is saved as it is.
+	PartOpen Part = "open"
+	// PartWorkspace is the workspace. It is repeated without Git's history, and then
+	// without its files.
+	PartWorkspace Part = "workspace"
+	// PartChats are the other conversations.
+	PartChats Part = "chats"
+	// PartWriting writes what was chosen. It is repeated without the two before it.
+	PartWriting Part = "writing"
+)
+
+func (s Selection) without(p Part) bool {
+	return slices.Contains(s.Without, p) || (p == PartWorkspace || p == PartChats) && slices.Contains(s.Without, PartWriting)
+}
+
+// twice reports that a part failed also without what its first repeat left out.
+func (s Selection) twice(p Part) bool {
+	first := slices.Index(s.Without, p)
+	return first >= 0 && slices.Contains(s.Without[first+1:], p)
+}
+
+func (s Selection) begin(p Part) {
+	if s.Begin != nil {
+		s.Begin(p)
+	}
 }
 
 // Capture saves a visit's workspace and every conversation of its agent's home to
 // w. The placement must have confirmed that all their writers stopped. It refuses
 // the state (ErrStateRefused) only for its workspace, or for a task's conversation.
 func Capture(ctx context.Context, w io.Writer, s Selection, maxBytes int64) (Summary, error) {
-	c := Contents{Harness: s.Harness, Home: s.Home, Open: Open{ThreadID: s.Thread}, Skip: s.Skip}
-	if s.Thread != "" || s.Proven {
+	c := Contents{Harness: s.Harness, Home: s.Home, Open: Open{ThreadID: s.Thread}, Skip: s.Skip,
+		OnlyOpen: s.without(PartChats), chosen: func() { s.begin(PartWriting) }}
+	if s.Newest && !s.Proven {
+		thread, err := s.newest(ctx)
+		if err != nil {
+			return Summary{}, err
+		}
+		s.Thread = cmp.Or(thread, s.Thread)
+		c.Open.ThreadID = s.Thread
+	}
+	switch {
+	case s.Thread == "" && !s.Proven:
+	case s.without(PartOpen) && !s.Proven:
+		c.unreadable = true
+	default:
+		s.begin(PartOpen)
 		open, err := s.open(maxBytes)
 		if err != nil && s.Proven {
 			return Summary{}, RefuseState(err)
@@ -80,17 +146,57 @@ func Capture(ctx context.Context, w io.Writer, s Selection, maxBytes int64) (Sum
 			c.Open = open
 		}
 	}
-	files, err := workspace.Prepare(ctx, s.Workspace, workspace.Selection{Ignored: s.IncludeIgnored, Stopped: true}, maxBytes)
+	s.begin(PartWorkspace)
+	files, err := workspace.Prepare(ctx, s.Workspace, workspace.Selection{Ignored: s.IncludeIgnored, Stopped: true,
+		WithoutHistory: s.without(PartWorkspace), WithoutFiles: s.twice(PartWorkspace)}, maxBytes)
 	if err != nil {
 		return Summary{}, refuseSize(err)
 	}
 	defer files.Close()
 	c.Workspace = files
+	s.begin(PartChats)
 	summary, err := Write(ctx, w, c, maxBytes)
 	if err == nil && s.Proven && summary.ThreadID != s.Thread {
 		err = RefuseState(fmt.Errorf("checkpoint: the task's conversation could not be saved: %v", summary.Unopened))
 	}
 	return summary, refuseSize(err)
+}
+
+// newest is the person's conversation that was written last, or "". One that can't be
+// read counts: the capture then names it.
+func (s Selection) newest(ctx context.Context) (string, error) {
+	h, err := harness.Managed(s.Harness)
+	if err != nil {
+		return "", err
+	}
+	home, err := os.OpenRoot(s.Home)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = home.Close() }()
+	look, cancel := workspace.Share(ctx, 4)
+	defer cancel()
+	files, err := listChats(look, home, Contents{}, h.Chats, maxChatEntries, &LeftOut{})
+	if err != nil {
+		return "", err
+	}
+	slices.SortStableFunc(files, func(a, b chatFile) int { return b.written.Compare(a.written) })
+	for _, f := range files {
+		if f.chat == "" || !f.row() {
+			continue
+		}
+		if h.Chats.Others != nil {
+			f.open = func() (io.ReadCloser, error) { return home.Open(f.path) }
+			if look.Err() == nil && h.Chats.Others(firstRow(f)) {
+				continue
+			}
+		}
+		return f.chat, nil
+	}
+	return "", nil
 }
 
 // open reads the conversation that was open.
@@ -195,8 +301,43 @@ func OfVisit(kind harness.NativeKind, thread, task string, includeIgnored []stri
 		Proven: task != "", IncludeIgnored: includeIgnored}, nil
 }
 
+// CheckWorkspace lists what a save of a visit's workspace would leave out now, while its
+// agent still runs.
+func CheckWorkspace(ctx context.Context, s Selection, maxBytes int64) (workspace.Omissions, error) {
+	files, err := workspace.Prepare(ctx, s.Workspace, workspace.Selection{Ignored: s.IncludeIgnored, Stopped: true, Beforehand: true}, maxBytes)
+	if err != nil {
+		return workspace.Omissions{}, err
+	}
+	defer files.Close()
+	return files.Omitted(), nil
+}
+
+// LeavesOut asks the helper for CheckWorkspace's answer: nil when nothing is left out.
+// An earlier release's helper doesn't know the command.
+func (h Helper) LeavesOut(s Selection, maxBytes int64) (*workspace.Omissions, error) {
+	s.Thread, s.Proven, s.Newest = "", false, false
+	data, err := h.Run(append(s.args(CheckCommand, maxBytes), "--timeout", checkTimeout.String()), nil)
+	if err != nil {
+		return nil, err
+	}
+	var o workspace.Omissions
+	if err = strictjson.Decode(data, 4, &o); err != nil || o.Count == 0 {
+		return nil, err
+	}
+	if !o.Valid() {
+		return nil, errors.New("checkpoint: invalid list of what a save would leave out")
+	}
+	return &o, nil
+}
+
+// checkTimeout keeps a stop from waiting long for the check, which it can do without.
+const checkTimeout = 10 * time.Second
+
 // maxTries bounds the captures that each leave out one more chat file.
 const maxTries = 10
+
+// maxKilled is how often a killed helper is run again: each time without one more Part.
+const maxKilled = 5
 
 // Helper is how a placement runs the checkpoint helper.
 type Helper struct {
@@ -231,13 +372,13 @@ func (h Helper) Prepare(kind harness.NativeKind, thread, digest string, data []b
 }
 
 // Capture has the helper save s of a fenced visit, and checks what it wrote. An error
-// is ErrStateRefused only when capturing again would find the same. It tries once
-// more when the helper was killed, and again for as long as another chat file can't
-// be read to its end (ExitChatChanged). A visit that an earlier release started
+// is ErrStateRefused only when capturing again would find the same. It tries again
+// when the helper was killed or asks for it (ExitChatChanged), as the helper then
+// leaves out what it failed at. A visit that an earlier release started
 // still has that release's helper, which saves only a conversation that was open and
 // has ended.
 func (h Helper) Capture(s Selection, maxBytes int64) (Saved, error) {
-	data, err := h.capture(s, maxBytes)
+	data, older, err := h.capture(s, maxBytes)
 	if code, exited := HelperExitCode(err); exited && code == ExitStateRefused {
 		err = RefuseState(err)
 	}
@@ -245,23 +386,28 @@ func (h Helper) Capture(s Selection, maxBytes int64) (Saved, error) {
 		return Saved{}, err
 	}
 	saved, err := open(data, maxBytes)
+	saved.OnlyOpen = older
 	if err == nil && (saved.Summary.Harness != s.Harness || s.Proven && saved.Summary.Interrupted ||
-		saved.Summary.ThreadID != s.Thread && saved.Summary.Unopened == nil) {
+		saved.Summary.ThreadID != s.Thread && saved.Summary.Unopened == nil && !s.Newest) {
 		err = errors.New("checkpoint: the helper saved another visit")
 	}
-	return saved, RefuseState(err)
+	if s.Proven {
+		return saved, RefuseState(err)
+	}
+	// What can't be read says nothing about the visit, which is still there.
+	return saved, err
 }
 
-func (h Helper) capture(s Selection, maxBytes int64) ([]byte, error) {
-	killed := false
+func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, err error) {
+	killed := 0
 	for range maxTries {
-		data, err := h.Run(s.args(CaptureCommand, maxBytes), nil)
+		data, err = h.Run(s.args(CaptureCommand, maxBytes), nil)
 		code, exited := HelperExitCode(err)
 		switch {
 		case err != nil && h.Failed(err):
 			if s.Thread == "" {
-				return nil, RefuseState(errors.New("checkpoint: the session runs in an earlier release's image, which " +
-					"can't save it before its first turn ends"))
+				return nil, false, RefuseState(errors.New("checkpoint: the session runs in an earlier release's image, which " +
+					"can't save it before its first turn ends, or after /clear in Claude Code"))
 			}
 			if data, err = h.Run(s.args(legacyCapture, maxBytes), nil); err != nil {
 				if h.Failed(err) {
@@ -269,16 +415,16 @@ func (h Helper) capture(s Selection, maxBytes int64) ([]byte, error) {
 				}
 				err = fmt.Errorf("%w: %w", ErrOlderHelper, err)
 			}
-			return data, err
-		case exited && code == exitKilled && killed:
-			return nil, RefuseState(fmt.Errorf("checkpoint: the helper was killed twice, as when it runs out of memory: %w", err))
+			return data, true, err
+		case exited && code == exitKilled && killed == maxKilled:
+			return nil, false, RefuseState(fmt.Errorf("checkpoint: the helper was killed every time, as when it runs out of memory: %w", err))
 		case exited && code == exitKilled:
-			killed = true
+			killed++
 		case !exited || code != ExitChatChanged:
-			return data, err
+			return data, false, err
 		}
 	}
-	return nil, errors.New("checkpoint: the agent's chat files keep changing")
+	return nil, false, errors.New("checkpoint: the helper still fails at what the agent left")
 }
 
 const (
@@ -286,6 +432,8 @@ const (
 	CaptureCommand = "capture"
 	// PrepareCommand is its command that restores one for a visit.
 	PrepareCommand = "prepare"
+	// CheckCommand is its command that lists what a save would leave out.
+	CheckCommand = "check"
 	// legacyCapture was that of releases before 0.4.0.
 	legacyCapture = "capture-stopped"
 )
@@ -293,14 +441,23 @@ const (
 // SavedBy is s for a helper that ends at d: what it can't check before then must
 // not cost the rest.
 func (s Selection) SavedBy(d deadline.Deadline) Selection {
-	if left, ok := d.Remaining(time.Now()); ok && left > 0 && left < helperTimeout {
-		s.within = left
-	}
+	s.until = d
 	return s
 }
 
-// helperTimeout is how long the helper's operations may take by default.
-const helperTimeout = 10 * time.Minute
+// CaptureTimeout is how long one try may take. It is less than an executor gives a
+// stop to settle, so that a stop outlives a try that fails.
+const CaptureTimeout = 4 * time.Minute
+
+// timeout is how long the next try may take. Before a deadline it leaves time for
+// another one, which then leaves out what this one failed at.
+func (s Selection) timeout() time.Duration {
+	left, ok := s.until.Remaining(time.Now())
+	if !ok {
+		return CaptureTimeout
+	}
+	return max(time.Second, min(CaptureTimeout, left*3/5)).Round(time.Second)
+}
 
 func (s Selection) args(command string, maxBytes int64) []string {
 	args := []string{command, "--harness", string(s.Harness), "--home", s.Home, "--workspace", s.Workspace,
@@ -311,8 +468,11 @@ func (s Selection) args(command string, maxBytes int64) []string {
 	if s.Proven && command == CaptureCommand {
 		args = append(args, "--proven")
 	}
-	if s.within > 0 && command == CaptureCommand {
-		args = append(args, "--timeout", s.within.Round(time.Second).String())
+	if s.Newest && command == CaptureCommand {
+		args = append(args, "--newest")
+	}
+	if command == CaptureCommand {
+		args = append(args, "--timeout", s.timeout().String())
 	}
 	for _, name := range s.IncludeIgnored {
 		args = append(args, "--include-ignored", name)

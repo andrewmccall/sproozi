@@ -21,6 +21,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -755,7 +756,7 @@ func (p *Placement) quietSource(ctx context.Context, local retained, r registry.
 // (recordExit). A Claude Code container never proves its turn, so a lost
 // reply there is an exit, as on Docker (ADR 0011).
 //
-// A first visit that ended before any turn has no conversation to capture (ADR
+// A visit that ended before any turn has no conversation to capture (ADR
 // 0032).
 func (p *Placement) ended(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) (retained, registry.Record, error) {
 	if local.Exited == nil {
@@ -816,7 +817,7 @@ func (p *Placement) endsWithin(ctx context.Context, r registry.Record, wait time
 // checkpoint that conversation (ADR 0101). A task's binds one only when its
 // harness's state proves completion.
 func (p *Placement) recordExit(ctx context.Context, local retained, r registry.Record, code int32, logs []byte, logErr error) (retained, registry.Record, error) {
-	report := harness.NativeExitReport{Code: int(code)}
+	report := harness.NativeExitReport{Code: int(code), Open: harness.NativeOpenUnknown}
 	if logErr == nil {
 		if reported, ok := harness.ParseNativeExitReport(logs); ok {
 			report = reported
@@ -885,6 +886,19 @@ func (p *Placement) OpenDialog(ctx context.Context, l session.Launch, i session.
 	return harness.NativeDialog(ctx, p.native(pod), l.Task == "")
 }
 
+// LeavesOut asks the active visit's helper what a save would leave out of its workspace.
+func (p *Placement) LeavesOut(ctx context.Context, l session.Launch, i session.Incarnation) (*workspace.Omissions, error) {
+	pod, _, err := p.unstoppedPod(ctx, l, i)
+	if pod == nil || agentEnded(pod) {
+		return nil, err
+	}
+	visit, err := checkpoint.OfVisit(l.Harness, "", l.Task, l.IncludeIgnored)
+	if err != nil {
+		return nil, err
+	}
+	return p.helper(ctx, pod, 64<<10).LeavesOut(visit, p.config.MaxCheckpointBytes)
+}
+
 // unstoppedPod is the Pod of an active visit no stop has quieted, or nil when the
 // visit is not active or another operation holds it. gone: the visit is active
 // and its Pod no longer exists.
@@ -943,7 +957,7 @@ func (p *Placement) retain(local retained, r registry.Record, k session.Kept, sa
 			return local, err
 		}
 	}
-	local.Exited = local.Exited.Kept(local.Launch, k, local.Open, saved.Summary.Open)
+	local.Exited = local.Exited.Kept(local.Launch, k, local.Open, saved)
 	if k != session.KeptCapture {
 		local.Thread = ""
 	}
@@ -958,6 +972,7 @@ func (p *Placement) capture(ctx context.Context, local retained, r registry.Reco
 	if err != nil {
 		return local, err
 	}
+	visit.Newest = local.Open == harness.NativeOpenUnknown
 	saved, err := p.helper(ctx, pod, p.config.MaxCheckpointBytes).Capture(visit.SavedBy(session.SaveBy(r.OriginalDeadline, r.Task)), p.config.MaxCheckpointBytes)
 	if err != nil {
 		return local, err

@@ -20,6 +20,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -86,6 +87,8 @@ type fixturePlacement struct {
 	// their stop reports.
 	exited map[string]bool
 	exit   *session.Exit
+	// leavesOut is what LeavesOut reports.
+	leavesOut *workspace.Omissions
 	// dialog is what OpenDialog reports.
 	dialog string
 	// exitChecks counts the exit sweep's calls of Exited.
@@ -105,6 +108,11 @@ func (p *fixturePlacement) Exited(_ context.Context, l session.Launch, i session
 	return ok && v.state == session.PlacementActive && v.incarnation == i && p.exited[l.AllocationID], nil
 }
 
+func (p *fixturePlacement) LeavesOut(context.Context, session.Launch, session.Incarnation) (*workspace.Omissions, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.leavesOut, nil
+}
 func (p *fixturePlacement) OpenDialog(context.Context, session.Launch, session.Incarnation) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

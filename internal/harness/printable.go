@@ -6,6 +6,13 @@ import (
 	"unicode/utf8"
 )
 
+// IsPrintable reports text of at most max bytes without control or formatting
+// characters, as Printable gives it.
+func IsPrintable(text string, max int) bool {
+	return len(text) <= max && utf8.ValidString(text) &&
+		!strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsGraphic(r) })
+}
+
 // Printable is text that an agent could have chosen, for a person's terminal: one
 // line of at most max bytes, without control or formatting characters.
 func Printable(text string, max int) string {

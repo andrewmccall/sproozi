@@ -12,6 +12,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 // Client is home's handle on a recorded executor: a session placement, a
@@ -281,6 +282,16 @@ func (c *Client) OpenDialog(ctx context.Context, l session.Launch, i session.Inc
 	return waiting, c.settle(p, err)
 }
 
+// LeavesOut reports what a save of the visit would leave out of its workspace.
+func (c *Client) LeavesOut(ctx context.Context, l session.Launch, i session.Incarnation) (*workspace.Omissions, error) {
+	p, err := c.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	omitted, err := p.LeavesOut(ctx, l, i)
+	return omitted, c.settle(p, err)
+}
+
 func (c *Client) Attach(ctx context.Context, l session.Launch, i session.Incarnation, input io.Reader, output io.Writer) error {
 	p, err := c.client(ctx)
 	if err != nil {
@@ -308,6 +319,7 @@ var (
 	_ session.ExitObserver       = (*Client)(nil)
 	_ session.RemoteController   = (*Client)(nil)
 	_ session.DialogObserver     = (*Client)(nil)
+	_ session.OmissionObserver   = (*Client)(nil)
 )
 
 // OpenOwnerAttachment attaches to an interactive session the executor owns;

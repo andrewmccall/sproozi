@@ -43,7 +43,7 @@ type placementRecord struct {
 	Agent, Helper, Anchor *Instance
 	ActualStopped         bool `json:"actualStopped"`
 	NativeQuiet           bool `json:"nativeQuiet,omitempty"`
-	// Turnless records that the supervisor stopped a first visit with no
+	// Turnless records that the supervisor stopped a visit with no
 	// native conversation to keep.
 	Turnless bool `json:"turnless,omitempty"`
 	// Exited records a harness that exited on its own before the stop.

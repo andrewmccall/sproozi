@@ -397,7 +397,11 @@ func (o *copilotObserver) cutShort(id string) {
 func (o *copilotObserver) accept(line []byte, threadID string) error {
 	var row journalRow
 	if err := json.Unmarshal(line, &row); err != nil {
-		return refusedState(errors.New("malformed Copilot session journal"))
+		if json.Valid(line) {
+			return refusedState(errors.New("malformed Copilot session journal"))
+		}
+		// Copilot skips a row that is no JSON, as Claude Code does.
+		return nil
 	}
 	kind, data := row.text("type"), row.object("data")
 	if !o.started {

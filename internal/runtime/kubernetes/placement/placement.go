@@ -587,8 +587,9 @@ func semantic(err error) error {
 }
 
 var (
-	_ session.Placement      = (*Placement)(nil)
-	_ session.DialogObserver = (*Placement)(nil)
+	_ session.Placement        = (*Placement)(nil)
+	_ session.DialogObserver   = (*Placement)(nil)
+	_ session.OmissionObserver = (*Placement)(nil)
 )
 var _ session.TerminalPlacement = (*Placement)(nil)
 

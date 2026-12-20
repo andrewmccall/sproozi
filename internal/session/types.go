@@ -14,6 +14,7 @@ import (
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -434,6 +435,13 @@ type RemoteController interface {
 // dialog, or the agent's question. OpenDialog names that, or is empty.
 type DialogObserver interface {
 	OpenDialog(context.Context, Launch, Incarnation) (string, error)
+}
+
+// OmissionObserver is implemented by placements that can tell, while a visit's agent
+// still runs, what of its workspace a save would leave out. LeavesOut is nil when that
+// is nothing, or when the visit can't be asked.
+type OmissionObserver interface {
+	LeavesOut(context.Context, Launch, Incarnation) (*workspace.Omissions, error)
 }
 
 // Checkpoint identifies a committed private file within the coordinator directory.

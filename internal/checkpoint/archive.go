@@ -96,8 +96,13 @@ type Contents struct {
 	Open Open
 	// Skip names chat files that an earlier try could not read to the end.
 	Skip []string
+	// OnlyOpen leaves out every other chat than the one to open, as an earlier try did
+	// not live through reading them.
+	OnlyOpen bool
 	// unreadable: the conversation to open can't be read.
 	unreadable bool
+	// chosen is told when everything is chosen and the writing begins.
+	chosen func()
 	// chats are used instead of Home's.
 	chats []chatFile
 }
@@ -138,10 +143,20 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 			return s, err
 		}
 		defer func() { _ = home.Close() }()
-		if files, err = readChats(ctx, home, h.Chats, c.Skip, left); err != nil {
+		// Most of the time is for writing what was chosen.
+		look, cancel := workspace.Share(ctx, 4)
+		defer cancel()
+		if files, err = readChats(look, home, c, h.Chats, room, left); err != nil {
 			return s, err
 		}
-		files = choose(files, h.Chats, c.Open.ThreadID, room, left)
+		rules := newChatRules(h.Chats)
+		files = slices.DeleteFunc(choose(look, files, h.Chats, c.Open.ThreadID, room, left), func(f chatFile) bool {
+			reason := rules.accept(f.path, f.size, room)
+			if reason != "" {
+				left.add(f, reason)
+			}
+			return reason != ""
+		})
 		name = func(f *LeftOutFile) { f.nameIn(home, h.Chats) }
 	}
 	s.Bytes, s.Room = c.Workspace.Size(), c.Workspace.Needs()
@@ -160,6 +175,12 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 			name(&left.Listed[i])
 		}
 	}
+	if err := s.check(); err != nil {
+		return s, err
+	}
+	if c.chosen != nil {
+		c.chosen()
+	}
 	first, err := json.Marshal(s)
 	if err != nil {
 		return s, err
@@ -172,7 +193,7 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 		if err := out.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: size, Typeflag: tar.TypeReg, ModTime: written, Format: tar.FormatPAX}); err != nil {
 			return err
 		}
-		n, err := io.CopyN(out, body, size)
+		n, err := io.CopyN(out, timed{ctx, body}, size)
 		if err != nil {
 			return fmt.Errorf("checkpoint: %s has %d of its %d bytes: %w", name, n, size, err)
 		}
@@ -334,10 +355,8 @@ func (r *Reader) readSummary() error {
 		}
 		r.chats = h.Chats
 	}
-	if s.Bytes <= 0 || s.Room < s.Bytes || s.ThreadID != "" && (s.Harness == "" || !chatUUID.MatchString(s.ThreadID)) ||
-		len(s.FinalText) > maxFinalText || s.LeftOut != nil && len(s.LeftOut.Listed) > maxLeftOut ||
-		s.Unopened != nil && s.ThreadID != "" {
-		return invalid("its summary is inconsistent")
+	if err = s.check(); err != nil {
+		return err
 	}
 	if s.Room > r.max {
 		return fmt.Errorf("%w: it holds %.1f MiB, and the limit is %.1f MiB", errArtifactTooLarge,
@@ -363,9 +382,10 @@ func (r *Reader) next() (string, *tar.Header, io.Reader, error) {
 	if h.Typeflag != tar.TypeReg || h.Linkname != "" || h.Mode != 0o600 || h.Size < 0 {
 		return "", nil, nil, invalid("entry %q is no regular file", harness.Printable(h.Name, 200))
 	}
-	if r.left -= h.Size; r.left < 0 {
+	if h.Size > r.left {
 		return "", nil, nil, invalid("it holds more than it says")
 	}
+	r.left -= h.Size
 	return h.Name, h, r.tar, nil
 }
 
@@ -393,7 +413,7 @@ func (r *Reader) Workspace() (string, int64, io.Reader, error) {
 
 // eachChat passes the chat files on, and then checks that nothing follows them.
 func (r *Reader) eachChat(write func(name string, written time.Time, body io.Reader) error) error {
-	seen, opens := map[string]bool{}, r.Summary.ThreadID == ""
+	rules, opens := newChatRules(r.chats), r.Summary.ThreadID == ""
 	for {
 		name, h, body, err := r.next()
 		if errors.Is(err, io.EOF) {
@@ -403,13 +423,10 @@ func (r *Reader) eachChat(write func(name string, written time.Time, body io.Rea
 			return err
 		}
 		name, ok := strings.CutPrefix(name, chatsDir)
-		chat, _, known := r.chats.Chat(name)
-		// Two names that differ in case are one file on some computers.
-		key := strings.ToLower(name)
-		if !ok || !known || seen[key] || len(seen) == maxChatFiles {
+		if !ok || rules.accept(name, h.Size, h.Size) != "" {
 			return invalid("unexpected entry %q", harness.Printable(h.Name, 200))
 		}
-		seen[key] = true
+		chat, _, _ := r.chats.Chat(name)
 		opens = opens || chat == r.Summary.ThreadID
 		if err = write(name, h.ModTime, body); err != nil {
 			return err

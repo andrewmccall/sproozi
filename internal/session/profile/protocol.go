@@ -56,6 +56,9 @@ const (
 	// would wait for. An executor older than this action answers 404
 	// invalid_request, and the client then reports nothing (ADR 0099).
 	actionDialog = "dialog"
+	// actionLeavesOut asks what a save of the visit would leave out of its workspace. An
+	// executor older than this action is answered for as for a dialog.
+	actionLeavesOut = "leaves-out"
 )
 
 // RemoteAction is the action that switches remote control on or off.
@@ -284,6 +287,8 @@ type response struct {
 	// Waiting is what a turn_pending stop waits for, or what a dialog answer
 	// says a stop would, and nothing else.
 	Waiting string `json:"waiting,omitempty"`
+	// LeavesOut is a leaves-out answer, and nothing else.
+	LeavesOut *workspace.Omissions `json:"leavesOut,omitempty"`
 	// Reason is why a refused preparation can never be made, and nothing
 	// else.
 	Reason string `json:"reason,omitempty"`

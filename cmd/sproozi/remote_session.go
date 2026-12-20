@@ -232,7 +232,7 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 	defer timer.Stop()
 	dropped, reason := 0, ""
 	for {
-		v, err := target.Client.Stop(ctx, q.id, q.operation)
+		v, err := target.Client.Stop(ctx, q.id, q.operation, q.anyway)
 		// A dropped connection, such as a broken port-forward, leaves the
 		// stop running on the executor; the next request reconnects. Only a
 		// few in a row are taken for drops rather than an unreachable cluster.
@@ -246,6 +246,11 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 		if err != nil && !waiting {
 			finish()
 			return q.remoteActionError(ctx, target, q.id, cmdStop, err)
+		}
+		if !waiting && v.LeavesOut != nil {
+			finish()
+			return fmt.Errorf("%w\nThe session runs on as it was. Put this right in it (\"%s\") and stop again, or save it without this: \"%s --anyway\"",
+				&session.LeavesOut{Omitted: *v.LeavesOut}, q.remoteCommand(cmdAttach, q.id), q.remoteCommand(cmdStop, q.id))
 		}
 		if !waiting {
 			finish()

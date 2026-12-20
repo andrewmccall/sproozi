@@ -5,17 +5,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime/debug"
+	"syscall"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/privatefs"
 )
 
 type selections []string
@@ -76,13 +80,24 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	// A try that takes over from this one asks it to end (takeOver).
+	stop, unstop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer unstop()
+	ctx, cancel := context.WithTimeout(stop, c.timeout)
 	defer cancel()
+	// Ending the command that a placement ran doesn't end this process, so it must end
+	// by itself whatever it hangs in.
+	defer time.AfterFunc(c.timeout+hangGrace, func() {
+		_, _ = fmt.Fprintln(os.Stderr, checkpoint.HelperFailurePrefix, "it took too long")
+		os.Exit(exitCode(args, context.DeadlineExceeded))
+	}).Stop()
 	switch args[0] {
 	case checkpoint.PrepareCommand:
 		return c.prepare(ctx, input, output)
 	case checkpoint.CaptureCommand:
 		return c.capture(ctx, output)
+	case checkpoint.CheckCommand:
+		return c.check(ctx, output)
 	case "restore":
 		return c.restore(ctx, input)
 	default:
@@ -105,10 +120,15 @@ func parseCommand(operation string, args []string) (command, error) {
 	repository := flags.String("workspace", "", "the stopped agent's Git workspace")
 	thread := flags.String("thread", "", "the conversation that was open, if any")
 	proven := flags.Bool("proven", false, "refuse a conversation whose last turn didn't end, as a task's")
+	newest := flags.Bool("newest", false, "open the conversation that was written last, and --thread only when there is none")
 	target := flags.String("destination", "", "the directory to restore to, which must not exist")
 	digest := flags.String("sha256", "", "the digest of the saved session to restore")
 	limit := flags.Int64("max-bytes", 64<<20, "the most that a saved session may hold, before compression")
-	timeout := flags.Duration("timeout", defaultTimeout, "the longest that the operation may take")
+	usual := restoreTimeout
+	if operation == checkpoint.CaptureCommand {
+		usual = checkpoint.CaptureTimeout
+	}
+	timeout := flags.Duration("timeout", usual, "the longest that the operation may take")
 	var ignored selections
 	flags.Var(&ignored, "include-ignored", "an ignored file to save as well; repeatable")
 	if err := flags.Parse(args); err != nil {
@@ -118,16 +138,19 @@ func parseCommand(operation string, args []string) (command, error) {
 		return command{}, fmt.Errorf("invalid checkpoint limits or arguments")
 	}
 	return command{Selection: checkpoint.Selection{Harness: harness.NativeKind(*kind), Home: *home, Workspace: *repository,
-		Thread: *thread, Proven: *proven, IncludeIgnored: ignored},
+		Thread: *thread, Proven: *proven, Newest: *newest, IncludeIgnored: ignored},
 		target: *target, digest: *digest, limit: *limit, timeout: *timeout}, nil
 }
 
 // maxLimit is the largest volume that a session can have.
 const maxLimit = 4 << 30
 
-// defaultTimeout leaves time for a full volume on a busy machine. A placement bounds
-// the command itself.
-const defaultTimeout = 10 * time.Minute
+// hangGrace is how long after its time a command that does not end is ended.
+const hangGrace = 10 * time.Second
+
+// restoreTimeout is much longer than a capture's, so that what could be saved can also
+// be restored: Git takes about twice as long for it, and this machine can be slower.
+const restoreTimeout = 30 * time.Minute
 
 // captures reports an option that only a capture takes.
 func (c command) captures() bool {
@@ -158,15 +181,39 @@ func (c command) capture(ctx context.Context, output io.Writer) error {
 	if err := requireRestored(); err != nil {
 		return err
 	}
-	var err error
+	lock, err := takeOver(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = privatefs.UnlockClose(lock) }()
 	if c.Skip, err = skipped(); err != nil {
 		return err
 	}
+	if c.Without, err = failedParts(); err != nil {
+		return err
+	}
+	c.Begin = beginPart
 	_, err = checkpoint.Capture(ctx, output, c.Selection, c.limit)
+	if ctx.Err() == nil {
+		// It ended by itself, so the part it was in did not fail.
+		beginPart("")
+	}
 	if changed, ok := errors.AsType[*checkpoint.ChatChanged](err); ok {
 		return errors.Join(err, skip(append(c.Skip, changed.Path)))
 	}
 	return err
+}
+
+// check changes nothing, and an agent that is still at work can change what it reads.
+func (c command) check(ctx context.Context, output io.Writer) error {
+	if c.Workspace == "" || c.target != "" || c.digest != "" {
+		return fmt.Errorf("check requires a workspace")
+	}
+	omitted, err := checkpoint.CheckWorkspace(ctx, c.Selection, c.limit)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(output).Encode(omitted)
 }
 
 func (c command) restore(ctx context.Context, input io.Reader) error {

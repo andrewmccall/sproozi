@@ -33,6 +33,7 @@ the result is "subset passed", never "passed". The report is written to
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
@@ -240,40 +241,58 @@ class Installation:
         name = self.container(session["allocationId"], "agent")[0]
         return subprocess.run(["docker", "exec", name, "sh", "-c", script], capture_output=True, text=True, timeout=60).stdout
 
-    def turn(self, session, kind, prompt, answered=True, leave=None):
-        """Submits prompt in the attached stock client and waits for its answer,
-        or for its tool to have started. Without a prompt it submits nothing. leave
-        quits the client afterwards."""
+    @contextmanager
+    def attached(self, session, kind, name):
+        """The session's terminal with the stock client drawn, and its connection.
+        It detaches at the end, unless the client has ended."""
         environment = {**self.env, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
         command = [str(self.bin / "sproozi"), "attach", session["id"], "--root", str(self.root)]
-        terminal = self.tui.Supervisor(command, self.work, environment, f"{kind}-{prompt or session['id']}", self.work)
+        terminal = self.tui.Supervisor(command, self.work, environment, f"{kind}-{name}", self.work)
         try:
             connection = terminal.connect()
             if not terminal.wait_text(READY[kind], 90):
                 raise RuntimeError(f"{kind} did not render: {self.tui.clean_terminal(bytes(terminal.data))[-800:]}")
-
-            def quiet():
-                size = len(terminal.data)
-                time.sleep(1)
-                return size == len(terminal.data)
-            until("a quiet terminal", quiet, 60, 0)
-            if prompt:
-                self.tui.submit(connection, prompt)
-            if prompt and not answered:
-                until("the running tool", lambda: "half-done" in self.inside(session, f"cat {FILE}"), 60)
-            elif prompt and not terminal.wait_text("ANSWER-" + prompt, 90):
-                raise RuntimeError(f"no answer: {self.tui.clean_terminal(bytes(terminal.data))[-800:]}")
-            if leave:
-                for key in leave:
-                    connection.sendall(key.encode())
-                    time.sleep(0.1)
-                time.sleep(1)
-                connection.sendall(b"\r")
-            else:
+            self.quiet(terminal)
+            yield terminal, connection
+            if not terminal.rpc("status").get("exited"):
                 terminal.command(b"\x1d")
-            until("the client to end" if leave else "the detach", lambda: terminal.rpc("status").get("exited"), 20, 0.1)
+                until("the detach", lambda: terminal.rpc("status").get("exited"), 20, 0.1)
         finally:
             terminal.close()
+
+    def quiet(self, terminal):
+        def same():
+            size = len(terminal.data)
+            time.sleep(1)
+            return size == len(terminal.data)
+        until("a quiet terminal", same, 60, 0)
+
+    def enter(self, connection, command):
+        """Types a command of the client's own."""
+        for key in command:
+            connection.sendall(key.encode())
+            time.sleep(0.1)
+        time.sleep(1)
+        connection.sendall(b"\r")
+
+    def answer(self, terminal, connection, prompt):
+        self.tui.submit(connection, prompt)
+        if not terminal.wait_text("ANSWER-" + prompt, 90):
+            raise RuntimeError(f"no answer to {prompt}: {self.tui.clean_terminal(bytes(terminal.data))[-800:]}")
+
+    def turn(self, session, kind, prompt, answered=True, leave=None):
+        """Submits prompt in the attached stock client and waits for its answer,
+        or for its tool to have started. Without a prompt it submits nothing. leave
+        quits the client afterwards."""
+        with self.attached(session, kind, prompt or session["id"]) as (terminal, connection):
+            if prompt and answered:
+                self.answer(terminal, connection, prompt)
+            elif prompt:
+                self.tui.submit(connection, prompt)
+                until("the running tool", lambda: "half-done" in self.inside(session, f"cat {FILE}"), 60)
+            if leave:
+                self.enter(connection, leave)
+                until("the client to end", lambda: terminal.rpc("status").get("exited"), 20, 0.1)
 
     def start(self, kind, case, seconds):
         repository = self.work / f"repo-{kind}-{case}"
@@ -427,15 +446,22 @@ def main():
     parser.add_argument("--harness", action="append", choices=list(PLACEMENTS), help="only this harness; repeatable")
     parser.add_argument("--skip-lost", action="store_true", help="leave out the case that waits for the helper to end")
     args = parser.parse_args()
-    shutil.rmtree(OUT, ignore_errors=True)
-    OUT.mkdir(parents=True)
+    prepared(OUT, args.image, args.harness or list(PLACEMENTS), lambda install: prove(install, args.skip_lost),
+             {f"{kind}/{case}" for kind in PLACEMENTS for case in CASES})
+
+
+def prepared(out, image, harnesses, prove, whole):
+    """Runs prove on an installation of its own and writes its report to out. It
+    passed when every case did, and those are whole."""
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
     work = Path(tempfile.mkdtemp(prefix="spz-", dir="/tmp")).resolve()
     work.chmod(0o700)
     for name in ("home", "bin"):
         (work / name).mkdir(mode=0o700)
     report = {"revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
               "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip()), "result": "failed"}
-    install = Installation(work, args.harness or list(PLACEMENTS))
+    install = Installation(work, harnesses)
     try:
         for target, name in [("./cmd/sproozi", "sproozi"), ("./hack/verify/native-pty", "native-pty")]:
             subprocess.run(["go", "build", "-o", str(work / "bin" / name), target], cwd=ROOT, check=True)
@@ -445,7 +471,6 @@ def main():
                        check=True, capture_output=True)
         for kind in install.harnesses:
             serve(kind, (certificate, key) if kind == "claude-code" else None)
-        image = args.image
         if not image:
             tag = "docker.io/sproozi-local-verify/native:verify"
             subprocess.run(["docker", "buildx", "bake", "-f", "hack/release/docker-bake.hcl", "native", "--load",
@@ -453,22 +478,17 @@ def main():
             image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", tag], text=True).strip()
         report["image"] = image
         install.provision(image, certificate)
-        report["cases"] = prove(install, args.skip_lost)
+        report["cases"] = prove(install)
         if all(case["passed"] for case in report["cases"].values()):
-            whole = {f"{kind}/{case}" for kind in PLACEMENTS for case in CASES}
             report["result"] = "passed" if set(report["cases"]) == whole else "subset passed"
     finally:
         install.remove()
         if report["result"] == "failed":
             for source in (install.terminals, install.root / "logs"):
                 if source.is_dir():
-                    shutil.copytree(source, OUT / source.name)
-        (OUT / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+                    shutil.copytree(source, out / source.name)
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
         shutil.rmtree(work, ignore_errors=True)
-    print(json.dumps({key: report[key] for key in ("result", "revision", "dirty")} | {"report": str(OUT / "report.json")}))
+    print(json.dumps({key: report[key] for key in ("result", "revision", "dirty")} | {"report": str(out / "report.json")}))
     if report["result"] == "failed":
         raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    main()

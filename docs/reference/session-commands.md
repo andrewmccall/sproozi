@@ -103,7 +103,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `status` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `attach` | `--allow-clipboard`, `--cluster`, `--context`, `--namespace`, `--root` |
 | `remote` | `--off`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
-| `stop` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
+| `stop` | `--anyway`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `resume` | `--detach`, `--remote`, `--allow-clipboard`, `--max-duration`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `cancel` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `rm` | `--yes`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
@@ -149,6 +149,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `--timeout DURATION` | Limit for `init`; default 30 minutes. |
 | `--check-provider` | Make `doctor` ask each provider to check its key (lists models only). |
 | `--leave-running` | Stop the service even while sessions run; they keep running until their deadline, or until stopped when they have none. |
+| `--anyway` | Make `stop` begin although the saved session would lack part of the workspace, such as an unfinished merge. Without it, `stop` names what would be left out and the session runs on. |
 | `--yes` | Make `rm` delete without asking. |
 | `--json` | Print JSON instead of text. |
 

@@ -22,6 +22,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 // fixedOrigin accepts an HTTPS scheme, host and optional port, and nothing else.
@@ -264,6 +265,16 @@ func (c *Client) OpenDialog(ctx context.Context, l session.Launch, i session.Inc
 	return r.Waiting, err
 }
 
+// LeavesOut reports what a save of the visit would leave out of its workspace. An
+// executor that can't tell reports nothing.
+func (c *Client) LeavesOut(ctx context.Context, l session.Launch, i session.Incarnation) (*workspace.Omissions, error) {
+	r, err := c.call(ctx, actionLeavesOut, request{Launch: l, Incarnation: &i})
+	if actionUnsupported(err) {
+		return nil, nil
+	}
+	return r.LeavesOut, err
+}
+
 // preparationAbortUnsupported reports an executor that does not know the
 // action (404 invalid_request, as for any unknown action) or whose placement
 // cannot abort a preparation (unsupported).
@@ -464,4 +475,5 @@ var (
 	_ session.PreparationAborter = (*Client)(nil)
 	_ session.ExitObserver       = (*Client)(nil)
 	_ session.DialogObserver     = (*Client)(nil)
+	_ session.OmissionObserver   = (*Client)(nil)
 )

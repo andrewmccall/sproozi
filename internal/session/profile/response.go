@@ -20,6 +20,9 @@ func validateResponse(action string, input request, r response, max int64) error
 	if !validRemote(action, input, r) {
 		return errors.New("profile: invalid remote control response")
 	}
+	if r.LeavesOut != nil && (action != actionLeavesOut || !r.LeavesOut.Valid()) {
+		return errors.New("profile: invalid leaves-out response")
+	}
 	if r.Version != protocolVersion || r.Error != "" || r.Waiting != "" && action != actionDialog || r.Reason != "" || r.Executor != nil || r.Exited && action != actionExited {
 		return errors.New("profile: invalid success response")
 	}
@@ -28,7 +31,7 @@ func validateResponse(action string, input request, r response, max int64) error
 		if r.Incarnation == nil || !incarnationValid(*r.Incarnation) || r.Stopped != nil || r.Observation != nil || len(r.Checkpoint) > 0 {
 			return errors.New("profile: invalid prepared response")
 		}
-	case actionActivate, actionAbortPreparation, actionExited, actionDialog, ActionRemoteOn, ActionRemoteOff:
+	case actionActivate, actionAbortPreparation, actionExited, actionDialog, actionLeavesOut, ActionRemoteOn, ActionRemoteOff:
 		// The fields exited, dialog and remote control answers carry are checked above.
 		if r.Incarnation != nil || r.Stopped != nil || r.Observation != nil || len(r.Checkpoint) > 0 {
 			return errors.New("profile: invalid " + action + " response")

@@ -106,7 +106,7 @@ func TestALinkInTheIndexIsLeftOut(t *testing.T) {
 	}
 	fixtureGit(t, root, "add", "link")
 	s := prepared(t, root, Selection{Stopped: true})
-	if got := s.Omitted().Listed; len(got) != 2 || got[0].Path != ".git/index" || got[1].Path != "link" {
+	if got := s.Omitted().Listed; len(got) != 1 || got[0].Path != "link" || got[0].Reason != reasonLinkKept {
 		t.Errorf("left out %+v", got)
 	}
 	if s.Metadata().Revision != strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD")) {
@@ -122,11 +122,11 @@ func TestReadingRefusesAnUnboundedList(t *testing.T) {
 		"path too long":     {Count: 1, Listed: []Omission{{strings.Repeat("p", maxOmittedPathBytes+1), "r"}}},
 		"empty reason":      {Count: 1, Listed: []Omission{{"a", ""}}},
 	} {
-		if validOmissions(o) {
+		if o.Valid() {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if !validOmissions(nil) || !validOmissions(&Omissions{Count: maxEntries}) {
+	if !(*Omissions)(nil).Valid() || !(&Omissions{Count: 1 << 40}).Valid() {
 		t.Fatal("refused a list within its bounds")
 	}
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/project"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -202,6 +203,8 @@ type View struct {
 	Exit *session.Exit `json:"exit,omitempty"`
 	// RemoteOn: a person switched remote control on, and it is still allowed.
 	RemoteOn bool `json:"remoteOn,omitempty"`
+	// LeavesOut answers a stop that was not started: what the save would leave out.
+	LeavesOut *workspace.Omissions `json:"leavesOut,omitempty"`
 }
 
 // Export is transferred over authenticated owner transport. Its source receipt

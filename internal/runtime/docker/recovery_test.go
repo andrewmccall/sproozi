@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
@@ -170,6 +171,7 @@ func TestClaudeStopWithoutAcknowledgementKeepsNoCheckpoint(t *testing.T) {
 			if err = p.Activate(t.Context(), l, i); err != nil {
 				t.Fatal(err)
 			}
+			f.captureExit = checkpoint.ExitStateRefused
 			if lostReply {
 				f.lostQuiesceAck = true
 			} else {

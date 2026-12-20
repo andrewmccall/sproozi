@@ -48,7 +48,7 @@ func TestDockerStopReadsTheCaptureHelpersExitCode(t *testing.T) {
 		{"state refused", checkpoint.ExitStateRefused, true},
 		{"older helper", 1, true},
 		{"could not be carried out", checkpoint.ExitCaptureFailed, false},
-		{"helper killed twice", 137, true},
+		{"helper killed every time", 137, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

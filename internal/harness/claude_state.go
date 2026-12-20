@@ -368,7 +368,12 @@ func claudeBlocks(row journalRow) []claudeBlock {
 func (c *claudeRows) accept(line []byte, id string) error {
 	var row journalRow
 	if err := json.Unmarshal(line, &row); err != nil {
-		return refusedState(errors.New("malformed Claude transcript"))
+		if json.Valid(line) {
+			return refusedState(errors.New("malformed Claude transcript"))
+		}
+		// Claude Code skips a row that is no JSON, as when it wrote one after a row that a
+		// failed write cut short.
+		return nil
 	}
 	// A subagent's messages are not the conversation's.
 	if row.flag("isSidechain") {

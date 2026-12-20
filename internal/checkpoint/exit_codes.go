@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -21,8 +22,8 @@ const (
 	// (harness.ErrStateRefused).
 	ExitStateRefused = 65
 	// ExitChatChanged (EX_TEMPFAIL): a chat file could not be read to its end once
-	// the archive had begun. The helper remembers it, and the next capture leaves
-	// it out.
+	// the archive had begun, or a Part took too long. The helper remembers it, and
+	// the next capture leaves it out.
 	ExitChatChanged = 75
 	// ExitCaptureFailed (EX_IOERR): the capture could not be carried out,
 	// such as an I/O error from the volume or a Git failure. Repeating it may
@@ -60,7 +61,7 @@ func CaptureExitCode(err error) int {
 	case errors.Is(err, ErrStateRefused):
 		return ExitStateRefused
 	}
-	if _, changed := errors.AsType[*ChatChanged](err); changed {
+	if _, changed := errors.AsType[*ChatChanged](err); changed || errors.Is(err, context.DeadlineExceeded) {
 		return ExitChatChanged
 	}
 	return ExitCaptureFailed

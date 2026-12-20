@@ -3,9 +3,13 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 // dialogWait bounds the question a stop asks before it begins.
@@ -34,12 +38,68 @@ func (c *Coordinator) refuseDialog(ctx context.Context, r Record) error {
 	return ctx.Err()
 }
 
+// LeavesOut refuses a stop before it begins, because the saved session would lack
+// something that its person can still put right, or accept (ADR 0103).
+type LeavesOut struct{ Omitted workspace.Omissions }
+
+func (e *LeavesOut) Error() string {
+	var text strings.Builder
+	_, _ = fmt.Fprintf(&text, "%v: the saved session would lack part of the workspace", harness.ErrNativeDialogOpen)
+	for i, o := range e.Omitted.Listed {
+		if i == maxNamed {
+			break
+		}
+		_, _ = fmt.Fprintf(&text, "\n  %s: %s", strconv.Quote(o.Path), o.Reason)
+	}
+	if more := e.Omitted.Count - min(maxNamed, len(e.Omitted.Listed)); more > 0 {
+		_, _ = fmt.Fprintf(&text, "\n  and %d more", more)
+	}
+	return text.String()
+}
+
+// Is makes errors.Is(err, harness.ErrNativeDialogOpen) hold: the stop was not started.
+func (e *LeavesOut) Is(target error) bool { return target == harness.ErrNativeDialogOpen }
+
+// maxNamed is how many entries a refusal names.
+const maxNamed = 10
+
+// leavesOutWait bounds the question of what a save would leave out. Without an answer
+// the stop goes on, and its result names what was left out.
+const leavesOutWait = 15 * time.Second
+
+func (c *Coordinator) refuseOmissions(ctx context.Context, r Record) error {
+	if r.Active == nil || c.PastDeadline(r) {
+		return nil
+	}
+	p, _ := c.placement(r.Active.Launch.Placement)
+	observer, ok := p.(OmissionObserver)
+	if !ok {
+		return nil
+	}
+	asking, cancel := context.WithTimeout(ctx, leavesOutWait)
+	defer cancel()
+	if omitted, err := observer.LeavesOut(asking, r.Active.Launch, r.Active.Incarnation); err == nil && omitted != nil {
+		return &LeavesOut{Omitted: *omitted}
+	}
+	return ctx.Err()
+}
+
+// FinalizeWhole is Finalize for a person who can still act: it refuses with LeavesOut
+// before anything stops when the save would lack part of the workspace.
+func (c *Coordinator) FinalizeWhole(ctx context.Context, id, operationID string) (Record, error) {
+	return c.finalize(ctx, id, operationID, true)
+}
+
 // Finalize retains an actual stopped writer, sealed usage and checkpoint without
 // activating a destination. Its durable operation uses the ordinary stop/recovery
 // path, so a lost reply cannot turn finalization into another placement visit.
 // An idle execution is returned as it is: there is nothing to stop, so
 // nothing is recorded, and a repeated stop never spends an operation.
 func (c *Coordinator) Finalize(ctx context.Context, id, operationID string) (Record, error) {
+	return c.finalize(ctx, id, operationID, false)
+}
+
+func (c *Coordinator) finalize(ctx context.Context, id, operationID string, whole bool) (Record, error) {
 	unlock, err := c.lockSession(id)
 	if err != nil {
 		return Record{}, err
@@ -101,6 +161,11 @@ func (c *Coordinator) Finalize(ctx context.Context, id, operationID string) (Rec
 	}
 	if err = c.refuseDialog(ctx, r); err != nil {
 		return r, err
+	}
+	if whole {
+		if err = c.refuseOmissions(ctx, r); err != nil {
+			return r, err
+		}
 	}
 	r.Operations = append(r.Operations, Operation{ID: operationID, Finalize: true, Stage: stageStop})
 	r.PendingOperation = operationID

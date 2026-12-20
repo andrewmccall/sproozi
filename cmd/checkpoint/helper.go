@@ -11,6 +11,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -97,6 +100,85 @@ func skip(paths []string) error {
 	}
 	return privatefs.Replace(helperDirectory, skippedName, data)
 }
+
+// The parts of a capture that a try did not live through, each on its line. A part is
+// listed while it runs and taken out when the next one begins.
+const (
+	partsName = "parts"
+	lockName  = "capture.lock"
+)
+
+func failedParts() ([]checkpoint.Part, error) {
+	data, err := privatefs.ReadFile(filepath.Join(helperDirectory, partsName), 64<<10)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	var parts []checkpoint.Part
+	for line := range strings.FieldsSeq(string(data)) {
+		parts = append(parts, checkpoint.Part(line))
+	}
+	if len(parts) > 0 {
+		// Those before the last failed in earlier tries, and the last in the one before.
+		failed = parts
+	}
+	return parts, err
+}
+
+// failed are the parts that failed in earlier tries.
+var failed []checkpoint.Part
+
+// beginPart notes that part p runs now, or none.
+func beginPart(p checkpoint.Part) {
+	var text strings.Builder
+	for _, part := range append(slices.Clone(failed), p) {
+		text.WriteString(string(part) + "\n")
+	}
+	// Without the note the next try only does what this one did.
+	_ = privatefs.Replace(helperDirectory, partsName, []byte(text.String()))
+}
+
+// takeOver ends a capture that still runs, whose placement no longer waits for it, and
+// keeps any other from running beside this one.
+func takeOver(ctx context.Context) (*os.File, error) {
+	name := filepath.Join(helperDirectory, lockName)
+	for try := 0; ; try++ {
+		lock, err := privatefs.Lock(name)
+		if err == nil {
+			if err = lock.Truncate(0); err == nil {
+				_, err = lock.WriteAt([]byte(strconv.Itoa(os.Getpid())), 0)
+			}
+			if err != nil {
+				return nil, errors.Join(err, privatefs.UnlockClose(lock))
+			}
+			return lock, nil
+		}
+		if !errors.Is(err, privatefs.ErrLocked) {
+			return nil, err
+		}
+		if data, readErr := os.ReadFile(name); readErr == nil && try%takeOverTries == 0 {
+			if pid, pidErr := strconv.Atoi(string(data)); pidErr == nil && pid > 1 && pid != os.Getpid() {
+				if running, findErr := os.FindProcess(pid); findErr == nil {
+					if try == 0 {
+						_ = running.Signal(syscall.SIGTERM)
+					} else {
+						_ = running.Kill()
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(takeOverEvery):
+		}
+	}
+}
+
+// A capture that was asked to end has takeOverTries times takeOverEvery to do so.
+const (
+	takeOverTries = 50
+	takeOverEvery = 100 * time.Millisecond
+)
 
 // requireRestored refuses capture before an acknowledged restore.
 func requireRestored() error {
