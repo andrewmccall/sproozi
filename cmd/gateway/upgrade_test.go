@@ -28,9 +28,10 @@ func TestComposedRoutesKeepTheRemoteControlWebSocket(t *testing.T) {
 	}
 	cfg.mcpRegistry = routetest.MCPRegistry(t)
 	kubeURL, _ := url.Parse("https://kubernetes.default.svc")
-	dispatcher, err := composeGateway(cfg, gatewayDeps{journal: diagnose.NewJournal(&routetest.Recorder{}, diagnose.Limits{}),
-		budgets: budget.NewTracker(), upstream: http.DefaultClient, model: http.DefaultClient, kubeURL: kubeURL, kube: http.DefaultClient,
-		githubTokens: routetest.TokenProvider{}, chatGPT: routetest.ChatGPTStore{}, mcp: http.DefaultClient,
+	journal, client := diagnose.NewJournal(&routetest.Recorder{}, diagnose.Limits{}), http.DefaultClient
+	dispatcher, err := composeGateway(cfg, gatewayDeps{journal: journal, budgets: budget.NewTracker(),
+		upstream: client, model: client, kubeURL: kubeURL, kube: client, mcp: client,
+		githubTokens: routetest.TokenProvider{}, chatGPT: routetest.ChatGPTStore{},
 		remote: func(context.Context, *gateway.ExecutionGrant) modelgateway.RemoteAccess { return 0 }})
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +44,8 @@ func TestComposedRoutesKeepTheRemoteControlWebSocket(t *testing.T) {
 		}
 		relays++
 		if !guard.Upgrades(provider.RemoteAuthority, provider.RemoteRelay) {
-			t.Errorf("%s: the gateway refuses the WebSocket at %s%s", provider.Name, provider.RemoteAuthority, provider.RemoteRelay)
+			t.Errorf("%s: the gateway refuses the WebSocket at %s%s",
+				provider.Name, provider.RemoteAuthority, provider.RemoteRelay)
 		}
 		if guard.Upgrades(provider.RemoteAuthority, provider.RemoteRelay+"/other") {
 			t.Errorf("%s: the gateway allows a WebSocket at another path", provider.Name)
