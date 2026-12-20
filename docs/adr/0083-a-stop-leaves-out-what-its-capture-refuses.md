@@ -84,9 +84,9 @@ that applies to (rule 2).
 | Exited, state does not prove completion | What it started from | No capture | No capture |
 | Exited, no conversation | What it started from | No capture | No capture |
 
-Since 2026-12-19 the rows of an exited visit, and what a refused state keeps, hold
-for tasks only. An interactive session's files and open conversation are saved
-however its agent ended. If the conversation is refused, its files are still saved,
+Since 2026-12-19 the rows of a turnless and of an exited visit, and what a refused
+state keeps, hold for tasks only. An interactive session's files and open
+conversation, if any, are saved however its agent ended. If the conversation is refused, its files are still saved,
 and its exit records what could not be (`exit.lost`)
 ([ADR 0101](0101-a-deadline-saves-the-work-as-it-was.md)).
 

@@ -53,7 +53,7 @@ type placementRecord struct {
 	Receipt          *session.Receipt `json:"receipt,omitempty"`
 	CheckpointDigest string           `json:"checkpointDigest,omitempty"`
 	// FilesDigest names the workspace a first visit with no conversation to
-	// keep left at its deadline.
+	// keep left.
 	FilesDigest string `json:"filesDigest,omitempty"`
 	// Removing is saved after the placement confirmed every recorded container
 	// stopped and before it removes any of them. From then on an absent

@@ -42,10 +42,9 @@ const (
 	// KeptWorkspace is no checkpoint at all: a first visit leaves the
 	// workspace it started from, which the execution retains.
 	KeptWorkspace
-	// KeptFiles is what an interactive visit whose agent ended without a graceful
-	// stop leaves when its conversation cannot be kept or it had none: the
-	// workspace as it was on disk, with the conversation it started from, if any
-	// (ADR 0101).
+	// KeptFiles is what an interactive visit leaves when its conversation cannot
+	// be kept or it had none: the workspace as it was on disk, with the
+	// conversation it started from, if any (ADR 0101).
 	KeptFiles
 )
 
@@ -77,7 +76,8 @@ type VisitEnd struct {
 // captured state does not validate (FallsBack), or zero when every capture
 // failure fails the stop, so its retry captures again.
 //
-// A graceful stop proved its turn complete, so it captures.
+// A graceful stop proved its turn complete, so it captures. An interactive
+// visit that had no conversation, however it ended, keeps its files.
 //
 // An interactive visit whose agent ended in any other way, because the person
 // quit it, its deadline passed or it crashed, is captured as it was whatever its
@@ -97,7 +97,7 @@ func StopKeeps(e VisitEnd) (keep, onCaptureFailure Kept) {
 	switch {
 	case e.Exited && e.Interactive && e.Conversation:
 		return KeptCapture, KeptFiles
-	case e.Exited && e.Interactive:
+	case e.Interactive && (e.Exited || e.Turnless):
 		return KeptFiles, start
 	case e.Turnless:
 		return start, 0

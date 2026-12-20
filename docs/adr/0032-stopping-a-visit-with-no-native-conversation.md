@@ -3,6 +3,8 @@
 Status: accepted
 Date: 2026-10-20
 Amended 2026-12-19: the limit on later failed turns is gone.
+Amended 2026-12-20: such a stop keeps the files
+([ADR 0101](0101-a-deadline-saves-the-work-as-it-was.md)).
 
 ## Problem and constraints
 
@@ -44,16 +46,18 @@ be showing a startup prompt) and replies `stopped` with `turnless` and no
 thread. Only that reply may end quiesce without a thread.
 
 The Docker placement records the visit as turnless, revokes and fences it,
-seals its usage and captures nothing. The coordinator accepts a stop with no
+seals its usage and saves its files, without a conversation, as the session's
+workspace. Until 2026-12-20 it captured nothing, so files that a person or a
+tool had changed were lost without a word. The coordinator accepts a stop with no
 checkpoint only when the execution has never kept one and the stop names no
 thread. The visit is retained with its receipt and no checkpoint, and the
-execution goes idle with its retained Git workspace input. A later visit of
+execution goes idle with that workspace. A later visit of
 the same execution from that workspace has no thread, like the first one; the
 first stop that finds a conversation binds it. Journal validation allows such
 workspace visits only before the first kept checkpoint.
 [ADR 0034](0034-resume-continues-every-home-session.md) makes `resume` the way
 to continue a stopped session: for a turnless one it starts a new execution
-from the same workspace.
+from the saved workspace.
 
 The Docker gateway owner now seals a first visit whose conversation ID was
 never bound. The receipt then refuses any later binding. This also lets a
@@ -69,11 +73,12 @@ one tells the user to run `recover`.
 - **Time out the wait and force-stop.** A deadline shorter than the
   execution's would bound the hang but would also interrupt real long turns,
   breaking the completed-turn boundary.
-- **Capture the workspace without a conversation.** A workspace-only
-  checkpoint would keep edits made during a failed turn. It needs a new
-  checkpoint form, helper capture command and restore path on both placements.
-  A turnless visit made no completed turn, so its workspace is the one it
-  started from, except for tools a failed Claude turn ran before its error.
+- **Keep the workspace the visit started from.** This was the choice until
+  2026-12-20, because saving files alone needed a helper command and a way to
+  restore them. It took the workspace of a visit without a completed turn for
+  unchanged, but a person can change files with `docker exec`, a startup hook
+  or the agent's own shell command can, and so can a tool in a turn that failed.
+  ADR 0101 added the command for a deadline and for quitting the agent.
 - **Treat a missing journal as "unknown" and make users cancel.** With the seal
   fix cancellation now works, but `stop` would still hang for the most common
   first-use case.
@@ -83,8 +88,9 @@ one tells the user to run `recover`.
 ## Consequences and limits
 
 - A prompt typed but not submitted before the stop is discarded, as before.
-- Changes made by tools during a failed-only Claude turn are not kept: the
-  next visit starts from the retained workspace.
+- Files that can't be saved, because they exceed the limit or there is no room,
+  leave the workspace the visit started from, and the stop says that the work is
+  lost. It does not wait for a higher limit, as a stop with a conversation does.
 - A conversation whose later turn failed or was interrupted after an earlier
   one completed is not turnless. Until 2026-12-19 a stop did not accept such a
   turn, nor a Codex first turn that ended that way, so `stop` waited and
@@ -93,20 +99,19 @@ one tells the user to run `recover`.
   ([ADR 0035](0035-bounded-graceful-stops-and-settled-input.md#amendment-an-ended-claude-code-or-copilot-turn-is-a-stop-boundary-2026-12-19)).
   A Claude Code visit with a failed turn and a prompt queued behind it is not
   turnless either, since that prompt's turn runs next.
-- A stopped turnless session resumes from its starting workspace. A move to
+- A stopped turnless session resumes from its saved workspace. A move to
   Kubernetes, which needs a checkpoint, is refused for an execution with no
   kept conversation. A move to Kubernetes requested while a
   turnless first visit is still running stops it, then cannot prepare the
   destination; `cancel` ends that execution, and a new `start` begins again
-  from the same directory, since the visit kept no work.
+  from the same directory, without the files the visit changed.
 - [ADR 0035](0035-bounded-graceful-stops-and-settled-input.md) bounds each wait
   for a turn and keeps terminal input that submits nothing from blocking it.
-- Kubernetes visits always carry a task or a checkpoint, so they are never
-  turnless; their placement rejects a turnless reply.
+- A Kubernetes visit can be turnless too since
+  [ADR 0057](0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md),
+  and keeps the same.
 
-Revisit if a harness gains a supported lifecycle signal for failed turns, if
-users need edits from failed turns kept, or if Kubernetes visits start without
-a task.
+Revisit if a harness gains a supported lifecycle signal for failed turns.
 
 Implementation: [native supervisor](../../cmd/native-session/main.go),
 [Claude lifecycle](../../cmd/native-session/claude.go),

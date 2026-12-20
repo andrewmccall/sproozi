@@ -206,12 +206,13 @@ func checkStop(r placementRecord) string {
 }
 
 // checkNative keeps a bound thread to a native UUID and a turnless stop to a
-// quiet first visit that never had a thread.
+// quiet first visit that never had a thread. Its only exit is the one that says
+// its files could not be saved.
 func checkNative(r placementRecord) string {
 	if r.Thread != "" && !validUUID(r.Thread) {
 		return "bound thread that is not a native UUID"
 	}
-	if r.Turnless && (!r.NativeQuiet || !r.fresh() || r.thread() != "" || r.Exited != nil) {
+	if r.Turnless && (!r.NativeQuiet || !r.fresh() || r.thread() != "" || r.Exited != nil && r.Exited.Lost == "") {
 		return "turnless visit that is not a quiet first visit without a thread"
 	}
 	return ""
@@ -232,7 +233,7 @@ func checkReceipt(r placementRecord) string {
 	if r.CheckpointDigest != "" && (r.Receipt == nil || r.Turnless || !objectID.MatchString(r.CheckpointDigest)) {
 		return "checkpoint without a receipt, on a turnless visit or with a malformed digest"
 	}
-	if r.FilesDigest != "" && (r.Receipt == nil || !r.fresh() || r.Exited == nil || r.CheckpointDigest != "" ||
+	if r.FilesDigest != "" && (r.Receipt == nil || !r.fresh() || r.Exited == nil && !r.Turnless || r.CheckpointDigest != "" ||
 		!objectID.MatchString(r.FilesDigest)) {
 		return "files that are not a first visit's, kept after its receipt"
 	}
