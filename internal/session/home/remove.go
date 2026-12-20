@@ -26,6 +26,13 @@ import (
 //
 // A damaged session goes the way of removeDamaged.
 func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
+	return s.RemoveConfirmed(ctx, id, "")
+}
+
+// RemoveConfirmed is Remove for a person who confirmed it for a session with this
+// Verdict. It refuses one whose verdict has changed, as when its file was put right
+// meanwhile.
+func (s *Service) RemoveConfirmed(ctx context.Context, id, confirmed string) (Status, error) {
 	unlock, err := s.lockSession(id)
 	if err != nil {
 		return Status{}, err
@@ -35,9 +42,13 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	if now := status.Verdict(); confirmed != "" && now != confirmed {
+		return Status{}, rejectedError(fmt.Sprintf("home: session %s has changed since you confirmed its removal, "+
+			"and is now %s; nothing was deleted; see \"sproozi status %s\"", id, cmp.Or(now, status.Phase), id))
+	}
 	status.Session = nil
 	if status.Problem != "" {
-		return status, s.removeDamaged(ctx, id, status)
+		return status, s.removeDamaged(ctx, id)
 	}
 	catalogued := false
 	var executions []string
@@ -86,12 +97,14 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 	default:
 		return Status{}, err
 	}
+	var unusable []string
 	for _, execution := range executions {
 		record, inspectErr := s.coordinator.Inspect(execution)
 		if os.IsNotExist(inspectErr) || errors.Is(inspectErr, session.ErrJournalInvalid) {
-			if err = s.endUnusable(ctx, execution); err != nil {
+			if err = s.endVisits(ctx, execution); err != nil {
 				return Status{}, err
 			}
+			unusable = append(unusable, execution)
 			continue
 		}
 		if inspectErr != nil {
@@ -102,21 +115,27 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 			return Status{}, problem(id, derive(c, &record, s.coordinator.PastDeadline))
 		}
 	}
-	if err = s.removeFiles(id, executions, catalogued); err != nil {
+	if err = s.removeFiles(id, executions, unusable, catalogued); err != nil {
 		return Status{}, err
 	}
 	return status, nil
 }
 
-// removeFiles deletes the session's entry and its executions' journals, and then
-// what nothing else needs.
-func (s *Service) removeFiles(id string, executions []string, catalogued bool) error {
-	err := s.coordinator.RemoveJournals(executions, func() error {
+// removeFiles deletes the session's entry and its executions' journals, unusable
+// those that can't be loaded, and then what nothing else needs.
+func (s *Service) removeFiles(id string, executions, unusable []string, catalogued bool) error {
+	usable := slices.DeleteFunc(slices.Clone(executions), func(e string) bool { return slices.Contains(unusable, e) })
+	err := s.coordinator.RemoveJournals(usable, func() error {
 		if !catalogued {
 			return nil
 		}
 		return s.removeCatalog(id)
 	})
+	for _, execution := range unusable {
+		if err == nil {
+			err = s.coordinator.RemoveUnusable(execution)
+		}
+	}
 	if errors.Is(err, session.ErrNotRemovable) {
 		return rejectedError(fmt.Sprintf("home: session %s changed while being removed; "+
 			"run \"sproozi status %s\"", id, id))
@@ -145,16 +164,16 @@ func (r localSession) allExecutions() []string {
 // journal, what it may run on a cluster is unknown and goes on until its deadline.
 // The damaged copy of an unfinished pull is only dropped: its cluster keeps the
 // session, so another pull can bring it. The caller holds the session's lock.
-func (s *Service) removeDamaged(ctx context.Context, id string, status Status) error {
-	if status.ID != id {
-		return rejectedError(fmt.Sprintf("home: %s belongs to session %s; remove that session", id, status.ID))
-	}
+func (s *Service) removeDamaged(ctx context.Context, id string) error {
 	d := s.damageOf(id)
 	if d == nil {
 		return rejectedError(fmt.Sprintf("home: session %s changed while being removed; run \"sproozi status %s\"", id, id))
 	}
 	if d.phase != PhaseDamaged {
 		return d.refusal()
+	}
+	if d.id != id {
+		return rejectedError(fmt.Sprintf("home: %s belongs to session %s; remove that session", id, d.id))
 	}
 	r, entryErr := s.readCatalog(id)
 	var executions []string
@@ -167,14 +186,24 @@ func (s *Service) removeDamaged(ctx context.Context, id string, status Status) e
 	if err != nil {
 		return err
 	}
+	var unusable []string
 	for _, execution := range executions {
 		if _, err = s.coordinator.Inspect(execution); err != nil {
-			if err = s.endUnusable(ctx, execution); err != nil {
+			if err = s.endVisits(ctx, execution); err != nil {
 				return err
 			}
+			unusable = append(unusable, execution)
 		}
 	}
-	return s.removeFiles(id, executions, !os.IsNotExist(entryErr))
+	// Stopping takes time, in which the file may have been put right.
+	if d = s.damageOf(id); d == nil {
+		return rejectedError(fmt.Sprintf("home: session %s can be used again, so nothing of it was deleted, but what it "+
+			"ran on this machine was stopped; see \"sproozi status %s\"", id, id))
+	}
+	if d.phase != PhaseDamaged {
+		return d.refusal()
+	}
+	return s.removeFiles(id, executions, unusable, !os.IsNotExist(entryErr))
 }
 
 // removeUnfinishedPull removes the entry of a pull its source refused for
@@ -273,9 +302,9 @@ type visitEnder interface {
 	EndVisits(ctx context.Context, execution string) error
 }
 
-// endUnusable stops what an execution may still run on this machine and deletes
-// its journal, which can't say so itself.
-func (s *Service) endUnusable(ctx context.Context, execution string) error {
+// endVisits stops what an execution may still run on this machine, when its journal
+// can't say so itself.
+func (s *Service) endVisits(ctx context.Context, execution string) error {
 	for name, placement := range s.placementsSnapshot() {
 		if ender, ok := placement.(visitEnder); ok {
 			if err := ender.EndVisits(ctx, execution); err != nil {
@@ -283,5 +312,5 @@ func (s *Service) endUnusable(ctx context.Context, execution string) error {
 			}
 		}
 	}
-	return s.coordinator.RemoveUnusable(execution)
+	return nil
 }

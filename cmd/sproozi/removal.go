@@ -46,6 +46,7 @@ func (q *options) confirmLocalRemoval(ctx context.Context) error {
 		if s.ClusterUnknown {
 			_, _ = fmt.Fprintln(plainStderr(), clusterUnknownText(s.ExecutionID))
 		}
+		q.confirmed = s.Verdict()
 		return q.askRemoval(ctx)
 	}
 	if s := response.Status; s == nil || s.CheckpointInfo == nil || !keptPhase(s.Phase) {

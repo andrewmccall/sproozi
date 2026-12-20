@@ -591,7 +591,10 @@ from a backup.
 `rm ID` of a `damaged` session doesn't read what it kept. It stops and removes what the
 session still runs on this machine, whatever its phase was, and then deletes its
 entry, journals and checkpoints. In a terminal it first says that the commits, files
-and conversation it kept are lost, and asks.
+and conversation it kept are lost, and asks. It looks at the file again before it deletes
+anything. If the file was put right or changed while `rm` waited for your answer or
+stopped the containers, it refuses and the session stays. What it ran may have been
+stopped by then.
 
 If the journal of what it ran is lost, Sproozi can't tell whether you had moved the
 session to a cluster, and `rm` says so (`clusterUnknown` with `--json`). There it keeps

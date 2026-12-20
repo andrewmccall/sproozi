@@ -124,7 +124,7 @@ func (q *options) callError(ctx context.Context, err error) error {
 func (q *options) request(ctx context.Context) (home.Request, bool, error) {
 	request := home.Request{Action: homeActions[q.action()], ID: q.id, OperationID: q.operation,
 		IncludeIgnored: q.includeIgnored, Harness: harness.NativeKind(q.harness), HarnessArgs: q.harnessArgs, Login: q.login,
-		MaxDuration: q.maxDuration}
+		MaxDuration: q.maxDuration, Confirmed: q.confirmed}
 	switch q.action() {
 	case cmdRun:
 		request.Workspace = q.path

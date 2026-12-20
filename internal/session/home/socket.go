@@ -65,6 +65,9 @@ type Request struct {
 	// positive Go duration. Empty keeps the session's choice, or the home's
 	// maxDuration. An older service refuses the field (ADR 0056).
 	MaxDuration string `json:"maxDuration,omitempty"`
+	// Confirmed is the Verdict that a person confirmed a remove for. Empty means
+	// that nobody was asked about one.
+	Confirmed string `json:"confirmed,omitempty"`
 	// Remote selects a remote executor through a kubeconfig context for move
 	// or pull. The service reaches it from its own environment and records it.
 	Remote *remote.Selection `json:"remote,omitempty"`
@@ -390,7 +393,7 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 	case ActionSessions:
 		sessions, err = s.Sessions(work.SessionQuery{Project: q.Project})
 	case ActionRemove:
-		status, err = s.Remove(ctx, q.ID)
+		status, err = s.RemoveConfirmed(ctx, q.ID, q.Confirmed)
 	}
 	response := Response{Sessions: sessions}
 	if q.Action == ActionSessions {

@@ -172,7 +172,7 @@ func (s *Service) damageError(q Request, err error) error {
 }
 
 func (s *Service) executionDamage(dir, id string) *damage {
-	_, err := s.coordinator.Intact(id)
+	execution, err := s.coordinator.Intact(id)
 	held, ok := errors.AsType[*session.HeldError](err)
 	if !ok || errors.Is(err, os.ErrNotExist) && filepath.Base(held.Path) == id+".json" {
 		return nil
@@ -181,11 +181,24 @@ func (s *Service) executionDamage(dir, id string) *damage {
 	if err != nil {
 		return nil
 	}
+	var unread *damage
 	for _, entry := range entries {
 		owner, ok := strings.CutSuffix(entry.Name(), ".json")
-		if r, err := s.readCatalog(owner); ok && err == nil && r.names(id) {
+		if !ok || !work.CanonicalID(owner) {
+			continue
+		}
+		r, err := s.readCatalog(owner)
+		if err == nil && r.names(id) || err != nil && execution.Session == owner {
 			return s.damageOf(owner)
 		}
+		if err != nil && unread == nil {
+			unread = s.damageOf(owner)
+		}
+	}
+	// A journal that names no session may be of the one whose entry may be whole, which
+	// may need it or have gone on without it.
+	if execution.ID == "" && unread != nil && unread.phase != PhaseDamaged {
+		return unread
 	}
 	return s.newDamage(id, held.Path, held.Err, nil, id)
 }

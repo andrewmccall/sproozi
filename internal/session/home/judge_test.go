@@ -255,6 +255,128 @@ func TestACopyThatCanBeReadAgainIsNotLost(t *testing.T) {
 	m.goesOn(t, "stopped")
 }
 
+// Only a file that is still lost when rm comes to delete the entry costs the session:
+// not one put right while the person was asked, nor while rm stopped what ran.
+func TestAFilePutRightDuringRemovalIsKept(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"asked", "stopping"} {
+		for _, kind := range []string{"entry", "journal", "checkpoint"} {
+			t.Run(when+" "+kind, func(t *testing.T) {
+				t.Parallel()
+				state := "stopped"
+				if kind == "journal" {
+					state = "running"
+				}
+				m := newDamagedMachine(t, state)
+				path, journal := m.sole(t, kind), m.file("journal", m.id+".json")
+				whole := map[string][]byte{path: readAll(t, path), journal: readAll(t, journal)}
+				// Without its journal, what the execution runs is ended by EndVisits.
+				for name := range whole {
+					empty(t, name)
+				}
+				putRight := func() {
+					for name, data := range whole {
+						if err := testutil.WriteFile(name, data, 0o600); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+				asked := exchange(t, m.Service, Request{Action: ActionStatus, ID: m.id})
+				if asked.Status.Phase != string(PhaseDamaged) {
+					t.Fatalf("status: %+v", asked.Status)
+				}
+				if when == "asked" {
+					putRight()
+				} else {
+					m.local.ending = putRight
+				}
+				r := exchange(t, m.Service, Request{Action: ActionRemove, ID: m.id, Confirmed: asked.Status.Verdict()})
+				if !r.Rejected || strings.Contains(r.Error, "sproozi rm") || len(m.local.ended) != 0 != (when == "stopping") {
+					t.Fatalf("rm replied %+v after ending %v", r, m.local.ended)
+				}
+				for name, data := range whole {
+					if !slices.Equal(readAll(t, name), data) {
+						t.Fatalf("%s changed", name)
+					}
+				}
+				m.local.ending = nil
+				if after := exchange(t, m.Service, Request{Action: ActionStatus, ID: m.id}); after.Status.Problem != "" {
+					t.Fatalf("status afterwards: %+v", after.Status)
+				}
+				if when == "asked" {
+					m.goesOn(t, state)
+				}
+			})
+		}
+	}
+}
+
+// A confirmation holds for what the person was told, and a script that was told nothing
+// removes what is damaged when it asks.
+func TestAConfirmedRemovalOfTheSameDamageGoesAhead(t *testing.T) {
+	t.Parallel()
+	for _, confirmed := range []bool{true, false} {
+		m := newDamagedMachine(t, "stopped")
+		empty(t, m.file("sessions", m.id+".json"))
+		q := Request{Action: ActionRemove, ID: m.id}
+		if confirmed {
+			q.Confirmed = exchange(t, m.Service, Request{Action: ActionStatus, ID: m.id}).Status.Verdict()
+		}
+		if r := exchange(t, m.Service, q); r.Error != "" {
+			t.Fatalf("rm replied %+v", r)
+		}
+	}
+}
+
+// While a session's entry can't be read but may be whole, nothing says which of its
+// executions it went on without, so none of them is called damaged.
+func TestAnUnreadEntryBlamesNoneOfItsExecutions(t *testing.T) {
+	t.Parallel()
+	for _, emptied := range []bool{false, true} {
+		m := newDamagedMachine(t, "stopped")
+		for range 2 {
+			digest := m.last(t, m.id)
+			m.local.artifact, m.local.digest = readAll(t, m.file("sessions", digest+".checkpoint")), digest
+			if _, err := m.Resume(t.Context(), m.id, uuid.NewString(), nil); err != nil {
+				t.Fatal(err)
+			}
+			m.local.artifact, m.local.digest = largeArtifact(t, 1)
+			if _, err := m.Stop(t.Context(), m.id, uuid.NewString()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m.reclaim()
+		r, err := m.readCatalog(m.id)
+		if err != nil || len(r.Executions) != 3 || m.held() != "" {
+			t.Fatalf("%+v, held by %q: %v", r.Executions, m.held(), err)
+		}
+		if emptied {
+			// Its journal can't say whose it is either.
+			empty(t, m.file("journal", r.Executions[1]+".json"))
+		}
+		entry := m.file("sessions", m.id+".json")
+		whole := readAll(t, entry)
+		m.edit(t, entry, "future", true)
+		m.reclaim()
+		if next := m.listed(t, m.id, m.id+".json"); next != updateFirst || strings.Contains(m.held(), "sproozi rm") {
+			t.Fatalf("the way out is %q; held by %q", next, m.held())
+		}
+		for _, execution := range r.Executions {
+			status := exchange(t, m.Service, Request{Action: ActionStatus, ID: execution})
+			removed := exchange(t, m.Service, Request{Action: ActionRemove, ID: execution})
+			if status.Status != nil && strings.Contains(status.Status.Next, "sproozi rm") || removed.Error == "" ||
+				strings.Contains(removed.Error, "sproozi rm") {
+				t.Fatalf("execution %s: status %+v; rm %+v", execution, status.Status, removed)
+			}
+			readAll(t, m.file("journal", execution+".json"))
+		}
+		if err = testutil.WriteFile(entry, whole, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.goesOn(t, "stopped")
+	}
+}
+
 func readAll(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)

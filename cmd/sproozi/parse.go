@@ -36,36 +36,38 @@ var errHelp = errors.New("help requested")
 
 // options is one parsed command line.
 type options struct {
-	cmd                command
-	verb, operand      string
-	id, path           string
-	harnessArgs        []string
-	login              string
-	maxDuration        string
-	root, configPath   string
-	socket             string
-	socketGiven        bool
-	loginGiven         bool
-	harness, model     string
-	image, build       string
-	imagePrefix        string
-	imageTag           string
-	platform           string
-	push               bool
-	providerURL        string
-	providerCA         string
-	credentialFile     string
-	instructionsFile   string
-	credentialStdin    bool
-	skipCheck          bool
-	signIn             bool
-	token              bool
-	chatgpt            bool
-	noService          bool
-	json               bool
-	leaveRunning       bool
-	checkProvider      bool
-	yes                bool
+	cmd              command
+	verb, operand    string
+	id, path         string
+	harnessArgs      []string
+	login            string
+	maxDuration      string
+	root, configPath string
+	socket           string
+	socketGiven      bool
+	loginGiven       bool
+	harness, model   string
+	image, build     string
+	imagePrefix      string
+	imageTag         string
+	platform         string
+	push             bool
+	providerURL      string
+	providerCA       string
+	credentialFile   string
+	instructionsFile string
+	credentialStdin  bool
+	skipCheck        bool
+	signIn           bool
+	token            bool
+	chatgpt          bool
+	noService        bool
+	json             bool
+	leaveRunning     bool
+	checkProvider    bool
+	yes              bool
+	// confirmed is the verdict on a damaged session that the person confirmed rm for.
+	confirmed          string
 	detach, cluster    bool
 	allowClipboard     bool
 	local              bool

@@ -25,6 +25,8 @@ type prunedPlacement struct {
 	closed map[string]bool
 	// ended lists the executions that EndVisits was asked to end.
 	ended []string
+	// ending, if set, runs while EndVisits does.
+	ending func()
 	// running lists those that Runs says still have a container.
 	running []string
 }
@@ -33,6 +35,9 @@ func (p *prunedPlacement) Runs(execution string) bool { return slices.Contains(p
 
 func (p *prunedPlacement) EndVisits(_ context.Context, execution string) error {
 	p.ended = append(p.ended, execution)
+	if p.ending != nil {
+		p.ending()
+	}
 	return nil
 }
 
