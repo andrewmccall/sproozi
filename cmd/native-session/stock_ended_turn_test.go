@@ -494,7 +494,13 @@ func TestStockClientsStopAndResumeAfterATurnThatDidNotComplete(t *testing.T) {
 
 				resumed := client.visit(t, binary, m, next, r.ThreadID)
 				before := strings.Count(client.read(next), client.completed)
-				resumed.submit(t, stockResumedPrompt)
+				// Copilot answers a prompt that comes while it loads its account's
+				// policy with a request to try again, and begins no turn.
+				taken := func() bool { return strings.Contains(client.read(next), stockResumedPrompt) }
+				for try := 0; try < 3 && !taken(); try++ {
+					resumed.submit(t, stockResumedPrompt)
+					testutil.Eventually(20*time.Second, taken)
+				}
 				if !testutil.Eventually(60*time.Second, func() bool {
 					return strings.Count(client.read(next), client.completed) > before
 				}) {
