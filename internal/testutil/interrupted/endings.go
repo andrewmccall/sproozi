@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -266,12 +267,12 @@ func (s *Sandbox) check(t *testing.T, e Ending, stopped session.Stopped) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		conversation, file, cut = meta.ThreadID, s.text(t, files), meta.Interrupted
+		conversation, file, cut = meta.ThreadID, text(t, files), meta.Interrupted
 	} else if stopped.ThreadID != stopped.Launch.ThreadID && !e.First {
 		t.Errorf("names %q without a checkpoint of it", stopped.ThreadID)
 	}
 	if len(stopped.Workspace) != 0 {
-		file = s.text(t, stopped.Workspace)
+		file = text(t, stopped.Workspace)
 	}
 	kept, files, lost := e.keeps()
 	if kept && conversation != e.thread() {
@@ -295,28 +296,25 @@ func (s *Sandbox) check(t *testing.T, e Ending, stopped session.Stopped) {
 	}
 }
 
-// text is text over captures of s, which all the stops of one ending share.
-func (s *Sandbox) text(t *testing.T, files []byte) string {
-	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := sha256.Sum256(files)
-	if _, ok := s.texts[key]; !ok {
-		s.texts[key] = text(t, files)
-	}
-	return s.texts[key]
-}
+// texts is what File holds in each captured workspace, by its digest. Many
+// stops keep the same one, so each is restored once.
+var texts sync.Map
 
 // text is what File holds in a captured workspace.
 func text(t *testing.T, files []byte) string {
 	t.Helper()
-	target := filepath.Join(testutil.PrivateDir(t), "workspace")
-	if err := workspace.Restore(t.Context(), files, target, maxBytes); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(target, File))
+	restore := sync.OnceValues(func() (string, error) {
+		target := filepath.Join(testutil.PrivateDir(t), "workspace")
+		if err := workspace.Restore(t.Context(), files, target, maxBytes); err != nil {
+			return "", err
+		}
+		data, err := os.ReadFile(filepath.Join(target, File))
+		return string(data), err
+	})
+	found, _ := texts.LoadOrStore(sha256.Sum256(files), restore)
+	held, err := found.(func() (string, error))()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(data)
+	return held
 }

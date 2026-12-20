@@ -164,6 +164,10 @@ func crashOnceKept(t *testing.T, p *Placement, e *protocolExecutor, l session.La
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.helperCaptures = func(_ context.Context, args []string) ([]byte, error) {
+		t.Errorf("the repeated stop decides again: %v", args)
+		return capture(t.Context(), args)
+	}
 }
 
 // A conversation that cannot be read does not take the files with it, and an
