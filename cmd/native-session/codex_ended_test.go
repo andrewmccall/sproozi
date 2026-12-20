@@ -113,7 +113,11 @@ func TestCodexStopWaitsForARunningTurn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := codexVisit(t, rows, time.Minute)
-			if r := s.quiesce(); r.State != harness.NativeStopping || r.Waiting != "the current Codex turn to complete" {
+			want := "the current Codex turn to complete"
+			if name == "half-written end" {
+				want = "Codex, whose conversation files have an incomplete line"
+			}
+			if r := s.quiesce(); r.State != harness.NativeStopping || r.Waiting != want {
 				t.Fatalf("stop during a running turn: %+v", r)
 			}
 			select {

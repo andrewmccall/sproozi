@@ -1,9 +1,13 @@
 package home
 
 import (
+	"context"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/work"
 )
 
@@ -37,4 +41,26 @@ func TestAnUnfinishedStopIsShownWithItsReason(t *testing.T) {
 			}
 		})
 	}
+}
+
+// While a first attempt runs, there is no reason to show.
+func TestAStopInProgressShowsNoReason(t *testing.T) {
+	t.Parallel()
+	s, local, id := started(t, clockAhead)
+	entered, _ := holdStop(local)
+	ctx, release := context.WithCancel(t.Context())
+	defer release()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Stop(ctx, id, uuid.NewString())
+		done <- err
+	}()
+	awaitHomeSignal(t, entered)
+	status, err := s.Status(id)
+	if err != nil || status.Phase != string(session.PhaseStopping) || status.Waiting != "" ||
+		status.Next != "sproozi stop "+id {
+		t.Errorf("status: %s, waiting %q, next %q, %v", status.Phase, status.Waiting, status.Next, err)
+	}
+	release()
+	awaitHomeResult(t, done, true)
 }

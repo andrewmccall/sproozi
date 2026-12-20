@@ -130,6 +130,9 @@ func (s *server) codexWaiting() string {
 		if errors.Is(err, harness.ErrStateTooLarge) {
 			return "Codex, whose conversation is larger than a stop can save"
 		}
+		if errors.Is(err, errJournalRowIncomplete) {
+			return "Codex, whose conversation files have an incomplete line"
+		}
 		// Before the first turn there are no files.
 		if errors.Is(err, harness.ErrStateRefused) && !errors.Is(err, fs.ErrNotExist) {
 			return "Codex, whose conversation files are damaged"

@@ -2,6 +2,7 @@ package harness
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -166,6 +167,19 @@ func TestCodexConversationWithoutTheApprovedInstructions(t *testing.T) {
 				t.Fatalf("holds the approved instructions: %v, want %v", holds, tc.holds)
 			}
 		})
+	}
+}
+
+// A call without an ID can never be matched with a result, so a stop doesn't wait
+// for one.
+func TestCodexCallWithoutAnIDIsRefusedForGood(t *testing.T) {
+	const event = `{"type":"event_msg","payload":{"type":"exec_command_begin"}}` + "\n"
+	for name, row := range map[string]string{
+		"call": strings.Replace(codexToolCall, `"call_id":"call-one",`, "", 1), "activity": event} {
+		state := codexJournal(codexSecondStarted, row, codexErrored)
+		if err := ValidateCodexContinuity(state, 1<<20); !errors.Is(err, ErrStateRefused) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
