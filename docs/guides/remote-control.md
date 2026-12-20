@@ -127,7 +127,8 @@ entry.
   the sandbox. Pair only your own phones.
 - An agent that uses your own sign-in can already use that account. Codex's
   remote control gives it one more way to send the sign-in token out: to a phone
-  paired with its device.
+  paired with its device. Sproozi doesn't recognise every token of your sign-in
+  either ([what it can't stop](../reference/security-hardening.md#remote-control-lets-others-prompt-the-agent)).
 - While it is on, the agent itself can also add devices to your ChatGPT
   account's list, normally at most eight each time the session runs, and make
   pairing codes for them. They all have this session's name. Sproozi doesn't let

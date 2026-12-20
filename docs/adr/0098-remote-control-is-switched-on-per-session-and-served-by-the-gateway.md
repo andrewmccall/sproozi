@@ -99,7 +99,8 @@ word remote for it. The constraints are:
 - **A known sign-in value travels only in its own header.** Elsewhere in a
   request for remote control the gateway refuses it, as on other routes (ADR
   0047): a session at the vendor that belongs to someone else could otherwise
-  collect it.
+  collect it. It knows a value once the session used it in an `Authorization` or
+  `X-Api-Key` header, until the gateway restarts.
 - **Nobody waits for the sandbox.** The placement opens the gateway under the
   visit's lock and then asks the supervisor without it, for at most 20 seconds.
   A stop, a cancellation and the deadline go through meanwhile, and `--off` ends

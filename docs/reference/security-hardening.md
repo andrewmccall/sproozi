@@ -520,8 +520,11 @@ own provider credential, where a gateway-held key never enters the sandbox.
   in the URL, headers or body, including another provider's model routes,
   but only for traffic it inspects. The refusal is `credential_leak_denied`
   and never repeats the credential. Opaque egress destinations, an encoded or
-  split copy, and a copy inside a compressed request body get past it, so
-  keep egress profiles narrow for runs that use a harness sign-in.
+  split copy, and a copy inside a compressed request body get past it. So do a
+  refresh token and an access token that the run hasn't used yet: the gateway
+  learns a value only from the `Authorization` or `X-Api-Key` header of a request
+  that carries the sign-in, and forgets them all when it restarts. Keep egress
+  profiles narrow for runs that use a harness sign-in.
 - A credential belongs to the first provider the run sends it to. If a misled
   agent sends it to another provider first, the run's own model calls with
   it are refused from then on; start a new run.
@@ -594,9 +597,14 @@ While it is on:
   gateway doesn't check whose account it is. Switch remote control on only for
   work you would trust with that, and off when you are done.
 - The gateway refuses a request for remote control that carries a sign-in value
-  it knows anywhere but in its own header. That stops plain copies only, not an
-  encoded or split one. It can check nothing that an agent sends over Codex's
-  connection.
+  it knows anywhere but in its own header. It knows only access tokens and keys
+  that this session already used in an `Authorization` or `X-Api-Key` header, and
+  a gateway restart empties that list. It doesn't know a refresh token, or an
+  access token that the session hasn't used yet. So an agent that reads its own
+  sign-in file can send the refresh token out in plain text, and whoever gets it
+  can use the account until the token is revoked. An encoded or split copy of any
+  value passes too, and the gateway can check nothing that an agent sends over
+  Codex's connection.
 - The agent can make the same requests itself, because it holds the sign-in.
   The gateway serves only the recorded methods, paths and query. Where a
   request could reach further, such as one that makes a remote session, it also
