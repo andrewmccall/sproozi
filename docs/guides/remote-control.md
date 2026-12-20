@@ -114,14 +114,15 @@ entry.
 
 ## What to know
 
+Use remote control only with code you trust, as with any code you run.
+
 - The conversation goes to the vendor's remote-control service while it is on.
 - Anyone who is signed in to the same account can prompt the agent. The
   session's policy and allowance still apply.
 - While remote control is on, an agent that was misled into using someone else's
   sign-in can let that person prompt it and read what it sends. The gateway
   doesn't check whose account it is, and can't check what Codex sends over its
-  connection. Switch it on only for work you would trust with that, and off when
-  you are done.
+  connection. Switch it off when you are done.
 - Codex sessions that share a login can stand in for each other's device, and so
   receive prompts that you meant for the other. Use another login for work that
   you don't trust.
@@ -198,8 +199,8 @@ agent can find IDs in a repository's history. Sproozi turns that off in the
 Claude Code sessions that it runs. To turn it off in Claude Code on your own machines, set
 `attribution.sessionUrl` to `false` in its settings.
 
-If you don't trust what the agent works on, leave remote control off and use
-`sproozi attach`.
+If you don't trust the code that the agent works on, leave remote control off
+and use `sproozi attach`.
 
 ## When it doesn't come on
 

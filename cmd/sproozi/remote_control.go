@@ -218,8 +218,8 @@ func (q *options) showRemote(c controlled, status harness.RemoteStatus) error {
 
 // remoteWarning is what a person must know as soon as the gateway serves remote
 // control. It doesn't check whose account the agent is signed in to (ADR 0098).
-const remoteWarning = "Until you switch it off, the owner of the account that the agent uses can prompt it and " +
-	"read what it sends."
+const remoteWarning = "Use it only with code you trust, as with any code you run. Until you switch it off, " +
+	"the owner of the account that the agent uses can prompt it and read what it sends."
 
 // remoteOpens says how the person opens c, which is on, from their phone, and
 // returns the address that a QR code holds, if any.

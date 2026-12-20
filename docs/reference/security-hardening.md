@@ -586,7 +586,7 @@ own provider credential, where a gateway-held key never enters the sandbox.
 [Remote control](session-commands.md#remote-control) is off until a person
 switches it on for a session, and a cluster [offers
 it](cluster-executors.md#remote-control) only when its administrator says so.
-While it is on:
+Use it only with code you trust, as with any code you run. While it is on:
 
 - The conversation, with tool calls and their output, goes to the vendor's
   remote-control service.
@@ -595,8 +595,8 @@ While it is on:
   account as you protect access to the session.
 - That account needn't be yours. An agent that was misled into using someone
   else's sign-in can let that person prompt it and read what it sends. The
-  gateway doesn't check whose account it is. Switch remote control on only for
-  work you would trust with that, and off when you are done.
+  gateway doesn't check whose account it is. Switch remote control off when you
+  are done.
 - The gateway refuses a request for remote control that carries a sign-in value
   it knows anywhere but in its own header. It knows only access tokens and keys
   that this session already used in an `Authorization` or `X-Api-Key` header, and
