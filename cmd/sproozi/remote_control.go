@@ -23,8 +23,10 @@ import (
 // to follow and prompt it from a phone or browser (ADR 0098).
 
 // remoteControlPoll is how often the command asks whether the agent has
-// connected, and remoteControlWait how long it does.
+// connected, and remoteControlWait how long it does. remoteControlUndo bounds
+// switching off again what it stopped waiting for.
 var (
+	remoteControlUndo = 20 * time.Second
 	remoteControlPoll = time.Second
 	remoteControlWait = time.Minute
 )
@@ -33,6 +35,10 @@ var (
 type controlled struct {
 	id   string
 	kind harness.NativeKind
+	// on: remote control was on already before this command.
+	on bool
+	// newImage is how the person gets an agent image with remote control.
+	newImage string
 	// request asks the service or the cluster's executor.
 	request func(ctx context.Context, on bool) (harness.RemoteStatus, error)
 	// attach connects the terminal, for a sign-in.
@@ -48,9 +54,10 @@ type remoteControlView struct {
 	harness.RemoteStatus
 }
 
-// localControlled is this machine's session q.id.
-func (q *options) localControlled(kind harness.NativeKind) controlled {
-	return controlled{id: q.id, kind: kind,
+// localControlled is this machine's session s.
+func (q *options) localControlled(s home.Status) controlled {
+	return controlled{id: q.id, kind: s.Harness, on: s.RemoteOn,
+		newImage: "\"sproozi images prepare\" changes it, or says which sessions still need it; then start a new session",
 		request: func(ctx context.Context, on bool) (harness.RemoteStatus, error) {
 			action := home.ActionRemoteOff
 			if on {
@@ -69,9 +76,10 @@ func (q *options) localControlled(kind harness.NativeKind) controlled {
 		command: func(name string) string { return fmt.Sprintf("sproozi %s %s", name, shortID(q.id)) }}
 }
 
-// clusterControlled is the cluster's session q.id.
-func (q *options) clusterControlled(target remoteTarget, kind harness.NativeKind) controlled {
-	return controlled{id: q.id, kind: kind,
+// clusterControlled is the cluster's session v.
+func (q *options) clusterControlled(target remoteTarget, v work.View) controlled {
+	return controlled{id: q.id, kind: v.Harness, on: v.RemoteOn,
+		newImage: "the cluster's administrator can update it; then start a new session",
 		request: func(ctx context.Context, on bool) (harness.RemoteStatus, error) {
 			status, err := target.Client.Remote(ctx, q.id, on)
 			if err != nil {
@@ -137,11 +145,16 @@ func (q *options) controlRemotely(ctx context.Context, c controlled) error {
 	return err
 }
 
+// remoteWarning is what a person must know while remote control is on. The
+// gateway doesn't check whose account the agent is signed in to (ADR 0098).
+const remoteWarning = "Until you switch it off, the owner of the account that the agent uses can prompt it and " +
+	"read what it sends."
+
 // remoteOpens says how the person opens c, which is on, from their phone, and
 // returns the address that a QR code holds, if any.
 func remoteOpens(c controlled, status harness.RemoteStatus, now time.Time) (text, scan string) {
 	remote := harness.RemoteControlled(c.kind)
-	text = fmt.Sprintf("Remote control is on for session %s. ", c.id)
+	text = fmt.Sprintf("Remote control is on for session %s. "+remoteWarning+"\n", c.id)
 	if status.Link != "" {
 		return text + fmt.Sprintf("Open it in %s:\n  %s\n", remote.App, status.Link), status.Link
 	}
@@ -179,6 +192,9 @@ func connected(ctx context.Context, c controlled) (harness.RemoteStatus, error) 
 	noticed := false
 	for until := time.Now().Add(remoteControlWait); ; {
 		status, err := c.request(ctx, true)
+		if ctx.Err() != nil {
+			return status, interrupted(c)
+		}
 		if err == nil {
 			// The link comes from the sandbox: only the vendor's own is shown.
 			err = status.Validate(c.kind)
@@ -192,10 +208,26 @@ func connected(ctx context.Context, c controlled) (harness.RemoteStatus, error) 
 		}
 		select {
 		case <-ctx.Done():
-			return status, errors.New("stopped waiting for remote control")
+			return status, interrupted(c)
 		case <-time.After(remoteControlPoll):
 		}
 	}
+}
+
+// interrupted ends a wait for remote control that the person broke off. It
+// would come on without them, so it switches it off again, unless it was on
+// before.
+func interrupted(c controlled) error {
+	off := fmt.Sprintf("\"%s --off\"", c.command(cmdRemote))
+	if c.on {
+		return fmt.Errorf("stopped waiting; remote control was on before and stays on: switch it off with %s", off)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remoteControlUndo)
+	defer cancel()
+	if _, err := c.request(ctx, false); err != nil {
+		return fmt.Errorf("stopped waiting, but remote control may still come on: switch it off with %s (%w)", off, err)
+	}
+	return errors.New("stopped waiting, and switched remote control off again")
 }
 
 // stillRunning adds to a failure what a run or resume must not leave unsaid.
@@ -215,12 +247,14 @@ func remoteProblem(c controlled, status harness.RemoteStatus) string {
 	case harness.RemoteOn:
 		return ""
 	case harness.RemoteSignIn:
-		return fmt.Sprintf("session %s is running, but %s isn't signed in in it, so remote control isn't on yet; "+
-			"run \"%s\" in a terminal and %s: remote control comes on by itself, and \"%s\" shows how to open it", c.id, name,
-			c.command(cmdAttach), harness.RemoteControlled(c.kind).SignIn, c.command(cmdRemote))
+		return fmt.Sprintf("session %s is running, but %s isn't signed in there, so remote control isn't on yet; "+
+			"run \"%s\" in a terminal and %s: remote control comes on by itself, and \"%[5]s\" shows how to open it. "+
+			"\"%[5]s --off\" prevents that", c.id, name, c.command(cmdAttach), harness.RemoteControlled(c.kind).SignIn,
+			c.command(cmdRemote))
 	case harness.RemoteConnecting:
 		return fmt.Sprintf("session %s is running, but %s hasn't connected remote control yet. It may be waiting for "+
-			"an answer in its terminal: %s", c.id, name, look)
+			"an answer in its terminal: %s. It may still come on; \"%s --off\" prevents that", c.id, name, look,
+			c.command(cmdRemote))
 	}
 	switch status.Reason {
 	case harness.RemoteReasonHarness:
@@ -233,6 +267,9 @@ func remoteProblem(c controlled, status harness.RemoteStatus) string {
 	case harness.RemoteReasonNotOffered:
 		return "this cluster doesn't offer remote control; its administrator can turn on remoteControl in the " +
 			"executor's configuration (docs/reference/cluster-executors.md)"
+	case harness.RemoteReasonImage:
+		return fmt.Sprintf("session %s runs in an earlier release's agent image, which has no remote control; %s",
+			c.id, c.newImage)
 	case harness.RemoteReasonLaunch:
 		return fmt.Sprintf("session %s started without remote control; stop it with \"%s\" and continue it with "+
 			"\"%s --remote\"", c.id, c.command(cmdStop), c.command(cmdResume))
@@ -315,7 +352,7 @@ func (q *options) chooseLocal(ctx context.Context) error {
 		}
 	}
 	if err = q.chooseRunning(ctx, "on this machine", running); err != nil && len(running) == 0 {
-		return fmt.Errorf("%w (%s)", err, clusterSessionHint)
+		return fmt.Errorf("%w; a session in a cluster needs --cluster or --context", err)
 	}
 	return err
 }

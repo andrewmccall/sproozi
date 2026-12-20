@@ -65,9 +65,11 @@ word remote for it. The constraints are:
   code, ask whether it was used, and list the phones paired with one device. It
   refuses a body with an unknown field, a missing one or a
   value out of form, writes the body again itself, and sends only the headers
-  that the pinned client sends. It passes on at most eight accepted enrolments a
-  visit, counted in each gateway process: an honest client needs one, and a
-  shared count would need a store for little more safety. The device's name must
+  that the pinned client sends. It passes on at most eight enrolments a visit,
+  counted in each gateway process: an honest client needs one, and a shared
+  count would need a store for little more safety. Only one that the vendor
+  refused, or that never left, doesn't count, because a caller that hangs up
+  can't undo what the vendor did. The device's name must
   be the session's own, so it can't pass for another machine. The requests with which an app lists,
   controls or removes devices, or unpairs a phone, are not served.
 - **Codex gets one WebSocket.** Codex exchanges everything with a paired phone
@@ -91,6 +93,26 @@ word remote for it. The constraints are:
   Claude Code's `/usage`. Codex's are the reads of its limits, its profile, its
   workspace's messages and what its conversations used. Every session is served
   these reads, with or without the switch.
+- **Off cuts what has begun.** The gateway checks the switch and the permission
+  when a request starts, again once its body has arrived, and every second while
+  the vendor answers. So a request held back doesn't go through after `--off`.
+- **A known sign-in value travels only in its own header.** Elsewhere in a
+  request for remote control the gateway refuses it, as on other routes (ADR
+  0047): a session at the vendor that belongs to someone else could otherwise
+  collect it.
+- **Nobody waits for the sandbox.** The placement opens the gateway under the
+  visit's lock and then asks the supervisor without it, for at most 20 seconds.
+  A stop, a cancellation and the deadline go through meanwhile, and `--off` ends
+  a request to switch on that still waits.
+- **A person can see an open door.** The session's journal says that remote
+  control is on before the gateway serves it, and until the gateway is known to
+  refuse it. `sproozi status` and `sproozi ls` show that.
+- **An older part is sent nothing that it would refuse.** Parts of v0.3.2 refuse
+  a message with a field they don't know. What this adds only allows something,
+  so each can go without. The name for remote control is left out of a launch for
+  an older executor or agent image. The gateway's and the controller's fields
+  are kept in an annotation of the registration, which older ones ignore. A field
+  that a receiver can't do without is refused instead, with what to update.
 - **An administrator sets permissions by name.** `permissions` holds `allow` or
   `deny` for each, for every harness, and refuses a name or value it doesn't
   know. There is one so far. `account` lets the agent read the person's files,
@@ -240,6 +262,12 @@ together.
 - While it is on, the conversation goes to the vendor's remote-control service
   as well as its model API. Anyone who is signed in to the same account can
   prompt the agent, within the session's policy.
+- The gateway doesn't check whose account that is. An agent that was misled into
+  using someone else's sign-in can let that person prompt it and read what it
+  sends. The guard for sign-in values finds plain copies only, and nothing that
+  an agent sends over Codex's WebSocket can be checked. The first value a
+  session presents proves nothing, because the agent chooses it. So the command
+  warns each time it switches remote control on.
 - The agent's code can read the profile and roles of the account it is signed
   in to, which hold the email address and the organisation's name. It could
   already use that account's sign-in for model calls.
@@ -260,8 +288,12 @@ together.
   receive that device's prompts. It can't send prompts to another device.
   The gateway doesn't tie a server ID to the session: the ID outlives a visit,
   so the check would need a record that moves with the session.
-- Any session of a login can change the login's list of installation IDs. The
-  worst result is a new device in the vendor's list.
+- Any session of a login can read and change the login's list of installation
+  IDs. One that enrols with another session's ID becomes that device to the
+  vendor, and can receive its prompts. The lock that gives an ID to one session
+  is in the store that the sandbox holds, so the gateway can't see it. Tying an
+  ID to the first session that used it was left out: a hostile one could be
+  first and shut the other out, and a restart would forget it.
 - A sandbox can make the recorded requests itself while the switch is on, and
   so talk to the remote-control service in its own words. The sign-in already
   gives it a channel to the same vendor through the model API.
@@ -317,10 +349,11 @@ together.
   against a fake service.
 - A person who attaches while the supervisor types waits for up to a few
   seconds for their keys.
-- An executor from before this change refuses a launch that has a name for
-  remote control. So the local service asks the executor what it is, as it
-  already did to connect, and leaves the name out of a move there. The session
-  then runs without remote control, which that executor doesn't offer anyway.
+- The local service asks an executor what it is, as it already did to connect,
+  to know whether it takes the name for remote control. An agent image can't be
+  asked, so the launch is sent again without the name when the image refuses it.
+  A cluster's controller can't do that: the agent image there must be updated
+  before an administrator offers remote control.
 - The agent can switch Codex's remote control on while the gateway refuses it.
   After each refusal Codex waits longer before it tries again, up to 30 seconds,
   and a person's request would wait with it. So the supervisor switches it off in
@@ -334,6 +367,11 @@ together.
 - A pinned client makes other requests for it, or needs none at its start.
 - People ask for it to stay on across a resume.
 - A vendor accepts a credential that the gateway can hold.
+- A session should serve only its person's account. They would confirm the
+  account at the command line, from what the vendor says about the stored
+  sign-in, and the gateway would keep that outside the sandbox. It would then
+  refuse remote control under any other account. That needs a decision record of
+  its own, with how a changed sign-in is confirmed again.
 - A vendor offers a credential limited to one remote session. The sandbox would
   then no longer reach the account's others.
 

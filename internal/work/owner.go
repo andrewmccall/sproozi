@@ -200,6 +200,8 @@ type View struct {
 	// Exit is how the current execution's last visit ended when its
 	// harness exited on its own.
 	Exit *session.Exit `json:"exit,omitempty"`
+	// RemoteOn: a person switched remote control on, and it is still allowed.
+	RemoteOn bool `json:"remoteOn,omitempty"`
 }
 
 // Export is transferred over authenticated owner transport. Its source receipt

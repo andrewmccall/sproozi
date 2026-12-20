@@ -97,7 +97,7 @@ func (q *options) session(ctx context.Context) error {
 			"run \"sproozi attach %s\" from a terminal\n", shortID(q.id))
 	}
 	if q.remote {
-		return q.controlRemotely(ctx, q.localControlled(response.Status.Harness))
+		return q.controlRemotely(ctx, q.localControlled(*response.Status))
 	}
 	if attachNow {
 		return q.homeError(attach(ctx, q.socket, q.id, q.allowClipboard))
@@ -151,7 +151,7 @@ func (q *options) request(ctx context.Context) (home.Request, bool, error) {
 		if err != nil || status.Status == nil {
 			return request, true, q.homeError(errors.Join(err))
 		}
-		return request, true, q.controlRemotely(ctx, q.localControlled(status.Status.Harness))
+		return request, true, q.controlRemotely(ctx, q.localControlled(*status.Status))
 	case cmdMove:
 		if q.local {
 			request.Destination = home.LocalAlias
@@ -445,7 +445,7 @@ func (q *options) remoteSession(ctx context.Context) error {
 	case cmdRemote:
 		if view, err = client.Info(ctx, q.id); err == nil {
 			if err = q.waitActive(ctx, target, q.id); err == nil {
-				err = q.controlRemotely(ctx, q.clusterControlled(target, view.Harness))
+				err = q.controlRemotely(ctx, q.clusterControlled(target, view))
 			}
 		}
 		return err

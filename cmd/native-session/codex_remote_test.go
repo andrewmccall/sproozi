@@ -235,21 +235,35 @@ func TestCodexRemoteControlMakesACodeForEachRequest(t *testing.T) {
 	if r := s.remoteOn(); r.Remote == nil || r.Remote.State != harness.RemoteConnecting {
 		t.Fatalf("the first answer with a sign-in: %+v", r.Remote)
 	}
-	// A code that nobody collected is not given out later.
-	testutil.Eventually(10*time.Second, func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.remote.cancel != nil {
-			return false
+	ended := func() {
+		t.Helper()
+		if !testutil.Eventually(10*time.Second, func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.remote.cancel == nil
+		}) {
+			t.Fatal("the attempt didn't end")
 		}
-		s.remote.at = time.Now().Add(-time.Hour)
-		return true
-	})
+	}
+	// A code that nobody collected is not given out later.
+	ended()
+	s.mu.Lock()
+	s.remote.at = time.Now().Add(-time.Hour)
+	s.mu.Unlock()
 	if status := switchOn(t, s); status.Pairing == nil || status.Pairing.Code != "AAAA-0004" {
 		t.Fatalf("after an uncollected code: %+v", status.Pairing)
 	}
+	// Nor is one that came just before it was switched off.
+	s.remoteOn()
+	ended()
 	if r := s.remoteOff(); r.Error != "" || r.Remote.State != harness.RemoteOff || f.called("remoteControl/disable") != 1 {
 		t.Fatalf("off: %+v", r)
+	}
+	if r := s.remoteOn(); r.Remote == nil || r.Remote.State != harness.RemoteConnecting {
+		t.Fatalf("after switching off: %+v", r.Remote)
+	}
+	if status := switchOn(t, s); status.Pairing == nil || status.Pairing.Code != "AAAA-0006" {
+		t.Fatalf("on again: %+v", status.Pairing)
 	}
 	stranger := func(c any) bool { return c != codexClientName }
 	if f.called("kept the switch") != 0 || slices.ContainsFunc(f.clients, stranger) {

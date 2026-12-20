@@ -91,6 +91,10 @@ The command gives the agent two seconds to disconnect. The gateway then refuses
 the agent's remote-control requests and cuts an open connection. The session
 keeps running. Stopping the session also switches it off.
 
+`sproozi status ID` and `sproozi ls` show the sessions that have it on. If you
+press Ctrl-C while the command waits for the agent, it switches remote control
+off again, unless it was on before.
+
 ## Resume with it
 
 A session that you resume or move starts with it off. Use
@@ -110,6 +114,14 @@ entry.
 - The conversation goes to the vendor's remote-control service while it is on.
 - Anyone who is signed in to the same account can prompt the agent. The
   session's policy and allowance still apply.
+- While remote control is on, an agent that was misled into using someone else's
+  sign-in can let that person prompt it and read what it sends. The gateway
+  doesn't check whose account it is, and can't check what Codex sends over its
+  connection. Switch it on only for work you would trust with that, and off when
+  you are done.
+- Codex sessions that share a login can stand in for each other's device, and so
+  receive prompts that you meant for the other. Use another login for work that
+  you don't trust.
 - A phone paired with Codex can also run commands and read and write files in
   the sandbox. Pair only your own phones.
 - An agent that uses your own sign-in can already use that account. Codex's

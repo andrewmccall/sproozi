@@ -30,16 +30,30 @@ func TestRemoteControlOfARunningSession(t *testing.T) {
 		t.Fatalf("an unknown session: %+v", r)
 	}
 	startSetup(t, s, id, uuid.NewString(), repo)
+	shown := func(want bool) {
+		t.Helper()
+		status, list := exchange(t, s, Request{Action: ActionStatus, ID: id}), exchange(t, s, Request{Action: ActionSessions})
+		if status.Status == nil || len(list.Sessions) != 1 || status.Status.RemoteOn != want || list.Sessions[0].RemoteOn != want {
+			t.Fatalf("want it shown %v: %+v %+v", want, status.Status, list.Sessions)
+		}
+	}
+	shown(false)
 	r := exchange(t, s, Request{Action: ActionRemoteOn, ID: id})
 	if r.Error != "" || r.RemoteControl == nil || r.RemoteControl.State != harness.RemoteOn || !p.remote {
 		t.Fatalf("on: %+v", r)
 	}
+	shown(true)
 	if r = exchange(t, s, Request{Action: ActionRemoteOff, ID: id}); r.Error != "" || p.remote {
 		t.Fatalf("off: %+v", r)
+	}
+	shown(false)
+	if r = exchange(t, s, Request{Action: ActionRemoteOn, ID: id}); r.Error != "" {
+		t.Fatal(r.Error)
 	}
 	if r = exchange(t, s, Request{Action: ActionStop, ID: id, OperationID: uuid.NewString()}); r.Error != "" {
 		t.Fatal(r.Error)
 	}
+	shown(false)
 	if r = exchange(t, s, Request{Action: ActionRemoteOn, ID: id}); r.RemoteControl != nil || !strings.Contains(r.Error, "sproozi resume") {
 		t.Fatalf("a stopped session: %+v", r)
 	}

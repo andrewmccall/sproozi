@@ -48,6 +48,7 @@ type Coordinator struct {
 	lock          *os.File
 	mu            sync.RWMutex
 	journals      JournalLocks
+	remote        remoteSwitches
 	// content orders writing retained content against its clean-up. An
 	// operation holds it shared only while it writes content and records
 	// it in fresh, and while it forgets what it recorded; Remove's clean-up

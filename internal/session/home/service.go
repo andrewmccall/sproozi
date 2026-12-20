@@ -123,6 +123,8 @@ type Status struct {
 	// RemoteName is what the harness's vendor lists the session as while it is
 	// controlled remotely.
 	RemoteName string `json:"remoteName,omitempty"`
+	// RemoteOn: a person switched remote control on, and it is still allowed.
+	RemoteOn bool `json:"remoteOn,omitempty"`
 	// Exit describes a harness that exited on its own and stopped the session.
 	Exit    *session.Exit   `json:"exit,omitempty"`
 	Session *session.Record `json:"session,omitempty"`
@@ -148,7 +150,7 @@ func executionStatus(r session.Record) Status {
 		launch, incarnation = r.Operations[0].Launch, r.Operations[0].Incarnation
 	}
 	out.Placement, out.AllocationID, out.Login = launch.Placement, launch.AllocationID, launch.Login
-	out.RemoteName = launch.RemoteName
+	out.RemoteName, out.RemoteOn = launch.RemoteName, r.RemoteOn()
 	if incarnation != nil {
 		i := *incarnation
 		out.Incarnation = &i
@@ -566,7 +568,7 @@ func (s *Service) Remote(ctx context.Context, id string, on bool) (harness.Remot
 	if !ok {
 		return harness.RemoteStatus{}, errors.New("home: remote control is unavailable where the session runs")
 	}
-	return controller.Remote(ctx, r.Active.Launch, r.Active.Incarnation, on)
+	return s.coordinator.SwitchRemote(ctx, controller, r.Active.Launch, r.Active.Incarnation, on)
 }
 
 // modelDrainTimeout bounds how long Close waits for model calls to settle.

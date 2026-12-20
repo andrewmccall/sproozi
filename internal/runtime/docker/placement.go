@@ -55,21 +55,15 @@ type NativeAccess struct {
 // Remote switches the active visit's remote control on or off. The gateway
 // serves the vendor's requests before the harness is asked to connect, and
 // refuses them shortly after it was asked to disconnect, whether or not it did.
+// Like an attachment it holds no lock while it waits for the sandbox, so a
+// stop, a cancellation and the deadline go through meanwhile.
 func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
-	unlock, err := p.lockOperation(l)
+	gate := func(ctx context.Context, on bool) error { return p.authority.SetRemote(ctx, l, i, on) }
+	r, reason, err := p.openRemote(ctx, l, i, on)
 	if err != nil {
 		return harness.RemoteStatus{}, err
 	}
-	defer unlock()
-	r, err := p.bound(l, i)
-	if err != nil {
-		return harness.RemoteStatus{}, err
-	}
-	if err = r.admit(evRemote, p.now()); err != nil {
-		return harness.RemoteStatus{}, fmt.Errorf("docker remote control is not active: %w", err)
-	}
-	gate := func(ctx context.Context, on bool) error { return p.authority.SetRemote(ctx, r.Launch, i, on) }
-	if reason := harness.UnofferedRemote(l.Harness, p.login(r.Launch) != nil, l.Task, l.RemoteName); reason != "" {
+	if reason != "" {
 		return harness.RemoteUnoffered(reason), harness.CloseRemote(ctx, gate)
 	}
 	control := func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
@@ -79,6 +73,29 @@ func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Inca
 		return p.engine.NativeOperation(ctx, *r.Agent, op, nil)
 	}
 	return harness.SwitchRemote(ctx, l.Harness, on, gate, control)
+}
+
+// openRemote finds the active visit and, to switch remote control on, opens
+// the gateway. It does both under the visit's lock, so the gateway never opens
+// for a visit whose stop has begun.
+func (p *Placement) openRemote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (placementRecord, harness.RemoteReason, error) {
+	unlock, err := p.lockOperation(l)
+	if err != nil {
+		return placementRecord{}, "", err
+	}
+	defer unlock()
+	r, err := p.bound(l, i)
+	if err != nil {
+		return r, "", err
+	}
+	if err = r.admit(evRemote, p.now()); err != nil {
+		return r, "", fmt.Errorf("docker remote control is not active: %w", err)
+	}
+	reason := harness.UnofferedRemote(l.Harness, p.login(r.Launch) != nil, l.Task, l.RemoteName)
+	if on && reason == "" {
+		err = p.authority.SetRemote(ctx, l, i, true)
+	}
+	return r, reason, err
 }
 
 // ErrGrantMissing is what an Authority returns when the visit has no grant:
@@ -363,11 +380,7 @@ func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data [
 	if err := contract.Validate(p.now()); err != nil {
 		return err
 	}
-	input, err := json.Marshal(contract)
-	if err != nil {
-		return err
-	}
-	output, err := p.engine.NativeOperation(ctx, *r.Agent, harness.NativeConfigure, input)
+	output, err := p.configure(ctx, *r.Agent, contract)
 	if err != nil {
 		return err
 	}
@@ -376,6 +389,24 @@ func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data [
 	}
 	return p.commit(r, evPrepared)
 }
+
+// configure sends the agent its launch. An image from before remote control
+// refuses a launch that has a name for it, before it does anything, so the
+// launch then goes without: the session runs, and Remote says which image it
+// needs (RemoteReasonImage).
+func (p *Placement) configure(ctx context.Context, agent Instance, contract harness.NativeLaunch) ([]byte, error) {
+	input, err := json.Marshal(contract)
+	if err != nil {
+		return nil, err
+	}
+	output, err := p.engine.NativeOperation(ctx, agent, harness.NativeConfigure, input)
+	if err == nil || contract.RemoteName == "" || !strings.Contains(err.Error(), `unknown field "remoteName"`) {
+		return output, err
+	}
+	contract.RemoteName = ""
+	return p.configure(ctx, agent, contract)
+}
+
 func (p *Placement) incarnation(r placementRecord) (session.Incarnation, error) {
 	return r.incarnation()
 }

@@ -397,7 +397,7 @@ func (o *Owner) Remote(ctx context.Context, id string, on bool) (harness.RemoteS
 	if err != nil {
 		return harness.RemoteStatus{}, err
 	}
-	return o.config.Terminal.Remote(ctx, active.Launch, active.Incarnation, on)
+	return o.config.Coordinator.SwitchRemote(ctx, o.config.Terminal, active.Launch, active.Incarnation, on)
 }
 
 // activeVisit is the active visit of an interactive session that takes input.

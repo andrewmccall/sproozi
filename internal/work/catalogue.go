@@ -485,7 +485,7 @@ func (o *Owner) view(r record, rec *session.Record) View {
 	if launch != nil {
 		v.AllocationID, v.Placement = launch.AllocationID, launch.Placement
 	}
-	v.Incarnation = incarnation
+	v.Incarnation, v.RemoteOn = incarnation, rec.RemoteOn()
 	if v.CheckpointInfo == nil && rec.Checkpoint.Path != "" {
 		v.CheckpointInfo = &rec.Checkpoint.Metadata
 	}

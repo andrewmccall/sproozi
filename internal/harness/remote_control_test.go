@@ -150,8 +150,8 @@ func TestRemoteControlIsOnlyForASignedInInteractiveLaunch(t *testing.T) {
 	}
 }
 
-// The gateway opens before the harness connects and closes whatever the
-// harness answers.
+// The gateway, which the caller opened, stays open only for a harness that is
+// connected or connecting.
 func TestSwitchRemoteOrdersTheGatewayAndTheHarness(t *testing.T) {
 	var steps []string
 	gate := func(_ context.Context, on bool) error {
@@ -169,12 +169,14 @@ func TestSwitchRemoteOrdersTheGatewayAndTheHarness(t *testing.T) {
 		on, fails         bool
 		err               error
 	}{
-		{name: "on", on: true, reply: `{"op":"remote-on","state":"active","remote":{"state":"sign-in"}}`, want: "open remote-on"},
-		{name: "unavailable", on: true, want: "open remote-on close",
+		{name: "on", on: true, reply: `{"op":"remote-on","state":"active","remote":{"state":"sign-in"}}`, want: "remote-on"},
+		{name: "unavailable", on: true, want: "remote-on close",
 			reply: `{"op":"remote-on","state":"active","remote":{"state":"unavailable","reason":"credential"}}`},
-		{name: "failed", on: true, want: "open remote-on close",
+		{name: "failed", on: true, want: "remote-on close",
 			reply: `{"op":"remote-on","state":"active","remote":{"state":"failed","reason":"refused"}}`},
-		{name: "no answer", on: true, err: errors.New("lost"), want: "open remote-on close", fails: true},
+		{name: "no answer", on: true, err: errors.New("lost"), want: "remote-on close", fails: true},
+		{name: "an older image", on: true, err: errors.New("exit status 1: unknown native session operation"),
+			want: "remote-on close"},
 		{name: "off", want: "remote-off close"},
 		{name: "off without an answer", err: errors.New("lost"), want: "remote-off close"},
 	} {
@@ -189,6 +191,9 @@ func TestSwitchRemoteOrdersTheGatewayAndTheHarness(t *testing.T) {
 // Neither a sandbox that stalls nor a caller that has gone keeps the gateway
 // open.
 func TestSwitchingOffClosesTheGatewayRegardless(t *testing.T) {
+	wait := remoteOnWait
+	remoteOnWait = 100 * time.Millisecond
+	t.Cleanup(func() { remoteOnWait = wait })
 	stalled := func(ctx context.Context, _ NativeOp) ([]byte, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -200,6 +205,7 @@ func TestSwitchingOffClosesTheGatewayRegardless(t *testing.T) {
 		on  bool
 	}{
 		"off, stalled": {t.Context(), false}, "off, caller gone": {gone, false}, "on, caller gone": {gone, true},
+		"on, stalled": {t.Context(), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

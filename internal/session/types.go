@@ -444,6 +444,9 @@ type Visit struct {
 	Launch           Launch      `json:"launch"`
 	Incarnation      Incarnation `json:"incarnation"`
 	Receipt          *Receipt    `json:"receipt,omitempty"`
+	// Remote: a person switched remote control on for this active visit
+	// (Coordinator.SwitchRemote).
+	Remote bool `json:"remote,omitempty"`
 }
 
 // Stage is the next step of an operation. Done stages are terminal.

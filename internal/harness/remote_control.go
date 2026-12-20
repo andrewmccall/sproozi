@@ -111,6 +111,8 @@ const (
 	// RemoteReasonLaunch: the execution started without it, so it needs a
 	// stop and a resume.
 	RemoteReasonLaunch RemoteReason = "launch"
+	// RemoteReasonImage: the agent image is from before remote control.
+	RemoteReasonImage RemoteReason = "image"
 	// RemoteReasonTerminal: the harness's terminal is not at its prompt.
 	RemoteReasonTerminal RemoteReason = "terminal"
 	// RemoteReasonRefused: the harness or its vendor refused to connect.
@@ -158,6 +160,12 @@ func (p RemotePairing) GoString() string { return p.String() }
 // Settled reports a status that no longer changes by waiting.
 func (s RemoteStatus) Settled() bool { return s.State != RemoteConnecting }
 
+// Open reports a status in which the gateway goes on serving the vendor's
+// requests: the harness is connected, or may still connect.
+func (s RemoteStatus) Open() bool {
+	return s.State == RemoteOn || s.State == RemoteConnecting || s.State == RemoteSignIn
+}
+
 // Validate checks a status for kind that came from a less trusted place: a
 // known state and reason, and a link or pairing code only while on and only in
 // the vendor's exact form. A session that is on may have no code, when the
@@ -166,6 +174,7 @@ func (s RemoteStatus) Validate(kind NativeKind) error {
 	invalid := errors.New("invalid remote control status")
 	switch s.Reason {
 	case "", RemoteReasonHarness, RemoteReasonCredential, RemoteReasonNotOffered, RemoteReasonLaunch,
+		RemoteReasonImage,
 		RemoteReasonTerminal, RemoteReasonRefused, RemoteReasonRequest, RemoteReasonWaiting,
 		RemoteReasonTimeout:
 	default:
@@ -304,13 +313,22 @@ func RemoteHostname(kind NativeKind, name string) string {
 	return repository + "-" + id
 }
 
-// Bounds of switching off. The harness may tell its vendor that the session
-// ended for remoteOffWait, which a sandbox that doesn't answer can't extend;
+// Bounds that a sandbox that doesn't answer can't extend. The supervisor
+// answers at once, except that switching on waits there for switching off,
+// which takes it up to 15 seconds: remoteOnWait is longer than that. The
+// harness may tell its vendor that the session ended for remoteOffWait;
 // closing the gateway then has remoteCloseWait of its own.
 const (
 	remoteOffWait   = 2 * time.Second
 	remoteCloseWait = 10 * time.Second
 )
+
+// noNativeOp is how native-session in an agent image answers an operation that
+// came after it. An image of v0.3.2 does so for both remote-control ones.
+const noNativeOp = "unknown native session operation"
+
+// remoteOnWait is a variable so a test can shorten it.
+var remoteOnWait = 20 * time.Second
 
 // CloseRemote makes the gateway refuse the vendor's requests, also when the
 // caller has gone.
@@ -322,8 +340,10 @@ func CloseRemote(ctx context.Context, gate func(context.Context, bool) error) er
 
 // SwitchRemote switches an active visit's remote control. gate makes the
 // gateway serve or refuse the vendor's requests, and control reaches the
-// visit's supervisor. The gateway stays open only while the harness is
-// connected or still connecting.
+// visit's supervisor. To switch it on, the caller has opened the gate, and it
+// stays open only while the harness is connected or still connecting. This
+// waits for the sandbox, so the caller holds no lock that a stop or a
+// cancellation needs.
 func SwitchRemote(ctx context.Context, kind NativeKind, on bool, gate func(context.Context, bool) error,
 	control NativeControl) (RemoteStatus, error) {
 	if !on {
@@ -334,15 +354,18 @@ func SwitchRemote(ctx context.Context, kind NativeKind, on bool, gate func(conte
 		cancel()
 		return RemoteStatus{State: RemoteOff}, CloseRemote(ctx, gate)
 	}
-	if err := gate(ctx, true); err != nil {
-		return RemoteStatus{}, err
-	}
-	data, err := control(ctx, NativeRemoteOn)
+	asked, cancel := context.WithTimeout(ctx, remoteOnWait)
+	data, err := control(asked, NativeRemoteOn)
+	cancel()
 	var status RemoteStatus
 	if err == nil {
 		status, err = DecodeRemoteReply(data, NativeRemoteOn, kind)
+	} else if strings.Contains(err.Error(), noNativeOp) {
+		status, err = RemoteUnoffered(RemoteReasonImage), nil
+	} else if errors.Is(asked.Err(), context.DeadlineExceeded) {
+		err = errors.New("the session's sandbox didn't answer, so remote control stays off")
 	}
-	if err != nil || status.State == RemoteUnavailable || status.State == RemoteFailed {
+	if err != nil || !status.Open() {
 		return status, errors.Join(err, CloseRemote(ctx, gate))
 	}
 	return status, nil

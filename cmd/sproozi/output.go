@@ -174,6 +174,9 @@ func statusText(action string, s home.Status, detached bool) string {
 		return line
 	}
 	text := describe(id, string(s.Harness), s.Phase, s.Placement, s.Deadline) + left + lostText(s.Exit)
+	if s.RemoteOn {
+		text += "\n" + remoteLine + "sproozi remote " + short + " --off"
+	}
 	switch {
 	case session.Phase(s.Phase).Starting() && deadline.At(s.Deadline).Passed(time.Now()):
 		// resume ends the start or move and continues the session (ADR 0060).
@@ -262,6 +265,10 @@ func describe(id, kind, phase, placement string, until time.Time) string {
 	return strings.Join(lines, "\n")
 }
 
+// remoteLine starts the line of a session that may be controlled remotely,
+// which ends with the command that switches it off.
+const remoteLine = "Remote     on; switch it off with: "
+
 // printView prints a cluster's session.
 func (q *options) printView(cluster string, v work.View) error {
 	if q.json {
@@ -270,6 +277,9 @@ func (q *options) printView(cluster string, v work.View) error {
 	text := describe(v.ID, string(v.Harness), string(v.Phase), cluster, v.Deadline)
 	if v.Mode == work.ModeInteractive {
 		text += "\nMode       interactive"
+	}
+	if v.RemoteOn {
+		text += "\n" + remoteLine + q.remoteCommand(cmdRemote, v.ID) + " --off"
 	}
 	if v.Problem != "" {
 		text += "\nProblem    " + v.Problem
@@ -311,6 +321,11 @@ func writeCatalogueTable(w io.Writer, c catalogue) error {
 	several := slices.ContainsFunc(c.Sessions, func(r catalogueRow) bool { return r.Executor != c.Sessions[0].Executor })
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	header := []string{"ID", "HARNESS", "LOGIN", "PHASE", "PLACEMENT", "DEADLINE"}
+	// Remote control that is on lets someone prompt the agent from elsewhere.
+	remote := slices.ContainsFunc(c.Sessions, func(r catalogueRow) bool { return r.RemoteOn })
+	if remote {
+		header = append(header, "REMOTE")
+	}
 	if several {
 		header = append(header, "LISTED BY")
 	}
@@ -319,6 +334,9 @@ func writeCatalogueTable(w io.Writer, c catalogue) error {
 		ends := deadlineText(r.Phase, r.Deadline)
 		// A harness whose credential the gateway holds has no login.
 		row := []string{shortID(r.ID), string(r.Harness), cmp.Or(r.Login, "-"), r.Phase, r.Placement, ends}
+		if remote {
+			row = append(row, map[bool]string{true: "on", false: "-"}[r.RemoteOn])
+		}
 		if several {
 			row = append(row, r.Executor)
 		}

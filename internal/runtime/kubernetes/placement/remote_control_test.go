@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -127,5 +128,38 @@ func TestPermissionsAreRegistered(t *testing.T) {
 		if _, r, err := p.retained(t.Context(), l); err != nil || !slices.Equal(r.Permissions, permissions) {
 			t.Fatalf("%q: registered %q, %v", permissions, r.Permissions, err)
 		}
+	}
+}
+
+// The sandbox may never answer. A cancellation goes through meanwhile.
+func TestASandboxThatDoesNotAnswerDelaysNoCancellation(t *testing.T) {
+	t.Parallel()
+	p, e, l, i := controlledVisit(t, true)
+	stalled, answer := make(chan struct{}), make(chan struct{})
+	e.onCommand = func(op string) error {
+		if op == string(harness.NativeRemoteOn) {
+			close(stalled)
+			<-answer
+			return errors.New("lost")
+		}
+		return nil
+	}
+	asked := make(chan error, 1)
+	go func() { _, err := p.Remote(t.Context(), l, i, true); asked <- err }()
+	<-stalled
+	ended := make(chan error, 1)
+	go func() { _, err := p.Abort(t.Context(), l, i); ended <- err }()
+	var err error
+	select {
+	case err = <-ended:
+	case <-time.After(20 * time.Second):
+		err = errors.New("the cancellation waited for the sandbox")
+	}
+	close(answer)
+	if <-asked == nil {
+		t.Error("remote control came on for a cancelled visit")
+	}
+	if err != nil || remoteIsOn(t, p, l) {
+		t.Fatal(err)
 	}
 }

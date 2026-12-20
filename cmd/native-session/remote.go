@@ -291,6 +291,11 @@ func (s *server) remoteOff() response {
 		cancel()
 		<-ended
 	}
+	// An attempt that ended a moment ago, perhaps with a code that nobody has
+	// been given yet, doesn't stand any more.
+	s.mu.Lock()
+	s.remote.status = harness.RemoteStatus{}
+	s.mu.Unlock()
 	r.Remote = &harness.RemoteStatus{State: harness.RemoteOff}
 	adapter, err := adapterFor(kind)
 	if err != nil || adapter.remote == nil {

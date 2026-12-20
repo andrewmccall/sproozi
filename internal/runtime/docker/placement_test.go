@@ -71,7 +71,12 @@ type fakeContainer struct {
 }
 type fakeDocker struct {
 	// remote is the supervisor's answer to a remote-control operation.
-	remote     *harness.RemoteStatus
+	remote *harness.RemoteStatus
+	// v032 makes the supervisor refuse what one of v0.3.2 doesn't know.
+	v032 bool
+	// stalled, when set, is told of a request for remote control that the
+	// supervisor then never answers.
+	stalled    chan struct{}
 	containers map[string]*fakeContainer
 	volumes    map[string]map[string]any
 	next       int
@@ -417,6 +422,9 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 	}
 	switch op {
 	case "configure":
+		if f.v032 && bytes.Contains(input, []byte(`"remoteName"`)) {
+			return nil, errors.New(`docker fixed operation failed: exit status 1: json: unknown field "remoteName"`)
+		}
 		if c.configured != nil && !strings.EqualFold(string(c.configured), string(input)) {
 			return nil, errors.New("configuration changed")
 		}
@@ -432,6 +440,14 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 			return nil, errors.New("activation acknowledgement lost")
 		}
 	case string(harness.NativeRemoteOn), string(harness.NativeRemoteOff):
+		if f.v032 {
+			return nil, errors.New("docker fixed operation failed: exit status 1: unknown native session operation")
+		}
+		if f.stalled != nil {
+			f.stalled <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
 		return json.Marshal(harness.NativeReply{Op: harness.NativeOp(op), State: c.nativeState, Remote: f.remote})
 	case "gate":
 		c.nativeState = harness.NativeStopping

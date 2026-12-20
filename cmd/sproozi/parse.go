@@ -319,7 +319,7 @@ func (q *options) validateSessionChoices() error {
 		return usagef("--allow-clipboard applies to the terminal this command attaches; leave out --detach")
 	}
 	if q.remote && q.json {
-		return usagef("--remote prints a link for a person; with --json, start the session with --detach and run " +
+		return usagef("--remote shows a person how to connect; leave out --json, then run " +
 			"\"sproozi remote ID --json\"")
 	}
 	if q.loginGiven {

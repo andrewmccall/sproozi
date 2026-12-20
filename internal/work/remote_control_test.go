@@ -68,13 +68,46 @@ func TestRemoteControlOfAnInteractiveSession(t *testing.T) {
 	if want := harness.RemoteName(v.Harness, repositorySproozi, v.ID, false); p.remoteName != want || !p.remote {
 		t.Fatalf("named %q, want %q; on %v", p.remoteName, want, p.remote)
 	}
+	shown := func() bool {
+		view, err := o.Info(t.Context(), v.ID)
+		all, listed := o.List(t.Context(), SessionQuery{})
+		if err != nil || listed != nil || len(all) != 1 || all[0].RemoteOn != view.RemoteOn {
+			t.Fatalf("status %+v %v, list %+v %v", view, err, all, listed)
+		}
+		return view.RemoteOn
+	}
+	if !shown() {
+		t.Fatal("nothing shows that remote control is on")
+	}
 	if status, body = send(t, s, surfaceHome, "/work/"+profile.ActionRemoteOff, reference{ID: v.ID}); status != http.StatusOK || p.remote {
 		t.Fatalf("off: %d %s", status, body)
+	}
+	if shown() {
+		t.Fatal("remote control is shown as on")
 	}
 	if _, err := o.Cancel(t.Context(), v.ID, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
 	if status, _ = send(t, s, surfaceHome, "/work/"+profile.ActionRemoteOn, reference{ID: v.ID}); status != http.StatusConflict {
 		t.Fatalf("an ended session: %d", status)
+	}
+}
+
+// The task principal, such as an assistant, can't open a session to a phone or
+// close it.
+func TestOnlyTheHomePrincipalSwitchesRemoteControl(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	c.Harness = harness.NativeClaude
+	o := openOwner(t, c)
+	s := executorServer(t, c, p, o)
+	q := interactiveRequest()
+	q.Harness = harness.NativeClaude
+	v := startInteractive(t, o, q)
+	for _, on := range []bool{true, false} {
+		p.remote = !on
+		if status, body := send(t, s, surfaceTask, "/work/"+profile.RemoteAction(on), reference{ID: v.ID}); status < 400 || p.remote == on {
+			t.Errorf("switching it to %v: %d %s", on, status, body)
+		}
 	}
 }

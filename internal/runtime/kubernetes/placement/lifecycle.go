@@ -1369,28 +1369,17 @@ func cancelledStopped(local retained, r registry.Record) session.Stopped {
 // Remote switches the active visit's remote control on or off. The gateway
 // reads the switch from the registration: it serves the vendor's requests
 // before the harness is asked to connect, and refuses them shortly after it was
-// asked to disconnect, whether or not it did.
+// asked to disconnect, whether or not it did. Like an attachment it holds no
+// lock while it waits for the sandbox, so a stop, a cancellation and the
+// deadline go through meanwhile.
 func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
-	unlock, err := p.lockOperation(l)
+	r, reason, err := p.openRemote(ctx, l, i, on)
 	if err != nil {
 		return harness.RemoteStatus{}, err
-	}
-	defer unlock()
-	_, r, err := p.retained(ctx, l)
-	if err != nil {
-		return harness.RemoteStatus{}, err
-	}
-	if inc(r) != i || r.Phase != registry.Active {
-		return harness.RemoteStatus{}, &profile.Rejection{Code: profile.CodeConflict}
 	}
 	gate := func(ctx context.Context, on bool) error {
 		_, err := p.registry.SetRemote(ctx, r.Reference, on)
 		return semantic(err)
-	}
-	// The supervisor knows whether its harness signs in itself.
-	reason := harness.UnofferedRemote(l.Harness, true, l.Task, r.RemoteName)
-	if !p.config.RemoteControl && harness.RemoteControlled(l.Harness) != nil {
-		reason = harness.RemoteReasonNotOffered
 	}
 	if reason != "" {
 		// An administrator who withdrew the offer ended what was on.
@@ -1404,6 +1393,33 @@ func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Inca
 		return p.native(pod)(ctx, op)
 	}
 	return harness.SwitchRemote(ctx, l.Harness, on, gate, control)
+}
+
+// openRemote finds the active visit and, to switch remote control on, opens
+// the gateway. It does both under the visit's lock, so the gateway never opens
+// for a visit whose stop has begun.
+func (p *Placement) openRemote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (registry.Record, harness.RemoteReason, error) {
+	unlock, err := p.lockOperation(l)
+	if err != nil {
+		return registry.Record{}, "", err
+	}
+	defer unlock()
+	_, r, err := p.retained(ctx, l)
+	if err != nil {
+		return r, "", err
+	}
+	if inc(r) != i || r.Phase != registry.Active {
+		return r, "", &profile.Rejection{Code: profile.CodeConflict}
+	}
+	// The supervisor knows whether its harness signs in itself.
+	reason := harness.UnofferedRemote(l.Harness, true, l.Task, r.RemoteName)
+	if !p.config.RemoteControl && harness.RemoteControlled(l.Harness) != nil {
+		reason = harness.RemoteReasonNotOffered
+	}
+	if on && reason == "" {
+		_, err = p.registry.SetRemote(ctx, r.Reference, true)
+	}
+	return r, reason, semantic(err)
 }
 
 func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Incarnation, input io.Reader, output io.Writer) error {

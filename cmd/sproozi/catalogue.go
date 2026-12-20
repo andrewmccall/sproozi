@@ -51,6 +51,8 @@ type catalogueRow struct {
 	Deadline     time.Time            `json:"deadline,omitzero"`
 	// Login is the named login of a harness that signs in itself.
 	Login string `json:"login,omitempty"`
+	// RemoteOn: a person switched remote control on, and it is still allowed.
+	RemoteOn bool `json:"remoteOn,omitempty"`
 }
 type executorAvailability struct {
 	Executor string `json:"executor,omitempty"`
@@ -178,6 +180,7 @@ func (q *options) discoverLocal(ctx context.Context) discovered {
 			Phase: status.Phase, Harness: status.Harness, ExecutionID: status.ExecutionID,
 			AllocationID: status.AllocationID, Incarnation: status.Incarnation, Placement: status.Placement,
 			ThreadID: status.ThreadID, Deadline: status.Deadline, Login: status.Login,
+			RemoteOn: status.RemoteOn,
 		})
 	}
 	return v
@@ -208,7 +211,7 @@ func (q *options) discoverRemote(ctx context.Context, target remoteTarget) disco
 			Association: view.Association, ID: view.ID, Executor: target.Name, Ownership: ownership, Phase: phase,
 			Harness: view.Harness, ExecutionID: view.ExecutionID, AllocationID: view.AllocationID,
 			Incarnation: view.Incarnation, Placement: view.Placement, ThreadID: view.ThreadID, Deadline: view.Deadline,
-			Login: view.Login,
+			Login: view.Login, RemoteOn: view.RemoteOn,
 		})
 	}
 	return v

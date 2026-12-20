@@ -1,9 +1,11 @@
 package docker
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -14,6 +16,12 @@ import (
 func remoteFixture(t *testing.T, change func(*PlacementConfig, *session.Launch)) (*Placement, *fakeDocker, *fakeAuthority, session.Launch, session.Incarnation) {
 	t.Helper()
 	f := newFakeDocker()
+	p, a, l, i := remoteFixtureOn(t, f, change)
+	return p, f, a, l, i
+}
+
+func remoteFixtureOn(t *testing.T, f *fakeDocker, change func(*PlacementConfig, *session.Launch)) (*Placement, *fakeAuthority, session.Launch, session.Incarnation) {
+	t.Helper()
 	a := &fakeAuthority{engine: f}
 	c := fixtureConfig()
 	c.Harness, c.SignIn = harness.NativeClaude, true
@@ -31,7 +39,7 @@ func remoteFixture(t *testing.T, change func(*PlacementConfig, *session.Launch))
 	if err = p.Activate(t.Context(), l, i); err != nil {
 		t.Fatal(err)
 	}
-	return p, f, a, l, i
+	return p, a, l, i
 }
 
 func TestRemoteControlSwitchesTheGatewayAndTheHarness(t *testing.T) {
@@ -136,5 +144,49 @@ func TestSwitchingOffABrokenSandboxClosesTheGateway(t *testing.T) {
 	}
 	if status, err := p.Remote(t.Context(), l, i, false); err != nil || status.State != harness.RemoteOff || a.remote {
 		t.Fatalf("off: %+v, gateway %v, %v", status, a.remote, err)
+	}
+}
+
+// The sandbox may never answer. A cancellation goes through meanwhile.
+func TestASandboxThatDoesNotAnswerDelaysNoCancellation(t *testing.T) {
+	t.Parallel()
+	p, f, a, l, i := remoteFixture(t, func(*PlacementConfig, *session.Launch) {})
+	f.stalled = make(chan struct{})
+	ctx, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	asked := make(chan error, 1)
+	go func() { _, err := p.Remote(ctx, l, i, true); asked <- err }()
+	<-f.stalled
+	if !a.remote {
+		t.Fatal("the harness was asked before the gateway was open")
+	}
+	ended := make(chan error, 1)
+	go func() { _, err := p.Abort(t.Context(), l, i); ended <- err }()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the cancellation waited for the sandbox")
+	}
+	giveUp()
+	if <-asked == nil {
+		t.Fatal("remote control came on for a cancelled visit")
+	}
+}
+
+// The release before refuses a launch with a name for remote control, and
+// sessions go on in its agent image after an update of the command line.
+func TestAnAgentImageFromBeforeRemoteControlRunsTheSession(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []harness.NativeKind{harness.NativeClaude, harness.NativeCodex} {
+		f := newFakeDocker()
+		f.v032 = true
+		p, a, l, i := remoteFixtureOn(t, f, func(c *PlacementConfig, l *session.Launch) { c.Harness, l.Harness = kind, kind })
+		status, err := p.Remote(t.Context(), l, i, true)
+		if err != nil || status != harness.RemoteUnoffered(harness.RemoteReasonImage) || a.remote {
+			t.Fatalf("%s: %+v, gateway %v, %v", kind, status, a.remote, err)
+		}
 	}
 }

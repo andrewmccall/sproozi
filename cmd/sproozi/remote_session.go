@@ -130,7 +130,7 @@ func (q *options) startedRemote(ctx context.Context, target remoteTarget, v work
 		if err := q.waitActive(ctx, target, v.ID); err != nil {
 			return err
 		}
-		return q.controlRemotely(ctx, q.clusterControlled(target, v.Harness))
+		return q.controlRemotely(ctx, q.clusterControlled(target, v))
 	}
 	if !attachNow {
 		return nil

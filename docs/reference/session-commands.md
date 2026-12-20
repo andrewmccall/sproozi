@@ -285,10 +285,16 @@ records the design.
   moves starts with it off.
 - `remote --json` prints `id`, `harness`, `state`, and `reason`, `link` or
   `pairing` when there is one. `pairing` has `code`, `scan`, the longer code
-  that the QR code holds, and `expires`. Don't keep that output in a log. `state` is `on`, `off`, `connecting`, `sign-in`, `failed` or
+  that the QR code holds, and `expires`. Don't keep that output in a log.
+  `state` is `on`, `off`, `connecting`, `sign-in`, `failed` or
   `unavailable`. Unless the state is the one you asked for, it exits 1. With
   `--off` the state is always `off`; a failure to switch it off prints an error
   instead and exits 1.
+- Ctrl-C while the command waits for the agent switches remote control off again,
+  unless it was on before. The command says which.
+- While it is on, or may still come on, `status` has a line `Remote` with the
+  command that switches it off, and `ls` a column `REMOTE`. With `--json` both
+  have `"remoteOn": true`.
 
 While it is on, the agent can also reach the account's other remote sessions;
 [what the agent can do](../guides/remote-control.md#what-the-agent-can-do) says
@@ -299,11 +305,12 @@ No failure ends the session.
 
 | Error | `reason` | What to do |
 | --- | --- | --- |
-| `session ID is running, but AGENT isn't signed in in it, ...` | None; `state` is `sign-in` | `sproozi attach ID` and sign in, then `sproozi remote ID`. |
-| `... hasn't connected remote control yet ...` | None; `state` is `connecting` | Look at the agent's terminal: it may wait for an answer. Then try again. |
+| `session ID is running, but AGENT isn't signed in there, ...` | None; `state` is `sign-in` | `sproozi attach ID` and sign in, then `sproozi remote ID`. It comes on once you sign in, unless you run `sproozi remote ID --off`. |
+| `... hasn't connected remote control yet ...` | None; `state` is `connecting` | Look at the agent's terminal: it may wait for an answer. Then try again. It may still come on by itself, unless you run `sproozi remote ID --off`. |
 | `session ID runs AGENT, which sproozi can't control remotely; ...` | `harness` | Use `sproozi attach ID`. |
 | `session ID uses a key or token the gateway holds, ...` | `credential` | Set the agent up with `sproozi init --sign-in`, or ask the cluster's administrator, then start a new session. |
 | `this cluster doesn't offer remote control; ...` | `not-offered` | Ask the administrator to [offer it](cluster-executors.md#remote-control). |
+| `session ID runs in an earlier release's agent image, ...` | `image` | [Change the agent image](local-installation.md#change-the-agent-image), or ask the cluster's administrator to, then start a new session. |
 | `session ID started without remote control; ...` | `launch` | `stop` the session, then `resume ID --remote`. A Codex session needs `--remote` when it starts or resumes. Another started before this release, or before the cluster offered it. |
 | `... its terminal wasn't at AGENT's prompt, ...` | `terminal` | `sproozi attach ID`, close the open dialog, then try again. |
 | `... AGENT couldn't connect remote control. ...` | `refused` | Check that your account includes it and your organisation allows it. The agent's terminal may say more. |
