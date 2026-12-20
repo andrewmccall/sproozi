@@ -380,7 +380,16 @@ control](session-commands.md#remote-control) unless its configuration says so:
 Then the people who may use the executor can switch it on for an interactive
 session that they run there, with `sproozi remote ID --cluster`. Before you set
 it, read [what it
-allows](security-hardening.md#remote-control-lets-others-prompt-the-agent).
+allows](security-hardening.md#remote-control-lets-others-prompt-the-agent), and
+update these parts to 0.4.0 or later, in this order:
+
+1. The gateway and the controller, with the release's [install
+   overlay](../guides/install-kubernetes.md#upgrade). Until then sessions run as
+   before, but without remote control and the
+   [`account` permission](#permissions).
+2. The agent image. An older one refuses to start a session that could have
+   remote control.
+3. The executor.
 
 - It needs a harness that supports it and its own sign-in: an AgentRuntime with
   [`clientConfig.signIn`](agentruntime.md#harness-sign-in), and the gateway in
