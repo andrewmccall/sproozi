@@ -277,6 +277,14 @@ func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
 			blob := strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD:note.txt"))
 			fixtureGit(t, root, "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", "100644,"+blob+",GIT~1/config")
 		}},
+		"committed path that Git refuses": {path: ".git", reason: "", change: func(t *testing.T, root string) {
+			config := filepath.Join(root, ".git", "tree")
+			mustWrite(t, config, "100644 blob "+strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD:note.txt"))+"\tconfig\n")
+			below := strings.TrimSpace(fixtureGit(t, root, "-c", "alias.make=!git mktree <.git/tree", "make"))
+			mustWrite(t, config, fixtureGit(t, root, "ls-tree", "HEAD")+"\n040000 tree "+below+"\tGIT~1\n")
+			tree := strings.TrimSpace(fixtureGit(t, root, "-c", "alias.make=!git mktree <.git/tree", "make"))
+			fixtureGit(t, root, "update-ref", "HEAD", strings.TrimSpace(fixtureGit(t, root, "commit-tree", "-m", "odd", tree)))
+		}},
 		"submodule": {commits: true, change: func(t *testing.T, root string) {
 			fixtureGit(t, root, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("1", 40)+",module")
 			fixtureGit(t, root, "commit", "--quiet", "-m", "module")

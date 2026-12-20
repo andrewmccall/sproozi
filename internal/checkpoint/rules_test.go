@@ -128,11 +128,17 @@ func TestClaimedSizesDoNotOverflow(t *testing.T) {
 	}
 }
 
-type endless struct{ read int64 }
+type endless struct {
+	read   int64
+	onRead func()
+}
 
 func (e *endless) Read(data []byte) (int, error) {
 	clear(data)
 	e.read += int64(len(data))
+	if e.onRead != nil {
+		e.onRead()
+	}
 	return len(data), nil
 }
 func (e *endless) ReadAt(data []byte, _ int64) (int, error) { return e.Read(data) }
@@ -146,11 +152,12 @@ func TestReadingEndsWithItsTime(t *testing.T) {
 	if _, err := wholeRows(ctx, &endless{}, 1<<62); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("the search gave %v", err)
 	}
-	ctx, cancel = context.WithTimeout(t.Context(), 200*time.Millisecond)
+	// The time ends while the file is being copied.
+	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
 	c := Contents{Harness: harness.NativeCodex, Workspace: smallWorkspace(t), chats: []chatFile{{path: codexChat(chatA), chat: chatA,
-		size: 1 << 62, open: func() (io.ReadCloser, error) { return io.NopCloser(&endless{}), nil }}}}
-	if _, err := c.writeTar(ctx, io.Discard, 1<<62+1<<30); !errors.Is(err, context.DeadlineExceeded) {
+		size: 1 << 30, open: func() (io.ReadCloser, error) { return io.NopCloser(&endless{onRead: cancel}), nil }}}}
+	if _, err := c.writeTar(ctx, io.Discard, 1<<31); !errors.Is(err, context.Canceled) {
 		t.Errorf("the writing gave %v", err)
 	}
 }

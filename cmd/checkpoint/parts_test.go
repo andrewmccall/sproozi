@@ -122,8 +122,8 @@ func TestACaptureTakesOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = <-ended; err == nil {
-		t.Error("the earlier one ended by itself")
+	if err = <-ended; err == nil || err.Error() != "signal: terminated" {
+		t.Errorf("the earlier one was not asked to end: %v", err)
 	}
 	over, cancel := context.WithCancel(t.Context())
 	cancel()

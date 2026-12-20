@@ -223,7 +223,8 @@ def killed(install, kind):
     subprocess.run(["docker", "kill", *agent], check=True, capture_output=True)
     ended = base.until("the killed agent's save", lambda: (lambda s: s["phase"] in ("retained", "failed") and s)(install.status(session["id"])), 120)
     facts = {"killedOne": len(agent) == 1,
-             "saved": ended["phase"] == "retained" and "lost" not in json.dumps(ended.get("exit") or {}).lower()}
+             # The phase says how the agent ended: it was killed.
+             "saved": bool((ended.get("checkpointInfo") or {}).get("threadId")) and "lost" not in json.dumps(ended.get("exit") or {}).lower()}
     if not facts["saved"]:
         print(f"{kind} killed: {json.dumps(ended)}", flush=True)
     session = resumed(install, session["id"])
