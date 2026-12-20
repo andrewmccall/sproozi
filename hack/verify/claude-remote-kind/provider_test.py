@@ -61,6 +61,13 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual((record["scenario"], record["missingHistory"]), ("refresh-after", []))
         self.assertEqual(reply, ("text", after["answer"]))
 
+    def test_a_turn_after_a_quit_needs_the_quit_visits_history(self):
+        before, after = P.SCENARIOS["upload"], P.SCENARIOS["upload-resumed"]
+        with self.assertRaises(P.Refused):
+            P.plan(body(after["prompt"]))
+        record, reply = P.plan(body(after["prompt"], history=(before["prompt"], before["answer"])))
+        self.assertEqual((record["missingHistory"], reply), ([], ("text", after["answer"])))
+
     def test_the_upload_turn_reads_the_uploaded_file_with_bash(self):
         prompt = P.SCENARIOS["upload"]["prompt"]
         record, reply = P.plan(body(prompt))

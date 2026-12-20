@@ -115,8 +115,10 @@ type Harness struct {
 	RemoteExecutor bool
 	// CaptureState captures the kind's conversation from a stopped native
 	// home, for the workspace at workspace, as the ConversationState a checkpoint
-	// carries (internal/checkpoint).
-	CaptureState func(home, workspace, threadID string, maxBytes int64) (ConversationState, error)
+	// carries (internal/checkpoint). unended says which final turn may lack
+	// its end; the state then names it as Interrupted. Every client resumes
+	// such a journal as it is, and tells the model what was cut short.
+	CaptureState func(home, workspace, threadID string, unended UnendedTurn, maxBytes int64) (ConversationState, error)
 
 	// TakesTask: the supervisor submits a task as the launch's prompt and
 	// binds completion to that prompt's turn: Codex by the task text in its

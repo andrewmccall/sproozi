@@ -200,7 +200,8 @@ func TestADamagedStorageLimitsFileIsNamed(t *testing.T) {
 	}
 	raised := fixtureConfig()
 	raised.MaxCheckpointBytes = 4 << 20
-	if _, err := OpenPlacement(dir, &Engine{execute: f.run}, raised, a); err == nil || !strings.Contains(err.Error(), path) ||
+	if _, err := OpenPlacement(dir, &Engine{execute: f.run}, raised, a); err == nil ||
+		!strings.Contains(err.Error(), filepath.Join(filepath.Base(dir), storageLimitsFile)) ||
 		!strings.Contains(err.Error(), "local.maxCheckpointBytes") {
 		t.Fatalf("open: %v", err)
 	}

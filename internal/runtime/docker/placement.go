@@ -279,7 +279,7 @@ func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 			network = "container:" + r.Anchor.ID
 		}
 	}
-	spec := ManagedSpec{Name: r.name(role), Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: deadline.At(r.Launch.Deadline).String(), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
+	spec := ManagedSpec{Name: r.name(role), Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: deadline.At(r.Launch.Deadline).String(), SaveBy: session.SaveBy(r.Launch.Deadline, r.Launch.Task).String(), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
 	encoded, _ := json.Marshal(r.Launch)
 	spec.IntentDigest = fmt.Sprintf("%x", sha256.Sum256(append(encoded, []byte(r.ConfigDigest+r.InputDigest)...)))
 	if role == roleAnchor {
@@ -346,6 +346,11 @@ func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data [
 		return err
 	}
 	if err := p.engine.PrepareArtifact(ctx, *r.Helper, p.config.Harness, data, p.config.MaxCheckpointBytes, p.config.InstructionDigest, r.fresh()); err != nil {
+		if olderHelper(err) && strings.Contains(err.Error(), "json: unknown field") {
+			// This version could read it, or Prepare would have refused it.
+			return &session.StartRefused{Reason: "its saved conversation needs this release's agent image, and this machine " +
+				"still has an earlier one; run sproozi images prepare first"}
+		}
 		return err
 	}
 	if login := p.login(r.Launch); login != nil {
@@ -590,6 +595,14 @@ func (p *Placement) stopped(r placementRecord) (session.Stopped, error) {
 		}
 		stopped.Checkpoint = data
 	}
+	if r.FilesDigest != "" {
+		if stopped.Workspace, err = p.read("out-"+r.FilesDigest+".workspace", p.config.MaxCheckpointBytes); err != nil {
+			return stopped, err
+		}
+		if fmt.Sprintf("%x", sha256.Sum256(stopped.Workspace)) != r.FilesDigest {
+			return stopped, errors.New("retained Docker workspace changed")
+		}
+	}
 	return stopped, nil
 }
 func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarnation) (session.Stopped, error) {
@@ -654,24 +667,18 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		stopped, stoppedErr := p.stopped(r)
 		return stopped, errors.Join(fmt.Errorf("%w: %w", session.ErrUsageUnsealed, err), stoppedErr)
 	}
-	// A turnless visit had no conversation; its workspace is the one it
-	// started from, which the execution retains, so nothing is captured. An
-	// exited harness keeps a checkpoint only when a harness whose state proves
-	// completion, such as Codex, reported a completed conversation that
-	// validates; otherwise the session keeps its previous one.
-	if proves := harness.ProvesCompletion(r.Launch.Harness); r.needsCapture(proves) {
-		// A captured state that does not validate keeps what the visit
-		// started from, and the discard is logged; any other failure fails
-		// the stop, and its retry captures again.
-		if err = p.capture(ctx, &r); err != nil {
-			_, onFailure := r.kept(proves)
-			if !session.FallsBack(ctx, err, onFailure) {
-				return session.Stopped{}, err
-			}
-			p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s it started from: %v",
-				r.Launch.AllocationID, r.Launch.ExecutionID, map[session.Kept]string{session.KeptInput: "checkpoint",
-					session.KeptWorkspace: "workspace"}[onFailure], err)
-			r.Exited = r.Exited.CouldNotSave()
+	if r.Kept == 0 && r.CheckpointDigest == "" {
+		helper, err := p.engine.Observe(ctx, *r.Helper)
+		if err != nil {
+			return session.Stopped{}, err
+		}
+		if helper.Status == exitedStatus {
+			err = p.keepWithoutHelper(&r)
+		} else {
+			err = p.keep(ctx, &r)
+		}
+		if err != nil {
+			return session.Stopped{}, err
 		}
 	}
 	if err = p.commit(&r, evStopped); err != nil {
@@ -1061,7 +1068,7 @@ func (r placementRecord) noRoom() string {
 // more room, would save the work.
 func (p *Placement) checkFits(ctx context.Context, r placementRecord, thread string) error {
 	return session.HoldUntilItSaves(ctx, r.Launch, session.Remedies{Limit: overLimit, Room: r.noRoom()}, func(ctx context.Context) (checkpoint.Fit, error) {
-		fit, err := p.engine.CheckCheckpoint(ctx, *r.Helper, p.config.Harness, thread, r.Launch.IncludeIgnored,
+		fit, err := p.engine.CheckCheckpoint(ctx, *r.Helper, p.config.Harness, thread, r.Launch.UnendedTurn(), r.Launch.IncludeIgnored,
 			p.config.InstructionDigest, p.config.MaxCheckpointBytes, session.MaxRaisedCheckpointBytes)
 		if err != nil || fit != checkpoint.FitSaves {
 			p.logf("Checked whether visit %s of execution %s can be saved: %s %v", r.Launch.AllocationID, r.Launch.ExecutionID, fit, err)
@@ -1077,13 +1084,15 @@ func (p *Placement) checkFits(ctx context.Context, r placementRecord, thread str
 // visit of a harness whose state proves completion, such as Codex, binds the
 // thread of an ended turn it reported, so the stop can still checkpoint that
 // conversation; Claude needs its graceful acknowledgement, so its exited visit
-// keeps no new checkpoint.
+// keeps no new checkpoint. A visit its deadline stopped binds the thread it had
+// open, whatever the harness (ADR 0101).
 func (p *Placement) recordExit(ctx context.Context, r *placementRecord, i session.Incarnation, state Observation) error {
 	report, ok := p.engine.ExitReport(ctx, *r.Agent)
 	if !ok {
 		report = harness.NativeExitReport{Code: state.ExitCode}
 	}
 	r.Exited = &session.Exit{Code: report.Code, Output: report.Output, Cause: report.Cause}
+	r.Open = report.Open
 	switch report.Cause {
 	case harness.NativeExitDeadline:
 		r.Exited.Deadline = true
@@ -1093,7 +1102,8 @@ func (p *Placement) recordExit(ctx context.Context, r *placementRecord, i sessio
 		// stop sends that signal.
 		r.Exited.Deadline = deadline.At(r.Launch.Deadline).Passed(p.now())
 	}
-	if harness.ProvesCompletion(r.Launch.Harness) && report.Thread != "" && report.Thread != r.thread() {
+	if (harness.ProvesCompletion(r.Launch.Harness) || r.Launch.Task == "") &&
+		report.Thread != "" && report.Thread != r.thread() {
 		if err := p.bindThread(ctx, r, i, report.Thread); err != nil {
 			return err
 		}
@@ -1149,7 +1159,7 @@ func (p *Placement) agentStops(ctx context.Context, agent Instance) bool {
 	return false
 }
 
-// captureFailure maps a failed capture-stopped command onto the shared rule
+// captureFailure maps a failed capture command onto the shared rule
 // (session.FallsBack, ADR 0083). The helper's checkpoint.ExitStateRefused is
 // a refusal of the fenced state, session.ErrUncapturable. Its
 // ExitCaptureFailed, a Docker or exec failure, a killed helper and any other
@@ -1164,11 +1174,118 @@ func (p *Placement) agentStops(ctx context.Context, agent Instance) bool {
 // codes are no longer supported.
 func captureFailure(err error, harnessExited bool) error {
 	code, exited := checkpoint.HelperExitCode(err)
-	legacy := harnessExited && exited && code == 1 && strings.Contains(err.Error(), checkpoint.HelperFailurePrefix)
-	if errors.Is(err, checkpoint.ErrStateRefused) || exited && code == checkpoint.ExitStateRefused || legacy {
+	if errors.Is(err, checkpoint.ErrStateRefused) || exited && code == checkpoint.ExitStateRefused || harnessExited && olderHelper(err) {
 		return fmt.Errorf("%w: %w", session.ErrUncapturable, err)
 	}
 	return err
+}
+
+// olderHelper reports a capture that failed as every command of a helper
+// older than the result codes, or than that command, does.
+func olderHelper(err error) bool {
+	code, exited := checkpoint.HelperExitCode(err)
+	return exited && code == 1 && strings.Contains(err.Error(), checkpoint.HelperFailurePrefix)
+}
+
+// keep retains what the fenced visit keeps, by the rule every placement
+// shares (session.StopKeeps). A turnless visit had no conversation; its
+// workspace is the one it started from, which the execution retains, so
+// nothing is captured. An interactive visit whose agent ended otherwise keeps its
+// files and the conversation that was open in it. A task's keeps a checkpoint only
+// when a harness whose state proves completion, such as Codex, reported a
+// completed conversation that validates. A captured state that does not validate is
+// given up and logged; any other failure fails the stop, and its retry captures
+// again.
+func (p *Placement) keep(ctx context.Context, r *placementRecord) error {
+	end := r.end(harness.ProvesCompletion(r.Launch.Harness))
+	kept, err := session.Keep(ctx, end, func(k session.Kept) error {
+		if k == session.KeptFiles {
+			return p.captureFiles(ctx, r)
+		}
+		return p.capture(ctx, r)
+	}, func(next session.Kept, err error) {
+		p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s: %v",
+			r.Launch.AllocationID, r.Launch.ExecutionID, next, err)
+		r.Exited = r.Exited.CouldNotSave()
+	})
+	if err != nil || kept != session.KeptInput && kept != session.KeptWorkspace {
+		return err
+	}
+	return p.retainKept(r, kept, "")
+}
+
+// retainKept records what the stop kept, and is the only place that does: the
+// checkpoint, the conversation it holds and what was lost are saved together, so
+// they always agree, and no repeat of the stop decides again. Only a capture holds the conversation the visit ended in;
+// anything else has the one it started from.
+func (p *Placement) retainKept(r *placementRecord, k session.Kept, digest string) error {
+	r.Exited.Kept(r.Launch, k, r.Open)
+	if k != session.KeptCapture && !r.fresh() {
+		r.Thread = ""
+	}
+	r.CheckpointDigest, r.Kept = digest, k
+	return p.save(*r)
+}
+
+// keepWithoutHelper retains what a fenced visit keeps once its checkpoint
+// helper has ended, as at the end of session.SaveGrace: nothing restarts it and
+// the workspace it held is gone. The session keeps what the visit started from
+// and, unless the visit had nothing else to keep, its exit says so, as on the
+// Kubernetes placement.
+func (p *Placement) keepWithoutHelper(r *placementRecord) error {
+	if r.Turnless {
+		return nil
+	}
+	r.Exited = r.Exited.Unsaved()
+	kept := session.KeptInput
+	if r.fresh() {
+		kept = session.KeptWorkspace
+	}
+	return p.retainKept(r, kept, "")
+}
+
+// input is what the visit was prepared from.
+func (p *Placement) input(r placementRecord) ([]byte, error) {
+	data, err := p.read(operationKey(r.Launch)+".input", p.config.MaxCheckpointBytes)
+	if err == nil && fmt.Sprintf("%x", sha256.Sum256(data)) != r.InputDigest {
+		err = errors.New("docker prepare input changed")
+	}
+	return data, err
+}
+
+// captureFiles retains the workspace the stopped visit left, with the
+// conversation it started from, if any.
+func (p *Placement) captureFiles(ctx context.Context, r *placementRecord) error {
+	if err := p.engine.VerifyManaged(ctx, *r.Helper, p.spec(*r, roleHelper)); err != nil {
+		return err
+	}
+	// An older helper doesn't know this command, so it refuses the files.
+	files, err := checkpoint.CaptureTwice(func() ([]byte, error) {
+		return p.engine.CaptureFiles(ctx, *r.Helper, r.Launch.IncludeIgnored, p.config.MaxCheckpointBytes)
+	})
+	if err != nil {
+		return captureFailure(err, true)
+	}
+	if r.fresh() {
+		digest := fmt.Sprintf("%x", sha256.Sum256(files))
+		if err = p.retain("out-"+digest+".workspace", files, true); err != nil {
+			return err
+		}
+		r.FilesDigest = digest
+		return p.retainKept(r, session.KeptFiles, "")
+	}
+	input, err := p.input(*r)
+	if err != nil {
+		return err
+	}
+	data, meta, err := checkpoint.WithFiles(input, files, p.config.MaxCheckpointBytes)
+	if err != nil {
+		return fmt.Errorf("%w: %w", session.ErrUncapturable, err)
+	}
+	if err = p.retain("out-"+meta.SHA256+".checkpoint", data, true); err != nil {
+		return err
+	}
+	return p.retainKept(r, session.KeptFiles, meta.SHA256)
 }
 
 // capture retains the stopped visit's checkpoint.
@@ -1176,9 +1293,16 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	if err := p.engine.VerifyManaged(ctx, *r.Helper, p.spec(*r, roleHelper)); err != nil {
 		return err
 	}
-	data, err := checkpoint.CaptureTwice(func() ([]byte, error) {
-		return p.engine.CaptureCheckpoint(ctx, *r.Helper, p.config.Harness, r.thread(), r.Launch.IncludeIgnored, p.config.MaxCheckpointBytes)
-	})
+	take := func(unended harness.UnendedTurn) ([]byte, error) {
+		return checkpoint.CaptureTwice(func() ([]byte, error) {
+			return p.engine.CaptureCheckpoint(ctx, *r.Helper, p.config.Harness, r.thread(), unended, r.Launch.IncludeIgnored, p.config.MaxCheckpointBytes)
+		})
+	}
+	unended := r.Launch.UnendedTurn()
+	data, err := take(unended)
+	if unended != "" && olderHelper(err) {
+		data, err = take("")
+	}
 	if err != nil {
 		return captureFailure(err, r.Exited != nil)
 	}
@@ -1194,9 +1318,13 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	if err = p.retain("out-"+meta.SHA256+".checkpoint", data, true); err != nil {
 		return err
 	}
-	r.CheckpointDigest = meta.SHA256
-	return p.save(*r)
+	return p.retainKept(r, session.KeptCapture, meta.SHA256)
 }
+
+// supervisorGrace is how long after the deadline the host leaves the agent to
+// its supervisor, which looks at its clock every second and knows which
+// conversation is open.
+const supervisorGrace = 3 * time.Second
 
 // Exited reports whether an active visit's agent container has stopped
 // without a stop being requested: its harness exited on its own, or reached
@@ -1218,8 +1346,8 @@ func (p *Placement) Exited(ctx context.Context, l session.Launch, i session.Inca
 	if err != nil {
 		return false, err
 	}
-	if state.Running && deadline.At(r.Launch.Deadline).Passed(p.now()) {
-		// The supervisor ends its harness at the deadline, but its timer can
+	if state.Running && deadline.At(r.Launch.Deadline).Passed(p.now().Add(-supervisorGrace)) {
+		// The supervisor ends its harness at the deadline, but its clock can
 		// run late after the host slept; the host's clock decides.
 		if err = p.engine.Stop(ctx, *r.Agent); err != nil {
 			return false, err

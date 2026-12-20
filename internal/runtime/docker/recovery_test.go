@@ -177,8 +177,9 @@ func TestClaudeStopWithoutAcknowledgementKeepsNoCheckpoint(t *testing.T) {
 				c.State.Running, c.State.Pid, c.State.Status = false, 0, exitedStatus
 			}
 			// Without the acknowledgement the visit stops as an exited harness:
-			// fenced and sealed, with no checkpoint claimed from the stopped
-			// process. A lost reply first reports itself.
+			// fenced and sealed, never captured as if its turn had completed. With
+			// no conversation named and no files, it keeps no checkpoint. A lost
+			// reply first reports itself.
 			stopped, err := p.Stop(t.Context(), l, i)
 			if lostReply {
 				if err == nil {
@@ -246,7 +247,7 @@ func TestClaudeDurableAcknowledgementSurvivesCaptureFailure(t *testing.T) {
 		if strings.Contains(call, "native-session quiesce") {
 			t.Fatal("persisted acknowledgement required new native quiescence")
 		}
-		if strings.Contains(call, "checkpoint capture-stopped") {
+		if strings.Contains(call, "checkpoint capture-interrupted") {
 			captured = true
 		}
 	}

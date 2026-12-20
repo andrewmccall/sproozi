@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -292,6 +293,37 @@ func TestStatusTextNamesADeadlineStop(t *testing.T) {
 	}
 }
 
+// A session saved at its deadline says what was cut short or lost, the same on
+// this machine and on a cluster, and nothing when all of it was saved.
+func TestStatusTextNamesWhatADeadlineCutShort(t *testing.T) {
+	for _, test := range []struct {
+		lost        session.Lost
+		interrupted bool
+		want        string
+	}{
+		{want: ""}, {interrupted: true, want: "Unfinished its last turn"},
+		{lost: session.LostConversation, want: "Lost       its conversation since the last save"},
+		{lost: session.LostAll, want: "Lost       its work since the last save"},
+	} {
+		exit := &session.Exit{Code: -1, Cause: harness.NativeExitDeadline, Deadline: true, Lost: test.lost}
+		info := &checkpoint.Metadata{Interrupted: test.interrupted}
+		var cluster bytes.Buffer
+		if err := (&options{out: &cluster}).printView("dev", work.View{ID: uuid.NewString(), Mode: work.ModeInteractive,
+			Harness: harness.NativeCodex, Phase: work.PhaseRetained, Exit: exit, CheckpointInfo: info}); err != nil {
+			t.Fatal(err)
+		}
+		s := home.Status{ID: uuid.NewString(), Harness: "codex", Phase: "retained", Placement: localName,
+			Exit: exit, CheckpointInfo: info}
+		for where, text := range map[string]string{"status": statusText(cmdStatus, s, false),
+			"stop": statusText(cmdStop, s, false), "cluster": cluster.String()} {
+			if !strings.Contains(text, "at its deadline") || !strings.Contains(text, test.want) ||
+				test.want == "" && (strings.Contains(text, "Unfinished") || strings.Contains(text, "Lost")) {
+				t.Errorf("%s: %q, want %q", where, text, test.want)
+			}
+		}
+	}
+}
+
 // A harness its supervisor stopped reads as kept, not as a crashed agent.
 func TestStatusTextNamesASupervisorStop(t *testing.T) {
 	for cause, want := range map[harness.NativeExitCause]string{
@@ -311,7 +343,7 @@ func TestStatusTextNamesASupervisorStop(t *testing.T) {
 // A session whose agent quit and whose conversation could not be saved says so,
 // the same on this machine and on a cluster.
 func TestStatusTextSaysWhatAnExitLost(t *testing.T) {
-	const want = "Lost       its work since it last started: the conversation could not be saved"
+	const want = "Lost       its work since the last save, which could not be saved"
 	for _, exit := range []*session.Exit{{Cause: harness.NativeExitSelf}, {Code: 1, Cause: harness.NativeExitSelf},
 		{Code: 1, Deadline: true}, {Code: 137, Cause: harness.NativeExitFailed}} {
 		for _, lost := range []session.Lost{"", session.LostAll} {

@@ -310,6 +310,19 @@ func copilotOwns(session string, launched int) bool {
 	})
 }
 
+// copilotMarked are the sessions that Copilot, launched as that process, has
+// marked in use. It reads names only.
+func copilotMarked(launched int) map[string]bool {
+	open := map[string]bool{}
+	entries, _ := os.ReadDir(filepath.Join(copilotHome, "session-state"))
+	for _, entry := range entries {
+		if copilotOwns(entry.Name(), launched) {
+			open[entry.Name()] = true
+		}
+	}
+	return open
+}
+
 // parentOf is the process that started pid, or 0 when that is not known.
 func parentOf(pid int) int {
 	data, _ := os.ReadFile(filepath.Join(procDir, strconv.Itoa(pid), "status"))
@@ -367,6 +380,7 @@ func (s *server) observeCopilotTurn() (string, string, error) {
 	var completed bool
 	state, err := harness.ReadCopilotState(copilotHome, id, maxBytes)
 	if err == nil {
+		state.InterruptedTurn = s.interrupted
 		turn, completed, err = harness.EndedCopilotTurn(state, maxBytes)
 	}
 	if cannotBeSaved(err) && harness.CopilotTailIdle(copilotHome, id, maxBytes) {
@@ -421,6 +435,24 @@ func (s *server) copilotWaiting() string {
 		return "the Copilot session left running to finish its turn or command"
 	}
 	return turnWaiting(harness.NativeCopilot, !errors.Is(err, os.ErrNotExist))
+}
+
+// copilotOpenSession is the open session, or none when no session has a journal.
+func (s *server) copilotOpenSession() (thread string, known bool) {
+	id := s.copilotSession()
+	if _, err := copilotJournalWritten(id); err == nil {
+		return id, true
+	}
+	entries, err := os.ReadDir(filepath.Join(copilotHome, "session-state"))
+	if err != nil {
+		return "", errors.Is(err, os.ErrNotExist)
+	}
+	for _, entry := range entries {
+		if _, err = copilotJournalWritten(entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+	}
+	return "", true
 }
 
 // copilotDialog is the question of the agent's a stop would wait for. Copilot's

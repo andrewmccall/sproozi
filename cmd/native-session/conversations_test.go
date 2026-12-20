@@ -627,7 +627,7 @@ func TestCodexStopKeepsTheConversationPromptedLast(t *testing.T) {
 	}{
 		"ended after the next answer": {first + turn("a", "09", ended("a")), laterThread, ""},
 		"prompted again":              {first + turn("a", "09", ended("a")) + turn("c", "12", ended("c")), selected, ""},
-		"still running": {first + turn("a", "09", ""), "",
+		"still running": {first + turn("a", "09", ""), laterThread,
 			"another Codex conversation to finish its turn"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -641,6 +641,10 @@ func TestCodexStopKeepsTheConversationPromptedLast(t *testing.T) {
 			s := quitting(t, harness.NativeCodex)
 			s.threadID, s.config.ThreadID = "", ""
 			s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 1<<20
+			// The deadline waits for none of them and keeps the same one.
+			if got, known := s.codexOpen(); !known || got != tc.want {
+				t.Errorf("a deadline keeps %q, want %q", got, tc.want)
+			}
 			r := stopAsked(s)
 			if tc.waiting != "" && (r.State != harness.NativeStopping || r.Waiting != tc.waiting) ||
 				tc.waiting == "" && (r.State != harness.NativeStopped || r.ThreadID != tc.want) {
@@ -690,6 +694,10 @@ func TestCodexStopKeepsTheConversationGoneBackIn(t *testing.T) {
 				"rollout-2026-12-19T12-00-01-"+selected+"_"+back+".jsonl")
 			if err := os.WriteFile(path, []byte(based+tc.on), 0o600); err != nil {
 				t.Fatal(err)
+			}
+			s := &server{threadID: selected, config: config{RolloutMaxBytes: 1 << 20}}
+			if got, known := s.codexOpen(); !known || got != tc.thread {
+				t.Errorf("a deadline keeps %s, want %s", got, tc.thread)
 			}
 			state, _, err := readCodexJournal(home, selected, 1<<20, time.Time{})
 			if err != nil || state.ThreadID != tc.thread {

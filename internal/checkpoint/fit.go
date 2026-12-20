@@ -45,8 +45,10 @@ func ParseFit(data []byte) (Fit, error) {
 type Selection struct {
 	Harness                 harness.NativeKind
 	Home, Workspace, Thread string
-	IncludeIgnored          []string
-	InstructionDigest       string
+	// Unended is the turn whose missing end the stop's capture accepts.
+	Unended           harness.UnendedTurn
+	IncludeIgnored    []string
+	InstructionDigest string
 	// Scratch is where the capture may copy Git's objects (ScratchFor). Only the
 	// first is out of the harness's reach, so the check copies to no other.
 	Scratch []string
@@ -95,7 +97,7 @@ func (s Selection) measure(ctx context.Context, limit int64) error {
 	if err != nil {
 		return err
 	}
-	state, err := h.CaptureState(s.Home, s.Workspace, s.Thread, limit)
+	state, err := h.CaptureState(s.Home, s.Workspace, s.Thread, s.Unended, limit)
 	if err != nil {
 		return err
 	}
@@ -153,7 +155,7 @@ func (s Selection) tooLargeWithoutGit(ctx context.Context, limit int64) bool {
 	if err != nil {
 		return false
 	}
-	state, err := h.CaptureState(s.Home, s.Workspace, s.Thread, limit)
+	state, err := h.CaptureState(s.Home, s.Workspace, s.Thread, s.Unended, limit)
 	if err != nil {
 		return tooLarge(err)
 	}
@@ -168,7 +170,7 @@ func (s Selection) try(ctx context.Context, limit int64) error {
 		}
 		return s.measure(ctx, limit)
 	}
-	data, _, err := CaptureStopped(ctx, s.Harness, s.Home, s.Workspace, s.Thread, s.IncludeIgnored, limit, s.Scratch...)
+	data, _, err := CaptureInterrupted(ctx, s.Harness, s.Home, s.Workspace, s.Thread, s.Unended, s.IncludeIgnored, limit, s.Scratch...)
 	if err != nil || s.InstructionDigest == "" {
 		return err
 	}

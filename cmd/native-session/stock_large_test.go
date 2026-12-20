@@ -23,7 +23,7 @@ func TestStockCodexConversationTooLargeToSave(t *testing.T) {
 	}
 	for name, before := range map[string]bool{"/new before the stop": true, "/new during the stop": false} {
 		t.Run(name, func(t *testing.T) {
-			c := stockSessionOf(t, "codex", binary)
+			c := stockSessionOf(t, "codex", binary, respond{})
 			root := testutil.PrivateDir(t)
 			homes := []string{filepath.Join(root, "a", "home"), filepath.Join(root, "b", "home")}
 			for _, home := range homes {

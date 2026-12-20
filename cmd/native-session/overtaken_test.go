@@ -35,7 +35,7 @@ func overtaken(t *testing.T, kind harness.NativeKind,
 	return r, onlyReport(t, s, reports, watched), s
 }
 
-func terminated(s *server) { s.stop(evTerminate) }
+func terminated(s *server) { s.terminate() }
 
 func atTheDeadline(s *server) {
 	deadlineIn(s, -time.Second)

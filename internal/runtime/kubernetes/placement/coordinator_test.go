@@ -72,9 +72,9 @@ func TestCoordinatorRunsFirstKubernetesVisitFromWorkspace(t *testing.T) {
 	}
 }
 
-// A Claude visit resumed from a checkpoint whose agent exits by itself keeps
-// that checkpoint and records the exit.
-func TestCoordinatorKeepsCheckpointOfExitedResumedClaudeVisit(t *testing.T) {
+// A Claude visit resumed from a checkpoint whose agent crashes keeps its new
+// work and records the exit.
+func TestCoordinatorKeepsTheWorkOfExitedResumedClaudeVisit(t *testing.T) {
 	t.Parallel()
 	p, kube, e, l, data := setupKind(t, harness.NativeClaude)
 	l.Epoch = 1
@@ -89,6 +89,8 @@ func TestCoordinatorKeepsCheckpointOfExitedResumedClaudeVisit(t *testing.T) {
 	if _, err = coordinator.Recover(t.Context(), l.ExecutionID); err != nil {
 		t.Fatal(err)
 	}
+	work, meta := cachedFixtureArtifact(t, harness.NativeClaude, "work of this visit\n")
+	e.data = work
 	endNative(t, p, kube, l, 1)
 	r, err := coordinator.Finalize(t.Context(), l.ExecutionID, uuid.NewString())
 	if err != nil || r.Phase != session.PhaseIdle || len(r.Visits) != 1 {
@@ -96,15 +98,14 @@ func TestCoordinatorKeepsCheckpointOfExitedResumedClaudeVisit(t *testing.T) {
 	}
 	visit := r.Visits[0]
 	if visit.Exit == nil || !visit.Exit.Failed() || r.ThreadID != fixtureThread ||
-		r.Checkpoint.Metadata.SHA256 != e.meta.SHA256 || len(e.captureArgs) != 0 {
+		r.Checkpoint.Metadata.SHA256 != meta.SHA256 {
 		t.Fatalf("exited resumed Claude visit: %+v", r)
 	}
 }
 
 // A fresh Claude first visit whose stop bound its conversation and answered
 // that a turn is pending, and whose agent then exits by itself, finishes the
-// pending stop with nothing claimed from the stopped container: the session
-// keeps the workspace it started from and the visit keeps the exit (ADR 0083).
+// pending stop with its conversation kept (ADR 0101).
 func TestCoordinatorFinishesTurnPendingClaudeFirstVisitThatExited(t *testing.T) {
 	t.Parallel()
 	p, kube, e, l, data := setupKind(t, harness.NativeClaude)
@@ -133,17 +134,16 @@ func TestCoordinatorFinishesTurnPendingClaudeFirstVisitThatExited(t *testing.T) 
 		t.Fatalf("finalize: %v %v", r.Phase, err)
 	}
 	visit := r.Visits[0]
-	if visit.Exit == nil || r.ThreadID != "" || visit.CheckpointDigest != "" || r.Workspace == "" || len(e.captureArgs) != 0 {
+	if visit.Exit == nil || r.ThreadID != fixtureThread || visit.CheckpointDigest != e.meta.SHA256 {
 		t.Fatalf("exited Claude first visit: exit %+v, thread %q, digest %q, captured %v",
 			visit.Exit, r.ThreadID, visit.CheckpointDigest, e.captureArgs)
 	}
 }
 
 // A fresh Claude first visit whose agent exits by itself, such as on /exit,
-// is stopped through the ordinary stop. A stopped container never proves a
-// completed Claude turn, so the stop is turnless: the session keeps the
-// workspace it started from and the visit keeps the exit (ADR 0038).
-func TestCoordinatorStopsExitedFreshClaudeVisitTurnless(t *testing.T) {
+// is stopped through the ordinary stop and keeps the conversation its report
+// names and the exit (ADR 0101).
+func TestCoordinatorKeepsTheWorkOfExitedFreshClaudeVisit(t *testing.T) {
 	t.Parallel()
 	p, kube, e, l, data := setupKind(t, harness.NativeClaude)
 	l = freshLaunch(t, e, l, data, "")
@@ -161,7 +161,6 @@ func TestCoordinatorStopsExitedFreshClaudeVisitTurnless(t *testing.T) {
 		t.Fatalf("recover: %+v %v", r, err)
 	}
 	endNative(t, p, kube, l, 0)
-	// A Claude report never names a conversation the placement would keep.
 	e.logs = []byte(harness.NativeExitReportPrefix + `{"code":0,"cause":"exited","thread":"` + fixtureThread + `"}` + "\n")
 	if exited, err := p.Exited(t.Context(), r.Active.Launch, r.Active.Incarnation); err != nil || !exited {
 		t.Fatalf("exit not noticed: %v %v", exited, err)
@@ -171,8 +170,7 @@ func TestCoordinatorStopsExitedFreshClaudeVisitTurnless(t *testing.T) {
 		t.Fatalf("finalize: %+v %v", r, err)
 	}
 	visit := r.Visits[0]
-	if visit.Exit == nil || visit.Exit.Failed() || r.ThreadID != "" || visit.CheckpointDigest != "" ||
-		r.Workspace == "" || len(e.captureArgs) != 0 {
+	if visit.Exit == nil || visit.Exit.Failed() || r.ThreadID != fixtureThread || visit.CheckpointDigest != e.meta.SHA256 {
 		t.Fatalf("exited Claude first visit: %+v", r)
 	}
 }

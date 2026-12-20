@@ -40,15 +40,8 @@ func TestStockCodexStopsAfterGoingBack(t *testing.T) {
 		"and then /new":                {"ONE TWO back /new THREE", "THREE"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := stockSessionOf(t, "codex", binary)
-			root := testutil.PrivateDir(t)
-			homes := make([]string, 3)
-			for i := range homes {
-				homes[i] = filepath.Join(root, fmt.Sprint(i), "home")
-				if err := os.MkdirAll(homes[i], 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
+			c := stockSessionOf(t, "codex", binary, respond{})
+			homes := stockHomes(t, 3)
 			v := c.visit(t, homes[0], "")
 			for step := range strings.FieldsSeq(tc.steps) {
 				switch {
@@ -92,6 +85,46 @@ func TestStockCodexStopsAfterGoingBack(t *testing.T) {
 	}
 }
 
+// A deadline during a turn that follows going back keeps the conversation as
+// the person left it, with the cut turn and without what they took back.
+func TestStockCodexDeadlineAfterGoingBack(t *testing.T) {
+	boundQuiesce(t, 45*time.Second)
+	binary, err := exec.LookPath("codex")
+	if err != nil {
+		t.Skip("stock Codex not installed")
+	}
+	started := filepath.Join(testutil.PrivateDir(t), "started")
+	answer := respond{tool: &stockTool{"touch " + started + "; sleep 600"}}
+	c := stockSessionOf(t, "codex", binary, answer)
+	homes := stockHomes(t, 3)
+	v := c.visit(t, homes[0], "")
+	c.turnOver(t, v, stockFirstPrompt)
+	c.turnOver(t, v, stockWord("TWO"))
+	c.goBack(t, v)
+	c.startTurn(t, v, answer, started)
+	state, thread := saveAtDeadline(t, v, homes[1])
+	if state.Interrupted() == "" {
+		t.Fatal("the cut turn was not saved as interrupted")
+	}
+
+	v = resumeStock(t, c, homes[1], thread)
+	waitQuiet(t, v.s.native)
+	if r := v.s.quiesce(); r.State != harness.NativeStopped || r.Error != "" || r.ThreadID != thread {
+		t.Fatalf("stop of the resumed visit: %+v", r)
+	}
+	kept := capture(t, v.s, homes[1], thread, harness.UnendedTurn(state.Interrupted()))
+	if err := kept.Restore(homes[2], workspace, 8<<20); err != nil {
+		t.Fatal(err)
+	}
+	v = resumeStock(t, c, homes[2], thread)
+	c.turnOver(t, v, stockResumedPrompt)
+	for text, want := range map[string]bool{stockFirstPrompt: true, stockSecondPrompt: true, stockWord("TWO"): false} {
+		if strings.Contains(c.resumed(), text) != want {
+			t.Errorf("the resumed model request has %q: %v, want %v", text, !want, want)
+		}
+	}
+}
+
 // Each time the person goes back adds a rollout to those that the conversation
 // continues. However many there are, a stop keeps it and Codex resumes it.
 func TestStockCodexStopsAfterGoingBackManyTimes(t *testing.T) {
@@ -100,15 +133,8 @@ func TestStockCodexStopsAfterGoingBackManyTimes(t *testing.T) {
 		t.Skip("stock Codex not installed")
 	}
 	const times = 66
-	c := stockSessionOf(t, "codex", binary)
-	root := testutil.PrivateDir(t)
-	homes := make([]string, 3)
-	for i := range homes {
-		homes[i] = filepath.Join(root, fmt.Sprint(i), "home")
-		if err := os.MkdirAll(homes[i], 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
+	c := stockSessionOf(t, "codex", binary, respond{})
+	homes := stockHomes(t, 3)
 	first := c.visit(t, homes[0], "")
 	c.turnOver(t, first, stockWord("ONE"))
 	thread := c.movesTo(t, first, homes[1])

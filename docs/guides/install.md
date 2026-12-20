@@ -98,8 +98,12 @@ the image.
 To upgrade without giving up your sessions, skip the first step. The new CLI
 keeps running them, and new ones, in the earlier image. `sproozi images prepare`
 then changes nothing: it names the sessions that keep the image and the command
-that frees it from each. Until you change the image, `sproozi run` reminds you
-that the release has another one.
+that frees it from each. Until you change the image, a session can lose its last
+conversation when you quit the agent, all its work when it is too large to save,
+and an unfinished turn at its deadline. `sproozi run` and `sproozi resume` remind
+you that the release has another image. A session that you pull from an updated
+cluster may not resume here before you change it; the message then says so, and
+its work is kept.
 
 An image you chose with `--image` or `--build` is yours to change: `sproozi run`
 does not mention the release's, and `sproozi images prepare` without options

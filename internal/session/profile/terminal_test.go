@@ -20,6 +20,8 @@ type terminalBackend struct {
 	input    []byte
 	finished chan struct{}
 	fail     bool
+	// ends is an agent that ends while its person presses nothing.
+	ends bool
 }
 
 func (b *terminalBackend) Attach(_ context.Context, _ session.Launch, _ session.Incarnation, input io.Reader, output io.Writer) error {
@@ -29,6 +31,11 @@ func (b *terminalBackend) Attach(_ context.Context, _ session.Launch, _ session.
 	}
 	if _, err := io.WriteString(output, "{\"op\":\"attach\",\"state\":\"active\"}\n"); err != nil {
 		return err
+	}
+	if b.ends {
+		// As the cluster's exec does, its copy of the input outlives the agent.
+		go func() { _, _ = io.Copy(io.Discard, input) }()
+		return nil
 	}
 	data, err := io.ReadAll(input)
 	b.input = data
@@ -100,6 +107,27 @@ func TestNativeTerminalFullDuplexAndDisconnect(t *testing.T) {
 		t.Fatal("disconnect stopped native writer")
 	}
 }
+
+// The agent ends in the cluster and the person presses nothing more: the
+// attachment ends. The local service's input can't be closed by the attachment.
+func TestTerminalEndsWithTheAgent(t *testing.T) {
+	c, b, l, i := terminalFixture(t)
+	b.ends = true
+	input, write := io.Pipe()
+	defer func() { _ = write.Close() }()
+	var output bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- c.Attach(t.Context(), l, i, struct{ io.Reader }{input}, &output) }()
+	select {
+	case err := <-done:
+		if err != nil || output.String() != "{\"op\":\"attach\",\"state\":\"active\"}\n" {
+			t.Fatalf("attachment ended with %v after %q", err, output.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("still attached after the agent ended")
+	}
+}
+
 func TestTerminalCancellationClosesInputAndPreservesWriter(t *testing.T) {
 	c, b, l, i := terminalFixture(t)
 	input, write := io.Pipe()

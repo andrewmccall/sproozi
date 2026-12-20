@@ -137,13 +137,23 @@ type Stopped struct {
 	Receipt          *Receipt    `json:"receipt,omitempty"`
 	Checkpoint       []byte      `json:"-"`
 	CheckpointDigest string      `json:"checkpointDigest"`
+	// Workspace is what a first visit with no conversation to keep left on
+	// disk at its deadline; the session then starts again from it. Only a
+	// visit that resumed a conversation runs on another machine's placement,
+	// so it never crosses the profile protocol.
+	Workspace []byte `json:"-"`
 }
 
 // Lost is what an exit could not save.
 type Lost string
 
-// LostAll: nothing the visit did was saved.
-const LostAll Lost = "all"
+const (
+	// LostConversation: the visit's conversation did not validate. Its files
+	// were saved, with the conversation as last saved before the visit.
+	LostConversation Lost = "conversation"
+	// LostAll: nothing the visit did was saved.
+	LostAll Lost = "all"
+)
 
 // Exit describes a harness that ended without a graceful stop: its exit code,
 // the last lines of its terminal, a bounded diagnostic from the workload, and
@@ -157,8 +167,9 @@ type Exit struct {
 	// Cause is why the supervisor reports the harness ended. Empty means no
 	// report was read, and the code alone describes the exit.
 	Cause harness.NativeExitCause `json:"cause,omitempty"`
-	// Lost is set when the visit had a conversation and the state it left was
-	// refused, also after a graceful stop (CouldNotSave). Executors older than it never set it.
+	// Lost is set when an interactive visit's work was not all saved, or may not
+	// have been, and when a capture was refused, also after a graceful stop
+	// (CouldNotSave). Executors older than it never set it.
 	Lost Lost `json:"lost,omitempty"`
 }
 

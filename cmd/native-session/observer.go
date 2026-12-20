@@ -76,23 +76,6 @@ func (s *server) endsUnsaved(err error, written time.Time) bool {
 // runs a turn. The app server runs those of several clients at once.
 var errCodexElsewhere = errors.New("another codex conversation has not ended its turn")
 
-// unsavedConversation is the conversation that a stop would keep, but for its
-// error. The thread is empty when none was found.
-type unsavedConversation struct {
-	thread string
-	error
-}
-
-func (e unsavedConversation) Unwrap() error { return e.error }
-
-func readKeptCodex(home, thread string, maxBytes int64) (harness.CodexState, error) {
-	state, err := harness.ReadCodexState(home, thread, maxBytes)
-	if errors.Is(err, harness.ErrStateRefused) {
-		err = unsavedConversation{thread, err}
-	}
-	return state, err
-}
-
 // readCodexJournal reads the bounded rollout of the conversation a stop keeps,
 // and when it was last written. That is the one a person used last: a command
 // such as /new or /clear starts another thread, whose rollout appears with its
@@ -126,8 +109,7 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 			break
 		}
 		if budget <= 0 || longTurns <= 0 {
-			return harness.CodexState{ThreadID: kept}, keptAt,
-				withRunning(unsavedConversation{kept, harness.ErrCodexThreads}, kept, running)
+			return harness.CodexState{ThreadID: kept}, keptAt, withRunning(harness.ErrCodexThreads, kept, running)
 		}
 		kind, known, read, err := harness.ReadCodexThreadKind(home, rollout)
 		if err != nil {
@@ -172,7 +154,7 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 		}
 		return none, time.Time{}, fs.ErrNotExist
 	}
-	state, err := readKeptCodex(home, kept, maxBytes)
+	state, err := harness.ReadCodexState(home, kept, maxBytes)
 	if err != nil {
 		return harness.CodexState{ThreadID: kept}, keptAt, withRunning(err, kept, running)
 	}

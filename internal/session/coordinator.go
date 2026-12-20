@@ -453,6 +453,11 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 		r.Visits = append(r.Visits, Visit{Launch: source.Launch, Incarnation: source.Incarnation, Receipt: stopped.Receipt, ActualStopped: true, CheckpointDigest: cp.Metadata.SHA256, Exit: stopped.Exit})
 		r.Remaining = remaining
 		r.ThreadID, r.Checkpoint = thread, cp
+		if len(stopped.Workspace) != 0 && !r.hasCheckpoint() {
+			if r.Workspace, err = c.retainWorkspace(r.ID, stopped.Workspace); err != nil {
+				return r, err
+			}
+		}
 		r.Active = nil
 		op.Stage = stagePrepare
 		if err = c.commit(&r, evStopped); err != nil {

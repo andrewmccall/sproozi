@@ -25,6 +25,9 @@ var copilotSessionID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f
 type CopilotState struct {
 	ThreadID string
 	Events   []byte
+	// InterruptedTurn is the final turn when a deadline stopped it before
+	// Copilot recorded its end (UnendedTurn).
+	InterruptedTurn string `json:",omitempty"`
 }
 
 // CopilotEventsPath is the journal of a session, relative to COPILOT_HOME.
@@ -39,11 +42,19 @@ func CopilotEventsPath(threadID string) (string, error) {
 // stopped every native writer, and checks that its last turn ended. A
 // final row the stopped writer did not finish is left out (stoppedJournal).
 func CaptureCopilotState(home, threadID string, maxBytes int64) (CopilotState, error) {
+	return captureCopilotState(home, threadID, "", maxBytes)
+}
+
+func captureCopilotState(home, threadID string, unended UnendedTurn, maxBytes int64) (CopilotState, error) {
 	data, err := readCopilotEvents(home, threadID, maxBytes)
 	if err != nil {
 		return CopilotState{}, err
 	}
 	state := CopilotState{ThreadID: threadID, Events: stoppedJournal(data)}
+	o, err := readCopilotJournal(state, maxBytes)
+	if err == nil && !o.ended() && unended.accepts(o.begun) {
+		state.InterruptedTurn = o.begun
+	}
 	if _, _, err = EndedCopilotTurn(state, maxBytes); err != nil {
 		return CopilotState{}, refusedState(err)
 	}
@@ -52,9 +63,12 @@ func CaptureCopilotState(home, threadID string, maxBytes int64) (CopilotState, e
 
 // captureCopilot is Copilot's Harness.CaptureState; the journal's path does
 // not depend on the workspace.
-func captureCopilot(home, _, threadID string, maxBytes int64) (ConversationState, error) {
-	return capturedState(CaptureCopilotState(home, threadID, maxBytes))
+func captureCopilot(home, _, threadID string, unended UnendedTurn, maxBytes int64) (ConversationState, error) {
+	return capturedState(captureCopilotState(home, threadID, unended, maxBytes))
 }
+
+// Interrupted is the turn a deadline stopped before Copilot recorded its end.
+func (s CopilotState) Interrupted() string { return s.InterruptedTurn }
 
 // Kind is NativeCopilot.
 func (s CopilotState) Kind() NativeKind { return NativeCopilot }
@@ -93,7 +107,7 @@ func (s CopilotState) FinalText(maxBytes int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !o.ended() {
+	if !o.ended() && !s.interrupts(o) {
 		return "", ErrCopilotTurnIncomplete
 	}
 	return o.text, nil
@@ -186,6 +200,9 @@ func EndedCopilotTurn(state CopilotState, maxBytes int64) (turn string, complete
 	if err != nil {
 		return "", false, err
 	}
+	if state.interrupts(o) {
+		return o.begun, false, nil
+	}
 	if !o.ended() {
 		return "", false, ErrCopilotTurnIncomplete
 	}
@@ -193,6 +210,12 @@ func EndedCopilotTurn(state CopilotState, maxBytes int64) (turn string, complete
 		return o.completed, true, nil
 	}
 	return o.failed, false, nil
+}
+
+// interrupts reports that the journal's final turn, which has no end, is the
+// one a deadline stopped.
+func (s CopilotState) interrupts(o *copilotObserver) bool {
+	return !o.ended() && o.begun != "" && o.begun == s.InterruptedTurn
 }
 
 // readCopilotJournal validates the journal's events and follows its turns.
@@ -338,6 +361,9 @@ type copilotObserver struct {
 	// abort, that ended the last turn.
 	everCompleted bool
 	failed        string
+	// begun is the last event that began work: a prompt, a model turn or a
+	// tool. It names a turn that has no end.
+	begun string
 	// answer is the main agent's last message that requested no tools, and
 	// text the one that completed the last completed turn.
 	answer, text string
@@ -408,6 +434,7 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 	}
 	switch kind {
 	case copilotToolStart, copilotUserTool:
+		o.begun = row.text("id")
 		o.tools[data.text("toolCallId")] = data.text("toolName")
 		return nil
 	case "tool.execution_complete":
@@ -426,12 +453,14 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 	switch kind {
 	case "user.message":
 		o.prompted, o.answered, o.completed, o.failed = true, false, "", ""
+		o.begun = row.text("id")
 		if !o.copying && copilotPersonPrompt(data) {
 			o.ownPrompt = true
 			o.promptedAt, _ = time.Parse(time.RFC3339, row.text("timestamp"))
 		}
 	case "assistant.turn_start":
 		o.open, o.completed, o.failed = true, "", ""
+		o.begun = row.text("id")
 	case "assistant.message":
 		var requests []json.RawMessage
 		_ = json.Unmarshal(data["toolRequests"], &requests)

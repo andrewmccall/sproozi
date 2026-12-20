@@ -224,8 +224,8 @@ Decision, in two parts:
 
 - **The executor carries a stop on after its request ends.** A placement
   `stop`, and an owner `stop` or `recover`, runs on a context that keeps the
-  request's values but not its cancellation, bounded by `StopBound` (9
-  minutes 43 seconds), and tracked in `profile.Stops`. Placement stops of
+  request's values but not its cancellation, bounded by `StopBound` (10
+  minutes 13 seconds), and tracked in `profile.Stops`. Placement stops of
   one visit (allocation and incarnation) with an identical launch, asked
   while one runs, join it and return its answer, so retries never queue
   behind the visit's lock; a stop with a different launch, such as another
@@ -254,15 +254,15 @@ Decision, in two parts:
   are file locks the system releases. Stopping the drivers before the drain
   was rejected: closing the owner also releases its catalogue lock while
   owner stops may still write. The Pod's `terminationGracePeriodSeconds`
-  must exceed the sum (608 seconds) for a stop in flight at a rollout to
-  finish; the example Deployments set 620, and a manifest test holds them to
+  must exceed the sum (638 seconds) for a stop in flight at a rollout to
+  finish; the example Deployments set 660, and a manifest test holds them to
   it. With less, the kubelet kills the executor at the grace period:
   crash-safe, since output is written before its record and the writer fence
   keeps the Pod for a recapture, but the reply of a quiesce in flight is
   lost.
 - **Each request waits as long as its action may take.** The client derives
   each wait from the executor's bounds (`profile/protocol.go`) and adds a
-  minute: stop 10 minutes 43 seconds, prepare 8 minutes, abort and
+  minute: stop 11 minutes 13 seconds, prepare 8 minutes, abort and
   abort-preparation 2 minutes, everything else 45 seconds as before. The stop bound is derived in code
   from the supervisor's own bounds, which `internal/harness` publishes and a
   test holds the supervisor to: two `NativeQuiesceWait`s (2 minutes each),

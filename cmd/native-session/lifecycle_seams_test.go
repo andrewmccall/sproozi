@@ -40,7 +40,7 @@ func supervisorExitCode(s *server) int {
 }
 
 // terminate is serve's response to SIGTERM.
-func terminate(s *server) { s.stop(evTerminate) }
+func terminate(s *server) { s.terminate() }
 
 // raiseDeadline is serve's response to the execution's deadline passing.
 func raiseDeadline(s *server) { s.expire() }

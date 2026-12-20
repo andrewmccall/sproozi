@@ -49,6 +49,9 @@ type CodexState struct {
 	// or the thread's own after the person went back. Rollout then holds only
 	// what came after them.
 	Bases []CodexBase `json:",omitempty"`
+	// InterruptedTurn is the final turn when a deadline stopped it before
+	// Codex recorded its end (UnendedTurn).
+	InterruptedTurn string `json:",omitempty"`
 }
 
 // CodexBase is one rollout that another continues.
@@ -73,12 +76,21 @@ var codexMaxBases = 4096
 // no home or index DB is copied.
 // A final row the stopped writer did not finish is left out (stoppedJournal).
 func CaptureCodexState(home, threadID string, maxBytes int64) (CodexState, error) {
+	return captureCodexState(home, threadID, "", maxBytes)
+}
+
+func captureCodexState(home, threadID string, unended UnendedTurn, maxBytes int64) (CodexState, error) {
 	state, err := ReadCodexState(home, threadID, maxBytes)
 	if err != nil {
 		return CodexState{}, err
 	}
 	state.Rollout = stoppedJournal(state.Rollout)
-	state.Workspace, _, _, err = inspectCodexState(state, maxBytes)
+	var turn string
+	state.Workspace, turn, _, err = inspectCodexState(state, maxBytes)
+	if errors.Is(err, errCodexUnended) && unended.accepts(turn) {
+		state.InterruptedTurn = turn
+		state.Workspace, _, _, err = inspectCodexState(state, maxBytes)
+	}
 	if err != nil {
 		return CodexState{}, refusedState(err)
 	}
@@ -429,9 +441,12 @@ func codexTailTurn(rows []byte) (started bool, date time.Time, running bool) {
 
 // captureCodex is Codex's Harness.CaptureState; Codex finds its rollout by
 // thread wherever the workspace was.
-func captureCodex(home, _, threadID string, maxBytes int64) (ConversationState, error) {
-	return capturedState(CaptureCodexState(home, threadID, maxBytes))
+func captureCodex(home, _, threadID string, unended UnendedTurn, maxBytes int64) (ConversationState, error) {
+	return capturedState(captureCodexState(home, threadID, unended, maxBytes))
 }
+
+// Interrupted is the turn a deadline stopped before Codex recorded its end.
+func (s CodexState) Interrupted() string { return s.InterruptedTurn }
 
 // Kind is NativeCodex.
 func (s CodexState) Kind() NativeKind { return NativeCodex }
@@ -541,8 +556,10 @@ func codexTurnFailed(failure json.RawMessage) bool {
 // supervisor must separately block input and confirm native
 // process/descendant termination.
 func EndedCodexTurn(state CodexState, maxBytes int64) (turn string, completed bool, err error) {
-	_, turn, completed, err = inspectCodexState(state, maxBytes)
-	return turn, completed, err
+	if _, turn, completed, err = inspectCodexState(state, maxBytes); err != nil {
+		return "", false, err
+	}
+	return turn, completed, nil
 }
 
 // RestoreCodexState installs only conversation data into a prepared native home.
@@ -572,6 +589,9 @@ func RestoreCodexState(home string, state CodexState, maxBytes int64) error {
 	}
 	return nil
 }
+
+// errCodexUnended reports a rollout with no end of its final turn.
+var errCodexUnended = errors.New("native state has no ended final turn")
 
 // inspectCodexState returns the rollout's workspace, its final turn, which
 // has ended, and whether that turn completed. It reads the first row, which
@@ -621,8 +641,11 @@ func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string
 			}
 		}
 	}
-	if !ended || (state.Workspace != "" && state.Workspace != meta.Cwd) {
-		return "", "", false, fmt.Errorf("native state has no ended final turn")
+	if state.Workspace != "" && state.Workspace != meta.Cwd {
+		return "", "", false, errors.New("incompatible native session metadata")
+	}
+	if !ended && (turn == "" || turn != state.InterruptedTurn) {
+		return meta.Cwd, turn, false, errCodexUnended
 	}
 	return meta.Cwd, turn, completed, nil
 }

@@ -11,15 +11,17 @@ import (
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
-// The Docker stop decides what it keeps by the shared rule
+// The Docker stop of a task decides what it keeps by the shared rule
 // (session.StopKeeps, ADR 0083) with the outcome of the rule it had before:
-// it captures exactly when the earlier needsCapture did, and a capture may keep
-// what the visit started from instead of failing the stop. Which failures do is session.FallsBack's, below.
+// it captures exactly when the earlier rule did, and a capture may keep
+// what the visit started from instead of failing the stop. Which failures do is
+// session.FallsBack's, below.
 func TestNeedsCaptureKeepsTheEarlierDockerRule(t *testing.T) {
 	t.Parallel()
 	thread := "019a0000-0000-7000-8000-000000000001"
 	for bits := range 64 {
 		r := placementRecord{Turnless: bits&1 != 0}
+		r.Launch.Task = "task"
 		if bits&2 != 0 {
 			r.Exited = &session.Exit{}
 		}
@@ -36,10 +38,11 @@ func TestNeedsCaptureKeepsTheEarlierDockerRule(t *testing.T) {
 		// The rule as it was before the shared one.
 		exitedWithout := r.Exited != nil && (!proves || r.thread() == "")
 		before := r.CheckpointDigest == "" && !r.Turnless && !exitedWithout
-		if got := r.needsCapture(proves); got != before {
-			t.Fatalf("record %d (proves %v): needsCapture %v, before %v", bits, proves, got, before)
+		keep, onFailure := session.StopKeeps(r.end(proves))
+		if got := r.CheckpointDigest == "" && keep == session.KeptCapture; got != before {
+			t.Fatalf("record %d (proves %v): captures %v, before %v", bits, proves, got, before)
 		}
-		if _, onFailure := r.kept(proves); before && onFailure == 0 {
+		if before && onFailure == 0 {
 			t.Fatalf("record %d: a failed capture falls back to %v", bits, onFailure)
 		}
 	}
@@ -86,8 +89,8 @@ func TestExitedDockerVisitWhoseHelperFailsCapturesOnRetry(t *testing.T) {
 	}
 }
 
-// A captured state that does not validate after an exit keeps no new
-// checkpoint, once, and the discard is logged.
+// A captured state that does not validate, with files that can't be captured
+// either, keeps no new checkpoint, once, and the discard is logged.
 func TestExitedDockerVisitWhoseStateIsInvalidKeepsWhatItStartedFrom(t *testing.T) {
 	t.Parallel()
 	p, f, l, i, _ := exitedDockerVisit(t)

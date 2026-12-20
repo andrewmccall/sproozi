@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -139,7 +140,7 @@ func statusText(action string, s home.Status, detached bool) string {
 	left := omittedText(s.Omitted)
 	switch action {
 	case cmdStop:
-		left = lostText(s.Exit) + left
+		left = savedText(s.Exit, s.CheckpointInfo) + left
 		if s.Exit != nil && s.Exit.Deadline {
 			return fmt.Sprintf("Session %s had already stopped at its deadline.%s\n"+
 				"Continue it with: sproozi resume %s", id, left, short)
@@ -150,7 +151,7 @@ func statusText(action string, s home.Status, detached bool) string {
 				id, s.Exit.Code, exitOutput(s.Exit), left, short, short)
 		}
 		kept := "; its work is kept"
-		if lostText(s.Exit) != "" {
+		if s.Exit != nil && s.Exit.Lost != "" {
 			kept = ""
 		}
 		return fmt.Sprintf("Stopped session %s%s.%s\nContinue it with: sproozi resume %s", id, kept, left, short)
@@ -173,7 +174,7 @@ func statusText(action string, s home.Status, detached bool) string {
 		}
 		return line
 	}
-	text := describe(id, string(s.Harness), s.Phase, s.Placement, s.Deadline) + left + lostText(s.Exit)
+	text := describe(id, string(s.Harness), s.Phase, s.Placement, s.Deadline) + left + savedText(s.Exit, s.CheckpointInfo)
 	if s.RemoteOn {
 		text += "\n" + remoteLine + "sproozi remote " + short + " --off"
 	}
@@ -204,12 +205,19 @@ func statusText(action string, s home.Status, detached bool) string {
 	return text
 }
 
-// lostText says what an exited agent's session could not keep.
-func lostText(e *session.Exit) string {
-	if e == nil || e.Lost == "" {
-		return ""
+// savedText says what an ended visit cut short or could not save.
+func savedText(e *session.Exit, c *checkpoint.Metadata) string {
+	switch {
+	case e == nil:
+	case e.Lost == session.LostConversation:
+		return "\nLost       its conversation since the last save: it could not be found, read or saved. Its files are saved"
+	case e.Lost == session.LostAll:
+		return "\nLost       its work since the last save, which could not be saved"
+	case c != nil && c.Interrupted:
+		return "\nUnfinished its last turn, which was still running when the agent ended; " +
+			"its files and conversation are saved"
 	}
-	return "\nLost       its work since it last started: the conversation could not be saved"
+	return ""
 }
 
 // exitOutput indents the last lines an exited agent printed.
@@ -284,9 +292,11 @@ func (q *options) printView(cluster string, v work.View) error {
 	if v.Problem != "" {
 		text += "\nProblem    " + v.Problem
 	}
-	text += lostText(v.Exit)
+	text += savedText(v.Exit, v.CheckpointInfo)
 	if v.Exit.Failed() && !v.Exit.Stopped() {
 		text += fmt.Sprintf("\nExited     code %d%s", v.Exit.Code, exitOutput(v.Exit))
+	} else if v.Exit != nil && v.Exit.Deadline {
+		text += "\nStopped    at its deadline"
 	}
 	if v.Result != "" {
 		text += "\n\n" + v.Result

@@ -21,7 +21,8 @@ import (
 // fails until it has; a branch in any other scope fails
 // TestNoHarnessFactOutsideTheRegistry.
 var behaviourSites = map[string]string{
-	"cmd/native-session/launch.go: nativeAdapters": "the supervisor adapter of each managed kind",
+	"cmd/native-session/launch.go: nativeAdapters":           "the supervisor adapter of each managed kind",
+	"internal/testutil/interrupted/interrupted.go: journals": "a conversation of each managed kind, for tests",
 }
 
 // literalScanRoots are the packages that implement the managed harnesses, where

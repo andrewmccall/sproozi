@@ -49,12 +49,15 @@ var stockCommands = map[string][]stockCommand{
 
 // stockSession is one client's visits against one model.
 type stockSession struct {
+	kind    harness.NativeKind
 	visit   func(t *testing.T, home, thread string) stockVisit
 	capture func(home, thread string) (harness.ConversationState, error)
 	// ended is nil once the client recorded the end of its last turn.
 	ended func(s *server) error
 	// resumed is the model request of the resumed prompt.
 	resumed func() string
+	// asked reports that the second prompt reached the model.
+	asked func() bool
 	// journals is the glob, under a home, of its conversations' journals.
 	journals string
 	// over is what the client writes to its terminal once its screen shows that
@@ -68,11 +71,13 @@ func stockEnded(s *server) error {
 	return err
 }
 
-func stockSessionOf(t *testing.T, name, binary string) stockSession {
+// stockSessionOf is the client name's visits against a model that answers the
+// second prompt with second.
+func stockSessionOf(t *testing.T, name, binary string, second respond) stockSession {
 	t.Helper()
 	clients := stockClients(t)
 	if client, ok := clients[name]; ok {
-		m := newStockModel(t, respond{})
+		m := newStockModel(t, second)
 		ended := stockEnded
 		if name == "copilot" {
 			// The supervisor counts no typed input as settled before a stop.
@@ -84,7 +89,11 @@ func stockSessionOf(t *testing.T, name, binary string) stockSession {
 				return err
 			}
 		}
-		return stockSession{journals: client.journal, capture: client.capture, ended: ended,
+		return stockSession{kind: client.kind, journals: client.journal, capture: client.capture, ended: ended,
+			asked: func() bool {
+				asked, _ := m.requests()
+				return asked != 0
+			},
 			visit: func(t *testing.T, home, thread string) stockVisit { return client.visit(t, binary, m, home, thread) },
 			resumed: func() string {
 				_, request := m.requests()
@@ -93,8 +102,9 @@ func stockSessionOf(t *testing.T, name, binary string) stockSession {
 	}
 	previous := codexHome
 	t.Cleanup(func() { codexHome = previous })
-	p := newStockProvider(t, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "{}", http.StatusBadRequest) })
-	return stockSession{journals: "sessions/*/*/*/*.jsonl", ended: stockEnded, over: "\x1b]7501;state=done",
+	p := newStockProvider(t, func(w http.ResponseWriter, r *http.Request) { answerCodex(w, r, second) })
+	return stockSession{kind: harness.NativeCodex, journals: "sessions/*/*/*/*.jsonl", ended: stockEnded, over: "\x1b]7501;state=done",
+		asked: func() bool { return len(p.second) != 0 },
 		visit: func(t *testing.T, home, thread string) stockVisit {
 			codexHome = home
 			s, press := stockCodexVisit(t, binary, p, home, workspace, thread, "")
@@ -110,18 +120,21 @@ func stockSessionOf(t *testing.T, name, binary string) stockSession {
 		}}
 }
 
+// wrote reports that a journal of the visit's home has text.
+func (c stockSession) wrote(v stockVisit, text string) bool {
+	names, _ := filepath.Glob(filepath.Join(v.home, c.journals))
+	return slices.ContainsFunc(names, func(name string) bool {
+		data, _ := os.ReadFile(name)
+		return strings.Contains(string(data), text)
+	})
+}
+
 // turnOver submits prompt and waits until its turn is recorded as over. A
 // client still drawing its start can lose what is typed, so a prompt that
 // reached no journal is typed again.
 func (c stockSession) turnOver(t *testing.T, v stockVisit, prompt string) {
 	t.Helper()
-	written := func() bool {
-		names, _ := filepath.Glob(filepath.Join(v.home, c.journals))
-		return slices.ContainsFunc(names, func(name string) bool {
-			data, _ := os.ReadFile(name)
-			return strings.Contains(string(data), prompt)
-		})
-	}
+	written := func() bool { return c.wrote(v, prompt) }
 	from := v.s.native.Offset()
 	for try := 0; !written(); try++ {
 		if try == 3 {
@@ -175,7 +188,9 @@ func TestStockClientsStopAfterAnyCommand(t *testing.T) {
 				if prompted {
 					title += "/prompt"
 				}
-				t.Run(title, func(t *testing.T) { stopAfterCommand(t, stockSessionOf(t, name, binary), command, prompted) })
+				t.Run(title, func(t *testing.T) {
+					stopAfterCommand(t, stockSessionOf(t, name, binary, respond{}), command, prompted)
+				})
 			}
 		}
 	}
@@ -306,7 +321,7 @@ func TestStockClientsAreNotStoppedDuringAShellCommand(t *testing.T) {
 				if err != nil {
 					t.Skipf("stock %s not installed", name)
 				}
-				c := stockSessionOf(t, name, binary)
+				c := stockSessionOf(t, name, binary, respond{})
 				v := c.visit(t, testutil.PrivateDir(t), "")
 				c.turnOver(t, v, stockFirstPrompt)
 				for _, part := range []string{"!", pasted("sleep 600"), "\r"} {

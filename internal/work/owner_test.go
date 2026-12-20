@@ -223,11 +223,20 @@ func (p *fixturePlacement) Stop(ctx context.Context, l session.Launch, i session
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.stops++
-	if p.heldStop != nil {
-		close(p.stopStarted)
+	if held := p.heldStop; held != nil {
 		select {
-		case <-p.heldStop:
+		case <-p.stopStarted:
+			// A driver repeats a stop whose step failed.
+		default:
+			close(p.stopStarted)
+		}
+		p.mu.Unlock()
+		select {
+		case <-held:
 		case <-ctx.Done():
+		}
+		p.mu.Lock()
+		if ctx.Err() != nil {
 			return session.Stopped{}, ctx.Err()
 		}
 	}
@@ -350,7 +359,9 @@ func fixture(t *testing.T) (Config, *fixturePlacement) {
 // coordinator whose only placement is p. It runs no Git, so tests of
 // configuration validation need no repository. The driver's automatic
 // recovery waits an hour, so a test sees an unsettled phase until it
-// recovers; tests of automatic recovery shorten it.
+// recovers; tests of automatic recovery shorten it. An execution's deadline is
+// an hour away, past the test binary's own limit, so a slow machine never
+// reaches one that a test doesn't set.
 func fixtureConfig(t *testing.T, repo string, p *fixturePlacement) Config {
 	t.Helper()
 	root := testutil.PrivateDir(t)
@@ -362,7 +373,7 @@ func fixtureConfig(t *testing.T, repo string, p *fixturePlacement) Config {
 	return Config{Directory: filepath.Join(root, "work"), Principal: "hermes", Harness: harness.NativeCodex,
 		Placement: executorKubernetes, InstructionDigest: hash([]byte(testInstructions)),
 		Allowances:  map[string]session.Allowance{fixtureModel: {Units: session.Limit{Bounded: true, Value: 100}}},
-		MaxDuration: time.Minute, WorkTokenMaxDuration: time.Minute, MaxCheckpointBytes: testLimit,
+		MaxDuration: time.Hour, WorkTokenMaxDuration: time.Minute, MaxCheckpointBytes: testLimit,
 		Repositories: map[string]Repository{repositorySproozi: {Snapshot: repo}},
 		Coordinator:  coordinator, Profiles: p, Terminal: p, Log: fixtureLog{t}, retry: backoff{first: time.Hour}}
 }

@@ -65,6 +65,9 @@ type ClaudeState struct {
 	Workspace  string
 	Path       string
 	Transcript []byte
+	// InterruptedTurn is the last message row when a deadline stopped its
+	// turn before it ended (UnendedTurn).
+	InterruptedTurn string `json:",omitempty"`
 }
 
 // ClaudeProjectPath returns the exact project path exercised by the native
@@ -83,6 +86,10 @@ func ClaudeProjectPath(workspace, threadID string) (string, error) {
 // ReadClaudeTurn does, not how the last turn ended.
 // A final row the stopped writer did not finish is left out (stoppedJournal).
 func CaptureClaudeState(home, workspace, threadID string, maxBytes int64) (ClaudeState, error) {
+	return captureClaudeState(home, workspace, threadID, "", maxBytes)
+}
+
+func captureClaudeState(home, workspace, threadID string, unended UnendedTurn, maxBytes int64) (ClaudeState, error) {
 	path, err := ClaudeProjectPath(workspace, threadID)
 	if err != nil || maxBytes <= 0 {
 		return ClaudeState{}, errors.New("invalid Claude checkpoint selection")
@@ -111,6 +118,11 @@ func CaptureClaudeState(home, workspace, threadID string, maxBytes int64) (Claud
 		return ClaudeState{}, stateFileError(errors.Join(readErr, closeErr))
 	}
 	state := ClaudeState{ThreadID: threadID, Workspace: workspace, Path: path, Transcript: stoppedJournal(data)}
+	// Claude Code doesn't record every end, so a turn that only looks
+	// unfinished is marked when a deadline stopped it but never refused.
+	if rows, err := scanClaudeRows(state, maxBytes); err == nil && rows.unfinished() && unended.accepts(rows.last) {
+		state.InterruptedTurn = rows.last
+	}
 	if _, _, err = EndedClaudeTurn(state, maxBytes); err != nil {
 		return ClaudeState{}, refusedState(err)
 	}
@@ -119,9 +131,13 @@ func CaptureClaudeState(home, workspace, threadID string, maxBytes int64) (Claud
 
 // captureClaude is Claude Code's Harness.CaptureState: its transcript's path
 // encodes the workspace.
-func captureClaude(home, workspace, threadID string, maxBytes int64) (ConversationState, error) {
-	return capturedState(CaptureClaudeState(home, workspace, threadID, maxBytes))
+func captureClaude(home, workspace, threadID string, unended UnendedTurn, maxBytes int64) (ConversationState, error) {
+	return capturedState(captureClaudeState(home, workspace, threadID, unended, maxBytes))
 }
+
+// Interrupted is the last message row of a turn a deadline stopped before it
+// ended.
+func (s ClaudeState) Interrupted() string { return s.InterruptedTurn }
 
 // Kind is NativeClaude.
 func (s ClaudeState) Kind() NativeKind { return NativeClaude }
@@ -313,7 +329,26 @@ type claudeRows struct {
 	queued   int
 }
 
+// unfinished: a tool call has no result, or nothing ended the last turn.
+func (c *claudeRows) unfinished() bool { return len(c.pending) != 0 || c.leaf == "" && !c.recorded }
+
 func readClaudeRows(state ClaudeState, maxBytes int64) (*claudeRows, error) {
+	rows, err := scanClaudeRows(state, maxBytes)
+	switch {
+	case err != nil:
+		return nil, err
+	case len(rows.pending) != 0 && (rows.last == "" || rows.last != state.InterruptedTurn):
+		return nil, ErrClaudeUnsettled
+	case rows.last == "":
+		return nil, ErrClaudeNoMessage
+	case rows.last == state.InterruptedTurn:
+		// Text before the tool call that was running is no answer.
+		rows.leaf = ""
+	}
+	return rows, nil
+}
+
+func scanClaudeRows(state ClaudeState, maxBytes int64) (*claudeRows, error) {
 	path, err := ClaudeProjectPath(state.Workspace, state.ThreadID)
 	if err != nil || path != state.Path || maxBytes <= 0 || len(state.Transcript) == 0 ||
 		int64(len(state.Transcript)) > maxBytes || !bytes.HasSuffix(state.Transcript, []byte{'\n'}) {
@@ -327,12 +362,6 @@ func readClaudeRows(state ClaudeState, maxBytes int64) (*claudeRows, error) {
 		if err = rows.accept(line, state.ThreadID); err != nil {
 			return nil, err
 		}
-	}
-	if len(rows.pending) != 0 {
-		return nil, ErrClaudeUnsettled
-	}
-	if rows.last == "" {
-		return nil, ErrClaudeNoMessage
 	}
 	return rows, nil
 }

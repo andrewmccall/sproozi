@@ -25,6 +25,9 @@ import (
 	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
+// captureFilesCommand is the helper's command that captures the workspace alone.
+const captureFilesCommand = "capture-files"
+
 const (
 	harnessFlag       = "--harness"
 	exitedStatus      = "exited"
@@ -168,8 +171,10 @@ type ManagedSpec struct {
 	Login                       *LoginMount
 	MemoryBytes, CPUMilli, PIDs int64
 	Deadline                    string
-	GatewayIPv4                 string
-	GatewayPort                 uint16
+	// SaveBy is when the checkpoint helper ends by itself (session.SaveBy).
+	SaveBy      string
+	GatewayIPv4 string
+	GatewayPort uint16
 	// Hostname, when set, names the network anchor, whose host name the agent
 	// shares.
 	Hostname string
@@ -178,12 +183,23 @@ type ManagedSpec struct {
 // deadlineFlag passes a container its execution deadline, or "none".
 const deadlineFlag = "--deadline"
 
+// holdCommand keeps the checkpoint helper, and the workspace it mounts, until
+// its deadline.
+const holdCommand = "hold"
+
+// launchedWith reports that a container's arguments are the spec's, or, for a
+// checkpoint helper, those v0.3.2 and earlier gave it: the visit's own deadline.
+func (s ManagedSpec) launchedWith(args, want []string) bool {
+	return slices.Equal(args, want) ||
+		s.Role == roleHelper && slices.Equal(args, []string{holdCommand, deadlineFlag, s.Deadline})
+}
+
 func (s ManagedSpec) command() ([]string, error) {
 	switch s.Role {
 	case roleAgent:
 		return []string{nativeCommandPath, "serve", "--bootstrap", deadlineFlag, s.Deadline}, nil
 	case roleHelper:
-		return []string{checkpointCommandPath, "hold", deadlineFlag, s.Deadline}, nil
+		return []string{checkpointCommandPath, holdCommand, deadlineFlag, s.SaveBy}, nil
 	case roleAnchor:
 		ip, err := netip.ParseAddr(s.GatewayIPv4)
 		if err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() || s.GatewayPort == 0 {
@@ -331,22 +347,41 @@ func (e *Engine) NativeOperation(ctx context.Context, i Instance, op harness.Nat
 	}
 	return e.exec(ctx, i, []string{nativeCommandPath, string(op)}, input, 64<<10)
 }
-func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, includeIgnored []string, maxBytes int64) ([]byte, error) {
-	return e.captureCommand(ctx, i, []string{"capture-stopped"}, kind, thread, includeIgnored, maxBytes, int(maxBytes))
+func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, maxBytes int64) ([]byte, error) {
+	command := "capture-stopped"
+	if unended != "" {
+		command = "capture-interrupted"
+	}
+	return e.captureCommand(ctx, i, []string{command}, kind, thread, unended, includeIgnored, maxBytes, int(maxBytes))
 }
 
 // CheckCheckpoint says whether a capture with those limits could save the
 // visit as it is now; most is the highest limit a person can set.
-func (e *Engine) CheckCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, includeIgnored []string, instructionDigest string, maxBytes, most int64) (checkpoint.Fit, error) {
+func (e *Engine) CheckCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, instructionDigest string, maxBytes, most int64) (checkpoint.Fit, error) {
 	data, err := e.captureCommand(ctx, i, []string{"check-stopped", "--instruction-digest", instructionDigest, "--most-bytes",
-		strconv.FormatInt(most, 10)}, kind, thread, includeIgnored, maxBytes, 1<<10)
+		strconv.FormatInt(most, 10)}, kind, thread, unended, includeIgnored, maxBytes, 1<<10)
 	if err != nil {
 		return "", err
 	}
 	return checkpoint.ParseFit(data)
 }
 
-func (e *Engine) captureCommand(ctx context.Context, i Instance, command []string, kind harness.NativeKind, thread string, includeIgnored []string, maxBytes int64, maxOutput int) ([]byte, error) {
+// CaptureFiles captures only the stopped visit's Git workspace.
+func (e *Engine) CaptureFiles(ctx context.Context, i Instance, includeIgnored []string, maxBytes int64) ([]byte, error) {
+	if err := workspace.ValidateIgnoredPaths(includeIgnored); err != nil {
+		return nil, err
+	}
+	if maxBytes <= 0 || maxBytes > 1<<30 {
+		return nil, errors.New("invalid workspace capture bound")
+	}
+	args := []string{checkpointCommandPath, captureFilesCommand, "--workspace", "/workspace/session/workspace", maxBytesFlag, strconv.FormatInt(maxBytes, 10)}
+	for _, name := range includeIgnored {
+		args = append(args, "--include-ignored", name)
+	}
+	return e.exec(ctx, i, args, nil, int(maxBytes))
+}
+
+func (e *Engine) captureCommand(ctx context.Context, i Instance, command []string, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, maxBytes int64, maxOutput int) ([]byte, error) {
 	if err := workspace.ValidateIgnoredPaths(includeIgnored); err != nil {
 		return nil, err
 	}
@@ -356,6 +391,9 @@ func (e *Engine) captureCommand(ctx context.Context, i Instance, command []strin
 	}
 	args := append([]string{checkpointCommandPath}, command...)
 	args = append(args, harnessFlag, string(kind), "--home", "/workspace/session/"+dir, "--workspace", "/workspace/session/workspace", "--thread", thread, maxBytesFlag, strconv.FormatInt(maxBytes, 10))
+	if unended != "" {
+		args = append(args, "--unended-turn", string(unended))
+	}
 	for _, name := range includeIgnored {
 		args = append(args, "--include-ignored", name)
 	}
@@ -478,6 +516,12 @@ func (e *Engine) CheckAnchor(ctx context.Context, i Instance, ip string, port ui
 	_, err := e.exec(ctx, i, []string{networkCommandPath, "check", ip, strconv.Itoa(int(port))}, nil, 4096)
 	return err
 }
+
+// AttachNative carries a terminal to the agent until either end closes. input
+// can block for as long as the person presses no key, so the command has a pipe
+// of its own: when the agent ends, the attachment ends once its output is
+// copied, without waiting for input. The copy of input ends when its caller
+// closes the connection.
 func (e *Engine) AttachNative(ctx context.Context, i Instance, input io.Reader, output io.Writer) error {
 	state, err := e.Observe(ctx, i)
 	if err != nil {
@@ -490,8 +534,19 @@ func (e *Engine) AttachNative(ctx context.Context, i Instance, input io.Reader, 
 		return err
 	}
 	cmd := e.dockerCommand(ctx, execCommand, "--interactive", i.ID, nativeCommandPath, string(harness.NativeAttach))
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, &boundedio.Buffer{Max: 4096, Truncate: true}
-	if err = cmd.Run(); err != nil {
+	cmd.Stdout, cmd.Stderr = output, &boundedio.Buffer{Max: 4096, Truncate: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err = cmd.Start(); err != nil {
+		return errors.New("docker native attachment failed")
+	}
+	go func() {
+		_, _ = io.Copy(stdin, input)
+		_ = stdin.Close()
+	}()
+	if err = cmd.Wait(); err != nil {
 		return errors.New("docker native attachment failed")
 	}
 	return nil
@@ -548,7 +603,7 @@ func matchesManagedLaunch(r managedInspection, i Instance, s ManagedSpec, cmd []
 			(r.HostConfig.CapAdd[0] == "NET_ADMIN" || r.HostConfig.CapAdd[0] == canonicalNetAdmin)
 	}
 	return r.ID == i.ID && r.Config.Labels[launchLabel] == s.IntentDigest && r.Image == s.ImageID &&
-		r.Name == "/"+s.Name && r.Config.User == user && reflect.DeepEqual(r.Config.Cmd, cmd[1:]) &&
+		r.Name == "/"+s.Name && r.Config.User == user && s.launchedWith(r.Config.Cmd, cmd[1:]) &&
 		reflect.DeepEqual(r.Config.Entrypoint, cmd[:1]) && r.HostConfig.ReadonlyRootfs && !r.HostConfig.Privileged &&
 		r.HostConfig.NetworkMode == s.NetworkMode && reflect.DeepEqual(r.HostConfig.CapDrop, []string{allCapabilities}) &&
 		capsMatch && len(r.HostConfig.Binds) == 0

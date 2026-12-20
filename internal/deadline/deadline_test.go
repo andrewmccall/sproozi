@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -180,6 +181,50 @@ func TestDoneFollowsTheWallClockAfterSleep(t *testing.T) {
 	case <-reached:
 	case <-time.After(time.Second):
 		t.Fatal("the deadline passed on the wall clock but was not reached")
+	}
+}
+
+// A computer that slept from before the time to save began until long after it
+// was over has all of that time once it is awake. One that stayed awake ends on
+// time, also when it starts inside that time.
+func TestHeldCountsOnlyTimeAwake(t *testing.T) {
+	const grace = 5 * time.Minute
+	for _, test := range []struct {
+		name             string
+		until, at, sleep time.Duration // sleep: how far the wall clock steps at at
+		want             time.Duration
+	}{
+		{"awake", time.Hour, 0, 0, time.Hour},
+		{"short", time.Minute, 0, 0, time.Minute},
+		{"asleep past the end", time.Hour, 30 * time.Minute, 8 * time.Hour, 30*time.Minute + grace},
+		{"asleep within the time", time.Hour, 57 * time.Minute, 8 * time.Hour, time.Hour},
+		{"asleep before it", time.Hour, 10 * time.Minute, 20 * time.Minute, 40 * time.Minute},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				clock := func() time.Time {
+					now := time.Now()
+					if test.sleep > 0 && now.Sub(start) >= test.at {
+						now = now.Add(test.sleep)
+					}
+					return now.Round(0)
+				}
+				<-At(start.Add(test.until)).held(nil, grace, time.Second, clock)
+				if awake := time.Since(start); awake < test.want || awake > test.want+2*time.Second {
+					t.Fatalf("ended after %s awake, want %s", awake, test.want)
+				}
+			})
+		})
+	}
+	stop := make(chan struct{})
+	close(stop)
+	for _, d := range []Deadline{None(), At(time.Now().Add(20 * time.Millisecond))} {
+		select {
+		case <-d.Held(stop):
+			t.Fatalf("a stopped wait reached %s", d)
+		case <-time.After(60 * time.Millisecond):
+		}
 	}
 }
 

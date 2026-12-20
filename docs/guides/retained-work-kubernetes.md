@@ -264,7 +264,7 @@ conversation. Cross-harness handoff is a separate deferred feature.
 | Cluster phase stays `active` | The task's turn is still running; the executor waits for it to complete. `cancel` stops it now instead. |
 | Cluster phase is `preparing` with a problem | Preparation failed, for example a denied policy. Fix the cause, then `recover`. |
 | Native state is missing or incompatible | Retain the source evidence. Use the same harness and matching instructions. Check whether its saved state is supported. |
-| A deadline or cancellation stops work | Inspect status. Deadline/cancellation does not guarantee a resumable completed turn. Unknown stop or accounting prevents export. |
+| A deadline or cancellation stops work | Inspect status. A task stopped at its deadline, or any cancelled work, has nothing to resume. An interactive session stopped at its deadline keeps its files and conversation; `resume` continues them. Unknown stop or accounting prevents export. |
 | Home storage is full | Resolve capacity before pull/resume. A failed capacity check does not transfer ownership or start another writer. |
 
 Use `sproozi cancel ID --cluster` for cluster cancellation.

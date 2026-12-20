@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
 	"time"
@@ -34,6 +35,7 @@ func (s *server) observeCodexTurn() (string, string, error) {
 		}
 		return "", "", err
 	}
+	state.InterruptedTurn = s.interrupted
 	thread, turn, err := endedCodexTurn(state, c.InstructionDigest, c.RolloutMaxBytes, c.Task)
 	if err != nil && s.endsUnsaved(err, written) {
 		if _, running, _, readErr := harness.CodexLastTurn(codexHome, harness.CodexRollout{Path: state.Path},
@@ -45,6 +47,56 @@ func (s *server) observeCodexTurn() (string, string, error) {
 		return "", "", errCodexUnsettled
 	}
 	return thread, turn, err
+}
+
+// codexOpen is the conversation whose last turn began last, as a stop keeps
+// (readCodexJournal), though that turn may have no end.
+func (s *server) codexOpen() (thread string, known bool) {
+	s.mu.Lock()
+	id, maxBytes, since := s.threadID, s.config.RolloutMaxBytes, s.launchedAt
+	s.mu.Unlock()
+	rollouts, err := harness.CodexRollouts(codexHome)
+	if err != nil {
+		// Codex makes the directory with its first turn.
+		return id, errors.Is(err, fs.ErrNotExist)
+	}
+	sortCodexRollouts(rollouts, id)
+	var kept string
+	unread := false
+	var began time.Time
+	longTurns := codexTurnReads * maxBytes
+	for budget := codexMetaBudget; len(rollouts) != 0; rollouts = rollouts[1:] {
+		if budget <= 0 || longTurns <= 0 {
+			unread = true
+			break
+		}
+		rollout := rollouts[0]
+		if kept != "" && rollout.Written.Before(since) {
+			break
+		}
+		kind, complete, read, err := harness.ReadCodexThreadKind(codexHome, rollout)
+		budget -= read
+		if err == nil && (kind != harness.CodexPerson || !complete) {
+			unread = unread || !complete
+			continue
+		}
+		turn, running, long, turnErr := harness.CodexLastTurn(codexHome, rollout, maxBytes)
+		longTurns -= long
+		if err = cmp.Or(err, turnErr); err == nil && turn.IsZero() && (!running || rollout.Superseded) {
+			// It had no turn, unless it is damaged.
+			if _, err = harness.ReadCodexState(codexHome, rollout.ThreadID, maxBytes); err == nil {
+				continue
+			}
+		}
+		switch {
+		case err != nil && kept == "":
+			// It may be the one in use, whose capture then says what is lost.
+			return rollout.ThreadID, true
+		case err == nil && (kept == "" || turn.After(began)):
+			kept, began = rollout.ThreadID, turn
+		}
+	}
+	return cmp.Or(kept, id), kept != "" || !unread
 }
 
 // codexTurnless reports a first visit with no Codex conversation to keep:
@@ -83,6 +135,7 @@ func (s *server) codexWaiting() string {
 			return "Codex, whose conversation files are damaged"
 		}
 		if err == nil {
+			state.InterruptedTurn = s.interrupted
 			if _, _, err = harness.EndedCodexTurn(state, c.RolloutMaxBytes); err == nil {
 				return "Codex's session journal to settle"
 			}

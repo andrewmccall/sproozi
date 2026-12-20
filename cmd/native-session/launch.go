@@ -26,6 +26,8 @@ import (
 // partly filled adapter fails a test rather than panicking in a sandbox.
 type nativeAdapter struct {
 	executable string
+	// home is the harness's native home.
+	home *string
 	// prepare installs launch-generated files for a native process resuming
 	// thread ("" for a new conversation) and returns its arguments and
 	// environment, extending env.
@@ -35,6 +37,14 @@ type nativeAdapter struct {
 	// turnless reports that a gated first visit has no native conversation
 	// to keep: none started, or its only turn ended without completing.
 	turnless func(s *server) bool
+	// open names the conversation the person had open when the harness ended,
+	// whatever its last turn's state, or none when there is nothing to save.
+	// known is false when its files don't tell. Only the exit report asks,
+	// once the harness ended (ADR 0101).
+	open func(s *server) (thread string, known bool)
+	// note, optional, reads which sessions the running harness, launched as
+	// that process, has open, for an open that can't tell once it is gone.
+	note func(launched int) map[string]bool
 	// waiting describes, in fixed words, what a graceful stop that has not
 	// yet observed an ended turn waits for.
 	waiting func(s *server) string
@@ -73,9 +83,11 @@ type nativeAdapter struct {
 var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 	harness.NativeCodex: {
 		executable: codexExecutable,
+		home:       &codexHome,
 		prepare:    prepareCodexLaunch,
 		observe:    (*server).observeCodexTurn,
 		turnless:   (*server).codexTurnless,
+		open:       (*server).codexOpen,
 		waiting:    (*server).codexWaiting,
 		companion:  startCodexServer,
 		abandoned:  (*server).interruptCodex,
@@ -96,9 +108,11 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 	},
 	harness.NativeClaude: {
 		executable: claudeExecutable,
+		home:       &claudeHome,
 		prepare:    prepareClaudeLaunch,
 		observe:    (*server).observeClaudeTurn,
 		turnless:   (*server).claudeTurnless,
+		open:       (*server).claudeOpen,
 		waiting:    (*server).claudeWaiting,
 		completion: (*server).claudeCompletion,
 		dialog:     (*server).claudeDialog,
@@ -116,9 +130,12 @@ var nativeAdapters = map[harness.NativeKind]nativeAdapter{
 	},
 	harness.NativeCopilot: {
 		executable:   copilotExecutable,
+		home:         &copilotHome,
 		prepare:      prepareCopilotLaunch,
 		observe:      (*server).observeCopilotTurn,
 		turnless:     (*server).copilotTurnless,
+		open:         (*server).copilotOpenSession,
+		note:         copilotMarked,
 		waiting:      (*server).copilotWaiting,
 		dialog:       (*server).copilotDialog,
 		namesSession: true,

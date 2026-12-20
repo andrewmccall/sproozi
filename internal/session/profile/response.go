@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"cmp"
 	"errors"
 
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -88,7 +89,10 @@ func validateStopped(l session.Launch, i session.Incarnation, s *session.Stopped
 		return errors.New("profile: stopped intent mismatch")
 	}
 	if len(data) > 0 {
-		if err := validateCheckpoint(data, l, s.CheckpointDigest, max); err != nil {
+		// The visit may have ended in another conversation than it started.
+		kept := l
+		kept.ThreadID = cmp.Or(s.ThreadID, l.ThreadID)
+		if err := validateCheckpoint(data, kept, s.CheckpointDigest, max); err != nil {
 			return err
 		}
 	} else if s.CheckpointDigest != "" && !validDigest(s.CheckpointDigest) {

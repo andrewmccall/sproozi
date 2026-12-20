@@ -145,14 +145,15 @@ func hold(until deadline.Deadline) error {
 }
 
 // serve answers connections on listener until one asks it to finish, which
-// it acknowledges, or until ctx ends or until passes. It closes listener.
+// it acknowledges, or until ctx ends or until passes, whose last minutes count
+// only while the host is awake (deadline.Held). It closes listener.
 func serve(ctx context.Context, until deadline.Deadline, listener net.Listener) error {
 	ctx, expire := context.WithCancelCause(ctx)
 	defer expire(nil)
 	go func() {
 		select {
 		case <-ctx.Done():
-		case <-until.Done(ctx.Done()):
+		case <-until.Held(ctx.Done()):
 			expire(context.DeadlineExceeded)
 		}
 		_ = listener.Close()

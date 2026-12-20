@@ -527,7 +527,7 @@ func (r imageReport) text(w io.Writer) {
 	}
 }
 
-// releaseImageNotice tells a person starting a session, once for each start,
+// releaseImageNotice tells a person starting or resuming a session, once for each start,
 // that an upgraded CLI's release has another agent image than the
 // installation, and how to change to it. It never changes the image.
 func (q *options) releaseImageNotice() {
@@ -536,8 +536,7 @@ func (q *options) releaseImageNotice() {
 	}
 	l := localsetup.Layout{Root: filepath.Dir(q.configPath)}
 	if inst, err := localsetup.LoadInstallation(l); err == nil && localsetup.ReleaseImageChange(inst) != "" {
-		_, _ = fmt.Fprintln(plainStderr(), "This release of sproozi has another agent image; this session uses the "+
-			"earlier one. To change it: sproozi images prepare")
+		_, _ = fmt.Fprintln(plainStderr(), "This release of sproozi has another agent image; "+localsetup.EarlierImageLoses)
 	}
 }
 

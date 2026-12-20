@@ -164,6 +164,10 @@ an unknown record blocks a stop, and ADR 0048's rule that the supervisor never
 follows a session Copilot opened itself: a stop waits only for evidence of
 unfinished work, and keeps the conversation the person is in.
 
+ADR 0101 changes what ADR 0038 and ADR 0083 keep of a session whose agent ended
+without a graceful stop, at its deadline or by itself: its files and
+conversation, for every managed harness and in the middle of a turn.
+
 ADR 0102 replaces ADR 0011's Bash-only tools for Claude Code, and ADR 0025's
 rule that a repository's `CLAUDE.md` is never loaded.
 
@@ -249,6 +253,8 @@ rule that a repository's `CLAUDE.md` is never loaded.
 | [0097](0097-cluster-says-where-remote-says-who-controls.md) | Amends ADRs 0036 and 0037. "Cluster" is where a session runs and "remote" is controlling it from a phone or browser: `--cluster` replaces `--remote` with no alias, a remote executor is called a cluster executor, and the label, JSON fields, stored records and Go names are unchanged. |
 | [0098](0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md) | A person switches on a harness's own remote control for one running session with `sproozi remote` or `--remote`; a cluster offers it only when its administrator sets `remoteControl`. The switch is trusted state that the gateway reads on each request, so `--off` and a stop close it whatever the sandbox does. The gateway serves only the recorded requests and forwards only the harness's own sign-in. The supervisor types Claude Code's own command; a Codex session launched with `--remote` runs Codex's app server beside its terminal, and the gateway serves its one WebSocket. A resumed or moved session starts with it off. |
 | [0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md) | A stop waits only for evidence of unfinished work, never for a row it does not know, keeps the conversation the person is in after commands such as `/clear`, and says why when it can't finish. |
+| [0100](0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md) | Amends ADRs 0056 and 0060 for interactive sessions on Kubernetes. The deadline ends the agent and its gateway access; the controller then keeps the sandbox up to 5 minutes, counted from the registration's deadline, so the executor can save the work, repeating a save that fails, and ends it at once if the agent is not proven stopped within 30 seconds or can no longer be captured. The checkpoint helper shares the bound. A session whose sandbox ended unsaved ends `failed`, says so and resumes from its last checkpoint. Tasks are unchanged. |
+| [0101](0101-a-deadline-saves-the-work-as-it-was.md) | Amends ADR 0038 and ADR 0083 for an interactive session whose agent ended without a graceful stop: at its deadline, because the person quit it, or in a crash. On Docker and Kubernetes and for every managed harness, its work is saved once the agent has ended: files as they are on disk, and the open conversation with a cut last turn marked as interrupted. Docker holds the checkpoint helper for the same 5 minutes as ADR 0100. A conversation that cannot be read does not take the files with it, and `status` says what was lost. Tasks and graceful stops are unchanged. |
 | [0102](0102-claude-code-has-its-file-tools-subagents-and-the-repositorys-instructions.md) | Claude Code has its file and search tools, foreground subagents and the repository's `CLAUDE.md`, but nothing in the background and none of the repository's settings, hooks, skills or MCP servers. |
 
 ## Reserved numbers
@@ -259,6 +265,7 @@ These numbers belong to records that are not on `main` yet. Do not use them.
 | --- | --- |
 | 0055 | Release Please, proposed on an unmerged branch; superseded by ADR 0095, which chose merge commits and pull request titles over its squash merges. |
 | 0059 | Renovate proposes pin updates, proposed on an unmerged branch; superseded by ADR 0096, which starts from Renovate's recommended preset with conventional titles. |
+| 0098 | Remote control per session, on the branch `feat/sproozi-remote`. |
 
 ## Removed
 

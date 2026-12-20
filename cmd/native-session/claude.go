@@ -16,6 +16,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/google/uuid"
 )
 
 const (
@@ -476,7 +477,7 @@ func (s *server) claudeView() claudeView {
 	v := claudeView{record: record, lifecycle: c, task: s.config.Task != "",
 		idle: found && record.Status == claudeStatusIdle, busy: found && record.Status == claudeStatusBusy,
 		conversations: claudeConversations{current: hooked, kept: cmp.Or(c.kept, s.config.ThreadID), last: c.id,
-			maxBytes: s.config.RolloutMaxBytes},
+			interrupted: s.interrupted, maxBytes: s.config.RolloutMaxBytes},
 		settled: s.inputSettled(), typed: s.lastInputAt.After(c.lastPrompt), moved: s.inputGeneration != c.input,
 		ready: s.claudeTurnReady(), restored: s.claudeRestoredUnchanged()}
 	v.unclear = err != nil || found && !v.idle && !v.busy
@@ -538,7 +539,9 @@ type claudeConversations struct {
 	// current is the open conversation, kept the last one with a completed
 	// turn, and last the last one that reported a hook.
 	current, kept, last string
-	maxBytes            int64
+	// interrupted is the restored conversation's unended turn, if any.
+	interrupted string
+	maxBytes    int64
 }
 
 // turn is the last turn of the conversation to keep, and when its transcript
@@ -563,6 +566,40 @@ func (c claudeConversations) turn() (id string, turn harness.ClaudeTurn, written
 	return id, turn, written, err
 }
 
+// claudeOpen is the open conversation, or the one before it when that has no
+// message yet.
+func (s *server) claudeOpen() (thread string, known bool) {
+	c := s.claudeView().conversations
+	for _, id := range []string{c.current, c.kept, c.last} {
+		if id == "" {
+			continue
+		}
+		if _, _, err := c.read(id); !errors.Is(err, harness.ErrClaudeNoMessage) && !errors.Is(err, os.ErrNotExist) {
+			return id, true
+		}
+	}
+	// None is certain only when no transcript says otherwise: the hooks name
+	// the conversations, and may have failed.
+	project, err := harness.ClaudeProjectPath(workspace, uuid.Nil.String())
+	if err != nil {
+		return "", false
+	}
+	entries, err := os.ReadDir(filepath.Dir(filepath.Join(claudeHome, project)))
+	if err != nil {
+		return "", errors.Is(err, os.ErrNotExist)
+	}
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
+		if _, err = harness.ClaudeProjectPath(workspace, id); !ok || err != nil {
+			continue
+		}
+		if _, _, err = c.read(id); !errors.Is(err, harness.ErrClaudeNoMessage) && !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+	}
+	return "", true
+}
+
 func (c claudeConversations) read(id string) (harness.ClaudeTurn, time.Time, error) {
 	path, err := harness.ClaudeProjectPath(workspace, id)
 	if err != nil {
@@ -573,7 +610,7 @@ func (c claudeConversations) read(id string) (harness.ClaudeTurn, time.Time, err
 		return harness.ClaudeTurn{}, written, err
 	}
 	turn, err := harness.ReadClaudeTurn(harness.ClaudeState{ThreadID: id, Workspace: workspace, Path: path,
-		Transcript: data}, c.maxBytes)
+		Transcript: data, InterruptedTurn: c.interrupted}, c.maxBytes)
 	return turn, written, err
 }
 

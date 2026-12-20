@@ -836,7 +836,7 @@ func (r *recording) overtaken(e recordedEvent) bool {
 	if r.overrun {
 		return true
 	}
-	return r.w.late && e.name != recordedDeadlinePasses && !time.Now().Before(r.until)
+	return r.w.late && e.name != recordedDeadlinePasses && testutil.DeadlineReached(r.until)
 }
 
 // stepFresh drives a new supervisor along from's path and applies e, and
@@ -1005,6 +1005,10 @@ func TestSupervisorLifecycleRecord(t *testing.T) {
 		recordedFinishes[kind] = nativeAdapters[kind].finish
 		withAdapter(t, kind, func(a *nativeAdapter) {
 			a.observe = func(s *server) (string, string, error) { return recordingOf(s).observe() }
+			a.open = func(s *server) (string, bool) {
+				id, _, _ := recordingOf(s).observe()
+				return id, true
+			}
 			a.turnless = func(s *server) bool { return !recordingOf(s).current().conversation }
 			a.finish = func(n *nativepty.Supervisor, ctx context.Context) (nativepty.Exit, error) {
 				return recordingOf(n).finish(n, ctx)

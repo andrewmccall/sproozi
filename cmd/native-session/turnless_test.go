@@ -340,6 +340,7 @@ var optionalAdapterFields = map[string]string{
 	"completion": "the harness reports no lifecycle diagnostics in status; only Claude Code's hooks give any",
 	"companion":  "the harness runs as one process; only Codex launched for remote control runs two",
 	"abandoned":  "no companion can still run a turn after the terminal ended",
+	"note":       "the journals alone name the open conversation; only Copilot marks it with its process",
 }
 
 // adapterProblems names each required function a supervisor adapter leaves
@@ -391,7 +392,7 @@ func TestEveryAdapterSetsEveryRequiredFunction(t *testing.T) {
 				"optionalAdapterFields", kind, name)
 		}
 	}
-	want := []string{"prepare", "observe", "turnless", "waiting", "finish", "settle"}
+	want := []string{"prepare", "observe", "turnless", "open", "waiting", "finish", "settle"}
 	if got := adapterProblems(nativeAdapter{}); !slices.Equal(got, want) {
 		t.Errorf("an empty adapter misses %v; want the required functions %v", got, want)
 	}

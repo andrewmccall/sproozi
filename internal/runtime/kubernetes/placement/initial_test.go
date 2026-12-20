@@ -2,10 +2,12 @@ package placement
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -27,17 +29,29 @@ const (
 	fixtureRemote      = "remote"
 )
 
+// initialWorkspaces holds the workspace of each checkpoint, by the digest of the
+// workspace in it: many visits start from the same one, so it is made once.
+var initialWorkspaces sync.Map
+
 func initialWorkspace(t *testing.T, data []byte) []byte {
 	t.Helper()
-	pair := filepath.Join(testutil.PrivateDir(t), "pair")
-	if _, err := checkpoint.Restore(t.Context(), data, pair, fixtureMax); err != nil {
-		t.Fatal(err)
-	}
-	artifact, err := workspace.Capture(t.Context(), filepath.Join(pair, "workspace"), nil, fixtureMax)
+	held, _, err := checkpoint.Workspace(data, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return artifact
+	build := sync.OnceValues(func() ([]byte, error) {
+		pair := filepath.Join(testutil.PrivateDir(t), "pair")
+		if _, err := checkpoint.Restore(t.Context(), data, pair, fixtureMax); err != nil {
+			return nil, err
+		}
+		return workspace.Capture(t.Context(), filepath.Join(pair, "workspace"), nil, fixtureMax)
+	})
+	found, _ := initialWorkspaces.LoadOrStore(sha256.Sum256(held), build)
+	artifact, err := found.(func() ([]byte, error))()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.Clone(artifact)
 }
 
 func TestFreshRemoteWorkspaceStopsWithActualUUIDAndImmutableReceipt(t *testing.T) {

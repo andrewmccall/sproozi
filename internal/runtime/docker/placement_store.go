@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
 )
@@ -43,9 +44,17 @@ type placementRecord struct {
 	// native conversation to keep; its stop captures no checkpoint.
 	Turnless bool `json:"turnless,omitempty"`
 	// Exited records a harness that exited on its own before the stop.
-	Exited           *session.Exit    `json:"exited,omitempty"`
+	Exited *session.Exit `json:"exited,omitempty"`
+	// Open is what the supervisor reported, with the exit, of the conversation
+	// that was open. One that the exit did not name counts as lost.
+	Open harness.NativeOpen `json:"open,omitempty"`
+	// Kept is what the stop kept, once decided.
+	Kept             session.Kept     `json:"kept,omitempty"`
 	Receipt          *session.Receipt `json:"receipt,omitempty"`
 	CheckpointDigest string           `json:"checkpointDigest,omitempty"`
+	// FilesDigest names the workspace a first visit with no conversation to
+	// keep left at its deadline.
+	FilesDigest string `json:"filesDigest,omitempty"`
 	// Removing is saved after the placement confirmed every recorded container
 	// stopped and before it removes any of them. From then on an absent
 	// container is one this placement removed, not missing writer evidence.

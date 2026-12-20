@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"testing/synctest"
 
@@ -11,8 +12,8 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 )
 
-// The exit rule both placements share (ADR 0083): what a stopped visit
-// keeps, and what it keeps when its capture fails.
+// The exit rule both placements share (ADR 0083, ADR 0101): what a stopped
+// visit keeps, and what it keeps when its capture fails.
 func TestStopKeeps(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -24,8 +25,12 @@ func TestStopKeeps(t *testing.T) {
 		{"graceful resumed visit", VisitEnd{Conversation: true}, KeptCapture, KeptInput},
 		{"graceful first visit with a conversation", VisitEnd{First: true, Conversation: true}, KeptCapture, KeptWorkspace},
 		{"graceful first visit of a harness that proves completion", VisitEnd{First: true, ProvesCompletion: true, Conversation: true}, KeptCapture, KeptWorkspace},
+		{"graceful stop of an interactive visit", VisitEnd{Interactive: true, Conversation: true}, KeptCapture, KeptFiles},
 		{"turnless first visit", VisitEnd{First: true, Turnless: true}, KeptWorkspace, 0},
 		{"turnless first visit that exited", VisitEnd{First: true, Turnless: true, Exited: true, ProvesCompletion: true}, KeptWorkspace, 0},
+		{"interactive visit that exited with a conversation", VisitEnd{Exited: true, Interactive: true, Conversation: true}, KeptCapture, KeptFiles},
+		{"interactive first visit that exited with a conversation", VisitEnd{First: true, Exited: true, Interactive: true, Conversation: true}, KeptCapture, KeptFiles},
+		{"interactive first visit that exited without one", VisitEnd{First: true, Turnless: true, Exited: true, Interactive: true}, KeptFiles, KeptWorkspace},
 		{"exited resumed visit whose state proves completion", VisitEnd{Exited: true, ProvesCompletion: true, Conversation: true}, KeptCapture, KeptInput},
 		{"exited first visit whose state proves completion", VisitEnd{First: true, Exited: true, ProvesCompletion: true, Conversation: true}, KeptCapture, KeptWorkspace},
 		{"exited resumed visit whose state proves nothing", VisitEnd{Exited: true, Conversation: true}, KeptInput, 0},
@@ -72,27 +77,59 @@ func TestFallsBackOnlyOnAnInvalidStateWhileTheStopLives(t *testing.T) {
 	}
 }
 
-// Over every input: a stop that does not capture keeps what the visit
-// started from, a capture falls back to the same, and
-// a stopped container whose state proves nothing is never captured.
+// Over every input: an interactive visit that exited, or that had a conversation
+// to capture, is captured whatever its harness and state, and loses at most its
+// conversation to a refusal. Any other stop that does not capture keeps what the
+// visit started from, a capture falls back to the same, and a task's stopped
+// container whose state proves nothing is never captured.
 func TestStopKeepsOverEveryInput(t *testing.T) {
 	t.Parallel()
-	for bits := range 32 {
-		e := VisitEnd{First: bits&1 != 0, Turnless: bits&2 != 0, Exited: bits&4 != 0, ProvesCompletion: bits&8 != 0, Conversation: bits&16 != 0}
+	for bits := range 64 {
+		e := VisitEnd{First: bits&1 != 0, Turnless: bits&2 != 0, Exited: bits&4 != 0, ProvesCompletion: bits&8 != 0, Conversation: bits&16 != 0,
+			Interactive: bits&32 != 0}
 		keep, onFailure := StopKeeps(e)
 		start := KeptInput
 		if e.First {
 			start = KeptWorkspace
 		}
 		switch {
+		case e.Interactive && e.Exited && e.Conversation:
+			if keep != KeptCapture || onFailure != KeptFiles {
+				t.Fatalf("%+v keeps %v, %v", e, keep, onFailure)
+			}
+		case e.Interactive && e.Exited:
+			if keep != KeptFiles || onFailure != start {
+				t.Fatalf("%+v keeps %v, %v", e, keep, onFailure)
+			}
 		case keep != KeptCapture && (keep != start || onFailure != 0):
 			t.Fatalf("%+v keeps %v, %v without capturing", e, keep, onFailure)
-		case keep == KeptCapture && onFailure != start:
+		case keep == KeptCapture && e.Interactive && onFailure != KeptFiles, keep == KeptCapture && !e.Interactive && onFailure != start:
 			t.Fatalf("%+v falls back to %v", e, onFailure)
 		case keep == KeptCapture && e.Exited && (!e.ProvesCompletion || !e.Conversation):
 			t.Fatalf("%+v captures a stopped container that proves no conversation", e)
 		case keep == KeptCapture && e.Turnless:
 			t.Fatalf("%+v captures a turnless visit", e)
+		}
+	}
+}
+
+// A stop ends however many captures are refused: it tries each at most once, and
+// then keeps what the visit started from.
+func TestKeepEndsWhenNothingCanBeCaptured(t *testing.T) {
+	t.Parallel()
+	for bits := range 64 {
+		e := VisitEnd{First: bits&1 != 0, Turnless: bits&2 != 0, Exited: bits&4 != 0, ProvesCompletion: bits&8 != 0, Conversation: bits&16 != 0,
+			Interactive: bits&32 != 0}
+		var tried []Kept
+		kept, err := Keep(t.Context(), e, func(k Kept) error {
+			if slices.Contains(tried, k) {
+				t.Fatalf("%+v captures the %v again", e, k)
+			}
+			tried = append(tried, k)
+			return ErrUncapturable
+		}, func(Kept, error) {})
+		if err != nil || kept != e.start() {
+			t.Fatalf("%+v kept the %v after %v: %v", e, kept, tried, err)
 		}
 	}
 }
@@ -132,5 +169,17 @@ func TestHoldUntilItSaves(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A task must prove its result, so no capture of its visit accepts an unfinished
+// turn. A session's accepts any.
+func TestOnlyASessionsUnfinishedTurnIsAccepted(t *testing.T) {
+	t.Parallel()
+	if turn := (Launch{Task: "task"}).UnendedTurn(); turn != "" {
+		t.Errorf("a task's capture accepts the unfinished turn %q", turn)
+	}
+	if turn := (Launch{}).UnendedTurn(); turn != harness.AnyTurn {
+		t.Errorf("a session's capture accepts only the unfinished turn %q", turn)
 	}
 }

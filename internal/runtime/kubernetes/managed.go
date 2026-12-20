@@ -228,7 +228,7 @@ func BuildManagedPodSpec(run *api.AgentRun, rt *api.AgentRuntime, binding *regis
 			}
 		case CaptureContainer:
 			container.Command = []string{"/usr/local/bin/checkpoint"}
-			container.Args = []string{"hold", "--deadline", deadline.At(binding.OriginalDeadline).String()}
+			container.Args = []string{"hold", "--deadline", binding.HelperDeadline().String()}
 			container.WorkingDir = workspaceDirectory
 			container.VolumeMounts = []corev1.VolumeMount{{Name: workspaceVolume, MountPath: workspaceDirectory},
 				{Name: checkpointTemporaryVolume, MountPath: "/tmp"}}

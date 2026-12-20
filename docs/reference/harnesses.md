@@ -168,10 +168,8 @@ local Docker session does: the supervisor writes onboarding as complete and
 the workspace as trusted before launch, so no first-run or folder-trust
 dialog waits for input. Its first stop after a completed turn binds the
 conversation Claude Code reported through its hooks. If Claude Code exits by
-itself, for example on `/exit`, the session keeps no turns from that visit:
-a first visit keeps the workspace it started from, and a resumed visit keeps
-its previous checkpoint
-([ADR 0038](../adr/0038-exited-agents-and-one-recovery-path.md)).
+itself, for example on `/exit`, the session's files and conversation are saved
+([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)).
 Managed launches also receive the user's [profile](profile.md): Codex in
 `$CODEX_HOME/AGENTS.md` and `$CODEX_HOME/skills`, and Claude Code as a section
 appended to its system prompt and a `profile` plugin, because its isolated

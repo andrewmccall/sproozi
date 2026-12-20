@@ -26,7 +26,7 @@ func TestHomeNoticesAndStopsARemoteVisitWhoseHarnessExited(t *testing.T) {
 	}{
 		{"Codex visit keeps its conversation", harness.NativeCodex, false, true},
 		{"Codex visit whose state is invalid keeps its input", harness.NativeCodex, true, false},
-		{"Claude visit keeps its input", harness.NativeClaude, false, false},
+		{"Claude visit keeps its conversation", harness.NativeClaude, false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

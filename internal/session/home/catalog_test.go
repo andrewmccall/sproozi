@@ -502,7 +502,7 @@ const searchArg = "--search"
 //
 // The deadline is real and short. Start, a refused resume and the stop must
 // finish before it; set-up that it overtakes starts again with a deadline
-// twice as far ahead (testutil.PassDeadline). Resume then runs once the
+// at least twice as far ahead (testutil.PassDeadline). Resume then runs once the
 // deadline has passed for every clock: the coordinator's, home's and the
 // placement's.
 func TestResumeContinuesAStartedSessionAfterItsDeadline(t *testing.T) {

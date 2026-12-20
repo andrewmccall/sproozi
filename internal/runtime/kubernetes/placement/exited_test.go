@@ -129,7 +129,7 @@ func TestExitedWithoutAReportUsesTheContainerExitCode(t *testing.T) {
 }
 
 // A first visit whose harness exited before any conversation stops turnless:
-// nothing is captured and the session keeps the workspace it started from.
+// no conversation is captured and, with no files either, the session keeps the workspace it started from.
 func TestExitedFirstVisitWithoutConversationStopsTurnless(t *testing.T) {
 	t.Parallel()
 	p, kube, e, l, data := setup(t)
@@ -179,8 +179,8 @@ func exitedReport(code int, thread string) []byte {
 	return []byte(harness.NativeExitReportPrefix + report + "}\n")
 }
 
-// A resumed visit whose harness exited and whose captured state does not
-// validate keeps the checkpoint it started from, once and for good: the
+// A resumed visit whose harness exited, and whose conversation and files can't
+// be captured, keeps the checkpoint it started from, once and for good: the
 // state is fenced, so a retry would find the same. The discard is logged.
 func TestExitedResumedVisitWhoseStateIsInvalidKeepsItsInput(t *testing.T) {
 	t.Parallel()
@@ -210,7 +210,7 @@ func TestExitedResumedVisitWhoseStateIsInvalidKeepsItsInput(t *testing.T) {
 }
 
 // A first visit whose harness reported a conversation and exited, and whose
-// captured state does not validate, ends with no new checkpoint: the session
+// conversation and files can't be captured, ends with no new checkpoint: the session
 // keeps the workspace it started from, as on Docker.
 func TestExitedFirstVisitWhoseStateIsInvalidKeepsNoCheckpoint(t *testing.T) {
 	t.Parallel()
@@ -265,7 +265,7 @@ func TestExitedVisitWhoseCaptureRanOutOfTimeCapturesOnRetry(t *testing.T) {
 	e.logs = exitedReport(1, "")
 	ctx, cancel := context.WithCancel(t.Context())
 	e.onCommand = func(command string) error {
-		if command == helperCapture {
+		if command == helperCaptureInterrupted {
 			cancel()
 			e.captureInvalid = true
 		}
@@ -324,10 +324,9 @@ func TestLostQuiesceReplyOfCodexIsAGracefulStop(t *testing.T) {
 }
 
 // A first Claude visit whose stop bound its conversation and answered that a
-// turn is pending, and whose harness then exited by itself, keeps no
-// conversation: a stopped container never proves a completed Claude turn
-// (ADR 0011), so nothing is captured from it.
-func TestExitedClaudeFirstVisitAfterTurnPendingCapturesNothing(t *testing.T) {
+// turn is pending, and whose harness then exited by itself, keeps that
+// conversation as it was (ADR 0101).
+func TestExitedClaudeFirstVisitAfterTurnPendingIsCaptured(t *testing.T) {
 	t.Parallel()
 	p, kube, e, l, data := setupKind(t, harness.NativeClaude)
 	l = freshLaunch(t, e, l, data, "")
@@ -335,6 +334,9 @@ func TestExitedClaudeFirstVisitAfterTurnPendingCapturesNothing(t *testing.T) {
 	e.pendingQuiesce = true
 	if _, err := p.Stop(t.Context(), l, i); !errors.Is(err, harness.ErrNativeTurnPending) {
 		t.Fatalf("stop with a turn running: %v", err)
+	}
+	if ended, err := p.Exited(t.Context(), l, i); err != nil || ended || e.captures != 0 {
+		t.Fatalf("the stop did not leave the turn running: ended %v, %d captures: %v", ended, e.captures, err)
 	}
 	endNative(t, p, kube, l, 0)
 	e.logs = exitedReport(0, "")
@@ -345,12 +347,12 @@ func TestExitedClaudeFirstVisitAfterTurnPendingCapturesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(e.captureArgs) != 0 || stopped.CheckpointDigest != "" || len(stopped.Checkpoint) != 0 ||
+	if e.captures != 1 || stopped.CheckpointDigest != e.meta.SHA256 || stopped.ThreadID != fixtureThread ||
 		stopped.Exit == nil || stopped.Receipt == nil {
-		t.Fatalf("a conversation was claimed from a stopped Claude container: captured %v, digest %q, exit %+v",
+		t.Fatalf("exited Claude first visit: captured %v, digest %q, exit %+v",
 			e.captureArgs, stopped.CheckpointDigest, stopped.Exit)
 	}
-	if again, err := p.Stop(t.Context(), l, i); err != nil || again.CheckpointDigest != "" || len(e.captureArgs) != 0 {
+	if again, err := p.Stop(t.Context(), l, i); err != nil || again.CheckpointDigest != e.meta.SHA256 || e.captures != 1 {
 		t.Fatalf("stop replay: digest %q: %v", again.CheckpointDigest, err)
 	}
 }

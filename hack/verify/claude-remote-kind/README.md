@@ -51,9 +51,9 @@ Each scenario is its own session in `sproozi-claude-sessions`, started with
 | Scenario | A pass proves |
 | --- | --- |
 | `snapshot` | Started from the approved repository, the Pod reaches Claude Code's prompt with no onboarding, folder-trust, bypass-permissions or API-key dialog. One turn completes through `attach`; `stop --cluster` binds the conversation and retains a Claude checkpoint. `resume --cluster` continues it: the provider refuses a request that lacks the first turn, and the second stop keeps the same conversation ID. |
-| `upload` | Started from an uploaded `PATH`, the prompt has no dialog, and Claude Code's Bash reads a file only the upload holds. `/exit` after that turn is `retained` within `--exit-timeout` (30 seconds: the executor's 15-second exit sweep, then the stop), never `unknown-stop`, and the first visit keeps no conversation. |
+| `upload` | Started from an uploaded `PATH`, the prompt has no dialog, and Claude Code's Bash reads a file only the upload holds. `/exit` after that turn is `retained` within `--exit-timeout` (30 seconds: the executor's 15-second exit sweep, then the stop), never `unknown-stop`, and keeps the conversation: `resume --cluster` continues it, and the provider refuses a request that lacks the turn before `/exit`. |
 | `exit` | `/exit` before any turn is `retained` within the same bound, without `unknown-stop` or a conversation. |
-| `resumed` | `/exit` in a resumed visit is `retained` within the same bound, keeping the conversation and checkpoint the visit started from. |
+| `resumed` | `/exit` in a resumed visit is `retained` within the same bound, keeping the conversation, with a Claude checkpoint. |
 | `task` | `sproozi run --cluster ... --task` completes unattended: `retained` with a Claude checkpoint, the prompt submitted once, and the result Claude's final reply. |
 | `tools` | A turn calls `mcp__sproozi__diagnose` through the gateway's control connection and loads the profile skill `profile:remote-check` with the `Skill` tool, then `stop` retains it. The diagnose result and the skill's body, which alone holds its marker, reach the model. |
 

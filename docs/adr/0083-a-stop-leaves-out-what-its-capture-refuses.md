@@ -84,14 +84,15 @@ that applies to (rule 2).
 | Exited, state does not prove completion | What it started from | No capture | No capture |
 | Exited, no conversation | What it started from | No capture | No capture |
 
-When a refused state falls back, the exit records that the visit's work is lost
-(`exit.lost`), and `stop` and `status` say so. Added 2026-12-19: before, only the
-service's log did.
+Since 2026-12-19 the rows of an exited visit, and what a refused state keeps, hold
+for tasks only. An interactive session's files and open conversation are saved
+however its agent ended. If the conversation is refused, its files are still saved,
+and its exit records what could not be (`exit.lost`)
+([ADR 0101](0101-a-deadline-saves-the-work-as-it-was.md)).
 
 Corrected 2026-12-19: a refused state first failed a graceful stop. The agent
 had quit by then, so every repeat was refused too and only `cancel`, which
-discards the session, ended it. Such a stop now keeps what the visit started
-from, as after an exit. It has no exit of the harness's own, so it gets one with
+discards the session, ended it. Such a stop now ends, as after an exit. It has no exit of the harness's own, so it gets one with
 code 1, `exit.lost` and no cause (`Exit.CouldNotSave`), which older clients show
 as a failure rather than as work that was kept.
 
@@ -261,8 +262,7 @@ completion, the supervisor exited 0, and its last 50 output lines, read
 through `docker logs`, hold no exit report.
 
 A Claude Code container never proves its turn (ADR 0011). A lost reply there
-is an exit, and the visit keeps only what it started from, on both
-placements.
+is an exit, on both placements.
 
 ### 4. The discard is logged
 

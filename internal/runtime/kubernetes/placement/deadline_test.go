@@ -16,7 +16,7 @@ import (
 // deadline has passed by the machine's clock, which the placement, the
 // registry, waitPod's bound and deadline.Context all read
 // (testutil.PassDeadline): set-up that the deadline overtook starts again
-// with the deadline twice as far ahead.
+// with the deadline at least twice as far ahead.
 func passDeadline(t *testing.T, ahead time.Duration, setUp func(ahead time.Duration) (time.Time, error)) {
 	t.Helper()
 	// setup's checkpoint is built once per test binary, which takes seconds;

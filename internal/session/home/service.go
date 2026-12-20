@@ -80,6 +80,8 @@ type Service struct {
 	// exitChecks holds the sessions whose exit check runs, and exitProblems
 	// the reason each failing one last logged (sweepExits).
 	exitChecks, exitProblems sync.Map
+	// lateStops are the unfinished stops settleExit repeats.
+	lateStops session.LateStops
 	// described is what checkpointInfo read of each retained checkpoint, by
 	// digest, which names the same bytes for good.
 	describedMu sync.Mutex
