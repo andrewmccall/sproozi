@@ -61,11 +61,6 @@ func (q *options) session(ctx context.Context) error {
 	if err := q.ensureService(ctx); err != nil {
 		return err
 	}
-	if q.action() == cmdRemote {
-		if err := q.chooseLocal(ctx); err != nil {
-			return err
-		}
-	}
 	if err := q.resolveID(ctx); err != nil {
 		return err
 	}
@@ -265,13 +260,17 @@ func (q *options) resolveLocalID(ctx context.Context) error {
 }
 
 // resolveID completes a session ID prefix: from the cluster as well for pull,
-// from this machine otherwise. run creates its ID.
+// from this machine otherwise. run creates its ID, and remote may go without one.
 func (q *options) resolveID(ctx context.Context) error {
 	switch q.action() {
 	case cmdRun:
 		return nil
 	case cmdPull:
 		return q.resolvePullID(ctx)
+	case cmdRemote:
+		if err := q.chooseLocal(ctx); err != nil {
+			return err
+		}
 	}
 	return q.resolveLocalID(ctx)
 }

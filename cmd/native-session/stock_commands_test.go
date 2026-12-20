@@ -103,7 +103,8 @@ func stockSessionOf(t *testing.T, name, binary string, second respond) stockSess
 	previous := codexHome
 	t.Cleanup(func() { codexHome = previous })
 	p := newStockProvider(t, func(w http.ResponseWriter, r *http.Request) { answerCodex(w, r, second) })
-	return stockSession{kind: harness.NativeCodex, journals: "sessions/*/*/*/*.jsonl", ended: stockEnded, over: "\x1b]7501;state=done",
+	return stockSession{kind: harness.NativeCodex, journals: "sessions/*/*/*/*.jsonl", ended: stockEnded,
+		over:  "\x1b]7501;state=done",
 		asked: func() bool { return len(p.second) != 0 },
 		visit: func(t *testing.T, home, thread string) stockVisit {
 			codexHome = home

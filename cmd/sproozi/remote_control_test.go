@@ -464,14 +464,14 @@ func TestRemoteWarnsWheneverTheGatewayIsOpen(t *testing.T) {
 		"refused":     {harness.RemoteStatus{State: harness.RemoteFailed, Reason: harness.RemoteReasonRefused}, 0},
 		"unavailable": {harness.RemoteUnoffered(harness.RemoteReasonLaunch), 0},
 	} {
-		for _, json := range []bool{false, true} {
+		for _, asJSON := range []bool{false, true} {
 			socket, _ := remoteService(t, []string{firstRunning}, tc.status)
 			args := []string{cmdRemote, firstRunning, testSocketFlag, socket}
-			if json {
+			if asJSON {
 				args = append(args, "--json")
 			}
 			if errOut := captureStderr(t, func() { runCLI(args...) }); strings.Count(errOut, remoteWarning) != tc.warns {
-				t.Errorf("%s, --json %v: %q", name, json, errOut)
+				t.Errorf("%s, --json %v: %q", name, asJSON, errOut)
 			}
 		}
 	}
