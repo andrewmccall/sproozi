@@ -199,12 +199,15 @@ func (q *options) discoverLocal(ctx context.Context) discovered {
 	return v
 }
 
+// stopWaitsFor starts a cluster's own account of a stop that gave up waiting.
+const stopWaitsFor = "the stop waits for "
+
 // localWaiting words a local stop's reason as a cluster words its own.
 func localWaiting(waiting string) string {
 	if waiting == "" {
 		return ""
 	}
-	return "the stop waits for " + waiting
+	return stopWaitsFor + waiting
 }
 
 func (q *options) discoverRemote(ctx context.Context, target remoteTarget) discovered {
@@ -225,9 +228,13 @@ func (q *options) discoverRemote(ctx context.Context, target remoteTarget) disco
 	for _, view := range views {
 		ownership, phase := ownershipCluster, string(view.Phase)
 		waiting, next := "", ""
-		if phase == phaseStopping {
+		// A task is stopping while its answer is recorded, and can't be stopped.
+		if phase == phaseStopping && view.Mode == work.ModeInteractive {
 			on := options{context: target.Context, cluster: true}
-			waiting, next = view.Problem, on.remoteCommand(cmdStop, view.ID)
+			next = on.remoteCommand(cmdStop, view.ID)
+			if strings.HasPrefix(view.Problem, stopWaitsFor) {
+				waiting = view.Problem
+			}
 		}
 		if view.Phase == work.PhasePulled {
 			// The cluster keeps a record of a session pulled to a machine.

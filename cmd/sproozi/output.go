@@ -297,30 +297,35 @@ func omittedText(o *workspace.Omissions) string {
 	return text.String()
 }
 
-// unfinishedStopText says what a session's unfinished stop waits for and how to
-// finish it.
+// unfinishedStopText says what a session's last stop waited for and how to finish
+// it. Without a reason, the stop may be running, or the service restarted since.
 func unfinishedStopText(s home.Status) string {
-	text := ""
-	if s.Waiting != "" {
-		text = "\nWaiting    for " + printable(s.Waiting)
-	}
-	if s.Next == "" {
-		return text
-	}
 	short := shortID(s.ID)
-	return text + fmt.Sprintf("\nFinish the stop with: %s    Force-stop and discard it with: sproozi cancel %s",
-		strings.Replace(s.Next, s.ID, short, 1), short)
+	next := strings.Replace(s.Next, s.ID, short, 1)
+	switch {
+	case next == "":
+		return ""
+	case s.Waiting == "":
+		return "\n" + stopContinues + next
+	}
+	return fmt.Sprintf("\nWaiting    for %s\n"+
+		"Finish the stop with: %s    Force-stop and discard it with: sproozi cancel %s",
+		printable(s.Waiting), next, short)
 }
 
-// stoppingText says what a listed session's unfinished stop waits for and how to
-// finish it.
+// stopContinues comes before the command that continues a stop, which may still
+// be running.
+const stopContinues = "If the stop takes long, continue it with: "
+
+// stoppingText is unfinishedStopText for a listed session.
 func stoppingText(r catalogueRow) string {
 	short := shortID(r.ID)
-	text := "Session " + short + " is still stopping"
-	if r.Waiting != "" {
-		text += ": " + strings.TrimSuffix(printable(r.Waiting), ".")
+	next := strings.Replace(r.Next, r.ID, short, 1)
+	if r.Waiting == "" {
+		return "Session " + short + " is stopping.\n" + stopContinues + next
 	}
-	return text + ".\nFinish the stop with: " + strings.Replace(r.Next, r.ID, short, 1)
+	return "Session " + short + " is still stopping: " + strings.TrimSuffix(printable(r.Waiting), ".") +
+		".\nFinish the stop with: " + next
 }
 
 // printable replaces each character of untrusted text that a terminal could
