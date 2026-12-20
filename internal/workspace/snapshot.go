@@ -263,16 +263,9 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 		return nil, err
 	}
 	if take.Stopped {
-		if s.lost == "" && !take.Beforehand && s.Needs()+take.Keep+take.Spare > maxBytes {
-			if err = s.withoutHistory(ctx, reasonNoRoom, maxBytes); err != nil {
-				return nil, err
-			}
-		}
-		s.leaveOutLargest(maxBytes - take.Keep)
-		if s.lost != "" {
-			s.omitted.first(gitDir, reasonHistory+s.lost)
-		}
-		if take.Beforehand {
+		if err = s.makeRoom(ctx, take, maxBytes); err != nil {
+			return nil, err
+		} else if take.Beforehand {
 			return s, nil
 		}
 	} else if needs := s.Needs(); needs > maxBytes {
@@ -291,6 +284,21 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 		return nil, fmt.Errorf("%w: it takes %s of %s", ErrByteLimit, mebibytes(needs), mebibytes(maxBytes))
 	}
 	return s, nil
+}
+
+// makeRoom fits what a stop saves in maxBytes beside the chats: Git's history goes
+// first, and the other chats are counted before the working files and the open chat.
+func (s *Snapshot) makeRoom(ctx context.Context, take Selection, maxBytes int64) error {
+	if s.lost == "" && !take.Beforehand && s.Needs()+take.Keep+take.Spare > maxBytes {
+		if err := s.withoutHistory(ctx, reasonNoRoom, maxBytes); err != nil {
+			return err
+		}
+	}
+	s.leaveOutLargest(maxBytes - take.Keep)
+	if s.lost != "" {
+		s.omitted.first(gitDir, reasonHistory+s.lost)
+	}
+	return nil
 }
 
 // leaveOutLargest leaves out and lists the largest files until the rest fits in

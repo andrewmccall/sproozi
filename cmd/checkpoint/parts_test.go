@@ -20,6 +20,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 )
@@ -134,7 +135,7 @@ func TestATryThatRunsOutOfTimeNotesItsPart(t *testing.T) {
 type lateReader struct{ until time.Time }
 
 func (r *lateReader) Write(data []byte) (int, error) {
-	<-time.After(time.Until(r.until))
+	testutil.PassedDeadline(r.until)
 	r.until = time.Time{}
 	return len(data), nil
 }
