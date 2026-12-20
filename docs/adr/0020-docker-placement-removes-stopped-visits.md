@@ -127,7 +127,11 @@ It cancels the executions whose journals can be read. One whose journal can't is
 ended from the placement's own records. `sproozi doctor` names the same command.
 
 A file that the system refuses to read may be whole, so `rm` refuses that session
-until it can be read.
+until it can be read. It also refuses one with a whole file that this release doesn't
+accept: complete JSON that names itself, of this version or a later one. A newer
+release probably wrote it, so the advice is to update. A crash or a bad disk leaves a
+file empty or cut short, which is never complete JSON. The cost is that a file damaged
+into other valid JSON has no way out but a backup.
 
 The service does all of this when it starts, every five minutes, at `rm`, and before
 it decides whether there is room for a run, resume or pull. So files that earlier

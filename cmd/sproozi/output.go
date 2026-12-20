@@ -133,8 +133,18 @@ func (q *options) printStatus(s home.Status) error {
 	return err
 }
 
+// clusterUnknownText is what rm can't tell of a session whose journal is lost. The
+// cluster's own list holds only what it owns, not a session moved to it.
+const clusterUnknownText = "Sproozi can't tell whether the session also runs in a cluster, because the file that " +
+	"would say so is lost. If you moved it to one, it keeps running there, and \"sproozi ls --cluster\" doesn't list " +
+	"it: it lists only sessions the cluster owns. To look, run \"kubectl get agentruns -A\" for a run named session-..."
+
 // damagedText says what is wrong with a damaged session and the way out.
-func damagedText(id, problem, next string) string {
+func damagedText(id, phase, problem, next string) string {
+	if phase == string(home.PhaseNeedsUpdate) {
+		return fmt.Sprintf("Session %s needs a newer Sproozi: %s\nIts work is kept. To use or remove it: %s",
+			id, problem, next)
+	}
 	text := fmt.Sprintf("Session %s is damaged: %s", id, problem)
 	if next == "" {
 		return text + "\nCorrect that, then try again."
@@ -148,10 +158,14 @@ func statusText(action string, s home.Status, detached bool) string {
 	id, short := s.ID, shortID(s.ID)
 	if s.Problem != "" {
 		if action == cmdRemove {
-			return fmt.Sprintf("Deleted session %s, which was damaged: %s\nThe commits, files and conversation it "+
+			text := fmt.Sprintf("Deleted session %s, which was damaged: %s\nThe commits, files and conversation it "+
 				"kept on this machine are lost.", id, s.Problem)
+			if s.ClusterUnknown {
+				text += "\n" + clusterUnknownText
+			}
+			return text
 		}
-		return damagedText(id, s.Problem, s.Next)
+		return damagedText(id, s.Phase, s.Problem, s.Next)
 	}
 	left := omittedText(s.Omitted)
 	switch action {
@@ -356,7 +370,7 @@ func writeCatalogueTable(w io.Writer, c catalogue) error {
 	}
 	for _, r := range c.Sessions {
 		if r.Problem != "" {
-			if _, err := fmt.Fprintln(w, "\n"+damagedText(r.ID, r.Problem, r.Next)); err != nil {
+			if _, err := fmt.Fprintln(w, "\n"+damagedText(r.ID, r.Phase, r.Problem, r.Next)); err != nil {
 				return err
 			}
 		}

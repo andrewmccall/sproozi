@@ -134,6 +134,9 @@ type Status struct {
 	// that gets out of it.
 	Problem string `json:"problem,omitempty"`
 	Next    string `json:"next,omitempty"`
+	// ClusterUnknown says that a damaged session may still run in a cluster:
+	// what would tell is lost.
+	ClusterUnknown bool `json:"clusterUnknown,omitempty"`
 }
 
 // executionStatus reports an execution and its current visit: the active one,

@@ -26,4 +26,17 @@ func TestADamagedSessionSaysWhatToDo(t *testing.T) {
 	if text := statusText(cmdRemove, s, false); !strings.Contains(text, "are lost") {
 		t.Fatal(text)
 	}
+	if text := statusText(cmdRemove, s, false); strings.Contains(text, "cluster") {
+		t.Fatal(text)
+	}
+	s.ClusterUnknown = true
+	for _, want := range []string{"can't tell", "keeps running there", "sproozi ls --cluster", "kubectl get agentruns"} {
+		if text := statusText(cmdRemove, s, false); !strings.Contains(text, want) {
+			t.Fatalf("no %q in %s", want, text)
+		}
+	}
+	s.Phase, s.Next = string(home.PhaseNeedsUpdate), "update Sproozi"
+	if text := statusText(cmdStatus, s, false); !strings.Contains(text, s.Next) || strings.Contains(text, "sproozi rm") {
+		t.Fatal(text)
+	}
 }

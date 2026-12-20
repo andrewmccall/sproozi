@@ -207,7 +207,12 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 func checkStorage(r *Report, service ServiceStatus) {
 	damaged := false
 	for _, s := range service.sessions {
-		if s.Phase == string(home.PhaseDamaged) {
+		switch s.Phase {
+		case string(home.PhaseNeedsUpdate):
+			damaged = true
+			r.add("storage", fail("storage", fmt.Errorf("session %s needs a newer Sproozi, and until then nothing is "+
+				"cleaned up: %s", s.ID, s.Problem), s.Next), "")
+		case string(home.PhaseDamaged):
 			damaged = true
 			r.add("storage", fail("storage", fmt.Errorf("session %s is damaged, and until it is removed nothing is "+
 				"cleaned up: %s", s.ID, s.Problem), s.Next), "")

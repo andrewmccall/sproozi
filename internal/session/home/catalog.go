@@ -129,6 +129,12 @@ func (s *Service) catalogDir() (string, error) {
 	return dir, nil
 }
 
+// catalogVersion is the version of a session's entry.
+const catalogVersion = 1
+
+// journalDirectory holds the executions' journals in the state directory.
+const journalDirectory = "journal"
+
 func (s *Service) readCatalog(id string) (localSession, error) {
 	var r localSession
 	if !work.CanonicalID(id) {
@@ -145,7 +151,7 @@ func (s *Service) readCatalog(id string) (localSession, error) {
 	if err = decode(data, &r); err != nil {
 		return r, err
 	}
-	if r.Version != 1 || r.ID != id || r.Original.ID != id || !work.CanonicalID(r.Operation) ||
+	if r.Version != catalogVersion || r.ID != id || r.Original.ID != id || !work.CanonicalID(r.Operation) ||
 		r.Original.OperationID != r.Operation || r.Source == "" ||
 		(r.Current != "" && !work.CanonicalID(r.Current)) || len(r.Executions) > 256 {
 		return r, errors.New("home: invalid retained session binding")

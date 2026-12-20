@@ -2,6 +2,7 @@ package home
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -25,6 +26,46 @@ type damage struct {
 	err  error
 	// entry is nil when the catalogue entry is what can't be used.
 	entry *localSession
+	// newer says that the file is whole, but isn't one this release accepts.
+	newer bool
+	// clusterUnknown says that the journal of what it may still run is lost, so
+	// nothing here tells whether that is in a cluster.
+	clusterUnknown bool
+}
+
+// updateFirst gets out of a session that a newer release wrote.
+const updateFirst = "update Sproozi"
+
+// newDamage describes what keeps session id from going on. execution is what it may
+// still run, or "".
+func (s *Service) newDamage(id, path string, err error, entry *localSession, execution string) *damage {
+	d := &damage{id: id, path: path, err: err, entry: entry, newer: newerFile(path)}
+	if execution != "" {
+		_, lost := s.coordinator.Inspect(execution)
+		d.clusterUnknown = lost != nil
+	}
+	return d
+}
+
+// newerFile reports whether a refused entry or journal is a whole one that a newer
+// release may have written: it is complete JSON, names itself, and its version isn't
+// an earlier one. What a crash or a bad disk leaves is cut short or empty.
+func newerFile(path string) bool {
+	id, ok := strings.CutSuffix(filepath.Base(path), ".json")
+	if !ok || !work.CanonicalID(id) {
+		return false
+	}
+	known := catalogVersion
+	if filepath.Base(filepath.Dir(path)) == journalDirectory {
+		known = session.JournalVersion
+	}
+	var head struct {
+		Version int    `json:"version"`
+		ID      string `json:"id"`
+	}
+	data, err := readPrivate(path, 8<<20)
+	return err == nil && json.Unmarshal(data, &head) == nil &&
+		(head.Version > known || head.Version == known && head.ID == id)
 }
 
 // removable reports damage that stays. A file the system would not read just now,
@@ -35,14 +76,23 @@ func (d *damage) removable() bool {
 }
 
 func (d *damage) reason() string {
-	reason := fmt.Sprintf("%s can't be used: %v", d.path, d.err)
-	if strings.Contains(d.err.Error(), "unknown field") {
-		reason += "; a newer Sproozi release may have written it and can use it"
+	if d.newer {
+		return fmt.Sprintf("%s is whole, but this release can't use it, so a newer one probably wrote it: %v", d.path, d.err)
 	}
-	return reason
+	return fmt.Sprintf("%s can't be used: %v", d.path, d.err)
+}
+
+func (d *damage) phase() Phase {
+	if d.newer {
+		return PhaseNeedsUpdate
+	}
+	return PhaseDamaged
 }
 
 func (d *damage) next() string {
+	if d.newer {
+		return updateFirst
+	}
 	if !d.removable() {
 		return ""
 	}
@@ -51,6 +101,9 @@ func (d *damage) next() string {
 
 // text names the session, what is wrong and the way out.
 func (d *damage) text() string {
+	if d.newer {
+		return "session " + d.id + " needs a newer Sproozi: " + d.reason() + "; " + updateFirst + " to use or remove it"
+	}
 	text := "session " + d.id + " is damaged: " + d.reason()
 	if next := d.next(); next != "" {
 		return text + fmt.Sprintf("; %q deletes it and what is left of its work", next)
@@ -61,8 +114,8 @@ func (d *damage) text() string {
 func (d *damage) refusal() error { return rejectedError("home: " + d.text()) }
 
 func (d *damage) status() Status {
-	status := Status{ID: d.id, Ownership: ownershipHome, Phase: string(PhaseDamaged), InitialStage: string(PhaseDamaged),
-		Problem: d.reason(), Next: d.next()}
+	status := Status{ID: d.id, Ownership: ownershipHome, Phase: string(d.phase()), InitialStage: string(d.phase()),
+		Problem: d.reason(), Next: d.next(), ClusterUnknown: d.clusterUnknown}
 	if r := d.entry; r != nil {
 		status.Association, status.ExecutionID = r.Original.Association, cmp.Or(r.Current, r.Committed.Launch.ExecutionID)
 		status.Harness = cmp.Or(r.Original.Harness, r.Committed.Launch.Harness)
@@ -89,7 +142,7 @@ func (s *Service) damageOf(id string) *damage {
 			return s.executionDamage(dir, id)
 		}
 		if err != nil {
-			return &damage{id: id, path: filepath.Join(dir, id+".json"), err: err}
+			return s.newDamage(id, filepath.Join(dir, id+".json"), err, nil, id)
 		}
 		err = s.unusable(dir, r)
 		held, ok := errors.AsType[*session.HeldError](err)
@@ -97,7 +150,7 @@ func (s *Service) damageOf(id string) *damage {
 			return nil
 		}
 		if again, err := s.readCatalog(id); err == nil && reflect.DeepEqual(r, again) {
-			return &damage{id: id, path: held.Path, err: held.Err, entry: &r}
+			return s.newDamage(id, held.Path, held.Err, &r, r.Current)
 		}
 	}
 	return nil
@@ -127,7 +180,7 @@ func (s *Service) executionDamage(dir, id string) *damage {
 			return s.damageOf(r.ID)
 		}
 	}
-	return &damage{id: id, path: held.Path, err: held.Err}
+	return s.newDamage(id, held.Path, held.Err, nil, id)
 }
 
 // unusable is the *session.HeldError of the first file that r can't go on without.

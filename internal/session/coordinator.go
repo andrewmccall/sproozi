@@ -51,7 +51,7 @@ func (c *Coordinator) Create(first Launch, input []byte, session string) (Record
 	if !os.IsNotExist(err) {
 		return Record{}, err
 	}
-	r := Record{Version: journalVersion, ID: first.ExecutionID, Session: session, Harness: first.Harness,
+	r := Record{Version: JournalVersion, ID: first.ExecutionID, Session: session, Harness: first.Harness,
 		ThreadID: first.ThreadID, InstructionDigest: first.InstructionDigest,
 		IncludeIgnored: append([]string(nil), first.IncludeIgnored...), HarnessArgs: append([]string(nil), first.HarnessArgs...),
 		Login: first.Login, Deadline: first.Deadline,

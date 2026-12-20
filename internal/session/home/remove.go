@@ -36,7 +36,7 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 		return Status{}, err
 	}
 	status.Session = nil
-	if status.Phase == string(PhaseDamaged) {
+	if status.Problem != "" {
 		return status, s.removeDamaged(ctx, id, status)
 	}
 	catalogued := false
@@ -148,8 +148,8 @@ func (s *Service) removeDamaged(ctx context.Context, id string, status Status) e
 	if status.ID != id {
 		return rejectedError(fmt.Sprintf("home: %s belongs to session %s; remove that session", id, status.ID))
 	}
-	if status.Next == "" {
-		return rejectedError("home: " + status.Problem + "; correct that, then try again")
+	if d := s.damageOf(id); d != nil && (d.newer || !d.removable()) {
+		return d.refusal()
 	}
 	r, entryErr := s.readCatalog(id)
 	var executions []string

@@ -55,6 +55,8 @@ type catalogueRow struct {
 	// that gets out of it.
 	Problem string `json:"problem,omitempty"`
 	Next    string `json:"next,omitempty"`
+	// ClusterUnknown says that a damaged session may still run in a cluster.
+	ClusterUnknown bool `json:"clusterUnknown,omitempty"`
 }
 type executorAvailability struct {
 	Executor string `json:"executor,omitempty"`
@@ -182,7 +184,7 @@ func (q *options) discoverLocal(ctx context.Context) discovered {
 			Phase: status.Phase, Harness: status.Harness, ExecutionID: status.ExecutionID,
 			AllocationID: status.AllocationID, Incarnation: status.Incarnation, Placement: status.Placement,
 			ThreadID: status.ThreadID, Deadline: status.Deadline, Login: status.Login,
-			Problem: status.Problem, Next: status.Next,
+			Problem: status.Problem, Next: status.Next, ClusterUnknown: status.ClusterUnknown,
 		})
 	}
 	return v

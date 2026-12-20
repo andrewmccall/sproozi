@@ -57,7 +57,7 @@ func holdIdle(c Config) (*Idle, error) {
 	if s.ledger, err = budgetfile.NewLedger(filepath.Join(c.Directory, "accounting")); err != nil {
 		return nil, err
 	}
-	s.coordinator, err = session.Open(filepath.Join(c.Directory, "journal"), placements, MaxCheckpointBytes)
+	s.coordinator, err = session.Open(filepath.Join(c.Directory, journalDirectory), placements, MaxCheckpointBytes)
 	if err != nil {
 		return nil, errors.Join(err, s.ledger.Close())
 	}
@@ -93,7 +93,8 @@ func (i *Idle) Close() error {
 type ImageUse struct {
 	ID    string
 	Phase Phase
-	// Command is the session command after which it no longer does.
+	// Command is the session command after which it no longer does, or "" for one
+	// that only a newer release can use.
 	Command string
 }
 
@@ -115,6 +116,7 @@ func ImageUses(c Config, statuses []Status) []ImageUse {
 		switch use.Phase {
 		case PhaseImporting, Phase(session.PhaseCancelled):
 			continue
+		case PhaseNeedsUpdate:
 		case PhaseDamaged:
 			use.Command = "rm"
 		case PhaseRetained, PhaseFailed, Phase(session.PhaseIdle):

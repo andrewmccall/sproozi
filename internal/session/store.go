@@ -21,9 +21,9 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session/internal/lifecycle"
 )
 
-// journalVersion 2 starts each execution at its first visit. Version 1
+// JournalVersion 2 starts each execution at its first visit. Version 1
 // journals, which began at an imported stopped visit, are not read.
-const journalVersion = 2
+const JournalVersion = 2
 const maxJournalBytes = int64(1 << 20)
 const maxOperations = 1000
 const checkpointsDir = "checkpoints"

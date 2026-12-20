@@ -45,7 +45,12 @@ func (e *ImageInUseError) Next() string {
 		"cancel": "cancel ends an unfinished session and discards its work since its last stop",
 		"stop":   "stop ends a session in a cluster and keeps its work"}
 	var explained []string
+	newer := 0
 	for index, use := range e.Uses {
+		if use.Command == "" {
+			newer++
+			continue
+		}
 		if index < shownUses {
 			commands = append(commands, fmt.Sprintf("\"sproozi %s %s\"", use.Command, use.ID))
 		}
@@ -53,7 +58,14 @@ func (e *ImageInUseError) Next() string {
 			explained = append(explained, cost)
 		}
 	}
-	return fmt.Sprintf("finish with them, run %s, then run this command again (%s)", strings.Join(commands, " and "),
+	if newer == len(e.Uses) {
+		return "update Sproozi, which can use them, then run this command again"
+	}
+	update := ""
+	if newer != 0 {
+		update = fmt.Sprintf("update Sproozi, which %d of them need; for the others, ", newer)
+	}
+	return update + fmt.Sprintf("finish with them, run %s, then run this command again (%s)", strings.Join(commands, " and "),
 		strings.Join(explained, "; "))
 }
 
