@@ -282,7 +282,8 @@ records the design.
   code.
 - `remote --off` switches it off, also when the agent doesn't answer. A stop
   does too. A session that resumes or
-  moves starts with it off.
+  moves starts with it off. A command that still waits for remote control in
+  another terminal ends, and doesn't switch it on again.
 - `remote --json` prints `id`, `harness`, `state`, and `reason`, `link` or
   `pairing` when there is one. `pairing` has `code`, `scan`, the longer code
   that the QR code holds, and `expires`. Don't keep that output in a log.
@@ -316,6 +317,7 @@ No failure ends the session.
 | `... AGENT couldn't connect remote control. ...` | `refused` | Check that your account includes it and your organisation allows it. The agent's terminal may say more. |
 | `... the request that AGENT made for it wasn't accepted. ...` | `request` | The agent or its vendor's service may have changed. Update sproozi, then `stop` and `resume` the session. |
 | `... AGENT was waiting to try again after attempts that were refused; ...` | `waiting` | Try again. The agent asked for remote control while it was off. |
+| `remote control of session ID was switched off while this command waited for it, ...` | `switched-off`; `state` is `off` | Someone ran `sproozi remote ID --off`. Run `sproozi remote ID` to switch it on again. |
 | `... didn't connect remote control in time; ...` | `timeout` | Try again. |
 
 ## Stopping, removing and recovering

@@ -105,6 +105,10 @@ word remote for it. The constraints are:
   A stop, a cancellation and the deadline go through meanwhile, and `--off` ends
   a request to switch on that still waits.
 - **A person can see an open door.** The session's journal says that remote
+- **Off wins.** Switching it off ends every request to switch on that came before.
+  A command that waits for the agent asks once to switch it on and then only asks
+  whether it is on, which never switches on what someone switched off since. The
+  command then ends and says so.
   control is on before the gateway serves it, and until the gateway is known to
   refuse it. `sproozi status` and `sproozi ls` show that.
 - **An older part is sent nothing that it would refuse.** Parts of v0.3.2 refuse

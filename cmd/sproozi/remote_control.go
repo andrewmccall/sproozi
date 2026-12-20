@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/work"
 	"golang.org/x/term"
@@ -40,7 +41,7 @@ type controlled struct {
 	// newImage is how the person gets an agent image with remote control.
 	newImage string
 	// request asks the service or the cluster's executor.
-	request func(ctx context.Context, on bool) (harness.RemoteStatus, error)
+	request func(ctx context.Context, order session.RemoteOrder) (harness.RemoteStatus, error)
 	// attach connects the terminal, for a sign-in.
 	attach func(ctx context.Context) error
 	// command is another command for this session, for what to do next.
@@ -58,12 +59,8 @@ type remoteControlView struct {
 func (q *options) localControlled(s home.Status) controlled {
 	return controlled{id: q.id, kind: s.Harness, on: s.RemoteOn,
 		newImage: "\"sproozi images prepare\" changes it, or says which sessions still need it; then start a new session",
-		request: func(ctx context.Context, on bool) (harness.RemoteStatus, error) {
-			action := home.ActionRemoteOff
-			if on {
-				action = home.ActionRemoteOn
-			}
-			response, err := home.Call(ctx, q.socket, home.Request{Action: action, ID: q.id})
+		request: func(ctx context.Context, order session.RemoteOrder) (harness.RemoteStatus, error) {
+			response, err := home.Call(ctx, q.socket, home.Request{Action: string(order), ID: q.id})
 			if err != nil {
 				return harness.RemoteStatus{}, q.homeError(err)
 			}
@@ -80,8 +77,8 @@ func (q *options) localControlled(s home.Status) controlled {
 func (q *options) clusterControlled(target remoteTarget, v work.View) controlled {
 	return controlled{id: q.id, kind: v.Harness, on: v.RemoteOn,
 		newImage: "the cluster's administrator can update it; then start a new session",
-		request: func(ctx context.Context, on bool) (harness.RemoteStatus, error) {
-			status, err := target.Client.Remote(ctx, q.id, on)
+		request: func(ctx context.Context, order session.RemoteOrder) (harness.RemoteStatus, error) {
+			status, err := target.Client.Remote(ctx, q.id, order)
 			if err != nil {
 				err = q.remoteActionError(ctx, target, q.id, cmdRemote, err)
 			}
@@ -96,7 +93,7 @@ func (q *options) clusterControlled(target remoteTarget, v work.View) controlled
 func (q *options) controlRemotely(ctx context.Context, c controlled) error {
 	if q.off {
 		// It is off even where it was never possible, whatever the answer says.
-		if _, err := c.request(ctx, false); err != nil {
+		if _, err := c.request(ctx, session.RemoteSwitchOff); err != nil {
 			return err
 		}
 		if q.json {
@@ -105,7 +102,7 @@ func (q *options) controlRemotely(ctx context.Context, c controlled) error {
 		_, err := fmt.Fprintf(q.plain(), "Remote control is off for session %s, which keeps running.\n", c.id)
 		return err
 	}
-	status, err := connected(ctx, c)
+	status, err := connected(ctx, c, session.RemoteSwitchOn)
 	if err != nil {
 		return q.stillRunning(c, err)
 	}
@@ -116,7 +113,7 @@ func (q *options) controlRemotely(ctx context.Context, c controlled) error {
 		if err = c.attach(ctx); err != nil {
 			return err
 		}
-		if status, err = connected(ctx, c); err != nil {
+		if status, err = connected(ctx, c, session.RemoteWait); err != nil {
 			return q.stillRunning(c, err)
 		}
 	}
@@ -186,12 +183,12 @@ func (q *options) refuseRemote(kind harness.NativeKind) error {
 		harness.NativeDisplayName(kind))
 }
 
-// connected switches remote control on and waits until it is, can't be, or
-// needs a sign-in.
-func connected(ctx context.Context, c controlled) (harness.RemoteStatus, error) {
-	noticed := false
-	for until := time.Now().Add(remoteControlWait); ; {
-		status, err := c.request(ctx, true)
+// connected switches remote control on, or only asks about it, as order says,
+// and waits until it is on, can't be, needs a sign-in or was switched off.
+func connected(ctx context.Context, c controlled, order session.RemoteOrder) (harness.RemoteStatus, error) {
+	noticed := order == session.RemoteWait
+	for until := time.Now().Add(remoteControlWait); ; order = session.RemoteWait {
+		status, err := c.request(ctx, order)
 		if ctx.Err() != nil {
 			return status, interrupted(c)
 		}
@@ -224,7 +221,7 @@ func interrupted(c controlled) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), remoteControlUndo)
 	defer cancel()
-	if _, err := c.request(ctx, false); err != nil {
+	if _, err := c.request(ctx, session.RemoteSwitchOff); err != nil {
 		return fmt.Errorf("stopped waiting, but remote control may still come on: switch it off with %s (%w)", off, err)
 	}
 	return errors.New("stopped waiting, and switched remote control off again")
@@ -258,6 +255,9 @@ func remoteProblem(c controlled, status harness.RemoteStatus) string {
 	}
 	switch status.Reason {
 	case harness.RemoteReasonHarness:
+	case harness.RemoteReasonSwitchedOff:
+		return fmt.Sprintf("remote control of session %s was switched off while this command waited for it, and stays "+
+			"off; the session is running. To switch it on, %s", c.id, retry)
 		return fmt.Sprintf("session %s runs %s, which sproozi can't control remotely; use its terminal with \"%s\"",
 			c.id, name, c.command(cmdAttach))
 	case harness.RemoteReasonCredential:

@@ -287,7 +287,7 @@ of a [full executor](#retention).
 | `stop` | `id`, `operationId` | The session after a graceful stop that waits for the current turn: `retained`, or `failed` when the agent exited with a failure. `stopping`, with a `problem` that says what it waits for, while it still waits; repeat the request with the same operation, or `cancel`. |
 | `resume` | `id`, `operationId`, optional `maxDuration` | The session with a new execution (`executionId`) that continues from the last checkpoint, or from the starting workspace when it stopped before any conversation. |
 | `attach` | One line `{"id":"..."}`, then terminal frames | A stream of terminal frames (below). |
-| `remote-on`, `remote-off` | `id` | `state`, and `reason`, `link` or `pairing`: where the session's [remote control](#remote-control) stands. Repeat `remote-on` until it is no longer `connecting`. |
+| `remote-on`, `remote-wait`, `remote-off` | `id` | `state`, and `reason`, `link` or `pairing`: where the session's [remote control](#remote-control) stands. While it is `connecting`, ask again with `remote-wait`, which never switches on what was switched off since. |
 | `remove` | `id`, optional `pullFinished` | `{"id":"..."}` once the executor keeps nothing of the session ([removing sessions](#removing-sessions)). Tasks too. |
 | `cancel`, `recover`, `info`, `list` | as for tasks | as for tasks |
 

@@ -9,15 +9,31 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 )
 
+// RemoteOrder is what a person asks of a session's remote control, by the name
+// that requests for it have.
+type RemoteOrder string
+
+const (
+	RemoteSwitchOn RemoteOrder = "remote-on"
+	// RemoteWait asks again after RemoteSwitchOn where it stands. It never
+	// switches on what was switched off since.
+	RemoteWait      RemoteOrder = "remote-wait"
+	RemoteSwitchOff RemoteOrder = "remote-off"
+)
+
 // remoteSwitches runs one switch of a session's remote control at a time. One
-// that switches it off ends one in progress that switches it on, which may
-// wait for the sandbox.
+// that switches it off ends every one before it that switches it on, whether
+// that waits for the sandbox or for its turn.
 type remoteSwitches struct {
 	slots JournalLocks
 	mu    sync.Mutex
-	// stops end the switching on in progress, by execution.
-	stops map[string]context.CancelFunc
+	// asked are the requests to switch on that have not ended, by execution.
+	asked map[string]map[*remoteAsk]struct{}
 }
+
+type remoteAsk struct{ end context.CancelCauseFunc }
+
+var errRemoteSwitchedOff = errors.New("session: remote control was switched off")
 
 // remoteSlotPoll is how often switching off looks whether what it ended has
 // ended, and remoteNoteWait how long a switch waits for the session's journal.
@@ -29,21 +45,27 @@ const (
 )
 
 // on waits for its turn to switch id's remote control on. The context it
-// returns ends when someone switches it off.
+// returns ends with errRemoteSwitchedOff when someone switches it off.
 func (s *remoteSwitches) on(ctx context.Context, id string) (context.Context, func()) {
-	unlock := s.slots.Lock(id)
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, end := context.WithCancelCause(ctx)
+	ask := &remoteAsk{end}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stops == nil {
-		s.stops = map[string]context.CancelFunc{}
+	if s.asked == nil {
+		s.asked = map[string]map[*remoteAsk]struct{}{}
 	}
-	s.stops[id] = cancel
+	if s.asked[id] == nil {
+		s.asked[id] = map[*remoteAsk]struct{}{}
+	}
+	s.asked[id][ask] = struct{}{}
+	s.mu.Unlock()
+	unlock := s.slots.Lock(id)
 	return ctx, func() {
 		s.mu.Lock()
-		delete(s.stops, id)
+		if delete(s.asked[id], ask); len(s.asked[id]) == 0 {
+			delete(s.asked, id)
+		}
 		s.mu.Unlock()
-		cancel()
+		end(nil)
 		unlock()
 	}
 }
@@ -51,14 +73,14 @@ func (s *remoteSwitches) on(ctx context.Context, id string) (context.Context, fu
 // off ends whatever switches id's remote control on, and takes its place.
 func (s *remoteSwitches) off(id string) func() {
 	for {
+		s.mu.Lock()
+		for ask := range s.asked[id] {
+			ask.end(errRemoteSwitchedOff)
+		}
+		s.mu.Unlock()
 		if unlock, ok := s.slots.TryLock(id); ok {
 			return unlock
 		}
-		s.mu.Lock()
-		if stop := s.stops[id]; stop != nil {
-			stop()
-		}
-		s.mu.Unlock()
 		time.Sleep(remoteSlotPoll)
 	}
 }
@@ -67,9 +89,10 @@ func (s *remoteSwitches) off(id string) func() {
 // and keeps in the journal whether the gateway may serve it (Record.RemoteOn).
 // The journal says so before the gateway does, and until the gateway is known
 // to refuse it again, so a person never misses an open one. A stop, a
-// cancellation and the deadline don't wait for it.
-func (c *Coordinator) SwitchRemote(ctx context.Context, controller RemoteController, l Launch, i Incarnation, on bool) (harness.RemoteStatus, error) {
-	if !on {
+// cancellation and the deadline don't wait for it. Switching it off wins over
+// every request before it, also one that comes back to ask (RemoteWait).
+func (c *Coordinator) SwitchRemote(ctx context.Context, controller RemoteController, l Launch, i Incarnation, order RemoteOrder) (harness.RemoteStatus, error) {
+	if order == RemoteSwitchOff {
 		defer c.remote.off(l.ExecutionID)()
 		status, err := controller.Remote(ctx, l, i, false)
 		if err == nil {
@@ -79,6 +102,19 @@ func (c *Coordinator) SwitchRemote(ctx context.Context, controller RemoteControl
 	}
 	ctx, done := c.remote.on(ctx, l.ExecutionID)
 	defer done()
+	switchedOff := harness.RemoteStatus{State: harness.RemoteOff, Reason: harness.RemoteReasonSwitchedOff}
+	if errors.Is(context.Cause(ctx), errRemoteSwitchedOff) {
+		return switchedOff, nil
+	}
+	if order == RemoteWait {
+		r, err := c.Inspect(l.ExecutionID)
+		if err != nil {
+			return harness.RemoteStatus{}, err
+		}
+		if !r.RemoteOn() || r.Active.Incarnation != i {
+			return switchedOff, nil
+		}
+	}
 	if err := c.noteRemote(l, i, true); err != nil {
 		return harness.RemoteStatus{}, err
 	}
@@ -93,6 +129,10 @@ func (c *Coordinator) SwitchRemote(ctx context.Context, controller RemoteControl
 		if _, failed := controller.Remote(off, l, i, false); failed == nil {
 			err = errors.Join(err, c.settleRemote(l, i))
 		}
+	}
+	if errors.Is(context.Cause(ctx), errRemoteSwitchedOff) {
+		// Whoever switched it off waits for this to end, and then closes it.
+		return switchedOff, nil
 	}
 	return status, err
 }

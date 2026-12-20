@@ -123,6 +123,9 @@ const (
 	// RemoteReasonWaiting: the harness was waiting to try again after attempts
 	// that were refused, and didn't connect in time.
 	RemoteReasonWaiting RemoteReason = "waiting"
+	// RemoteReasonSwitchedOff: someone switched it off while this request, or
+	// the one that it follows, waited for it to come on.
+	RemoteReasonSwitchedOff RemoteReason = "switched-off"
 	// RemoteReasonTimeout: the harness did not connect in time.
 	RemoteReasonTimeout RemoteReason = "timeout"
 )
@@ -176,7 +179,7 @@ func (s RemoteStatus) Validate(kind NativeKind) error {
 	case "", RemoteReasonHarness, RemoteReasonCredential, RemoteReasonNotOffered, RemoteReasonLaunch,
 		RemoteReasonImage,
 		RemoteReasonTerminal, RemoteReasonRefused, RemoteReasonRequest, RemoteReasonWaiting,
-		RemoteReasonTimeout:
+		RemoteReasonTimeout, RemoteReasonSwitchedOff:
 	default:
 		return invalid
 	}

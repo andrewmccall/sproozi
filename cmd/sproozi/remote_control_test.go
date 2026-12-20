@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -42,7 +43,7 @@ func remoteService(t *testing.T, ids []string, states ...harness.RemoteStatus) (
 					RemoteName: harness.RemoteName(harness.NativeClaude, "fixture", id, false)})
 			}
 			return home.Response{Sessions: append(all, home.Status{ID: remoteTestID, Phase: "retained"})}
-		case home.ActionRemoteOn:
+		case home.ActionRemoteOn, home.ActionRemoteWait:
 			state := states[min(asked, len(states)-1)]
 			asked++
 			return home.Response{RemoteControl: &state}
@@ -193,7 +194,7 @@ func TestRemoteOfAClusterSession(t *testing.T) {
 		{cmdRun, "--cluster", "--repository", "sproozi", "--harness", "claude-code", "--remote"},
 		{cmdResume, remoteTestID, "--cluster", "--remote"}} {
 		f.reply(profile.ActionRemoteOn, answer(harness.RemoteStatus{State: harness.RemoteConnecting}))
-		f.reply(profile.ActionRemoteOn, answer(on))
+		f.reply(profile.ActionRemoteWait, answer(on))
 		code, out, errOut := runCLI(args...)
 		if code != 0 || !strings.Contains(out, testRemoteLink) ||
 			!strings.Contains(out, "sproozi attach "+shortID(remoteTestID)+" --cluster") {
@@ -369,7 +370,8 @@ func TestStoppingToWaitSwitchesRemoteControlOffAgain(t *testing.T) {
 		on := tc.on
 		c := controlled{id: firstRunning, kind: harness.NativeClaude, on: tc.on,
 			command: func(name string) string { return "sproozi " + name },
-			request: func(ctx context.Context, switchOn bool) (harness.RemoteStatus, error) {
+			request: func(ctx context.Context, order session.RemoteOrder) (harness.RemoteStatus, error) {
+				switchOn := order != session.RemoteSwitchOff
 				if tc.unreachable && !switchOn {
 					return harness.RemoteStatus{}, errors.New("no answer")
 				}
@@ -380,7 +382,7 @@ func TestStoppingToWaitSwitchesRemoteControlOffAgain(t *testing.T) {
 				interrupt()
 				return harness.RemoteStatus{State: harness.RemoteConnecting}, nil
 			}}
-		_, err := connected(ctx, c)
+		_, err := connected(ctx, c, session.RemoteSwitchOn)
 		if err == nil || !strings.Contains(err.Error(), tc.want) || on != (tc.on || tc.unreachable) {
 			t.Errorf("%s: %v, on %v", name, err, on)
 		}
@@ -423,4 +425,29 @@ func TestStatusAndListShowRemoteControl(t *testing.T) {
 	if !strings.Contains(out, "sproozi remote "+shortID(remoteTestID)+" --cluster --off") {
 		t.Errorf("status in a cluster:\n%s%s", out, errOut)
 	}
+
+// Whoever switches remote control off wins over a command that still waits for
+// it: that one asks once to switch it on, then only whether it is on.
+func TestSwitchingOffEndsACommandThatWaits(t *testing.T) {
+	off := harness.RemoteStatus{State: harness.RemoteOff, Reason: harness.RemoteReasonSwitchedOff}
+	for name, states := range map[string][]harness.RemoteStatus{
+		"while it waits":     {{State: harness.RemoteConnecting}, {State: harness.RemoteConnecting}, off},
+		"during its request": {off},
+	} {
+		t.Run(name, func(t *testing.T) {
+			socket, requests := remoteService(t, []string{firstRunning}, states...)
+			code, out, errOut := runCLI(cmdRemote, firstRunning, testSocketFlag, socket)
+			if code != 1 || strings.Contains(out, "is on") ||
+				!strings.Contains(strings.Join(strings.Fields(errOut), " "), "was switched off while this command waited for it") ||
+				!strings.Contains(errOut, "sproozi remote 0a7c5e1e") {
+				t.Fatalf("exited %d: %q %q", code, out, errOut)
+			}
+			asked := slices.DeleteFunc(actions(*requests), func(a string) bool { return !strings.HasPrefix(a, "remote-") })
+			want := append([]string{home.ActionRemoteOn}, slices.Repeat([]string{home.ActionRemoteWait}, len(states)-1)...)
+			if !slices.Equal(asked, want) {
+				t.Fatalf("asked %q, want %q", asked, want)
+			}
+		})
+	}
+}
 }

@@ -19,7 +19,7 @@ import (
 func (c *Client) CallOwner(ctx context.Context, action string, input, output any) error {
 	switch action {
 	case "run", "info", "list", "begin", "claim", "cancel", "recover", "stop", "resume", "remove",
-		ActionRemoteOn, ActionRemoteOff:
+		ActionRemoteOn, ActionRemoteWait, ActionRemoteOff:
 	default:
 		return errors.New("profile: unsupported owner action")
 	}

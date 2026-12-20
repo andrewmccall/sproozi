@@ -111,3 +111,45 @@ func TestOnlyARemoteControlledLaunchIsNamed(t *testing.T) {
 		})
 	}
 }
+
+// Whoever still waits for remote control after it was switched off learns that,
+// and a session that ended, by itself or at its deadline, is no longer shown as
+// on.
+func TestAnEndedSessionHasNoRemoteControl(t *testing.T) {
+	t.Parallel()
+	for _, atDeadline := range []bool{true, false} {
+		t.Run(fmt.Sprintf("deadline=%v", atDeadline), func(t *testing.T) {
+			t.Parallel()
+			s, p, _, repo := testService(t)
+			id := uuid.NewString()
+			startSetup(t, s, id, uuid.NewString(), repo)
+			ask := func(action string) *harness.RemoteStatus {
+				t.Helper()
+				r := exchange(t, s, Request{Action: action, ID: id})
+				if r.Error != "" || r.RemoteControl == nil {
+					t.Fatalf("%s: %+v", action, r)
+				}
+				return r.RemoteControl
+			}
+			ask(ActionRemoteOn)
+			ask(ActionRemoteOff)
+			if status := ask(ActionRemoteWait); status.Reason != harness.RemoteReasonSwitchedOff || p.remote {
+				t.Fatalf("waiting after it was switched off: %+v, on %v", status, p.remote)
+			}
+			ask(ActionRemoteOn)
+			if status, err := s.Status(id); err != nil || !status.RemoteOn {
+				t.Fatalf("not shown as on: %+v %v", status, err)
+			}
+			p.exited = &session.Exit{Deadline: atDeadline}
+			<-s.sweepExits(t.Context())
+			status, err := s.Status(id)
+			if err != nil || status.RemoteOn || status.Phase != string(PhaseRetained) || status.Exit == nil ||
+				status.Exit.Deadline != atDeadline {
+				t.Fatalf("ended: %+v %v", status, err)
+			}
+			if r := exchange(t, s, Request{Action: ActionRemoteWait, ID: id}); r.Error == "" {
+				t.Fatalf("an ended session answered whoever waits: %+v", r)
+			}
+		})
+	}
+}

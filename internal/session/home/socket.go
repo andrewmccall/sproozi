@@ -40,11 +40,12 @@ const (
 	ActionSessions = "sessions"
 	ActionRemove   = "remove"
 	// ActionRemoteOn and ActionRemoteOff switch a running session's remote
-	// control (ADR 0098).
-	ActionRemoteOn  = "remote-on"
-	ActionRemoteOff = "remote-off"
-	controlLimit    = 32 << 10
-	responseLimit   = 2 << 20
+	// control (ADR 0098), and ActionRemoteWait asks again whether it is on.
+	ActionRemoteOn   = string(session.RemoteSwitchOn)
+	ActionRemoteWait = string(session.RemoteWait)
+	ActionRemoteOff  = string(session.RemoteSwitchOff)
+	controlLimit     = 32 << 10
+	responseLimit    = 2 << 20
 )
 
 type Request struct {
@@ -408,9 +409,9 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 		sessions, err = s.Sessions(work.SessionQuery{Project: q.Project})
 	case ActionRemove:
 		status, err = s.Remove(ctx, q.ID)
-	case ActionRemoteOn, ActionRemoteOff:
+	case ActionRemoteOn, ActionRemoteWait, ActionRemoteOff:
 		var state harness.RemoteStatus
-		if state, err = s.Remote(ctx, q.ID, q.Action == ActionRemoteOn); err == nil {
+		if state, err = s.Remote(ctx, q.ID, session.RemoteOrder(q.Action)); err == nil {
 			remoteControl = &state
 		}
 	}
@@ -589,7 +590,7 @@ func validateRequest(q Request) error {
 		if !work.CanonicalID(q.OperationID) || q.Workspace != "" || q.Destination != "" {
 			return errors.New("home: invalid execution intent")
 		}
-	case ActionAttach, ActionStatus, ActionRecover, ActionRemove, ActionRemoteOn, ActionRemoteOff:
+	case ActionAttach, ActionStatus, ActionRecover, ActionRemove, ActionRemoteOn, ActionRemoteWait, ActionRemoteOff:
 		if q.OperationID != "" || q.Workspace != "" || q.Destination != "" {
 			return errors.New("home: unexpected control fields")
 		}

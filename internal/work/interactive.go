@@ -390,14 +390,14 @@ func (o *Owner) Attach(ctx context.Context, id string) (*Attachment, error) {
 	return &Attachment{terminal: o.config.Terminal, launch: active.Launch, incarnation: active.Incarnation}, nil
 }
 
-// Remote switches an interactive session's remote control on or off, on the
-// visit an attachment would reach.
-func (o *Owner) Remote(ctx context.Context, id string, on bool) (harness.RemoteStatus, error) {
+// Remote switches an interactive session's remote control on or off, or asks
+// again whether it is on, on the visit an attachment would reach.
+func (o *Owner) Remote(ctx context.Context, id string, order session.RemoteOrder) (harness.RemoteStatus, error) {
 	active, err := o.activeVisit(ctx, id)
 	if err != nil {
 		return harness.RemoteStatus{}, err
 	}
-	return o.config.Coordinator.SwitchRemote(ctx, o.config.Terminal, active.Launch, active.Incarnation, on)
+	return o.config.Coordinator.SwitchRemote(ctx, o.config.Terminal, active.Launch, active.Incarnation, order)
 }
 
 // activeVisit is the active visit of an interactive session that takes input.

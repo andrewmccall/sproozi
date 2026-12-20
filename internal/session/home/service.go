@@ -565,9 +565,9 @@ func (s *Service) attachExecution(ctx context.Context, id string, input io.Reade
 	return terminal.Attach(ctx, r.Active.Launch, r.Active.Incarnation, input, output)
 }
 
-// Remote switches a running session's remote control on or off, wherever its
-// visit runs.
-func (s *Service) Remote(ctx context.Context, id string, on bool) (harness.RemoteStatus, error) {
+// Remote switches a running session's remote control on or off, or asks again
+// whether it is on, wherever its visit runs.
+func (s *Service) Remote(ctx context.Context, id string, order session.RemoteOrder) (harness.RemoteStatus, error) {
 	if err := s.attachProblem(ctx, id); err != nil {
 		return harness.RemoteStatus{}, err
 	}
@@ -586,7 +586,7 @@ func (s *Service) Remote(ctx context.Context, id string, on bool) (harness.Remot
 	if !ok {
 		return harness.RemoteStatus{}, errors.New("home: remote control is unavailable where the session runs")
 	}
-	return s.coordinator.SwitchRemote(ctx, controller, r.Active.Launch, r.Active.Incarnation, on)
+	return s.coordinator.SwitchRemote(ctx, controller, r.Active.Launch, r.Active.Incarnation, order)
 }
 
 // modelDrainTimeout bounds how long Close waits for model calls to settle.

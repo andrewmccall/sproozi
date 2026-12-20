@@ -93,7 +93,8 @@ keeps running. Stopping the session also switches it off.
 
 `sproozi status ID` and `sproozi ls` show the sessions that have it on. If you
 press Ctrl-C while the command waits for the agent, it switches remote control
-off again, unless it was on before.
+off again, unless it was on before. A command that still waits in another terminal
+when you switch it off ends, and leaves it off.
 
 ## Resume with it
 

@@ -19,6 +19,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/project"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -71,7 +72,7 @@ func (q taskSubmission) submit() Submit {
 // one-way pull, the interactive session's stop, resume, attach and remote
 // control, and removing a session.
 var homeActions = []string{"begin", "claim", actionStop, actionResume, actionAttach, actionRemove,
-	profile.ActionRemoteOn, profile.ActionRemoteOff}
+	profile.ActionRemoteOn, profile.ActionRemoteWait, profile.ActionRemoteOff}
 
 // actionAttach streams a terminal attachment rather than answering JSON.
 const actionAttach = "attach"
@@ -317,8 +318,8 @@ func (h *ownerHandler) serveJSON(w http.ResponseWriter, r *http.Request, action 
 				out, e = h.owner.BeginExport(r.Context(), q.ID, q.OperationID)
 			case "claim":
 				out, e = h.owner.Claim(r.Context(), q.ID, q.OperationID, q.Digest)
-			case profile.ActionRemoteOn, profile.ActionRemoteOff:
-				out, e = h.owner.Remote(r.Context(), q.ID, action == profile.ActionRemoteOn)
+			case profile.ActionRemoteOn, profile.ActionRemoteWait, profile.ActionRemoteOff:
+				out, e = h.owner.Remote(r.Context(), q.ID, session.RemoteOrder(action))
 			case "cancel":
 				out, e = h.owner.CancelAs(r.Context(), caller, q.ID, q.OperationID)
 			case actionStop, "recover":
@@ -428,9 +429,10 @@ func (c *Client) Resume(ctx context.Context, id, op, maxDuration string, remote 
 	return
 }
 
-// Remote switches an interactive session's remote control on or off.
-func (c *Client) Remote(ctx context.Context, id string, on bool) (v harness.RemoteStatus, e error) {
-	e = c.transport.CallOwner(ctx, profile.RemoteAction(on), reference{ID: id}, &v)
+// Remote switches an interactive session's remote control on or off, or asks
+// again whether it is on.
+func (c *Client) Remote(ctx context.Context, id string, order session.RemoteOrder) (v harness.RemoteStatus, e error) {
+	e = c.transport.CallOwner(ctx, string(order), reference{ID: id}, &v)
 	return
 }
 

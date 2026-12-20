@@ -2,10 +2,13 @@ package work
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/google/uuid"
 )
@@ -85,6 +88,13 @@ func TestRemoteControlOfAnInteractiveSession(t *testing.T) {
 	if shown() {
 		t.Fatal("remote control is shown as on")
 	}
+	// Whoever still waits for it learns that, and switches nothing on.
+	status, body = send(t, s, surfaceHome, "/work/"+profile.ActionRemoteWait, reference{ID: v.ID})
+	remote = harness.RemoteStatus{}
+	if err := json.Unmarshal(body, &remote); err != nil || status != http.StatusOK ||
+		remote.Reason != harness.RemoteReasonSwitchedOff || p.remote {
+		t.Fatalf("waiting: %d %s, on %v", status, body, p.remote)
+	}
 	if _, err := o.Cancel(t.Context(), v.ID, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
@@ -104,10 +114,46 @@ func TestOnlyTheHomePrincipalSwitchesRemoteControl(t *testing.T) {
 	q := interactiveRequest()
 	q.Harness = harness.NativeClaude
 	v := startInteractive(t, o, q)
-	for _, on := range []bool{true, false} {
-		p.remote = !on
-		if status, body := send(t, s, surfaceTask, "/work/"+profile.RemoteAction(on), reference{ID: v.ID}); status < 400 || p.remote == on {
-			t.Errorf("switching it to %v: %d %s", on, status, body)
+	for action, on := range map[string]bool{profile.ActionRemoteOn: false, profile.ActionRemoteWait: false,
+		profile.ActionRemoteOff: true} {
+		p.remote = on
+		if status, body := send(t, s, surfaceTask, "/work/"+action, reference{ID: v.ID}); status < 400 || p.remote != on {
+			t.Errorf("%s: %d %s", action, status, body)
 		}
+	}
+}
+
+// A session whose agent ends by itself or at its deadline is saved with remote
+// control on, and is no longer shown as on.
+func TestAnEndedSessionHasNoRemoteControl(t *testing.T) {
+	t.Parallel()
+	for _, atDeadline := range []bool{true, false} {
+		t.Run(fmt.Sprintf("deadline=%v", atDeadline), func(t *testing.T) {
+			t.Parallel()
+			c, p := fixture(t)
+			c.exitInterval = 5 * time.Millisecond
+			o := openOwner(t, c)
+			q := interactiveRequest()
+			q.RemoteControl = true
+			v := startInteractive(t, o, q)
+			if _, err := o.Remote(t.Context(), v.ID, session.RemoteSwitchOn); err != nil {
+				t.Fatal(err)
+			}
+			if v, err := o.Info(t.Context(), v.ID); err != nil || !v.RemoteOn {
+				t.Fatalf("not shown as on: %+v %v", v, err)
+			}
+			p.mu.Lock()
+			p.exit = &session.Exit{Deadline: atDeadline}
+			p.exited = map[string]bool{v.AllocationID: true}
+			p.mu.Unlock()
+			waitPhase(t, o, v.ID, PhaseRetained)
+			got, err := o.Info(t.Context(), v.ID)
+			if err != nil || got.RemoteOn || got.CheckpointDigest == "" || got.Exit == nil || got.Exit.Deadline != atDeadline {
+				t.Fatalf("ended: %+v %v", got, err)
+			}
+			if _, err = o.Remote(t.Context(), v.ID, session.RemoteWait); err == nil {
+				t.Fatal("an ended session answered whoever waits")
+			}
+		})
 	}
 }
