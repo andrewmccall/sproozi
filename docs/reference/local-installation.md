@@ -164,7 +164,7 @@ finish the change; if a session still needs the configured image, the
 installation goes back to recording that one.
 
 `sproozi images status` shows the installed image and the release's. When an
-upgraded release has another image, `sproozi run` prints one line about it on
+upgraded release has another image, `sproozi run` and `sproozi resume` print one line about it on
 standard error, except with `--json`, and `doctor` names it in its `image`
 check.
 

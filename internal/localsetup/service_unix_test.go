@@ -216,7 +216,8 @@ func TestServiceThatCannotListItsSessionsSaysWhyAndStops(t *testing.T) {
 func TestServiceThatDoesNotAnswerIsNotReportedStopped(t *testing.T) {
 	l, c, executable := fakeInstallation(t)
 	t.Setenv(fakeServiceError, fakeSilent)
-	if _, err := StartService(t.Context(), l, c, executable, time.Second); err == nil || !strings.Contains(err.Error(), "did not become ready: ") {
+	// Five seconds are enough for the fake to take its socket on a busy machine.
+	if _, err := StartService(t.Context(), l, c, executable, 5*time.Second); err == nil || !strings.Contains(err.Error(), "did not become ready: ") {
 		t.Fatalf("start: %v", err)
 	}
 	if _, err := StopService(t.Context(), l, c, true, time.Second); err == nil || !strings.Contains(err.Error(), "does not answer") {

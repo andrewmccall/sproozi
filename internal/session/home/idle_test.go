@@ -3,9 +3,11 @@ package home
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/google/uuid"
 )
 
@@ -71,7 +73,7 @@ func TestSessionsFromAClusterLeaveTheImageFree(t *testing.T) {
 	if uses := ImageUses(s.config, []Status{status}); len(uses) != 0 {
 		t.Fatalf("stopped in a cluster: %+v", uses)
 	}
-	pulled, _, source := importedFixture(t)
+	pulled, local, source := importedFixture(t)
 	status, err = pulled.Pull(t.Context(), source.export.ID, source.export.OperationID, testRemote)
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +81,19 @@ func TestSessionsFromAClusterLeaveTheImageFree(t *testing.T) {
 	if uses := ImageUses(pulled.config, []Status{status}); len(uses) != 0 || status.Phase != string(PhaseRetained) {
 		t.Fatalf("pulled (%s): %+v", status.Phase, uses)
 	}
+	// One this machine's image can't read is refused, and doesn't keep that image.
+	local.refuse = &session.StartRefused{Reason: "it needs another image"}
+	r := exchange(t, pulled, Request{Action: ActionResume, ID: status.ID, OperationID: uuid.NewString()})
+	if !r.Rejected || !strings.Contains(r.Error, "it needs another image") || !strings.Contains(r.Error, "work kept") {
+		t.Fatalf("refused resume: %+v", r)
+	}
+	if status, err = pulled.Status(status.ID); err != nil {
+		t.Fatal(err)
+	}
+	if uses := ImageUses(pulled.config, []Status{status}); len(uses) != 0 || status.Phase != string(PhaseRetained) {
+		t.Fatalf("refused here (%s): %+v", status.Phase, uses)
+	}
+	local.refuse = nil
 	if status, err = pulled.Resume(t.Context(), status.ID, uuid.NewString(), nil); err != nil {
 		t.Fatal(err)
 	}
