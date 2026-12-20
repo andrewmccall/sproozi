@@ -188,8 +188,8 @@ word remote for it. The constraints are:
   store or a lock, the session uses a new ID.
 - **A failed command leaves it as it was.** Ctrl-C to a second `sproozi remote`,
   or a sandbox that doesn't answer it, must not cut off a phone that is
-  connected. The command that opens the gateway owns that until the agent has
-  connected. All its requests carry its ID, and the journal keeps that ID with the
+  connected. The command that opens the gateway owns that until another
+  command learns that it is on. All its requests carry its ID, and the journal keeps that ID with the
   opening. If the command ends in an error, its opening is closed, also when an
   earlier request was answered with "connecting" or "not signed in". So a person
   who signs in after such a failure runs the command again. Leaving it open for

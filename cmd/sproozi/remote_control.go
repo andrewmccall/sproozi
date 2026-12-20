@@ -58,6 +58,18 @@ type remoteControlView struct {
 	RemoteOn bool `json:"remoteOn,omitempty"`
 }
 
+// errServiceWithoutRemote: a service up to v0.3.2 refuses the requests, and its
+// gateway serves no remote control.
+var errServiceWithoutRemote = fmt.Errorf("the running Sproozi service is older than this command and has no remote "+
+	"control, so it is off; run \"sproozi service stop\" and %q to update the service, then try again",
+	startServiceCommand)
+
+// refusesRequest reports that a service didn't know the request, as one that is
+// older than this command.
+func refusesRequest(err error) bool {
+	return errors.Is(err, home.ErrRejected) && strings.Contains(err.Error(), "invalid control request")
+}
+
 // localControlled is this machine's session s.
 func (q *options) localControlled(s home.Status) controlled {
 	command := uuid.NewString()
@@ -65,6 +77,9 @@ func (q *options) localControlled(s home.Status) controlled {
 		newImage: "\"sproozi images prepare\" changes it, or says which sessions still need it; then start a new session",
 		request: func(ctx context.Context, order session.RemoteOrder) (harness.RemoteStatus, error) {
 			response, err := home.Call(ctx, q.socket, home.Request{Action: string(order), ID: q.id, OperationID: command})
+			if refusesRequest(err) {
+				return harness.RemoteStatus{}, errServiceWithoutRemote
+			}
 			if err != nil {
 				return harness.RemoteStatus{}, q.homeError(err)
 			}
@@ -101,6 +116,9 @@ func (q *options) controlRemotely(ctx context.Context, c controlled) error {
 		return q.switchOff(ctx, c)
 	}
 	status, err := q.connected(ctx, c)
+	if errors.Is(err, errServiceWithoutRemote) {
+		return err
+	}
 	open := status.Open()
 	if err != nil || open && status.State != harness.RemoteOn {
 		var left string
@@ -140,7 +158,7 @@ func (q *options) switchOff(ctx context.Context, c controlled) error {
 	defer cancel()
 	// It is off even where it was never possible, whatever the answer says.
 	if _, err := c.request(ctx, session.RemoteSwitchOff); err != nil {
-		if c.ended {
+		if c.ended || errors.Is(err, errServiceWithoutRemote) {
 			return err
 		}
 		return fmt.Errorf("%w. %s", err, mayBeOn(c))

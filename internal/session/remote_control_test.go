@@ -215,7 +215,7 @@ func TestAFailedCommandLeavesNoOpeningOfItsOwn(t *testing.T) {
 		// from off and from on. Empty is an error.
 		answer, offLeft, onLeft harness.RemoteState
 	}{
-		"connects":                {answer: on, offLeft: kept, onLeft: kept},
+		"connects, then undone":   {answer: on, offLeft: off, onLeft: kept},
 		"connecting, then stalls": {connecting: true, err: errStall, offLeft: off, onLeft: kept},
 		"fails":                   {err: errStall, offLeft: off, onLeft: kept},
 		"interrupted":             {leaves: true, offLeft: off, onLeft: kept},
@@ -358,5 +358,26 @@ func TestUndoingACommandLeavesAnothersRequest(t *testing.T) {
 	}
 	if left := <-undone; left.State != harness.RemoteKept || !g.open {
 		t.Fatalf("undo: %+v, open %v", left, g.open)
+	}
+}
+
+// What another command's person knows to be on stays on when the command that
+// switched it on is undone.
+func TestUndoingLeavesWhatAnotherCommandSawOn(t *testing.T) {
+	t.Parallel()
+	c, _, _, _, start := setup(t)
+	r, err := c.Move(t.Context(), start.Source.ExecutionID, uuid.NewString(), testLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &stubbornRemote{on: remoteState(harness.RemoteOn), closes: func(context.Context) error { return nil }}
+	for _, command := range []string{testCommand, uuid.NewString()} {
+		if _, err = c.SwitchRemote(t.Context(), g, r.Active.Launch, r.Active.Incarnation, RemoteSwitchOn, command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left, err := c.SwitchRemote(t.Context(), g, r.Active.Launch, r.Active.Incarnation, RemoteUndo, testCommand)
+	if err != nil || left.State != harness.RemoteKept || !g.open {
+		t.Fatalf("undo: %+v %v, open %v", left, err, g.open)
 	}
 }

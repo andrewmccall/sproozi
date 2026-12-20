@@ -109,11 +109,13 @@ func (q *options) callError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		err = errors.New("interrupted before the service replied")
 	}
-	if q.action() == cmdPull && q.operation == "" && errors.Is(err, home.ErrRejected) &&
-		strings.Contains(err.Error(), "invalid control request") {
+	if q.action() == cmdPull && q.operation == "" && refusesRequest(err) {
 		// A service up to v0.3.1 requires the operation, so nothing was pulled.
 		return fmt.Errorf("the running Sproozi service is older than this command, so nothing was pulled; run "+
 			"\"sproozi service stop\" and %q to update it, then pull again", startServiceCommand)
+	}
+	if q.remote && refusesRequest(err) {
+		return fmt.Errorf("%w; nothing was started", errServiceWithoutRemote)
 	}
 	repeatable := q.operation != "" || q.action() == cmdPull
 	if repeatable && !errors.Is(err, home.ErrUnknownSession) && !errors.Is(err, home.ErrRejected) &&

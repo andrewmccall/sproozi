@@ -327,6 +327,7 @@ No failure ends the session.
 | `... AGENT couldn't connect remote control. ...` | `refused` | Check that your account includes it and your organisation allows it. The agent's terminal may say more. |
 | `... the request that AGENT made for it wasn't accepted. ...` | `request` | The agent or its vendor's service may have changed. Update sproozi, then `stop` and `resume` the session. |
 | `... AGENT was waiting to try again after attempts that were refused; ...` | `waiting` | Try again. The agent asked for remote control while it was off. |
+| `the running Sproozi service is older than this command and has no remote control, so it is off; ...` | None | Run `sproozi service stop` and `sproozi service start`, then try again. |
 | `remote control of session ID was switched off while this command waited for it, ...` | `switched-off`; `state` is `off` | Someone ran `sproozi remote ID --off`. Run `sproozi remote ID` to switch it on again. |
 | `... didn't connect remote control in time; ...` | `timeout` | Try again. |
 

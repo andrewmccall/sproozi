@@ -450,6 +450,27 @@ func TestSwitchingOffSaysOnlyWhatIsKnown(t *testing.T) {
 	}
 }
 
+// A service from before remote control refuses the requests. The command says how
+// to update it, and doesn't claim that remote control may be on.
+func TestRemoteWithAnOlderServiceSaysToUpdateIt(t *testing.T) {
+	socket, requests := fakeService(t, func(q home.Request) home.Response {
+		if q.Action == home.ActionStatus {
+			return home.Response{Status: &home.Status{ID: q.ID, Phase: phaseRunning, Harness: harness.NativeClaude}}
+		}
+		return home.Response{Error: "home: invalid control request", Rejected: true}
+	})
+	for _, args := range [][]string{{cmdRemote, firstRunning}, {cmdRemote, firstRunning, "--off"},
+		{cmdRun, testutil.PrivateDir(t), "--remote"}, {cmdResume, firstRunning, "--remote"}} {
+		code, out, errOut := runCLI(append(args, testSocketFlag, socket)...)
+		said := strings.Join(strings.Fields(errOut), " ")
+		if code != 1 || out != "" || !strings.Contains(said, "sproozi service stop") ||
+			!strings.Contains(said, startServiceCommand) ||
+			strings.Contains(said, "may still be on") || slices.Contains(actions(*requests), home.ActionRemoteUndo) {
+			t.Errorf("%v exited %d: %q %q", args, code, out, errOut)
+		}
+	}
+}
+
 // An open remote control shows wherever a person looks at their sessions.
 func TestStatusAndListShowRemoteControl(t *testing.T) {
 	off := home.Status{ID: secondRunning, Phase: phaseRunning, Harness: harness.NativeClaude}

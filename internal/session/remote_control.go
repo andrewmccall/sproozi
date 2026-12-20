@@ -152,8 +152,8 @@ func (s *remoteSwitches) off(id, command string) func(error) {
 // don't wait for it. Switching it off wins over every request before it, also
 // one that comes back to ask (RemoteWait).
 //
-// The command that switched it on owns that until the harness has connected: an
-// error switches it off again, also one of a later RemoteWait. What was on
+// The command that switched it on owns that until another one learns that it is
+// on: an error switches it off again, also one of a later RemoteWait. What was on
 // before stays on. An answer that says it is off means that the gateway is known
 // to refuse it; after an error, RemoteUndo tells.
 func (c *Coordinator) SwitchRemote(ctx context.Context, controller RemoteController, l Launch, i Incarnation, order RemoteOrder,
@@ -241,8 +241,13 @@ func (c *Coordinator) askRemote(ctx context.Context, controller RemoteController
 	case !status.Open():
 		return status, c.settleRemote(l, i)
 	case status.State == harness.RemoteOn:
-		// A person now knows that it is on, so no failure switches it off.
-		return status, unlessEnded(c.noteRemote(l, i, func(v *Visit) { v.RemoteCommand = "" }))
+		// Another command's person now knows that it is on, so the failure of the
+		// one that switched it on leaves it.
+		return status, unlessEnded(c.noteRemote(l, i, func(v *Visit) {
+			if v.RemoteCommand != command {
+				v.RemoteCommand = ""
+			}
+		}))
 	}
 	return status, nil
 }
