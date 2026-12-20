@@ -958,7 +958,7 @@ func (p *Placement) capture(ctx context.Context, local retained, r registry.Reco
 	if err != nil {
 		return local, err
 	}
-	saved, err := p.helper(ctx, pod, p.config.MaxCheckpointBytes).Capture(visit, p.config.MaxCheckpointBytes)
+	saved, err := p.helper(ctx, pod, p.config.MaxCheckpointBytes).Capture(visit.SavedBy(session.SaveBy(r.OriginalDeadline, r.Task)), p.config.MaxCheckpointBytes)
 	if err != nil {
 		return local, err
 	}

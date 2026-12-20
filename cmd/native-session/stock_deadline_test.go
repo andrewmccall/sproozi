@@ -249,11 +249,11 @@ func resumeStock(t *testing.T, c stockSession, home, thread string) stockVisit {
 	adapter := nativeAdapters[c.kind]
 	previous := *adapter.home
 	*adapter.home = home
-	turn := interruptedTurn(adapter, config{Harness: c.kind, RolloutMaxBytes: 8 << 20}, thread)
+	launched := newLaunch(home, c.kind)
 	*adapter.home = previous
 	v := c.visit(t, home, thread)
 	v.s.mu.Lock()
-	v.s.interrupted = turn
+	v.s.launched = launched
 	v.s.mu.Unlock()
 	return v
 }

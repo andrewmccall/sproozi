@@ -151,7 +151,8 @@ type NativeExit struct {
 	Reason string
 }
 
-// NativeCompletion contains bounded Claude observer diagnostics only.
+// NativeCompletion contains bounded observer diagnostics only, which are Claude
+// Code's but for NativeSavesAlways.
 type NativeCompletion struct {
 	Started          bool   `json:"started"`
 	Completed        bool   `json:"completed"`
@@ -162,6 +163,11 @@ type NativeCompletion struct {
 	Rejected         string `json:"rejected,omitempty"`
 	Observation      string `json:"observation"`
 }
+
+// NativeSavesAlways is the observation of a supervisor whose visit keeps its work
+// however it ends, also before its first turn ended. Supervisors before 0.4.0
+// don't give it, and their executors don't read it.
+const NativeSavesAlways = "every end saves this visit"
 
 func DecodeNativeReply(data []byte, op NativeOp, state NativeState, thread string) (NativeReply, error) {
 	reply, err := decodeNativeReply(data, op, state)
@@ -228,7 +234,7 @@ func NativeDialog(ctx context.Context, control NativeControl, interactive bool) 
 		return "", err
 	}
 	status, err := decodeNativeReply(output, NativeStatus, NativeActive)
-	if err == nil && interactive && !status.Turnless && status.ThreadID == "" {
+	if err == nil && interactive && status.ThreadID == "" && (status.Completion == nil || status.Completion.Observation != NativeSavesAlways) {
 		return nativeFirstTurn, nil
 	}
 	return status.Waiting, err

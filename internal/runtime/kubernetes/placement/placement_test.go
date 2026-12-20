@@ -436,7 +436,9 @@ func (e *protocolExecutor) supervisor(ctx context.Context, namespace, pod string
 	}
 	if e.turnless {
 		reply := map[string]any{"op": args[1], "state": e.state}
-		if e.state != harness.NativePrepared {
+		if e.state == harness.NativeActive {
+			reply["completion"] = harness.NativeCompletion{Observation: harness.NativeSavesAlways}
+		} else if e.state != harness.NativePrepared {
 			reply["turnless"] = true
 		}
 		return json.NewEncoder(output).Encode(reply)

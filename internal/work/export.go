@@ -58,7 +58,7 @@ func ValidateExport(e Export, max int64) error {
 		// An executor before 0.4.0 doesn't say how much it holds unpacked.
 		info := *e.CheckpointInfo
 		info.Unpacked = meta.Unpacked
-		if info != meta {
+		if !info.Equal(meta) {
 			return &profile.Rejection{Code: profile.CodeUnsupported}
 		}
 	}

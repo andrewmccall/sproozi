@@ -225,7 +225,7 @@ func publishGit(ctx context.Context, g gitRunner, repo string, m stored, maxByte
 		tips.WriteString(ref.ID + "\n")
 		updates.WriteString("create " + ref.Name + " " + ref.ID + "\n")
 	}
-	if err := checkRepository(ctx, g, repo, m, []byte(tips.String()), maxBytes); err != nil {
+	if _, err := checkRepository(ctx, g, repo, m, []byte(tips.String()), maxBytes); err != nil {
 		return err
 	}
 	if err := g.stream(ctx, repo, strings.NewReader(updates.String()), io.Discard, "update-ref", "--stdin"); err != nil {

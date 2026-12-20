@@ -13,6 +13,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
 )
 
 const (
@@ -47,16 +48,14 @@ func writeThread(t *testing.T, home, thread, meta, rows string, ago time.Duratio
 // stop keeps the one the person used last, and waits while any of them works.
 func TestCodexStopKeepsTheConversationUsedLast(t *testing.T) {
 	const (
-		person    = `"source":"cli","thread_source":"user",`
-		subagent  = `"source":{"subagent":{"thread_spawn":{"depth":1}}},"thread_source":"subagent",`
-		review    = `"source":{"subagent":"review"},`
-		exec      = `"source":"exec",`
-		started   = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-two"}}` + "\n"
-		withoutID = `{"type":"session_meta"`
+		person   = `"source":"cli","thread_source":"user",`
+		subagent = `"source":{"subagent":{"thread_spawn":{"depth":1}}},"thread_source":"subagent",`
+		review   = `"source":{"subagent":"review"},`
+		exec     = `"source":"exec",`
+		started  = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-two"}}` + "\n"
 	)
 	whole := journal("")
 	first, _, _ := strings.Cut(whole, "\n")
-	halfRow := strings.TrimSuffix(whole, "\n")
 	running := whole + started
 	for name, tc := range map[string]struct {
 		meta, rows string
@@ -66,8 +65,6 @@ func TestCodexStopKeepsTheConversationUsedLast(t *testing.T) {
 		"after /clear and a prompt":           {person, whole, laterThread, ""},
 		"after /clear, its turn running":      {person, running, "", "the current Codex turn to complete"},
 		"a fork with no prompt yet":           {person, first + "\n", selected, ""},
-		"its first row half written":          {person, withoutID, "", waitsForCodexRow},
-		"its last row half written":           {person, halfRow, "", waitsForCodexRow},
 		"a subagent that ended":               {subagent, whole, selected, ""},
 		"a subagent still running":            {subagent, running, "", "a Codex subagent to finish its turn"},
 		"a review that ended":                 {review, whole, selected, ""},
@@ -107,7 +104,7 @@ func TestCodexResumedConversationWinsATie(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if state, _, err := readCodexJournal(home, selected, 1<<20, time.Time{}); err != nil || state.ThreadID != selected {
+	if state, _, err := readCodexJournal(home, selected, 1<<20, launch{}); err != nil || state.ThreadID != selected {
 		t.Fatalf("%s, %v", state.ThreadID, err)
 	}
 }
@@ -202,7 +199,7 @@ func TestCopilotStopWaitsForTheSessionLeftRunning(t *testing.T) {
 	at := strings.LastIndex(start, `"timestamp":"`) + len(`"timestamp":"`)
 	forked := start[:at] + "2026-10-24T09:30:00.000Z" + start[at+len(during):] + "\n" + rest
 	answered := strings.ReplaceAll(rest, "2026-10-24T08", "2026-10-24T11")
-	const elsewhere = "the Copilot session left running to finish its turn or command"
+	const elsewhere = `the Copilot session left running to finish its turn or command: "Say hello"`
 	const turnRuns = "the current Copilot turn to complete"
 	for name, tc := range map[string]struct {
 		// rows of the session left, which the process still has open if left,
@@ -216,7 +213,6 @@ func TestCopilotStopWaitsForTheSessionLeftRunning(t *testing.T) {
 	}{
 		"a tool":                             {whole + tool, true, whole, elsewhere, false},
 		"a shell command":                    {whole + shell, true, whole, elsewhere, false},
-		"a half-written row":                 {whole + tool[:20], true, whole, elsewhere, false},
 		"a tool that ended":                  {whole + tool + done, true, whole, "", false},
 		"a session let go":                   {whole + tool, false, whole, "", false},
 		"a fork of a running tool":           {whole + tool, true, forked + tool, turnRuns, true},
@@ -361,7 +357,7 @@ func TestCodexStopReadsOnlyTheRolloutsItNeeds(t *testing.T) {
 	}
 	s := quitting(t, harness.NativeCodex)
 	s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 1<<20
-	s.launchedAt = time.Now().Add(-10 * time.Minute)
+	s.launched.at = time.Now().Add(-10 * time.Minute)
 	if r := s.quiesce(); r.State != harness.NativeStopped || r.ThreadID != selected {
 		t.Fatalf("stop: %+v", r)
 	}
@@ -699,7 +695,7 @@ func TestCodexStopKeepsTheConversationGoneBackIn(t *testing.T) {
 			if got, known := s.codexOpen(); !known || got != tc.thread {
 				t.Errorf("a deadline keeps %s, want %s", got, tc.thread)
 			}
-			state, _, err := readCodexJournal(home, selected, 1<<20, time.Time{})
+			state, _, err := readCodexJournal(home, selected, 1<<20, launch{})
 			if err != nil || state.ThreadID != tc.thread {
 				t.Fatalf("keeps %s, %v", state.ThreadID, err)
 			}
@@ -758,34 +754,12 @@ func TestStopEndsWhenNothingCanSaveTheConversation(t *testing.T) {
 				bound = 300 * time.Millisecond
 			}
 			boundQuiesce(t, bound)
-			codex, claudeHome, copilotHome := recordedHomes(t)
 			s := quitting(t, tc.kind)
 			s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), tc.max
-			at, path := time.Now().Add(-time.Minute), ""
-			switch tc.kind {
-			case harness.NativeCodex:
-				writeThread(t, codex, selected, "", tc.rows, time.Minute)
-			case harness.NativeClaude:
-				relative, err := harness.ClaudeProjectPath(workspace, selected)
-				if err != nil {
-					t.Fatal(err)
-				}
-				path = filepath.Join(claudeHome, filepath.FromSlash(relative))
-				if err = os.MkdirAll(filepath.Join(claudeHome, "sessions"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				writeClaudeStatus(t, s.native.PID(), selected, "idle", time.Minute)
-			case harness.NativeCopilot:
-				s.launchID = selected
-				path = filepath.Join(copilotHome, "session-state", selected, "events.jsonl")
-				tc.rows = strings.ReplaceAll(tc.rows, recorded, selected)
-			}
-			if path != "" {
-				if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(tc.rows), 0o600),
-					os.Chtimes(path, at, at)); err != nil {
-					t.Fatal(err)
-				}
-			}
+			recordedHomes(t)
+			writeChat(t, s, selected, strings.ReplaceAll(tc.rows, recorded, selected), time.Minute)
+			s.launchID = selected
+			s.claudeIs(t, selected)
 			r := stopAsked(s)
 			if tc.ends && (r.State != harness.NativeStopped || r.ThreadID != selected || r.Error != "") ||
 				!tc.ends && (r.State != harness.NativeStopping || !strings.Contains(r.Waiting, "current")) {
@@ -822,7 +796,140 @@ func TestCodexStopReadsRolloutsWithoutATurnWithinABudget(t *testing.T) {
 		id := fmt.Sprintf("%08x-0000-4000-8000-000000000000", i+1)
 		writeThread(t, home, id, "", first+"\n"+strings.Repeat("{}\n", 100<<10), time.Minute)
 	}
-	if _, _, err := readCodexJournal(home, "", 256<<10, time.Time{}); !errors.Is(err, harness.ErrCodexThreads) {
+	if _, _, err := readCodexJournal(home, "", 256<<10, launch{}); !errors.Is(err, harness.ErrCodexThreads) {
 		t.Fatalf("read every rollout: %v", err)
 	}
+}
+
+// writeChat writes the conversation chat of s's harness, last written ago before
+// now, and marks it open where the client marks those.
+func writeChat(t *testing.T, s *server, chat, rows string, ago time.Duration) (path string) {
+	t.Helper()
+	switch s.config.Harness {
+	case harness.NativeCodex:
+		writeThread(t, codexHome, chat, "", rows, ago)
+		found, _ := filepath.Glob(filepath.Join(codexHome, "sessions", "*", "*", "*", "*"+chat+".jsonl"))
+		return found[0]
+	case harness.NativeClaude:
+		relative, err := harness.ClaudeProjectPath(workspace, chat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path = filepath.Join(claudeHome, filepath.FromSlash(relative))
+	case harness.NativeCopilot:
+		path = filepath.Join(copilotHome, "session-state", chat, "events.jsonl")
+	}
+	at := time.Now().Add(-ago)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(rows), 0o600),
+		os.Chtimes(path, at, at)); err != nil {
+		t.Fatal(err)
+	}
+	if s.config.Harness == harness.NativeCopilot {
+		lock := filepath.Join(filepath.Dir(path), fmt.Sprintf("inuse.%d.lock", s.native.PID()))
+		if err := os.WriteFile(lock, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+// claudeIs has Claude Code's status record say that it is idle in chat.
+func (s *server) claudeIs(t *testing.T, chat string) {
+	t.Helper()
+	if s.config.Harness != harness.NativeClaude {
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(claudeHome, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeClaudeStatus(t, s.native.PID(), chat, "idle", time.Minute)
+}
+
+// Two things in a conversation's file look like work and never change again: a last
+// row that a failed write cut short, though the client stays open, and a turn that
+// an earlier visit left without its end. Neither holds a stop, in the open
+// conversation or another one. A row still being written does, until it is whole or
+// the file is still.
+func TestNothingThatCannotChangeHoldsAStop(t *testing.T) {
+	const before, half = 10 * time.Minute, `{"type":"event_msg","payl`
+	for _, kind := range harness.ManagedKinds() {
+		sandbox := interrupted.New(t, kind)
+		data, err := os.ReadFile(sandbox.Journal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unended := strings.ReplaceAll(string(data), interrupted.Thread, selected)
+		whole := endedChat(t, kind)
+		for name, tc := range map[string]struct {
+			rows, other string
+			// launched: the files were there when the client started.
+			launched bool
+			// writing: the last write is under way.
+			writing, waits bool
+		}{
+			"a last row cut short":                        {rows: whole + half},
+			"a last row without its newline":              {rows: strings.TrimSuffix(whole, "\n")},
+			"a last row being written":                    {rows: whole + half, writing: true, waits: true},
+			"a turn cut by an earlier visit":              {rows: unended, launched: true},
+			"a turn of this visit":                        {rows: unended, waits: true},
+			"another chat's last row cut short":           {rows: whole, other: whole + half},
+			"another chat's only row cut short":           {rows: whole, other: half},
+			"another chat's row being written":            {rows: whole, other: half, writing: true, waits: true},
+			"another chat's turn cut by an earlier visit": {rows: whole, other: unended, launched: true},
+		} {
+			if kind == harness.NativeClaude && (name == "a turn of this visit" || tc.other != "" && tc.waits) {
+				// Its status record says when a turn runs, and it has one conversation open.
+				continue
+			}
+			t.Run(string(kind)+", "+name, func(t *testing.T) {
+				if tc.waits {
+					boundQuiesce(t, 300*time.Millisecond)
+				} else {
+					boundQuiesce(t, 20*time.Second)
+					previous, previousTurnless := inputSettle, turnlessSettle
+					inputSettle, turnlessSettle = 50*time.Millisecond, 50*time.Millisecond
+					t.Cleanup(func() { inputSettle, turnlessSettle = previous, previousTurnless })
+				}
+				recordedHomes(t)
+				s := quitting(t, kind)
+				s.config.InstructionDigest, s.config.RolloutMaxBytes = digest(), 8<<20
+				s.threadID, s.config.ThreadID = selected, selected
+				ago, otherAgo := time.Minute, 2*time.Minute
+				if tc.writing {
+					ago, otherAgo = 0, 0
+				}
+				if tc.other != "" {
+					writeChat(t, s, laterThread, strings.ReplaceAll(tc.other, selected, laterThread), otherAgo)
+				}
+				writeChat(t, s, selected, tc.rows, ago)
+				s.claudeIs(t, selected)
+				if tc.launched {
+					s.launched = newLaunch(*nativeAdapters[kind].home, kind)
+				}
+				s.launched.at = time.Now().Add(-before)
+				r := stopAsked(s)
+				if tc.waits && r.State != harness.NativeStopping ||
+					!tc.waits && (r.State != harness.NativeStopped || r.ThreadID != selected || r.Error != "") {
+					t.Fatalf("stop: %+v", r)
+				}
+			})
+		}
+	}
+}
+
+// endedChat is a recorded conversation of kind, as selected, whose turn ended.
+func endedChat(t *testing.T, kind harness.NativeKind) string {
+	t.Helper()
+	name := map[harness.NativeKind]string{harness.NativeClaude: claudeEndedFixtures + "interrupted-reply.jsonl",
+		harness.NativeCopilot: "../../internal/harness/testdata/copilot/turn.jsonl"}[kind]
+	if name == "" {
+		return journal("")
+	}
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(data), `"sessionId":"`)
+	recorded, _, _ := strings.Cut(rest, `"`)
+	return strings.ReplaceAll(string(data), recorded, selected)
 }

@@ -99,7 +99,7 @@ func TestUnfinishedRowAfterTheKillFailsTheStopWithItsOwnMessage(t *testing.T) {
 			if calls.Add(1) == 1 {
 				return selected, completedTurnID, nil
 			}
-			return "", "", fmt.Errorf("observe: %w", errJournalRowIncomplete)
+			return "", "", fmt.Errorf("observe: %w", harness.ErrRowCut)
 		}
 	})
 	setQuitWait(t, 300*time.Millisecond)

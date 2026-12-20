@@ -477,7 +477,7 @@ func (s *server) claudeView() claudeView {
 	v := claudeView{record: record, lifecycle: c, task: s.config.Task != "",
 		idle: found && record.Status == claudeStatusIdle, busy: found && record.Status == claudeStatusBusy,
 		conversations: claudeConversations{current: hooked, kept: cmp.Or(c.kept, s.config.ThreadID), last: c.id,
-			interrupted: s.interrupted, maxBytes: s.config.RolloutMaxBytes},
+			launched: s.launched, maxBytes: s.config.RolloutMaxBytes},
 		settled: s.inputSettled(), typed: s.lastInputAt.After(c.lastPrompt), moved: s.inputGeneration != c.input,
 		ready: s.claudeTurnReady(), restored: s.claudeRestoredUnchanged()}
 	v.unclear = err != nil || found && !v.idle && !v.busy
@@ -539,9 +539,8 @@ type claudeConversations struct {
 	// current is the open conversation, kept the last one with a completed
 	// turn, and last the last one that reported a hook.
 	current, kept, last string
-	// interrupted is the restored conversation's unended turn, if any.
-	interrupted string
-	maxBytes    int64
+	launched            launch
+	maxBytes            int64
 }
 
 // turn is the last turn of the conversation to keep, and when its transcript
@@ -609,8 +608,13 @@ func (c claudeConversations) read(id string) (harness.ClaudeTurn, time.Time, err
 	if err != nil {
 		return harness.ClaudeTurn{}, written, err
 	}
-	turn, err := harness.ReadClaudeTurn(harness.ClaudeState{ThreadID: id, Workspace: workspace, Path: path,
-		Transcript: data, InterruptedTurn: c.interrupted}, c.maxBytes)
+	state := harness.ClaudeState{ThreadID: id, Workspace: workspace, Path: path, Transcript: data}
+	state.InterruptedTurn = c.launched.interrupted(path, data, func(rows []byte) string {
+		before := state
+		before.Transcript = rows
+		return before.Unended(c.maxBytes)
+	})
+	turn, err := harness.ReadClaudeTurn(state, c.maxBytes)
 	return turn, written, err
 }
 

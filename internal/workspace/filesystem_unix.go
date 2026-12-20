@@ -21,3 +21,9 @@ func capturedFileMode(info os.FileInfo, _ int64, _ bool) int64 {
 }
 
 func gitPlatformEnvironment() []string { return nil }
+
+// isMachineError reports a failure of this machine rather than of what it read.
+func isMachineError(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || errors.Is(err, syscall.EIO) ||
+		errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOMEM)
+}

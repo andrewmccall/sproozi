@@ -85,12 +85,10 @@ func captureCodexState(home, threadID string, unended UnendedTurn, maxBytes int6
 		return CodexState{}, err
 	}
 	state.Rollout = stoppedJournal(state.Rollout)
-	var turn string
-	state.Workspace, turn, _, err = inspectCodexState(state, maxBytes)
-	if errors.Is(err, errCodexUnended) && unended.accepts(turn) {
+	if turn := state.Unended(maxBytes); unended.accepts(turn) {
 		state.InterruptedTurn = turn
-		state.Workspace, _, _, err = inspectCodexState(state, maxBytes)
 	}
+	state.Workspace, _, _, err = inspectCodexState(state, maxBytes)
 	if err != nil {
 		return CodexState{}, refusedState(err)
 	}
@@ -373,51 +371,69 @@ func ReadCodexThreadKind(home string, rollout CodexRollout) (kind CodexThreadKin
 // the row that ends a turn is the last or close to it.
 const codexTailBytes = 64 << 10
 
-// CodexLastTurn reports when a thread's last turn began, zero if it had none,
-// and whether it still runs, which is so unless the rollout shows its end. A
-// turn with no date began when the rollout was last written. long is how much
-// it read when that turn is longer than the end of a rollout it reads first.
-func CodexLastTurn(home string, rollout CodexRollout, maxBytes int64) (began time.Time, running bool, long int64, err error) {
+// CodexTurn is a thread's last turn, as far as its rollout shows it.
+type CodexTurn struct {
+	// Began is zero for a thread that had no turn. A turn with no date began when
+	// the rollout was last written.
+	Began time.Time
+	// Running: the rollout doesn't show its end.
+	Running bool
+	// Cut: the rollout's last row has no newline, so the end may be missing.
+	Cut bool
+	// Start is where its first row begins. When that is too far back to be read,
+	// it is where the reading began.
+	Start int64
+	// Read is how much was read of a turn longer than the end of a rollout that is
+	// read first.
+	Read int64
+}
+
+// CodexLastTurn reads a thread's last turn.
+func CodexLastTurn(home string, rollout CodexRollout, maxBytes int64) (turn CodexTurn, err error) {
 	file, err := os.Open(filepath.Join(home, filepath.FromSlash(rollout.Path)))
 	if err != nil {
-		return time.Time{}, false, long, stateFileError(err)
+		return turn, stateFileError(err)
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
-		return time.Time{}, false, long, stateFileError(err)
+		return turn, stateFileError(err)
 	}
-	ended := false
 	for _, size := range []int64{codexTailBytes, maxBytes} {
 		from := max(0, info.Size()-size)
 		data, err := io.ReadAll(io.NewSectionReader(file, from, size))
 		if err != nil {
-			return time.Time{}, false, long, stateFileError(err)
+			return turn, stateFileError(err)
 		}
+		turn.Cut = cutRow(data)
 		if from > 0 {
-			_, data, _ = bytes.Cut(data, []byte{'\n'})
+			row, rest, _ := bytes.Cut(data, []byte{'\n'})
+			from, data = from+int64(len(row))+1, rest
 		}
 		if size > codexTailBytes {
-			long = int64(len(data))
+			turn.Read = int64(len(data))
 		}
-		started, date, running := codexTailTurn(data)
-		ended = !running
-		if started && date.IsZero() {
-			date = rollout.Written
+		started := turn.read(data, from)
+		if started && turn.Began.IsZero() {
+			turn.Began = rollout.Written
 		}
 		if started || from == 0 {
-			return date, started && running, long, nil
+			turn.Running = started && turn.Running
+			return turn, nil
 		}
 	}
-	return rollout.Written, !ended, long, nil
+	turn.Began = rollout.Written
+	return turn, nil
 }
 
-// codexTailTurn reads the end of a rollout: whether a turn starts in it, when
-// the last one did, and whether it still runs, which is so when neither its
-// start nor its end shows.
-func codexTailTurn(rows []byte) (started bool, date time.Time, running bool) {
-	unknown := true
-	for line := range bytes.SplitSeq(rows, []byte{'\n'}) {
+// read follows the end of a rollout, which begins at from, and reports whether a
+// turn starts in it. One with neither the start of a turn nor its end is in a turn.
+func (t *CodexTurn) read(rows []byte, from int64) (started bool) {
+	t.Began, t.Running, t.Start = time.Time{}, true, from
+	for len(rows) != 0 {
+		line, rest, _ := bytes.Cut(rows, []byte{'\n'})
+		at := from
+		from, rows = from+int64(len(rows)-len(rest)), rest
 		var row struct {
 			Timestamp string `json:"timestamp"`
 			Type      string `json:"type"`
@@ -430,13 +446,13 @@ func codexTailTurn(rows []byte) (started bool, date time.Time, running bool) {
 		}
 		switch row.Payload.Type {
 		case codexTurnStarted:
-			started, running, unknown = true, true, false
-			date, _ = time.Parse(time.RFC3339, row.Timestamp)
+			started, t.Running, t.Start = true, true, at
+			t.Began, _ = time.Parse(time.RFC3339, row.Timestamp)
 		case codexTurnComplete, codexTurnAborted:
-			running, unknown = false, false
+			t.Running = false
 		}
 	}
-	return started, date, running || unknown
+	return started
 }
 
 // captureCodex is Codex's Harness.CaptureState; Codex finds its rollout by
@@ -447,6 +463,15 @@ func captureCodex(home, _, threadID string, unended UnendedTurn, maxBytes int64)
 
 // Interrupted is the turn a deadline stopped before Codex recorded its end.
 func (s CodexState) Interrupted() string { return s.InterruptedTurn }
+
+// Unended is the final turn when the rollout doesn't show its end.
+func (s CodexState) Unended(maxBytes int64) string {
+	s.InterruptedTurn = ""
+	if _, turn, _, err := inspectCodexState(s, maxBytes); errors.Is(err, errCodexUnended) {
+		return turn
+	}
+	return ""
+}
 
 // Kind is NativeCodex.
 func (s CodexState) Kind() NativeKind { return NativeCodex }

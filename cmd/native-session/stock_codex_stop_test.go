@@ -185,7 +185,7 @@ func waitQuiet(t *testing.T, native *nativepty.Supervisor) {
 
 // turnEnds are the rows that ended a turn in the journal of home, in order.
 func turnEnds(home string) (ends []string) {
-	state, _, err := readCodexJournal(home, "", 64<<20, time.Time{})
+	state, _, err := readCodexJournal(home, "", 64<<20, launch{})
 	if err != nil {
 		return nil
 	}

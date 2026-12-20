@@ -1,6 +1,9 @@
 package harness
 
 import (
+	"bufio"
+	"encoding/json"
+	"io"
 	"io/fs"
 	"regexp"
 	"strings"
@@ -22,6 +25,29 @@ type Chats struct {
 	// Continues reads, from a conversation's first row, the part or conversation
 	// whose file it goes on from. Nil when each holds all of its own rows.
 	Continues func(row []byte) string
+	// Prompt reads what the person asked from a row that holds a prompt of theirs,
+	// and nothing from any other.
+	Prompt func(row []byte) string
+}
+
+const (
+	maxTitle     = 60
+	maxTitleRows = 1 << 20
+)
+
+// Title is how a conversation began, from its rows: the first prompt, cut short. It
+// is empty for one with no prompt near its start.
+func (c Chats) Title(rows io.Reader) string {
+	from := bufio.NewReader(io.LimitReader(rows, maxTitleRows))
+	for {
+		row, err := from.ReadBytes('\n')
+		if title := Printable(c.Prompt(row), maxTitle); title != "" {
+			return title
+		}
+		if err != nil {
+			return ""
+		}
+	}
 }
 
 const chatID = `(?P<chat>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})`
@@ -41,6 +67,31 @@ var codexChats = Chats{
 			`(?:_(?P<part>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?\.jsonl`,
 		`session_index\.jsonl`),
 	Continues: func(row []byte) string { return codexMetaOf(row).Base.ThreadID },
+	Prompt:    codexPrompt,
+}
+
+// codexPrompt leaves out what Codex itself says to the model as the person, such
+// as its <environment_context> and the project's instructions.
+func codexPrompt(line []byte) string {
+	var row struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Type    string `json:"type"`
+			Role    string `json:"role"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(line, &row) != nil || row.Type != "response_item" || row.Payload.Type != "message" || row.Payload.Role != "user" {
+		return ""
+	}
+	for _, c := range row.Payload.Content {
+		if text := strings.TrimSpace(c.Text); text != "" && text[0] != '<' && !strings.HasPrefix(text, "# AGENTS.md") {
+			return text
+		}
+	}
+	return ""
 }
 
 // The directory beside a transcript also holds no settings. The one named memory
@@ -50,12 +101,34 @@ var claudeChats = Chats{
 	Files: chatFiles(
 		`projects/[A-Za-z0-9-]+/`+chatID+`\.jsonl`,
 		`projects/[A-Za-z0-9-]+/`+chatID+`/(?:custom-title\.json|subagents/.+|tool-results/.+)`),
+	Prompt: claudePrompt,
+}
+
+func claudePrompt(line []byte) string {
+	var row journalRow
+	if json.Unmarshal(line, &row) != nil || row.text("type") != claudeUser || row.flag("isMeta") ||
+		row.flag("isSidechain") || row.flag("isCompactSummary") {
+		return ""
+	}
+	for _, block := range claudeBlocks(row) {
+		if text := strings.TrimSpace(block.Text); block.Type == claudeText && text != "" && text[0] != '<' {
+			return text
+		}
+	}
+	return ""
 }
 
 var copilotChats = Chats{
 	Roots: []string{"session-state"},
 	Files: chatFiles(`session-state/` + chatID +
 		`/(?:events\.jsonl|workspace\.yaml|plan\.md|(?:checkpoints|files|research)/.+)`),
+	Prompt: func(line []byte) string {
+		var row journalRow
+		if json.Unmarshal(line, &row) != nil || row.text("type") != "user.message" || !copilotPersonPrompt(row.object("data")) {
+			return ""
+		}
+		return row.object("data").text("content")
+	},
 }
 
 // maxChatPath bounds the path of a file, which the agent chooses in part.

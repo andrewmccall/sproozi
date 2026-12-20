@@ -3,11 +3,14 @@ package workspace
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
@@ -145,13 +148,13 @@ func TestSnapshotKeepsEveryState(t *testing.T) {
 	}
 }
 
-// A working file that claims more than it holds, a history larger than what is
-// left, and an object that unpacks to more than everything are all refused before
-// anything is written.
+// A person's own workspace that takes more than the limit is refused before anything
+// is written. Of a stopped visit's, a file that claims more than it holds is left out
+// and named, and a file's committed content may unpack to more than the limit.
 func TestSnapshotCountsWhatItSaves(t *testing.T) {
 	t.Parallel()
 	root := newFixture(t)
-	size := prepared(t, root, Selection{}).Size()
+	size := prepared(t, root, Selection{}).Needs()
 	if _, err := Prepare(t.Context(), root, Selection{}, size-1); !errors.Is(err, ErrByteLimit) {
 		t.Errorf("a byte too many gave %v", err)
 	}
@@ -167,16 +170,133 @@ func TestSnapshotCountsWhatItSaves(t *testing.T) {
 	if err := os.Truncate(sparse, testLimit+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Prepare(t.Context(), root, Selection{Stopped: true}, testLimit); !errors.Is(err, ErrByteLimit) {
+	if _, err := Prepare(t.Context(), root, Selection{}, testLimit); !errors.Is(err, ErrByteLimit) {
 		t.Errorf("a sparse file gave %v", err)
+	}
+	taken := prepared(t, root, Selection{Stopped: true})
+	if got := taken.Omitted().Listed; len(got) != 1 || got[0].Path != "sparse" || !strings.HasPrefix(got[0].Reason, reasonTooLarge) {
+		t.Errorf("left out %+v", got)
+	}
+	restored := published(t, partsOf(t, taken))
+	if _, err := os.Stat(filepath.Join(restored, "note.txt")); err != nil {
+		t.Error(err)
 	}
 	fixtureGit(t, root, "add", "sparse")
 	fixtureGit(t, root, "commit", "--quiet", "-m", "large")
 	if err := os.Remove(sparse); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Prepare(t.Context(), root, Selection{Stopped: true}, testLimit); !errors.Is(err, ErrByteLimit) {
-		t.Errorf("an object that unpacks to more than the limit gave %v", err)
+	restored = published(t, partsOf(t, prepared(t, root, Selection{Stopped: true})))
+	if got := fixtureGit(t, restored, "cat-file", "-s", "HEAD:sparse"); strings.TrimSpace(got) != fmt.Sprint(testLimit+1) {
+		t.Errorf("the large object has %s bytes", got)
+	}
+}
+
+// Nobody can repair a stopped visit's repository, so what can't be saved of it costs
+// neither the files nor, when only the index is wrong, the commits. A restore takes no
+// more than was counted.
+func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		change  func(t *testing.T, root string)
+		within  time.Duration
+		path    string
+		reason  string
+		commits bool
+	}{
+		"as it was": {change: func(*testing.T, string) {}, commits: true},
+		"unfinished merge": {path: ".git/index", reason: reasonIndex, commits: true, change: func(t *testing.T, root string) {
+			fixtureGit(t, root, "checkout", "--quiet", "-f", "-b", "theirs")
+			for _, text := range []string{"theirs", "ours"} {
+				mustWrite(t, filepath.Join(root, "merged.txt"), text)
+				fixtureGit(t, root, "add", "merged.txt")
+				fixtureGit(t, root, "commit", "--quiet", "-m", text)
+				if text == "theirs" {
+					fixtureGit(t, root, "checkout", "--quiet", "-b", "ours", "HEAD~1")
+				}
+			}
+			merge := exec.Command("git", "-C", root, "-c", "user.name=a", "-c", "user.email=a@invalid", "merge", "theirs")
+			if err := merge.Run(); err == nil {
+				t.Fatal("the merge has no conflict")
+			}
+		}},
+		"unreadable index": {path: ".git/index", reason: reasonIndex, commits: true, change: func(t *testing.T, root string) {
+			mustWrite(t, filepath.Join(root, ".git", "index"), "damaged")
+		}},
+		"damaged history": {path: ".git", reason: "damaged", change: func(t *testing.T, root string) {
+			id := strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD^{tree}"))
+			if err := os.Remove(filepath.Join(root, ".git", "objects", id[:2], id[2:])); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"no repository": {path: ".git", reason: "there is none", change: func(t *testing.T, root string) {
+			if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := newFixture(t)
+			test.change(t, root)
+			s := prepared(t, root, Selection{Stopped: true})
+			var got Omission
+			if o := s.Omitted(); o.Count > 0 {
+				got = o.Listed[0]
+			}
+			if got.Path != test.path || !strings.Contains(got.Reason, test.reason) {
+				t.Errorf("left out %+v", s.Omitted())
+			}
+			restored := published(t, partsOf(t, s))
+			want, err := os.ReadFile(filepath.Join(root, "note.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(filepath.Join(restored, "note.txt")); err != nil || !bytes.Equal(data, want) {
+				t.Errorf("note.txt: %q, %v", data, err)
+			}
+			if test.commits && fixtureGit(t, restored, "rev-parse", "HEAD") != fixtureGit(t, root, "rev-parse", "HEAD") {
+				t.Error("the commits were lost")
+			}
+			var written int64
+			if err := filepath.WalkDir(restored, func(_ string, d os.DirEntry, err error) error {
+				if err == nil && d.Type().IsRegular() {
+					info, statErr := d.Info()
+					if statErr != nil {
+						return statErr
+					}
+					written += info.Size()
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if written > s.Needs() {
+				t.Errorf("a restore wrote %d bytes, more than the %d that were counted", written, s.Needs())
+			}
+		})
+	}
+}
+
+// History that can't be checked in its share of the time is left out, and the files
+// are still saved in the rest.
+func TestAStoppedVisitsHistoryHasATimeLimit(t *testing.T) {
+	t.Parallel()
+	root := newFixture(t)
+	s := &Snapshot{root: root, scratch: testutil.PrivateDir(t), share: time.Nanosecond}
+	s.git = gitRunner{home: s.scratch, limit: maxListing}
+	if err := s.stoppedGit(t.Context(), testLimit); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Omitted().Listed; len(got) != 1 || !strings.Contains(got[0].Reason, "too long") {
+		t.Errorf("left out %+v", got)
+	}
+}
+
+func mustWrite(t *testing.T, name, text string) {
+	t.Helper()
+	if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

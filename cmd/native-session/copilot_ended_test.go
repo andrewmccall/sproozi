@@ -94,9 +94,8 @@ func TestCopilotStopsAfterATurnThatEndedWithoutCompleting(t *testing.T) {
 func TestCopilotStopWaitsForARunningTurn(t *testing.T) {
 	boundQuiesce(t, 300*time.Millisecond)
 	for name, rows := range map[string]string{
-		"retrying":         copilotEndedJournal(t, "retrying"),
-		"running tool":     copilotEndedJournal(t, "running-tool"),
-		"half-written end": strings.TrimSuffix(copilotEndedJournal(t, "provider-error"), "\n"),
+		"retrying":     copilotEndedJournal(t, "retrying"),
+		"running tool": copilotEndedJournal(t, "running-tool"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := copilotVisit(t, rows, time.Minute)

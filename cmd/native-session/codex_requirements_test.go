@@ -82,27 +82,17 @@ func TestCodexLaunchSuppliesTheInstructions(t *testing.T) {
 	}
 }
 
-// waitsForCodexRow is what a stop says while a conversation's file has a row
-// without its end.
-const waitsForCodexRow = "Codex, whose conversation files have an incomplete line"
-
 // A stop that can't go on says why, also where nothing but a cancel ends it.
 func TestCodexStopSaysTheTrueReason(t *testing.T) {
 	const call = `{"type":"response_item","payload":{"type":"function_call","call_id":"one"}}` + "\n"
 	whole := journal("")
 	last := strings.LastIndexByte(strings.TrimSuffix(whole, "\n"), '\n') + 1
-	for name, tc := range map[string]struct{ rows, other, want string }{
-		"a call without its result":      {whole[:last] + call + whole[last:], "", "a Codex tool call to record its result"},
-		"a last row cut short":           {whole + `{"type":"event_msg","payl`, "", waitsForCodexRow},
-		"a last row without its newline": {strings.TrimSuffix(whole, "\n"), "", waitsForCodexRow},
-		"another chat's first row cut":   {whole, `{"type":"session_me`, waitsForCodexRow},
+	for name, tc := range map[string]struct{ rows, want string }{
+		"a call without its result": {whole[:last] + call + whole[last:], "a Codex tool call to record its result"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home, _, _ := recordedHomes(t)
 			writeThread(t, home, selected, "", tc.rows, 2*time.Hour)
-			if tc.other != "" {
-				writeThread(t, home, laterThread, "", tc.other, time.Hour)
-			}
 			s := newServer(config{Harness: harness.NativeCodex, RolloutMaxBytes: 1 << 20}, false)
 			if got := s.waitingFor(); got != tc.want {
 				t.Errorf("waits for %q, want %q", got, tc.want)

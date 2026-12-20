@@ -60,6 +60,8 @@ type Summary struct {
 	Harness harness.NativeKind `json:"harness,omitempty"`
 	// Bytes is how much the other entries hold.
 	Bytes int64 `json:"bytes"`
+	// Room is how much a restore writes.
+	Room int64 `json:"room"`
 	Open
 	Workspace workspace.Metadata `json:"workspace"`
 	// Omitted are the entries of the working tree that were left out.
@@ -121,11 +123,11 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 	if o := c.Workspace.Omitted(); o.Count > 0 {
 		s.Omitted = &o
 	}
-	room := maxBytes - c.Workspace.Size()
+	room := maxBytes - c.Workspace.Needs()
 	if room < 0 {
 		return s, fmt.Errorf("%w: %w", errArtifactTooLarge, workspace.ErrByteLimit)
 	}
-	files, left := c.chats, &LeftOut{}
+	files, left, name := c.chats, &LeftOut{}, func(*LeftOutFile) {}
 	if c.Home != "" {
 		h, err := harness.Managed(c.Harness)
 		if err != nil {
@@ -140,18 +142,23 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 			return s, err
 		}
 		files = choose(files, h.Chats, c.Open.ThreadID, room, left)
+		name = func(f *LeftOutFile) { f.nameIn(home, h.Chats) }
 	}
-	s.Bytes = c.Workspace.Size()
+	s.Bytes, s.Room = c.Workspace.Size(), c.Workspace.Needs()
 	for _, f := range files {
-		s.Bytes += f.size
+		s.Bytes, s.Room = s.Bytes+f.size, s.Room+f.size
 	}
 	if s.ThreadID != "" {
 		if i := slices.IndexFunc(files, func(f chatFile) bool { return f.chat == s.ThreadID }); i < 0 || c.unreadable {
 			s.Open = Open{Unopened: unopened(s.ThreadID, files, left)}
+			name(s.Unopened)
 		}
 	}
 	if left.Count > 0 {
 		s.LeftOut = left
+		for i := range left.Listed {
+			name(&left.Listed[i])
+		}
 	}
 	first, err := json.Marshal(s)
 	if err != nil {
@@ -327,14 +334,14 @@ func (r *Reader) readSummary() error {
 		}
 		r.chats = h.Chats
 	}
-	if s.Bytes <= 0 || s.ThreadID != "" && (s.Harness == "" || !chatUUID.MatchString(s.ThreadID)) ||
+	if s.Bytes <= 0 || s.Room < s.Bytes || s.ThreadID != "" && (s.Harness == "" || !chatUUID.MatchString(s.ThreadID)) ||
 		len(s.FinalText) > maxFinalText || s.LeftOut != nil && len(s.LeftOut.Listed) > maxLeftOut ||
 		s.Unopened != nil && s.ThreadID != "" {
 		return invalid("its summary is inconsistent")
 	}
-	if s.Bytes > r.max {
+	if s.Room > r.max {
 		return fmt.Errorf("%w: it holds %.1f MiB, and the limit is %.1f MiB", errArtifactTooLarge,
-			float64(s.Bytes)/(1<<20), float64(r.max)/(1<<20))
+			float64(s.Room)/(1<<20), float64(r.max)/(1<<20))
 	}
 	r.left = s.Bytes
 	r.raw.left += s.Bytes + maxOverhead
@@ -354,7 +361,7 @@ func (r *Reader) next() (string, *tar.Header, io.Reader, error) {
 		}
 	}
 	if h.Typeflag != tar.TypeReg || h.Linkname != "" || h.Mode != 0o600 || h.Size < 0 {
-		return "", nil, nil, invalid("entry %q is no regular file", printable(h.Name, 200))
+		return "", nil, nil, invalid("entry %q is no regular file", harness.Printable(h.Name, 200))
 	}
 	if r.left -= h.Size; r.left < 0 {
 		return "", nil, nil, invalid("it holds more than it says")
@@ -379,7 +386,7 @@ func (r *Reader) Workspace() (string, int64, io.Reader, error) {
 	}
 	part, ok := strings.CutPrefix(name, workspaceDir)
 	if !ok {
-		return "", 0, nil, invalid("unexpected entry %q", printable(name, 200))
+		return "", 0, nil, invalid("unexpected entry %q", harness.Printable(name, 200))
 	}
 	return part, h.Size, body, nil
 }
@@ -400,7 +407,7 @@ func (r *Reader) eachChat(write func(name string, written time.Time, body io.Rea
 		// Two names that differ in case are one file on some computers.
 		key := strings.ToLower(name)
 		if !ok || !known || seen[key] || len(seen) == maxChatFiles {
-			return invalid("unexpected entry %q", printable(h.Name, 200))
+			return invalid("unexpected entry %q", harness.Printable(h.Name, 200))
 		}
 		seen[key] = true
 		opens = opens || chat == r.Summary.ThreadID
@@ -427,7 +434,8 @@ func (r *Reader) eachChat(write func(name string, written time.Time, body io.Rea
 func (r *Reader) Metadata() Metadata {
 	s := r.Summary
 	return Metadata{Harness: s.Harness, ThreadID: s.ThreadID, TurnID: s.TurnID, Interrupted: s.Interrupted,
-		SHA256: hex.EncodeToString(r.from.sum.Sum(nil)), Bytes: int(r.from.size), Unpacked: s.Bytes, Workspace: s.Workspace}
+		SHA256: hex.EncodeToString(r.from.sum.Sum(nil)), Bytes: int(r.from.size), Unpacked: s.Room, Workspace: s.Workspace,
+		Unopened: s.Unopened, LeftOut: s.LeftOut}
 }
 
 // Restore publishes the workspace and the chat files for harness kind below

@@ -1,4 +1,4 @@
-package checkpoint
+package harness
 
 import (
 	"strings"
@@ -6,9 +6,9 @@ import (
 	"unicode/utf8"
 )
 
-// printable is text that an agent could have chosen, for a person's terminal: one
+// Printable is text that an agent could have chosen, for a person's terminal: one
 // line of at most max bytes, without control or formatting characters.
-func printable(text string, max int) string {
+func Printable(text string, max int) string {
 	var out strings.Builder
 	space := false
 	for _, r := range text {
@@ -29,14 +29,4 @@ func printable(text string, max int) string {
 		out.WriteRune(r)
 	}
 	return out.String()
-}
-
-// portable replaces the characters that a saved chat file's name can't have.
-func portable(name string) string {
-	return strings.Map(func(r rune) rune {
-		if r == '\\' || r == utf8.RuneError || !unicode.IsGraphic(r) {
-			return '_'
-		}
-		return r
-	}, name)
 }

@@ -357,7 +357,7 @@ func TestCodexTurnsThatStillRun(t *testing.T) {
 	journal("0-"+id(3), time.Hour, "task_started 4")
 	journal("0-"+id(4), 0, "task_started 5")
 	journal("1-"+id(4)+"_"+id(5), 0, "task_started 6", "task_complete 6")
-	running, err := runningCodexTurns(home, since, 1<<20)
+	running, err := runningCodexTurns(home, launch{at: since}, 1<<20)
 	if err != nil || len(running) != 1 || running[id(1)] != "2" {
 		t.Fatalf("running: %v %v", running, err)
 	}

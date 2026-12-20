@@ -107,16 +107,12 @@ func TestCodexStopWaitsForARunningTurn(t *testing.T) {
 		"after a completed turn": journal("") + secondTurnStarted,
 		"after an errored turn":  journal("") + secondTurnStarted + secondTurnErrored + thirdTurnStarted,
 		"after an aborted turn":  journal("") + secondTurnStarted + secondTurnAborted + thirdTurnStarted,
-		"half-written end":       journal("") + secondTurnStarted + strings.TrimSuffix(secondTurnErrored, "\n"),
 		"unknown row": journal("") + secondTurnStarted +
 			`{"type":"event_msg","payload":{"type":"turn_paused"}}` + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := codexVisit(t, rows, time.Minute)
 			want := "the current Codex turn to complete"
-			if name == "half-written end" {
-				want = waitsForCodexRow
-			}
 			if r := s.quiesce(); r.State != harness.NativeStopping || r.Waiting != want {
 				t.Fatalf("stop during a running turn: %+v", r)
 			}

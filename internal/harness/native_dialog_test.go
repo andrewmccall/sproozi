@@ -10,6 +10,7 @@ import (
 // image before 0.4.0 that has no conversation yet. A task has none to keep.
 func TestNativeDialogRefusesAStopThatCouldSaveNothing(t *testing.T) {
 	const thread = "01a126e8-288d-7350-9b52-627e16048343"
+	saves := &NativeCompletion{Observation: NativeSavesAlways}
 	for name, tc := range map[string]struct {
 		reply NativeReply
 		task  bool
@@ -18,8 +19,8 @@ func TestNativeDialogRefusesAStopThatCouldSaveNothing(t *testing.T) {
 		"earlier image, no conversation":         {reply: NativeReply{}, want: nativeFirstTurn},
 		"earlier image, a conversation":          {reply: NativeReply{ThreadID: thread}},
 		"earlier image, a task":                  {reply: NativeReply{}, task: true},
-		"this release, no conversation":          {reply: NativeReply{Turnless: true}},
-		"this release, a dialog and no thread":   {reply: NativeReply{Turnless: true, Waiting: "an open dialog"}, want: "an open dialog"},
+		"this release, no conversation":          {reply: NativeReply{Completion: saves}},
+		"this release, a dialog and no thread":   {reply: NativeReply{Completion: saves, Waiting: "an open dialog"}, want: "an open dialog"},
 		"this release, a dialog in conversation": {reply: NativeReply{ThreadID: thread, Waiting: "an open dialog"}, want: "an open dialog"},
 	} {
 		tc.reply.Op, tc.reply.State = NativeStatus, NativeActive

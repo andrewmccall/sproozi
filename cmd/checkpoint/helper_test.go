@@ -245,7 +245,9 @@ func TestCapture(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(s.Workspace, ".git", "HEAD")); err != nil {
 		t.Fatal(err)
 	}
-	refused("a workspace without Git")
+	if got := code(args, io.Discard); got != 0 {
+		t.Fatalf("a workspace whose Git history is damaged: exit code %d", got)
+	}
 	head := filepath.Join(s.Workspace, ".git", "HEAD")
 	if err := os.WriteFile(head, []byte("ref: refs/heads/main\n"), 0o600); err != nil {
 		t.Fatal(err)

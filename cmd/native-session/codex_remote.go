@@ -265,23 +265,23 @@ func codexDetach(ctx context.Context) {
 }
 
 // runningCodexTurns are the turns that still run in the conversations that
-// home's Codex wrote to after since, by thread. With a phone there can be
+// home's Codex wrote to after its launch, by thread. With a phone there can be
 // several.
-func runningCodexTurns(home string, since time.Time, maxBytes int64) (map[string]string, error) {
+func runningCodexTurns(home string, launched launch, maxBytes int64) (map[string]string, error) {
 	rollouts, err := harness.CodexRollouts(home)
 	if err != nil {
 		return nil, err
 	}
 	running := map[string]string{}
 	for _, rollout := range rollouts {
-		if rollout.Superseded || rollout.Written.Before(since) {
+		if rollout.Superseded || rollout.Written.Before(launched.at) {
 			continue
 		}
 		data, _, err := readNativeFile(home, rollout.Path, maxBytes)
 		if err != nil {
 			return nil, err
 		}
-		for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+		for line := range bytes.SplitSeq(data[min(launched.lengths[rollout.Path], int64(len(data))):], []byte{'\n'}) {
 			var row struct {
 				Type    string `json:"type"`
 				Payload struct {
@@ -317,10 +317,10 @@ func (s *server) interruptCodex() {
 	}
 	defer client.close()
 	s.mu.Lock()
-	since := s.launchedAt
+	launched := s.launched
 	s.mu.Unlock()
 	for ctx.Err() == nil {
-		running, err := runningCodexTurns(codexHome, since, s.config.RolloutMaxBytes)
+		running, err := runningCodexTurns(codexHome, launched, s.config.RolloutMaxBytes)
 		for thread, turn := range running {
 			_ = client.call("turn/interrupt", map[string]any{codexThreadID: thread, "turnId": turn}, nil)
 		}

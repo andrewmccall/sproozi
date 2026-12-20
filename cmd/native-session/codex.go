@@ -16,6 +16,9 @@ import (
 // about to: a turn ended, or input arrived, less than inputSettle ago.
 var errCodexUnsettled = errors.New("codex journal has not settled after its final turn")
 
+// codexSettling is what a stop waits for that only needs the files to be still.
+const codexSettling = "Codex's session journal to settle"
+
 // observeCodexTurn reports the conversation's final turn once it ended. For
 // a gated stop it must also have settled: Codex starts a prompt queued during
 // a turn just after that turn ends, without recording the queue, and a prompt
@@ -24,22 +27,21 @@ var errCodexUnsettled = errors.New("codex journal has not settled after its fina
 func (s *server) observeCodexTurn() (string, string, error) {
 	s.mu.Lock()
 	c := s.config
-	id, since := s.threadID, s.launchedAt
+	id, launched := s.threadID, s.launched
 	gated := s.life.phase == phaseGated
 	typed := s.inputGeneration != 0 && !s.inputSettled()
 	s.mu.Unlock()
-	state, written, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes, since)
+	state, written, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes, launched)
 	if err != nil {
 		if state.ThreadID != "" && s.endsUnsaved(err, written) {
 			return state.ThreadID, "", nil
 		}
 		return "", "", err
 	}
-	state.InterruptedTurn = s.interrupted
 	thread, turn, err := endedCodexTurn(state, c.RolloutMaxBytes, c.Task)
 	if err != nil && s.endsUnsaved(err, written) {
-		if _, running, _, readErr := harness.CodexLastTurn(codexHome, harness.CodexRollout{Path: state.Path},
-			c.RolloutMaxBytes); readErr == nil && !running {
+		if last, readErr := harness.CodexLastTurn(codexHome, harness.CodexRollout{Path: state.Path},
+			c.RolloutMaxBytes); readErr == nil && !last.Running {
 			return state.ThreadID, "", nil
 		}
 	}
@@ -53,7 +55,7 @@ func (s *server) observeCodexTurn() (string, string, error) {
 // (readCodexJournal), though that turn may have no end.
 func (s *server) codexOpen() (thread string, known bool) {
 	s.mu.Lock()
-	id, maxBytes, since := s.threadID, s.config.RolloutMaxBytes, s.launchedAt
+	id, maxBytes, since := s.threadID, s.config.RolloutMaxBytes, s.launched.at
 	s.mu.Unlock()
 	rollouts, err := harness.CodexRollouts(codexHome)
 	if err != nil {
@@ -80,9 +82,9 @@ func (s *server) codexOpen() (thread string, known bool) {
 			unread = unread || !complete
 			continue
 		}
-		turn, running, long, turnErr := harness.CodexLastTurn(codexHome, rollout, maxBytes)
-		longTurns -= long
-		if err = cmp.Or(err, turnErr); err == nil && turn.IsZero() && (!running || rollout.Superseded) {
+		turn, turnErr := harness.CodexLastTurn(codexHome, rollout, maxBytes)
+		longTurns -= turn.Read
+		if err = cmp.Or(err, turnErr); err == nil && turn.Began.IsZero() {
 			// It had no turn, unless it is damaged.
 			if _, err = harness.ReadCodexState(codexHome, rollout.ThreadID, maxBytes); err == nil {
 				continue
@@ -92,8 +94,8 @@ func (s *server) codexOpen() (thread string, known bool) {
 		case err != nil && kept == "":
 			// It may be the one in use, whose capture then says what is lost.
 			return rollout.ThreadID, true
-		case err == nil && (kept == "" || turn.After(began)):
-			kept, began = rollout.ThreadID, turn
+		case err == nil && (kept == "" || turn.Began.After(began)):
+			kept, began = rollout.ThreadID, turn.Began
 		}
 	}
 	return cmp.Or(kept, id), kept != "" || !unread
@@ -111,15 +113,15 @@ func (s *server) codexTurnless() bool { return !codexJournalExists(codexHome) }
 func (s *server) codexWaiting() string {
 	s.mu.Lock()
 	c := s.config
-	id, since := s.threadID, s.launchedAt
+	id, launched := s.threadID, s.launched
 	s.mu.Unlock()
 	if c.Task == "" {
-		state, _, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes, since)
+		state, _, err := readCodexJournal(codexHome, id, c.RolloutMaxBytes, launched)
 		if errors.Is(err, errCodexSubagent) {
 			return "a Codex subagent to finish its turn"
 		}
 		if errors.Is(err, errCodexElsewhere) {
-			return "another Codex conversation to finish its turn"
+			return "another Codex conversation to finish its turn" + s.nameOf(codexHome, err)
 		}
 		if errors.Is(err, errCodexRunning) {
 			return turnWaiting(harness.NativeCodex, true)
@@ -130,18 +132,17 @@ func (s *server) codexWaiting() string {
 		if errors.Is(err, harness.ErrStateTooLarge) {
 			return "Codex, whose conversation is larger than a stop can save"
 		}
-		if errors.Is(err, errJournalRowIncomplete) {
-			return "Codex, whose conversation files have an incomplete line"
+		if errors.Is(err, harness.ErrRowCut) {
+			return codexSettling
 		}
 		// Before the first turn there are no files.
 		if errors.Is(err, harness.ErrStateRefused) && !errors.Is(err, fs.ErrNotExist) {
 			return "Codex, whose conversation files are damaged"
 		}
 		if err == nil {
-			state.InterruptedTurn = s.interrupted
 			// The same check as the stop's, so that the reason is the stop's.
 			if _, _, err = endedCodexTurn(state, c.RolloutMaxBytes, ""); err == nil {
-				return "Codex's session journal to settle"
+				return codexSettling
 			}
 			if errors.Is(err, harness.ErrCodexToolsPending) {
 				return "a Codex tool call to record its result"

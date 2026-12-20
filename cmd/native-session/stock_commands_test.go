@@ -412,7 +412,8 @@ func TestStockClientsKeepTheSessionPromptedLast(t *testing.T) {
 				}
 				ended := func() bool {
 					state, err := harness.ReadCopilotState(copilotHome, left, 8<<20)
-					return err == nil && harness.CopilotIdle(state, 8<<20) && !sleeping("12") &&
+					idle, _ := harness.CopilotIdle(state, 8<<20)
+					return err == nil && idle && !sleeping("12") &&
 						(run != byAutopilot || bytes.Contains(state.Events, []byte(`"isAutopilotContinuation":true`)))
 				}
 				if !testutil.Eventually(40*time.Second, ended) {
@@ -514,7 +515,8 @@ func stockCopilotSleeping(t *testing.T, home, seconds string, run copilotRun) (s
 	if !testutil.Eventually(20*time.Second, func() bool {
 		// Copilot records it a moment after it starts.
 		state, err := harness.ReadCopilotState(copilotHome, v.s.copilotSession(), 8<<20)
-		return err == nil && !harness.CopilotIdle(state, 8<<20) && sleeping(seconds)
+		idle, _ := harness.CopilotIdle(state, 8<<20)
+		return err == nil && !idle && sleeping(seconds)
 	}) {
 		t.Fatal("the command did not start")
 	}

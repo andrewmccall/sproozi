@@ -339,15 +339,38 @@ func parentOf(pid int) int {
 // still runs.
 var errCopilotElsewhere = errors.New("another open Copilot session has not ended its turn")
 
+// copilotStuck reports a journal that can't be read whole, and in which nothing
+// runs as far as it shows. A last row that stays cut short may have been the end of
+// a turn.
+func copilotStuck(id string, err error, maxBytes int64) (written time.Time, stuck bool) {
+	written, statErr := copilotJournalWritten(id)
+	return written, statErr == nil && cannotBeSaved(err) &&
+		(errors.Is(err, harness.ErrRowCut) && still(written) || harness.CopilotTailIdle(copilotHome, id, maxBytes))
+}
+
+// copilotInterrupted is the turn that an earlier visit left without its end.
+func copilotInterrupted(state harness.CopilotState, launched launch, maxBytes int64) string {
+	path, err := harness.CopilotEventsPath(state.ThreadID)
+	if err != nil {
+		return ""
+	}
+	return launched.interrupted(path, state.Events, func(rows []byte) string {
+		return harness.CopilotState{ThreadID: state.ThreadID, Events: rows}.Unended(maxBytes)
+	})
+}
+
 // copilotIdle reports errCopilotElsewhere unless nothing runs in any of ids.
-func copilotIdle(ids []string, maxBytes int64) error {
+func copilotIdle(ids []string, launched launch, maxBytes int64) error {
 	for _, id := range ids {
 		state, err := harness.ReadCopilotState(copilotHome, id, maxBytes)
-		if cannotBeSaved(err) && harness.CopilotTailIdle(copilotHome, id, maxBytes) {
-			continue
+		idle := false
+		if err == nil {
+			idle, err = harness.CopilotIdle(state, maxBytes)
+			idle = idle || copilotInterrupted(state, launched, maxBytes) != ""
 		}
-		if err != nil || !harness.CopilotIdle(state, maxBytes) {
-			return errCopilotElsewhere
+		if _, stuck := copilotStuck(id, err, maxBytes); !idle && !stuck {
+			path, _ := harness.CopilotEventsPath(id)
+			return elsewhere{errCopilotElsewhere, path}
 		}
 	}
 	return nil
@@ -371,7 +394,7 @@ func (s *server) observeCopilotTurn() (string, string, error) {
 	}
 	settled := s.inputGeneration == 0 || s.inputSettled() || s.life.phase.over()
 	gated := s.life.phase == phaseGated
-	task, maxBytes := s.config.Task, s.config.RolloutMaxBytes
+	task, maxBytes, launched := s.config.Task, s.config.RolloutMaxBytes, s.launched
 	s.mu.Unlock()
 	if id == "" || !settled {
 		return "", "", harness.ErrCopilotTurnIncomplete
@@ -380,14 +403,14 @@ func (s *server) observeCopilotTurn() (string, string, error) {
 	var completed bool
 	state, err := harness.ReadCopilotState(copilotHome, id, maxBytes)
 	if err == nil {
-		state.InterruptedTurn = s.interrupted
+		state.InterruptedTurn = copilotInterrupted(state, launched, maxBytes)
 		turn, completed, err = harness.EndedCopilotTurn(state, maxBytes)
 	}
-	if cannotBeSaved(err) && harness.CopilotTailIdle(copilotHome, id, maxBytes) {
-		if othersErr := copilotIdle(others, maxBytes); othersErr != nil {
+	if written, stuck := copilotStuck(id, err, maxBytes); stuck {
+		if othersErr := copilotIdle(others, launched, maxBytes); othersErr != nil {
 			return "", "", othersErr
 		}
-		if written, statErr := copilotJournalWritten(id); statErr == nil && s.endsUnsaved(err, written) {
+		if s.endsUnsaved(err, written) {
 			return id, "", nil
 		}
 	}
@@ -397,7 +420,7 @@ func (s *server) observeCopilotTurn() (string, string, error) {
 	if task != "" && !completed {
 		return "", "", harness.ErrCopilotTurnIncomplete
 	}
-	if err = copilotIdle(others, maxBytes); err != nil {
+	if err = copilotIdle(others, launched, maxBytes); err != nil {
 		return "", "", err
 	}
 	// Read after the rows, so a later row is never missed as quiet.
@@ -432,7 +455,7 @@ func (s *server) copilotWaiting() string {
 		return "Copilot's session journal to settle"
 	}
 	if errors.Is(err, errCopilotElsewhere) {
-		return "the Copilot session left running to finish its turn or command"
+		return "the Copilot session left running to finish its turn or command" + s.nameOf(copilotHome, err)
 	}
 	return turnWaiting(harness.NativeCopilot, !errors.Is(err, os.ErrNotExist))
 }
@@ -478,9 +501,9 @@ func (s *server) copilotDialog() string {
 func (s *server) copilotTurnless() bool {
 	id, others := s.copilotSessions()
 	s.mu.Lock()
-	maxBytes := s.config.RolloutMaxBytes
+	maxBytes, launched := s.config.RolloutMaxBytes, s.launched
 	s.mu.Unlock()
-	if copilotIdle(others, maxBytes) != nil {
+	if copilotIdle(others, launched, maxBytes) != nil {
 		return false
 	}
 	state, err := harness.ReadCopilotState(copilotHome, id, maxBytes)

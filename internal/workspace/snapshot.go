@@ -2,11 +2,14 @@ package workspace
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -93,8 +96,14 @@ type Snapshot struct {
 	root     string
 	git      gitRunner
 	scratch  string
-	tips     []byte
-	pack     []byte
+	// repo is the scratch repository that reads root's objects. objects is how many
+	// of them are saved.
+	repo    string
+	objects int64
+	// share is how long reading the history of a stopped visit may take.
+	share time.Duration
+	tips  []byte
+	pack  []byte
 	// contents are the files of one that was read from memory.
 	contents [][]byte
 	// made is a repository that only this snapshot uses.
@@ -118,6 +127,25 @@ func (s *Snapshot) Size() int64 {
 	}
 	return total
 }
+
+// Needs is how many bytes a restore writes: also the indexes that Git makes of the
+// pack and of the files, with a little for the rest of an empty repository.
+func (s *Snapshot) Needs() int64 {
+	total := s.Size() + emptyRepository + s.objects*packIndexRow
+	for _, f := range s.manifest.Files {
+		total += fileIndexRow + int64(len(f.Path))
+	}
+	return total
+}
+
+const (
+	emptyRepository = 8 << 10
+	// packIndexRow is an object's row in the index of a pack and in its reverse
+	// index, with the longest object name.
+	packIndexRow = 48
+	// fileIndexRow is a file's row in Git's index, without its path.
+	fileIndexRow = 84
+)
 
 // Metadata is the snapshot's committed revision.
 func (s *Snapshot) Metadata() Metadata { return s.manifest.metadata() }
@@ -152,9 +180,6 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 	if root, err = filepath.Abs(root); err != nil {
 		return nil, err
 	}
-	if info, err := sourceEntry(root, ".git"); err != nil || info == nil || !info.IsDir() {
-		return nil, ErrNotRepository
-	}
 	s := &Snapshot{root: root}
 	if s.scratch, err = privatefs.TempDir("", scratchPrefix+"capture-"); err != nil {
 		return nil, err
@@ -165,20 +190,17 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 		}
 	}()
 	s.git = gitRunner{home: s.scratch, limit: maxListing, excludes: take.excludes}
-	repo := filepath.Join(s.scratch, "repo")
-	if err = s.link(ctx, repo); err != nil {
-		return nil, err
-	}
-	run := func(a ...string) ([]byte, error) {
-		return s.git.run(ctx, s.scratch, append([]string{"--git-dir=" + filepath.Join(repo, ".git"), "--work-tree=" + root}, a...)...)
-	}
-	if err = s.readGit(ctx, run, repo, maxBytes); err != nil {
-		return nil, err
-	}
 	var omitted *Omissions
 	if take.Stopped {
 		omitted = &s.omitted
+		err = s.stoppedGit(ctx, maxBytes)
+	} else if err = s.link(ctx); err == nil {
+		err = s.readGit(ctx, maxBytes)
 	}
+	if err != nil {
+		return nil, err
+	}
+	run := func(a ...string) ([]byte, error) { return s.run(ctx, a...) }
 	if s.manifest.Files, err = selectWorkingFiles(run, root, take.Ignored, omitted); err != nil {
 		return nil, err
 	}
@@ -189,25 +211,145 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 	if s.listing, err = marshalManifest(s.manifest); err != nil {
 		return nil, err
 	}
-	files := s.Size()
-	if files > maxBytes {
-		return nil, fmt.Errorf("%w: the working files take %s of %s", ErrByteLimit, mebibytes(files), mebibytes(maxBytes))
-	}
-	if err = s.measurePack(ctx, repo, maxBytes-files); err != nil {
+	if take.Stopped {
+		s.leaveOutLargest(maxBytes)
+	} else if needs := s.Needs(); needs > maxBytes {
+		return nil, fmt.Errorf("%w: the working files take %s of %s", ErrByteLimit, mebibytes(needs), mebibytes(maxBytes))
+	} else if err = s.measurePack(ctx, maxBytes-needs); err != nil {
 		return nil, err
 	}
 	if s.listing, err = marshalManifest(s.manifest); err != nil {
 		return nil, err
 	}
-	if s.Size() > maxBytes {
-		return nil, fmt.Errorf("%w: it takes %s of %s", ErrByteLimit, mebibytes(s.Size()), mebibytes(maxBytes))
+	if needs := s.Needs(); needs > maxBytes {
+		return nil, fmt.Errorf("%w: it takes %s of %s", ErrByteLimit, mebibytes(needs), mebibytes(maxBytes))
 	}
 	return s, nil
 }
 
-// link makes repo a repository with root's references and index, which reads
-// Git's objects where they are.
-func (s *Snapshot) link(ctx context.Context, repo string) error {
+// leaveOutLargest leaves out and lists the largest files until the rest fits in
+// maxBytes. Files that really are on a volume of that size fit, so it only acts on
+// one that claims more than it holds, or when the limit is smaller than the volume.
+func (s *Snapshot) leaveOutLargest(maxBytes int64) {
+	over := s.Needs() - maxBytes
+	if over <= 0 {
+		return
+	}
+	bySize := slices.Clone(s.manifest.Files)
+	slices.SortStableFunc(bySize, func(a, b workingFile) int { return cmp.Compare(b.Size, a.Size) })
+	out := map[string]bool{}
+	for _, f := range bySize {
+		if over <= 0 {
+			break
+		}
+		over -= f.Size
+		out[f.Path] = true
+		s.omitted.first(f.Path, fmt.Sprintf("%s, %s", reasonTooLarge, mebibytes(f.Size)))
+	}
+	s.manifest.Files = slices.DeleteFunc(s.manifest.Files, func(f workingFile) bool { return out[f.Path] })
+}
+
+func (s *Snapshot) run(ctx context.Context, a ...string) ([]byte, error) {
+	return s.git.run(ctx, s.scratch,
+		append([]string{"--git-dir=" + filepath.Join(s.repo, ".git"), "--work-tree=" + s.root}, a...)...)
+}
+
+// stoppedGit reads and measures the history of a stopped visit's workspace. When
+// that can't be saved, or can't be checked in its share of the time, it is replaced
+// by one empty commit: losing it must not cost the files, and nobody can repair it
+// any more.
+func (s *Snapshot) stoppedGit(ctx context.Context, maxBytes int64) error {
+	if until, ok := ctx.Deadline(); ok && s.share == 0 {
+		// The rest is for the files and the chats.
+		s.share = time.Until(until) * 3 / 5
+	}
+	within, cancel := ctx, func() {}
+	if s.share > 0 {
+		within, cancel = context.WithTimeout(ctx, s.share)
+	}
+	defer cancel()
+	history := func() error {
+		s.manifest.Refs = nil
+		if err := s.readGit(within, maxBytes); err != nil {
+			return err
+		}
+		return s.measurePack(within, maxBytes-s.Needs())
+	}
+	err := s.link(within)
+	if err == nil {
+		err = history()
+	}
+	if err != nil && within.Err() == nil && refusesHistory(err) && !errors.Is(err, ErrByteLimit) && !errors.Is(err, ErrNotRepository) {
+		// The index can be all that is wrong, as in an unfinished merge.
+		_ = os.Remove(filepath.Join(s.repo, ".git", "index"))
+		if _, headErr := s.run(within, "read-tree", headRef); headErr == nil {
+			if err = history(); err == nil {
+				s.omitted.first(".git/index", reasonIndex)
+			}
+		}
+	}
+	if err == nil || ctx.Err() != nil || within.Err() == nil && !refusesHistory(err) {
+		return err
+	}
+	why := "it is damaged or of an unsupported kind"
+	switch {
+	case within.Err() != nil:
+		why = "checking it took too long"
+	case errors.Is(err, ErrByteLimit):
+		why = "it is too large"
+	case errors.Is(err, ErrNotRepository), errors.Is(err, ErrUnbornRepository):
+		why = "there is none"
+	}
+	s.omitted = Omissions{}
+	s.omitted.first(".git", reasonHistory+why)
+	if err = s.emptyGit(ctx); err != nil {
+		return err
+	}
+	if err = s.readGit(ctx, maxBytes); err != nil {
+		return err
+	}
+	return s.measurePack(ctx, maxBytes-s.Needs())
+}
+
+// refusesHistory reports an error of the repository itself, which a retry would find
+// again, rather than of this machine.
+func refusesHistory(err error) bool {
+	var exit *exec.ExitError
+	var start *exec.Error
+	switch {
+	case errors.As(err, &exit):
+		return exit.ExitCode() > 0 && !slices.ContainsFunc([]string{"No space left", "Input/output error", "Cannot allocate memory", "out of memory"},
+			func(cause string) bool { return strings.Contains(err.Error(), cause) })
+	case errors.As(err, &start), isMachineError(err):
+		return false
+	}
+	return true
+}
+
+// emptyGit makes the scratch repository one with an empty commit.
+func (s *Snapshot) emptyGit(ctx context.Context) error {
+	s.repo = filepath.Join(s.scratch, "empty")
+	s.manifest, s.pack, s.objects = stored{Version: storedVersion, Format: sha1Format}, nil, 0
+	if err := os.Mkdir(s.repo, 0o700); err != nil {
+		return err
+	}
+	for _, a := range [][]string{{"init", "--quiet", "--template=", "--object-format=" + sha1Format, "--initial-branch=main"},
+		{"commit", "--quiet", "--allow-empty", "--message", "Files saved by Sproozi without their Git history"}} {
+		if _, err := s.git.run(ctx, s.repo, a...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// link makes the scratch repository one with root's references and index, which
+// reads Git's objects where they are.
+func (s *Snapshot) link(ctx context.Context) error {
+	if info, err := sourceEntry(s.root, ".git"); err != nil || info == nil || !info.IsDir() {
+		return ErrNotRepository
+	}
+	s.repo = filepath.Join(s.scratch, "repo")
+	repo := s.repo
 	// Only this value of the source configuration is read, and no command runs
 	// with it.
 	if _, err := sourceEntry(s.root, ".git/config"); err != nil {
@@ -244,7 +386,8 @@ func (s *Snapshot) link(ctx context.Context, repo string) error {
 }
 
 // readGit reads and checks the references, the index and every object they need.
-func (s *Snapshot) readGit(ctx context.Context, run func(...string) ([]byte, error), repo string, maxBytes int64) error {
+func (s *Snapshot) readGit(ctx context.Context, maxBytes int64) error {
+	run := func(a ...string) ([]byte, error) { return s.run(ctx, a...) }
 	head, err := run("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return ErrUnbornRepository
@@ -274,27 +417,35 @@ func (s *Snapshot) readGit(ctx context.Context, run func(...string) ([]byte, err
 	}
 	slices.Sort(tips)
 	s.tips = []byte(strings.Join(slices.Compact(tips), "\n") + "\n")
-	return checkRepository(ctx, s.git, repo, *m, s.tips, maxBytes)
-}
-
-// checkRepository checks every object of a repository and the trees that are
-// written out of it.
-func checkRepository(ctx context.Context, g gitRunner, repo string, m stored, tips []byte, maxBytes int64) error {
-	if err := checkObjectSizes(ctx, g, repo, tips, maxBytes); err != nil {
-		return err
-	}
-	for _, tree := range []string{m.Head, m.Index} {
-		if err := checkTree(ctx, g, repo, tree); err != nil {
-			return err
-		}
-	}
-	_, err := g.run(ctx, repo, "fsck", "--full", "--strict", "--no-reflogs", "--no-dangling", "--no-progress")
+	s.objects, err = checkRepository(ctx, s.git, s.repo, *m, s.tips, maxBytes)
 	return err
 }
 
-// checkObjectSizes refuses an object that unpacks to more than maxBytes: a small
-// pack can hold one of any size.
-func checkObjectSizes(ctx context.Context, g gitRunner, repo string, tips []byte, maxBytes int64) error {
+// checkRepository checks every object of a repository and the trees that are
+// written out of it, and counts the objects.
+func checkRepository(ctx context.Context, g gitRunner, repo string, m stored, tips []byte, maxBytes int64) (int64, error) {
+	count, err := checkObjectSizes(ctx, g, repo, tips, maxBytes)
+	if err != nil {
+		return 0, err
+	}
+	for _, tree := range []string{m.Head, m.Index} {
+		if err := checkTree(ctx, g, repo, tree); err != nil {
+			return 0, err
+		}
+	}
+	_, err = g.run(ctx, repo, "fsck", "--full", "--strict", "--no-reflogs", "--no-dangling", "--no-progress")
+	return count, err
+}
+
+// maxUnpacked bounds what all of a history's objects unpack to, which Git reads
+// through to check them: a small pack can hold objects of any size. One file's
+// content may unpack to more than a saved session may hold. Git reads it in pieces,
+// and nothing here writes it out.
+const maxUnpacked = 128 << 30
+
+// checkObjectSizes counts the objects. It refuses more than maxUnpacked in all, and an
+// object other than a file's content, which Git holds in memory, of more than maxBytes.
+func checkObjectSizes(ctx context.Context, g gitRunner, repo string, tips []byte, maxBytes int64) (int64, error) {
 	names, sizes := io.Pipe()
 	listed := make(chan error, 1)
 	go func() {
@@ -302,59 +453,65 @@ func checkObjectSizes(ctx context.Context, g gitRunner, repo string, tips []byte
 		_ = sizes.CloseWithError(err)
 		listed <- err
 	}()
-	largest := &largestLine{}
-	err := g.stream(ctx, repo, names, largest, "cat-file", "--batch-check=%(objectsize)", "--buffer")
+	sum := &objectSizes{}
+	err := g.stream(ctx, repo, names, sum, "cat-file", "--batch-check=%(objecttype) %(objectsize)", "--buffer")
 	_ = names.Close()
 	if listErr := <-listed; listErr != nil {
-		return listErr
+		return 0, listErr
 	}
-	if err != nil {
-		return err
+	switch {
+	case err != nil:
+		return 0, err
+	case sum.failed:
+		return 0, errors.New("workspace: invalid Git object size")
+	case sum.total > maxUnpacked:
+		return 0, fmt.Errorf("%w: Git's objects unpack to %s", ErrByteLimit, mebibytes(sum.total))
+	case sum.held > maxBytes:
+		return 0, fmt.Errorf("%w: a Git object unpacks to %s", ErrByteLimit, mebibytes(sum.held))
 	}
-	if largest.failed {
-		return errors.New("workspace: invalid Git object size")
-	}
-	if largest.size > maxBytes {
-		return fmt.Errorf("%w: a Git object unpacks to %s", ErrByteLimit, mebibytes(largest.size))
-	}
-	return nil
+	return sum.count, nil
 }
 
-// largestLine is the largest of the numbers written to it, one a line.
-type largestLine struct {
-	size   int64
-	rest   []byte
-	failed bool
+// objectSizes adds up the objects written to it, each a line of its type and size.
+// held is the largest that Git holds in memory.
+type objectSizes struct {
+	count, total, held int64
+	rest               []byte
+	failed             bool
 }
 
-func (l *largestLine) Write(data []byte) (int, error) {
-	l.rest = append(l.rest, data...)
+func (o *objectSizes) Write(data []byte) (int, error) {
+	o.rest = append(o.rest, data...)
 	for {
-		line, after, whole := bytes.Cut(l.rest, []byte{'\n'})
+		line, after, whole := bytes.Cut(o.rest, []byte{'\n'})
 		if !whole {
-			l.rest = append(l.rest[:0], line...)
+			o.rest = append(o.rest[:0], line...)
 			return len(data), nil
 		}
-		n, err := strconv.ParseInt(string(line), 10, 64)
-		if err != nil || n < 0 {
-			l.failed = true
+		kind, size, _ := strings.Cut(string(line), " ")
+		n, err := strconv.ParseInt(size, 10, 64)
+		if err != nil || n < 0 || n > math.MaxInt64-o.total {
+			o.failed, n = true, 0
 		}
-		l.size, l.rest = max(l.size, n), after
+		o.count, o.total, o.rest = o.count+1, o.total+n, after
+		if kind != "blob" {
+			o.held = max(o.held, n)
+		}
 	}
 }
 
 // measurePack makes the pack once to learn its size, and keeps a small one.
-func (s *Snapshot) measurePack(ctx context.Context, repo string, maxBytes int64) error {
+func (s *Snapshot) measurePack(ctx context.Context, maxBytes int64) error {
 	kept := &boundedio.Buffer{Max: packMemory, Truncate: true}
-	size := &limitedWriter{to: kept, left: maxBytes}
-	err := s.packTo(ctx, repo, size)
+	size := &limitedWriter{to: kept, left: max(0, maxBytes)}
+	err := s.packTo(ctx, size)
 	if size.over {
 		return fmt.Errorf("%w: the Git history takes more than the %s that the working files leave", ErrByteLimit, mebibytes(maxBytes))
 	}
 	if err != nil {
 		return err
 	}
-	s.manifest.Pack = maxBytes - size.left
+	s.manifest.Pack = max(0, maxBytes) - size.left
 	if !kept.Exceeded() {
 		s.pack = kept.Bytes()
 	}
@@ -363,8 +520,8 @@ func (s *Snapshot) measurePack(ctx context.Context, repo string, maxBytes int64)
 
 // packTo writes every object that the references, HEAD and the index need. It
 // uses one thread, so it writes the same bytes again, and little memory.
-func (s *Snapshot) packTo(ctx context.Context, repo string, out io.Writer) error {
-	return s.git.stream(ctx, repo, bytes.NewReader(s.tips), out, "pack-objects", "--stdout", "--revs", "--quiet",
+func (s *Snapshot) packTo(ctx context.Context, out io.Writer) error {
+	return s.git.stream(ctx, s.repo, bytes.NewReader(s.tips), out, "pack-objects", "--stdout", "--revs", "--quiet",
 		"--threads=1", "--delta-base-offset")
 }
 
@@ -399,7 +556,7 @@ func (s *Snapshot) writePack(ctx context.Context, sink Sink) error {
 	pack, out := io.Pipe()
 	made := make(chan error, 1)
 	go func() {
-		err := s.packTo(ctx, filepath.Join(s.scratch, "repo"), out)
+		err := s.packTo(ctx, out)
 		_ = out.CloseWithError(err)
 		made <- err
 	}()

@@ -32,6 +32,9 @@ const (
 	reasonAlias       = "a name that differs only in case from another path"
 	reasonSelection   = "a selected ignored file that is no longer an ignored regular file"
 	reasonExclude     = "longer than 1 MiB"
+	reasonTooLarge    = "too large for the space a saved session has"
+	reasonIndex       = "what was staged, as in an unfinished merge; the files are saved as they are"
+	reasonHistory     = "Git's history can't be saved, only the files: "
 )
 
 // Omission is one working-tree entry a stop's capture left out, and why.
@@ -71,15 +74,24 @@ func (o *Omissions) leaveOut(err error) error {
 	}
 	o.Count++
 	if len(o.Listed) < maxOmittedListed {
-		p := r.path
-		if len(p) > maxOmittedPathBytes {
-			p = p[:maxOmittedPathBytes-len(omittedPathCut)] + omittedPathCut
-		}
-		// A run of invalid bytes becomes one "?", so the path stays within
-		// its bound and is never empty.
-		o.Listed = append(o.Listed, Omission{Path: strings.ToValidUTF8(p, "?"), Reason: r.reason})
+		o.Listed = append(o.Listed, omission(r.path, r.reason))
 	}
 	return nil
+}
+
+// first records an entry ahead of the others, so that it is always listed.
+func (o *Omissions) first(path, reason string) {
+	o.Count++
+	o.Listed = append([]Omission{omission(path, reason)}, o.Listed[:min(len(o.Listed), maxOmittedListed-1)]...)
+}
+
+func omission(p, reason string) Omission {
+	if len(p) > maxOmittedPathBytes {
+		p = p[:maxOmittedPathBytes-len(omittedPathCut)] + omittedPathCut
+	}
+	// A run of invalid bytes becomes one "?", so the path stays within its bound and
+	// is never empty.
+	return Omission{Path: strings.ToValidUTF8(p, "?"), Reason: reason}
 }
 
 // validOmissions checks a manifest's list against the bounds capture keeps.

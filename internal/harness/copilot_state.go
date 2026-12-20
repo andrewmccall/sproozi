@@ -51,9 +51,8 @@ func captureCopilotState(home, threadID string, unended UnendedTurn, maxBytes in
 		return CopilotState{}, err
 	}
 	state := CopilotState{ThreadID: threadID, Events: stoppedJournal(data)}
-	o, err := readCopilotJournal(state, maxBytes)
-	if err == nil && !o.ended() && unended.accepts(o.begun) {
-		state.InterruptedTurn = o.begun
+	if turn := state.Unended(maxBytes); unended.accepts(turn) {
+		state.InterruptedTurn = turn
 	}
 	if _, _, err = EndedCopilotTurn(state, maxBytes); err != nil {
 		return CopilotState{}, refusedState(err)
@@ -69,6 +68,15 @@ func captureCopilot(home, _, threadID string, unended UnendedTurn, maxBytes int6
 
 // Interrupted is the turn a deadline stopped before Copilot recorded its end.
 func (s CopilotState) Interrupted() string { return s.InterruptedTurn }
+
+// Unended is the event that began the final turn when the journal doesn't show
+// its end.
+func (s CopilotState) Unended(maxBytes int64) string {
+	if o, err := readCopilotJournal(s, maxBytes); err == nil && !o.ended() {
+		return o.begun
+	}
+	return ""
+}
 
 // Kind is NativeCopilot.
 func (s CopilotState) Kind() NativeKind { return NativeCopilot }
@@ -193,8 +201,11 @@ func (s CopilotState) interrupts(o *copilotObserver) bool {
 // readCopilotJournal validates the journal's events and follows its turns.
 func readCopilotJournal(state CopilotState, maxBytes int64) (*copilotObserver, error) {
 	if !copilotSessionID.MatchString(state.ThreadID) || maxBytes <= 0 || len(state.Events) == 0 ||
-		int64(len(state.Events)) > maxBytes || !bytes.HasSuffix(state.Events, []byte{'\n'}) {
+		int64(len(state.Events)) > maxBytes {
 		return nil, errors.New("invalid or oversized Copilot checkpoint")
+	}
+	if cutRow(state.Events) {
+		return nil, ErrRowCut
 	}
 	o := newCopilotObserver()
 	for line := range bytes.SplitSeq(state.Events, []byte{'\n'}) {
@@ -211,9 +222,9 @@ func readCopilotJournal(state CopilotState, maxBytes int64) (*copilotObserver, e
 
 // CopilotIdle reports that nothing runs in a session: no turn, tool or "!"
 // command. It may have no prompt yet.
-func CopilotIdle(state CopilotState, maxBytes int64) bool {
+func CopilotIdle(state CopilotState, maxBytes int64) (bool, error) {
 	o, err := readCopilotJournal(state, maxBytes)
-	return err == nil && o.idle()
+	return err == nil && o.idle(), err
 }
 
 // CopilotTailIdle is CopilotIdle for a journal that can't be read whole, as it

@@ -20,6 +20,9 @@ type ConversationState interface {
 	// Interrupted is the final turn when the execution's deadline stopped it
 	// before it ended, and empty otherwise. Such a turn is never completed.
 	Interrupted() string
+	// Unended is the final turn when no row records its end, and empty when
+	// one does or there was none.
+	Unended(maxBytes int64) string
 	// FinalText is the conversation's last answer, untrusted workload
 	// output; empty when the harness recorded none. It validates the state
 	// as FinalTurn does first, and returns that error for a state with

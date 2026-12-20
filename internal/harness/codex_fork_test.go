@@ -254,9 +254,9 @@ func TestCodexLastTurn(t *testing.T) {
 	} {
 		home := testutil.PrivateDir(t)
 		writeRollout(t, home, codexForkPath(codexForkThread), codexForkOf(codexForkThread, nativeThread, 1, tc.rows))
-		_, running, _, err := CodexLastTurn(home, CodexRollout{Path: codexForkPath(codexForkThread)}, 1<<20)
-		if err != nil || running != tc.running {
-			t.Errorf("%s: %v, %v", name, running, err)
+		turn, err := CodexLastTurn(home, CodexRollout{Path: codexForkPath(codexForkThread)}, 1<<20)
+		if err != nil || turn.Running != tc.running {
+			t.Errorf("%s: %+v, %v", name, turn, err)
 		}
 	}
 }

@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 )
@@ -43,7 +45,9 @@ const (
 // reason can be the agent's own text.
 type LeftOutFile struct {
 	// Chat is the conversation's ID, when the path has one.
-	Chat   string `json:"chat,omitempty"`
+	Chat string `json:"chat,omitempty"`
+	// Title is how the conversation began: its first prompt, cut short.
+	Title  string `json:"title,omitempty"`
 	Path   string `json:"path"`
 	Bytes  int64  `json:"bytes"`
 	Reason string `json:"reason"`
@@ -58,6 +62,11 @@ type LeftOut struct {
 
 const maxLeftOut = 20
 
+// Names reports whether l lists the file at path.
+func (l *LeftOut) Names(path string) bool {
+	return l != nil && slices.ContainsFunc(l.Listed, func(f LeftOutFile) bool { return f.Path == path })
+}
+
 // unopened describes the conversation thread, which was open and can't be opened.
 func unopened(thread string, files []chatFile, left *LeftOut) *LeftOutFile {
 	for _, f := range left.Listed {
@@ -70,10 +79,24 @@ func unopened(thread string, files []chatFile, left *LeftOut) *LeftOutFile {
 	for _, f := range files {
 		if f.chat == thread && f.row() && !f.written.Before(newest) {
 			newest = f.written
-			kept.Path, kept.Bytes, kept.Reason = printable(f.path, 200), f.size, leftDamaged
+			kept.Path, kept.Bytes, kept.Reason = harness.Printable(f.path, 200), f.size, leftDamaged
 		}
 	}
 	return &kept
+}
+
+// nameIn reads the title of the conversation that l belongs to.
+func (l *LeftOutFile) nameIn(home *os.Root, chats harness.Chats) {
+	if l.Chat == "" || path.Ext(l.Path) != ".jsonl" {
+		return
+	}
+	if info, err := home.Lstat(l.Path); err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	if file, err := home.Open(l.Path); err == nil {
+		l.Title = chats.Title(file)
+		_ = file.Close()
+	}
 }
 
 // row reports a file that holds a conversation's rows, not one beside it.
@@ -84,7 +107,7 @@ func (f chatFile) row() bool {
 func (l *LeftOut) add(f chatFile, reason string) {
 	l.Count++
 	if len(l.Listed) < maxLeftOut {
-		l.Listed = append(l.Listed, LeftOutFile{Chat: f.chat, Path: printable(f.path, 200), Bytes: f.size, Reason: reason})
+		l.Listed = append(l.Listed, LeftOutFile{Chat: f.chat, Path: harness.Printable(f.path, 200), Bytes: f.size, Reason: reason})
 	}
 }
 
@@ -282,6 +305,9 @@ func choose(files []chatFile, chats harness.Chats, open string, room int64, left
 			whole := chatFile{chat: chat, path: byChat[chat][0].path}
 			for _, f := range byChat[chat] {
 				whole.size += f.size
+				if f.row() {
+					whole.path = f.path
+				}
 			}
 			if !taken[chat] {
 				left.add(whole, reason)
@@ -325,4 +351,14 @@ func firstRow(f chatFile) []byte {
 		return nil
 	}
 	return row
+}
+
+// portable replaces the characters that a saved chat file's name can't have.
+func portable(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\\' || r == utf8.RuneError || !unicode.IsGraphic(r) {
+			return '_'
+		}
+		return r
+	}, name)
 }

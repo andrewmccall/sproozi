@@ -1199,7 +1199,7 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	if err != nil {
 		return err
 	}
-	saved, err := p.engine.CaptureCheckpoint(ctx, *r.Helper, visit, p.config.MaxCheckpointBytes)
+	saved, err := p.engine.CaptureCheckpoint(ctx, *r.Helper, visit.SavedBy(session.SaveBy(r.Launch.Deadline, r.Launch.Task)), p.config.MaxCheckpointBytes)
 	if err != nil {
 		return err
 	}

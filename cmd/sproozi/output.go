@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -196,7 +197,7 @@ func statusText(action string, s home.Status, detached bool) string {
 		}
 		return damagedText(id, s.Phase, s.Problem, s.Next) + remoteUnknownText(short, s.RemoteUnknown)
 	}
-	left := omittedText(s.Omitted)
+	left := omittedText(s.Omitted) + chatsText(s.CheckpointInfo)
 	switch action {
 	case cmdStop:
 		return stoppedText(s, savedText(s.Exit, s.CheckpointInfo)+left)
@@ -256,6 +257,8 @@ func statusText(action string, s home.Status, detached bool) string {
 func savedText(e *session.Exit, c *checkpoint.Metadata) string {
 	switch {
 	case e == nil:
+	case e.Lost == session.LostConversation && c != nil && c.Unopened != nil:
+		// chatsText says which, and where it is.
 	case e.Lost == session.LostConversation:
 		return "\nLost       its conversation since the last save: it could not be found, read or saved. Its files are saved"
 	case e.Lost == session.LostAll:
@@ -265,6 +268,56 @@ func savedText(e *session.Exit, c *checkpoint.Metadata) string {
 			"its files and conversation are saved"
 	}
 	return ""
+}
+
+// chatsText names the chat that was open and can't be opened again, and the chats
+// that could not be saved. What a chat is called is the agent's text.
+func chatsText(c *checkpoint.Metadata) string {
+	if c == nil {
+		return ""
+	}
+	var text strings.Builder
+	name := func(f checkpoint.LeftOutFile) string {
+		called := cmp.Or(f.Title, f.Chat, f.Path)
+		return strconv.Quote(harness.Printable(called, 100))
+	}
+	if f := c.Unopened; f != nil {
+		fmt.Fprintf(&text, "\nNew chat   resume opens a new chat, as the one that was open, %s, can't be opened again: %s",
+			name(*f), printable(f.Reason))
+		if f.Path != "" && !c.LeftOut.Names(f.Path) {
+			fmt.Fprintf(&text, "\n           Its file is kept as it is, below the agent's home: %s",
+				strconv.Quote(harness.Printable(f.Path, 200)))
+		}
+	}
+	if c.LeftOut == nil || c.LeftOut.Count == 0 {
+		return text.String()
+	}
+	files := "files"
+	if c.LeftOut.Count == 1 {
+		files = "file"
+	}
+	fmt.Fprintf(&text, "\nNot saved  %d chat %s, which resume does not restore", c.LeftOut.Count, files)
+	for _, f := range c.LeftOut.Listed {
+		fmt.Fprintf(&text, "\n           %s (%s): %s", name(f), sizeText(f.Bytes), printable(f.Reason))
+		if f.Path != "" && path.Ext(f.Path) != ".jsonl" {
+			fmt.Fprintf(&text, " (%s)", strconv.Quote(harness.Printable(f.Path, 200)))
+		}
+	}
+	if more := c.LeftOut.Count - len(c.LeftOut.Listed); more > 0 {
+		fmt.Fprintf(&text, "\n           and %d more", more)
+	}
+	return text.String()
+}
+
+// sizeText is a size for people.
+func sizeText(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	}
+	return fmt.Sprintf("%d KiB", (n+1023)>>10)
 }
 
 // exitOutput indents the last lines an exited agent printed.
@@ -379,7 +432,7 @@ func (q *options) printView(cluster string, v work.View) error {
 	if v.Problem != "" {
 		text += "\nProblem    " + v.Problem
 	}
-	text += savedText(v.Exit, v.CheckpointInfo)
+	text += savedText(v.Exit, v.CheckpointInfo) + chatsText(v.CheckpointInfo)
 	if v.Exit.Failed() && !v.Exit.Stopped() {
 		text += fmt.Sprintf("\nExited     code %d%s", v.Exit.Code, exitOutput(v.Exit))
 	} else if v.Exit != nil && v.Exit.Deadline {

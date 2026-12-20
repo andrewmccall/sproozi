@@ -98,16 +98,19 @@ func TestTheListOfWhatWasLeftOutIsBounded(t *testing.T) {
 	}
 }
 
-// A link in the index fails a stopped visit's snapshot too: it is Git's history
-// rather than an entry that can be left out.
-func TestALinkInTheIndexIsNotLeftOut(t *testing.T) {
+// A link in the index costs only what was staged.
+func TestALinkInTheIndexIsLeftOut(t *testing.T) {
 	root := newFixture(t)
 	if err := os.Symlink("note.txt", filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
 	fixtureGit(t, root, "add", "link")
-	if _, err := Prepare(t.Context(), root, Selection{Stopped: true}, testLimit); err == nil {
-		t.Fatal("accepted a link in the index")
+	s := prepared(t, root, Selection{Stopped: true})
+	if got := s.Omitted().Listed; len(got) != 2 || got[0].Path != ".git/index" || got[1].Path != "link" {
+		t.Errorf("left out %+v", got)
+	}
+	if s.Metadata().Revision != strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD")) {
+		t.Error("the commits were lost")
 	}
 }
 

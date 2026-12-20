@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strconv"
 
+	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/workspace"
+	"time"
 )
 
 // Metadata describes a saved session, never a placement's stop or usage receipt.
@@ -29,7 +32,14 @@ type Metadata struct {
 	Bytes     int                `json:"bytes"`
 	Unpacked  int64              `json:"unpacked,omitempty"`
 	Workspace workspace.Metadata `json:"workspace"`
+	// Unopened is the conversation that was open and can't be opened again, and
+	// LeftOut are the chat files that could not be saved.
+	Unopened *LeftOutFile `json:"unopened,omitempty"`
+	LeftOut  *LeftOut     `json:"leftOut,omitempty"`
 }
+
+// Equal reports the same description of the same bytes.
+func (m Metadata) Equal(other Metadata) bool { return reflect.DeepEqual(m, other) }
 
 // Acknowledgement is how the helper answers that it restored a saved session.
 type Acknowledgement struct {
@@ -50,6 +60,8 @@ type Selection struct {
 	IncludeIgnored []string
 	// Skip names chat files that an earlier try could not read to the end.
 	Skip []string
+	// within is the helper's time limit when it is shorter than usual.
+	within time.Duration
 }
 
 // Capture saves a visit's workspace and every conversation of its agent's home to
@@ -278,6 +290,18 @@ const (
 	legacyCapture = "capture-stopped"
 )
 
+// SavedBy is s for a helper that ends at d: what it can't check before then must
+// not cost the rest.
+func (s Selection) SavedBy(d deadline.Deadline) Selection {
+	if left, ok := d.Remaining(time.Now()); ok && left > 0 && left < helperTimeout {
+		s.within = left
+	}
+	return s
+}
+
+// helperTimeout is how long the helper's operations may take by default.
+const helperTimeout = 10 * time.Minute
+
 func (s Selection) args(command string, maxBytes int64) []string {
 	args := []string{command, "--harness", string(s.Harness), "--home", s.Home, "--workspace", s.Workspace,
 		"--max-bytes", strconv.FormatInt(maxBytes, 10)}
@@ -286,6 +310,9 @@ func (s Selection) args(command string, maxBytes int64) []string {
 	}
 	if s.Proven && command == CaptureCommand {
 		args = append(args, "--proven")
+	}
+	if s.within > 0 && command == CaptureCommand {
+		args = append(args, "--timeout", s.within.Round(time.Second).String())
 	}
 	for _, name := range s.IncludeIgnored {
 		args = append(args, "--include-ignored", name)

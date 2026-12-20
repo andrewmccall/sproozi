@@ -207,7 +207,7 @@ func conversationsWithoutTheFile(t *testing.T, v *codexVendor, store string) (te
 	expectPairing(t, switchOn(t, visit.s))
 	visit.submit(t, "TERMINAL_ONE")
 	visit.awaitTurns(t, "completed")
-	first, _, err := readCodexJournal(visit.home, "", 8<<20, time.Time{})
+	first, _, err := readCodexJournal(visit.home, "", 8<<20, launch{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestStockCodexSuppliesChangedInstructions(t *testing.T) {
 // its request without the conversation and its identifiers.
 func codexSettingsSeen(t *testing.T, visit stockVisit, request string) string {
 	t.Helper()
-	state, _, err := readCodexJournal(visit.home, "", 8<<20, time.Time{})
+	state, _, err := readCodexJournal(visit.home, "", 8<<20, launch{})
 	if err != nil {
 		t.Fatal(err)
 	}

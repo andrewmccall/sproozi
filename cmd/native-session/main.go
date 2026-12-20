@@ -78,10 +78,6 @@ type server struct {
 	// threadID is the conversation the visit resumed, and once a graceful
 	// stop ended the harness, the one it kept.
 	threadID string
-	// interrupted is the final turn of the resumed conversation when an earlier
-	// visit's deadline cut it short. Its journal records no end of it, and
-	// nothing can be running it.
-	interrupted string
 	// named is the conversation a status reply named for a gated stop. The
 	// placement binds it, so the stop keeps that one or none is kept at all.
 	named string
@@ -106,8 +102,8 @@ type server struct {
 	// serialises switching it.
 	remote       remoteControl
 	remoteAction sync.Mutex
-	// launchedAt is when the harness was started.
-	launchedAt time.Time
+	// launched is when the harness was started, and what it found.
+	launched launch
 }
 
 // quiesceReplyGrace bounds how long a stopped quiesce waits for its client
@@ -470,7 +466,6 @@ func (s *server) activate() response {
 		thread = uuid.NewString()
 		s.launchID = thread
 	}
-	s.interrupted = interruptedTurn(adapter, s.config, s.threadID)
 	args, env, err := prepareLaunch(adapter, s.config, thread, env, login)
 	if err != nil {
 		login.stop()
@@ -491,7 +486,7 @@ func (s *server) activate() response {
 			return r
 		}
 	}
-	s.launchedAt = time.Now()
+	s.launched = newLaunch(*adapter.home, s.config.Harness)
 	n, err := startTerminal(terminalLaunch(adapter.executable, args, env, login))
 	if err != nil {
 		s.companion.stop()
@@ -526,20 +521,6 @@ func prepareLaunch(adapter nativeAdapter, c config, thread string, env []string,
 	}
 	login.settled()
 	return args, env, nil
-}
-
-// interruptedTurn is the final turn of the restored conversation thread when it
-// has no end. It is read before the harness starts, so no turn can be running.
-func interruptedTurn(adapter nativeAdapter, c config, thread string) string {
-	h, err := harness.Managed(c.Harness)
-	if err != nil || thread == "" {
-		return ""
-	}
-	state, err := h.CaptureState(*adapter.home, workspace, thread, harness.AnyTurn, c.RolloutMaxBytes)
-	if err != nil {
-		return ""
-	}
-	return state.Interrupted()
 }
 
 // terminalLaunch is the harness's terminal. Every kill its supervisor sends
@@ -625,12 +606,13 @@ func (s *server) status() response {
 			r.Waiting = s.waitingFor()
 		}
 	}
-	if id == "" && p == phaseActive {
-		r.Turnless = true
-	}
 	adapter, err := adapterFor(kind)
 	if err == nil && adapter.completion != nil {
 		r.Completion = adapter.completion(s)
+	}
+	if id == "" && p == phaseActive {
+		r.Completion = cmp.Or(r.Completion, &harness.NativeCompletion{})
+		r.Completion.Observation = harness.NativeSavesAlways
 	}
 	if err == nil && adapter.dialog != nil && p == phaseActive && !s.forTask() {
 		r.Waiting = adapter.dialog(s)
@@ -730,7 +712,7 @@ func (s *server) quiesce() response {
 		// The harness state must still show the turn the stop observed.
 		again, turnAgain, observeErr := s.observeNativeTurn()
 		switch {
-		case errors.Is(observeErr, errJournalRowIncomplete):
+		case errors.Is(observeErr, harness.ErrRowCut):
 			// Capture, after the placement fences the container, leaves
 			// the unfinished row out (ADR 0061).
 			err = errors.New("the forced stop left a native journal row unfinished; " +
