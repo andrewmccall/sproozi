@@ -414,7 +414,7 @@ func (s *Service) admitPull(ctx context.Context, source WorkSource, id string) e
 	}
 	s.reclaim()
 	if problem := s.catalogProblem(size); problem != "" {
-		return rejectedError(problem + unchanged)
+		return rejectedError(problem + s.heldNote() + unchanged)
 	}
 	return nil
 }

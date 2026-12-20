@@ -41,6 +41,9 @@ type ServiceStatus struct {
 	// Proxy is the running service's outgoing proxy, by scheme, host and
 	// port only, from the environment of the command that started it.
 	Proxy string `json:"proxy,omitempty"`
+	// CleanupHeld names the files that keep the running service from deleting
+	// what no session needs, and why.
+	CleanupHeld string `json:"cleanupHeld,omitempty"`
 	// sessions is the running service's session listing.
 	sessions []home.Status
 }
@@ -67,7 +70,7 @@ func ServiceState(ctx context.Context, l Layout, c home.Config) ServiceStatus {
 	}
 	status.Running = true
 	status.PID = cmp.Or(response.PID, readPID(l))
-	status.Proxy = response.OutgoingProxy
+	status.Proxy, status.CleanupHeld = response.OutgoingProxy, response.CleanupHeld
 	status.RestartPending = PendingRestart(l)
 	status.sessions = response.Sessions
 	for _, s := range response.Sessions {

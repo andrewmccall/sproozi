@@ -167,6 +167,9 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 		return r
 	}
 	service := ServiceState(ctx, l, config)
+	if service.CleanupHeld != "" {
+		r.add("storage", cleanupHeld(service.CleanupHeld), "")
+	}
 	if err = service.notReady(); err != nil {
 		r.add("service", err, "")
 		return r
@@ -199,6 +202,14 @@ func Doctor(ctx context.Context, l Layout, checkProvider bool) (r Report) {
 		r.add("path", err, fmt.Sprintf("%s worker verified gateway TLS at %s and %d forbidden paths were denied", h.Harness, report.Gateway, denied))
 	}
 	return r
+}
+
+// cleanupHeld says that sessions kept on this machine use more and more of
+// local.retainedBytes, and which file to fix.
+func cleanupHeld(reason string) error {
+	return fail("storage", errors.New("files that no session needs are kept, because what needs them is unknown: "+reason),
+		"restore that file from a backup; or, if you no longer need its session, remove it with sproozi rm, "+
+			"or delete the file if rm can't read it")
 }
 
 // checkConfiguredImage fails when the configuration, which sessions follow,

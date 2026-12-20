@@ -44,6 +44,11 @@ type Service struct {
 	sessions    session.JournalLocks
 	retentionMu sync.Mutex
 	storageMu   sync.Mutex
+	// intact is the size of the catalogue checkpoints a clean-up has found
+	// undamaged, by digest; storageMu guards it.
+	intact map[string]int64
+	// heldBy is what kept the last clean-up from deleting (held).
+	heldBy      atomic.Pointer[string]
 	closed      bool
 	config      Config
 	duration    time.Duration
@@ -192,7 +197,7 @@ func (s *Service) createExecution(first session.Launch, owner string, input func
 		problem = s.catalogProblem(0)
 	}
 	if problem != "" {
-		return session.Record{}, rejectedError(problem)
+		return session.Record{}, rejectedError(problem + s.heldNote())
 	}
 	data, err := input()
 	if err != nil {
@@ -201,7 +206,7 @@ func (s *Service) createExecution(first session.Launch, owner string, input func
 	if p, ok := s.placement(first.Placement).(roomKeeper); ok {
 		var refused *session.StartRefused
 		if err = p.RoomFor(int64(len(data))); errors.As(err, &refused) {
-			return session.Record{}, rejectedError("home: " + refused.Reason)
+			return session.Record{}, rejectedError("home: " + refused.Reason + s.heldNote())
 		} else if err != nil {
 			return session.Record{}, err
 		}

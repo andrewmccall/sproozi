@@ -52,7 +52,7 @@ func init() {
 	if socket == "" {
 		return
 	}
-	reply := home.Response{PID: os.Getpid(), Error: os.Getenv(fakeServiceError)}
+	reply := home.Response{PID: os.Getpid(), Error: os.Getenv(fakeServiceError), CleanupHeld: os.Getenv(fakeServiceError)}
 	if root := os.Getenv(fakeEarlierService); root != "" {
 		reply = home.Response{}
 		if privatefs.Replace(root, "service.pid", []byte(strconv.Itoa(os.Getpid())+"\n")) != nil {
@@ -197,6 +197,9 @@ func TestServiceThatCannotListItsSessionsSaysWhyAndStops(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), cause) || !status.Running || status.PID <= 0 {
 			t.Fatalf("start: %+v %v", status, err)
 		}
+	}
+	if status := ServiceState(t.Context(), l, c); status.CleanupHeld != cause {
+		t.Fatalf("clean-up is held by %q", status.CleanupHeld)
 	}
 	if _, err := RestartIdle(t.Context(), l, c, executable); err == nil || !strings.Contains(err.Error(), cause) {
 		t.Fatalf("restart: %v", err)

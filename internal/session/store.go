@@ -57,8 +57,11 @@ type Coordinator struct {
 	// written, by execution ID, which its journal may not name yet. It is
 	// forgotten when the operation releases the execution's lock, after it
 	// has saved the journal that names the content, or failed to.
-	fresh    map[string][]string
-	freshMu  sync.Mutex
+	fresh   map[string][]string
+	freshMu sync.Mutex
+	// checked is the size of the content a clean-up has found intact, by path;
+	// content guards it.
+	checked  map[string]int64
 	graceful lifecycle.Control
 	closed   bool
 	// now reads the clock for original-deadline checks.

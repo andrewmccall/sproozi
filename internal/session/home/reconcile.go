@@ -81,7 +81,7 @@ func (s *Service) releaseOrphans(ctx context.Context, r localSession) error {
 		if !session.Removable(execution) {
 			continue
 		}
-		if err = s.coordinator.Remove([]string{id}, s.catalogTexts); err != nil {
+		if err = s.coordinator.RemoveJournals([]string{id}, func() error { return nil }); err != nil {
 			errs = append(errs, err)
 		}
 	}

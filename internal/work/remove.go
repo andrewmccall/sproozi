@@ -220,14 +220,17 @@ func (o *Owner) releaseUnrecorded(ctx context.Context, r record) ([]string, erro
 func (o *Owner) finishRemoval(id string, executions []string) error {
 	o.forgetUnproven(id)
 	if len(executions) > 0 {
+		var held *session.HeldError
 		// The only coordinator content a catalogue record names is the
 		// checkpoint of the session its workspaceFrom starts from, which that
 		// session's journals name too; checkNoDependants keeps that session
 		// until the dependant has started. So no record adds references.
-		err := o.config.Coordinator.Remove(executions, func() ([]string, error) { return nil, nil })
+		err := o.config.Coordinator.Remove(executions)
 		switch {
 		case errors.Is(err, session.ErrNotRemovable):
 			return &profile.Rejection{Code: profile.CodeConflict}
+		case errors.As(err, &held):
+			o.logf("Kept what removed work session %s no longer needs, because a journal can't be used: %v", id, err)
 		case err != nil:
 			o.logf("Could not remove work session %s: %v", id, err)
 			return err

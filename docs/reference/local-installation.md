@@ -42,6 +42,18 @@ symbolic link, and never repair them.
 The Unix control socket path, `state/control.sock`, must be at most 103 bytes.
 Setup fails early with a `root` error when a long `--root` would exceed that.
 
+### Held clean-up
+
+The service deletes checkpoints that no session needs any more. If it can't read a
+session's entry, an execution's journal or a checkpoint that a session needs, it
+can't tell which those are, so it deletes none. Stopping and resuming then uses more
+of `local.retainedBytes` each time. `sproozi doctor` fails with a `storage` check
+that names the file, and `sproozi service status` prints `Clean-up held:`.
+
+Restore the file from a backup. If you no longer need its session, remove it with
+`sproozi rm`, or delete the file if `rm` can't read it. Clean-up goes on within five
+minutes.
+
 ### Refused placement records
 
 The service checks each Docker placement record in `state/docker*/` every time

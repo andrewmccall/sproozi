@@ -82,6 +82,9 @@ type Response struct {
 	// process that owns the state directory's stores serves this socket, so
 	// "sproozi service stop" signals the process that answered.
 	PID int `json:"pid,omitempty"`
+	// CleanupHeld names, on a session listing, the files that keep the service
+	// from deleting what no session needs, and why.
+	CleanupHeld string `json:"cleanupHeld,omitempty"`
 	// UnknownSession says Error reports that home retains no such session.
 	UnknownSession bool `json:"unknownSession,omitempty"`
 	// Rejected says Error reports a request home refused before recording
@@ -391,7 +394,7 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 	}
 	response := Response{Sessions: sessions}
 	if q.Action == ActionSessions {
-		response.OutgoingProxy, response.PID = s.proxy, os.Getpid()
+		response.OutgoingProxy, response.PID, response.CleanupHeld = s.proxy, os.Getpid(), s.held()
 	}
 	if status.ID != "" {
 		response.Status = &status

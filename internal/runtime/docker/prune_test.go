@@ -210,3 +210,33 @@ func TestPruneKeepsWhatItCannotJudge(t *testing.T) {
 		t.Fatalf("containers not removed: prune left %v: %v", visitNames(t, p2.dir), err)
 	}
 }
+
+// What can't be deleted stays with its record and is named, and everything else
+// goes.
+func TestAnUndeletableFileStopsNoOtherFromGoing(t *testing.T) {
+	t.Parallel()
+	dir := testutil.PrivateDir(t)
+	p, _, _, l, i := activeFixture(t, dir)
+	if _, err := p.Stop(t.Context(), l, i); err != nil {
+		t.Fatal(err)
+	}
+	odd := []string{strings.Repeat("0", 64) + ".input", operationKey(l) + ".input"}
+	if err := os.Remove(filepath.Join(dir, odd[1])); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range odd {
+		if err := testutil.MkdirAll(filepath.Join(dir, name, "full"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := p.Prune(closedTo(true, nil))
+	for _, name := range odd {
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("%s isn't named: %v", name, err)
+		}
+	}
+	want := slices.Sorted(slices.Values(append(odd, operationKey(l)+recordSuffix)))
+	if left := visitNames(t, dir); !slices.Equal(left, want) {
+		t.Fatalf("left %v, want %v", left, want)
+	}
+}

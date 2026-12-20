@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/session"
 )
@@ -94,13 +93,11 @@ func (s *Service) Remove(ctx context.Context, id string) (Status, error) {
 			return Status{}, problem(id, derive(c, &record, s.coordinator.PastDeadline))
 		}
 	}
-	err = s.coordinator.Remove(executions, func() ([]string, error) {
-		if catalogued {
-			if err := s.removeCatalog(id); err != nil {
-				return nil, err
-			}
+	err = s.coordinator.RemoveJournals(executions, func() error {
+		if !catalogued {
+			return nil
 		}
-		return s.catalogTexts()
+		return s.removeCatalog(id)
 	})
 	if errors.Is(err, session.ErrNotRemovable) {
 		return Status{}, rejectedError(fmt.Sprintf("home: session %s changed while being removed; "+
@@ -174,28 +171,4 @@ func (s *Service) removeCatalog(id string) error {
 		return err
 	}
 	return nil
-}
-
-// catalogTexts returns every remaining catalogue entry's text, which names the
-// checkpoints those sessions still use.
-func (s *Service) catalogTexts() ([]string, error) {
-	dir, err := s.catalogDir()
-	if err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var texts []string
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".json") {
-			data, err := readPrivate(filepath.Join(dir, entry.Name()), 1<<20)
-			if err != nil {
-				return nil, err
-			}
-			texts = append(texts, string(data))
-		}
-	}
-	return texts, nil
 }

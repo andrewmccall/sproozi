@@ -107,8 +107,19 @@ damaged.
 
 Home keeps two more copies of each checkpoint, in its catalogue and its execution
 journal, under the same limit. They follow the same rule: a stopped session needs
-only the checkpoint of its last stop, or the workspace it starts again from. If a
-checkpoint that a session needs is missing, home deletes none.
+only the checkpoint of its last stop, or the workspace it starts again from.
+
+What a file that can't be used would have named is unknown. So home deletes no
+checkpoint or workspace at all, not even in `sproozi rm`, while any of these is
+missing or can't be read:
+
+- a session's catalogue entry,
+- an execution's journal, including one that a session names,
+- the checkpoint or workspace that a stopped session needs. Home compares it with
+  its digest once, the first time a clean-up relies on it.
+
+The service log, `sproozi doctor`, `sproozi service status` and a refusal for lack
+of room name the file. `rm` still removes its session's entry and journals.
 
 The service does all of this when it starts, every five minutes, at `rm`, and before
 it decides whether there is room for a run, resume or pull. So files that earlier

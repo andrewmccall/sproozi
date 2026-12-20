@@ -1,6 +1,8 @@
 package session
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -43,19 +45,38 @@ func RemovalRefusal(id string, phase Phase, command func(name string) string) st
 	return fmt.Sprintf("session %s is %s; wait for it to finish, then remove it", id, phase)
 }
 
+// HeldError is a clean-up that deleted nothing, because the file Path can't be
+// used and what it needs is unknown.
+type HeldError struct {
+	Path string
+	Err  error
+}
+
+func (e *HeldError) Error() string { return fmt.Sprintf("%s: %v", e.Path, e.Err) }
+func (e *HeldError) Unwrap() error { return e.Err }
+
 // Remove deletes stopped executions' journals, then every retained workspace,
-// checkpoint and profile that no remaining journal, no text that release
-// returns and no operation in progress names. release runs once every
-// execution is known to be removable, before any journal is deleted.
+// checkpoint and profile that no remaining journal and no operation in progress
+// names. A *HeldError says that the journals are gone and the content stays.
+func (c *Coordinator) Remove(ids []string) error {
+	if err := c.RemoveJournals(ids, func() error { return nil }); err != nil {
+		return err
+	}
+	return c.collect(nil)
+}
+
+// RemoveJournals deletes stopped executions' journals and leaves what they named
+// to Collect. release, which drops the caller's own record of the session, runs
+// once every execution is known to be removable, before any journal is deleted.
 //
-// Remove takes only the removed executions' own locks, in ID order, so it
+// It takes only the removed executions' own locks, in ID order, so it
 // runs beside operations on other executions however long they wait for a
 // native turn. It waits at most a few seconds for an operation on one of the
 // removed executions, then reports ErrBusy. Content clean-up runs under the
 // content lock, which operations take only while they write content and
 // while they forget what they wrote (see Coordinator.fresh), never across a
 // placement call.
-func (c *Coordinator) Remove(ids []string, release func() ([]string, error)) error {
+func (c *Coordinator) RemoveJournals(ids []string, release func() error) error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if err := c.ready(); err != nil {
@@ -65,38 +86,17 @@ func (c *Coordinator) Remove(ids []string, release func() ([]string, error)) err
 	if err != nil {
 		return err
 	}
-	references, err := c.removeJournals(ids, release)
-	unlock()
-	if err != nil {
-		return err
-	}
-	return c.collect(references, nil)
+	defer unlock()
+	return c.removeJournals(ids, release)
 }
 
 // Collect deletes the retained content that nothing needs any more while its
 // execution stays. An execution that stopped and settled needs the checkpoint it
 // kept, or with none the workspace it starts again from, and one that superseded
 // reports needs neither. What any other journal or operation in progress names
-// stays, and so does all that a journal that can't be read names.
-func (c *Coordinator) Collect(superseded func(Record) bool) error {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if err := c.ready(); err != nil {
-		return err
-	}
-	return c.collect(nil, func(id string) (string, bool) {
-		r, err := c.load(id)
-		switch {
-		case err != nil || !r.Phase.Settled():
-			return "", false
-		case superseded(r):
-			return "", true
-		case r.hasCheckpoint():
-			return r.Checkpoint.Metadata.SHA256, true
-		}
-		return r.Workspace, true
-	})
-}
+// stays. If a journal can't be used, or what a stopped execution needs is missing
+// or damaged, nothing is deleted and the error is a *HeldError.
+func (c *Coordinator) Collect(superseded func(Record) bool) error { return c.collect(superseded) }
 
 // VisitClosed reports whether the execution's journal is done with l's visit: the
 // operation that made it ended, and the visit is not the active one, so what its
@@ -117,78 +117,82 @@ func (c *Coordinator) VisitClosed(l Launch) (bool, error) {
 
 // removeJournals deletes the journals of executions whose locks the caller
 // holds, once each is removable and release has run.
-func (c *Coordinator) removeJournals(ids []string, release func() ([]string, error)) ([]string, error) {
+func (c *Coordinator) removeJournals(ids []string, release func() error) error {
 	for _, id := range ids {
 		r, err := c.load(id)
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !Removable(r) {
-			return nil, fmt.Errorf("%w: %s is %s", ErrNotRemovable, id, r.Phase)
+			return fmt.Errorf("%w: %s is %s", ErrNotRemovable, id, r.Phase)
 		}
 	}
-	// release lets the caller drop its own record of the session once every
-	// execution is known to be removable; it returns the records it keeps.
-	references, err := release()
-	if err != nil {
-		return nil, err
+	if err := release(); err != nil {
+		return err
 	}
 	for _, id := range ids {
 		if err := os.Remove(filepath.Join(c.dir, id+".json")); err != nil && !os.IsNotExist(err) {
-			return nil, err
+			return err
 		}
 	}
-	return references, privatefs.SyncDir(c.dir)
+	return privatefs.SyncDir(c.dir)
 }
 
-// collect deletes retained content that no journal, no reference and no
-// operation in progress names. It holds the content lock, so no operation
-// writes content or forgets what it wrote while the journals are read. needs,
-// when set, may answer for an execution with all it needs in place of its journal.
-func (c *Coordinator) collect(references []string, needs func(id string) (string, bool)) error {
+// collect is Collect; without superseded, each journal needs all it names. It
+// holds the content lock, so no operation writes content or forgets what it
+// wrote while the journals are read.
+func (c *Coordinator) collect(superseded func(Record) bool) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if err := c.ready(); err != nil {
+		return err
+	}
 	c.content.Lock()
 	defer c.content.Unlock()
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
 		return err
 	}
+	// Content is named by its SHA-256 digest, which every record that uses it
+	// contains, so a digest no record contains is unreferenced.
+	var references, last []string
 	for _, entry := range entries {
-		if id, ok := strings.CutSuffix(entry.Name(), ".json"); ok && validUUID(id) {
-			if needs != nil {
-				if needed, ok := needs(id); ok {
-					references = append(references, needed)
-					continue
-				}
-			}
-			data, err := readFile(filepath.Join(c.dir, entry.Name()), maxJournalBytes)
-			if os.IsNotExist(err) {
-				// Removed beside this clean-up.
-				continue
-			}
+		id, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !validUUID(id) {
+			continue
+		}
+		r, err := c.load(id)
+		if os.IsNotExist(err) {
+			// Removed beside this clean-up.
+			continue
+		}
+		if err != nil {
+			return &HeldError{filepath.Join(c.dir, entry.Name()), err}
+		}
+		switch {
+		case superseded == nil || !r.Phase.Settled():
+			text, err := json.Marshal(r)
 			if err != nil {
 				return err
 			}
-			references = append(references, string(data))
+			references = append(references, string(text))
+		case superseded(r):
+		case r.hasCheckpoint():
+			last = append(last, checkpointPath(r.Checkpoint.Metadata.SHA256))
+		case r.Workspace != "":
+			last = append(last, workspacePath(r.Workspace))
 		}
 	}
+	references = append(references, last...)
 	c.freshMu.Lock()
 	for _, paths := range c.fresh {
 		references = append(references, paths...)
 	}
 	c.freshMu.Unlock()
-	// Content is named by its SHA-256 digest, which every record that uses it
-	// contains, so a digest no record contains is unreferenced.
-	referenced := func(digest string) bool {
-		for _, text := range references {
-			if strings.Contains(text, digest) {
-				return true
-			}
-		}
-		return false
-	}
+	var unneeded []string
 	for _, dir := range []string{checkpointsDir, workspacesDir, profilesDir} {
 		files, err := os.ReadDir(filepath.Join(c.dir, dir))
 		if err != nil {
@@ -196,13 +200,47 @@ func (c *Coordinator) collect(references []string, needs func(id string) (string
 		}
 		for _, file := range files {
 			digest, _, _ := strings.Cut(file.Name(), ".")
-			if validDigest(digest) && !referenced(digest) {
-				if err = os.Remove(filepath.Join(c.dir, dir, file.Name())); err != nil && !os.IsNotExist(err) {
-					return err
-				}
+			if validDigest(digest) && !slices.ContainsFunc(references, func(text string) bool { return strings.Contains(text, digest) }) {
+				unneeded = append(unneeded, filepath.Join(c.dir, dir, file.Name()))
 			}
 		}
 	}
+	// An earlier checkpoint may be the best that is left of a damaged last one.
+	for _, path := range last {
+		if err = c.intact(path); err != nil {
+			return &HeldError{filepath.Join(c.dir, path), err}
+		}
+	}
+	for _, path := range unneeded {
+		if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// intact checks that content has the digest in its name. It reads it once, the
+// first time a clean-up relies on it, and then compares its size only. The caller
+// holds the content lock.
+func (c *Coordinator) intact(path string) error {
+	info, err := os.Stat(filepath.Join(c.dir, path))
+	if err != nil {
+		return err
+	}
+	if size, ok := c.checked[path]; ok && size == info.Size() {
+		return nil
+	}
+	data, err := readFile(filepath.Join(c.dir, path), c.maxCheckpoint)
+	if err != nil {
+		return err
+	}
+	if digest, _, _ := strings.Cut(filepath.Base(path), "."); fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
+		return errors.New("session: retained content changed")
+	}
+	if c.checked == nil {
+		c.checked = map[string]int64{}
+	}
+	c.checked[path] = int64(len(data))
 	return nil
 }
 

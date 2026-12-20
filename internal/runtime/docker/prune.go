@@ -183,13 +183,27 @@ func (p *Placement) pruneFiles(v visitFiles, ended map[string]bool) error {
 			files = append(files, name)
 		}
 	}
-	for _, name := range append(files, records...) {
+	// What can't be deleted, such as a directory with such a name, keeps its
+	// record and nothing else.
+	var problems []error
+	stuck := map[string]bool{}
+	remove := func(name string) {
 		if err := os.Remove(filepath.Join(p.dir, name)); err != nil && !os.IsNotExist(err) {
-			return err
+			stuck[name] = true
+			problems = append(problems, err)
 		}
 	}
-	if len(files)+len(records) == 0 {
-		return nil
+	for _, name := range files {
+		remove(name)
 	}
-	return privatefs.SyncDir(p.dir)
+	for _, name := range records {
+		key := strings.TrimSuffix(name, recordSuffix)
+		if !stuck[key+".input"] && !stuck[v.records[key].kept()] {
+			remove(name)
+		}
+	}
+	if len(files)+len(records) != 0 {
+		problems = append(problems, privatefs.SyncDir(p.dir))
+	}
+	return errors.Join(problems...)
 }
