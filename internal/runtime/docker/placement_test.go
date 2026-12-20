@@ -122,10 +122,12 @@ type fakeDocker struct {
 	calls          []string
 	// savedSessions is the label of the agent image; empty for one before 0.4.0.
 	savedSessions string
+	// daemon is the identity of this Docker.
+	daemon string
 }
 
 func newFakeDocker() *fakeDocker {
-	return &fakeDocker{savedSessions: strconv.Itoa(checkpoint.FormatVersion), containers: map[string]*fakeContainer{}, volumes: map[string]map[string]any{}}
+	return &fakeDocker{daemon: "this-docker", savedSessions: strconv.Itoa(checkpoint.FormatVersion), containers: map[string]*fakeContainer{}, volumes: map[string]map[string]any{}}
 }
 
 // running reports a present, running container. A removed container is not
@@ -148,6 +150,8 @@ func (f *fakeDocker) run(ctx context.Context, input []byte, _ int, args []string
 		return f.execCommand(ctx, args, input)
 	case "run":
 		return nil, nil
+	case "info":
+		return []byte(f.daemon + "\n"), nil
 	case "image":
 		return []byte(f.savedSessions + "\n"), nil
 	}
@@ -287,6 +291,9 @@ func (f *fakeDocker) createCommand(args []string) ([]byte, error) {
 	return []byte(c.ID), nil
 }
 func (f *fakeDocker) containerCommand(args []string) ([]byte, error) {
+	if args[1] == "ls" && !strings.HasPrefix(args[5], "name=") {
+		return []byte(strings.Join(f.matching(args[5]), "\n")), nil
+	}
 	if args[1] == "ls" {
 		filter := strings.TrimSuffix(strings.TrimPrefix(args[5], "name=^/"), "$")
 		for _, c := range f.containers {
@@ -337,6 +344,24 @@ func (f *fakeDocker) containerCommand(args []string) ([]byte, error) {
 		return nil, nil
 	}
 	return nil, errors.New("unexpected fixture operation")
+}
+
+// matching are the containers with an ID, a label, or a volume mounted.
+func (f *fakeDocker) matching(filter string) []string {
+	var ids []string
+	label, value, _ := strings.Cut(strings.TrimPrefix(filter, "label="), "=")
+	for id, c := range f.containers {
+		mounted := slices.ContainsFunc(c.Mounts, func(m struct {
+			Type, Name, Destination string
+			RW                      bool
+		}) bool {
+			return "volume="+m.Name == filter
+		})
+		if mounted || filter == "id="+id || c.Config.Labels[label] == value && value != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // finish ends the helper container c, as the helper does on finish, and
@@ -530,7 +555,8 @@ func (a *fakeAuthority) SetRemote(_ context.Context, _ session.Launch, _ session
 }
 func (a *fakeAuthority) Seal(_ context.Context, _ session.Launch, i session.Incarnation) (map[string]budget.TrustedUsage, error) {
 	a.seals++
-	if a.engine.containers[i.ResourceUID].State.Running {
+	// A container that is gone runs nothing.
+	if c := a.engine.containers[i.ResourceUID]; c != nil && c.State.Running {
 		return nil, errors.New("sealed before actual stop")
 	}
 	if a.sealFail {

@@ -313,10 +313,13 @@ func CheckWorkspace(ctx context.Context, s Selection, maxBytes int64) (workspace
 }
 
 // LeavesOut asks the helper for CheckWorkspace's answer: nil when nothing is left out.
-// An earlier release's helper doesn't know the command.
+// An earlier release's helper doesn't know the command, and saves only the open chat.
 func (h Helper) LeavesOut(s Selection, maxBytes int64) (*workspace.Omissions, error) {
 	s.Thread, s.Proven, s.Newest = "", false, false
 	data, err := h.Run(append(s.args(CheckCommand, maxBytes), "--timeout", checkTimeout.String()), nil)
+	if err != nil && h.Failed(err) && strings.Contains(err.Error(), legacyUnknown) {
+		return &workspace.Omissions{Count: 1, Listed: []workspace.Omission{{Path: "other chats", Reason: reasonLegacyChats}}}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -436,6 +439,10 @@ const (
 	CheckCommand = "check"
 	// legacyCapture was that of releases before 0.4.0.
 	legacyCapture = "capture-stopped"
+	// legacyUnknown is how their helper refuses a command that it doesn't know.
+	legacyUnknown = "unsupported checkpoint operation"
+	// reasonLegacyChats is what their helper leaves out.
+	reasonLegacyChats = "not saved if there are any, as the session runs in an earlier release's agent image, which saves only the open chat"
 )
 
 // SavedBy is s for a helper that ends at d: what it can't check before then must

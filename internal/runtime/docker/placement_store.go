@@ -35,11 +35,14 @@ type placementRecord struct {
 	// Thread is the native thread the visit's own stop or exit reported,
 	// when Launch.ThreadID doesn't name it: a first visit's, or the one the
 	// person moved to with a command such as /clear.
-	Thread                string      `json:"thread,omitempty"`
-	InputDigest           string      `json:"inputDigest"`
-	Execution             string      `json:"execution"`
-	Phase                 dockerPhase `json:"phase"`
-	Volume                *Volume     `json:"volume,omitempty"`
+	Thread      string      `json:"thread,omitempty"`
+	InputDigest string      `json:"inputDigest"`
+	Execution   string      `json:"execution"`
+	Phase       dockerPhase `json:"phase"`
+	// Daemon is the identity of the Docker that runs the visit, from before its
+	// first container. Records before 0.4.0 have none.
+	Daemon                string  `json:"daemon,omitempty"`
+	Volume                *Volume `json:"volume,omitempty"`
 	Agent, Helper, Anchor *Instance
 	ActualStopped         bool `json:"actualStopped"`
 	NativeQuiet           bool `json:"nativeQuiet,omitempty"`

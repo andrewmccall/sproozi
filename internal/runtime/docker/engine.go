@@ -8,7 +8,6 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -216,14 +215,8 @@ func (e *Engine) RemoveVolume(ctx context.Context, v Volume) error {
 	if !resourceName.MatchString(v.Name) {
 		return errors.New("invalid Docker tmpfs volume")
 	}
-	data, err := e.command(ctx, volumeCommand, "ls", "--quiet", "--filter", "name="+v.Name)
-	if err != nil {
-		return err
-	}
-	if !slices.Contains(strings.Fields(string(data)), v.Name) {
-		return nil
-	}
-	if _, err = e.volume(ctx, v); err != nil {
+	found, err := e.hasVolume(ctx, v)
+	if err != nil || !found {
 		return err
 	}
 	_, err = e.command(ctx, volumeCommand, "rm", v.Name)

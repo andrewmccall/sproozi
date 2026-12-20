@@ -498,7 +498,7 @@ func (s *Service) moveDestinationProblem(destination string) error {
 		"(add --context for another cluster)", destination))
 }
 
-func (s *Service) moveExecution(ctx context.Context, id, operationID, destination string) (Status, error) {
+func (s *Service) moveExecution(ctx context.Context, id, operationID, destination string, with mover) (Status, error) {
 	if !work.CanonicalID(operationID) {
 		return Status{}, fmt.Errorf("home: move operation %q is not a canonical UUID", operationID)
 	}
@@ -516,7 +516,7 @@ func (s *Service) moveExecution(ctx context.Context, id, operationID, destinatio
 	if err = s.executionProjectApproval(r); err != nil {
 		return Status{}, err
 	}
-	r, err = s.coordinator.Move(ctx, id, operationID, destination)
+	r, err = with(ctx, id, operationID, destination)
 	return executionStatus(r), err
 }
 

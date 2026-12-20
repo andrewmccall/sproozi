@@ -206,7 +206,7 @@ func statusText(action string, s home.Status, detached bool) string {
 	case cmdRemove:
 		return fmt.Sprintf("Deleted session %s.", id)
 	case cmdMove:
-		return fmt.Sprintf("Moved session %s to %s.", id, s.Placement)
+		return fmt.Sprintf("Moved session %s to %s.", id, s.Placement) + left
 	case cmdPull:
 		return fmt.Sprintf("Pulled session %s to this machine.\nContinue it with: sproozi resume %s", id, short)
 	case cmdRun, cmdResume:

@@ -327,6 +327,7 @@ func (q *options) printStopped(cluster string, v work.View) error {
 		text = fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s", v.ID, v.Exit.Code,
 			exitOutput(v.Exit))
 	}
+	text += savedText(v.Exit, v.CheckpointInfo) + chatsText(v.CheckpointInfo)
 	text += fmt.Sprintf("\nContinue it in cluster %s with: %s    Bring it here with: %s", cluster,
 		q.remoteCommand(cmdResume, v.ID), q.pullCommand(v.ID))
 	_, err := fmt.Fprintln(q.plain(), text)

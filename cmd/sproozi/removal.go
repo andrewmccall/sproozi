@@ -17,7 +17,7 @@ import (
 // yesFlag is rm's flag that skips its question, and the answer to it.
 const yesFlag = "yes"
 
-// anywayFlag is stop's flag to save a session without what can't be saved.
+// anywayFlag is the flag of stop and move to save a session without what can't be saved.
 const anywayFlag = "anyway"
 
 // copyOutDoc shows how to copy a session's commits and files into the user's

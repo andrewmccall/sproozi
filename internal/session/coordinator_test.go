@@ -394,6 +394,9 @@ func TestAStopThatWouldLeaveSomethingOutIsRefusedBeforeItBegins(t *testing.T) {
 		"anyway": func(c *Coordinator, _ *fakePlacement, ctx context.Context, id, op string) (Record, error) {
 			return c.Finalize(ctx, id, op)
 		},
+		"moved anyway": func(c *Coordinator, _ *fakePlacement, ctx context.Context, id, op string) (Record, error) {
+			return c.Move(ctx, id, op, testLocal)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -409,10 +412,17 @@ func TestAStopThatWouldLeaveSomethingOutIsRefusedBeforeItBegins(t *testing.T) {
 				!strings.Contains(err.Error(), `".git": an unfinished merge`) || !strings.Contains(err.Error(), "and 11 more") {
 				t.Fatalf("stop that would leave something out: %v", err)
 			}
+			if _, moveErr := c.MoveWhole(t.Context(), id, op, testLocal); moveErr == nil || moveErr.Error() != err.Error() {
+				t.Fatalf("move that would leave something out: %v", moveErr)
+			}
 			if after, err := c.Inspect(id); err != nil || !reflect.DeepEqual(before, after) {
 				t.Fatalf("the refused stop changed the session: %+v %v", after, err)
 			}
-			if r, err := end(c, remote, t.Context(), id, op); err != nil || r.Phase != PhaseIdle {
+			want := PhaseIdle
+			if name == "moved anyway" {
+				want = PhaseActive
+			}
+			if r, err := end(c, remote, t.Context(), id, op); err != nil || r.Phase != want {
 				t.Fatalf("stop: %+v %v", r.Phase, err)
 			}
 		})

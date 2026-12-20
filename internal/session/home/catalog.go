@@ -924,7 +924,20 @@ func (s *Service) Status(id string) (Status, error) {
 	return s.liveStatus(execution), nil
 }
 
+// Move moves a session's running execution to destination.
 func (s *Service) Move(ctx context.Context, id, operation, destination string) (Status, error) {
+	return s.move(ctx, id, operation, destination, s.coordinator.Move)
+}
+
+// MoveWhole is Move for a person who can still act (session.Coordinator.MoveWhole).
+func (s *Service) MoveWhole(ctx context.Context, id, operation, destination string) (Status, error) {
+	return s.move(ctx, id, operation, destination, s.coordinator.MoveWhole)
+}
+
+// mover is a coordinator's way to move an execution.
+type mover func(ctx context.Context, id, operation, destination string) (session.Record, error)
+
+func (s *Service) move(ctx context.Context, id, operation, destination string, with mover) (Status, error) {
 	// "local" names this machine whatever its placement is called; a move to
 	// any local placement continues on the session's own harness.
 	if destination == LocalAlias {
@@ -943,7 +956,7 @@ func (s *Service) Move(ctx context.Context, id, operation, destination string) (
 	if err = s.bindSessionOperation(sessionID, operation, ActionMove, execution, destination); err != nil {
 		return Status{}, err
 	}
-	status, err := s.moveExecution(ctx, execution, operation, destination)
+	status, err := s.moveExecution(ctx, execution, operation, destination, with)
 	err = s.unbindRefused(sessionID, operation, err)
 	if errors.Is(err, session.ErrStartEnded) {
 		// The deadline, or the destination's refusal, ended the move after

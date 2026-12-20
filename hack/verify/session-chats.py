@@ -16,10 +16,12 @@ the real CLI, service, gateway and containers:
 - gone: every container is killed, as after a computer's restart, in a
   first visit and in a later one. The session says that its work since the last save
   is lost, and resumes from that;
+- removed: the same with the containers removed, as docker container prune does, and
+  in the later visit their volume too. A session in that state can also be cancelled;
 - killed: only the agent's container is killed. Its files and its chat are saved all
   the same, nothing is called lost, and resume opens that chat.
 
-It takes about 10 minutes and spends no provider credit. Pass --image with a local
+It takes about 15 minutes and spends no provider credit. Pass --image with a local
 sha256 content ID to skip the image build. With --harness or --case the result is
 "subset passed", never "passed". The report is written to
 .local/verification/session-chats/report.json.
@@ -180,14 +182,38 @@ def files(install, kind):
     return facts
 
 
-def gone(install, kind):
-    session = began(install, kind, "gone")
+def containers(session):
+    """The containers of the session's present visit, and no others."""
+    return subprocess.check_output(["docker", "ps", "--all", "--quiet", "--filter",
+                                    f"label=sproozi.com/execution={session['allocationId']}"], text=True).split()
+
+
+def volumes(rows):
+    """The volumes that only these containers have."""
+    mounts = subprocess.check_output(["docker", "inspect", "--format", "{{range .Mounts}}{{println .Name}}{{end}}", *rows], text=True)
+    return sorted({name for name in mounts.split() if name.startswith("spz-")})
+
+
+def removed(install, kind):
+    facts = gone(install, kind, "removed")
+    session = began(install, kind, "removed-cancel")
+    subprocess.run(["docker", "rm", "--force", *containers(session)], check=True, capture_output=True)
+    install.sproozi("cancel", session["id"])
+    facts["cancelled"] = not containers(session)
+    return facts
+
+
+def gone(install, kind, case="gone"):
+    session = began(install, kind, case)
     facts = {}
 
     def lose(name):
-        rows = subprocess.check_output(["docker", "ps", "--all", "--quiet", "--filter", f"label=sproozi.com/execution={session['allocationId']}"], text=True).split()
+        rows = containers(session)
         # The agent's home and workspace are on a volume that only these containers have.
-        subprocess.run(["docker", "kill", *rows], capture_output=True)
+        held = volumes(rows)
+        subprocess.run(["docker", "kill", *rows] if case == "gone" else ["docker", "rm", "--force", *rows], capture_output=True)
+        if case == "removed" and name == "laterVisit":
+            facts["volumeRemoved"] = len(held) == 1 and subprocess.run(["docker", "volume", "rm", *held], capture_output=True).returncode == 0
         told = refused(install, "stop", session["id"], "--anyway")
         stopped = install.status(session["id"])
         # Nothing of the first visit was saved, which the session calls failed.
@@ -197,17 +223,17 @@ def gone(install, kind):
     install.inside(session, f"echo never-saved > {WORKSPACE}/first")
     lose("firstVisit")
     session = resumed(install, session["id"])
-    install.turn(session, kind, "FIXTURE-gone-ONE")
+    install.turn(session, kind, f"FIXTURE-{case}-ONE")
     install.inside(session, f"echo saved > {WORKSPACE}/second")
     install.sproozi("stop", session["id"])
     session = resumed(install, session["id"])
-    install.turn(session, kind, "FIXTURE-gone-TWO")
+    install.turn(session, kind, f"FIXTURE-{case}-TWO")
     install.inside(session, f"echo never-saved > {WORKSPACE}/third")
     lose("laterVisit")
     session = resumed(install, session["id"])
     facts["lastSave"] = install.inside(session, f"cd {WORKSPACE} && cat second; ls third first 2>/dev/null") == "saved\n"
-    install.turn(session, kind, "FIXTURE-gone-THREE")
-    facts["chat"] = has(kind, "FIXTURE-gone-THREE", ["FIXTURE-gone-ONE"], ["FIXTURE-gone-TWO"])
+    install.turn(session, kind, f"FIXTURE-{case}-THREE")
+    facts["chat"] = has(kind, f"FIXTURE-{case}-THREE", [f"FIXTURE-{case}-ONE"], [f"FIXTURE-{case}-TWO"])
     install.sproozi("stop", session["id"])
     return facts
 
@@ -235,7 +261,7 @@ def killed(install, kind):
     return facts
 
 
-CASES = {"chats": chats, "files": files, "gone": gone, "killed": killed}
+CASES = {"chats": chats, "files": files, "gone": gone, "removed": removed, "killed": killed}
 
 
 def main():

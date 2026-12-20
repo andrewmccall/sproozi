@@ -254,6 +254,9 @@ func (p *Placement) prepare(ctx context.Context, l session.Launch, data []byte) 
 		if err = r.admit(evCreate, p.now()); err != nil {
 			return session.Incarnation{}, err
 		}
+		if r.Daemon, err = p.engine.DaemonID(ctx); err != nil {
+			return session.Incarnation{}, err
+		}
 		if err = p.retain(operationKey(l)+".input", data, false); err != nil {
 			return session.Incarnation{}, err
 		}
@@ -447,6 +450,7 @@ func (p *Placement) verify(ctx context.Context, r placementRecord) error {
 	if r.Agent == nil || r.Anchor == nil || r.Helper == nil || r.Volume == nil {
 		return errors.New("docker execution registration incomplete")
 	}
+	stopping := slices.Contains(stoppingOrLater, r.Phase)
 	for _, role := range []string{roleAnchor, roleHelper, roleAgent} {
 		i := r.Agent
 		switch role {
@@ -456,13 +460,18 @@ func (p *Placement) verify(ctx context.Context, r placementRecord) error {
 			i = r.Helper
 		}
 		if err := p.engine.VerifyManaged(ctx, *i, p.spec(r, role)); err != nil {
-			return err
+			if !stopping {
+				return err
+			}
+			if gone, goneErr := p.removed(ctx, r, *i); goneErr != nil || !gone {
+				return errors.Join(err, goneErr)
+			}
 		}
 	}
-	if slices.Contains(stoppingOrLater, r.Phase) {
+	if stopping {
 		// The network is the agent's, and an agent that ended needs none. All three
 		// end together when the computer restarts.
-		if agent, err := p.engine.Observe(ctx, *r.Agent); err != nil || !agent.Running {
+		if agent, err := p.observe(ctx, r, *r.Agent); err != nil || !agent.Running {
 			return err
 		}
 	}
@@ -654,14 +663,14 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		return session.Stopped{}, fmt.Errorf("%s graceful completion acknowledgement unavailable", r.Launch.Harness)
 	}
 	if err = p.authority.Revoke(ctx, r.Launch, i); err != nil {
-		if stopErr := p.engine.Stop(ctx, *r.Agent); stopErr == nil {
+		if stopErr := p.end(ctx, r, *r.Agent); stopErr == nil {
 			r.ActualStopped = true
 			_ = p.save(r)
 		}
 		return session.Stopped{}, err
 	}
 	if !r.ActualStopped {
-		if err = p.engine.Stop(ctx, *r.Agent); err != nil {
+		if err = p.end(ctx, r, *r.Agent); err != nil {
 			return session.Stopped{}, err
 		}
 		r.ActualStopped = true
@@ -678,7 +687,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		return stopped, errors.Join(fmt.Errorf("%w: %w", session.ErrUsageUnsealed, err), stoppedErr)
 	}
 	if r.Kept == 0 && r.CheckpointDigest == "" {
-		helper, err := p.engine.Observe(ctx, *r.Helper)
+		helper, err := p.observe(ctx, r, *r.Helper)
 		if err != nil {
 			return session.Stopped{}, err
 		}
@@ -759,13 +768,13 @@ func (p *Placement) abort(ctx context.Context, r placementRecord, i session.Inca
 		return o, err
 	}
 	if err = p.authority.Revoke(ctx, r.Launch, i); err != nil {
-		if stopErr := p.engine.Stop(ctx, *r.Agent); stopErr == nil {
+		if stopErr := p.end(ctx, r, *r.Agent); stopErr == nil {
 			r.ActualStopped = true
 			_ = p.save(r)
 		}
 		return o, err
 	}
-	if err = p.engine.Stop(ctx, *r.Agent); err != nil {
+	if err = p.end(ctx, r, *r.Agent); err != nil {
 		return o, err
 	}
 	r.ActualStopped = true
@@ -792,7 +801,7 @@ func (p *Placement) abort(ctx context.Context, r placementRecord, i session.Inca
 
 // fenced confirms the exact agent container is stopped. Once the record says
 // this placement is removing its containers, an absent agent is accepted as
-// one it removed. Without that record, absence remains an error.
+// one it removed. Without that record it must be proven that someone removed it.
 func (p *Placement) fenced(ctx context.Context, r placementRecord) error {
 	if r.Removing {
 		current, found, err := p.engine.lookup(ctx, r.Execution+"-"+roleAgent, r.Agent.Execution)
@@ -803,7 +812,7 @@ func (p *Placement) fenced(ctx context.Context, r placementRecord) error {
 			return nil
 		}
 	}
-	return p.engine.Stop(ctx, *r.Agent)
+	return p.end(ctx, r, *r.Agent)
 }
 
 // releasable reports a durable stop whose receipt and checkpoint are retained,
@@ -831,7 +840,7 @@ func (p *Placement) release(ctx context.Context, r *placementRecord) error {
 	if !r.Removing {
 		for _, instance := range instances {
 			if instance != nil {
-				if err := p.engine.Stop(ctx, *instance); err != nil {
+				if err := p.end(ctx, *r, *instance); err != nil {
 					return err
 				}
 			}
@@ -929,7 +938,7 @@ func (p *Placement) AbortPreparation(ctx context.Context, l session.Launch) erro
 	// Persisted cancellation denies every future prepare/activate retry.
 	for _, instance := range []*Instance{r.Agent, r.Helper, r.Anchor} {
 		if instance != nil {
-			if err = p.engine.Stop(ctx, *instance); err != nil {
+			if err = p.end(ctx, r, *instance); err != nil {
 				return err
 			}
 		}
@@ -966,7 +975,14 @@ func (p *Placement) observeResource(ctx context.Context, r *placementRecord, rol
 		*target = &i
 		return p.save(*r)
 	}
-	return p.engine.VerifyManaged(ctx, **target, spec)
+	err := p.engine.VerifyManaged(ctx, **target, spec)
+	if err == nil {
+		return nil
+	}
+	if gone, goneErr := p.removed(ctx, *r, **target); goneErr != nil || !gone {
+		return errors.Join(err, goneErr)
+	}
+	return nil
 }
 func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Incarnation, input io.Reader, output io.Writer) error {
 	unlock, err := p.lockOperation(l)
@@ -1011,6 +1027,10 @@ func (p *Placement) LeavesOut(ctx context.Context, l session.Launch, i session.I
 	if err != nil || r == nil || r.Helper == nil {
 		return nil, err
 	}
+	// Nobody can put anything right in an agent that has ended.
+	if agent, err := p.observe(ctx, *r, *r.Agent); err != nil || !agent.Running {
+		return nil, err
+	}
 	visit, err := checkpoint.OfVisit(l.Harness, "", l.Task, l.IncludeIgnored)
 	if err != nil {
 		return nil, err
@@ -1043,7 +1063,7 @@ func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i ses
 	if err := p.verify(ctx, *r); err != nil {
 		return err
 	}
-	state, err := p.engine.Observe(ctx, *r.Agent)
+	state, err := p.observe(ctx, *r, *r.Agent)
 	if err != nil {
 		return err
 	}
@@ -1259,7 +1279,7 @@ func (p *Placement) Exited(ctx context.Context, l session.Launch, i session.Inca
 	if r.Phase != phaseActive || r.ActualStopped || r.Agent == nil {
 		return false, nil
 	}
-	state, err := p.engine.Observe(ctx, *r.Agent)
+	state, err := p.observe(ctx, r, *r.Agent)
 	if err != nil {
 		return false, err
 	}

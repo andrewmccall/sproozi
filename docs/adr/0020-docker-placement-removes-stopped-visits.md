@@ -7,6 +7,8 @@ Corrected 2026-11-24: failed removals have an owner. The local service retries t
 
 Extended 2026-12-19: the placement also deletes its files of an ended visit (see "Files of an ended visit go too" below). Until then nothing deleted them, so each resume left a copy of the session until `local.retainedBytes` refused the next one, and `sproozi rm` freed none of it.
 
+Extended 2026-12-20: a container that someone else removed counts as ended when the same Docker is proven (see "A container that someone removed" below). Until then every command on such a session was refused for ever, also after an ordinary `docker container prune`.
+
 ## Problem and constraints
 
 Each Docker visit creates an agent, a checkpoint helper and a network anchor
@@ -24,8 +26,8 @@ The Docker placement has no finalizer. A container can disappear because
 someone else removed it, possibly while it was still running. So `Abort`
 re-observes the exact agent container even after a stop is recorded: a
 retained receipt is not current evidence that the writer stopped. Removal must
-not weaken that rule. A missing container is evidence of a stop only when the
-placement's own record says the placement removed it.
+not weaken that rule. A missing container alone is no evidence of a stop: the
+Docker that was asked may never have had it.
 
 ## Decision
 
@@ -54,13 +56,32 @@ someone else is stopped and removed rather than trusted. Each step is
 idempotent, and a retry continues from the last saved marker.
 
 After `removed`, `Stop`, `Abort` and `Inspect` answer from the retained record
-without calling Docker. Before `removing`, nothing changes: `Abort` and
-`Inspect` still require the exact container, and a missing one is an error.
+without calling Docker. Before `removing`, a missing container is an error unless
+it was proven to be removed (see "A container that someone removed").
 
 A removal failure never turns a durable stop into an unknown stop. `Stop` and
 the first `Abort` return the recorded result and leave removal for a retry. A
 replayed `Abort` still fails if the exact agent container is present and cannot
 be confirmed stopped.
+
+### A container that someone removed
+
+After a computer restarts, all containers of a running visit have ended, and
+`docker container prune` then removes them. `stop`, `cancel` and the service's
+check for ended agents treat such a container as ended, under two conditions
+(`internal/runtime/docker/removed.go`):
+
+- **It is the same Docker.** Docker has the visit's volume with the recorded name,
+  label, options and creation time, or it reports the daemon ID that was recorded
+  before the visit's first container was created. Another Docker, as after a change
+  of Docker context, never had the container, and its agent may still run elsewhere.
+- **Nothing else could write.** No container carries the visit's label or mounts its
+  volume, except the ones that the visit recorded.
+
+When the helper is still there, the stop saves the work as for any agent that ended.
+When it is gone too, the session resumes from its last save and says that later work
+is lost. Without the proof, the commands are refused and name the likely cause. A
+visit recorded before 0.4.0 has no daemon ID, so only its volume proves it.
 
 ### A failed removal has an owner
 

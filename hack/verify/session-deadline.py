@@ -382,7 +382,7 @@ def checked(install, kind, case, session, stopped):
         facts.update(retained=stopped["phase"] == "retained", atDeadline=bool(exit_.get("deadline")) == (case not in EARLY), nothingLost=not exit_.get("lost"),
                      cutTurn=after["cutTurn"] == (case in CUT))
         if case in BLANK:
-            facts["noConversation"] = not checkpoint
+            facts["noConversation"] = bool(checkpoint) and not checkpoint.get("threadId")
         # Codex ends its turn itself when it is quit.
         if (kind, case) != ("codex", "quit"):
             facts["interrupted"] = bool(checkpoint.get("interrupted")) == (case in CUT)

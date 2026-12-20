@@ -94,6 +94,15 @@ func (c *Coordinator) Inspect(id string) (Record, error) {
 // Move owns all stages and retries. Unknown stop/usage keeps the source allocation
 // encumbered and blocks even destination preparation.
 func (c *Coordinator) Move(ctx context.Context, id, operationID, destination string) (Record, error) {
+	return c.move(ctx, id, operationID, destination, false)
+}
+
+// MoveWhole is Move for a person who can still act, as FinalizeWhole is Finalize.
+func (c *Coordinator) MoveWhole(ctx context.Context, id, operationID, destination string) (Record, error) {
+	return c.move(ctx, id, operationID, destination, true)
+}
+
+func (c *Coordinator) move(ctx context.Context, id, operationID, destination string, whole bool) (Record, error) {
 	unlock, err := c.lockSession(id)
 	if err != nil {
 		return Record{}, err
@@ -179,6 +188,11 @@ func (c *Coordinator) Move(ctx context.Context, id, operationID, destination str
 	}
 	if err = c.refuseDialog(ctx, r); err != nil {
 		return r, err
+	}
+	if whole {
+		if err = c.refuseOmissions(ctx, r); err != nil {
+			return r, err
+		}
 	}
 	r.Operations = append(r.Operations, op)
 	r.PendingOperation = operationID

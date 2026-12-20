@@ -67,6 +67,11 @@ func TestAStopThatWouldLeaveSomethingOutLeavesTheSessionAsItWas(t *testing.T) {
 		!strings.Contains(told.Error(), "sproozi attach "+id) || !strings.Contains(told.Error(), "sproozi stop "+id+" --anyway") {
 		t.Fatalf("stop that would leave something out: %v", told)
 	}
+	_, err = s.MoveWhole(t.Context(), id, op, testRemote)
+	if told = needsRecovery(err, id, ActionRecover); !errors.Is(told, ErrRejected) || !strings.Contains(told.Error(), `"a link": a symbolic link`) ||
+		!strings.Contains(told.Error(), "repeat the command with --anyway") {
+		t.Fatalf("move that would leave something out: %v", told)
+	}
 	if after, err := s.readCatalog(id); err != nil || len(after.Operations) != len(before.Operations) {
 		t.Fatalf("the refused stop changed the session: %+v %v", after, err)
 	}

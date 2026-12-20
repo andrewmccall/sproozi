@@ -163,6 +163,16 @@ func TestAnEarlierHelper(t *testing.T) {
 			if err = old.Prepare(s.Kind, test.thread, strings.Repeat("0", 64), nil, limit); !errors.Is(err, checkpoint.ErrOlderHelper) {
 				t.Errorf("restored: %v", err)
 			}
+			// The check before a stop says it too, but not for a check that only failed.
+			left, err := old.LeavesOut(visit, limit)
+			if err != nil || !left.Valid() || left.Count != 1 || !strings.Contains(left.Listed[0].Reason, "only the open chat") {
+				t.Errorf("before a stop: %+v, %v", left, err)
+			}
+			old.Run = func([]string, []byte) ([]byte, error) { return nil, errors.New("no space left on device") }
+			old.Failed = func(error) bool { return true }
+			if left, err = old.LeavesOut(visit, limit); err == nil || left != nil {
+				t.Errorf("a check that failed: %+v, %v", left, err)
+			}
 		})
 	}
 }

@@ -44,7 +44,7 @@ type LeavesOut struct{ Omitted workspace.Omissions }
 
 func (e *LeavesOut) Error() string {
 	var text strings.Builder
-	_, _ = fmt.Fprintf(&text, "%v: the saved session would lack part of the workspace", harness.ErrNativeDialogOpen)
+	_, _ = fmt.Fprintf(&text, "%v: the saved session would lack part of the work", harness.ErrNativeDialogOpen)
 	for i, o := range e.Omitted.Listed {
 		if i == maxNamed {
 			break
@@ -85,7 +85,7 @@ func (c *Coordinator) refuseOmissions(ctx context.Context, r Record) error {
 }
 
 // FinalizeWhole is Finalize for a person who can still act: it refuses with LeavesOut
-// before anything stops when the save would lack part of the workspace.
+// before anything stops when the save would lack something.
 func (c *Coordinator) FinalizeWhole(ctx context.Context, id, operationID string) (Record, error) {
 	return c.finalize(ctx, id, operationID, true)
 }

@@ -103,11 +103,15 @@ func TestAbortRemovesVisitResourcesAndReplaysRetainedResult(t *testing.T) {
 	}
 }
 
+// Without proof that this is the Docker that ran it, a container that is gone may still
+// run elsewhere (TestAVisitWhoseContainersWereRemoved has the proof).
 func TestMissingContainerWithoutRemovalRecordIsNotStopped(t *testing.T) {
 	t.Parallel()
 	t.Run("active", func(t *testing.T) {
 		p, f, a, l, i := activeFixture(t, testutil.PrivateDir(t))
 		delete(f.containers, i.ResourceUID)
+		clear(f.volumes)
+		f.daemon = "another-docker"
 		if o, err := p.Inspect(t.Context(), l); err == nil || o.State == session.PlacementStopped {
 			t.Fatalf("missing writer inspected as stopped: %+v %v", o, err)
 		}
@@ -131,6 +135,8 @@ func TestMissingContainerWithoutRemovalRecordIsNotStopped(t *testing.T) {
 			t.Fatal("containers removed before usage was sealed")
 		}
 		delete(f.containers, i.ResourceUID)
+		clear(f.volumes)
+		f.daemon = "another-docker"
 		a.sealFail = false
 		if _, err = p.Abort(t.Context(), l, i); err == nil {
 			t.Fatal("externally removed writer accepted as stopped")

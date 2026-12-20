@@ -78,7 +78,7 @@ type Request struct {
 	// Confirmed is the Verdict that a person confirmed a remove for. Empty means
 	// that nobody was asked about one.
 	Confirmed string `json:"confirmed,omitempty"`
-	// Anyway lets a stop begin although the save would leave something out.
+	// Anyway lets a stop or move begin although the save would leave something out.
 	Anyway bool `json:"anyway,omitempty"`
 	// Remote selects a remote executor through a kubeconfig context for move
 	// or pull. The service reaches it from its own environment and records it.
@@ -387,7 +387,11 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 			destination, err = s.reachExecutor(ctx, *q.Remote)
 		}
 		if err == nil {
-			status, err = s.Move(ctx, q.ID, q.OperationID, destination)
+			move := s.MoveWhole
+			if q.Anyway {
+				move = s.Move
+			}
+			status, err = move(ctx, q.ID, q.OperationID, destination)
 		}
 	case ActionStatus:
 		status, err = s.Status(q.ID)
@@ -450,8 +454,11 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 // help, so the reply is a rejection without a retry hint.
 func needsRecovery(err error, id, continueWith string) error {
 	if _, ok := errors.AsType[*session.LeavesOut](err); ok {
-		return rejectedError(fmt.Sprintf("%v\nThe session runs on as it was. Put this right in it (\"sproozi attach %s\") and stop again, "+
-			"or save it without this: \"sproozi stop %s --anyway\"", err, id, id))
+		again := fmt.Sprintf("stop again, or save it without this: \"sproozi stop %s --anyway\"", id)
+		if continueWith != ActionStop {
+			again = "move it again, or move it without this: repeat the command with --anyway"
+		}
+		return rejectedError(fmt.Sprintf("%v\nThe session runs on as it was. Put this right in it (\"sproozi attach %s\") and %s", err, id, again))
 	}
 	switch {
 	case errors.Is(err, harness.ErrNativeDialogOpen):
