@@ -132,6 +132,9 @@ type Status struct {
 	RemoteName string `json:"remoteName,omitempty"`
 	// RemoteOn: a person switched remote control on, and it is still allowed.
 	RemoteOn bool `json:"remoteOn,omitempty"`
+	// RemoteUnknown says that remote control of a session that can't be used may
+	// still be on.
+	RemoteUnknown bool `json:"remoteUnknown,omitempty"`
 	// Exit describes a harness that exited on its own and stopped the session.
 	Exit    *session.Exit   `json:"exit,omitempty"`
 	Session *session.Record `json:"session,omitempty"`
@@ -579,7 +582,10 @@ func (s *Service) attachExecution(ctx context.Context, id string, input io.Reade
 
 // Remote switches a running session's remote control on or off, or asks again
 // whether it is on, wherever its visit runs.
-func (s *Service) Remote(ctx context.Context, id string, order session.RemoteOrder) (harness.RemoteStatus, error) {
+func (s *Service) Remote(ctx context.Context, id string, order session.RemoteOrder, command string) (harness.RemoteStatus, error) {
+	if order.Closes() {
+		return s.closeRemote(ctx, id, order, command)
+	}
 	if err := s.attachProblem(ctx, id); err != nil {
 		return harness.RemoteStatus{}, err
 	}
@@ -598,7 +604,7 @@ func (s *Service) Remote(ctx context.Context, id string, order session.RemoteOrd
 	if !ok {
 		return harness.RemoteStatus{}, errors.New("home: remote control is unavailable where the session runs")
 	}
-	return s.coordinator.SwitchRemote(ctx, controller, r.Active.Launch, r.Active.Incarnation, order)
+	return s.coordinator.SwitchRemote(ctx, controller, r.Active.Launch, r.Active.Incarnation, order, command)
 }
 
 // modelDrainTimeout bounds how long Close waits for model calls to settle.

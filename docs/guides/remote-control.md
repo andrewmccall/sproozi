@@ -91,9 +91,10 @@ The command gives the agent two seconds to disconnect. The gateway then refuses
 the agent's remote-control requests and cuts an open connection. The session
 keeps running. Stopping the session also switches it off.
 
-`sproozi status ID` and `sproozi ls` show the sessions that have it on. If you
-press Ctrl-C while the command waits for the agent, it switches remote control
-off again, unless it was on before. A command that still waits in another terminal
+`sproozi status ID` and `sproozi ls` show the sessions that have it on. If
+`sproozi remote` fails, or you press Ctrl-C while it waits for the agent, it
+switches remote control off again, unless it was on before, and says which. If it
+says that remote control may still be on, run `sproozi remote ID --off`. A command that still waits in another terminal
 when you switch it off ends, and leaves it off. `sproozi stop` can take about ten
 seconds to switch it off if the agent doesn't answer; `--off` takes about two.
 

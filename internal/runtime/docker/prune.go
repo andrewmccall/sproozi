@@ -256,3 +256,29 @@ func (p *Placement) Runs(execution string) bool {
 	}
 	return false
 }
+
+// CloseRemote makes the gateway refuse an execution's remote control, going by
+// this placement's own records. found reports that the execution has, or may
+// have, a visit here that isn't known to have stopped.
+func (p *Placement) CloseRemote(ctx context.Context, execution string) (found bool, err error) {
+	v, err := p.visitFiles()
+	if err != nil {
+		return false, err
+	}
+	for _, r := range v.records {
+		if r.Launch.ExecutionID != execution || r.ActualStopped || r.Removed {
+			continue
+		}
+		i, err := p.incarnation(r)
+		if err == nil {
+			_, err = p.Remote(ctx, r.Launch, i, false)
+		}
+		return true, err
+	}
+	for key, text := range v.texts {
+		if strings.Contains(text, execution) {
+			return true, v.damaged[key]
+		}
+	}
+	return false, nil
+}

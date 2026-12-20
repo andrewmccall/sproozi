@@ -16,6 +16,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/work"
+	"github.com/google/uuid"
 	"golang.org/x/term"
 	"rsc.io/qr"
 )
@@ -24,20 +25,20 @@ import (
 // to follow and prompt it from a phone or browser (ADR 0098).
 
 // remoteControlPoll is how often the command asks whether the agent has
-// connected, and remoteControlWait how long it does. remoteControlUndo bounds
-// switching off again what it stopped waiting for.
+// connected, and remoteControlWait how long it does. remoteControlClose bounds
+// switching it off, which first waits for a request in progress to end.
 var (
-	remoteControlUndo = 20 * time.Second
-	remoteControlPoll = time.Second
-	remoteControlWait = time.Minute
+	remoteControlClose = 45 * time.Second
+	remoteControlPoll  = time.Second
+	remoteControlWait  = time.Minute
 )
 
 // controlled is a running session whose remote control this command switches.
 type controlled struct {
 	id   string
 	kind harness.NativeKind
-	// on: remote control was on already before this command.
-	on bool
+	// ended: the session doesn't run, so its remote control is off.
+	ended bool
 	// newImage is how the person gets an agent image with remote control.
 	newImage string
 	// request asks the service or the cluster's executor.
@@ -53,14 +54,17 @@ type remoteControlView struct {
 	ID      string             `json:"id"`
 	Harness harness.NativeKind `json:"harness"`
 	harness.RemoteStatus
+	// RemoteOn: the gateway may serve it now, as status and ls show it.
+	RemoteOn bool `json:"remoteOn,omitempty"`
 }
 
 // localControlled is this machine's session s.
 func (q *options) localControlled(s home.Status) controlled {
-	return controlled{id: q.id, kind: s.Harness, on: s.RemoteOn,
+	command := uuid.NewString()
+	return controlled{id: q.id, kind: s.Harness, ended: s.Problem == "" && !livePhase(s.Phase),
 		newImage: "\"sproozi images prepare\" changes it, or says which sessions still need it; then start a new session",
 		request: func(ctx context.Context, order session.RemoteOrder) (harness.RemoteStatus, error) {
-			response, err := home.Call(ctx, q.socket, home.Request{Action: string(order), ID: q.id})
+			response, err := home.Call(ctx, q.socket, home.Request{Action: string(order), ID: q.id, OperationID: command})
 			if err != nil {
 				return harness.RemoteStatus{}, q.homeError(err)
 			}
@@ -75,10 +79,11 @@ func (q *options) localControlled(s home.Status) controlled {
 
 // clusterControlled is the cluster's session v.
 func (q *options) clusterControlled(target remoteTarget, v work.View) controlled {
-	return controlled{id: q.id, kind: v.Harness, on: v.RemoteOn,
+	command := uuid.NewString()
+	return controlled{id: q.id, kind: v.Harness, ended: !livePhase(string(v.Phase)),
 		newImage: "the cluster's administrator can update it; then start a new session",
 		request: func(ctx context.Context, order session.RemoteOrder) (harness.RemoteStatus, error) {
-			status, err := target.Client.Remote(ctx, q.id, order)
+			status, err := target.Client.Remote(ctx, q.id, order, command)
 			if err != nil {
 				err = q.remoteActionError(ctx, target, q.id, cmdRemote, err)
 			}
@@ -89,55 +94,106 @@ func (q *options) clusterControlled(target remoteTarget, v work.View) controlled
 }
 
 // controlRemotely switches c's remote control on and shows its link, or off.
-// It never ends the session.
+// It never ends the session. It says that remote control is off only once the
+// gateway is known to be closed, and leaves it as it was when it fails.
 func (q *options) controlRemotely(ctx context.Context, c controlled) error {
 	if q.off {
-		// It is off even where it was never possible, whatever the answer says.
-		if _, err := c.request(ctx, session.RemoteSwitchOff); err != nil {
-			return err
+		return q.switchOff(ctx, c)
+	}
+	status, err := q.connected(ctx, c)
+	open := status.Open()
+	if err != nil || open && status.State != harness.RemoteOn {
+		var left string
+		left, open = undone(ctx, c)
+		if err == nil {
+			err = errors.New(remoteProblem(c, status))
+		} else if q.action() != cmdRemote {
+			err = fmt.Errorf("%w; session %s is running: try again with \"%s\"", err, c.id, c.command(cmdRemote))
 		}
-		if q.json {
-			return writeJSON(q.out, remoteControlView{c.id, c.kind, harness.RemoteStatus{State: harness.RemoteOff}})
+		err = fmt.Errorf("%w. %s", err, left)
+	} else if problem := remoteProblem(c, status); problem != "" {
+		err = errors.New(problem)
+	}
+	if q.json && status.State != "" {
+		if failed := writeJSON(q.out, remoteControlView{c.id, c.kind, status, open}); failed != nil {
+			return errors.Join(err, shownFailure(c, open, failed))
 		}
-		_, err := fmt.Fprintf(q.plain(), "Remote control is off for session %s, which keeps running.\n", c.id)
+	}
+	if err != nil || q.json {
 		return err
 	}
-	status, err := connected(ctx, c, session.RemoteSwitchOn)
-	if err != nil {
-		return q.stillRunning(c, err)
+	return shownFailure(c, open, q.showRemote(c, status))
+}
+
+// remoteContext is the context of the command once it knows its session:
+// switching off goes on when the person presses Ctrl-C.
+func (q *options) remoteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if !q.off {
+		return context.WithCancel(ctx)
 	}
-	if status.State == harness.RemoteSignIn && !q.json && !q.detach && q.interactive() {
-		_, _ = fmt.Fprintf(plainStderr(), "%s isn't signed in in this session yet. Opening its terminal: %s. "+
-			"Remote control comes on by itself after that. Then press Ctrl-] to leave the terminal and see how to open it; "+
-			"the session keeps running.\n", harness.NativeDisplayName(c.kind), harness.RemoteControlled(c.kind).SignIn)
-		if err = c.attach(ctx); err != nil {
+	return context.WithTimeout(context.WithoutCancel(ctx), remoteControlClose)
+}
+
+// switchOff switches c's remote control off.
+func (q *options) switchOff(ctx context.Context, c controlled) error {
+	ctx, cancel := q.remoteContext(ctx)
+	defer cancel()
+	// It is off even where it was never possible, whatever the answer says.
+	if _, err := c.request(ctx, session.RemoteSwitchOff); err != nil {
+		if c.ended {
 			return err
 		}
-		if status, err = connected(ctx, c, session.RemoteWait); err != nil {
-			return q.stillRunning(c, err)
-		}
+		return fmt.Errorf("%w. %s", err, mayBeOn(c))
 	}
 	if q.json {
-		if err = writeJSON(q.out, remoteControlView{c.id, c.kind, status}); err != nil {
-			return err
-		}
+		return writeJSON(q.out, remoteControlView{c.id, c.kind, harness.RemoteStatus{State: harness.RemoteOff}, false})
 	}
-	if problem := remoteProblem(c, status); problem != "" {
-		return errors.New(problem)
+	_, err := fmt.Fprintf(q.plain(), "Remote control is off for session %s, which keeps running.\n", c.id)
+	return err
+}
+
+// undone switches off what this command switched on, and says where remote
+// control is left. open is false only once the gateway is known to be closed.
+func undone(ctx context.Context, c controlled) (left string, open bool) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteControlClose)
+	defer cancel()
+	status, err := c.request(ctx, session.RemoteUndo)
+	switch {
+	case err != nil || status.Open():
+		return mayBeOn(c), true
+	case status.State == harness.RemoteKept:
+		return fmt.Sprintf("Remote control was on already and stays on. Switch it off with \"%s --off\"",
+			c.command(cmdRemote)), true
 	}
-	if q.json {
-		return nil
+	return "Remote control is off", false
+}
+
+// mayBeOn is what to say whenever nothing confirms that remote control is off.
+func mayBeOn(c controlled) string {
+	return fmt.Sprintf("Remote control may still be on. Switch it off with \"%s --off\"", c.command(cmdRemote))
+}
+
+// shownFailure is err, which kept the person from seeing that remote control is
+// on, with that.
+func shownFailure(c controlled, open bool, err error) error {
+	if err == nil || !open {
+		return err
 	}
+	return fmt.Errorf("%w. %s", err, mayBeOn(c))
+}
+
+// showRemote says how to open c, whose remote control is on.
+func (q *options) showRemote(c controlled, status harness.RemoteStatus) error {
 	text, scan := remoteOpens(c, status, time.Now())
-	if _, err = fmt.Fprint(q.plain(), text); err != nil {
+	if _, err := fmt.Fprint(q.plain(), text); err != nil {
 		return err
 	}
 	if out, ok := q.out.(*os.File); ok && scan != "" && term.IsTerminal(int(out.Fd())) {
-		if err = printQR(out, scan); err != nil {
+		if err := printQR(out, scan); err != nil {
 			return err
 		}
 	}
-	_, err = fmt.Fprintf(q.plain(), "Open its terminal with: %s    Switch remote control off with: %s --off\n",
+	_, err := fmt.Fprintf(q.plain(), "Open its terminal with: %s    Switch remote control off with: %s --off\n",
 		c.command(cmdAttach), c.command(cmdRemote))
 	return err
 }
@@ -183,61 +239,57 @@ func (q *options) refuseRemote(kind harness.NativeKind) error {
 		harness.NativeDisplayName(kind))
 }
 
-// connected switches remote control on, or only asks about it, as order says,
-// and waits until it is on, can't be, needs a sign-in or was switched off.
-func connected(ctx context.Context, c controlled, order session.RemoteOrder) (harness.RemoteStatus, error) {
-	noticed := order == session.RemoteWait
+// connected switches remote control on and waits until it is on or can't be,
+// opening the agent's terminal for a sign-in where there is one.
+func (q *options) connected(ctx context.Context, c controlled) (harness.RemoteStatus, error) {
+	if harness.RemoteControlled(c.kind) != nil {
+		// The gateway may serve it from the first request on.
+		_, _ = fmt.Fprintf(plainStderr(), "Switching on remote control for session %s. %s\n", shortID(c.id), remoteWarning)
+	}
+	status, err := awaitRemote(ctx, c, session.RemoteSwitchOn)
+	if err != nil || status.State != harness.RemoteSignIn || q.json || q.detach || !q.interactive() {
+		return status, err
+	}
+	_, _ = fmt.Fprintf(plainStderr(), "%s isn't signed in in this session yet. Opening its terminal: %s. "+
+		"Remote control comes on by itself after that. Then press Ctrl-] to leave the terminal and see how to open it; "+
+		"the session keeps running.\n", harness.NativeDisplayName(c.kind), harness.RemoteControlled(c.kind).SignIn)
+	if err = c.attach(ctx); err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	return awaitRemote(ctx, c, session.RemoteWait)
+}
+
+// awaitRemote asks for remote control as order says, and then where it stands
+// until it is on, can't be, needs a sign-in or was switched off.
+func awaitRemote(ctx context.Context, c controlled, order session.RemoteOrder) (harness.RemoteStatus, error) {
 	for until := time.Now().Add(remoteControlWait); ; order = session.RemoteWait {
 		status, err := c.request(ctx, order)
 		if ctx.Err() != nil {
-			return status, interrupted(c)
+			return harness.RemoteStatus{}, errStoppedWaiting
 		}
 		if err == nil {
 			// The link comes from the sandbox: only the vendor's own is shown.
 			err = status.Validate(c.kind)
 		}
-		if err == nil && status.Open() && !noticed {
-			// From now on the vendor's requests may pass, also before it connects.
-			noticed = true
-			_, _ = fmt.Fprintf(plainStderr(), "Switching on remote control for session %s. %s\n", shortID(c.id), remoteWarning)
+		if err != nil {
+			return harness.RemoteStatus{}, err
 		}
-		if err != nil || status.Settled() || time.Now().After(until) {
-			return status, err
+		if status.Settled() || time.Now().After(until) {
+			return status, nil
 		}
 		select {
 		case <-ctx.Done():
-			return status, interrupted(c)
+			return harness.RemoteStatus{}, errStoppedWaiting
 		case <-time.After(remoteControlPoll):
 		}
 	}
 }
 
-// interrupted ends a wait for remote control that the person broke off. It
-// would come on without them, so it switches it off again, unless it was on
-// before.
-func interrupted(c controlled) error {
-	off := fmt.Sprintf("\"%s --off\"", c.command(cmdRemote))
-	if c.on {
-		return fmt.Errorf("stopped waiting; remote control was on before and stays on: switch it off with %s", off)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), remoteControlUndo)
-	defer cancel()
-	if _, err := c.request(ctx, session.RemoteSwitchOff); err != nil {
-		return fmt.Errorf("stopped waiting, but remote control may still come on: switch it off with %s (%w)", off, err)
-	}
-	return errors.New("stopped waiting, and switched remote control off again")
-}
-
-// stillRunning adds to a failure what a run or resume must not leave unsaid.
-func (q *options) stillRunning(c controlled, err error) error {
-	if q.action() == cmdRemote {
-		return err
-	}
-	return fmt.Errorf("%w; session %s is running: try again with \"%s\"", err, c.id, c.command(cmdRemote))
-}
+var errStoppedWaiting = errors.New("stopped waiting")
 
 // remoteProblem says why remote control isn't on and what to do, or nothing
-// when it is.
+// when it is. For an agent that may still connect, undone adds where that leaves
+// it; any other status means that the gateway is closed.
 func remoteProblem(c controlled, status harness.RemoteStatus) string {
 	name, retry := harness.NativeDisplayName(c.kind), fmt.Sprintf("try again with \"%s\"", c.command(cmdRemote))
 	look := fmt.Sprintf("look at its terminal with \"%s\", then %s", c.command(cmdAttach), retry)
@@ -245,19 +297,16 @@ func remoteProblem(c controlled, status harness.RemoteStatus) string {
 	case harness.RemoteOn:
 		return ""
 	case harness.RemoteSignIn:
-		return fmt.Sprintf("session %s is running, but %s isn't signed in there, so remote control isn't on yet; "+
-			"run \"%s\" in a terminal and %s: remote control comes on by itself, and \"%[5]s\" shows how to open it. "+
-			"\"%[5]s --off\" prevents that", c.id, name, c.command(cmdAttach), harness.RemoteControlled(c.kind).SignIn,
-			c.command(cmdRemote))
+		return fmt.Sprintf("session %s is running, but %s isn't signed in there; run \"%s\" in a terminal and %s, then %s",
+			c.id, name, c.command(cmdAttach), harness.RemoteControlled(c.kind).SignIn, retry)
 	case harness.RemoteConnecting:
 		return fmt.Sprintf("session %s is running, but %s hasn't connected remote control yet. It may be waiting for "+
-			"an answer in its terminal: %s. It may still come on; \"%s --off\" prevents that", c.id, name, look,
-			c.command(cmdRemote))
+			"an answer in its terminal: %s", c.id, name, look)
 	}
 	switch status.Reason {
 	case harness.RemoteReasonSwitchedOff:
-		return fmt.Sprintf("remote control of session %s was switched off while this command waited for it, and stays "+
-			"off; the session is running. To switch it on, %s", c.id, retry)
+		return fmt.Sprintf("remote control of session %s was switched off while this command waited for it; the "+
+			"session is running. To switch it on, %s", c.id, retry)
 	case harness.RemoteReasonHarness:
 		return fmt.Sprintf("session %s runs %s, which sproozi can't control remotely; use its terminal with \"%s\"",
 			c.id, name, c.command(cmdAttach))

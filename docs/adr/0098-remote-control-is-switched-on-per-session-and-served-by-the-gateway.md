@@ -186,9 +186,23 @@ word remote for it. The constraints are:
   when all are in use. So a paired phone stays paired, and the vendor lists as
   many devices as the login had such sessions at once. Without a writable
   store or a lock, the session uses a new ID.
-- **A failed request leaves it as it was.** Ctrl-C to a second `sproozi remote`,
+- **A failed command leaves it as it was.** Ctrl-C to a second `sproozi remote`,
   or a sandbox that doesn't answer it, must not cut off a phone that is
-  connected. Only a request that found it off closes the gateway again.
+  connected. The command that opens the gateway owns that until the agent has
+  connected. All its requests carry its ID, and the journal keeps that ID with the
+  opening. If the command ends in an error, its opening is closed, also when an
+  earlier request was answered with "connecting" or "not signed in". So a person
+  who signs in after such a failure runs the command again. Leaving it open for
+  the sign-in would save that step, but a script that sees the failure would take
+  remote control to be off.
+- **Nobody is told that it is off unless the gateway is closed.** The last line of
+  a failed command comes from a request that closes or reads the switch, sent
+  after the failure. A command that someone's `--off` ended waits for that to
+  finish before it answers. `--off` goes on when its caller has gone. Whenever
+  closing fails or nothing confirms it, the person reads that remote control may
+  still be on, with the command for it. If the session's journal can't be read,
+  Docker's placement closes the gateway from its own record. For a session that
+  may run in a cluster, the person gets the way to find its run.
 - **A stop switches it off first.** The switch goes off before the stop waits
   for the turn, so no new prompt can arrive. Before that, the stop asks the
   sandbox whether a dialog waits for the person ([ADR

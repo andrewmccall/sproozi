@@ -175,7 +175,7 @@ func statusText(action string, s home.Status, detached bool) string {
 			}
 			return text
 		}
-		return damagedText(id, s.Phase, s.Problem, s.Next)
+		return damagedText(id, s.Phase, s.Problem, s.Next) + remoteUnknownText(short, s.RemoteUnknown)
 	}
 	left := omittedText(s.Omitted)
 	switch action {
@@ -317,6 +317,15 @@ func describe(id, kind, phase, placement string, until time.Time) string {
 // which ends with the command that switches it off.
 const remoteLine = "Remote     on; switch it off with: "
 
+// remoteUnknownText is the line for a session that can't be used and whose remote
+// control may be on.
+func remoteUnknownText(short string, unknown bool) string {
+	if !unknown {
+		return ""
+	}
+	return "\nIts remote control may still be on. Switch it off with: sproozi remote " + short + " --off"
+}
+
 // printView prints a cluster's session.
 func (q *options) printView(cluster string, v work.View) error {
 	if q.json {
@@ -372,7 +381,7 @@ func writeCatalogueTable(w io.Writer, c catalogue) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	header := []string{"ID", "HARNESS", "LOGIN", "PHASE", "PLACEMENT", "DEADLINE"}
 	// Remote control that is on lets someone prompt the agent from elsewhere.
-	remote := slices.ContainsFunc(c.Sessions, func(r catalogueRow) bool { return r.RemoteOn })
+	remote := slices.ContainsFunc(c.Sessions, func(r catalogueRow) bool { return r.RemoteOn || r.RemoteUnknown })
 	if remote {
 		header = append(header, "REMOTE")
 	}
@@ -386,7 +395,13 @@ func writeCatalogueTable(w io.Writer, c catalogue) error {
 		row := []string{shortID(r.ID), cmp.Or(string(r.Harness), "-"), cmp.Or(r.Login, "-"), r.Phase,
 			cmp.Or(r.Placement, "-"), ends}
 		if remote {
-			row = append(row, map[bool]string{true: "on", false: "-"}[r.RemoteOn])
+			state := "-"
+			if r.RemoteOn {
+				state = "on"
+			} else if r.RemoteUnknown {
+				state = "maybe"
+			}
+			row = append(row, state)
 		}
 		if several {
 			row = append(row, r.Executor)
@@ -398,7 +413,8 @@ func writeCatalogueTable(w io.Writer, c catalogue) error {
 	}
 	for _, r := range c.Sessions {
 		if r.Problem != "" {
-			if _, err := fmt.Fprintln(w, "\n"+damagedText(r.ID, r.Phase, r.Problem, r.Next)); err != nil {
+			if _, err := fmt.Fprintln(w, "\n"+damagedText(r.ID, r.Phase, r.Problem, r.Next)+
+				remoteUnknownText(shortID(r.ID), r.RemoteUnknown)); err != nil {
 				return err
 			}
 		}

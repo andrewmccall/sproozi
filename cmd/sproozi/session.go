@@ -144,6 +144,8 @@ func (q *options) request(ctx context.Context) (home.Request, bool, error) {
 	case cmdAttach:
 		return request, true, q.homeError(attach(ctx, q.socket, q.id, q.allowClipboard))
 	case cmdRemote:
+		ctx, cancel := q.remoteContext(ctx)
+		defer cancel()
 		status, err := home.Call(ctx, q.socket, home.Request{Action: home.ActionStatus, ID: q.id})
 		if err != nil || status.Status == nil {
 			return request, true, q.homeError(errors.Join(err))
@@ -444,6 +446,8 @@ func (q *options) remoteSession(ctx context.Context) error {
 	case cmdAttach:
 		return q.attachRemote(ctx, target, q.id)
 	case cmdRemote:
+		ctx, cancel := q.remoteContext(ctx)
+		defer cancel()
 		if view, err = client.Info(ctx, q.id); err == nil {
 			if err = q.waitActive(ctx, target, q.id); err == nil {
 				err = q.controlRemotely(ctx, q.clusterControlled(target, view))

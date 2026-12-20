@@ -271,7 +271,8 @@ records the design.
   Codex session.
 - When the agent isn't signed in, the command opens its terminal so that you can
   sign in. Remote control then comes on by itself. Without a terminal on
-  standard input, or with `-d`, it says what to run and exits 1.
+  standard input, or with `-d`, it says what to run, switches remote control off
+  again and exits 1.
 - `remote` without `ID` takes the only running session on this machine, or in
   the cluster with `--cluster`. With several it lists each with its agent and
   repository and asks; without a terminal it lists them and exits 1. Sessions
@@ -280,22 +281,31 @@ records the design.
   before they start anything.
 - `remote` again while it is on prints the link again, or makes a new pairing
   code.
-- `remote --off` switches it off, also when the agent doesn't answer. A stop
-  does too. A session that resumes or
+- `remote --off` switches it off, also when the agent doesn't answer or you press
+  Ctrl-C. A stop does too. A session that resumes or
   moves starts with it off. A command that still waits for remote control in
   another terminal ends, and doesn't switch it on again.
 - `remote --json` prints `id`, `harness`, `state`, and `reason`, `link` or
   `pairing` when there is one. `pairing` has `code`, `scan`, the longer code
   that the QR code holds, and `expires`. Don't keep that output in a log.
   `state` is `on`, `off`, `connecting`, `sign-in`, `failed` or
-  `unavailable`. Unless the state is the one you asked for, it exits 1. With
-  `--off` the state is always `off`; a failure to switch it off prints an error
-  instead and exits 1.
-- Ctrl-C while the command waits for the agent switches remote control off again,
-  unless it was on before. The command says which.
+  `unavailable`. Unless the state is the one you asked for, it exits 1.
+  `"remoteOn": true` says that the gateway may still serve remote control after
+  the command. With `--off` the state is always `off`; a failure to switch it off
+  prints an error instead and exits 1.
+- A command that fails, or that you end with Ctrl-C, switches remote control off
+  again, unless it was on before. Its error ends with `Remote control is off`,
+  `Remote control was on already and stays on` or, when nothing confirms that it
+  is off, `Remote control may still be on`. The last two name the command that
+  switches it off.
 - While it is on, or may still come on, `status` has a line `Remote` with the
   command that switches it off, and `ls` a column `REMOTE`. With `--json` both
   have `"remoteOn": true`.
+- When a file of the session [can't be used](#damaged-sessions), `status` says if
+  remote control may still be on, `ls` shows `maybe`, and `--json` has
+  `"remoteUnknown": true`. `remote ID --off` still switches it off for a session
+  that runs on this machine, and so does `cancel`, which otherwise fails. For one
+  that may run in a cluster, `--off` says how to find its run.
 
 While it is on, the agent can also reach the account's other remote sessions;
 [what the agent can do](../guides/remote-control.md#what-the-agent-can-do) says
@@ -306,8 +316,8 @@ No failure ends the session.
 
 | Error | `reason` | What to do |
 | --- | --- | --- |
-| `session ID is running, but AGENT isn't signed in there, ...` | None; `state` is `sign-in` | `sproozi attach ID` and sign in, then `sproozi remote ID`. It comes on once you sign in, unless you run `sproozi remote ID --off`. |
-| `... hasn't connected remote control yet ...` | None; `state` is `connecting` | Look at the agent's terminal: it may wait for an answer. Then try again. It may still come on by itself, unless you run `sproozi remote ID --off`. |
+| `session ID is running, but AGENT isn't signed in there, ...` | None; `state` is `sign-in` | `sproozi attach ID` and sign in, then `sproozi remote ID`. |
+| `... hasn't connected remote control yet ...` | None; `state` is `connecting` | Look at the agent's terminal: it may wait for an answer. Then try again. |
 | `session ID runs AGENT, which sproozi can't control remotely; ...` | `harness` | Use `sproozi attach ID`. |
 | `session ID uses a key or token the gateway holds, ...` | `credential` | Set the agent up with `sproozi init --sign-in`, or ask the cluster's administrator, then start a new session. |
 | `this cluster doesn't offer remote control; ...` | `not-offered` | Ask the administrator to [offer it](cluster-executors.md#remote-control). |
@@ -970,6 +980,7 @@ With `--json`, `status` and the session commands print the session:
 | `omitted` | The workspace entries the stop that made its checkpoint left out: `count`, and up to 20 `listed`, each with `path` and `reason`. Absent when nothing was left out. |
 | `problem`, `next` | Only of a session [with a file that can't be used](#damaged-sessions): why, and what gets out of it. |
 | `stillRunning` | `true` for such a session while it has a container running on this machine. |
+| `remoteUnknown` | `true` for a session that can't be used whose [remote control](#remote-control) may still be on. |
 | `clusterUnknown` | `true` for a damaged session that may still run in a cluster, because the file that would tell is lost. |
 | `session` | The full execution journal, for detailed inspection. `initialStage` repeats `phase`. |
 

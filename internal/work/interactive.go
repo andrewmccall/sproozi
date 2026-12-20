@@ -391,13 +391,40 @@ func (o *Owner) Attach(ctx context.Context, id string) (*Attachment, error) {
 }
 
 // Remote switches an interactive session's remote control on or off, or asks
-// again whether it is on, on the visit an attachment would reach.
-func (o *Owner) Remote(ctx context.Context, id string, order session.RemoteOrder) (harness.RemoteStatus, error) {
-	active, err := o.activeVisit(ctx, id)
+// again whether it is on, on the visit an attachment would reach. Switching it
+// off reaches any visit that runs.
+func (o *Owner) Remote(ctx context.Context, id string, order session.RemoteOrder, command string) (harness.RemoteStatus, error) {
+	active, err := o.remoteVisit(ctx, id, order)
 	if err != nil {
 		return harness.RemoteStatus{}, err
 	}
-	return o.config.Coordinator.SwitchRemote(ctx, o.config.Terminal, active.Launch, active.Incarnation, order)
+	if active == nil {
+		return harness.RemoteStatus{State: harness.RemoteOff}, nil
+	}
+	return o.config.Coordinator.SwitchRemote(ctx, o.config.Terminal, active.Launch, active.Incarnation, order, command)
+}
+
+// remoteVisit is the visit that order is for, or nil when there is none left to
+// undo something on.
+func (o *Owner) remoteVisit(ctx context.Context, id string, order session.RemoteOrder) (*session.Visit, error) {
+	if !order.Closes() {
+		return o.activeVisit(ctx, id)
+	}
+	r, err := o.interactive(id)
+	if err != nil {
+		return nil, err
+	}
+	rec, err := o.execution(r)
+	if err != nil {
+		return nil, err
+	}
+	if rec != nil && rec.Active != nil {
+		return rec.Active, nil
+	}
+	if order == session.RemoteUndo {
+		return nil, nil
+	}
+	return nil, &profile.Rejection{Code: profile.CodeConflict}
 }
 
 // activeVisit is the active visit of an interactive session that takes input.

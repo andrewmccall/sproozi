@@ -148,6 +148,22 @@ func TestSwitchingOffABrokenSandboxClosesTheGateway(t *testing.T) {
 	}
 }
 
+// Without the session's journal, the placement finds the visit in its own records.
+func TestCloseRemoteGoesByTheExecution(t *testing.T) {
+	t.Parallel()
+	p, f, a, l, i := remoteFixture(t, func(*PlacementConfig, *session.Launch) {})
+	f.remote = &harness.RemoteStatus{State: harness.RemoteOn, Link: "https://claude.ai/code/session_Fixture"}
+	if _, err := p.Remote(t.Context(), l, i, true); err != nil || !a.remote {
+		t.Fatalf("on: %v", err)
+	}
+	if found, err := p.CloseRemote(t.Context(), "11111111-1111-4111-8111-111111111111"); found || err != nil || !a.remote {
+		t.Fatalf("another execution: %v %v", found, err)
+	}
+	if found, err := p.CloseRemote(t.Context(), l.ExecutionID); !found || err != nil || a.remote {
+		t.Fatalf("found %v, gateway %v: %v", found, a.remote, err)
+	}
+}
+
 // The sandbox may never answer. A cancellation goes through meanwhile.
 func TestASandboxThatDoesNotAnswerDelaysNoCancellation(t *testing.T) {
 	t.Parallel()
@@ -235,7 +251,7 @@ func TestARemoteControlledSessionIsSavedWhenItsAgentEnds(t *testing.T) {
 					t.Fatalf("start: %s %v", r.Phase, err)
 				}
 				active := *r.Active
-				if _, err = c.SwitchRemote(t.Context(), p, active.Launch, active.Incarnation, session.RemoteSwitchOn); err != nil {
+				if _, err = c.SwitchRemote(t.Context(), p, active.Launch, active.Incarnation, session.RemoteSwitchOn, ""); err != nil {
 					t.Fatal(err)
 				}
 				if r, err = c.Inspect(l.ExecutionID); err != nil || !r.RemoteOn() || !a.remote {
@@ -263,7 +279,7 @@ func TestARemoteControlledSessionIsSavedWhenItsAgentEnds(t *testing.T) {
 					t.Fatal(err)
 				}
 				interrupted.CheckCheckpoint(t, saved, "after", true)
-				if _, err = c.SwitchRemote(t.Context(), p, active.Launch, active.Incarnation, session.RemoteWait); a.remote {
+				if _, err = c.SwitchRemote(t.Context(), p, active.Launch, active.Incarnation, session.RemoteWait, ""); a.remote {
 					t.Fatalf("waiting for it opened the gateway: %v", err)
 				}
 			})

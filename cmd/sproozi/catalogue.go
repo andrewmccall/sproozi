@@ -53,6 +53,8 @@ type catalogueRow struct {
 	Login string `json:"login,omitempty"`
 	// RemoteOn: a person switched remote control on, and it is still allowed.
 	RemoteOn bool `json:"remoteOn,omitempty"`
+	// RemoteUnknown says that remote control of a damaged session may still be on.
+	RemoteUnknown bool `json:"remoteUnknown,omitempty"`
 	// Problem says why a damaged session can't be used, and Next is the command
 	// that gets out of it.
 	Problem string `json:"problem,omitempty"`
@@ -186,8 +188,8 @@ func (q *options) discoverLocal(ctx context.Context) discovered {
 			Phase: status.Phase, Harness: status.Harness, ExecutionID: status.ExecutionID,
 			AllocationID: status.AllocationID, Incarnation: status.Incarnation, Placement: status.Placement,
 			ThreadID: status.ThreadID, Deadline: status.Deadline, Login: status.Login,
-			RemoteOn: status.RemoteOn,
-			Problem:  status.Problem, Next: status.Next, ClusterUnknown: status.ClusterUnknown,
+			RemoteOn: status.RemoteOn, RemoteUnknown: status.RemoteUnknown,
+			Problem: status.Problem, Next: status.Next, ClusterUnknown: status.ClusterUnknown,
 		})
 	}
 	return v

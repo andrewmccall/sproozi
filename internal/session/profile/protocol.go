@@ -45,10 +45,12 @@ const (
 	actionExited = "exited"
 	// ActionRemoteOn and ActionRemoteOff switch an active visit's remote
 	// control (ADR 0098), in this protocol and in the owner's. The owner's has
-	// ActionRemoteWait too, which asks again whether it is on.
+	// ActionRemoteWait too, which asks again whether it is on, and
+	// ActionRemoteUndo, which ends a command that failed.
 	ActionRemoteOn   = string(session.RemoteSwitchOn)
 	ActionRemoteWait = string(session.RemoteWait)
 	ActionRemoteOff  = string(session.RemoteSwitchOff)
+	ActionRemoteUndo = string(session.RemoteUndo)
 	// actionDialog asks what only the person could end and a stop begun now
 	// would wait for. An executor older than this action answers 404
 	// invalid_request, and the client then reports nothing (ADR 0099).

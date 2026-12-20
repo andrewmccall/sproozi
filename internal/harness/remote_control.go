@@ -92,6 +92,9 @@ const (
 	RemoteConnecting RemoteState = "connecting"
 	// RemoteOn: connected; Link opens the session.
 	RemoteOn RemoteState = "on"
+	// RemoteKept: a command failed, but remote control was on before it and
+	// stays on.
+	RemoteKept RemoteState = "kept"
 	// RemoteFailed: the last attempt failed; Reason says why.
 	RemoteFailed RemoteState = "failed"
 )
@@ -184,7 +187,7 @@ func (s RemoteStatus) Validate(kind NativeKind) error {
 		return invalid
 	}
 	switch s.State {
-	case RemoteOff, RemoteSignIn, RemoteConnecting:
+	case RemoteOff, RemoteSignIn, RemoteConnecting, RemoteKept:
 	case RemoteUnavailable, RemoteFailed:
 		if s.Reason == "" {
 			return invalid
@@ -259,6 +262,9 @@ func DecodeRemoteReply(data []byte, op NativeOp, kind NativeKind) (RemoteStatus,
 	}
 	if reply.Remote == nil {
 		return RemoteStatus{}, errors.New("native reply has no remote control status")
+	}
+	if reply.Remote.State == RemoteKept {
+		return RemoteStatus{}, errors.New("native reply has a status that only the trusted side gives")
 	}
 	return *reply.Remote, reply.Remote.Validate(kind)
 }
@@ -366,7 +372,7 @@ func SwitchRemote(ctx context.Context, kind NativeKind, on bool, gate func(conte
 	} else if strings.Contains(err.Error(), noNativeOp) {
 		status, err = RemoteUnoffered(RemoteReasonImage), nil
 	} else if errors.Is(asked.Err(), context.DeadlineExceeded) {
-		err = errors.New("the session's sandbox didn't answer, so remote control stays as it was")
+		err = errors.New("the session's sandbox didn't answer")
 	}
 	if err != nil {
 		return status, err

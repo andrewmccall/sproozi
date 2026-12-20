@@ -136,7 +136,7 @@ func TestAnEndedSessionHasNoRemoteControl(t *testing.T) {
 			q := interactiveRequest()
 			q.RemoteControl = true
 			v := startInteractive(t, o, q)
-			if _, err := o.Remote(t.Context(), v.ID, session.RemoteSwitchOn); err != nil {
+			if _, err := o.Remote(t.Context(), v.ID, session.RemoteSwitchOn, ""); err != nil {
 				t.Fatal(err)
 			}
 			if v, err := o.Info(t.Context(), v.ID); err != nil || !v.RemoteOn {
@@ -151,7 +151,7 @@ func TestAnEndedSessionHasNoRemoteControl(t *testing.T) {
 			if err != nil || got.RemoteOn || got.CheckpointDigest == "" || got.Exit == nil || got.Exit.Deadline != atDeadline {
 				t.Fatalf("ended: %+v %v", got, err)
 			}
-			if _, err = o.Remote(t.Context(), v.ID, session.RemoteWait); err == nil {
+			if _, err = o.Remote(t.Context(), v.ID, session.RemoteWait, ""); err == nil {
 				t.Fatal("an ended session answered whoever waits")
 			}
 		})

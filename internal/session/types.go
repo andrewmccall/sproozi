@@ -458,6 +458,9 @@ type Visit struct {
 	// Remote: a person switched remote control on for this active visit
 	// (Coordinator.SwitchRemote).
 	Remote bool `json:"remote,omitempty"`
+	// RemoteCommand is the command that switched it on and hasn't yet seen the
+	// harness connect.
+	RemoteCommand string `json:"remoteCommand,omitempty"`
 }
 
 // Stage is the next step of an operation. Done stages are terminal.

@@ -367,7 +367,9 @@ func (h *handler) perform(r *http.Request, action string, input request) (respon
 		if !ok {
 			return output, &Rejection{Code: CodeUnsupported}
 		}
-		status, err := controller.Remote(r.Context(), input.Launch, *input.Incarnation, action == ActionRemoteOn)
+		ctx, cancel := session.RemoteOrder(action).Bound(r.Context())
+		defer cancel()
+		status, err := controller.Remote(ctx, input.Launch, *input.Incarnation, action == ActionRemoteOn)
 		if err != nil {
 			return output, err
 		}

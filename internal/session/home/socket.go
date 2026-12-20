@@ -40,10 +40,12 @@ const (
 	ActionSessions = "sessions"
 	ActionRemove   = "remove"
 	// ActionRemoteOn and ActionRemoteOff switch a running session's remote
-	// control (ADR 0098), and ActionRemoteWait asks again whether it is on.
+	// control (ADR 0098), ActionRemoteWait asks again whether it is on, and
+	// ActionRemoteUndo ends a command that failed.
 	ActionRemoteOn   = string(session.RemoteSwitchOn)
 	ActionRemoteWait = string(session.RemoteWait)
 	ActionRemoteOff  = string(session.RemoteSwitchOff)
+	ActionRemoteUndo = string(session.RemoteUndo)
 	controlLimit     = 32 << 10
 	responseLimit    = 2 << 20
 )
@@ -412,9 +414,9 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 		sessions, err = s.Sessions(work.SessionQuery{Project: q.Project})
 	case ActionRemove:
 		status, err = s.RemoveConfirmed(ctx, q.ID, q.Confirmed)
-	case ActionRemoteOn, ActionRemoteWait, ActionRemoteOff:
+	case ActionRemoteOn, ActionRemoteWait, ActionRemoteOff, ActionRemoteUndo:
 		var state harness.RemoteStatus
-		if state, err = s.Remote(ctx, q.ID, session.RemoteOrder(q.Action)); err == nil {
+		if state, err = s.Remote(ctx, q.ID, session.RemoteOrder(q.Action), q.OperationID); err == nil {
 			remoteControl = &state
 		}
 	}
@@ -426,7 +428,7 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 		response.Status = &status
 	}
 	if err != nil {
-		err = needsRecovery(s.damageError(q, err), subject, s.continueCommand(q))
+		err = needsRecovery(s.damageError(ctx, q, err), subject, s.continueCommand(q))
 		response.Error = err.Error()
 		response.Rejected = errors.Is(err, ErrRejected)
 		if unknown, ok := s.unknownSession(q, err); ok {
@@ -593,12 +595,23 @@ func validateRequest(q Request) error {
 		if !work.CanonicalID(q.OperationID) || q.Workspace != "" || q.Destination != "" {
 			return errors.New("home: invalid execution intent")
 		}
-	case ActionAttach, ActionStatus, ActionRecover, ActionRemove, ActionRemoteOn, ActionRemoteWait, ActionRemoteOff:
+	case ActionRemoteOn, ActionRemoteWait, ActionRemoteOff, ActionRemoteUndo:
+		return validateRemote(q)
+	case ActionAttach, ActionStatus, ActionRecover, ActionRemove:
 		if q.OperationID != "" || q.Workspace != "" || q.Destination != "" {
 			return errors.New("home: unexpected control fields")
 		}
 	default:
 		return errors.New("home: unsupported control action")
+	}
+	return nil
+}
+
+// validateRemote checks a remote-control request. Its operation is the person's
+// command, the same in each of its requests.
+func validateRemote(q Request) error {
+	if q.OperationID != "" && !work.CanonicalID(q.OperationID) || q.Workspace != "" || q.Destination != "" {
+		return errors.New("home: unexpected control fields")
 	}
 	return nil
 }

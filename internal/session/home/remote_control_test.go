@@ -2,7 +2,9 @@ package home
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -151,5 +153,64 @@ func TestAnEndedSessionHasNoRemoteControl(t *testing.T) {
 				t.Fatalf("an ended session answered whoever waits: %+v", r)
 			}
 		})
+	}
+}
+
+func (p *prunedPlacement) CloseRemote(_ context.Context, execution string) (bool, error) {
+	if !p.Runs(execution) {
+		return false, nil
+	}
+	if p.refuse == nil {
+		p.remote = false
+	}
+	return true, p.refuse
+}
+
+// A session whose journal can't be used may still have remote control on. Its
+// status and the list say so, and remote --off and cancel switch it off from the
+// placement's own records, or say what to do where they can't.
+func TestRemoteControlOfASessionThatCantBeUsed(t *testing.T) {
+	t.Parallel()
+	s, local, _, repo := testService(t)
+	s.config.Local.Harness, s.stacks[0].config.Harness = harness.NativeClaude, harness.NativeClaude
+	p := &prunedPlacement{placementFixture: local}
+	s.placements[s.config.Local.Name] = p
+	id := uuid.NewString()
+	startSetup(t, s, id, uuid.NewString(), repo)
+	if r := exchange(t, s, Request{Action: ActionRemoteOn, ID: id}); r.Error != "" || !p.remote {
+		t.Fatalf("on: %+v", r)
+	}
+	p.running = []string{id}
+	if err := os.WriteFile(filepath.Join(s.config.Directory, "journal", id+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, list := exchange(t, s, Request{Action: ActionStatus, ID: id}), exchange(t, s, Request{Action: ActionSessions})
+	if status.Status == nil || !status.Status.RemoteUnknown || len(list.Sessions) != 1 || !list.Sessions[0].RemoteUnknown {
+		t.Fatalf("not shown: %+v %+v", status.Status, list.Sessions)
+	}
+	cancel := Request{Action: ActionCancel, ID: id, OperationID: uuid.NewString()}
+	p.refuse = errors.New("no gateway")
+	if r := exchange(t, s, Request{Action: ActionRemoteOff, ID: id}); !strings.Contains(r.Error, "no gateway") || !p.remote {
+		t.Fatalf("off fails: %+v", r)
+	}
+	if r := exchange(t, s, cancel); !strings.Contains(r.Error, "may still be on") {
+		t.Fatalf("cancel fails: %+v", r)
+	}
+	p.refuse = nil
+	// Only the lost journal could tell whether the command that failed switched it on.
+	if r := exchange(t, s, Request{Action: ActionRemoteUndo, ID: id, OperationID: uuid.NewString()}); r.Error == "" || !p.remote {
+		t.Fatalf("undo: %+v", r)
+	}
+	if r := exchange(t, s, Request{Action: ActionRemoteOff, ID: id}); r.Error != "" || r.RemoteControl == nil || p.remote {
+		t.Fatalf("off: %+v", r)
+	}
+	p.remote = true
+	if r := exchange(t, s, cancel); !strings.Contains(r.Error, "its remote control is off") || p.remote {
+		t.Fatalf("cancel: %+v", r)
+	}
+	// Nothing of it runs here, so it may be in a cluster.
+	p.running = nil
+	if r := exchange(t, s, Request{Action: ActionRemoteOff, ID: id}); !strings.Contains(r.Error, "kubectl get agentruns") || !strings.Contains(r.Error, id) {
+		t.Fatalf("in a cluster: %+v", r)
 	}
 }

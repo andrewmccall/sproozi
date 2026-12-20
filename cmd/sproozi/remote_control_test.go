@@ -47,7 +47,7 @@ func remoteService(t *testing.T, ids []string, states ...harness.RemoteStatus) (
 			state := states[min(asked, len(states)-1)]
 			asked++
 			return home.Response{RemoteControl: &state}
-		case home.ActionRemoteOff:
+		case home.ActionRemoteOff, home.ActionRemoteUndo:
 			return home.Response{RemoteControl: &harness.RemoteStatus{State: harness.RemoteOff}}
 		}
 		return home.Response{Status: &home.Status{ID: q.ID, Phase: phaseRunning, Harness: harness.NativeClaude}}
@@ -139,9 +139,9 @@ func TestRemoteSaysWhyItIsNotOn(t *testing.T) {
 		}
 		socket, requests := remoteService(t, []string{firstRunning}, status)
 		code, out, errOut := runCLI(cmdRemote, firstRunning, testSocketFlag, socket)
-		waits := status.State == harness.RemoteConnecting || status.State == harness.RemoteSignIn
+		undone := slices.Contains(actions(*requests), home.ActionRemoteUndo)
 		if code != 1 || out != "" || !strings.Contains(strings.Join(strings.Fields(errOut), " "), want) ||
-			waits != strings.Contains(errOut, "remote 0a7c5e1e --off") {
+			undone != status.Open() || undone != strings.Contains(errOut, "Remote control is off") {
 			t.Errorf("%+v exited %d: %q %q", status, code, out, errOut)
 		}
 		for _, action := range actions(*requests) {
@@ -352,39 +352,101 @@ func TestRemoteChoosesAmongSessionsItCanControl(t *testing.T) {
 	}
 }
 
-// Whoever stops waiting doesn't leave remote control to come on by itself, and
-// doesn't end what was on before.
-func TestStoppingToWaitSwitchesRemoteControlOffAgain(t *testing.T) {
-	quickRemoteControl(t)
-	remoteControlWait = time.Minute
+// However the command ends, it says that remote control is off only once the
+// gateway is known to be closed, and otherwise how to switch it off.
+func TestRemoteSaysWhereAFailureLeavesIt(t *testing.T) {
+	type answer struct {
+		status harness.RemoteStatus
+		err    error
+	}
+	state := func(state harness.RemoteState) answer { return answer{status: harness.RemoteStatus{State: state}} }
+	lost := answer{err: errors.New("no answer")}
+	foreign := answer{status: harness.RemoteStatus{State: harness.RemoteOn, Link: "https://evil.example"}}
+	connecting := state(harness.RemoteConnecting)
+	const switchOff = " Switch it off with \"sproozi remote --off\""
+	left := map[string]answer{"Remote control is off": state(harness.RemoteOff),
+		"Remote control was on already and stays on." + switchOff: state(harness.RemoteKept),
+		"Remote control may still be on." + switchOff:             lost}
 	for name, tc := range map[string]struct {
-		on, unreachable bool
-		want            string
+		on, wait  answer
+		interrupt bool
+		why       string
 	}{
-		"off before":  {want: "switched remote control off again"},
-		"on before":   {on: true, want: "stays on: switch it off with \"sproozi remote --off\""},
-		"unreachable": {unreachable: true, want: "may still come on: switch it off with \"sproozi remote --off\""},
+		"connecting, then stalls": {on: connecting, wait: lost, why: "no answer"},
+		"fails":                   {on: lost, why: "no answer"},
+		"not the vendor's address": {on: foreign,
+			why: "invalid remote control status"},
+		"interrupted":     {on: connecting, interrupt: true, why: "stopped waiting"},
+		"never connects":  {on: connecting, wait: connecting, why: "hasn't connected"},
+		"isn't signed in": {on: state(harness.RemoteSignIn), why: "isn't signed in"},
 	} {
-		ctx, interrupt := context.WithCancel(t.Context())
-		on := tc.on
-		c := controlled{id: firstRunning, kind: harness.NativeClaude, on: tc.on,
-			command: func(name string) string { return "sproozi " + name },
-			request: func(ctx context.Context, order session.RemoteOrder) (harness.RemoteStatus, error) {
-				switchOn := order != session.RemoteSwitchOff
-				if tc.unreachable && !switchOn {
-					return harness.RemoteStatus{}, errors.New("no answer")
+		for want, undo := range left {
+			for _, asJSON := range []bool{false, true} {
+				quickRemoteControl(t)
+				ctx, leave := context.WithCancel(t.Context())
+				var out bytes.Buffer
+				q := &options{cmd: command{name: cmdRemote}, json: asJSON, out: &out}
+				undone := 0
+				err := q.controlRemotely(ctx, controlled{id: firstRunning, kind: harness.NativeClaude,
+					command: func(name string) string { return "sproozi " + name },
+					request: func(ctx context.Context, order session.RemoteOrder) (harness.RemoteStatus, error) {
+						switch order {
+						case session.RemoteSwitchOn:
+							if tc.interrupt {
+								leave()
+							}
+							return tc.on.status, tc.on.err
+						case session.RemoteWait:
+							return tc.wait.status, tc.wait.err
+						}
+						if undone++; order != session.RemoteUndo || ctx.Err() != nil {
+							t.Errorf("%s: asked for %s, %v", name, order, ctx.Err())
+						}
+						return undo.status, undo.err
+					}})
+				leave()
+				if err == nil || !strings.Contains(err.Error(), tc.why) ||
+					!strings.HasSuffix(err.Error(), ". "+want) || undone != 1 {
+					t.Errorf("%s: undone %d times: %v, want %q", name, undone, err, want)
 				}
-				if err := ctx.Err(); err != nil {
-					return harness.RemoteStatus{}, err
+				open := undo.status.State != harness.RemoteOff
+				if out.Len() > 0 && strings.Contains(out.String(), "remoteOn") != open {
+					t.Errorf("%s: %s, want open %v", name, out.String(), open)
 				}
-				on = switchOn
-				interrupt()
-				return harness.RemoteStatus{State: harness.RemoteConnecting}, nil
-			}}
-		_, err := connected(ctx, c, session.RemoteSwitchOn)
-		if err == nil || !strings.Contains(err.Error(), tc.want) || on != (tc.on || tc.unreachable) {
-			t.Errorf("%s: %v, on %v", name, err, on)
+				shown := asJSON && tc.on.err == nil && tc.wait.err == nil && !tc.interrupt && tc.on != foreign
+				if shown != (out.Len() > 0) {
+					t.Errorf("%s: printed %q", name, out.String())
+				}
+			}
 		}
+	}
+}
+
+// Ctrl-C doesn't end switching off, and a failure says that it may still be on,
+// unless the session doesn't run.
+func TestSwitchingOffSaysOnlyWhatIsKnown(t *testing.T) {
+	ctx, leave := context.WithCancel(t.Context())
+	leave()
+	var failure error
+	c := controlled{id: firstRunning, kind: harness.NativeClaude,
+		command: func(name string) string { return "sproozi " + name },
+		request: func(ctx context.Context, _ session.RemoteOrder) (harness.RemoteStatus, error) {
+			return harness.RemoteStatus{State: harness.RemoteOff}, errors.Join(ctx.Err(), failure)
+		}}
+	var out bytes.Buffer
+	q := &options{cmd: command{name: cmdRemote}, off: true, out: &out}
+	if err := q.controlRemotely(ctx, c); err != nil || !strings.Contains(out.String(), "Remote control is off") {
+		t.Fatalf("%q %v", out.String(), err)
+	}
+	out.Reset()
+	failure = errors.New("no answer")
+	if err := q.controlRemotely(ctx, c); err == nil || out.Len() != 0 ||
+		!strings.Contains(err.Error(), "may still be on") {
+		t.Fatalf("%q %v", out.String(), err)
+	}
+	c.ended = true
+	if err := q.controlRemotely(ctx, c); err == nil || strings.Contains(err.Error(), "may still be on") {
+		t.Fatal(err)
 	}
 }
 
@@ -451,26 +513,22 @@ func TestSwitchingOffEndsACommandThatWaits(t *testing.T) {
 	}
 }
 
-// The warning comes as soon as the gateway may serve remote control, once, and
-// not where it stays closed.
-func TestRemoteWarnsWheneverTheGatewayIsOpen(t *testing.T) {
-	for name, tc := range map[string]struct {
-		status harness.RemoteStatus
-		warns  int
-	}{
-		"on":          {harness.RemoteStatus{State: harness.RemoteOn, Link: testRemoteLink}, 1},
-		"sign-in":     {harness.RemoteStatus{State: harness.RemoteSignIn}, 1},
-		"connecting":  {harness.RemoteStatus{State: harness.RemoteConnecting}, 1},
-		"refused":     {harness.RemoteStatus{State: harness.RemoteFailed, Reason: harness.RemoteReasonRefused}, 0},
-		"unavailable": {harness.RemoteUnoffered(harness.RemoteReasonLaunch), 0},
+// The warning comes once, before the gateway may serve remote control.
+func TestRemoteWarnsBeforeTheGatewayOpens(t *testing.T) {
+	for name, status := range map[string]harness.RemoteStatus{
+		"on":          {State: harness.RemoteOn, Link: testRemoteLink},
+		"sign-in":     {State: harness.RemoteSignIn},
+		"connecting":  {State: harness.RemoteConnecting},
+		"refused":     {State: harness.RemoteFailed, Reason: harness.RemoteReasonRefused},
+		"unavailable": harness.RemoteUnoffered(harness.RemoteReasonLaunch),
 	} {
 		for _, asJSON := range []bool{false, true} {
-			socket, _ := remoteService(t, []string{firstRunning}, tc.status)
+			socket, _ := remoteService(t, []string{firstRunning}, status)
 			args := []string{cmdRemote, firstRunning, testSocketFlag, socket}
 			if asJSON {
 				args = append(args, "--json")
 			}
-			if errOut := captureStderr(t, func() { runCLI(args...) }); strings.Count(errOut, remoteWarning) != tc.warns {
+			if errOut := captureStderr(t, func() { runCLI(args...) }); strings.Count(errOut, remoteWarning) != 1 {
 				t.Errorf("%s, --json %v: %q", name, asJSON, errOut)
 			}
 		}
