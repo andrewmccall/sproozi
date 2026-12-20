@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/google/uuid"
 )
@@ -440,7 +441,9 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 		if !ok {
 			return r, errors.New("session: source placement unavailable")
 		}
-		stopped, err := p.Stop(ctx, source.Launch, source.Incarnation)
+		// What its save does while it tries again shows where the stop waits.
+		progress := checkpoint.WithProgress(ctx, func(text string) { c.waiting.Store(r.ID, text) })
+		stopped, err := p.Stop(progress, source.Launch, source.Incarnation)
 		if pending, ok := errors.AsType[*harness.NativeTurnPending](err); ok {
 			c.waiting.Store(r.ID, pending.Waiting)
 		} else {

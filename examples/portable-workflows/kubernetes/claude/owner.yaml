@@ -191,7 +191,7 @@ spec:
       # A stop in flight at a rollout finishes: 10 seconds of shutdown, then up
       # to 10m13s for the stop and 15 seconds after interrupting it; a manifest
       # test holds this above their sum (docs/reference/cluster-executors.md).
-      terminationGracePeriodSeconds: 660
+      terminationGracePeriodSeconds: 1080
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000

@@ -383,6 +383,11 @@ const (
 	modeModule     = "160000"
 )
 
+// unsupported is a repository that no try can save, and why.
+type unsupported struct{ reason string }
+
+func (u *unsupported) Error() string { return "workspace: unsupported repository: " + u.reason }
+
 func checkIndexLayout(run func(...string) ([]byte, error)) error {
 	conflict, err := run("ls-files", "--unmerged", "-z")
 	if err != nil {
@@ -397,11 +402,11 @@ func checkIndexLayout(run func(...string) ([]byte, error)) error {
 	}
 	for _, line := range splitZero(flags) {
 		if len(line) > 0 && (line[0] == 'S' || line[0] >= 'a' && line[0] <= 'z') {
-			return errors.New("workspace: sparse or assume-unchanged index unsupported")
+			return &unsupported{"its index is sparse, or marks files as unchanged"}
 		}
 	}
 	if _, err = run("show-ref", "--verify", indexRef); err == nil {
-		return errors.New("workspace: reserved checkpoint ref already exists")
+		return &unsupported{"it holds the reserved reference " + indexRef}
 	}
 	return nil
 }
@@ -438,6 +443,12 @@ func (t tree) workingFile(ctx context.Context, name string, take Selection, leav
 func (t tree) selectWorkingFiles(ctx context.Context, run func(...string) ([]byte, error), take Selection, omitted *Omissions,
 	room int64) ([]workingFile, error) {
 	names, err := run("ls-files", "--cached", "--others", "--exclude-standard", "-z")
+	if errors.Is(err, ErrByteLimit) && omitted != nil {
+		// Every try would list as many; the tracked files are fewer.
+		if names, err = run("ls-files", "--cached", "-z"); err == nil {
+			err = omitted.leaveOut(&refusal{".", reasonUnlisted})
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

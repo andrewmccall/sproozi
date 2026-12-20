@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -112,13 +114,22 @@ func (u untilDone) Read(data []byte) (int, error) {
 
 // OpenDirectories lets the owner of the directories below root list them, which an agent's
 // commands can have forbidden, and returns those that can't be listed all the same. Git
-// itself passes over such a one without an error. With look it only finds them.
-func OpenDirectories(ctx context.Context, root string, look bool) []string {
+// itself passes over such a one without an error. With look it only finds them. restore
+// gives the directories their modes back, so that a stop that fails changes nothing.
+func OpenDirectories(ctx context.Context, root string, look bool) (closed []string, restore func()) {
 	return tree{root: root, fenced: !look}.openDirectories(ctx)
 }
 
-func (t tree) openDirectories(ctx context.Context) []string {
-	var closed []string
+func (t tree) openDirectories(ctx context.Context) (closed []string, restore func()) {
+	opened := map[string]fs.FileMode{}
+	restore = func() {
+		// The deepest first, so that each is still reached.
+		names := slices.Sorted(maps.Keys(opened))
+		slices.Reverse(names)
+		for _, name := range names {
+			_ = os.Chmod(name, opened[name])
+		}
+	}
 	_ = filepath.WalkDir(t.root, func(path string, entry fs.DirEntry, err error) error {
 		switch {
 		case ctx.Err() != nil:
@@ -134,7 +145,9 @@ func (t tree) openDirectories(ctx context.Context) []string {
 				// The save can, or finds out that it can't.
 				return fs.SkipDir
 			}
-			_ = os.Chmod(path, info.Mode().Perm()|0o700)
+			if os.Chmod(path, info.Mode().Perm()|0o700) == nil {
+				opened[path] = info.Mode().Perm()
+			}
 		}
 		if err == nil {
 			return nil
@@ -144,7 +157,7 @@ func (t tree) openDirectories(ctx context.Context) []string {
 		}
 		return fs.SkipDir
 	})
-	return closed
+	return closed, restore
 }
 
 // small reads a regular file of at most limit bytes, or nothing where there is none.

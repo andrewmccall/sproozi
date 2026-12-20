@@ -93,6 +93,10 @@ type Selection struct {
 	Again bool
 	// Hurried leaves the history out when it takes too long, as no other try follows.
 	Hurried bool
+	// Keep is room that the files leave for the open chat, and Spare what the history
+	// leaves for the other chats too. When room is short, the history goes first, then
+	// the other chats, then the files and the open chat.
+	Keep, Spare int64
 	// Skip names files that an earlier try could not read to the end.
 	Skip []string
 	// Beforehand only lists what is known to be left out, in a workspace that is still
@@ -120,6 +124,8 @@ type Snapshot struct {
 	large bool
 	// lost is why Git's history is left out, if it is.
 	lost string
+	// closeDirectories gives directories that the save opened their modes back.
+	closeDirectories func()
 	// own: a person's own repository, not a stopped visit's.
 	own  bool
 	tips []byte
@@ -132,6 +138,9 @@ type Snapshot struct {
 
 // Close removes what Prepare made.
 func (s *Snapshot) Close() {
+	if s.closeDirectories != nil {
+		s.closeDirectories()
+	}
 	for _, dir := range []string{s.scratch, s.made} {
 		if dir != "" {
 			_ = os.RemoveAll(dir)
@@ -221,7 +230,8 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 			return s, s.withoutFiles(ctx, reasonNoFiles+take.WithoutFiles, maxBytes)
 		}
 		look, cancel := Share(ctx, 4)
-		closed := s.openDirectories(look)
+		closed, restore := s.openDirectories(look)
+		s.closeDirectories = restore
 		cancel()
 		err = s.stoppedGit(ctx, take, maxBytes)
 		s.nameWorktrees()
@@ -253,7 +263,12 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 		return nil, err
 	}
 	if take.Stopped {
-		s.leaveOutLargest(maxBytes)
+		if s.lost == "" && !take.Beforehand && s.Needs()+take.Keep+take.Spare > maxBytes {
+			if err = s.withoutHistory(ctx, reasonNoRoom, maxBytes); err != nil {
+				return nil, err
+			}
+		}
+		s.leaveOutLargest(maxBytes - take.Keep)
 		if s.lost != "" {
 			s.omitted.first(gitDir, reasonHistory+s.lost)
 		}
@@ -337,7 +352,25 @@ func (s *Snapshot) stoppedGit(ctx context.Context, take Selection, maxBytes int6
 	return s.measurePack(ctx, maxBytes-s.Needs())
 }
 
+// withoutHistory replaces the history, which was saved, with one empty commit and keeps
+// the files that were chosen.
+func (s *Snapshot) withoutHistory(ctx context.Context, why string, maxBytes int64) error {
+	files, exclude := s.manifest.Files, s.manifest.Exclude
+	s.lost = why
+	if err := s.emptyGit(ctx); err != nil {
+		return err
+	}
+	if err := s.readGit(ctx, maxBytes); err != nil {
+		return err
+	}
+	s.manifest.Files, s.manifest.Exclude = files, exclude
+	return s.measurePack(ctx, maxBytes-s.Needs())
+}
+
 func whyNoHistory(err error) string {
+	if u, ok := errors.AsType[*unsupported](err); ok {
+		return u.reason
+	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "it takes too long"
@@ -677,7 +710,7 @@ func checkObjectSizes(ctx context.Context, g gitRunner, repo string, tips []byte
 		listed <- err
 	}()
 	sum := &objectSizes{}
-	err := g.stream(ctx, repo, names, sum, "cat-file", "--batch-check=%(objecttype) %(objectsize) %(deltabase)", "--buffer")
+	err := g.stream(ctx, repo, names, sum, "cat-file", "--batch-check=%(objecttype) %(objectsize) %(deltabase) %(objectname)", "--buffer")
 	_ = names.Close()
 	if listErr := <-listed; listErr != nil {
 		return nil, listErr
@@ -692,18 +725,26 @@ func checkObjectSizes(ctx context.Context, g gitRunner, repo string, tips []byte
 	case sum.held > maxBytes:
 		return nil, fmt.Errorf("%w: a Git object unpacks to %s", ErrByteLimit, mebibytes(sum.held))
 	}
+	for base := range sum.bases {
+		sum.large = sum.large || sum.big[base]
+	}
+	sum.bases, sum.big = nil, nil
 	return sum, nil
 }
 
-// objectSizes adds up the objects written to it, each a line of its type, its size and
-// the object that it is stored as a difference from, or zeros.
+// objectSizes adds up the objects written to it, each a line of its type, its size, the
+// object that it is stored as a difference from, or zeros, and its name.
 // held is the largest that Git holds in memory.
 type objectSizes struct {
 	count, total, held int64
 	rest               []byte
 	failed             bool
-	// large: a file's content over bigFile is stored as a difference from another.
+	// large: a difference from another object, or the other, is over bigFile. A restore
+	// holds both whole in memory.
 	large bool
+	// bases are the objects that others are stored as differences from, and big those
+	// over bigFile.
+	bases, big map[string]bool
 }
 
 func (o *objectSizes) Write(data []byte) (int, error) {
@@ -715,7 +756,8 @@ func (o *objectSizes) Write(data []byte) (int, error) {
 			return len(data), nil
 		}
 		kind, rest, _ := strings.Cut(string(line), " ")
-		size, base, _ := strings.Cut(rest, " ")
+		size, rest, _ := strings.Cut(rest, " ")
+		base, name, _ := strings.Cut(rest, " ")
 		n, err := strconv.ParseInt(size, 10, 64)
 		if err != nil || n < 0 || n > math.MaxInt64-o.total {
 			o.failed, n = true, 0
@@ -723,8 +765,17 @@ func (o *objectSizes) Write(data []byte) (int, error) {
 		o.count, o.total, o.rest = o.count+1, o.total+n, after
 		if kind != "blob" {
 			o.held = max(o.held, n)
-		} else if n > bigFile && strings.Trim(base, "0") != "" {
-			o.large = true
+		}
+		delta := strings.Trim(base, "0") != ""
+		o.large = o.large || delta && n > bigFile
+		if o.bases == nil {
+			o.bases, o.big = map[string]bool{}, map[string]bool{}
+		}
+		if delta {
+			o.bases[base] = true
+		}
+		if n > bigFile {
+			o.big[name] = true
 		}
 	}
 }

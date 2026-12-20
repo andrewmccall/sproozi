@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -124,6 +126,36 @@ func TestATryThatRunsOutOfTimeNotesItsPart(t *testing.T) {
 	}
 	n := &notes{}
 	if err := n.read(false); err != nil || len(n.failed) != 3 || !n.failed[0].Slow || n.running != "" {
+		t.Errorf("noted %+v, %v", n, err)
+	}
+}
+
+// lateReader takes its first write only once the try's time is over.
+type lateReader struct{ until time.Time }
+
+func (r *lateReader) Write(data []byte) (int, error) {
+	<-time.After(time.Until(r.until))
+	r.until = time.Time{}
+	return len(data), nil
+}
+
+// A try whose time runs out while what reads it is slow counts against no part.
+func TestASlowReaderCostsNoPart(t *testing.T) {
+	s := interrupted.New(t, harness.NativeCodex)
+	// Enough that it is written in parts.
+	large := make([]byte, 16<<20)
+	_, _ = rand.Read(large)
+	if err := os.WriteFile(filepath.Join(s.Workspace, "large"), large, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The reader holds the first write for three times the try's time.
+	args := append(restoredHelper(t, s), "--timeout", "3s", "--hurried")
+	out := &lateReader{time.Now().Add(9 * time.Second)}
+	if err := run(args, nil, out); exitCode(args, err) != checkpoint.ExitTryAgain {
+		t.Fatalf("exit code %d: %v", exitCode(args, err), err)
+	}
+	n := &notes{}
+	if err := n.read(false); err != nil || len(n.failed) != 0 || n.running != "" {
 		t.Errorf("noted %+v, %v", n, err)
 	}
 }

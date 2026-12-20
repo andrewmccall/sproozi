@@ -195,7 +195,7 @@ func (c command) capture(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	c.Skip, c.Failed, c.Begin = c.notes.skipped, c.notes.failed, c.notes.begin
-	out := &watchedWriter{to: output}
+	out, start := &watchedWriter{to: output}, time.Now()
 	_, err = checkpoint.Capture(ctx, out, c.Selection, c.limit)
 	unread := checkpoint.Unread(err)
 	switch {
@@ -204,6 +204,9 @@ func (c command) capture(ctx context.Context, output io.Writer) error {
 		// asked it to, or nobody reads what it writes.
 		c.notes.end()
 		return err
+	case errors.Is(err, context.DeadlineExceeded) && 2*out.blocked >= time.Since(start):
+		// What reads it is the slower, which says nothing of the part; another try may be quicker.
+		c.notes.end()
 	case unread != "" && ctx.Err() == nil:
 		c.notes.skip(unread)
 	default:
@@ -212,14 +215,17 @@ func (c command) capture(ctx context.Context, output io.Writer) error {
 	return errors.Join(err, checkpoint.ErrTryAgain)
 }
 
-// watchedWriter remembers that a write failed.
+// watchedWriter remembers that a write failed, and how long writes waited for the reader.
 type watchedWriter struct {
-	to     io.Writer
-	failed bool
+	to      io.Writer
+	failed  bool
+	blocked time.Duration
 }
 
 func (w *watchedWriter) Write(data []byte) (int, error) {
+	start := time.Now()
 	n, err := w.to.Write(data)
+	w.blocked += time.Since(start)
 	w.failed = w.failed || err != nil
 	return n, err
 }

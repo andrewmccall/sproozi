@@ -443,7 +443,7 @@ func mutatesDocker(args []string) bool {
 
 // helper runs the checkpoint helper in i, whose answers maxOutput bounds.
 func (e *Engine) helper(ctx context.Context, i Instance, maxOutput int) checkpoint.Helper {
-	return checkpoint.Helper{Failed: olderHelper, Run: func(args []string, input []byte) ([]byte, error) {
+	return checkpoint.Helper{Failed: olderHelper, Progress: checkpoint.ProgressOf(ctx), Run: func(args []string, input []byte) ([]byte, error) {
 		return e.exec(ctx, i, append([]string{checkpointCommandPath}, args...), input, maxOutput)
 	}}
 }

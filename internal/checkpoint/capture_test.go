@@ -6,8 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
+	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
@@ -164,9 +166,9 @@ func TestAnEarlierHelper(t *testing.T) {
 			if err = old.Prepare(s.Kind, test.thread, strings.Repeat("0", 64), nil, limit); !errors.Is(err, checkpoint.ErrOlderHelper) {
 				t.Errorf("restored: %v", err)
 			}
-			// The check before a stop says it too, but not for a check that only failed.
+			// The check before a stop holds nothing for it: the stop says it when it ends.
 			left, err := old.LeavesOut(visit, limit)
-			if err != nil || !left.Valid() || left.Count != 1 || !strings.Contains(left.Listed[0].Reason, "only the open chat") {
+			if err != nil || left != nil {
 				t.Errorf("before a stop: %+v, %v", left, err)
 			}
 			old.Run = func([]string, []byte) ([]byte, error) { return nil, errors.New("no space left on device") }
@@ -175,5 +177,49 @@ func TestAnEarlierHelper(t *testing.T) {
 				t.Errorf("a check that failed: %+v, %v", left, err)
 			}
 		})
+	}
+}
+
+// A stop's tries share one budget, each with less of what is left, and say what they do.
+func TestAStopsTriesShareOneBudget(t *testing.T) {
+	t.Parallel()
+	s := interrupted.New(t, harness.NativeCodex)
+	visit, err := checkpoint.OfVisit(s.Kind, interrupted.Thread, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var timeouts []string
+	var hurried []bool
+	var told []string
+	_, err = checkpoint.Helper{
+		Failed:   func(error) bool { return false },
+		Progress: func(text string) { told = append(told, text) },
+		Run: func(args []string, _ []byte) ([]byte, error) {
+			timeouts = append(timeouts, args[slices.Index(args, "--timeout")+1])
+			hurried = append(hurried, slices.Contains(args, "--hurried"))
+			if len(timeouts) < 3 {
+				return nil, ended(checkpoint.ExitTryAgain)
+			}
+			return s.Capture(t.Context(), args)
+		},
+	}.Capture(visit, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each try runs at once here, so the budget's 10 minutes are all still there.
+	if !slices.Equal(timeouts, []string{"4m0s", "4m0s", "4m0s"}) || slices.Contains(hurried, true) {
+		t.Errorf("timeouts %v, hurried %v", timeouts, hurried)
+	}
+	if len(told) != 2 || !strings.Contains(told[1], "try 3") || !strings.Contains(told[1], "saves what it can") {
+		t.Errorf("told %q", told)
+	}
+	late := visit.SavedBy(deadline.At(time.Now().Add(time.Minute)))
+	_, _ = checkpoint.Helper{Failed: func(error) bool { return false }, Run: func(args []string, _ []byte) ([]byte, error) {
+		timeouts = append(timeouts[:0], args[slices.Index(args, "--timeout")+1])
+		hurried = append(hurried[:0], slices.Contains(args, "--hurried"))
+		return s.Capture(t.Context(), args)
+	}}.Capture(late, limit)
+	if timeouts[0] != "36s" || !hurried[0] {
+		t.Errorf("before a deadline: %v %v", timeouts, hurried)
 	}
 }

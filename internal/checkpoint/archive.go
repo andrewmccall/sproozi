@@ -232,6 +232,31 @@ func (c Contents) home() (fs.FS, func(), string) {
 	return openHome(c.Home)
 }
 
+// chatBytes is what the open chat and the other chats hold. The workspace leaves room
+// for them: its files beside the open chat, and its history beside them all.
+func (c Contents) chatBytes(ctx context.Context) (open, others int64) {
+	h, err := harness.Managed(c.Harness)
+	if c.Home == "" || c.WithoutAll != "" || err != nil {
+		return 0, 0
+	}
+	home, end, _ := c.home()
+	defer end()
+	look, cancel := workspace.Share(ctx, 8)
+	defer cancel()
+	files, err := listChats(look, home, c, h.Chats, maxChatEntries, &LeftOut{})
+	if err != nil {
+		return 0, 0
+	}
+	for _, f := range files {
+		if c.Open.ThreadID != "" && f.chat == c.Open.ThreadID {
+			open += f.size
+		} else if c.OnlyOpen == "" {
+			others += f.size
+		}
+	}
+	return open, others
+}
+
 type noFiles struct{}
 
 func (noFiles) Open(name string) (fs.File, error) {
@@ -263,9 +288,16 @@ func (o ownFiles) Lstat(name string) (fs.FileInfo, error)     { return o.root.Ls
 func (o ownFiles) ReadLink(name string) (string, error)       { return o.root.Readlink(name) }
 func (o ownFiles) Open(name string) (fs.File, error) {
 	file, err := o.FS.Open(name)
-	if errors.Is(err, fs.ErrPermission) && o.root.Chmod(name, 0o600) == nil {
-		return o.FS.Open(name)
+	if !errors.Is(err, fs.ErrPermission) {
+		return file, err
 	}
+	info, statErr := o.root.Lstat(name)
+	if statErr != nil || !info.Mode().IsRegular() || o.root.Chmod(name, info.Mode().Perm()|0o400) != nil {
+		return file, err
+	}
+	// What is open stays readable when its mode is given back.
+	file, err = o.FS.Open(name)
+	_ = o.root.Chmod(name, info.Mode().Perm())
 	return file, err
 }
 

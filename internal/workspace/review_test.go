@@ -4,12 +4,15 @@ package workspace
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -116,8 +119,14 @@ func TestFilesThatTheAgentClosedAreSaved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(s.Close)
 	restored := published(t, partsOf(t, s))
+	// A stop that fails after this changes nothing in the session.
+	s.Close()
+	for _, name := range []string{"closed.txt", "tracked", "untracked"} {
+		if info, err := os.Lstat(filepath.Join(root, name)); err != nil || info.Mode().Perm() != 0 {
+			t.Errorf("%s was left open: %v %v", name, info.Mode(), err)
+		}
+	}
 	for name, want := range map[string]string{"closed.txt": "closed\n", "tracked/in.txt": "tracked\n", "untracked/in.txt": "untracked\n"} {
 		_ = os.Chmod(filepath.Join(restored, filepath.Dir(name)), 0o700)
 		_ = os.Chmod(filepath.Join(restored, name), 0o600)
@@ -306,4 +315,124 @@ func TestAnErrorAboutOnePathIsANamedOmission(t *testing.T) {
 			})
 		}
 	}
+}
+
+// What would fail on every try is left out on the first, with its true reason.
+func TestWhatAlwaysFailsIsLeftOutAtOnce(t *testing.T) {
+	for name, test := range map[string]struct {
+		make   func(t *testing.T, root string)
+		reason string
+	}{
+		"a sparse index": {func(t *testing.T, root string) {
+			fixtureGit(t, root, "update-index", "--skip-worktree", "note.txt")
+		}, "what was staged"},
+		"the reserved reference": {func(t *testing.T, root string) {
+			fixtureGit(t, root, "update-ref", indexRef, "HEAD")
+		}, "reserved reference"},
+		"a listing over its limit": {func(t *testing.T, _ string) {
+			testutil.FakeGit(t, `case "$all" in *" --others "*) head -c 70000000 /dev/zero | tr '\0' a; exit 0;; esac`)
+		}, "too many for Git to list"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newFixture(t)
+			test.make(t, root)
+			s, err := Prepare(t.Context(), root, Selection{Stopped: true}, testLimit)
+			if err != nil {
+				t.Fatalf("the first try failed: %v", err)
+			}
+			defer s.Close()
+			if o := s.Omitted(); o.Count == 0 || !strings.Contains(o.Listed[0].Reason, test.reason) {
+				t.Errorf("left out %+v, want a reason with %q", o, test.reason)
+			}
+		})
+	}
+}
+
+// versioned is root with a committed file of size in two versions that Git stores as a
+// difference, and a third, uncommitted.
+func versioned(t *testing.T, size int) string {
+	t.Helper()
+	root := newFixture(t)
+	big := make([]byte, size)
+	_, _ = rand.Read(big)
+	stream := &strings.Builder{}
+	for i, change := range []string{"one", "two"} {
+		copy(big[1000:], change)
+		fmt.Fprintf(stream, "blob\nmark :%d\ndata %d\n%s\n", i+1, len(big), big)
+	}
+	head := fixtureGit(t, root, "rev-parse", "HEAD")
+	fmt.Fprintf(stream, "commit refs/heads/main\ncommitter a <a@invalid> 0 +0000\ndata 3\none\nfrom %s\nM 100644 :1 big\n\n", head)
+	fmt.Fprintf(stream, "commit refs/heads/main\ncommitter a <a@invalid> 1 +0000\ndata 3\ntwo\nM 100644 :2 big\n\n")
+	fastImport(t, root, stream.String())
+	fixtureGit(t, root, "reset", "--quiet", "--hard", "main")
+	copy(big[2000:], "uncommitted")
+	mustWrite(t, filepath.Join(root, "big"), string(big))
+	return root
+}
+
+func fastImport(t *testing.T, root, stream string) {
+	t.Helper()
+	cmd := exec.Command("git", "-c", "fastimport.unpackLimit=0", "fast-import", "--quiet", "--force")
+	cmd.Dir, cmd.Stdin = root, strings.NewReader(stream)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+}
+
+// When room is short the history goes before an uncommitted file, and before the chats.
+func TestTheHistoryGoesFirstWhenRoomIsShort(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		limit, keep, spare int64
+		history            bool
+	}{
+		"room for all":                 {16 << 20, 0, 0, true},
+		"room only for differences":    {8 << 20, 0, 0, false},
+		"room for all but other chats": {16 << 20, 0, 8 << 20, false},
+		"room for files and open chat": {10 << 20, 5 << 20, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := versioned(t, 3<<20)
+			s, err := Prepare(t.Context(), root, Selection{Stopped: true, Keep: test.keep, Spare: test.spare}, test.limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if !slices.ContainsFunc(s.manifest.Files, func(f workingFile) bool { return f.Path == "big" }) {
+				t.Fatalf("the uncommitted file was left out: %+v", s.Omitted())
+			}
+			o := s.Omitted()
+			if lost := o.Count > 0 && o.Listed[0].Path == ".git"; lost == test.history {
+				t.Errorf("history kept %v, want %v: %+v", !lost, test.history, o)
+			}
+			if !test.history && !strings.Contains(o.Listed[0].Reason, reasonNoRoom) {
+				t.Errorf("the reason is %q", o.Listed[0].Reason)
+			}
+		})
+	}
+}
+
+// A small file stored as a difference from a large one needs the large one whole on
+// restore: it is saved whole.
+func TestASmallDifferenceOnALargeBaseIsSavedWhole(t *testing.T) {
+	t.Parallel()
+	root := newFixture(t)
+	big := make([]byte, 3<<20)
+	_, _ = rand.Read(big)
+	small := big[:512<<10]
+	head := fixtureGit(t, root, "rev-parse", "HEAD")
+	fastImport(t, root, fmt.Sprintf("blob\nmark :1\ndata %d\n%s\nblob\nmark :2\ndata %d\n%s\n", len(big), big, len(small), small)+
+		fmt.Sprintf("commit refs/heads/main\ncommitter a <a@invalid> 0 +0000\ndata 3\none\nfrom %s\nM 100644 :1 big\nM 100644 :2 small\n\n", head)+
+		"commit refs/heads/main\ncommitter a <a@invalid> 1 +0000\ndata 3\ntwo\nD big\n\n")
+	fixtureGit(t, root, "reset", "--quiet", "--hard", "main")
+	s, err := Prepare(t.Context(), root, Selection{Stopped: true}, 16<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if !s.large {
+		t.Fatalf("the difference on a large base was kept: %+v", s.Omitted())
+	}
+	published(t, partsOf(t, s))
 }

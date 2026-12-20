@@ -152,12 +152,33 @@ killed by a signal is the failure of the workspace part, never an answer from Gi
 After a failed try the helper exits 75 and the same stop captures again. A part
 that failed twice is given up one step at a time, the smallest loss first: the
 workspace's Git history, then its files; the other chats, then all but the open one;
-the open chat last, which starts a new chat. A part that is slow counts twice only
-when the stop has a deadline, and its reason then says that time was the reason.
-Without a deadline the second try of a slow workspace gives Git's history more time.
-After 10 failed tries, or 20 in all, the state counts as refused. This replaces a
-helper killed twice counting as refused, the separate files `parts` and
-`skipped.json`, and errors judged by their text.
+the open chat last, which starts a new chat. All tries of one stop share one budget,
+`checkpoint.StopBudget`, 10 minutes on Docker and Kubernetes alike (the executor's
+settle bound is two minutes longer). Each try has at most 4 minutes and three fifths
+of what is left; one with less than 4 minutes is hurried, and a part that runs out of
+time in it is left out at once, its reason saying that time was the reason. So a stop
+saves what it can by the end of its budget, as at a deadline, and the person's
+`status` says which try it is on. A try that ran out of time while it waited for
+whoever reads its output, more than half of its time, counts against no part. What
+fails the same way on every try, such as a sparse index, the reserved reference
+`refs/sproozi-checkpoint/index` or more untracked files than Git can list, is left
+out on the first, with that reason. When room is short, the history goes first, then
+the other chats, then the files and the open chat: the workspace is measured with
+room kept for the chats. After 10 failed tries, or 20 in all, the state counts as
+refused. This replaces a helper killed twice counting as refused, the separate files
+`parts` and `skipped.json`, and errors judged by their text.
+
+A save leaves the session's volume as it found it: the helper runs as the agent's
+user, who owns the files, and opens a file or folder closed to that user only while
+it reads it, then gives back its mode. The alternative, a capability that reads past
+modes (CAP_DAC_READ_SEARCH), would give the helper rights that the agent's own user
+lacks.
+
+Git's history is saved with the differences between versions that Git stores, unless
+one of them, or what it is a difference from, is over 2 MiB: then the pack holds those
+whole, as a restore would need both whole in memory. A save that is accepted can
+then be restored in the helper's memory. Checking each pack by restoring it during the
+save was the other choice; it costs about as long again as the restore, every stop.
 
 A stop that fails is retried and captures again. "What it started from" is
 the checkpoint a resumed visit started from, or, for a first visit, no

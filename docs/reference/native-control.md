@@ -217,8 +217,12 @@ out one step at a time, the smallest loss first: Git's history before the worksp
 files, the other chats before all but the open one, and the open chat last, which
 then opens as a new chat. A stop that the person or a restart ends counts as no
 failure. Without a deadline, a part that runs out of time is tried again with more
-time; with one, the reason given is time. After 10 failed tries the state counts as
-refused. A stop that kept
+time; with one, the reason given is time. All tries of one stop share a budget of 10
+minutes, on both placements: each try has less of what is left, and once that is under
+4 minutes a part that runs out of time is left out at once. `status` shows the try
+under `Waiting`. When room is short, Git's history is left out before the other chats,
+and those before the workspace's files and the open chat. A save that fails puts back
+the modes of what it opened. After 10 failed tries the state counts as refused. A stop that kept
 its files or what the visit started from still reports the visit's `exit`, and the
 placement logs `Discarded the captured state of stopped visit ALLOCATION of
 execution EXECUTION and kept the checkpoint it started from: ...` (or `the

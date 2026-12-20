@@ -935,7 +935,7 @@ func (p *Placement) native(pod *corev1.Pod) harness.NativeControl {
 // helper runs the checkpoint helper in the visit's Pod, whose answers maxOutput
 // bounds.
 func (p *Placement) helper(ctx context.Context, pod *corev1.Pod, maxOutput int64) checkpoint.Helper {
-	return checkpoint.Helper{Failed: olderHelper, Run: func(args []string, input []byte) ([]byte, error) {
+	return checkpoint.Helper{Failed: olderHelper, Progress: checkpoint.ProgressOf(ctx), Run: func(args []string, input []byte) ([]byte, error) {
 		return p.control(ctx, pod, runtimekube.CaptureContainer, append([]string{helperPath}, args...), input, maxOutput)
 	}}
 }

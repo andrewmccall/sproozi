@@ -244,7 +244,10 @@ func TestArchiveNamesWhatItLeavesOut(t *testing.T) {
 	if s.ThreadID != "" || s.TurnID != "" {
 		t.Errorf("it opens %q, which it lacks", s.ThreadID)
 	}
-	// Its owner reads a file that is closed to them.
+	// Its owner reads a file that is closed to them, and its mode is given back.
+	if info, err := os.Lstat(filepath.Join(home, "projects/p", chatA, "tool-results/unreadable")); err != nil || info.Mode().Perm() != 0 {
+		t.Errorf("the closed file was left open: %v", err)
+	}
 	if data := unpacked(t, out.Bytes()); !bytes.Contains(data, []byte("tool-results/unreadable")) {
 		t.Error("the closed file of a chat wasn't saved")
 	}

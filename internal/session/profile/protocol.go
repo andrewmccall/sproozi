@@ -84,7 +84,7 @@ func RemoteAction(on bool) string {
 const (
 	stopHandoffBound = 2*harness.NativeQuiesceWait + harness.NativeQuitWait +
 		harness.NativeForcedStopWait + harness.NativeQuiesceReplyGrace
-	stopSettleBound = 5 * time.Minute
+	stopSettleBound = checkpoint.StopBudget + 2*time.Minute
 	// StopBound is how long an executor carries one stop on, whether or not
 	// its request is still there to read the answer.
 	StopBound    = stopHandoffBound + stopSettleBound

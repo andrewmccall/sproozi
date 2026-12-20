@@ -164,8 +164,9 @@ func (s Selection) begin(p Part) {
 func Capture(ctx context.Context, w io.Writer, s Selection, maxBytes int64) (Summary, error) {
 	// The agent's commands can have closed a directory to their own user, who owns it.
 	look, cancel := workspace.Share(ctx, 8)
-	workspace.OpenDirectories(look, s.Home, false)
+	_, closeHome := workspace.OpenDirectories(look, s.Home, false)
 	cancel()
+	defer closeHome()
 	c := Contents{Harness: s.Harness, Home: s.Home, Open: Open{ThreadID: s.Thread}, Skip: s.skip(chatsDir),
 		OnlyOpen: s.after(PartChats, 1), WithoutAll: s.after(PartChats, 2), begin: s.begin}
 	if s.Newest && !s.Proven {
@@ -193,7 +194,9 @@ func Capture(ctx context.Context, w io.Writer, s Selection, maxBytes int64) (Sum
 		}
 	}
 	s.begin(PartWorkspace)
+	open, others := c.chatBytes(ctx)
 	files, err := workspace.Prepare(ctx, s.Workspace, workspace.Selection{Ignored: s.IncludeIgnored, Stopped: true,
+		Keep: open, Spare: others,
 		WithoutHistory: s.after(PartWorkspace, 1), WithoutFiles: s.after(PartWorkspace, 2),
 		Again: slices.Contains(s.Failed, Failure{Part: PartWorkspace, Slow: true}), Hurried: s.Hurried, Skip: s.skip(workspaceDir)}, maxBytes)
 	if err != nil {
@@ -359,7 +362,9 @@ func (h Helper) LeavesOut(s Selection, maxBytes int64) (*workspace.Omissions, er
 	s.Thread, s.Proven, s.Newest = "", false, false
 	data, err := h.Run(append(s.args(CheckCommand, maxBytes), "--timeout", checkTimeout.String()), nil)
 	if err != nil && h.Failed(err) && strings.Contains(err.Error(), legacyUnknown) {
-		return &workspace.Omissions{Count: 1, Listed: []workspace.Omission{{Path: "other chats", Reason: reasonLegacyChats}}}, nil
+		// Its helper saves only the open chat. The stop says so when it ends, and holds
+		// nothing for it: a refusal on every stop would only teach --anyway.
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
@@ -384,8 +389,31 @@ const maxFailed = 10
 // maxTries bounds also those that each leave out files that can't be read to their end.
 const maxTries = 2 * maxFailed
 
+// StopBudget is all the time that a stop's save may take, its tries together, on every
+// placement. Each try has less of what is left, and one with less than CaptureTimeout
+// leaves out at once what runs out of time, saying that time was the reason.
+const StopBudget = 10 * time.Minute
+
+// progressKey carries a stop's Progress in its context.
+type progressKey struct{}
+
+// WithProgress has a stop under ctx tell report what its save is doing.
+func WithProgress(ctx context.Context, report func(string)) context.Context {
+	return context.WithValue(ctx, progressKey{}, report)
+}
+
+// ProgressOf is the report that WithProgress set, or one that tells nobody.
+func ProgressOf(ctx context.Context) func(string) {
+	if report, ok := ctx.Value(progressKey{}).(func(string)); ok {
+		return report
+	}
+	return func(string) {}
+}
+
 // Helper is how a placement runs the checkpoint helper.
 type Helper struct {
+	// Progress, if set, is told what the save is doing while it tries again.
+	Progress func(string)
 	// Run runs the helper with these arguments and input, and returns what it wrote.
 	Run func(args []string, input []byte) ([]byte, error)
 	// Failed reports a command that the helper itself ended with 1, as one that an
@@ -444,8 +472,16 @@ func (h Helper) Capture(s Selection, maxBytes int64) (Saved, error) {
 }
 
 func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, err error) {
+	if end := time.Now().Add(StopBudget); !s.until.Set() || s.until.Time().After(end) {
+		s.until = deadline.At(end)
+	}
 	killed := 0
-	for range maxTries {
+	for try := 1; try <= maxTries; try++ {
+		if try > 1 && h.Progress != nil {
+			left, _ := s.until.Remaining(time.Now())
+			h.Progress(fmt.Sprintf("its work to be saved: try %d, as the one before failed; at most %s more before it saves "+
+				"what it can", try, left.Round(time.Second)))
+		}
 		data, err = h.Run(s.args(CaptureCommand, maxBytes), nil)
 		code, exited := HelperExitCode(err)
 		switch {
@@ -483,8 +519,6 @@ const (
 	legacyCapture = "capture-stopped"
 	// legacyUnknown is how their helper refuses a command that it doesn't know.
 	legacyUnknown = "unsupported checkpoint operation"
-	// reasonLegacyChats is what their helper leaves out.
-	reasonLegacyChats = "not saved if there are any, as the session runs in an earlier release's agent image, which saves only the open chat"
 )
 
 // SavedBy is s for a helper that ends at d: what it can't check before then must

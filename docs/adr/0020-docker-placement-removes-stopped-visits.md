@@ -81,7 +81,10 @@ check for ended agents treat such a container as ended, under two conditions
 When the helper is still there, the stop saves the work as for any agent that ended.
 When it is gone too, the session resumes from its last save and says that later work
 is lost. Without the proof, the commands are refused and name the likely cause. A
-visit recorded before 0.4.0 has no daemon ID, so only its volume proves it.
+visit recorded before 0.4.0 has no daemon ID, so only its volume proves it. A
+daemon started from a copy of another's data directory, such as a cloned VM disk or a
+restored backup, reports the same ID; that needs the person's own host setup, and is
+accepted.
 
 ### A failed removal has an owner
 

@@ -36,7 +36,7 @@ func TestKubernetesStopReadsTheCaptureHelpersExitCode(t *testing.T) {
 		{"state refused", checkpoint.ExitStateRefused, true, 1},
 		{"could not be carried out", checkpoint.ExitCaptureFailed, false, 0},
 		{"older helper", 1, true, 2},
-		{"helper killed every time", 137, true, 6},
+		{"helper killed every time", 137, true, 11},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

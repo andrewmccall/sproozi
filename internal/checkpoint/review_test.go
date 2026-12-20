@@ -43,6 +43,11 @@ func TestAHomeThatIsGoneHoldsNoChats(t *testing.T) {
 				if !bytes.Contains(unpacked(t, out.Bytes()), []byte(chatsDir+codexChat(chatA))) {
 					t.Errorf("its owner's chat wasn't saved: %+v %+v", s.Unopened, s.LeftOut)
 				}
+				// A stop that fails after this changes nothing in the session.
+				closed := map[bool]string{true: home, false: filepath.Join(home, "sessions")}[name == "closed to its owner"]
+				if info, err := os.Lstat(closed); err != nil || info.Mode().Perm() != 0 {
+					t.Errorf("%s was left open: %v", closed, err)
+				}
 			}
 		})
 	}
