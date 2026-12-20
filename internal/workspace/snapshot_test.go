@@ -270,6 +270,9 @@ func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
 				fixtureGit(t, root, "stash", "push", "--quiet")
 			}
 		}},
+		"another worktree": {path: "/tree", reason: reasonWorktree, commits: true, change: func(t *testing.T, root string) {
+			fixtureGit(t, root, "worktree", "add", "--quiet", filepath.Join(testutil.PrivateDir(t), "tree"))
+		}},
 		"path that Git refuses": {path: ".git/index", reason: reasonIndex, commits: true, change: func(t *testing.T, root string) {
 			blob := strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD:note.txt"))
 			fixtureGit(t, root, "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", "100644,"+blob+",GIT~1/config")
@@ -312,8 +315,11 @@ func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
 			if o := s.Omitted(); o.Count > 0 {
 				got = o.Listed[0]
 			}
-			if got.Path != test.path || !strings.Contains(got.Reason, test.reason) {
+			if (got.Path == "") != (test.path == "") || !strings.HasSuffix(got.Path, test.path) || !strings.Contains(got.Reason, test.reason) {
 				t.Errorf("left out %+v", s.Omitted())
+			}
+			if o := s.Omitted(); o.Count > 0 && !o.Valid() {
+				t.Errorf("no reader takes %+v", o)
 			}
 			restored := published(t, partsOf(t, s))
 			want, err := os.ReadFile(filepath.Join(root, "note.txt"))

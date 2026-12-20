@@ -803,13 +803,13 @@ func TestCodexStopReadsRolloutsWithoutATurnWithinABudget(t *testing.T) {
 
 // writeChat writes the conversation chat of s's harness, last written ago before
 // now, and marks it open where the client marks those.
-func writeChat(t *testing.T, s *server, chat, rows string, ago time.Duration) (path string) {
+func writeChat(t *testing.T, s *server, chat, rows string, ago time.Duration) {
 	t.Helper()
+	var path string
 	switch s.config.Harness {
 	case harness.NativeCodex:
 		writeThread(t, codexHome, chat, "", rows, ago)
-		found, _ := filepath.Glob(filepath.Join(codexHome, "sessions", "*", "*", "*", "*"+chat+".jsonl"))
-		return found[0]
+		return
 	case harness.NativeClaude:
 		relative, err := harness.ClaudeProjectPath(workspace, chat)
 		if err != nil {
@@ -830,7 +830,6 @@ func writeChat(t *testing.T, s *server, chat, rows string, ago time.Duration) (p
 			t.Fatal(err)
 		}
 	}
-	return path
 }
 
 // claudeIs has Claude Code's status record say that it is idle in chat.

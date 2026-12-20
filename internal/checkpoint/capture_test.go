@@ -152,7 +152,7 @@ func TestAnEarlierHelper(t *testing.T) {
 				interrupted.CheckCheckpoint(t, saved.Data, "after", false)
 				// The saved file doesn't say so itself, and is the same one when read again.
 				again, err := checkpoint.Inspect(saved.Data, limit)
-				if err != nil || !saved.OnlyOpen || again.OnlyOpen || !saved.Metadata.Equal(again) {
+				if err != nil || !saved.OnlyOpen || again.OnlyOpen || !saved.Equal(again) {
 					t.Errorf("it saved %+v, and reads as %+v, %v", saved.Metadata, again, err)
 				}
 			} else if !errors.Is(err, checkpoint.ErrStateRefused) {

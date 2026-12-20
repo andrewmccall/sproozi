@@ -117,8 +117,8 @@ func TestFirstVisitFromWorkspaceBindsGenuineThreadAtFirstStop(t *testing.T) {
 	first := start.Source
 	first.ExecutionID, first.OperationID, first.AllocationID = uuid.NewString(), uuid.NewString(), uuid.NewString()
 	first.ThreadID, first.CheckpointDigest = "", ""
-	workspace := []byte("captured git workspace")
-	r, err := c.Create(first, workspace, "")
+	files := []byte("captured git workspace")
+	r, err := c.Create(first, files, "")
 	if err != nil {
 		t.Fatal(err)
 	}

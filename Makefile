@@ -168,6 +168,10 @@ verify-mcp-kind: ## Prove configured MCP with stock Codex in an owned Kind clust
 verify-local-onboarding: ## Prove sproozi init, both harnesses, profile instructions and renewal on this Docker engine with local providers; SIGN_IN=1 uses each harness's own sign-in.
 	python3 hack/verify/local-onboarding.py $(if $(SIGN_IN),--sign-in)
 
+.PHONY: verify-session-chats
+verify-session-chats: ## Prove on this Docker engine that each stock client's session keeps every chat and all work that can be kept, through stops, resumes and killed containers.
+	python3 hack/verify/session-chats.py
+
 .PHONY: verify-session-deadline
 verify-session-deadline: ## Prove on this Docker engine that a deadline, or quitting the agent, saves each stock client's files and conversation, idle, mid-turn and with the service away.
 	python3 hack/verify/session-deadline.py

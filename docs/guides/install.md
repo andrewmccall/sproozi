@@ -94,8 +94,17 @@ the image.
 If you upgrade the CLI while a session runs, the session goes on in the earlier
 image, and `sproozi images prepare` names it and changes nothing until you stop
 it. A stop then keeps what that release kept: the files and the chat that is
-open, once its turn has ended. Before the first turn has ended there is nothing
-that the earlier image can save, so `sproozi stop` says so and leaves the session running.
+open, once its turn has ended. Its other chats aren't saved. Before the first turn
+has ended there is nothing that the earlier image can save, so `sproozi stop` says
+so and leaves the session running. After `/clear` in Claude Code that image never
+saves again: copy the files out, without `.git`, and then cancel the session. The
+container is the one in `docker ps` whose name ends in `-agent`:
+
+```sh
+mkdir saved
+docker exec NAME tar -C /workspace/session/workspace --exclude=./.git -cf - . | tar -xf - -C saved
+sproozi cancel ID
+```
 
 After the upgrade to 0.4.0, `sproozi run` and `sproozi resume` need the new image.
 Until you change it, they refuse and say how to. Your stopped sessions are kept

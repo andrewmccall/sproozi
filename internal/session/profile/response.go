@@ -16,6 +16,13 @@ func validRemote(action string, input request, r response) bool {
 	return r.Remote != nil && r.Remote.Validate(input.Launch.Harness) == nil
 }
 
+// validSuccess reports that r has no field that only a refusal, or another action's
+// answer, carries.
+func validSuccess(action string, r response) bool {
+	return r.Version == protocolVersion && r.Error == "" && r.Reason == "" && r.Executor == nil &&
+		(r.Waiting == "" || action == actionDialog) && (!r.Exited || action == actionExited)
+}
+
 func validateResponse(action string, input request, r response, max int64) error {
 	if !validRemote(action, input, r) {
 		return errors.New("profile: invalid remote control response")
@@ -23,7 +30,7 @@ func validateResponse(action string, input request, r response, max int64) error
 	if r.LeavesOut != nil && (action != actionLeavesOut || !r.LeavesOut.Valid()) {
 		return errors.New("profile: invalid leaves-out response")
 	}
-	if r.Version != protocolVersion || r.Error != "" || r.Waiting != "" && action != actionDialog || r.Reason != "" || r.Executor != nil || r.Exited && action != actionExited {
+	if !validSuccess(action, r) {
 		return errors.New("profile: invalid success response")
 	}
 	switch action {

@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	claudeUser      = "user"
+	claudeUser      = personRole
 	claudeAssistant = "assistant"
 	claudeSystem    = "system"
 	claudeText      = "text"

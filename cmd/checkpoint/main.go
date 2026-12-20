@@ -120,7 +120,7 @@ func parseCommand(operation string, args []string) (command, error) {
 	repository := flags.String("workspace", "", "the stopped agent's Git workspace")
 	thread := flags.String("thread", "", "the conversation that was open, if any")
 	proven := flags.Bool("proven", false, "refuse a conversation whose last turn didn't end, as a task's")
-	newest := flags.Bool("newest", false, "open the conversation that was written last, and --thread only when there is none")
+	newest := flags.Bool("newest", false, "open the conversation written last, and --thread only when there is none")
 	target := flags.String("destination", "", "the directory to restore to, which must not exist")
 	digest := flags.String("sha256", "", "the digest of the saved session to restore")
 	limit := flags.Int64("max-bytes", 64<<20, "the most that a saved session may hold, before compression")

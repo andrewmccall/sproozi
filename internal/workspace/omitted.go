@@ -15,7 +15,7 @@ import (
 const (
 	maxOmittedListed      = 20
 	maxOmittedPathBytes   = 200
-	maxOmittedReasonBytes = 80
+	maxOmittedReasonBytes = 160
 	omittedPathCut        = "..."
 )
 
@@ -39,6 +39,7 @@ const (
 	reasonNoTime      = "there was no time left to look at it"
 	reasonIndex       = "what was staged; the files are saved as they are"
 	reasonUnfinished  = "an unfinished merge, rebase or the like; the files and commits are saved as they are, and it has to be started again"
+	reasonWorktree    = "another Git worktree, whose files aren't saved; commit them to a branch to keep them"
 	reasonStash       = "the earlier stashes; only the newest one is saved"
 	reasonNoFiles     = "the workspace can't be read"
 	reasonHistory     = "Git's history can't be saved, only the files: "

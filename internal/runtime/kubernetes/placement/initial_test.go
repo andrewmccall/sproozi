@@ -242,7 +242,7 @@ func TestAResumedVisitWithoutAPromptStops(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer c.Close()
+			defer func() { _ = c.Close() }()
 			_, err = c.Create(l, e.initial, "")
 			if err == nil {
 				_, err = c.Recover(t.Context(), l.ExecutionID)

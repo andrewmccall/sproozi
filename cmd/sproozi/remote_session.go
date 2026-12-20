@@ -249,7 +249,8 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 		}
 		if !waiting && v.LeavesOut != nil {
 			finish()
-			return fmt.Errorf("%w\nThe session runs on as it was. Put this right in it (\"%s\") and stop again, or save it without this: \"%s --anyway\"",
+			return fmt.Errorf("%w\nThe session runs on as it was. Put this right in it (\"%s\") and stop again, "+
+				"or save it without this: \"%s --anyway\"",
 				&session.LeavesOut{Omitted: *v.LeavesOut}, q.remoteCommand(cmdAttach, q.id), q.remoteCommand(cmdStop, q.id))
 		}
 		if !waiting {

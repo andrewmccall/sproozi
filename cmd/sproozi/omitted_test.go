@@ -44,9 +44,11 @@ func TestSessionOutputListsWhatTheCheckpointLeftOut(t *testing.T) {
 // that was not saved, by how it began. All of that is the agent's text.
 func TestSessionOutputNamesTheChatsThatWereNotSaved(t *testing.T) {
 	const file = "projects/-workspace/0badc0de-0000-4000-8000-000000000001.jsonl"
-	info := &checkpoint.Metadata{OnlyOpen: true, Unopened: &checkpoint.LeftOutFile{Title: "Fix the login\x1b[2J", Path: file, Reason: "it is damaged"},
+	info := &checkpoint.Metadata{OnlyOpen: true, Unopened: &checkpoint.LeftOutFile{
+		Title: "Fix the login\x1b[2J", Path: file, Reason: "it is damaged"},
 		LeftOut: &checkpoint.LeftOut{Count: 3, Listed: []checkpoint.LeftOutFile{
-			{Chat: "0badc0de-0000-4000-8000-000000000002", Title: "Write the\u202e docs", Path: "a.jsonl", Bytes: 3 << 20, Reason: "it does not fit"},
+			{Chat: "0badc0de-0000-4000-8000-000000000002", Title: "Write the\u202e docs",
+				Path: "a.jsonl", Bytes: 3 << 20, Reason: "it does not fit"},
 			{Chat: "0badc0de-0000-4000-8000-000000000003", Path: "b/photo.png", Bytes: 10, Reason: "it could not be read\x07"},
 		}}}
 	for _, action := range []string{cmdStop, cmdStatus, cmdResume} {

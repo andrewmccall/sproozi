@@ -399,41 +399,9 @@ func selectWorkingFiles(ctx context.Context, run func(...string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	lost := map[string]bool{}
-	for _, name := range selectedIgnored {
-		if !validPath(name) {
-			return nil, fmt.Errorf("workspace: invalid ignored path %q", name)
-		}
-		ignored, err := run("ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", name)
-		if err != nil {
-			return nil, err
-		}
-		match := false
-		for _, p := range splitZero(ignored) {
-			if p == name {
-				match = true
-			}
-		}
-		if !match {
-			if omitted != nil {
-				// A stop keeps a selection that is no longer ignored as any
-				// other working file, and leaves anything else out.
-				if !selected[name] {
-					selected[name], lost[name] = true, true
-				}
-				continue
-			}
-			info, statErr := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
-			switch {
-			case os.IsNotExist(statErr):
-				return nil, fmt.Errorf("workspace: ignored file %s does not exist in the repository", name)
-			case statErr == nil && info.Mode().IsRegular():
-				return nil, fmt.Errorf("workspace: %s is not ignored by Git, so it is copied already; "+
-					"leave it out of --include-ignored", name)
-			}
-			return nil, fmt.Errorf("workspace: selection is not an ignored regular file: %s", name)
-		}
-		selected[name] = true
+	lost, err := selectIgnored(run, root, selectedIgnored, selected, omitted != nil)
+	if err != nil {
+		return nil, err
 	}
 	ordered := make([]string, 0, len(selected))
 	for name := range selected {
@@ -475,7 +443,8 @@ func selectWorkingFiles(ctx context.Context, run func(...string) ([]byte, error)
 		if info == nil {
 			continue
 		}
-		f := workingFile{Path: name, Size: info.Size(), Mode: capturedFileMode(info, indexModes[name] == modeExecutable), written: info.ModTime()}
+		f := workingFile{Path: name, Size: info.Size(), Mode: capturedFileMode(info, indexModes[name] == modeExecutable),
+			written: info.ModTime()}
 		if err = rules.accept(f, room); err == nil {
 			files = append(files, f)
 		} else if err = omitted.leaveOut(err); err != nil {
@@ -483,6 +452,49 @@ func selectWorkingFiles(ctx context.Context, run func(...string) ([]byte, error)
 		}
 	}
 	return files, nil
+}
+
+// selectIgnored adds the ignored files that a person named to selected, and returns
+// those that a stopped visit no longer has.
+func selectIgnored(run func(...string) ([]byte, error), root string, names []string, selected map[string]bool,
+	stopped bool) (map[string]bool, error) {
+	lost := map[string]bool{}
+	for _, name := range names {
+		if !validPath(name) {
+			return lost, fmt.Errorf("workspace: invalid ignored path %q", name)
+		}
+		ignored, err := run("ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", name)
+		if err != nil {
+			return lost, err
+		}
+		match := false
+		for _, p := range splitZero(ignored) {
+			if p == name {
+				match = true
+			}
+		}
+		if !match {
+			if stopped {
+				// A stop keeps a selection that is no longer ignored as any
+				// other working file, and leaves anything else out.
+				if !selected[name] {
+					selected[name], lost[name] = true, true
+				}
+				continue
+			}
+			info, statErr := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
+			switch {
+			case os.IsNotExist(statErr):
+				return lost, fmt.Errorf("workspace: ignored file %s does not exist in the repository", name)
+			case statErr == nil && info.Mode().IsRegular():
+				return lost, fmt.Errorf("workspace: %s is not ignored by Git, so it is copied already; "+
+					"leave it out of --include-ignored", name)
+			}
+			return lost, fmt.Errorf("workspace: selection is not an ignored regular file: %s", name)
+		}
+		selected[name] = true
+	}
+	return lost, nil
 }
 
 // workingEntry checks one name Git listed for capture. It is nil, with no

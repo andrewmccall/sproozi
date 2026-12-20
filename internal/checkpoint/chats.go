@@ -64,9 +64,12 @@ type LeftOut struct {
 
 const maxLeftOut = 20
 
+// rowsExt is the extension of a file of rows.
+const rowsExt = ".jsonl"
+
 // Names reports whether l lists the file at path.
-func (l *LeftOut) Names(path string) bool {
-	return l != nil && slices.ContainsFunc(l.Listed, func(f LeftOutFile) bool { return f.Path == path })
+func (l *LeftOut) Names(file string) bool {
+	return l != nil && slices.ContainsFunc(l.Listed, func(f LeftOutFile) bool { return f.Path == file })
 }
 
 // unopened describes the conversation thread, which was open and can't be opened.
@@ -89,7 +92,7 @@ func unopened(thread string, files []chatFile, left *LeftOut) *LeftOutFile {
 
 // nameIn reads the title of the conversation that l belongs to.
 func (l *LeftOutFile) nameIn(home *os.Root, chats harness.Chats) {
-	if l.Chat == "" || path.Ext(l.Path) != ".jsonl" {
+	if l.Chat == "" || path.Ext(l.Path) != rowsExt {
 		return
 	}
 	if info, err := home.Lstat(l.Path); err != nil || !info.Mode().IsRegular() {
@@ -103,7 +106,7 @@ func (l *LeftOutFile) nameIn(home *os.Root, chats harness.Chats) {
 
 // row reports a file that holds a conversation's rows, not one beside it.
 func (f chatFile) row() bool {
-	return path.Ext(f.path) == ".jsonl" && !strings.Contains(f.path, "/subagents/")
+	return path.Ext(f.path) == rowsExt && !strings.Contains(f.path, "/subagents/")
 }
 
 func (l *LeftOut) add(f chatFile, reason string) {
@@ -253,7 +256,7 @@ func (f *chatFile) measure(look context.Context, home *os.Root) string {
 		return leftUnreadable
 	}
 	defer func() { _ = file.Close() }()
-	if path.Ext(name) == ".jsonl" {
+	if path.Ext(name) == rowsExt {
 		whole, err := wholeRows(look, file, f.size)
 		switch {
 		case look.Err() != nil:
@@ -301,23 +304,10 @@ func wholeRows(look context.Context, file io.ReaderAt, size int64) (int64, error
 	return 0, nil
 }
 
-// choose puts the chats in the order they are saved, the one to open first and
-// then the one used last, and leaves out those that don't fit in room or that it has
-// no time for. A chat takes the ones it continues along.
-func choose(look context.Context, files []chatFile, chats harness.Chats, open string, room int64, left *LeftOut) []chatFile {
-	byChat, parts, total := map[string][]chatFile{}, map[string]string{}, int64(0)
-	last := map[string]time.Time{}
-	for _, f := range files {
-		byChat[f.chat] = append(byChat[f.chat], f)
-		parts[cmp.Or(f.part, f.chat)] = f.chat
-		// Each has at most the room of a volume, and there are too few to overflow.
-		total += f.size
-		if f.written.After(last[f.chat]) {
-			last[f.chat] = f.written
-		}
-	}
-	order := make([]string, 0, len(byChat))
-	for chat := range byChat {
+// inOrder is every chat, open first and then the one written last.
+func inOrder(last map[string]time.Time, open string) []string {
+	order := make([]string, 0, len(last))
+	for chat := range last {
 		order = append(order, chat)
 	}
 	slices.SortFunc(order, func(a, b string) int {
@@ -332,6 +322,25 @@ func choose(look context.Context, files []chatFile, chats harness.Chats, open st
 		}
 		return strings.Compare(a, b)
 	})
+	return order
+}
+
+// choose puts the chats in the order they are saved, the one to open first and
+// then the one used last, and leaves out those that don't fit in room or that it has
+// no time for. A chat takes the ones it continues along.
+func choose(look context.Context, files []chatFile, chats harness.Chats, open string, room int64, left *LeftOut) []chatFile {
+	byChat, parts, total := map[string][]chatFile{}, map[string]string{}, int64(0)
+	last := map[string]time.Time{}
+	for _, f := range files {
+		byChat[f.chat] = append(byChat[f.chat], f)
+		parts[cmp.Or(f.part, f.chat)] = f.chat
+		// Each has at most the room of a volume, and there are too few to overflow.
+		total += f.size
+		if at, known := last[f.chat]; !known || f.written.After(at) {
+			last[f.chat] = f.written
+		}
+	}
+	order := inOrder(last, open)
 	fits := total <= room && len(files) <= maxChatFiles
 	taken, chosen := map[string]bool{}, make([]chatFile, 0, len(files))
 	// bases remembers what each chat goes on from, as its first row says.

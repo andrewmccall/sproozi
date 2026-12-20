@@ -13,12 +13,12 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/strictjson"
 	"github.com/andrewmccall/sproozi/internal/workspace"
-	"time"
 )
 
 // Metadata describes a saved session, never a placement's stop or usage receipt.

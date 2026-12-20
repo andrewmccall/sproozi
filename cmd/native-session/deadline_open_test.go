@@ -74,7 +74,8 @@ func TestAnUnreadableHomeIsNotNoConversation(t *testing.T) {
 		harness.NativeClaude: func(home string) error {
 			path, err := harness.ClaudeProjectPath(workspace, interrupted.Thread)
 			path = filepath.Join(home, path)
-			return errors.Join(err, os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte("[\"damaged\"]\n{}\n"), 0o600))
+			return errors.Join(err, os.MkdirAll(filepath.Dir(path), 0o700),
+				os.WriteFile(path, []byte("[\"damaged\"]\n{}\n"), 0o600))
 		},
 		harness.NativeCopilot: func(home string) error {
 			sessions := filepath.Join(home, "session-state")

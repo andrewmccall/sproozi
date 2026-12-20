@@ -316,6 +316,28 @@ func (h *handler) validateAdmission(action string, l session.Launch) error {
 	}
 	return nil
 }
+
+// askBeforeStop asks a running visit what a stop would wait for, or what its save
+// would leave out.
+func askBeforeStop(ctx context.Context, p session.Placement, action string, input request) (response, error) {
+	output := response{Version: protocolVersion}
+	dialogs, shows := p.(session.DialogObserver)
+	omissions, lists := p.(session.OmissionObserver)
+	var err error
+	switch {
+	case action == actionDialog && shows:
+		var waiting string
+		if waiting, err = dialogs.OpenDialog(ctx, input.Launch, *input.Incarnation); waiting != "" {
+			output.Waiting = harness.NativeWaiting(waiting)
+		}
+	case action == actionLeavesOut && lists:
+		output.LeavesOut, err = omissions.LeavesOut(ctx, input.Launch, *input.Incarnation)
+	default:
+		err = &Rejection{Code: CodeUnsupported}
+	}
+	return output, err
+}
+
 func (h *handler) perform(r *http.Request, action string, input request) (response, error) {
 	output := response{Version: protocolVersion}
 	p := h.config.Backend
@@ -374,28 +396,8 @@ func (h *handler) perform(r *http.Request, action string, input request) (respon
 			return output, err
 		}
 		output.Remote = &status
-	case actionDialog:
-		observer, ok := p.(session.DialogObserver)
-		if !ok {
-			return output, &Rejection{Code: CodeUnsupported}
-		}
-		waiting, err := observer.OpenDialog(r.Context(), input.Launch, *input.Incarnation)
-		if err != nil {
-			return output, err
-		}
-		if waiting != "" {
-			output.Waiting = harness.NativeWaiting(waiting)
-		}
-	case actionLeavesOut:
-		observer, ok := p.(session.OmissionObserver)
-		if !ok {
-			return output, &Rejection{Code: CodeUnsupported}
-		}
-		omitted, err := observer.LeavesOut(r.Context(), input.Launch, *input.Incarnation)
-		if err != nil {
-			return output, err
-		}
-		output.LeavesOut = omitted
+	case actionDialog, actionLeavesOut:
+		return askBeforeStop(r.Context(), p, action, input)
 	case actionStop:
 		// The stop goes on to its outcome if home goes away or gives up, so
 		// a quiesce in flight is never abandoned; its retry joins it, and an

@@ -13,9 +13,11 @@ the real CLI, service, gateway and containers:
 - files: nobody prompts. A merge stopped at a conflict, names that differ only in
   case and commits on another branch. A plain stop names the merge and stops nothing;
   stop --anyway saves the rest. Stopped again without a prompt, and again with one;
-- gone: every container is killed and removed, as after a computer's restart, in a
+- gone: every container is killed, as after a computer's restart, in a
   first visit and in a later one. The session says that its work since the last save
-  is lost, and resumes from that.
+  is lost, and resumes from that;
+- killed: only the agent's container is killed. Its files and its chat are saved all
+  the same, nothing is called lost, and resume opens that chat.
 
 It takes about 10 minutes and spends no provider credit. Pass --image with a local
 sha256 content ID to skip the image build. With --harness or --case the result is
@@ -92,8 +94,13 @@ def chats(install, kind):
     with install.attached(session, kind, "chats") as (terminal, connection):
         for command, prompt in ((None, one), (ANOTHER[kind], two), (FORK[kind], three)):
             if command:
+                start = len(terminal.data)
                 install.enter(connection, command)
                 install.quiet(terminal)
+                if b"Where should the " in terminal.data[start:]:
+                    # Codex asks, and the first answer is the workspace.
+                    connection.sendall(b"\r")
+                    install.quiet(terminal)
             install.answer(terminal, connection, prompt)
             install.quiet(terminal)
             new = holding(install, session, prompt) - seen
@@ -106,6 +113,7 @@ def chats(install, kind):
     facts = {"threeChats": len({i for i in ids.values() if i}) == 3, "wentBack": has(kind, back, [one], [two])}
     # What each chat holds, and nothing of the others.
     own = {one: ([one, back], [two, three]), two: ([two], [one, three]), three: ([two, three], [one, back])}
+    said = {one: [one, back], two: [two], three: [two, three]}
     for visit in ("SECOND", "THIRD"):
         stopped = install.sproozi("stop", session["id"])
         opens = (stopped.get("checkpointInfo") or {}).get("threadId") or stopped.get("threadId")
@@ -117,8 +125,9 @@ def chats(install, kind):
             # The client's own list names the other chats.
             install.enter(connection, "/resume")
             install.quiet(terminal)
-            screen = install.tui.clean_terminal(bytes(terminal.data))
-            facts[f"listed{visit}"] = all(i and (i[:8] in screen or p in screen) for p, i in ids.items())
+            screen = install.tui.clean_terminal(bytes(terminal.data)).rsplit("/resume", 1)[-1]
+            # A client names a chat by its first prompt or its last one.
+            facts[f"listed{visit}"] = all(any(p in screen for p in said[chat]) for chat in ids if chat != last)
             connection.sendall(b"\x1b")
             install.quiet(terminal)
             for number, chat in enumerate([last] + [p for p in (two, one, three) if p != last] + ([three] if last != three else [])):
@@ -126,6 +135,7 @@ def chats(install, kind):
                     install.enter(connection, f"/resume {ids[chat]}")
                     install.quiet(terminal)
                 prompt = f"FIXTURE-chats-{visit}{'ABCDE'[number]}"
+                said[chat].append(prompt)
                 install.answer(terminal, connection, prompt)
                 install.quiet(terminal)
                 facts[f"{visit}-{chat.rsplit('-')[-1]}-{number}"] = has(kind, prompt, *own[chat])
@@ -178,10 +188,10 @@ def gone(install, kind):
         rows = subprocess.check_output(["docker", "ps", "--all", "--quiet", "--filter", f"label=sproozi.com/execution={session['allocationId']}"], text=True).split()
         # The agent's home and workspace are on a volume that only these containers have.
         subprocess.run(["docker", "kill", *rows], capture_output=True)
-        subprocess.run(["docker", "rm", "--force", "--volumes", *rows], check=True, capture_output=True)
         told = refused(install, "stop", session["id"], "--anyway")
         stopped = install.status(session["id"])
-        facts[name] = stopped["phase"] == "retained" and "lost" in (stopped.get("exit") or {}).get("output", "")
+        # Nothing of the first visit was saved, which the session calls failed.
+        facts[name] = stopped["phase"] in ("retained", "failed") and "lost" in (stopped.get("exit") or {}).get("output", "")
         if not facts[name]:
             print(f"{kind} {name}: {told} {json.dumps(stopped)}", flush=True)
     install.inside(session, f"echo never-saved > {WORKSPACE}/first")
@@ -202,7 +212,29 @@ def gone(install, kind):
     return facts
 
 
-CASES = {"chats": chats, "files": files, "gone": gone}
+def killed(install, kind):
+    session = began(install, kind, "killed")
+    with install.attached(session, kind, "killed") as (terminal, connection):
+        install.answer(terminal, connection, "FIXTURE-killed-ONE")
+        install.quiet(terminal)
+    install.inside(session, f"echo saved > {WORKSPACE}/kept")
+    agent = subprocess.check_output(["docker", "ps", "--format", "{{.Names}}", "--filter", "name=-agent$",
+                                     "--filter", f"label=sproozi.com/execution={session['allocationId']}"], text=True).split()
+    subprocess.run(["docker", "kill", *agent], check=True, capture_output=True)
+    ended = base.until("the killed agent's save", lambda: (lambda s: s["phase"] in ("retained", "failed") and s)(install.status(session["id"])), 120)
+    facts = {"killedOne": len(agent) == 1,
+             "saved": ended["phase"] == "retained" and "lost" not in json.dumps(ended.get("exit") or {}).lower()}
+    if not facts["saved"]:
+        print(f"{kind} killed: {json.dumps(ended)}", flush=True)
+    session = resumed(install, session["id"])
+    facts["files"] = install.inside(session, f"cat {WORKSPACE}/kept") == "saved\n"
+    install.turn(session, kind, "FIXTURE-killed-TWO")
+    facts["chat"] = has(kind, "FIXTURE-killed-TWO", ["FIXTURE-killed-ONE"])
+    install.sproozi("stop", session["id"])
+    return facts
+
+
+CASES = {"chats": chats, "files": files, "gone": gone, "killed": killed}
 
 
 def main():

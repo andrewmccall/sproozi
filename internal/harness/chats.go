@@ -33,6 +33,12 @@ type Chats struct {
 	Prompt func(row []byte) string
 }
 
+// declared reports that a harness says where its conversations are.
+func (c Chats) declared() bool { return len(c.Roots) != 0 && len(c.Files) != 0 && c.Prompt != nil }
+
+// personRole is how every client names the person in its rows.
+const personRole = "user"
+
 const (
 	maxTitle     = 60
 	maxTitleRows = 1 << 20
@@ -87,7 +93,7 @@ func codexPrompt(line []byte) string {
 			} `json:"content"`
 		} `json:"payload"`
 	}
-	if json.Unmarshal(line, &row) != nil || row.Type != "response_item" || row.Payload.Type != "message" || row.Payload.Role != "user" {
+	if json.Unmarshal(line, &row) != nil || row.Type != "response_item" || row.Payload.Type != "message" || row.Payload.Role != personRole {
 		return ""
 	}
 	for _, c := range row.Payload.Content {
@@ -128,7 +134,7 @@ var copilotChats = Chats{
 		`/(?:events\.jsonl|workspace\.yaml|plan\.md|(?:checkpoints|files|research)/.+)`),
 	Prompt: func(line []byte) string {
 		var row journalRow
-		if json.Unmarshal(line, &row) != nil || row.text("type") != "user.message" || !copilotPersonPrompt(row.object("data")) {
+		if json.Unmarshal(line, &row) != nil || row.text("type") != copilotUserMessage || !copilotPersonPrompt(row.object("data")) {
 			return ""
 		}
 		return row.object("data").text("content")

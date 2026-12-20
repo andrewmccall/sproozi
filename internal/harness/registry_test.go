@@ -342,7 +342,7 @@ func managedFactProblems(h Harness) []string {
 		{"Product", h.Product == "", ""},
 		{"Executable", !strings.HasPrefix(h.Executable, "/"), ""},
 		{"CaptureState", h.CaptureState == nil, ""},
-		{"Chats", len(h.Chats.Roots) == 0 || len(h.Chats.Files) == 0 || h.Chats.Prompt == nil, ""},
+		{"Chats", !h.Chats.declared(), ""},
 		{"InstructionsFile", h.InstructionsFile == "", ""},
 		{"KeyEnv", h.KeyEnv == "", ""},
 		{"ModelFlag", !h.ModelFlag.declared() || !h.ModelFlag.value, ""},

@@ -260,7 +260,7 @@ func (m codexThreadMeta) kind() CodexThreadKind {
 	switch {
 	case len(m.Source) != 0 && json.Unmarshal(m.Source, &source) != nil, m.ThreadSource == "subagent":
 		return CodexSubagent
-	case (source == "" || source == "cli" || source == "vscode") && (m.ThreadSource == "" || m.ThreadSource == "user"):
+	case (source == "" || source == "cli" || source == "vscode") && (m.ThreadSource == "" || m.ThreadSource == personRole):
 		return CodexPerson
 	}
 	return CodexOther

@@ -210,6 +210,7 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 			return s, s.withoutFiles(ctx, maxBytes)
 		}
 		err = s.stoppedGit(ctx, maxBytes)
+		s.nameWorktrees()
 	} else if err = s.link(ctx); err == nil {
 		err = s.readGit(ctx, maxBytes)
 	}
@@ -309,28 +310,14 @@ func (s *Snapshot) stoppedGit(ctx context.Context, maxBytes int64) error {
 	if err != nil && within.Err() == nil && refusesHistory(err) && !errors.Is(err, ErrByteLimit) &&
 		!errors.Is(err, ErrNotRepository) && !errors.Is(err, errSlowHistory) {
 		// The index can be all that is wrong, as in an unfinished merge.
-		// What was written of it goes too, as Git checks every object that is there.
-		headErr := os.RemoveAll(filepath.Join(s.scratch, "repo"))
-		if headErr == nil {
-			headErr = s.link(within)
-		}
-		if headErr == nil {
-			_ = os.Remove(filepath.Join(s.repo, ".git", "index"))
-			_, headErr = s.run(within, "read-tree", headRef)
-		}
-		if headErr == nil {
+		if s.indexFromHead(within) == nil {
 			if err = history(); err == nil && !s.unfinished() {
 				s.omitted.first(".git/index", reasonIndex)
 			}
 		}
 	}
 	if err == nil {
-		if s.unfinished() {
-			s.omitted.first(".git", reasonUnfinished)
-		}
-		if log, logErr := os.ReadFile(filepath.Join(s.root, ".git", "logs", "refs", "stash")); logErr == nil && bytes.Count(log, []byte("\n")) > 1 {
-			s.omitted.first(".git/logs/refs/stash", reasonStash)
-		}
+		s.nameUnfinished()
 	}
 	if err == nil || ctx.Err() != nil || within.Err() == nil && !refusesHistory(err) {
 		return err
@@ -360,10 +347,69 @@ func (s *Snapshot) stoppedGit(ctx context.Context, maxBytes int64) error {
 	return s.measurePack(ctx, maxBytes-s.Needs())
 }
 
+// indexFromHead makes the scratch repository again, with HEAD's files as its index.
+func (s *Snapshot) indexFromHead(ctx context.Context) error {
+	// What was written of the index goes too, as Git checks every object that is there.
+	if err := os.RemoveAll(filepath.Join(s.scratch, "repo")); err != nil {
+		return err
+	}
+	if err := s.link(ctx); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(s.repo, ".git", "index")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	_, err := s.run(ctx, "read-tree", headRef)
+	return err
+}
+
+// nameUnfinished lists what a saved history doesn't keep of Git's own state.
+func (s *Snapshot) nameUnfinished() {
+	if s.unfinished() {
+		s.omitted.first(".git", reasonUnfinished)
+	}
+	// A log that is larger holds many.
+	const stashes, maxStashLog = ".git/logs/refs/stash", 1 << 20
+	if log, err := readSmall(s.root, stashes, maxStashLog, reasonStash); err != nil || strings.Count(log, "\n") > 1 {
+		s.omitted.first(stashes, reasonStash)
+	}
+}
+
+// nameWorktrees lists the repository's other worktrees, such as the one that Codex makes
+// for a new chat when asked to: their directories are no part of this one. What is on a
+// branch is in the history.
+func (s *Snapshot) nameWorktrees() {
+	const trees = ".git/worktrees"
+	dir, err := os.Open(filepath.Join(s.root, filepath.FromSlash(trees)))
+	if err != nil {
+		return
+	}
+	defer func() { _ = dir.Close() }()
+	names, _ := dir.Readdirnames(maxWorktrees)
+	slices.Sort(names)
+	for _, name := range names {
+		at, err := readSmall(s.root, trees+"/"+name+"/gitdir", maxExclude, reasonSpecial)
+		if err != nil || at == "" {
+			continue
+		}
+		if tree := filepath.Dir(strings.TrimSpace(at)); exists(tree) {
+			s.omitted.first(tree, reasonWorktree)
+		}
+	}
+}
+
+// maxWorktrees is how many other worktrees are looked at.
+const maxWorktrees = 1000
+
+func exists(name string) bool {
+	_, err := os.Lstat(name)
+	return err == nil
+}
+
 // unfinished reports that Git was in the middle of an operation over several commits.
 func (s *Snapshot) unfinished() bool {
 	return slices.ContainsFunc([]string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG", "sequencer"},
-		func(name string) bool { _, err := os.Lstat(filepath.Join(s.root, ".git", name)); return err == nil })
+		func(name string) bool { return exists(filepath.Join(s.root, ".git", name)) })
 }
 
 // withoutFiles makes the snapshot of a workspace whose files can't be saved, so that a
@@ -699,7 +745,11 @@ func (w *limitedWriter) Write(data []byte) (int, error) {
 
 // readExclude reads the repository's own ignore rules.
 func readExclude(root string) (string, error) {
-	const name = ".git/info/exclude"
+	return readSmall(root, ".git/info/exclude", maxExclude, reasonExclude)
+}
+
+// readSmall reads a regular file of at most limit bytes, or nothing where there is none.
+func readSmall(root, name string, limit int64, tooLarge string) (string, error) {
 	info, err := sourceEntry(root, name)
 	if err != nil || info == nil {
 		return "", err
@@ -707,8 +757,8 @@ func readExclude(root string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", &refusal{name, reasonSpecial}
 	}
-	if info.Size() > maxExclude {
-		return "", &refusal{name, reasonExclude}
+	if info.Size() > limit {
+		return "", &refusal{name, tooLarge}
 	}
 	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 	return string(data), err

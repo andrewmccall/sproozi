@@ -139,8 +139,7 @@ func readCodexJournal(home, selected string, maxBytes int64, launched launch) (h
 		longTurns -= turn.Read
 		// The person went back in this thread, which goes on in another rollout.
 		// What they prompted here still says when they last used it.
-		inTurn := turn.Running && !rollout.Superseded && turn.Start >= launched.lengths[rollout.Path] &&
-			(!turn.Cut || !still(rollout.Written))
+		inTurn := !rollout.Superseded && launched.runs(rollout, turn)
 		switch {
 		case kind == harness.CodexSubagent:
 			if inTurn {
@@ -157,13 +156,7 @@ func readCodexJournal(home, selected string, maxBytes int64, launched launch) (h
 		}
 	}
 	if kept = cmp.Or(kept, unused); kept == "" {
-		if unknown != "" {
-			return none, time.Time{}, harness.ErrRowCut
-		}
-		if damaged.ThreadID != "" {
-			return harness.CodexState{ThreadID: damaged.ThreadID}, damaged.Written, withRunning(harness.ErrRowCut, "", running)
-		}
-		return none, time.Time{}, fs.ErrNotExist
+		return noCodexThread(unknown, damaged, running)
 	}
 	state, err := harness.ReadCodexState(home, kept, maxBytes)
 	if err != nil {
@@ -190,6 +183,24 @@ func readCodexJournal(home, selected string, maxBytes int64, launched launch) (h
 		return before.Unended(maxBytes)
 	})
 	return state, info.ModTime(), withRunning(nil, kept, running)
+}
+
+// runs reports a turn that began since the launch and goes on: after a last row that
+// was cut short it does only while the file still changes.
+func (l launch) runs(rollout harness.CodexRollout, turn harness.CodexTurn) bool {
+	return turn.Running && turn.Start >= l.lengths[rollout.Path] && (!turn.Cut || !still(rollout.Written))
+}
+
+// noCodexThread is the answer when no rollout has a first row that can be read.
+func noCodexThread(unknown string, damaged harness.CodexRollout,
+	running map[string]error) (harness.CodexState, time.Time, error) {
+	switch {
+	case unknown != "":
+		return harness.CodexState{}, time.Time{}, harness.ErrRowCut
+	case damaged.ThreadID != "":
+		return harness.CodexState{ThreadID: damaged.ThreadID}, damaged.Written, withRunning(harness.ErrRowCut, "", running)
+	}
+	return harness.CodexState{}, time.Time{}, fs.ErrNotExist
 }
 
 // sortCodexRollouts puts the conversation used last first.

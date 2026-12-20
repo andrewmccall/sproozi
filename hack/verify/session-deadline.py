@@ -276,7 +276,14 @@ class Installation:
         connection.sendall(b"\r")
 
     def answer(self, terminal, connection, prompt):
-        self.tui.submit(connection, prompt)
+        def drawn():
+            # A client that is still opening a chat drops what it is given.
+            start = len(terminal.data)
+            connection.sendall(b"\x1b[200~" + prompt.encode() + b"\x1b[201~")
+            time.sleep(1)
+            return prompt in self.tui.clean_terminal(bytes(terminal.data[start:]))
+        until("the typed prompt", drawn, 20, 0)
+        connection.sendall(b"\r")
         if not terminal.wait_text("ANSWER-" + prompt, 90):
             raise RuntimeError(f"no answer to {prompt}: {self.tui.clean_terminal(bytes(terminal.data))[-800:]}")
 
@@ -492,3 +499,7 @@ def prepared(out, image, harnesses, prove, whole):
     print(json.dumps({key: report[key] for key in ("result", "revision", "dirty")} | {"report": str(out / "report.json")}))
     if report["result"] == "failed":
         raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

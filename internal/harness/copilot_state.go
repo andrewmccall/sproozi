@@ -286,7 +286,7 @@ func copilotPersonPrompt(data journalRow) bool {
 		return false
 	}
 	source := data.text("source")
-	return source == "" || source == "user" ||
+	return source == "" || source == personRole ||
 		// A command the person gave, whose objective Autopilot then pursues.
 		strings.HasPrefix(source, "command-") || source == "autopilot-objective"
 }
@@ -318,9 +318,10 @@ func followCopilotJournal(state CopilotState, maxBytes int64) (o *copilotObserve
 // The journal events that end a main turn. The last two follow the first when
 // the turn did not complete.
 const (
-	copilotTurnEnd = "assistant.turn_end"
-	copilotError   = "session.error"
-	copilotAbort   = "abort"
+	copilotUserMessage = "user.message"
+	copilotTurnEnd     = "assistant.turn_end"
+	copilotError       = "session.error"
+	copilotAbort       = "abort"
 )
 
 // The journal events of a tool call that started running: the model's, and a
@@ -438,7 +439,7 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 		return nil
 	}
 	switch kind {
-	case "user.message":
+	case copilotUserMessage:
 		o.prompted, o.answered, o.completed, o.failed = true, false, "", ""
 		o.begun = row.text("id")
 		if !o.copying && copilotPersonPrompt(data) {

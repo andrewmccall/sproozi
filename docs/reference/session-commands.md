@@ -390,20 +390,15 @@ Copilot were interrupted, has no conversation to keep; its files are kept.
 Commands you type inside the agent, such as `/model`, `/compact` or a finished
 `!` shell command, don't hold a stop. One still running does, and so does a
 subagent of Codex or Claude Code still working. A process the agent left running in the background
-after its turn doesn't: it ends with the container. After `/clear` or `/new`,
-`resume` opens the new conversation and the older one isn't kept, unless the new
-one has no turn yet: then the older one is kept. After `/resume`, `/fork` or
-`/branch`, `resume` likewise opens the conversation you were in, except that
-Codex and Copilot don't record a `/resume` until you prompt again: until then the
-conversation you prompted last is kept. In Copilot, a turn or command still
-running in a session you left with `/new` or `/fork` holds the stop too, and so
-does a turn in another conversation open on the same Codex. After you go back in
-Codex with Esc, `resume` opens the conversation as you left it.
+after its turn doesn't: it ends with the container.
 
-If you queue a prompt in a Copilot conversation and then leave it with `/new` or
-`/fork`, a stop can keep that conversation instead of the newer one. Let the
-queued prompt run before you leave, or prompt again in the new conversation after
-it has run.
+Every conversation of the session is kept, also after `/new`, `/clear`, `/fork`,
+`/branch`, `/resume`, or when a vendor's app began it. `resume` opens the one you
+prompted last, and the others are in the agent's own list (`/resume`). A turn or
+command still running in another conversation holds the stop too, and the message
+names that conversation. After you go back in Codex with Esc, `resume` opens the
+conversation as you left it. A conversation that couldn't be saved is named with
+the reason.
 
 `stop` and `move` refuse to begin while Claude Code shows a dialog, such as the
 one `/model` or `/status` opens, or Copilot waits for your answer to a question.

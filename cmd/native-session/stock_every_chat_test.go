@@ -49,7 +49,8 @@ func TestStockClientsKeepEveryChat(t *testing.T) {
 					appendTo(t, file, stockCutRow)
 				}
 				r := stopAsked(v.s)
-				if r.State != harness.NativeStopped || r.Error != "" || r.Waiting != "" || !strings.Contains(open, r.ThreadID) || r.ThreadID == "" {
+				if r.State != harness.NativeStopped || r.Error != "" || r.Waiting != "" ||
+					!strings.Contains(open, r.ThreadID) || r.ThreadID == "" {
 					t.Fatalf("stop: %+v, want %s", r, open)
 				}
 
@@ -145,7 +146,8 @@ func TestStockCodexKeepsAForkOfACutChat(t *testing.T) {
 			if rows, err := os.ReadFile(fork); err == nil {
 				first, _, _ := strings.Cut(string(rows), "\n")
 				info, _ := os.Stat(base)
-				t.Logf("the base has %d bytes; the fork has its part: %v; %s", info.Size(), strings.Contains(string(rows), stockFirstPrompt),
+				t.Logf("the base has %d bytes; the fork has its part: %v; %s", info.Size(),
+					strings.Contains(string(rows), stockFirstPrompt),
 					regexp.MustCompile(`"history_base":[^}]*}`).FindString(first))
 			}
 			r := stopAsked(v.s)
@@ -183,7 +185,8 @@ func (c stockSession) save(t *testing.T, home string, r response) []byte {
 	var saved bytes.Buffer
 	s, err := checkpoint.Capture(t.Context(), &saved,
 		checkpoint.Selection{Harness: c.kind, Home: home, Workspace: workspace, Thread: r.ThreadID}, 64<<20)
-	if err != nil || s.ThreadID != r.ThreadID || r.TurnID != "" && s.TurnID != r.TurnID || s.LeftOut != nil || s.Unopened != nil {
+	if err != nil || s.ThreadID != r.ThreadID || r.TurnID != "" && s.TurnID != r.TurnID ||
+		s.LeftOut != nil || s.Unopened != nil {
 		t.Fatalf("saved %+v (unopened %+v, left out %+v), %v; the stop said %+v", s, s.Unopened, s.LeftOut, err, r)
 	}
 	return saved.Bytes()
