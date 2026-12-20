@@ -105,8 +105,9 @@ func TestAnUnreadableHomeIsNotNoConversation(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					s := watched(t, startIdleNative(t))
-					s.config, s.threadID = config{Harness: kind, RolloutMaxBytes: 8 << 20}, ""
+					s := watched(t, startIdleNative(t), func(s *server) {
+						s.config, s.threadID = config{Harness: kind, RolloutMaxBytes: 8 << 20}, ""
+					})
 					reports := ended(t, s, func() { end(s) })
 					if len(reports) != 1 || reports[0].Cause != cause || reports[0].Thread != "" ||
 						(reports[0].Open == harness.NativeOpenUnknown) != hidden ||
@@ -145,9 +146,10 @@ func TestJournalsAreReadAfterTheKill(t *testing.T) {
 					return interrupted.Thread, true
 				}
 			})
-			s := watched(t, native)
-			s.config, s.threadID = config{Harness: harness.NativeCopilot}, ""
-			s.deadline = time.Now().Add(time.Hour)
+			s := watched(t, native, func(s *server) {
+				s.config, s.threadID = config{Harness: harness.NativeCopilot}, ""
+				s.deadline = time.Now().Add(time.Hour)
+			})
 			reports := ended(t, s, func() { end(s) })
 			if !slices.Equal(seen, []string{"note running", "open killed"}) {
 				t.Errorf("read %q", seen)
@@ -171,9 +173,31 @@ func TestTheAgentCannotPutOffItsDeadline(t *testing.T) {
 			t.Cleanup(func() { *adapter.home = home })
 			*adapter.home = testutil.PrivateDir(t)
 			hostileHome(t, kind, *adapter.home)
-			s := watched(t, startIdleNative(t))
-			s.config = config{Harness: kind, RolloutMaxBytes: harness.NativeRolloutMaxBytes}
-			s.deadline = time.Now().Add(-time.Millisecond)
+			// A supervisor leaves a lookup that takes too long behind and exits.
+			// The test goes on, so before it changes the home it waits for one, which
+			// ends soon once its files are gone.
+			lookedUp := make(chan struct{})
+			withAdapter(t, kind, func(a *nativeAdapter) {
+				open := a.open
+				a.open = func(s *server) (string, bool) {
+					defer close(lookedUp)
+					return open(s)
+				}
+			})
+			t.Cleanup(func() {
+				if err := os.RemoveAll(*adapter.home); err != nil {
+					t.Error(err)
+				}
+				select {
+				case <-lookedUp:
+				case <-time.After(30 * time.Second):
+					t.Error("the lookup did not end")
+				}
+			})
+			s := watched(t, startIdleNative(t), func(s *server) {
+				s.config = config{Harness: kind, RolloutMaxBytes: harness.NativeRolloutMaxBytes}
+				s.deadline = time.Now().Add(-time.Millisecond)
+			})
 			start := time.Now()
 			go s.expire()
 			<-s.native.Done()
@@ -197,9 +221,10 @@ func TestTheAgentCannotPutOffItsDeadline(t *testing.T) {
 			a.note = func(int) map[string]bool { <-endless; return nil }
 			a.open = func(*server) (string, bool) { <-endless; return "", true }
 		})
-		s := watched(t, startIdleNative(t))
-		s.config, s.threadID = config{Harness: harness.NativeCopilot}, ""
-		s.deadline = time.Now().Add(-time.Millisecond)
+		s := watched(t, startIdleNative(t), func(s *server) {
+			s.config, s.threadID = config{Harness: harness.NativeCopilot}, ""
+			s.deadline = time.Now().Add(-time.Millisecond)
+		})
 		start := time.Now()
 		reports := ended(t, s, func() { s.expire() })
 		if ran := time.Since(start); ran > noteWait+bound {
