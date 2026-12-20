@@ -107,7 +107,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `resume` | `--detach`, `--remote`, `--allow-clipboard`, `--max-duration`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `cancel` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `rm` | `--yes`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
-| `move` | `--local`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
+| `move` | `--anyway`, `--local`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `pull` | `--context`, `--namespace`, `--json`, `--root` |
 | `recover` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `init` | `--harness`, `--model`, `--credential-file`, `--credential-stdin`, `--skip-credential-check`, `--token`, `--chatgpt`, `--sign-in`, `--login`, `--provider-url`, `--provider-ca-file`, `--instructions-file`, `--image`, `--build`, `--port`, `--no-service`, `--timeout`, `--json`, `--root` |

@@ -37,11 +37,16 @@ const (
 	reasonTooLarge    = "too large for the space a saved session has"
 	reasonTooMany     = "more files than a saved session can list"
 	reasonNoTime      = "there was no time left to look at it"
+	reasonUnreadable  = "it can't be read"
+	reasonChanged     = "it changed or could not be read while it was being saved"
 	reasonIndex       = "what was staged; the files are saved as they are"
 	reasonUnfinished  = "an unfinished merge, rebase or the like; the files and commits are saved as they are, and it has to be started again"
+	reasonSetAside    = "changes that Git set aside for an unfinished rebase or merge; nothing but that operation knows them"
 	reasonWorktree    = "another Git worktree, whose files aren't saved; commit them to a branch to keep them"
 	reasonStash       = "the earlier stashes; only the newest one is saved"
-	reasonNoFiles     = "the workspace can't be read"
+	reasonNoWorkspace = "the workspace is gone"
+	reasonNoFiles     = "the workspace can't be saved: "
+	reasonClosed      = "a directory that can't be listed"
 	reasonHistory     = "Git's history can't be saved, only the files: "
 )
 
@@ -58,14 +63,15 @@ type Omission struct {
 type Omissions struct {
 	Count  int        `json:"count"`
 	Listed []Omission `json:"listed,omitempty"`
-	// onlyLost leaves out of the list what Git's history still has.
+	// onlyLost leaves out of the list what Git's history still has, and what there was no
+	// time to look at.
 	onlyLost bool
 }
 
 // refusal is a working-tree entry that capture refuses for its own content,
-// such as a symbolic link or a nested repository. A stopped visit's leaves the
-// entry out and records it. Every other error, such as an unreadable root, a Git
-// failure or a byte limit, fails any capture.
+// such as a symbolic link or a nested repository, or because it can't be read. A
+// stopped visit's leaves the entry out and records it. Every other error, such as a
+// Git failure, is none of the entry's.
 type refusal struct {
 	path   string
 	reason string
@@ -87,7 +93,7 @@ func (o *Omissions) leaveOut(err error) error {
 	if o == nil || !errors.As(err, &r) {
 		return err
 	}
-	if o.onlyLost && r.reason == reasonLinkKept {
+	if o.onlyLost && (r.reason == reasonLinkKept || r.reason == reasonNoTime) {
 		return nil
 	}
 	o.Count++

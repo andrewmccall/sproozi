@@ -18,7 +18,7 @@ import (
 // repository, so no repository or global hooks, filters or includes run. It
 // returns "" when no excludes file exists.
 func userExcludesFile(ctx context.Context, root string) (string, error) {
-	if _, err := sourceEntry(root, ".git/config"); err != nil {
+	if _, err := (tree{root: root}).entry(".git/config"); err != nil {
 		return "", err
 	}
 	value, err := configPath(ctx, "--file", filepath.Join(root, ".git", "config"))

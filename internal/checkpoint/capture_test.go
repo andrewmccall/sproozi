@@ -3,6 +3,7 @@ package checkpoint_test
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -83,8 +84,8 @@ func TestAFailedCaptureIsRepeatedOnlyWhenThatCanHelp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const changed, killed = ended(checkpoint.ExitChatChanged), ended(137)
-	many := make([]error, 20)
+	const changed, killed = ended(checkpoint.ExitTryAgain), ended(137)
+	many := make([]error, 30)
 	for i := range many {
 		many[i] = changed
 	}
@@ -94,10 +95,10 @@ func TestAFailedCaptureIsRepeatedOnlyWhenThatCanHelp(t *testing.T) {
 		saves, refuse bool
 	}{
 		"killed once":               {[]error{killed}, 2, true, false},
-		"killed in every part":      {[]error{killed, killed, killed, killed, killed}, 6, true, false},
-		"killed every time":         {[]error{killed, killed, killed, killed, killed, killed}, 6, false, true},
+		"killed in every part":      {slices.Repeat([]error{killed}, 10), 11, true, false},
+		"killed every time":         {slices.Repeat([]error{killed}, 11), 11, false, true},
 		"files that change":         {[]error{changed, changed, killed, changed}, 5, true, false},
-		"files that always change":  {many, 10, false, false},
+		"files that always change":  {many, 20, false, false},
 		"refused state":             {[]error{ended(checkpoint.ExitStateRefused)}, 1, false, true},
 		"a failure of the machine":  {[]error{ended(checkpoint.ExitCaptureFailed)}, 1, false, false},
 		"an exec that didn't start": {[]error{errors.New("no such container")}, 1, false, false},

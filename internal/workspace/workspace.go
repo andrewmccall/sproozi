@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,7 +74,7 @@ func (g gitRunner) stream(ctx context.Context, root string, in io.Reader, out io
 	// Git must leave nothing running: its maintenance would change files that a
 	// capture is reading.
 	// It looks for no differences between large files, which takes long and memory.
-	base = append(base, "-c", "core.bigFileThreshold=2m", "-c", "maintenance.auto=false", "-c", "core.hooksPath="+os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.attributesFile="+os.DevNull, "-c", "core.autocrlf=false", "-c", "core.fileMode=true", "-c", "core.longpaths=true", "-c", "core.ignoreCase=false", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true")
+	base = append(base, "-c", "core.bigFileThreshold="+strconv.Itoa(bigFile), "-c", "maintenance.auto=false", "-c", "core.hooksPath="+os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.attributesFile="+os.DevNull, "-c", "core.autocrlf=false", "-c", "core.fileMode=true", "-c", "core.longpaths=true", "-c", "core.ignoreCase=false", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true")
 	if g.excludes != "" {
 		base = append(base, "-c", "core.excludesFile="+g.excludes)
 	}
@@ -89,6 +90,10 @@ func (g gitRunner) stream(ctx context.Context, root string, in io.Reader, out io
 	}
 	return nil
 }
+
+// bigFile is the size from which Git stores a file's content whole.
+const bigFile = 2 << 20
+
 func validPath(p string) bool {
 	if p == "" || p == "." || len(p) > 4096 || path.IsAbs(p) || path.Clean(p) != p || strings.ContainsAny(p, "\\\x00\r\n:<>\"|?*") {
 		return false
@@ -140,7 +145,7 @@ func recordPortablePath(seen map[string]string, name string) error {
 	parts := strings.Split(name, "/")
 	for i := range parts {
 		actual := strings.Join(parts[:i+1], "/")
-		key := strings.ToLower(actual)
+		key := strings.ToLower(encodeName(actual))
 		if previous, ok := seen[key]; ok && previous != actual {
 			return fmt.Errorf("workspace: Windows path alias %q conflicts with %q", actual, previous)
 		}
@@ -160,12 +165,13 @@ func oid(s, format string) bool {
 	return err == nil && len(b) == n/2 && strings.ToLower(s) == s
 }
 
-// sourceEntry inspects only selected paths and their parents. Excluded ignored
+// entry inspects only selected paths and their parents. Excluded ignored
 // sockets, symlinks and nested repositories are never traversed or transferred.
 // The caller has stopped all writers, so validated parents cannot change during
 // the subsequent read. Missing working paths represent tracked deletions. An
 // entry refused for its own type or place is a *refusal.
-func sourceEntry(root, relative string) (os.FileInfo, error) {
+func (t tree) entry(relative string) (os.FileInfo, error) {
+	root := t.root
 	base, err := os.Lstat(root)
 	if err != nil || !base.IsDir() || base.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("workspace: root must be a real directory")
@@ -178,7 +184,7 @@ func sourceEntry(root, relative string) (os.FileInfo, error) {
 	parts := strings.Split(filepath.ToSlash(relative), "/")
 	for i, part := range parts {
 		current = filepath.Join(current, part)
-		info, err := os.Lstat(current)
+		info, err := t.lstat(current)
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
@@ -238,10 +244,10 @@ const (
 	maxMetadataEntries = 200000
 )
 
-// copyMetadata copies what Git needs of root's metadata to read the objects where
+// copyMetadata copies what Git needs of the tree's metadata to read the objects where
 // they are.
-func copyMetadata(ctx context.Context, root, repo string) error {
-	gitRoot := filepath.Join(root, ".git")
+func (t tree) copyMetadata(ctx context.Context, repo string) error {
+	gitRoot := filepath.Join(t.root, ".git")
 	for _, name := range []string{"shallow", "commondir", "objects/info/alternates", "objects/info/http-alternates"} {
 		if _, err := os.Lstat(filepath.Join(gitRoot, name)); err == nil {
 			return fmt.Errorf("workspace: unsupported Git layout: %s", name)
@@ -274,7 +280,7 @@ func copyMetadata(ctx context.Context, root, repo string) error {
 			if err != nil {
 				return err
 			}
-			info, err := sourceEntry(root, filepath.Join(".git", rel))
+			info, err := t.entry(filepath.Join(".git", rel))
 			if err != nil || info == nil {
 				return fmt.Errorf("workspace: selected Git metadata unavailable: %w", err)
 			}
@@ -291,7 +297,7 @@ func copyMetadata(ctx context.Context, root, repo string) error {
 				return fmt.Errorf("workspace: Git's %s is too large: %s", name, mebibytes(info.Size()))
 			}
 			room -= info.Size()
-			from, err := os.Open(p)
+			from, _, err := t.open(p)
 			if err != nil {
 				return err
 			}
@@ -334,20 +340,39 @@ func checkTree(ctx context.Context, g gitRunner, repo, tree string, own bool) er
 			return errors.New("workspace: invalid tree")
 		}
 		fields := strings.Fields(parts[0])
-		if len(fields) != 3 || !slices.Contains([]string{modeFile, modeExecutable, modeLink, modeModule}, fields[0]) || !fs.ValidPath(parts[1]) {
+		if len(fields) != 3 || !slices.Contains([]string{modeFile, modeExecutable, modeLink, modeModule}, fields[0]) || !treePath(parts[1]) {
 			return errors.New("workspace: unsupported tree path or mode")
 		}
 		if !own {
 			continue
 		}
-		if fields[0] != modeFile && fields[0] != modeExecutable || !validPath(parts[1]) {
-			return errors.New("workspace: unsupported tree path or mode")
+		switch {
+		case fields[0] == modeModule:
+			return fmt.Errorf("workspace: %q is a submodule, which this workspace can't hold", parts[1])
+		case fields[0] == modeLink:
+			return fmt.Errorf("workspace: %q is a symbolic link, which this workspace can't hold", parts[1])
+		case !validPath(parts[1]):
+			return fmt.Errorf("workspace: %q is a name that can't be restored on every platform", parts[1])
 		}
 		if err = recordPortablePath(seen, parts[1]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// treePath reports a path that Git can write out in a tree: any bytes, as Git takes them,
+// but no part that is empty, "." or "..".
+func treePath(p string) bool {
+	if p == "" || strings.ContainsRune(p, 0) {
+		return false
+	}
+	for part := range strings.SplitSeq(p, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // The kinds of entry that a tree can have, as Git writes them.
@@ -385,8 +410,8 @@ func checkIndexLayout(run func(...string) ([]byte, error)) error {
 // path, as they are now. It fails on an entry that it refuses, or, when omitted is
 // not nil, leaves it out and records it there, also one of more than room bytes or one
 // that it has no time for.
-func selectWorkingFiles(ctx context.Context, run func(...string) ([]byte, error), root string, selectedIgnored []string,
-	omitted *Omissions, room int64) ([]workingFile, error) {
+func (t tree) selectWorkingFiles(ctx context.Context, run func(...string) ([]byte, error), take Selection, omitted *Omissions,
+	room int64) ([]workingFile, error) {
 	names, err := run("ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, err
@@ -399,7 +424,7 @@ func selectWorkingFiles(ctx context.Context, run func(...string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	lost, err := selectIgnored(run, root, selectedIgnored, selected, omitted != nil)
+	lost, err := selectIgnored(run, t.root, take.Ignored, selected, omitted != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -431,14 +456,33 @@ func selectWorkingFiles(ctx context.Context, run func(...string) ([]byte, error)
 			err = &refusal{name, reasonNoTime}
 		case lost[name]:
 			err = &refusal{name, reasonSelection}
+		case slices.Contains(take.Skip, name):
+			err = &refusal{name, reasonChanged}
 		default:
-			info, err = workingEntry(root, name, aliases, indexModes)
+			info, err = t.workingEntry(name, aliases, indexModes)
+			if err == nil && info != nil && omitted != nil {
+				err = t.readable(ctx, filepath.Join(t.root, filepath.FromSlash(name)), len(take.Skip) > 0)
+			}
+			if _, refused := errors.AsType[*refusal](err); err != nil && !refused && omitted != nil {
+				switch {
+				case ctx.Err() != nil:
+					err = &refusal{name, reasonNoTime}
+				case take.Beforehand && errors.Is(err, fs.ErrPermission):
+					// The save makes it readable, as its owner.
+					err = nil
+				default:
+					err = &refusal{name, reasonUnreadable}
+				}
+			}
 			if r, ok := errors.AsType[*refusal](err); ok && r.reason == reasonLink && indexModes[name] == modeLink && !changed[name] {
 				r.reason = reasonLinkKept
 			}
 		}
-		if err = omitted.leaveOut(err); err != nil {
-			return nil, err
+		if err != nil {
+			if err = omitted.leaveOut(err); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		if info == nil {
 			continue
@@ -501,14 +545,14 @@ func selectIgnored(run func(...string) ([]byte, error), root string, names []str
 // error, for a tracked file deleted from the working tree. An accepted
 // untracked name is recorded in aliases, unless that is nil. Git lists an untracked nested
 // repository as its directory with a trailing slash.
-func workingEntry(root, name string, aliases, indexModes map[string]string) (os.FileInfo, error) {
+func (t tree) workingEntry(name string, aliases, indexModes map[string]string) (os.FileInfo, error) {
 	if directory, ok := strings.CutSuffix(name, "/"); ok && validPath(directory) {
-		if _, err := sourceEntry(root, directory); err != nil {
+		if _, err := t.entry(directory); err != nil {
 			return nil, err
 		}
 		return nil, &refusal{directory, reasonSpecial}
 	}
-	info, err := sourceEntry(root, name)
+	info, err := t.entry(name)
 	if err == nil && info != nil && !validPath(name) {
 		err = &refusal{name, reasonName}
 	}

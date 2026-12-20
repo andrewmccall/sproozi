@@ -1,0 +1,170 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// tree is a working tree that is read. An error about one path in it is that path's: a
+// stopped visit's save leaves the path out and names it.
+type tree struct {
+	root string
+	// fenced: its writers have ended for good, so a file that its owner may not read can
+	// be made readable.
+	fenced bool
+	// fault, in tests, is asked before each access, which fails with what it returns.
+	fault func(op, path string) error
+}
+
+// The kinds of access that fault is asked about.
+const (
+	opLstat   = "lstat"
+	opOpen    = "open"
+	opRead    = "read"
+	opReadDir = "readdir"
+)
+
+func (t tree) check(op, path string) error {
+	if t.fault == nil {
+		return nil
+	}
+	return t.fault(op, path)
+}
+
+func (t tree) lstat(path string) (os.FileInfo, error) {
+	if err := t.check(opLstat, path); err != nil {
+		return nil, err
+	}
+	return os.Lstat(path)
+}
+
+// open opens a regular file that entry accepted.
+func (t tree) open(path string) (io.ReadCloser, os.FileInfo, error) {
+	if err := t.check(opOpen, path); err != nil {
+		return nil, nil, err
+	}
+	file, err := os.Open(path)
+	if errors.Is(err, fs.ErrPermission) && t.fenced {
+		// The helper runs as the agent's user, whose file it is.
+		if info, statErr := os.Lstat(path); statErr == nil && info.Mode().IsRegular() && os.Chmod(path, info.Mode().Perm()|0o400) == nil {
+			file, err = os.Open(path)
+			err = errors.Join(err, os.Chmod(path, info.Mode().Perm()))
+		}
+	}
+	if err != nil {
+		if file != nil {
+			_ = file.Close()
+		}
+		return nil, nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	return faulty{file, t, path}, info, nil
+}
+
+// faulty is a file whose reading fault can fail.
+type faulty struct {
+	*os.File
+	tree tree
+	path string
+}
+
+func (f faulty) Read(data []byte) (int, error) {
+	if err := f.tree.check(opRead, f.path); err != nil {
+		return 0, err
+	}
+	return f.File.Read(data)
+}
+
+// readable finds out whether the file at path can be read, with whole to its end.
+func (t tree) readable(ctx context.Context, path string, whole bool) error {
+	file, _, err := t.open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	if whole {
+		_, err = io.Copy(io.Discard, untilDone{ctx, file})
+	}
+	return err
+}
+
+// untilDone is a reader that ends with ctx.
+type untilDone struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (u untilDone) Read(data []byte) (int, error) {
+	if err := u.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return u.Reader.Read(data)
+}
+
+// OpenDirectories lets the owner of the directories below root list them, which an agent's
+// commands can have forbidden, and returns those that can't be listed all the same. Git
+// itself passes over such a one without an error. With look it only finds them.
+func OpenDirectories(ctx context.Context, root string, look bool) []string {
+	return tree{root: root, fenced: !look}.openDirectories(ctx)
+}
+
+func (t tree) openDirectories(ctx context.Context) []string {
+	var closed []string
+	_ = filepath.WalkDir(t.root, func(path string, entry fs.DirEntry, err error) error {
+		switch {
+		case ctx.Err() != nil:
+			return fs.SkipAll
+		case entry == nil || !entry.IsDir():
+			return nil
+		}
+		if err == nil {
+			err = t.check(opReadDir, path)
+		}
+		if info, infoErr := entry.Info(); err == nil && infoErr == nil && info.Mode().Perm()&0o700 != 0o700 {
+			if !t.fenced {
+				// The save can, or finds out that it can't.
+				return fs.SkipDir
+			}
+			_ = os.Chmod(path, info.Mode().Perm()|0o700)
+		}
+		if err == nil {
+			return nil
+		}
+		if relative, relErr := filepath.Rel(t.root, path); relErr == nil {
+			closed = append(closed, filepath.ToSlash(relative))
+		}
+		return fs.SkipDir
+	})
+	return closed
+}
+
+// small reads a regular file of at most limit bytes, or nothing where there is none.
+func (t tree) small(name string, limit int64, tooLarge string) (string, error) {
+	info, err := t.entry(name)
+	if err != nil || info == nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", &refusal{name, reasonSpecial}
+	}
+	if info.Size() > limit {
+		return "", &refusal{name, tooLarge}
+	}
+	file, _, err := t.open(filepath.Join(t.root, filepath.FromSlash(name)))
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = file.Close() }()
+	var text strings.Builder
+	_, err = io.Copy(&text, io.LimitReader(file, limit))
+	return text.String(), err
+}

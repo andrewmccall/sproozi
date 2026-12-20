@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -46,7 +47,7 @@ func captureAnything(t *testing.T, seed uint64) {
 	home, root := testutil.PrivateDir(t), testutil.PrivateDir(t)
 	odd := func() string {
 		return one("README.md", "readme.md", "a/b", "A/b", "a", "caf\u00e9", "cafe\u0301", "x\x1b[2Jy", "back\\slash", "CON", "dot.", " space ",
-			"\xff\xfe", "new\nline", strings.Repeat("d", 200), strings.Repeat("e/", 300)+"f", strings.Repeat(strings.Repeat("g", 200)+"/", 6)+"h")
+			"\xff\xfe", "caf\xe8", "caf\xe9", "Caf\xe9", "new\nline", strings.Repeat("d", 200), strings.Repeat("e/", 300)+"f", strings.Repeat(strings.Repeat("g", 200)+"/", 6)+"h")
 	}
 	fill := func(file string) {
 		if os.MkdirAll(filepath.Dir(file), 0o700) != nil {
@@ -78,6 +79,9 @@ func captureAnything(t *testing.T, seed uint64) {
 		fill(filepath.Join(home, name))
 		fill(filepath.Join(root, odd()))
 	}
+	if r.IntN(2) == 0 {
+		committed(t, root, r, odd)
+	}
 	open := one("", chatA, "0e000000-0000-4000-8000-00000000000e")
 	var out bytes.Buffer
 	s, err := Capture(t.Context(), &out, Selection{Harness: kind.kind, Home: home, Workspace: root, Thread: open}, limit)
@@ -97,6 +101,46 @@ func captureAnything(t *testing.T, seed uint64) {
 	defer saved.Close()
 	if err = saved.Restore(t.Context(), kind.kind, filepath.Join(testutil.PrivateDir(t), "session"), ""); err != nil {
 		t.Fatalf("seed %d of %s: what it wrote can't be restored: %v", seed, kind.kind, err)
+	}
+}
+
+// committed makes root a repository whose commit and branches have the names that odd
+// gives, colliding ones too, and whose packed-refs Git itself wouldn't write.
+func committed(t *testing.T, root string, r *rand.Rand, odd func() string) {
+	t.Helper()
+	git := func(input string, args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=a", "-c", "user.email=a@invalid"}, args...)...)
+		cmd.Stdin = strings.NewReader(input)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("", "init", "--quiet", "--initial-branch=main")
+	blob := git("x\n", "hash-object", "-w", "--stdin")
+	for range 6 {
+		// Git takes any name that has no empty part, ".", ".." or ".git".
+		name := strings.Trim(odd(), "/")
+		if exec.Command("git", "-C", root, "update-index", "--add", "--cacheinfo", "100644,"+blob+","+name).Run() != nil {
+			continue
+		}
+	}
+	tree := git("", "write-tree")
+	commit := git("", "commit-tree", "-m", "odd", tree)
+	refs := []string{"refs/heads/main"}
+	for range 4 {
+		refs = append(refs, "refs/heads/"+strings.NewReplacer("\n", "", " ", "", "\\", "", "\x1b", "", ":", "").Replace(odd()))
+	}
+	if r.IntN(2) == 0 {
+		refs = append(refs, "refs/heads/zz", "refs/heads/zz/b", "refs/heads/"+strings.Repeat("l", 252))
+	}
+	packed := "# pack-refs with: peeled\n"
+	for _, ref := range refs {
+		packed += commit + " " + ref + "\n"
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "packed-refs"), []byte(packed), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -178,19 +222,19 @@ func TestChatsWithNoTimeLeftAreNamed(t *testing.T) {
 	over, cancel := context.WithCancel(t.Context())
 	cancel()
 	left := &LeftOut{}
-	if files, err := readChats(over, root, Contents{}, h.Chats, 1<<20, left); err != nil || len(files) != 0 || left.Count == 0 ||
+	if files, err := readChats(over, root.FS(), Contents{}, h.Chats, 1<<20, left); err != nil || len(files) != 0 || left.Count == 0 ||
 		left.Listed[0].Reason != leftNoTime {
 		t.Errorf("chose %v, %+v, %v", files, left, err)
 	}
 	// Also when an earlier try did not live through the other chats.
 	left = &LeftOut{}
-	files, err := readChats(t.Context(), root, Contents{OnlyOpen: true, Open: Open{ThreadID: chatB}}, h.Chats, 1<<20, left)
+	files, err := readChats(t.Context(), root.FS(), Contents{OnlyOpen: leftFailed, Open: Open{ThreadID: chatB}}, h.Chats, 1<<20, left)
 	if err != nil || len(files) != 1 || files[0].chat != chatB || left.Count != 1 || left.Listed[0].Chat != chatA {
 		t.Errorf("chose %v, %+v, %v", files, left, err)
 	}
 	// And beyond the number of names that are looked at.
 	left = &LeftOut{}
-	if files, err := listChats(t.Context(), root, Contents{}, h.Chats, 1, left); err != nil || len(files) != 0 || left.Count != 1 ||
+	if files, err := listChats(t.Context(), root.FS(), Contents{}, h.Chats, 1, left); err != nil || len(files) != 0 || left.Count != 1 ||
 		left.Listed[0].Reason != leftTooMany {
 		t.Errorf("listed %v, %+v, %v", files, left, err)
 	}

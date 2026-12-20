@@ -1,7 +1,6 @@
 package checkpoint
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -21,13 +20,11 @@ const (
 	// the bound, or a task's conversation that proves no result
 	// (harness.ErrStateRefused).
 	ExitStateRefused = 65
-	// ExitChatChanged (EX_TEMPFAIL): a chat file could not be read to its end once
-	// the archive had begun, or a Part took too long. The helper remembers it, and
-	// the next capture leaves it out.
-	ExitChatChanged = 75
-	// ExitCaptureFailed (EX_IOERR): the capture could not be carried out,
-	// such as an I/O error from the volume or a Git failure. Repeating it may
-	// succeed.
+	// ExitTryAgain (EX_TEMPFAIL): a part of the save failed, and the helper noted it.
+	// The next capture repeats it, or leaves out a part that failed twice.
+	ExitTryAgain = 75
+	// ExitCaptureFailed (EX_IOERR): the capture could not be carried out, such as
+	// when its output could not be written. Repeating it may succeed.
 	ExitCaptureFailed = 74
 	// ExitPrepareFailed (EX_CANTCREAT): the saved session could not be restored. An
 	// older helper, which can't read this release's, ends with 1.
@@ -43,6 +40,9 @@ const HelperFailurePrefix = "Checkpoint operation failed:"
 
 // ErrStateRefused marks a refusal of the stopped state (ExitStateRefused).
 var ErrStateRefused = harness.ErrStateRefused
+
+// ErrTryAgain marks a failure that the helper noted for the next capture.
+var ErrTryAgain = errors.New("checkpoint: to be captured again")
 
 // RefuseState marks err as a refusal of the stopped state; nil stays nil.
 func RefuseState(err error) error {
@@ -60,9 +60,8 @@ func CaptureExitCode(err error) int {
 		return 0
 	case errors.Is(err, ErrStateRefused):
 		return ExitStateRefused
-	}
-	if _, changed := errors.AsType[*ChatChanged](err); changed || errors.Is(err, context.DeadlineExceeded) {
-		return ExitChatChanged
+	case errors.Is(err, ErrTryAgain):
+		return ExitTryAgain
 	}
 	return ExitCaptureFailed
 }

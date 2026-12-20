@@ -41,6 +41,8 @@ const (
 	leftGone       = "its file is gone"
 	leftLongName   = "its path is too long"
 	leftNoTime     = "there was no time left to save it"
+	leftFailed     = "saving it failed each time, as when memory runs out"
+	leftSlow       = "saving it takes too long"
 )
 
 // LeftOutFile is one chat file that a stop could not save. Everything but the
@@ -91,11 +93,11 @@ func unopened(thread string, files []chatFile, left *LeftOut) *LeftOutFile {
 }
 
 // nameIn reads the title of the conversation that l belongs to.
-func (l *LeftOutFile) nameIn(home *os.Root, chats harness.Chats) {
+func (l *LeftOutFile) nameIn(home fs.FS, chats harness.Chats) {
 	if l.Chat == "" || path.Ext(l.Path) != rowsExt {
 		return
 	}
-	if info, err := home.Lstat(l.Path); err != nil || !info.Mode().IsRegular() {
+	if info, err := fs.Lstat(home, l.Path); err != nil || !info.Mode().IsRegular() {
 		return
 	}
 	if file, err := home.Open(l.Path); err == nil {
@@ -141,7 +143,7 @@ func (c *ChatChanged) Unwrap() error { return c.Err }
 // ones of the conversation open first and then those written last. One that can't be
 // read, has more than room bytes or is not reached before look ends is left out and
 // named.
-func readChats(look context.Context, home *os.Root, c Contents, chats harness.Chats, room int64, left *LeftOut) ([]chatFile, error) {
+func readChats(look context.Context, home fs.FS, c Contents, chats harness.Chats, room int64, left *LeftOut) ([]chatFile, error) {
 	files, err := listChats(look, home, c, chats, maxChatEntries, left)
 	if err != nil {
 		return nil, err
@@ -159,12 +161,14 @@ func readChats(look context.Context, home *os.Root, c Contents, chats harness.Ch
 	for _, f := range files {
 		reason := ""
 		switch {
-		case look.Err() != nil || c.OnlyOpen && f.chat != c.Open.ThreadID:
+		case look.Err() != nil:
 			reason = leftNoTime
+		case c.WithoutAll != "" || c.OnlyOpen != "" && f.chat != c.Open.ThreadID:
+			reason = cmp.Or(c.WithoutAll, c.OnlyOpen)
 		case f.size > room:
 			reason = leftTooLarge
 		default:
-			reason = f.measure(look, home)
+			reason = f.measure(look, home, len(c.Skip) > 0)
 		}
 		if reason != "" {
 			left.add(f, reason)
@@ -176,11 +180,11 @@ func readChats(look context.Context, home *os.Root, c Contents, chats harness.Ch
 }
 
 // listChats finds the chat files among the first most names, without opening one.
-func listChats(look context.Context, home *os.Root, c Contents, chats harness.Chats, most int, left *LeftOut) ([]chatFile, error) {
+func listChats(look context.Context, home fs.FS, c Contents, chats harness.Chats, most int, left *LeftOut) ([]chatFile, error) {
 	var files []chatFile
 	entries := 0
 	for _, top := range chats.Roots {
-		err := fs.WalkDir(home.FS(), top, func(name string, entry fs.DirEntry, err error) error {
+		err := fs.WalkDir(home, top, func(name string, entry fs.DirEntry, err error) error {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
@@ -223,7 +227,7 @@ func listChats(look context.Context, home *os.Root, c Contents, chats harness.Ch
 
 // find fills in what f's path and entry say. It reports false for a file that is no
 // chat's, and a reason for one that can't be saved.
-func (f *chatFile) find(home *os.Root, chats harness.Chats, skip []string) (string, bool) {
+func (f *chatFile) find(home fs.FS, chats harness.Chats, skip []string) (string, bool) {
 	var ok bool
 	if f.chat, f.part, ok = chats.Chat(f.path); !ok {
 		// A name that only its characters or its length rule out is a chat's all the same.
@@ -234,7 +238,7 @@ func (f *chatFile) find(home *os.Root, chats harness.Chats, skip []string) (stri
 		_, _, ok = chats.Chat(name)
 		return leftName, ok
 	}
-	info, err := home.Lstat(f.path)
+	info, err := fs.Lstat(home, f.path)
 	switch {
 	case err != nil:
 		return leftUnreadable, true
@@ -249,15 +253,24 @@ func (f *chatFile) find(home *os.Root, chats harness.Chats, skip []string) (stri
 }
 
 // measure decides how much of f is saved, and says why when nothing is.
-func (f *chatFile) measure(look context.Context, home *os.Root) string {
+func (f *chatFile) measure(look context.Context, home fs.FS, whole bool) string {
 	name, info := f.path, f.info
 	file, err := home.Open(name)
 	if err != nil {
 		return leftUnreadable
 	}
 	defer func() { _ = file.Close() }()
+	if whole {
+		if _, err = io.Copy(io.Discard, timed{look, file}); err != nil && look.Err() == nil {
+			return leftUnreadable
+		}
+	}
 	if path.Ext(name) == rowsExt {
-		whole, err := wholeRows(look, file, f.size)
+		at, ok := file.(io.ReaderAt)
+		if !ok {
+			return leftUnreadable
+		}
+		whole, err := wholeRows(look, at, f.size)
 		switch {
 		case look.Err() != nil:
 			return leftNoTime

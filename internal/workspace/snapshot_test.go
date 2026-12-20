@@ -175,7 +175,7 @@ func TestSnapshotCountsWhatItSaves(t *testing.T) {
 		t.Errorf("a sparse file gave %v", err)
 	}
 	taken := prepared(t, root, Selection{Stopped: true})
-	if got := taken.Omitted().Listed; len(got) != 1 || got[0].Path != "sparse" || !strings.HasPrefix(got[0].Reason, reasonTooLarge) {
+	if got := taken.Omitted().Listed; len(got) != 1 || got[0].Path != "sparse" || got[0].Reason != reasonTooLarge+", "+mebibytes(testLimit+1) {
 		t.Errorf("left out %+v", got)
 	}
 	restored := published(t, partsOf(t, taken))
@@ -360,12 +360,12 @@ func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
 	}
 }
 
-// History that can't be checked in its share of the time is left out, and the files
-// are still saved in the rest.
-func TestAStoppedVisitsHistoryHasATimeLimit(t *testing.T) {
+// History that an earlier try failed at is left out, for the reason given, and the files
+// are still saved.
+func TestAStoppedVisitsHistoryCanBeLeftOut(t *testing.T) {
 	t.Parallel()
 	root := newFixture(t)
-	s := prepared(t, root, Selection{Stopped: true, WithoutHistory: true})
+	s := prepared(t, root, Selection{Stopped: true, WithoutHistory: "it takes too long"})
 	if got := s.Omitted().Listed; len(got) != 1 || !strings.Contains(got[0].Reason, "too long") {
 		t.Errorf("left out %+v", got)
 	}
@@ -484,7 +484,7 @@ func TestSnapshotsMadeFromAnother(t *testing.T) {
 func TestAStoppedVisitWithoutAWorkspaceIsSaved(t *testing.T) {
 	t.Parallel()
 	s := prepared(t, filepath.Join(testutil.PrivateDir(t), "gone"), Selection{Stopped: true})
-	if got := s.Omitted().Listed; len(got) != 1 || got[0].Reason != reasonNoFiles {
+	if got := s.Omitted().Listed; len(got) != 1 || got[0].Reason != reasonNoWorkspace {
 		t.Errorf("left out %+v", got)
 	}
 	published(t, partsOf(t, s))

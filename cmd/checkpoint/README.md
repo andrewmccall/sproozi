@@ -105,7 +105,8 @@ Each capture command says why it failed with its exit code, defined in
 | --- | --- |
 | 0 | The artifact is on stdout, including when it left working-tree entries out. |
 | 65 | The stopped state was refused: it is a property of the fenced bytes, so capturing again fails the same way. The conversation file has no completed turn, names another conversation, is not a plain file, is absent, or cannot be read because of its own permissions; a native directory fails the safety checks; the state exceeds `--max-bytes`; neither `/tmp` nor the volume has room for a copy of Git's objects; or the continuity check fails. |
-| 74 | The capture could not be carried out: an I/O error from the volume, a Git failure, anything else. Repeating it may succeed. |
+| 74 | The capture could not be carried out: an I/O error from the volume or the output, anything else. Repeating it may succeed. |
+| 75 | A part of the save failed, such as Git killed for lack of memory, and is noted in `/tmp/sproozi-checkpoint/notes`. Capture again: a part that failed twice is left out and named, the smallest loss first. |
 
 `check-stopped` takes the same flags and `--most-bytes`, the highest limit a
 person can set. It runs beside the agent and prints, as a JSON string, what

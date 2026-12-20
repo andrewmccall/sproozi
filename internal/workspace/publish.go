@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,6 +21,10 @@ import (
 )
 
 func marshalManifest(m stored) ([]byte, error) {
+	m, err := m.named(func(name string) (string, error) { return encodeName(name), nil })
+	if err != nil {
+		return nil, err
+	}
 	data, err := json.Marshal(m)
 	if err == nil && len(data) > maxListing {
 		err = fmt.Errorf("%w: the list of its files", ErrByteLimit)
@@ -32,6 +37,10 @@ func parseManifest(data []byte) (stored, error) {
 	var m stored
 	if err := strictjson.Decode(data, 8, &m); err != nil {
 		return m, fmt.Errorf("workspace: manifest: %w", err)
+	}
+	m, err := m.named(decodeName)
+	if err != nil {
+		return m, err
 	}
 	if m.Version != storedVersion || (m.Format != sha1Format && m.Format != sha256Format) || !oid(m.Head, m.Format) ||
 		!oid(m.Index, m.Format) || m.Pack <= 0 || len(m.Exclude) > maxExclude {
@@ -51,11 +60,12 @@ func parseManifest(data []byte) (stored, error) {
 
 // checkRefs checks the references and that HEAD's branch is one of them.
 func (m stored) checkRefs() error {
-	names, branch := 0, m.Branch == ""
+	names, branch, seen := 0, m.Branch == "", make(map[string]bool, len(m.Refs))
 	for _, ref := range m.Refs {
-		if !oid(ref.ID, m.Format) || !strings.HasPrefix(ref.Name, "refs/") || strings.ContainsFunc(ref.Name, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		if !oid(ref.ID, m.Format) || seen[ref.Name] || !strings.HasPrefix(ref.Name, "refs/") || strings.ContainsFunc(ref.Name, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
 			return errors.New("workspace: invalid Git reference")
 		}
+		seen[ref.Name] = true
 		names += len(ref.Name)
 		branch = branch || ref.Name == m.Branch && ref.ID == m.Head && strings.HasPrefix(m.Branch, "refs/heads/")
 	}
@@ -254,11 +264,18 @@ func (f workingFile) create(repo string, body io.Reader) error {
 	var name string
 	var file *os.File
 	var err error
-	top, rest, _ := strings.Cut(f.Path, "/")
+	path := f.Path
 	for i, suffix := 1, ""; i <= maxCase; i++ {
+		top, rest, _ := strings.Cut(path, "/")
 		name = filepath.Join(repo, top+suffix, filepath.FromSlash(rest))
 		if err = os.MkdirAll(filepath.Dir(name), 0o700); err == nil {
 			file, err = os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(f.Mode)|0o200)
+		}
+		if errors.Is(err, syscall.EILSEQ) && path == f.Path {
+			// macOS holds no name that isn't UTF-8.
+			path = encodeName(f.Path)
+			i--
+			continue
 		}
 		// The name is taken, or a file is where a directory has to be.
 		if !errors.Is(err, fs.ErrExist) && !errors.Is(err, syscall.ENOTDIR) {
@@ -282,17 +299,27 @@ func (f workingFile) create(repo string, body io.Reader) error {
 // publishGit checks the objects of a repository that has nothing else yet, and
 // sets its references, HEAD and index.
 func publishGit(ctx context.Context, g gitRunner, repo string, m stored, maxBytes int64) error {
-	var tips, updates strings.Builder
+	var tips, packed strings.Builder
 	tips.WriteString(m.Head + "\n" + m.Index + "\n")
 	for _, ref := range m.Refs {
 		tips.WriteString(ref.ID + "\n")
-		updates.WriteString("create " + ref.Name + " " + ref.ID + "\n")
+		packed.WriteString(ref.ID + " " + ref.Name + "\n")
 	}
 	if _, err := checkRepository(ctx, g, repo, m, []byte(tips.String()), maxBytes, false); err != nil {
 		return err
 	}
-	if err := g.stream(ctx, repo, strings.NewReader(updates.String()), io.Discard, "update-ref", "--stdin"); err != nil {
+	// Git reads the references back from the one file that can hold each name that it
+	// listed, on any disk, and passes over one that it would not have listed.
+	if err := os.WriteFile(filepath.Join(repo, ".git", "packed-refs"), []byte(packed.String()), 0o600); err != nil {
 		return err
+	}
+	listed, err := listRefs(func(a ...string) ([]byte, error) { return g.run(ctx, repo, a...) })
+	if err != nil {
+		return err
+	}
+	byName := func(a, b storedRef) int { return strings.Compare(a.Name, b.Name) }
+	if want := slices.SortedFunc(slices.Values(m.Refs), byName); !slices.Equal(slices.SortedFunc(slices.Values(listed), byName), want) {
+		return errors.New("workspace: Git refuses a reference")
 	}
 	commands := [][]string{{"update-ref", "--no-deref", headRef, m.Head}}
 	if m.Branch != "" {

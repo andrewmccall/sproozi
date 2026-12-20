@@ -11,9 +11,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -77,69 +77,112 @@ func writeReceipt(r restoreReceipt) error {
 	return privatefs.Replace(helperDirectory, helperReceiptName, data)
 }
 
-// The chat files that could not be read to their end, which the next capture leaves
-// out.
-const skippedName = "skipped.json"
-
-func skipped() ([]string, error) {
-	var paths []string
-	data, err := privatefs.ReadFile(filepath.Join(helperDirectory, skippedName), 64<<10)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err == nil {
-		err = json.Unmarshal(data, &paths)
-	}
-	return paths, err
+// notes are what the next capture goes by: a line for each file that could not be read
+// to its end and for each part that failed, and one for the part that runs now. Only a
+// capture that was killed leaves that last one behind, so its part failed too.
+type notes struct {
+	mu      sync.Mutex
+	skipped []string
+	failed  []checkpoint.Failure
+	running checkpoint.Part
 }
 
-func skip(paths []string) error {
-	data, err := json.Marshal(paths)
+const (
+	notesName = "notes"
+	lockName  = "capture.lock"
+	// The kinds of line. A name is quoted, as it can be any bytes.
+	noteUnread = "unread"
+	noteFailed = "failed"
+	noteSlow   = "slow"
+	noteRuns   = "runs"
+	// maxNotes is more than as many captures as one stop makes can write.
+	maxNotes = 4 << 20
+)
+
+// read reads what earlier captures noted. ours: this one killed the last, which says
+// nothing about its part.
+func (n *notes) read(ours bool) error {
+	data, err := privatefs.ReadFile(filepath.Join(helperDirectory, notesName), maxNotes)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	return privatefs.Replace(helperDirectory, skippedName, data)
+	for line := range strings.Lines(string(data)) {
+		kind, text, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		switch kind {
+		case noteUnread:
+			name, err := strconv.Unquote(text)
+			if err != nil {
+				return errors.New("checkpoint helper notes are unreadable")
+			}
+			n.skipped = append(n.skipped, name)
+		case noteFailed, noteSlow:
+			n.failed = append(n.failed, checkpoint.Failure{Part: checkpoint.Part(text), Slow: kind == noteSlow})
+		case noteRuns:
+			if !ours {
+				n.failed = append(n.failed, checkpoint.Failure{Part: checkpoint.Part(text)})
+			}
+		}
+	}
+	return nil
 }
 
-// The parts of a capture that a try did not live through, each on its line. A part is
-// listed while it runs and taken out when the next one begins.
-const (
-	partsName = "parts"
-	lockName  = "capture.lock"
-)
-
-func failedParts() ([]checkpoint.Part, error) {
-	data, err := privatefs.ReadFile(filepath.Join(helperDirectory, partsName), 64<<10)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	var parts []checkpoint.Part
-	for line := range strings.FieldsSeq(string(data)) {
-		parts = append(parts, checkpoint.Part(line))
-	}
-	if len(parts) > 0 {
-		// Those before the last failed in earlier tries, and the last in the one before.
-		failed = parts
-	}
-	return parts, err
-}
-
-// failed are the parts that failed in earlier tries.
-var failed []checkpoint.Part
-
-// beginPart notes that part p runs now, or none.
-func beginPart(p checkpoint.Part) {
+// write replaces the notes. Without them the next capture only does what this one did.
+func (n *notes) write() {
 	var text strings.Builder
-	for _, part := range append(slices.Clone(failed), p) {
-		text.WriteString(string(part) + "\n")
+	for _, name := range n.skipped {
+		text.WriteString(noteUnread + " " + strconv.Quote(name) + "\n")
 	}
-	// Without the note the next try only does what this one did.
-	_ = privatefs.Replace(helperDirectory, partsName, []byte(text.String()))
+	for _, f := range n.failed {
+		kind := noteFailed
+		if f.Slow {
+			kind = noteSlow
+		}
+		text.WriteString(kind + " " + string(f.Part) + "\n")
+	}
+	if n.running != "" {
+		text.WriteString(noteRuns + " " + string(n.running) + "\n")
+	}
+	_ = privatefs.Replace(helperDirectory, notesName, []byte(text.String()))
+}
+
+func (n *notes) begin(p checkpoint.Part) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.running = p
+	n.write()
+}
+
+// end notes that nothing runs and nothing failed.
+func (n *notes) end() { n.begin("") }
+
+// skip notes a file for the next capture to leave out.
+func (n *notes) skip(name string) {
+	n.mu.Lock()
+	n.skipped = append(n.skipped, name)
+	n.mu.Unlock()
+	n.end()
+}
+
+// fail notes that the part that runs failed. It counts twice when its time ran out and
+// there is none for a try that is as long.
+func (n *notes) fail(slow, hurried bool) {
+	n.mu.Lock()
+	if n.running != "" {
+		n.failed = append(n.failed, checkpoint.Failure{Part: n.running, Slow: slow})
+		if slow && hurried {
+			n.failed = append(n.failed, checkpoint.Failure{Part: n.running, Slow: slow})
+		}
+	}
+	n.mu.Unlock()
+	n.end()
 }
 
 // takeOver ends a capture that still runs, whose placement no longer waits for it, and
-// keeps any other from running beside this one.
-func takeOver(ctx context.Context) (*os.File, error) {
+// keeps any other from running beside this one. killed: it did not end when it was asked to.
+func takeOver(ctx context.Context) (_ *os.File, killed bool, _ error) {
 	name := filepath.Join(helperDirectory, lockName)
 	for try := 0; ; try++ {
 		lock, err := privatefs.Lock(name)
@@ -148,12 +191,12 @@ func takeOver(ctx context.Context) (*os.File, error) {
 				_, err = lock.WriteAt([]byte(strconv.Itoa(os.Getpid())), 0)
 			}
 			if err != nil {
-				return nil, errors.Join(err, privatefs.UnlockClose(lock))
+				return nil, killed, errors.Join(err, privatefs.UnlockClose(lock))
 			}
-			return lock, nil
+			return lock, killed, nil
 		}
 		if !errors.Is(err, privatefs.ErrLocked) {
-			return nil, err
+			return nil, killed, err
 		}
 		if data, readErr := os.ReadFile(name); readErr == nil && try%takeOverTries == 0 {
 			if pid, pidErr := strconv.Atoi(string(data)); pidErr == nil && pid > 1 && pid != os.Getpid() {
@@ -162,23 +205,24 @@ func takeOver(ctx context.Context) (*os.File, error) {
 						_ = running.Signal(syscall.SIGTERM)
 					} else {
 						_ = running.Kill()
+						killed = true
 					}
 				}
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, killed, ctx.Err()
 		case <-time.After(takeOverEvery):
 		}
 	}
 }
 
-// A capture that was asked to end has takeOverTries times takeOverEvery to do so.
-const (
-	takeOverTries = 50
-	takeOverEvery = 100 * time.Millisecond
-)
+// A capture that was asked to end has takeOverTries times takeOverEvery to do so. Tests
+// shorten it.
+var takeOverTries = 50
+
+const takeOverEvery = 100 * time.Millisecond
 
 // requireRestored refuses capture before an acknowledged restore.
 func requireRestored() error {

@@ -27,6 +27,10 @@ func PrepareRevision(ctx context.Context, source Source, revision, scratch strin
 		if revision == "" || revision != meta.Revision {
 			return errors.New("workspace: request the exact full recorded Git revision")
 		}
+		// Nothing that an agent committed is written out here before our own rules took it.
+		if err = checkTree(ctx, g, repo, revision, true); err != nil {
+			return err
+		}
 		if err = checkTreeSize(ctx, g, repo, revision, maxBytes); err != nil {
 			return err
 		}

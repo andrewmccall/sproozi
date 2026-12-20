@@ -204,13 +204,21 @@ way. The helper's exit codes
 | Code | Meaning | Docker | Kubernetes |
 | --- | --- | --- | --- |
 | 65 | The stopped state was refused: no completed turn, or for Codex no ended one, as when the agent left its turn unfinished; another conversation; a conversation file the agent deleted, made unreadable or replaced, or a native directory that fails the safety checks; a failed continuity check; a state over the checkpoint bound. | Refused | Refused |
-| 74 | The capture could not be carried out, such as a file it could not read. | The stop fails | The stop fails |
+| 74 | The capture could not be carried out: the volume or the output failed. | The stop fails | The stop fails |
+| 75 | A part of the save failed and is noted, such as Git killed for lack of memory. | Captures again | Captures again |
 | 1 | Any failure of a helper image older than these codes. Docker counts it only when the failure carries the helper's line `Checkpoint operation failed:`; the docker CLI's own code 1 fails the stop. | Refused after an exit, as before them; a graceful stop fails | The stop fails, as before them |
 
 Everything else fails the stop too, and repeating it captures again: the
 stop's bound or an abort cutting the capture off, any other exit code, an exec or
 Docker failure, a failed write. A capture whose helper is killed (code 137), as
-when it runs out of memory, is tried once more, and then counts as refused. A stop that kept
+when it runs out of memory, or that exits 75 is repeated by the same stop. A part of
+the save that failed twice (the open chat, the workspace or the other chats) is left
+out one step at a time, the smallest loss first: Git's history before the workspace's
+files, the other chats before all but the open one, and the open chat last, which
+then opens as a new chat. A stop that the person or a restart ends counts as no
+failure. Without a deadline, a part that runs out of time is tried again with more
+time; with one, the reason given is time. After 10 failed tries the state counts as
+refused. A stop that kept
 its files or what the visit started from still reports the visit's `exit`, and the
 placement logs `Discarded the captured state of stopped visit ALLOCATION of
 execution EXECUTION and kept the checkpoint it started from: ...` (or `the
@@ -242,11 +250,16 @@ which Git shows as deleted; a nested repository is left out whole, its
 `.git` directory too. The checkpoint counts every entry left out and lists
 the first 20 by path, each path cut to 200 bytes; `stop`, `status` and
 `resume` print them
-([session commands](session-commands.md#stopping-removing-and-recovering)).
-The rest still fails the stop as above: a file the capture cannot read, a
-checkpoint over its byte or entry limits, and Git's history and index, such
-as a link or nested repository the agent staged with `git add`, or a
-conflicted merge
+([session commands](session-commands.md#stopping-removing-and-recovering)). A
+file or directory the capture can't read is left out and named too; one its own
+user closed to themselves is opened and saved. When Git's history can't be saved,
+`.git` is the first entry listed. Names are saved as bytes, so a name that isn't
+UTF-8 comes back unchanged on Linux; where the restoring disk can't hold it, as on
+macOS, its invalid bytes are written as `%XX`. A name that differs only in case
+from one already restored on such a disk goes under its first part with `.case2`,
+`.case3` and on, up to `.case100`, after which the restore fails. Only a failure
+of the volume or of writing the save, or a checkpoint over its byte or entry
+limits, still fails the stop
 ([ADR 0083](../adr/0083-a-stop-leaves-out-what-its-capture-refuses.md)).
 
 ## Terminal attachment

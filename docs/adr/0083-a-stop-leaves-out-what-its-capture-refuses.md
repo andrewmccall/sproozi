@@ -141,9 +141,23 @@ Work whose conversation and working files alone are over the highest limit is
 `too_large` even when there is no room either: deleting files for Git's copy would
 not save it.
 
-A helper that the kernel kills during a capture, as when it runs out of memory,
-is tried once more. If it is killed again the state counts as refused, because a
-third try would end the same way.
+Work is dropped only on proof that it can't be saved (2026-12-20). The helper keeps
+one notes file in its private directory, `/tmp/sproozi-checkpoint/notes`, with a line
+per part of the save that is running (`runs`), that failed (`failed`) or that ran out
+of time (`slow`), and per file it couldn't read (`unread`). The parts are the open
+chat, the workspace and the other chats. A try that the stop itself ends (SIGTERM, a
+service restart, a later capture taking over) notes nothing; a part whose `runs`
+line is left behind was killed, as when memory runs out, and counts as failed. Git
+killed by a signal is the failure of the workspace part, never an answer from Git.
+After a failed try the helper exits 75 and the same stop captures again. A part
+that failed twice is given up one step at a time, the smallest loss first: the
+workspace's Git history, then its files; the other chats, then all but the open one;
+the open chat last, which starts a new chat. A part that is slow counts twice only
+when the stop has a deadline, and its reason then says that time was the reason.
+Without a deadline the second try of a slow workspace gives Git's history more time.
+After 10 failed tries, or 20 in all, the state counts as refused. This replaces a
+helper killed twice counting as refused, the separate files `parts` and
+`skipped.json`, and errors judged by their text.
 
 A stop that fails is retried and captures again. "What it started from" is
 the checkpoint a resumed visit started from, or, for a first visit, no
@@ -183,7 +197,8 @@ return `session.ErrUncapturable` in two cases:
   | --- | --- | --- |
   | 0 | | The checkpoint is on standard output. |
   | 65 | `ExitStateRefused` (sysexits `EX_DATAERR`) | The fenced state does not make a checkpoint: no completed turn, as when the harness left its turn unfinished; another conversation; a failed continuity check; a state over the checkpoint bound; a conversation file that is absent, not a plain file or unreadable because of its own permissions; a native directory that fails the safety checks. The harness capture functions mark these with `harness.ErrStateRefused`. |
-  | 74 | `ExitCaptureFailed` (sysexits `EX_IOERR`) | The capture could not be carried out: an I/O error from the volume, a Git failure, anything environmental. Repeating it may succeed. |
+  | 74 | `ExitCaptureFailed` (sysexits `EX_IOERR`) | The capture could not be carried out: an I/O error from the volume or the output, anything environmental. Repeating it may succeed. |
+  | 75 | `ExitTryAgain` (sysexits `EX_TEMPFAIL`) | A part of the save failed and is noted: the next capture repeats it, or leaves out what has failed twice, as described in rule 1a. |
   | 1 | | Every failure of a helper older than the codes, and every failure of the helper's other commands. |
 
   The codes differ from 1, from a shell's 126 and 127, and from a signal's
@@ -200,7 +215,8 @@ How each placement reads a failed capture:
 | 65, state refused | Falls back | Falls back |
 | The placement's own checks of the returned bytes fail | Falls back | Falls back |
 | 74, could not be carried out | Stop fails; retry captures | Stop fails; retry captures |
-| Any other code, a signal or a killed helper (such as 137 or -1) | Stop fails | Stop fails |
+| 75, try again; 137, killed | The same stop captures again (`checkpoint.Helper.Capture`) | The same stop captures again |
+| Any other code or signal, or an exec the stop ended (-1) | Stop fails | Stop fails |
 | Exec, Docker or transport error with no exit code | Stop fails | Stop fails |
 | 1 without the helper's failure line: the docker CLI's own failure, such as a daemon it cannot reach | Stop fails | Stop fails |
 | The stop's context ended (its bound, an abort) | Stop fails | Stop fails |

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,83 +22,93 @@ import (
 	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
-// A try that runs out of time, or is ended, is repeated without the part it was in,
-// and everything else is saved.
-func TestATryLeavesOutWhatTheLastOneFailedAt(t *testing.T) {
-	for part, named := range map[checkpoint.Part]func(checkpoint.Summary) bool{
-		checkpoint.PartOpen: func(s checkpoint.Summary) bool {
-			return s.Unopened != nil && s.Omitted == nil && s.LeftOut == nil
-		},
-		checkpoint.PartWorkspace: func(s checkpoint.Summary) bool {
-			return s.ThreadID != "" && s.Omitted != nil && s.Omitted.Listed[0].Path == ".git" && s.LeftOut == nil
-		},
-		checkpoint.PartChats: func(s checkpoint.Summary) bool {
-			return s.ThreadID != "" && s.Omitted == nil && s.LeftOut.Count == 1
-		},
-		checkpoint.PartWriting: func(s checkpoint.Summary) bool {
-			return s.ThreadID != "" && s.Omitted != nil && s.LeftOut.Count == 1
-		},
+// A part is left out in steps, each after it failed twice, and only as much of it as
+// the step says; the rest is saved. A try that ran out of time with no time for another
+// counts twice.
+func TestAPartThatKeepsFailingIsLeftOutInSteps(t *testing.T) {
+	const other = "0badc0de-0000-4000-8000-000000000001"
+	for name, test := range map[string]struct {
+		notes string
+		saved func(checkpoint.Summary) bool
+	}{
+		"nothing failed": {"", func(s checkpoint.Summary) bool {
+			return s.ThreadID != "" && s.Omitted == nil && s.LeftOut == nil
+		}},
+		"the workspace failed once": {"failed workspace\n", func(s checkpoint.Summary) bool {
+			return s.ThreadID != "" && s.Omitted == nil && s.LeftOut == nil
+		}},
+		"the workspace was killed twice": {"failed workspace\nruns workspace\n", func(s checkpoint.Summary) bool {
+			return s.ThreadID != "" && s.Omitted.Listed[0].Path == ".git" && strings.Contains(s.Omitted.Listed[0].Reason, "memory") && s.LeftOut == nil
+		}},
+		"the workspace ran out of time in a hurry": {"slow workspace\nslow workspace\n", func(s checkpoint.Summary) bool {
+			return s.Omitted.Listed[0].Path == ".git" && strings.Contains(s.Omitted.Listed[0].Reason, "too long") && s.LeftOut == nil
+		}},
+		"the workspace failed four times": {strings.Repeat("failed workspace\n", 4), func(s checkpoint.Summary) bool {
+			return s.ThreadID != "" && s.Omitted.Listed[0].Path == "." && s.LeftOut == nil
+		}},
+		"the open chat failed twice": {"failed open\nfailed open\n", func(s checkpoint.Summary) bool {
+			return s.ThreadID == "" && s.Unopened != nil && s.Omitted == nil && s.LeftOut == nil
+		}},
+		"the chats failed twice": {"failed chats\nfailed chats\n", func(s checkpoint.Summary) bool {
+			return s.ThreadID != "" && s.Omitted == nil && s.LeftOut.Count == 1 && s.LeftOut.Listed[0].Chat == other
+		}},
+		"the chats failed four times": {strings.Repeat("failed chats\n", 4), func(s checkpoint.Summary) bool {
+			return s.ThreadID == "" && s.Unopened != nil && s.Omitted == nil && s.LeftOut.Count == 2
+		}},
+		"the workspace and the chats failed twice": {"failed workspace\nfailed chats\nfailed workspace\nfailed chats\n", func(s checkpoint.Summary) bool {
+			return s.ThreadID != "" && s.Omitted.Listed[0].Path == ".git" && s.LeftOut.Count == 1
+		}},
 	} {
-		t.Run(string(part), func(t *testing.T) {
-			privateHelper(t)
-			t.Cleanup(func() { failed = nil })
+		t.Run(name, func(t *testing.T) {
 			s := interrupted.New(t, harness.NativeCodex)
+			args := restoredHelper(t, s)
 			rows, err := os.ReadFile(s.Journal)
 			if err != nil {
 				t.Fatal(err)
 			}
-			const other = "0badc0de-0000-4000-8000-000000000001"
 			rows = bytes.ReplaceAll(rows, []byte(interrupted.Thread), []byte(other))
 			if err = os.WriteFile(strings.ReplaceAll(s.Journal, interrupted.Thread, other), rows, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			restored := checkpoint.Acknowledgement{Harness: s.Kind, SHA256: strings.Repeat("0", 64)}
-			if err = writeReceipt(restoreReceipt{Stage: stageRestored, Metadata: restored}); err != nil {
+			if err = privatefs.Replace(helperDirectory, notesName, []byte(test.notes)); err != nil {
 				t.Fatal(err)
 			}
-			args := []string{checkpoint.CaptureCommand, "--harness", string(s.Kind), "--home", s.Home,
-				"--workspace", s.Workspace, "--thread", interrupted.Thread}
-			// The note that a killed try leaves, and one that a try makes itself when its
-			// time is over.
-			beginPart(part)
-			if part == checkpoint.PartWorkspace {
-				if err = privatefs.Replace(helperDirectory, partsName, nil); err != nil {
-					t.Fatal(err)
-				}
-				late := append(args, "--timeout", "1ns")
-				if code := exitCode(late, run(late, nil, io.Discard)); code != checkpoint.ExitChatChanged {
-					t.Fatalf("a try without time: exit code %d", code)
-				}
+			var out bytes.Buffer
+			if err = run(args, nil, &out); err != nil {
+				t.Fatal(err)
 			}
-			if part == checkpoint.PartWorkspace {
-				// The second time its files are left out too, and the chats are saved.
-				t.Cleanup(func() {
-					beginPart(part)
-					var out bytes.Buffer
-					if err := run(args, nil, &out); err != nil {
-						t.Fatal(err)
-					}
-					summary, err := checkpoint.Describe(out.Bytes(), 64<<20)
-					if err != nil || summary.ThreadID == "" || summary.Omitted == nil || summary.Omitted.Listed[0].Path != "." {
-						t.Errorf("saved %+v (%+v), %v", summary, summary.Omitted, err)
-					}
-				})
+			r, err := checkpoint.NewReader(bytes.NewReader(out.Bytes()), 64<<20)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for range 2 {
-				var out bytes.Buffer
-				if err = run(args, nil, &out); err != nil {
-					t.Fatal(err)
-				}
-				r, err := checkpoint.NewReader(bytes.NewReader(out.Bytes()), 64<<20)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err = r.Check(); err != nil || !named(r.Summary) {
-					t.Errorf("saved %+v (%+v, %+v, %+v), %v", r.Summary, r.Summary.Unopened, r.Summary.Omitted, r.Summary.LeftOut, err)
-				}
-				r.Close()
+			defer r.Close()
+			if err = r.Check(); err != nil || !test.saved(r.Summary) {
+				t.Errorf("saved %+v (%+v, %+v, %+v), %v", r.Summary.Open, r.Summary.Unopened, r.Summary.Omitted, r.Summary.LeftOut, err)
+			}
+			// What it went by stays for a later stop's try; what ran is no failure.
+			if data, err := os.ReadFile(filepath.Join(helperDirectory, notesName)); err != nil || strings.Contains(string(data), noteRuns) {
+				t.Errorf("notes %q, %v", data, err)
 			}
 		})
+	}
+}
+
+// A try whose time runs out notes its part, twice when there is no time for another.
+func TestATryThatRunsOutOfTimeNotesItsPart(t *testing.T) {
+	s := interrupted.New(t, harness.NativeCodex)
+	args := restoredHelper(t, s)
+	for _, hurried := range []bool{false, true} {
+		late := append(slices.Clone(args), "--timeout", "1ns")
+		if hurried {
+			late = append(late, "--hurried")
+		}
+		if code := exitCode(late, run(late, nil, io.Discard)); code != checkpoint.ExitTryAgain {
+			t.Fatalf("a try without time: exit code %d", code)
+		}
+	}
+	n := &notes{}
+	if err := n.read(false); err != nil || len(n.failed) != 3 || !n.failed[0].Slow || n.running != "" {
+		t.Errorf("noted %+v, %v", n, err)
 	}
 }
 
@@ -104,7 +116,7 @@ func TestATryLeavesOutWhatTheLastOneFailedAt(t *testing.T) {
 // runs beside it.
 func TestACaptureTakesOver(t *testing.T) {
 	privateHelper(t)
-	held, err := takeOver(t.Context())
+	held, _, err := takeOver(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,16 +130,16 @@ func TestACaptureTakesOver(t *testing.T) {
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- errors.Join(running.Wait(), privatefs.UnlockClose(held)) }()
-	lock, err := takeOver(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	lock, killed, err := takeOver(t.Context())
+	if err != nil || killed {
+		t.Fatal(killed, err)
 	}
 	if err = <-ended; err == nil || err.Error() != "signal: terminated" {
 		t.Errorf("the earlier one was not asked to end: %v", err)
 	}
 	over, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err = takeOver(over); !errors.Is(err, context.Canceled) {
+	if _, _, err = takeOver(over); !errors.Is(err, context.Canceled) {
 		t.Errorf("beside one that runs: %v", err)
 	}
 	if err = privatefs.UnlockClose(lock); err != nil {
@@ -135,11 +147,52 @@ func TestACaptureTakesOver(t *testing.T) {
 	}
 }
 
+// One that does not end when it is asked to is killed, and that says nothing about the
+// part it was in.
+func TestACaptureThatDoesNotEndIsKilled(t *testing.T) {
+	privateHelper(t)
+	defer func(tries int) { takeOverTries = tries }(takeOverTries)
+	takeOverTries = 2
+	held, _, err := takeOver(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := exec.Command("sh", "-c", "trap '' TERM; echo ready; while :; do sleep 1; done")
+	ready, err := running.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = running.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// It ignores SIGTERM from here on.
+	if _, err = bufio.NewReader(ready).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(helperDirectory, lockName), []byte(strconv.Itoa(running.Process.Pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- errors.Join(running.Wait(), privatefs.UnlockClose(held)) }()
+	(&notes{running: checkpoint.PartWorkspace}).write()
+	lock, killed, err := takeOver(t.Context())
+	if err != nil || !killed {
+		t.Fatal(killed, err)
+	}
+	defer func() { _ = privatefs.UnlockClose(lock) }()
+	if err = <-ended; err == nil || err.Error() != "signal: killed" {
+		t.Errorf("it was not killed: %v", err)
+	}
+	n := &notes{}
+	if err = n.read(killed); err != nil || len(n.failed) != 0 {
+		t.Errorf("noted %+v, %v", n, err)
+	}
+}
+
 // The check before a stop names what a save would leave out, and touches nothing that a
 // later capture goes by.
 func TestTheCheckNamesWhatASaveWouldLeaveOut(t *testing.T) {
 	privateHelper(t)
-	t.Cleanup(func() { failed = nil })
 	s := interrupted.New(t, harness.NativeCodex)
 	check := func() workspace.Omissions {
 		t.Helper()
@@ -160,7 +213,10 @@ func TestTheCheckNamesWhatASaveWouldLeaveOut(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.Workspace, ".git", "MERGE_HEAD"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if o := check(); o.Count != 1 || o.Listed[0].Path != ".git" || len(failed) != 0 {
-		t.Errorf("an unfinished merge: %+v, parts %v", o, failed)
+	if o := check(); o.Count != 1 || o.Listed[0].Path != ".git" {
+		t.Errorf("an unfinished merge: %+v", o)
+	}
+	if _, err := os.Stat(filepath.Join(helperDirectory, notesName)); !os.IsNotExist(err) {
+		t.Errorf("the check left notes: %v", err)
 	}
 }

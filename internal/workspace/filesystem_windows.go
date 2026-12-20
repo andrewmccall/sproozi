@@ -64,8 +64,3 @@ func gitPlatformEnvironment() []string {
 	}
 	return env
 }
-
-// isMachineError reports a failure of this machine rather than of what it read.
-func isMachineError(err error) bool {
-	return errors.Is(err, windows.ERROR_TOO_MANY_OPEN_FILES)
-}

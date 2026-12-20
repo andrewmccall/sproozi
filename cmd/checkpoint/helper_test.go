@@ -257,9 +257,7 @@ func TestCapture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = skip([]string{filepath.ToSlash(name)}); err != nil {
-		t.Fatal(err)
-	}
+	(&notes{}).skip(checkpoint.Unread(&checkpoint.ChatChanged{Path: filepath.ToSlash(name)}))
 	var out bytes.Buffer
 	if got := code(args, &out); got != 0 {
 		t.Fatalf("exit code %d", got)

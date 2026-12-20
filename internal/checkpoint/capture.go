@@ -8,11 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/deadline"
@@ -72,42 +71,85 @@ type Selection struct {
 	// ended and left no tool call without its result.
 	Proven         bool
 	IncludeIgnored []string
-	// Skip names chat files that an earlier try could not read to the end.
+	// Skip names what earlier tries could not read to the end, as Unread does.
 	Skip []string
-	// Without are the parts that an earlier try did not live through.
-	Without []Part
+	// Failed are the parts that earlier tries failed in, in that order.
+	Failed []Failure
+	// Hurried: the time left allows no other try that is as long.
+	Hurried bool
 	// Begin, if set, is told which part begins.
 	Begin func(Part)
 	// until is when the helper ends by itself.
 	until deadline.Deadline
 }
 
-// Part is a part of a capture whose size an agent decides. A try that hangs, runs out
-// of time or memory, or is ended in one is repeated without it, so that the rest is
-// saved.
+// Part is a part of a capture whose size an agent decides. When it failed twice, by a
+// kill, want of memory or time, or an error of this machine, the next try leaves out the
+// least of it that can help, and after two more the rest, so that everything else is
+// saved. Nothing else counts, least of all a try that was asked to end.
 type Part string
 
 const (
 	// PartOpen reads the conversation that was open. Without it a resume begins a new
 	// one, and its file is saved as it is.
 	PartOpen Part = "open"
-	// PartWorkspace is the workspace. It is repeated without Git's history, and then
+	// PartWorkspace reads and writes the workspace: without Git's history first, and then
 	// without its files.
 	PartWorkspace Part = "workspace"
-	// PartChats are the other conversations.
+	// PartChats reads and writes the conversations: without all but the open one first,
+	// and then without that one.
 	PartChats Part = "chats"
-	// PartWriting writes what was chosen. It is repeated without the two before it.
-	PartWriting Part = "writing"
 )
 
-func (s Selection) without(p Part) bool {
-	return slices.Contains(s.Without, p) || (p == PartWorkspace || p == PartChats) && slices.Contains(s.Without, PartWriting)
+// Failure is a part that a try failed in. Slow: its time ran out.
+type Failure struct {
+	Part Part
+	Slow bool
 }
 
-// twice reports that a part failed also without what its first repeat left out.
-func (s Selection) twice(p Part) bool {
-	first := slices.Index(s.Without, p)
-	return first >= 0 && slices.Contains(s.Without[first+1:], p)
+// dropped is how much of a part is left out, as a number of steps, and why.
+func (s Selection) dropped(p Part) (int, string) {
+	failed, why := 0, leftFailed
+	for _, f := range s.Failed {
+		if f.Part == p {
+			failed++
+			why = leftFailed
+			if f.Slow {
+				why = leftSlow
+			}
+		}
+	}
+	return failed / 2, why
+}
+
+// after is why when p is left out to at least that step, or "".
+func (s Selection) after(p Part, step int) string {
+	if n, why := s.dropped(p); n >= step {
+		return why
+	}
+	return ""
+}
+
+// Unread is what a try could not read to the end, as a name for Selection.Skip, or "".
+func Unread(err error) string {
+	if chat, ok := errors.AsType[*ChatChanged](err); ok {
+		return chatsDir + chat.Path
+	}
+	if file, ok := errors.AsType[*workspace.Changed](err); ok {
+		return workspaceDir + file.Path
+	}
+	return ""
+}
+
+// skip are the names in s.Skip below dir, without it.
+func (s Selection) skip(dir string) []string {
+	var names []string
+	for _, name := range s.Skip {
+		if below, ok := strings.CutPrefix(name, dir); ok {
+			names = append(names, below)
+		}
+	}
+	return names
 }
 
 func (s Selection) begin(p Part) {
@@ -120,8 +162,12 @@ func (s Selection) begin(p Part) {
 // w. The placement must have confirmed that all their writers stopped. It refuses
 // the state (ErrStateRefused) only for its workspace, or for a task's conversation.
 func Capture(ctx context.Context, w io.Writer, s Selection, maxBytes int64) (Summary, error) {
-	c := Contents{Harness: s.Harness, Home: s.Home, Open: Open{ThreadID: s.Thread}, Skip: s.Skip,
-		OnlyOpen: s.without(PartChats), chosen: func() { s.begin(PartWriting) }}
+	// The agent's commands can have closed a directory to their own user, who owns it.
+	look, cancel := workspace.Share(ctx, 8)
+	workspace.OpenDirectories(look, s.Home, false)
+	cancel()
+	c := Contents{Harness: s.Harness, Home: s.Home, Open: Open{ThreadID: s.Thread}, Skip: s.skip(chatsDir),
+		OnlyOpen: s.after(PartChats, 1), WithoutAll: s.after(PartChats, 2), begin: s.begin}
 	if s.Newest && !s.Proven {
 		thread, err := s.newest(ctx)
 		if err != nil {
@@ -132,7 +178,7 @@ func Capture(ctx context.Context, w io.Writer, s Selection, maxBytes int64) (Sum
 	}
 	switch {
 	case s.Thread == "" && !s.Proven:
-	case s.without(PartOpen) && !s.Proven:
+	case s.after(PartOpen, 1) != "" && !s.Proven:
 		c.unreadable = true
 	default:
 		s.begin(PartOpen)
@@ -148,7 +194,8 @@ func Capture(ctx context.Context, w io.Writer, s Selection, maxBytes int64) (Sum
 	}
 	s.begin(PartWorkspace)
 	files, err := workspace.Prepare(ctx, s.Workspace, workspace.Selection{Ignored: s.IncludeIgnored, Stopped: true,
-		WithoutHistory: s.without(PartWorkspace), WithoutFiles: s.twice(PartWorkspace)}, maxBytes)
+		WithoutHistory: s.after(PartWorkspace, 1), WithoutFiles: s.after(PartWorkspace, 2),
+		Again: slices.Contains(s.Failed, Failure{Part: PartWorkspace, Slow: true}), Hurried: s.Hurried, Skip: s.skip(workspaceDir)}, maxBytes)
 	if err != nil {
 		return Summary{}, refuseSize(err)
 	}
@@ -169,14 +216,8 @@ func (s Selection) newest(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	home, err := os.OpenRoot(s.Home)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = home.Close() }()
+	home, end, _ := openHome(s.Home)
+	defer end()
 	look, cancel := workspace.Share(ctx, 4)
 	defer cancel()
 	files, err := listChats(look, home, Contents{}, h.Chats, maxChatEntries, &LeftOut{})
@@ -336,11 +377,12 @@ func (h Helper) LeavesOut(s Selection, maxBytes int64) (*workspace.Omissions, er
 // checkTimeout keeps a stop from waiting long for the check, which it can do without.
 const checkTimeout = 10 * time.Second
 
-// maxTries bounds the captures that each leave out one more chat file.
-const maxTries = 10
+// maxFailed is how often a capture whose Part failed is repeated: each of the five steps
+// leaves out more after two of them.
+const maxFailed = 10
 
-// maxKilled is how often a killed helper is run again: each time without one more Part.
-const maxKilled = 5
+// maxTries bounds also those that each leave out files that can't be read to their end.
+const maxTries = 2 * maxFailed
 
 // Helper is how a placement runs the checkpoint helper.
 type Helper struct {
@@ -376,8 +418,8 @@ func (h Helper) Prepare(kind harness.NativeKind, thread, digest string, data []b
 
 // Capture has the helper save s of a fenced visit, and checks what it wrote. An error
 // is ErrStateRefused only when capturing again would find the same. It tries again
-// when the helper was killed or asks for it (ExitChatChanged), as the helper then
-// leaves out what it failed at. A visit that an earlier release started
+// when the helper was killed or asks for it (ExitTryAgain), as the helper then
+// leaves out what keeps failing. A visit that an earlier release started
 // still has that release's helper, which saves only a conversation that was open and
 // has ended.
 func (h Helper) Capture(s Selection, maxBytes int64) (Saved, error) {
@@ -419,11 +461,11 @@ func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, e
 				err = fmt.Errorf("%w: %w", ErrOlderHelper, err)
 			}
 			return data, true, err
-		case exited && code == exitKilled && killed == maxKilled:
+		case exited && code == exitKilled && killed == maxFailed:
 			return nil, false, RefuseState(fmt.Errorf("checkpoint: the helper was killed every time, as when it runs out of memory: %w", err))
 		case exited && code == exitKilled:
 			killed++
-		case !exited || code != ExitChatChanged:
+		case !exited || code != ExitTryAgain:
 			return data, false, err
 		}
 	}
@@ -466,6 +508,9 @@ func (s Selection) timeout() time.Duration {
 	return max(time.Second, min(CaptureTimeout, left*3/5)).Round(time.Second)
 }
 
+// hurried: the next try is shorter than one that nobody hurries.
+func (s Selection) hurried() bool { return s.timeout() < CaptureTimeout }
+
 func (s Selection) args(command string, maxBytes int64) []string {
 	args := []string{command, "--harness", string(s.Harness), "--home", s.Home, "--workspace", s.Workspace,
 		"--max-bytes", strconv.FormatInt(maxBytes, 10)}
@@ -480,6 +525,9 @@ func (s Selection) args(command string, maxBytes int64) []string {
 	}
 	if command == CaptureCommand {
 		args = append(args, "--timeout", s.timeout().String())
+		if s.hurried() {
+			args = append(args, "--hurried")
+		}
 	}
 	for _, name := range s.IncludeIgnored {
 		args = append(args, "--include-ignored", name)

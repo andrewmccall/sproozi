@@ -88,8 +88,11 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	// Ending the command that a placement ran doesn't end this process, so it must end
 	// by itself whatever it hangs in.
 	defer time.AfterFunc(c.timeout+hangGrace, func() {
+		if args[0] == checkpoint.CaptureCommand {
+			c.notes.fail(true, c.Hurried)
+		}
 		_, _ = fmt.Fprintln(os.Stderr, checkpoint.HelperFailurePrefix, "it took too long")
-		os.Exit(exitCode(args, context.DeadlineExceeded))
+		os.Exit(exitCode(args, checkpoint.ErrTryAgain))
 	}).Stop()
 	switch args[0] {
 	case checkpoint.PrepareCommand:
@@ -110,6 +113,7 @@ type command struct {
 	target, digest string
 	limit          int64
 	timeout        time.Duration
+	notes          *notes
 }
 
 func parseCommand(operation string, args []string) (command, error) {
@@ -128,6 +132,7 @@ func parseCommand(operation string, args []string) (command, error) {
 	if operation == checkpoint.CaptureCommand {
 		usual = checkpoint.CaptureTimeout
 	}
+	hurried := flags.Bool("hurried", false, "there is no time for another try that is as long")
 	timeout := flags.Duration("timeout", usual, "the longest that the operation may take")
 	var ignored selections
 	flags.Var(&ignored, "include-ignored", "an ignored file to save as well; repeatable")
@@ -138,8 +143,8 @@ func parseCommand(operation string, args []string) (command, error) {
 		return command{}, fmt.Errorf("invalid checkpoint limits or arguments")
 	}
 	return command{Selection: checkpoint.Selection{Harness: harness.NativeKind(*kind), Home: *home, Workspace: *repository,
-		Thread: *thread, Proven: *proven, Newest: *newest, IncludeIgnored: ignored},
-		target: *target, digest: *digest, limit: *limit, timeout: *timeout}, nil
+		Thread: *thread, Proven: *proven, Newest: *newest, IncludeIgnored: ignored, Hurried: *hurried},
+		target: *target, digest: *digest, limit: *limit, timeout: *timeout, notes: &notes{}}, nil
 }
 
 // maxLimit is the largest volume that a session can have.
@@ -181,27 +186,42 @@ func (c command) capture(ctx context.Context, output io.Writer) error {
 	if err := requireRestored(); err != nil {
 		return err
 	}
-	lock, err := takeOver(ctx)
+	lock, killed, err := takeOver(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = privatefs.UnlockClose(lock) }()
-	if c.Skip, err = skipped(); err != nil {
+	if err = c.notes.read(killed); err != nil {
 		return err
 	}
-	if c.Without, err = failedParts(); err != nil {
+	c.Skip, c.Failed, c.Begin = c.notes.skipped, c.notes.failed, c.notes.begin
+	out := &watchedWriter{to: output}
+	_, err = checkpoint.Capture(ctx, out, c.Selection, c.limit)
+	unread := checkpoint.Unread(err)
+	switch {
+	case err == nil, errors.Is(err, checkpoint.ErrStateRefused), errors.Is(ctx.Err(), context.Canceled), out.failed:
+		// None of that is a part's: a later capture that waited for this one to end has
+		// asked it to, or nobody reads what it writes.
+		c.notes.end()
 		return err
+	case unread != "" && ctx.Err() == nil:
+		c.notes.skip(unread)
+	default:
+		c.notes.fail(errors.Is(err, context.DeadlineExceeded), c.Hurried)
 	}
-	c.Begin = beginPart
-	_, err = checkpoint.Capture(ctx, output, c.Selection, c.limit)
-	if ctx.Err() == nil {
-		// It ended by itself, so the part it was in did not fail.
-		beginPart("")
-	}
-	if changed, ok := errors.AsType[*checkpoint.ChatChanged](err); ok {
-		return errors.Join(err, skip(append(c.Skip, changed.Path)))
-	}
-	return err
+	return errors.Join(err, checkpoint.ErrTryAgain)
+}
+
+// watchedWriter remembers that a write failed.
+type watchedWriter struct {
+	to     io.Writer
+	failed bool
+}
+
+func (w *watchedWriter) Write(data []byte) (int, error) {
+	n, err := w.to.Write(data)
+	w.failed = w.failed || err != nil
+	return n, err
 }
 
 // check changes nothing, and an agent that is still at work can change what it reads.

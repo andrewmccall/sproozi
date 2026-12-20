@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/andrewmccall/sproozi/internal/boundedio"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/strictjson"
 	"github.com/andrewmccall/sproozi/internal/workspace"
@@ -96,13 +98,15 @@ type Contents struct {
 	Open Open
 	// Skip names chat files that an earlier try could not read to the end.
 	Skip []string
-	// OnlyOpen leaves out every other chat than the one to open, as an earlier try did
-	// not live through reading them.
-	OnlyOpen bool
+	// OnlyOpen leaves out every other chat than the one to open, and WithoutAll that one
+	// too, each for the reason it gives: saving them failed before.
+	OnlyOpen, WithoutAll string
 	// unreadable: the conversation to open can't be read.
 	unreadable bool
-	// chosen is told when everything is chosen and the writing begins.
-	chosen func()
+	// begin, if set, is told whose part is written.
+	begin func(Part)
+	// files is used instead of the home that Home names.
+	files fs.FS
 	// chats are used instead of Home's.
 	chats []chatFile
 }
@@ -138,11 +142,11 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 		if err != nil {
 			return s, err
 		}
-		home, err := os.OpenRoot(c.Home)
-		if err != nil {
-			return s, err
+		home, end, reason := c.home()
+		defer end()
+		if reason != "" {
+			left.add(chatFile{path: "."}, reason)
 		}
-		defer func() { _ = home.Close() }()
 		// Most of the time is for writing what was chosen.
 		look, cancel := workspace.Share(ctx, 4)
 		defer cancel()
@@ -178,9 +182,6 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 	if err := s.check(); err != nil {
 		return s, err
 	}
-	if c.chosen != nil {
-		c.chosen()
-	}
 	first, err := json.Marshal(s)
 	if err != nil {
 		return s, err
@@ -202,11 +203,18 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 	if err = put(summaryEntry, int64(len(first)), time.Time{}, bytes.NewReader(first)); err != nil {
 		return s, err
 	}
+	begin := func(p Part) {
+		if c.begin != nil {
+			c.begin(p)
+		}
+	}
+	begin(PartWorkspace)
 	if err = c.Workspace.WriteTo(ctx, func(name string, size int64, body io.Reader) error {
 		return put(workspaceDir+name, size, time.Time{}, body)
 	}); err != nil {
 		return s, err
 	}
+	begin(PartChats)
 	for _, f := range files {
 		if err = f.put(put); err != nil {
 			return s, err
@@ -215,31 +223,63 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 	return s, out.Close()
 }
 
+// home is the agent's home, which it can have removed or replaced: then it has no
+// chats. One that can't be read gives a reason.
+func (c Contents) home() (fs.FS, func(), string) {
+	if c.files != nil {
+		return c.files, func() {}, ""
+	}
+	return openHome(c.Home)
+}
+
+type noFiles struct{}
+
+func (noFiles) Open(name string) (fs.File, error) {
+	return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+}
+
+func openHome(name string) (fs.FS, func(), string) {
+	info, err := os.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+		return noFiles{}, func() {}, ""
+	}
+	if err == nil {
+		var home *os.Root
+		if home, err = os.OpenRoot(name); err == nil {
+			return ownFiles{home.FS(), home}, func() { _ = home.Close() }, ""
+		}
+	}
+	return noFiles{}, func() {}, leftUnreadable
+}
+
+// ownFiles lets the owner of a file read it.
+type ownFiles struct {
+	fs.FS
+	root *os.Root
+}
+
+func (o ownFiles) ReadDir(name string) ([]fs.DirEntry, error) { return fs.ReadDir(o.FS, name) }
+func (o ownFiles) Lstat(name string) (fs.FileInfo, error)     { return o.root.Lstat(name) }
+func (o ownFiles) ReadLink(name string) (string, error)       { return o.root.Readlink(name) }
+func (o ownFiles) Open(name string) (fs.File, error) {
+	file, err := o.FS.Open(name)
+	if errors.Is(err, fs.ErrPermission) && o.root.Chmod(name, 0o600) == nil {
+		return o.FS.Open(name)
+	}
+	return file, err
+}
+
 func (f chatFile) put(put func(string, int64, time.Time, io.Reader) error) error {
 	file, err := f.open()
 	if err != nil {
 		return &ChatChanged{Path: f.path, Err: err}
 	}
 	defer func() { _ = file.Close() }()
-	body := &failing{from: file}
-	if err = put(chatsDir+f.path, f.size, f.written, body); err != nil && body.err != nil {
-		return &ChatChanged{Path: f.path, Err: body.err}
+	body := &boundedio.Watched{From: file}
+	if err = put(chatsDir+f.path, f.size, f.written, body); err != nil && body.Err != nil {
+		return &ChatChanged{Path: f.path, Err: body.Err}
 	}
 	return err
-}
-
-// failing remembers whether it was the reading that failed.
-type failing struct {
-	from io.Reader
-	err  error
-}
-
-func (f *failing) Read(data []byte) (int, error) {
-	n, err := f.from.Read(data)
-	if err != nil {
-		f.err = err
-	}
-	return n, err
 }
 
 // Reader reads a saved session once, from its start. Either Check or Restore reads

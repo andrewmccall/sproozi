@@ -238,14 +238,15 @@ func TestArchiveNamesWhatItLeavesOut(t *testing.T) {
 		got[filepath.Base(f.Path)] = f.Reason
 	}
 	want := map[string]string{chatB + ".jsonl": leftNoRow, chatC + ".jsonl": leftNotRegular, "a?[31mb": leftName, "changed": leftChanged}
-	if os.Getuid() != 0 {
-		want["unreadable"] = leftUnreadable
-	}
 	if !maps.Equal(got, want) || s.LeftOut.Count != len(want) {
 		t.Errorf("left out %v, want %v", got, want)
 	}
 	if s.ThreadID != "" || s.TurnID != "" {
 		t.Errorf("it opens %q, which it lacks", s.ThreadID)
+	}
+	// Its owner reads a file that is closed to them.
+	if data := unpacked(t, out.Bytes()); !bytes.Contains(data, []byte("tool-results/unreadable")) {
+		t.Error("the closed file of a chat wasn't saved")
 	}
 	if data := unpacked(t, out.Bytes()); bytes.Contains(data, []byte(signInMark)) || !bytes.Contains(data, []byte(chatsDir+main(chatA))) {
 		t.Error("it holds what a link names, or lacks the chat beside it")
@@ -311,7 +312,7 @@ func TestArchiveLeavesOutTheOldestChats(t *testing.T) {
 	}
 	defer func() { _ = root.Close() }()
 	h, _ := harness.Managed(harness.NativeCodex)
-	files, err := readChats(t.Context(), root, Contents{}, h.Chats, 1<<20, &LeftOut{})
+	files, err := readChats(t.Context(), root.FS(), Contents{}, h.Chats, 1<<20, &LeftOut{})
 	if err != nil {
 		t.Fatal(err)
 	}
