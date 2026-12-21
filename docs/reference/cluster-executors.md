@@ -614,6 +614,11 @@ from one with a higher limit than this machine's is refused whatever the size.
 `move --local` stops a larger session with its work kept on this machine. Raise
 `local.maxCheckpointBytes`, then pull or resume it.
 
+`maxCheckpointBytes` bounds the saved file, after compression. What a save holds,
+unpacked, is at most the AgentRuntime's workspace `sizeLimit`, which a restore
+fills: a stop leaves out what doesn't fit either bound and names it, and a session
+that holds more than a cluster's volume can't be resumed there.
+
 A session moved to an executor before 0.4.0 runs there without remote control.
 It can have it again once it moves on.
 

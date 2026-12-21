@@ -352,17 +352,23 @@ conversation yet stops within a few seconds and keeps its files; `resume` then
 starts a new conversation with them. A resumed session stopped
 without a new prompt stops at once and keeps its conversation.
 
-A checkpoint holds the conversation and the workspace, and `maxCheckpointBytes`
-bounds both together in base64. So 64 MiB, the default and the highest value,
-saves about 48 MiB of conversation, less with a large workspace; 32 MiB, the
-default before 0.4.0, saves about 24 MiB. Images and PDFs count in full, and some
-agents store them twice. When your session is larger than its limit, or its volume
-has no room to save it, the stop waits with the agent still running and says so:
+A checkpoint holds the workspace and every chat, within two limits. What it holds
+is at most the session's volume: `local.volumeBytes`, 512 MiB by default, on this
+machine, and the AgentRuntime's workspace `sizeLimit` on a cluster. Its file, packed,
+is at most `maxCheckpointBytes`: `local.maxCheckpointBytes`, 64 MiB at most, on this
+machine, and the executor's own, 256 MiB at most, on a cluster. Conversation text
+packs to a fraction of its size; images, PDFs and Git's history hardly pack at all.
+When a session holds more than either limit allows, the stop saves the rest and lists
+what it left out, with the limit that left it out: Git's history first, when that lets
+a chat in, then the chats least recently used, then the largest working files, and the
+open chat only when it can't fit at all. A resume on this machine refuses a session that
+holds more than `local.volumeBytes` before it makes anything, naming the setting.
+
+When the session's volume has no room to copy the Git history, the stop waits with the
+agent still running and says so:
 
 | The stop waits for | What to do |
 | --- | --- |
-| `a higher local.maxCheckpointBytes (64 MiB at most): …` | 1. In the installation's `config.json`, raise `local.maxCheckpointBytes`, up to `67108864`, and keep `local.retainedBytes` at least twice it. 2. Run `sproozi service stop --leave-running`, then `sproozi service start`. 3. Run `sproozi stop ID` again. |
-| `a higher maxCheckpointBytes in the cluster executor's configuration: …` | Ask the administrator to raise `maxCheckpointBytes` in the executor's configuration file and restart the executor, then stop again. To run the session on this machine afterwards, `local.maxCheckpointBytes` must hold it too. |
 | `room to copy the Git history: delete files in its workspace with docker exec NAME, then stop again` | The session's volume is full and its Git history is over about 15 MiB. Find large files with `docker exec NAME du -a /workspace/session/workspace`, delete some with `docker exec NAME rm FILE`, then run `sproozi stop ID` again. |
 | `room to copy the Git history: ask the administrator to delete workspace files in Pod NAME, then stop again` | As above, with `kubectl exec NAME -c agent -- rm FILE` in the sessions' namespace. |
 | `a Codex tool call to record its result` | A tool of the last turn may still run. Keep waiting. If nothing runs any more, `sproozi cancel ID` ends the stop and discards the session. |
@@ -466,9 +472,9 @@ of waking.
 
 The agent's files and conversation are saved as they were at the deadline, with
 every managed harness, on this machine and on a cluster, and `resume` continues
-both ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). A deadline doesn't
-wait for a higher `maxCheckpointBytes`: a conversation over the limit is lost, and
-the files are saved.
+both ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). As with any stop, what
+doesn't fit the [two limits](#stopping-removing-and-recovering) is left out and
+named, and the rest is saved.
 
 A session whose last turn is unfinished can't be moved or pulled to v0.3.2 or
 earlier: upgrade that Sproozi first.

@@ -113,13 +113,22 @@ Guard tests require each one; see
 
 ### Conversation state
 
-A managed harness's conversation as a [checkpoint](#checkpoint) carries it:
-the selected native file, such as Codex's rollout, Claude Code's transcript or
-Copilot's events journal, never configuration or credentials. Each kind's
-state type implements `harness.ConversationState` (its thread, final turn,
-size, restore, final text and continuity check), and its registry entry
-captures it (`CaptureState`). Also seen as: native state (in older records;
+What a stop reads of the [chat](#chat) that was open: its thread, final turn
+and whether that turn ended, and a task's final text. The
+[checkpoint](#checkpoint) saves the chat files themselves. Each kind's state
+type implements `harness.ConversationState`, and its registry entry reads it
+(`CaptureState`). Also seen as: native state (in older records;
 `NativeState` in code is the supervisor's lifecycle state).
+
+### Chat
+
+One conversation of a managed harness, as its client keeps it in files below
+the agent's home: Codex's rollouts, Claude Code's transcript with its
+subagents and tool results, Copilot's session folder. A session holds every
+chat its agent wrote, and the one that was open is the one a resume opens.
+Each registry entry names its chat files (`Chats`). See
+[ADR 0103](docs/adr/0103-a-saved-session-holds-every-chat.md). Also seen as:
+thread (the client's own word, and `threadId` for the open one).
 
 ### Supervisor adapter
 
@@ -548,10 +557,10 @@ runs, global cap.
 
 ### Session
 
-A Sproozi record that tracks one harness conversation and its Git workspace
-across executions. Its `id` is stable. The harness's own conversation ID
-(`threadId`) is separate, and can change at a stop when the person opened
-another one, as with `/clear`. Also seen as: Sproozi session. When "native
+A Sproozi record that tracks one harness's [chats](#chat) and its Git workspace
+across executions. Its `id` is stable. The open chat's own ID (`threadId`) is
+separate, and can change at a stop when the person opened another one, as with
+`/clear`. Also seen as: Sproozi session. When "native
 session" means the harness's own conversation, write "harness conversation".
 
 ### Managed session
@@ -765,10 +774,12 @@ has stopped. Status reports the exact writer as `incarnation`.
 
 ### Checkpoint
 
-The saved conversation state and Git workspace of a stopped harness. It carries
-work, never permissions or credentials. See
-[ADR 0008](docs/adr/0008-selected-native-and-git-checkpoints.md).
-Also seen as: Sproozi checkpoint.
+The saved Git workspace and every [chat](#chat) of a stopped harness, as one
+compressed file. It carries work, never permissions, settings or credentials.
+What it holds is bounded by the session's volume, and its file by
+`maxCheckpointBytes`; what doesn't fit is left out and named. See
+[ADR 0103](docs/adr/0103-a-saved-session-holds-every-chat.md).
+Also seen as: Sproozi checkpoint, saved session.
 
 ### Left-out entry
 

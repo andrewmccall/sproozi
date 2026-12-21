@@ -108,6 +108,16 @@ docker exec NAME tar -C /workspace/session/workspace --exclude=./.git -cf - . | 
 sproozi cancel ID
 ```
 
+In Copilot, after `/clear` or `/new`, that image saves the chat the session began
+in rather than the one that is open, and `stop`, `status` and `resume` say that it
+kept one chat. To keep the open one, copy Copilot's chats out before you stop:
+
+```sh
+mkdir -p saved
+docker exec NAME tar -C /workspace/session/copilot -cf - session-state | tar -xf - -C saved
+sproozi stop ID
+```
+
 After the upgrade to 0.4.0, `sproozi run` and `sproozi resume` need the new image.
 Until you change it, they refuse and say how to. Your stopped sessions are kept
 meanwhile.
