@@ -721,18 +721,32 @@ func paddedArtifact(t *testing.T, thread string, padding int, room int64) []byte
 }
 
 // freshWorkspace is what a first visit starts from.
+// Its restore and capture run Git dozens of times, so it too is built once per test
+// binary.
 func freshWorkspace(t *testing.T) []byte {
 	t.Helper()
-	repo, err := savedsession.Restore(t.Context(), fixtureArtifact(t), filepath.Join(testutil.PrivateDir(t), "session"), 1<<20)
-	if err != nil {
-		t.Fatal(err)
+	builtWorkspace.once.Do(func() {
+		repo, err := savedsession.Restore(t.Context(), fixtureArtifact(t), filepath.Join(testutil.PrivateDir(t), "session"), 1<<20)
+		if err == nil {
+			builtWorkspace.data, err = checkpoint.CaptureLocal(t.Context(), repo, nil, 1<<20, 1<<20)
+		}
+		builtWorkspace.built = err == nil
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	if !builtWorkspace.built {
+		t.Fatal("the fresh workspace failed to build in another test")
 	}
-	data, err := checkpoint.CaptureLocal(t.Context(), repo, nil, 1<<20, 1<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
+	return bytes.Clone(builtWorkspace.data)
 }
+
+var builtWorkspace struct {
+	once  sync.Once
+	built bool
+	data  []byte
+}
+
 // fixtureLaunch is a visit whose deadline is an hour away: tests set the placement's
 // clock from it, but a helper's tries are timed by the real one, which a slow run must
 // not see run out.
