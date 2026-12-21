@@ -356,7 +356,7 @@ A checkpoint holds the workspace and every chat, within two limits. What it hold
 is at most the session's volume: `local.volumeBytes`, 512 MiB by default, on this
 machine, and the AgentRuntime's workspace `sizeLimit` on a cluster. Its file, packed,
 is at most `maxCheckpointBytes`: `local.maxCheckpointBytes`, 64 MiB at most, on this
-machine, and the executor's own, 256 MiB at most, on a cluster. Conversation text
+machine, and the executor's own on a cluster: 256 MiB at most, or 64 MiB at most for an executor that also runs remote work. Conversation text
 packs to a fraction of its size; images, PDFs and Git's history hardly pack at all.
 When a session holds more than either limit allows, the stop saves the rest and lists
 what it left out, with the limit that left it out: Git's history first, when that lets

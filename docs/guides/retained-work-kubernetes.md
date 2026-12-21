@@ -131,7 +131,9 @@ MiB for a new `sproozi init` installation, 32 MiB for one created before 0.4.0.
 Clients before 0.4.0 need the two to be equal, so keep 32 MiB here until
 everyone has upgraded. A session larger than the executor's limit is refused
 when it is sent, and stays on the developer's machine. The checkpoint container
-needs 512 MiB of memory for limits above 32 MiB.
+needs 512 MiB of memory for limits above 32 MiB. An executor that runs remote work
+accepts at most 64 MiB here; one without it accepts up to 256 MiB
+([reference](../reference/cluster-executors.md#what-the-executor-publishes)).
 
 `workTokenMaxDuration`, required with `workTokenFile`, caps each task Hermes
 submits with the work token: a task without a `maxDuration` gets it, and a
