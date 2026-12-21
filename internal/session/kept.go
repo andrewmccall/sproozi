@@ -176,16 +176,16 @@ func (s *LateStops) Due(r Record, now time.Time) bool {
 	return !tried
 }
 
-// sandboxEndedText tells the person what a visit whose sandbox ended before its work
-// was saved leaves them.
-const sandboxEndedText = "The sandbox ended before its work was saved. Work since the session's last save is lost; " +
-	"resume continues from that save."
+// helperEndedText tells the person what a visit whose save helper ended before it saved
+// the work leaves them. The sandbox's agent may have run on, so it names the helper.
+const helperEndedText = "The helper that saves the session's work ended before it saved it. Work since the " +
+	"session's last save is lost; resume continues from that save."
 
 // Unsaved is the exit of a visit whose checkpoint helper ended before its work
 // was saved: a failed exit that says so, with no cause, which older executors
 // and homes read too. e is the exit its harness reported, if any.
 func (e *Exit) Unsaved() *Exit {
-	lost := Exit{Code: 1, Output: sandboxEndedText, Lost: LostAll}
+	lost := Exit{Code: 1, Output: helperEndedText, Lost: LostAll}
 	if e != nil && e.Code != 0 {
 		lost.Code = e.Code
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -126,5 +127,17 @@ func TestAnEarlierHelperLosesNoMoreThanItDid(t *testing.T) {
 		if kept != test.want || (err != nil) != (test.want == 0) {
 			t.Errorf("%s: kept %v, %v; want %v", name, kept, err, test.want)
 		}
+	}
+}
+
+// A visit whose save helper ended says that helper ended, not its sandbox, which may
+// still run, and that the work since the last save is lost.
+func TestAnUnsavedExitNamesTheSaveHelper(t *testing.T) {
+	t.Parallel()
+	exit := (&Exit{Code: 137}).Unsaved()
+	if strings.Contains(exit.Output, "sandbox ended") || !strings.Contains(exit.Output, "helper that saves") ||
+		!strings.Contains(exit.Output, "since the session's last save is lost") || exit.Code != 137 ||
+		exit.Lost != LostAll {
+		t.Fatalf("unsaved exit: %+v", exit)
 	}
 }
