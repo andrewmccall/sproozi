@@ -899,10 +899,11 @@ func (p *Placement) LeavesOut(ctx context.Context, l session.Launch, i session.I
 	return p.helper(ctx, pod, 64<<10).LeavesOut(visit, p.room(pod))
 }
 
-// room is how much a save of pod's visit may hold: its workspace volume's size.
+// room is how much a save of pod's visit may hold: its workspace volume's size, up to
+// the most a save can hold. A Pod that names none gets the file's bound.
 func (p *Placement) room(pod *corev1.Pod) int64 {
-	if room := runtimekube.WorkspaceRoom(pod); room > 0 && room <= checkpoint.MaxRoom {
-		return room
+	if room := runtimekube.WorkspaceRoom(pod); room > 0 {
+		return min(room, checkpoint.MaxRoom)
 	}
 	return p.config.MaxCheckpointBytes
 }

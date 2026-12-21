@@ -625,7 +625,7 @@ accepts up to 256 MiB, but one that also runs [remote
 work](../guides/retained-work-kubernetes.md) (its configuration names
 repositories or projects, with a work token) accepts at most 64 MiB, and
 refuses to start with more. What a save holds,
-unpacked, is at most the AgentRuntime's workspace `sizeLimit`, which a restore
+unpacked, is at most the AgentRuntime's workspace `sizeLimit`, or 4 GiB when that is larger, which a restore
 fills: a stop leaves out what doesn't fit either bound and names it. A session
 that holds more than a cluster's volume can't be resumed or moved there: the
 executor refuses it with `it needs N MiB of room once restored, more than the M

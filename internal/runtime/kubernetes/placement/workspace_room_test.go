@@ -7,6 +7,8 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/session"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // A saved session that holds more than the Pod's workspace is refused at its
@@ -38,5 +40,23 @@ func TestASaveLargerThanThePodsWorkspaceIsRefusedNamingTheLimit(t *testing.T) {
 	kube.workspaceBytes = meta.Unpacked
 	if _, err = p.Prepare(t.Context(), l, data); err != nil {
 		t.Errorf("a save that fits its workspace: %v", err)
+	}
+}
+
+// A workspace larger than the most a save can hold gives a save that most, never less.
+func TestAWorkspaceOverTheLargestSaveGivesTheLargestRoom(t *testing.T) {
+	t.Parallel()
+	p, _, _, _, _ := setup(t)
+	for size, want := range map[int64]int64{
+		256 << 20:              256 << 20,
+		checkpoint.MaxRoom:     checkpoint.MaxRoom,
+		2 * checkpoint.MaxRoom: checkpoint.MaxRoom,
+	} {
+		pod := &corev1.Pod{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "workspace",
+			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+				SizeLimit: resource.NewQuantity(size, resource.BinarySI)}}}}}}
+		if got := p.room(pod); got != want {
+			t.Errorf("a %d byte workspace gives %d bytes of room, not %d", size, got, want)
+		}
 	}
 }
