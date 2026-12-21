@@ -616,8 +616,10 @@ from one with a higher limit than this machine's is refused whatever the size.
 
 `maxCheckpointBytes` bounds the saved file, after compression. What a save holds,
 unpacked, is at most the AgentRuntime's workspace `sizeLimit`, which a restore
-fills: a stop leaves out what doesn't fit either bound and names it, and a session
-that holds more than a cluster's volume can't be resumed there.
+fills: a stop leaves out what doesn't fit either bound and names it. A session
+that holds more than a cluster's volume can't be resumed or moved there: the
+executor refuses it, naming both sizes and `ephemeralWorkspace.sizeLimit`, and it
+stays stopped with its save.
 
 A session moved to an executor before 0.4.0 runs there without remote control.
 It can have it again once it moves on.

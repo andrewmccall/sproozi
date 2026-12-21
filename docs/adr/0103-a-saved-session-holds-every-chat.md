@@ -72,8 +72,9 @@ saved by v0.3.2 still resumes.
    out, under "Not saved", with its chat and the reason, which names
    `maxCheckpointBytes` when the file's bound left it out; `--json` has the same.
    On Docker a resume refuses, before it makes anything, a save that holds more
-   than the volume; on Kubernetes the helper refuses its restore once the Pod
-   exists. A Docker helper has the volume and 256 MiB of memory, as a restore's
+   than the volume; on Kubernetes the executor refuses it once the Pod exists,
+   before the helper restores anything, naming both sizes and
+   `ephemeralWorkspace.sizeLimit`. A Docker helper has the volume and 256 MiB of memory, as a restore's
    files in the volume's memory count as the helper's (the
    [local installation reference](../reference/local-installation.md) and the
    [cluster executor reference](../reference/cluster-executors.md) give the

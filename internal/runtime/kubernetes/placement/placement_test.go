@@ -148,6 +148,8 @@ type admissionClient struct {
 	// queued leaves a created run Queued with no Pod, as a run waiting
 	// under a concurrency cap is.
 	queued bool
+	// workspaceBytes, when set, is the size limit of the Pod's workspace volume.
+	workspaceBytes int64
 	// reconcile, when set, runs after each patch of a run, as the
 	// controller's next reconcile would.
 	reconcile func(context.Context, *api.AgentRun)
@@ -208,7 +210,12 @@ func (c *admissionClient) Create(ctx context.Context, obj client.Object, options
 	if err := c.Client.Create(ctx, run, options...); err != nil {
 		return err
 	}
-	return c.Client.Create(ctx, admittedPod(run))
+	pod := admittedPod(run)
+	if c.workspaceBytes > 0 {
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: "workspace", VolumeSource: corev1.VolumeSource{
+			EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: resource.NewQuantity(c.workspaceBytes, resource.BinarySI)}}})
+	}
+	return c.Client.Create(ctx, pod)
 }
 
 // admittedPod is the running managed worker Pod the controller would create

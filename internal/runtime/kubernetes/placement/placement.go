@@ -507,6 +507,9 @@ func (p *Placement) prepare(ctx context.Context, local retained, r registry.Reco
 	if err != nil {
 		return session.Incarnation{}, err
 	}
+	if err = fitsWorkspace(data, p.room(pod)); err != nil {
+		return session.Incarnation{}, err
+	}
 	digest := cmp.Or(r.CheckpointDigest, local.WorkspaceDigest)
 	if err = p.helper(ctx, pod, 64<<10).Prepare(r.Harness, r.NativeUUID, digest, data, p.room(pod)); errors.Is(err, checkpoint.ErrOlderHelper) {
 		return session.Incarnation{}, refuse("the cluster's agent image is from before 0.4.0 and can't keep a session of this " +
@@ -522,6 +525,20 @@ func (p *Placement) prepare(ctx context.Context, local retained, r registry.Reco
 	r, err = p.registry.Prepared(ctx, r.Reference, string(pod.UID))
 	return inc(r), semantic(err)
 }
+
+// fitsWorkspace refuses a saved session that holds more than room, the Pod's
+// workspace: its restore would fail there, and the refusal says what to raise. Only
+// the save's summary is read; the helper checks the rest as it restores.
+func fitsWorkspace(data []byte, room int64) error {
+	summary, err := checkpoint.Describe(data, checkpoint.MaxRoom)
+	if err != nil || summary.Room <= room {
+		return nil
+	}
+	return refuse("the saved session holds %.1f MiB, more than the %.1f MiB of the cluster's sandbox workspace; "+
+		"have its administrator raise the AgentRuntime's ephemeralWorkspace.sizeLimit, up to 4 GiB, or "+
+		"continue it on this machine", float64(summary.Room)/(1<<20), float64(room)/(1<<20))
+}
+
 func (p *Placement) ensureRun(ctx context.Context, r registry.Record) (*api.AgentRun, error) {
 	caps := make([]api.CapabilityKind, 0, len(r.Ceilings))
 	for c := range r.Ceilings {
