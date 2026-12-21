@@ -688,11 +688,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		_ = p.release(ctx, &r)
 		return p.stopped(r)
 	}
-	// A replacement is taken over only for a stop that its phase admits.
-	if err = r.admit(evStop, p.now()); err != nil {
-		return session.Stopped{}, err
-	}
-	if err = p.adoptReplacements(ctx, &r, true); err != nil {
+	if err = p.adoptForStop(ctx, &r); err != nil {
 		return session.Stopped{}, err
 	}
 	if err = p.beginStop(ctx, &r); err != nil {
@@ -813,6 +809,15 @@ func (p *Placement) Abort(ctx context.Context, l session.Launch, i session.Incar
 		return o, err
 	}
 	return p.abort(ctx, r, i)
+}
+
+// adoptForStop takes the replacements over, and starts them, only for a stop that r's
+// phase admits: a refused stop changes nothing.
+func (p *Placement) adoptForStop(ctx context.Context, r *placementRecord) error {
+	if err := r.admit(evStop, p.now()); err != nil {
+		return err
+	}
+	return p.adoptReplacements(ctx, r, true)
 }
 
 // adoptReplacements records the helper or holder that replaced r's, when the service
