@@ -22,9 +22,9 @@ releases before 0.4.0 wrote, still restore, with their one chat.
 | `keep --deadline TIME` | A container that only holds the visit's volume, mounted read-only, with no network and no capabilities. A Docker volume is memory that only a container that mounts it keeps, so each visit starts one with its agent and keeps it until its save is recorded. |
 | `version` | Prints the format the helper saves, `3`. A helper before 0.4.0 refuses the command, which is how a placement knows it. |
 | `prepare --harness KIND --sha256 DIGEST --max-bytes N < saved` | Restores a saved session into `/workspace/session`: `workspace` and the harness's directory (`codex`, `claude` or `copilot`), with every chat at its path. `N` is the room it may fill, the session's volume. It writes a receipt, `restore.json`, first as `restoring` and then as `restored`; a repeated `prepare` of the same digest restores nothing again, and one of a `restoring` receipt restores again. |
-| `adopt --harness KIND --sha256 DIGEST [--thread ID]` | A helper that replaced one which ended takes over its acknowledged restore, which the placement names. It checks only that the pair of folders is there. Anything else ends with 66: the volume's work is gone. |
+| `adopt --harness KIND --sha256 DIGEST [--thread ID]` | A helper that replaced one which ended takes over its acknowledged restore, which the placement names. It checks only that the pair of folders is there. A volume without the restored pair, or with something else in its place, ends with 66: the volume's work is gone. A receipt for another restore ends with 1. |
 | `check --harness KIND --home DIR --workspace DIR --max-bytes N` | Runs beside the agent and prints, as JSON, what a save of the workspace would leave out. |
-| `capture --harness KIND --home DIR --workspace DIR --max-bytes N [--max-packed M] [--thread ID] [--newest] [--proven] [--include-ignored FILE]...` | After the placement proved the agent stopped, writes the saved session to stdout. |
+| `capture --harness KIND --home DIR --workspace DIR --max-bytes N [--max-packed M] [--thread ID] [--newest] [--proven] [--hurried] [--timeout DURATION] [--include-ignored FILE]...` | After the placement proved the agent stopped, writes the saved session to stdout. `--hurried` says the time left allows no other try that is as long. `--timeout` is the longest the try may take (4 minutes by default, 30 for the other commands that take it, at most 1 hour); a command that hangs past it by 10 seconds ends by itself, a capture with 75. |
 | `restore --harness KIND --destination DIR --max-bytes N < saved` | Restores into an absent folder owned by the caller, for inspection. It starts nothing and writes no sign-in. |
 | `finish` | Tells the helper's first process that the save is recorded, after which it ends. It proves nothing about the agent. |
 
@@ -61,7 +61,7 @@ placements import:
 | 137 | The helper was killed. The placement starts another try on the same volume. |
 
 `prepare` fails with 73, `adopt` with 66 when there is nothing to take over, and
-every other failure is 1, as for every command of a helper before 0.4.0. The
+every other failure, including `check`, `restore` and an `adopt` that finds a receipt for another restore, is 1, as for every command of a helper before 0.4.0. The
 reason is on stderr after the prefix `Checkpoint operation failed:`
 (`checkpoint.HelperFailurePrefix`).
 
