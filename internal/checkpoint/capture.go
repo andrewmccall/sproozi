@@ -40,8 +40,9 @@ type Metadata struct {
 	// LeftOut are the chat files that could not be saved.
 	Unopened *LeftOutFile `json:"unopened,omitempty"`
 	LeftOut  *LeftOut     `json:"leftOut,omitempty"`
-	// OnlyOpen: the visit ran in an earlier release's image, whose helper saved no
-	// chat but the open one.
+	// OnlyOpen: an earlier release's helper saved it, with one chat and no other.
+	// That release's Copilot names the chat its visit began in, which after /clear
+	// or /new is not the one that was open.
 	OnlyOpen bool `json:"onlyOpen,omitempty"`
 }
 
@@ -462,7 +463,7 @@ func (h Helper) Capture(s Selection, maxBytes int64) (Saved, error) {
 		return Saved{}, err
 	}
 	saved, err := open(data, maxBytes)
-	saved.OnlyOpen = older
+	saved.OnlyOpen = saved.OnlyOpen || older
 	if err == nil && (saved.Summary.Harness != s.Harness || s.Proven && saved.Summary.Interrupted ||
 		saved.Summary.ThreadID != s.Thread && saved.Summary.Unopened == nil && !s.Newest) {
 		err = errors.New("checkpoint: the helper saved another visit")

@@ -225,3 +225,26 @@ func TestALinkedRolloutIsNamedBesideTheOpenChat(t *testing.T) {
 		})
 	}
 }
+
+// What a release before 0.4.0 saved holds one chat, whichever its visit had open, and
+// says so wherever it is described: its stored bytes tell, so no record need keep it.
+func TestAnEarlierReleasesSaveHoldsOneChat(t *testing.T) {
+	for _, name := range []string{"codex-version-1.json", "claude-code-version-2.json", "copilot-version-2.json"} {
+		old, err := os.ReadFile(filepath.Join(checkpointArtifactDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meta, err := Inspect(old, 64<<20); err != nil || !meta.OnlyOpen {
+			t.Errorf("%s: %+v, %v", name, meta, err)
+		}
+	}
+	home, root := filepath.Join(testutil.PrivateDir(t), "home"), testutil.PrivateDir(t)
+	put(t, root, "note.txt", "kept", chatDate)
+	var out bytes.Buffer
+	if _, err := Capture(t.Context(), &out, Selection{Harness: harness.NativeCodex, Home: home, Workspace: root}, checkpointLimit); err != nil {
+		t.Fatal(err)
+	}
+	if meta, err := Inspect(out.Bytes(), checkpointLimit); err != nil || meta.OnlyOpen {
+		t.Errorf("this release's save: %+v, %v", meta, err)
+	}
+}

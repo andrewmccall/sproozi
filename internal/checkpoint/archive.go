@@ -336,6 +336,8 @@ type Reader struct {
 	close   func()
 	// from is the stored file, as far as it was read.
 	from *digested
+	// older: a release before 0.4.0 saved it, with one chat.
+	older bool
 }
 
 // digested counts and digests what is read of a stored file.
@@ -378,7 +380,11 @@ func NewReader(from io.Reader, maxBytes int64) (*Reader, error) {
 		if err != nil {
 			return nil, err
 		}
-		return newReader(pipe, func() { _ = pipe.Close() }, file, maxBytes)
+		r, err := newReader(pipe, func() { _ = pipe.Close() }, file, maxBytes)
+		if r != nil {
+			r.older = true
+		}
+		return r, err
 	}
 	z, err := zstd.NewReader(file, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true),
 		zstd.WithDecoderMaxWindow(archiveWindow))
@@ -534,7 +540,7 @@ func (r *Reader) Metadata() Metadata {
 	s := r.Summary
 	return Metadata{Harness: s.Harness, ThreadID: s.ThreadID, TurnID: s.TurnID, Interrupted: s.Interrupted,
 		SHA256: hex.EncodeToString(r.from.sum.Sum(nil)), Bytes: int(r.from.size), Unpacked: s.Room, Workspace: s.Workspace,
-		Unopened: s.Unopened, LeftOut: s.LeftOut}
+		Unopened: s.Unopened, LeftOut: s.LeftOut, OnlyOpen: r.older}
 }
 
 // Restore publishes the workspace and the chat files for harness kind below
