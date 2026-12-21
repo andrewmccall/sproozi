@@ -335,7 +335,8 @@ func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
 			if o := s.Omitted(); o.Count > 0 {
 				got = o.Listed[0]
 			}
-			if (got.Path == "") != (test.path == "") || !strings.HasSuffix(got.Path, test.path) || !strings.Contains(got.Reason, test.reason) {
+			if (got.Path == "") != (test.path == "") || !strings.HasSuffix(filepath.ToSlash(got.Path), test.path) ||
+				!strings.Contains(got.Reason, test.reason) {
 				t.Errorf("left out %+v", s.Omitted())
 			}
 			if o := s.Omitted(); o.Count > 0 && !o.Valid() {
