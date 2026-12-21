@@ -43,7 +43,7 @@ func startClaude(t *testing.T, store string) claudeSession {
 	// The tests run each pass themselves.
 	l := &loginSync{stored: filepath.Join(store, h.SignInFile), native: filepath.Join(home, h.SignInFile),
 		items: []*sharedItem{item}, quit: make(chan struct{}), stopped: make(chan struct{}), interval: time.Hour,
-		diagnostics: log, wait: testSaveWait}
+		diagnostics: log, wait: unreachedSaveWait}
 	if err = l.begin(); err != nil {
 		t.Fatal(err)
 	}
@@ -267,5 +267,63 @@ func TestAReadOnlyStoreGivesItsRecordOnly(t *testing.T) {
 	}
 	if _, err := os.Stat("account.json"); !errors.Is(err, fs.ErrNotExist) {
 		t.Error("a record was written elsewhere")
+	}
+}
+
+// files is every file in dirs, by path, with its content.
+func files(t *testing.T, dirs ...string) map[string]string {
+	t.Helper()
+	all := map[string]string{}
+	for _, dir := range dirs {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			all[path] = content(t, path)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return all
+}
+
+// A save that stop gave up on once it had opened the store writes nothing after
+// stop returns: not the harness's login, nor what else the sign-in shares, nor the
+// stores of either.
+func TestASaveGivenUpAfterItOpenedTheStoreWritesNothingAfterStop(t *testing.T) {
+	store := testutil.PrivateDir(t)
+	a, b := startClaude(t, store), startClaude(t, store)
+	b.signsIn(loginOne, claudeAccount(1))
+	passes(t, b)
+	held, release := make(chan struct{}), make(chan struct{})
+	a.mu.Lock()
+	a.opened = func() {
+		close(held)
+		<-release
+	}
+	a.wait = testSaveWait
+	a.mu.Unlock()
+	dirs := []string{store, filepath.Dir(a.native), filepath.Dir(a.preferences)}
+	before := files(t, dirs...)
+	a.stop()
+	select {
+	case <-held:
+	default:
+		t.Fatal("the stop's save never opened the store")
+	}
+	close(release)
+	a.saving.Wait()
+	after := files(t, dirs...)
+	for path, data := range after {
+		if was, ok := before[path]; !ok || was != data {
+			t.Errorf("%s was %q before stop returned and %q after", path, was, data)
+		}
+	}
+	for path := range before {
+		if _, ok := after[path]; !ok {
+			t.Errorf("%s was removed after stop returned", path)
+		}
 	}
 }

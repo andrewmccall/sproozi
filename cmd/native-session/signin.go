@@ -78,6 +78,9 @@ type loginSync struct {
 	diagnostics io.Writer
 	// wait replaces loginSaveWait when set.
 	wait time.Duration
+	// opened, when set, is called once a sync has opened the login store: tests
+	// hold a sync there.
+	opened func()
 	// nativeOut and storeOut count consecutive syncs that saw the harness's
 	// file, or the store, newly signed out.
 	nativeOut, storeOut int
@@ -491,8 +494,8 @@ func (l *loginSync) mayOpenStore(login []byte, whole, changed bool) (bool, error
 // login its sign-in. The caller holds l.mu.
 func (l *loginSync) exchange(ctx context.Context, native, login []byte, changed bool) error {
 	// A save that stop gave up on doesn't open, or make, the store once stop has returned.
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("the save was given up before opening the login store: %w", err)
+	if err := givenUp(ctx, "opening the login store"); err != nil {
+		return err
 	}
 	store, writable, err := openStore(ctx, l.stored)
 	if err != nil {
@@ -500,6 +503,9 @@ func (l *loginSync) exchange(ctx context.Context, native, login []byte, changed 
 	}
 	if store != nil {
 		defer func() { _ = store.Close() }()
+	}
+	if l.opened != nil {
+		l.opened()
 	}
 	data, err := readStore(store)
 	if err != nil {
@@ -537,6 +543,9 @@ func (l *loginSync) exchange(ctx context.Context, native, login []byte, changed 
 		// The first sync, or another session changed the store.
 		file, err := l.withSignIn(native, stored)
 		if err != nil {
+			return err
+		}
+		if err = givenUp(ctx, "writing the harness's login"); err != nil {
 			return err
 		}
 		if err = writeLogin(l.native, file); err != nil {
@@ -591,7 +600,9 @@ func openStore(ctx context.Context, name string) (*os.File, bool, error) {
 	case !info.Mode().IsRegular():
 		err = fmt.Errorf("%w: sign-in file %s", errStoreUnbounded, name)
 	case info.Size() > maxSignInBytes:
-		err = reclaimStore(f, writable, name, info.Size())
+		if err = givenUp(ctx, "reclaiming the login store"); err == nil {
+			err = reclaimStore(f, writable, name, info.Size())
+		}
 	default:
 		return f, writable, nil
 	}
@@ -730,6 +741,16 @@ func writeStore(ctx context.Context, f storeFile, data []byte) error {
 		if err := step(); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// givenUp is the error for a save that stop gave up on, before it does what: a
+// save that ctx has ended writes nothing more. Only the one call in flight when stop
+// returned can still finish after it.
+func givenUp(ctx context.Context, what string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("the save was given up before %s: %w", what, err)
 	}
 	return nil
 }

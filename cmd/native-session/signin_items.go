@@ -83,6 +83,9 @@ func (l *loginSync) shareItems(ctx context.Context, replaced bool) {
 }
 
 func (l *loginSync) shareItem(ctx context.Context, item *sharedItem, replaced bool) error {
+	if err := givenUp(ctx, "sharing "+filepath.Base(item.native)); err != nil {
+		return err
+	}
 	document, _, err := readNativeFile(filepath.Dir(item.native), filepath.Base(item.native), maxSignInBytes)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -94,6 +97,9 @@ func (l *loginSync) shareItem(ctx context.Context, item *sharedItem, replaced bo
 		return err
 	} else if now, _ := l.signIn(login); !bytes.Equal(now, l.agreed) {
 		return nil
+	}
+	if err = givenUp(ctx, "opening "+filepath.Base(item.stored)); err != nil {
+		return err
 	}
 	store, writable, err := openItem(item.stored)
 	if err != nil || store == nil {
@@ -110,6 +116,9 @@ func (l *loginSync) shareItem(ctx context.Context, item *sharedItem, replaced bo
 	held := item.held(data, l.agreed)
 	if item.adopts(held, value, replaced) {
 		if document, err = item.with(document, held); err != nil {
+			return err
+		}
+		if err = givenUp(ctx, "writing "+filepath.Base(item.native)); err != nil {
 			return err
 		}
 		if err = writeLogin(item.native, document); err != nil {
@@ -160,6 +169,9 @@ func (i *sharedItem) signedOut(ctx context.Context, store storeFile, stored bool
 	}
 	if replaced && i.value(document) != nil {
 		without, failed := i.with(document, nil)
+		if failed == nil {
+			failed = givenUp(ctx, "writing "+filepath.Base(i.native))
+		}
 		if failed == nil {
 			failed = writeLogin(i.native, without)
 		}
