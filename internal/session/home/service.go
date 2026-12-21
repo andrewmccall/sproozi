@@ -418,11 +418,10 @@ func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID,
 		HarnessArgs: slices.Clone(harnessArgs), Login: login,
 		RemoteName: remoteName, Deadline: until, Allowances: maps.Clone(s.config.Allowances)}
 	return s.createExecution(ctx, first, "", func() ([]byte, error) {
-		limit := s.config.Local.MaxCheckpointBytes
-		data, err := checkpoint.CaptureLocal(ctx, path, includeIgnored, limit)
+		data, err := checkpoint.CaptureLocal(ctx, path, includeIgnored, startRoom(local), local.MaxCheckpointBytes)
 		if err != nil && ctx.Err() == nil {
 			// Nothing is recorded yet, so repeating the request cannot help.
-			return nil, rejectedError(workspaceProblem(path, err, limit))
+			return nil, rejectedError(workspaceProblem(path, err, local))
 		}
 		return data, err
 	})
@@ -439,15 +438,25 @@ func repositoryAbove(path string) string {
 }
 
 // WorkspaceProblem explains why a workspace at path cannot be captured and
-// what would let it, as a local run does. A byte limit other than
-// local.maxCheckpointBytes needs its own explanation of workspace.ErrByteLimit.
-func WorkspaceProblem(path string, err error, limit int64) string {
-	return workspaceProblem(path, err, limit)
+// what would let it, as a local run does. Its sizes are explained by the caller:
+// they are bounded by another machine's settings.
+func WorkspaceProblem(path string, err error) string {
+	return workspaceProblem(path, err, runtimedocker.PlacementConfig{})
+}
+
+// startRoom is what a run's starting workspace may hold: the volume it is restored to,
+// or, for a placement that names none, its file bound.
+func startRoom(local runtimedocker.PlacementConfig) int64 {
+	if local.VolumeBytes > 0 {
+		return local.VolumeBytes
+	}
+	return local.MaxCheckpointBytes
 }
 
 // workspaceProblem explains why start cannot capture a workspace and what
-// would let it.
-func workspaceProblem(path string, err error, limit int64) string {
+// would let it. Its sizes are bounded as a save's are: what it holds by
+// local.volumeBytes, its packed file by local.maxCheckpointBytes.
+func workspaceProblem(path string, err error, local runtimedocker.PlacementConfig) string {
 	if _, statErr := os.Lstat(path); os.IsNotExist(statErr) {
 		return fmt.Sprintf("workspace: %s does not exist; run it on the top-level directory of a Git repository", path)
 	}
@@ -460,10 +469,19 @@ func workspaceProblem(path string, err error, limit int64) string {
 			"(linked worktrees and submodules are unsupported)", err, path)
 	case errors.Is(err, workspace.ErrUnbornRepository):
 		return fmt.Sprintf("%v; make a first commit in %s, then run again", err, path)
+	case errors.Is(err, workspace.ErrByteLimit) && local.VolumeBytes > 0 && local.VolumeBytes < maxVolume:
+		return fmt.Sprintf("%v; local.volumeBytes is %.1f MiB: while no session runs, raise it in home's config.json, "+
+			"up to 4 GiB, then run sproozi service stop and sproozi service start", err, float64(local.VolumeBytes)/(1<<20))
 	case errors.Is(err, workspace.ErrByteLimit):
-		return fmt.Sprintf("%v; local.maxCheckpointBytes is %.1f MiB: raise it in home's config.json, up to %d MiB, "+
-			"keeping local.retainedBytes at least twice it, then restart the service", err, float64(limit)/(1<<20),
-			MaxCheckpointBytes>>20)
+		return fmt.Sprintf("%v; that is more than a session's workspace can hold: leave large files out of the "+
+			"repository, or out of --include-ignored", err)
+	case errors.Is(err, checkpoint.ErrPackedTooLarge) && local.MaxCheckpointBytes < MaxCheckpointBytes:
+		return fmt.Sprintf("the workspace packs to more than a saved session's file may be; local.maxCheckpointBytes "+
+			"is %.1f MiB: raise it in home's config.json, up to %d MiB, keeping local.retainedBytes at least twice "+
+			"it, then restart the service", float64(local.MaxCheckpointBytes)/(1<<20), MaxCheckpointBytes>>20)
+	case errors.Is(err, checkpoint.ErrPackedTooLarge):
+		return fmt.Sprintf("the workspace packs to more than %d MiB, the most a saved session's file can be: leave "+
+			"large files that don't compress, such as archives or builds, out of the repository", MaxCheckpointBytes>>20)
 	}
 	return err.Error()
 }

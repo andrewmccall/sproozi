@@ -325,7 +325,7 @@ func testWorkspace(t *testing.T) (string, []byte, string) {
 		template.repo = filepath.Join(root, "repository")
 		createWorkspace(t, template.repo)
 		template.data, template.digest = testArtifact(t, template.repo)
-		captured, err := checkpoint.CaptureLocal(t.Context(), template.repo, nil, testLimit)
+		captured, err := checkpoint.CaptureLocal(t.Context(), template.repo, nil, testLimit, testLimit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -884,15 +884,20 @@ func TestStartRejectsWorkspaceProblemsWithRepair(t *testing.T) {
 		"missing": {filepath.Join(plain, "missing"), testLimit, "does not exist; run it on the top-level"},
 		"subdirectory": {filepath.Join(repo, "sub"), testLimit, "is inside the repository at " + repo +
 			"; try: sproozi run " + repo},
-		"not git":   {plain, testLimit, "must be the top-level directory of a Git repository"},
-		"too large": {repo, 100, "local.maxCheckpointBytes is 0.0 MiB: raise it"},
+		"not git":           {plain, testLimit, "must be the top-level directory of a Git repository"},
+		"too large":         {repo, 100, "local.maxCheckpointBytes is 0.0 MiB: raise it"},
+		"too large to hold": {repo, 1, "local.volumeBytes is 0.0 MiB: while no session runs, raise it"},
 	} {
 		if name == "subdirectory" {
 			if err := os.MkdirAll(tc.path, 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}
-		s.config.Local.MaxCheckpointBytes = tc.limit
+		// What a workspace holds is bounded by the volume, its packed file by the limit.
+		s.stacks[0].config.MaxCheckpointBytes, s.stacks[0].config.VolumeBytes = tc.limit, 64<<20
+		if name == "too large to hold" {
+			s.stacks[0].config.MaxCheckpointBytes, s.stacks[0].config.VolumeBytes = testLimit, tc.limit
+		}
 		id := uuid.NewString()
 		_, err := s.Start(t.Context(), id, uuid.NewString(), tc.path, "", nil, nil)
 		if !errors.Is(err, ErrRejected) || !strings.Contains(err.Error(), tc.want) {

@@ -41,7 +41,7 @@ func initialWorkspace(t *testing.T, data []byte) []byte {
 		if err != nil {
 			return nil, err
 		}
-		return checkpoint.CaptureLocal(t.Context(), repo, nil, fixtureMax)
+		return checkpoint.CaptureLocal(t.Context(), repo, nil, fixtureMax, fixtureMax)
 	})
 	found, _ := initialWorkspaces.LoadOrStore(sha256.Sum256(data), build)
 	artifact, err := found.(func() ([]byte, error))()

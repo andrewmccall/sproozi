@@ -718,7 +718,7 @@ func freshWorkspace(t *testing.T) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := checkpoint.CaptureLocal(t.Context(), repo, nil, 1<<20)
+	data, err := checkpoint.CaptureLocal(t.Context(), repo, nil, 1<<20, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}

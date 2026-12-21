@@ -266,7 +266,7 @@ func fitPacked(room, packed int64, pass func(room int64) (used, size int64, err 
 		}
 	}
 	return 0, 0, RefuseState(fmt.Errorf("%w: even the least that a save keeps takes more than the %s its file may "+
-		"hold (maxCheckpointBytes)", errPackedTooLarge, mebibytes(packed)))
+		"hold (maxCheckpointBytes)", ErrPackedTooLarge, mebibytes(packed)))
 }
 
 // minFitStep is the least room that fitPacked tells apart.
@@ -292,8 +292,8 @@ func (s Selection) write(ctx context.Context, w io.Writer, c Contents, room int6
 	return summary, err
 }
 
-// errPackedTooLarge is a save whose file would pass its bound.
-var errPackedTooLarge = fmt.Errorf("checkpoint: the saved file is larger than its limit: %w", harness.ErrStateTooLarge)
+// ErrPackedTooLarge is a save whose file would pass its bound, maxCheckpointBytes.
+var ErrPackedTooLarge = fmt.Errorf("checkpoint: the saved file is larger than its limit: %w", harness.ErrStateTooLarge)
 
 // boundedWriter counts what it writes to to, if any, and fails before it writes more than left.
 type boundedWriter struct {
@@ -304,7 +304,7 @@ type boundedWriter struct {
 
 func (b *boundedWriter) Write(data []byte) (int, error) {
 	if int64(len(data)) > b.left {
-		return 0, fmt.Errorf("%w: it passes its bound", errPackedTooLarge)
+		return 0, fmt.Errorf("%w: it passes its bound", ErrPackedTooLarge)
 	}
 	n := len(data)
 	var err error
@@ -386,14 +386,19 @@ func refuseSize(err error) error {
 }
 
 // CaptureLocal saves a person's own Git workspace, which a first visit starts from.
-// Nothing in it may be left out.
-func CaptureLocal(ctx context.Context, root string, selectedIgnored []string, maxBytes int64) ([]byte, error) {
-	files, err := workspace.PrepareLocal(ctx, root, selectedIgnored, maxBytes)
+// Nothing in it may be left out. As for any save, what it holds is bounded by room,
+// and its file by packed (ErrPackedTooLarge).
+func CaptureLocal(ctx context.Context, root string, selectedIgnored []string, room, packed int64) ([]byte, error) {
+	files, err := workspace.PrepareLocal(ctx, root, selectedIgnored, room)
 	if err != nil {
 		return nil, err
 	}
 	defer files.Close()
-	return OfWorkspace(ctx, files, maxBytes)
+	var out bytes.Buffer
+	if _, err = Write(ctx, &boundedWriter{to: &out, left: packed}, Contents{Workspace: files}, room); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
 // OfWorkspace is the saved session of a workspace that no agent has worked in yet.

@@ -829,7 +829,7 @@ func TestInteractiveUploadIsValidatedLikeAMovedCheckpoint(t *testing.T) {
 	t.Parallel()
 	c, p := fixture(t)
 	o := openOwner(t, c)
-	upload, err := checkpoint.CaptureLocal(t.Context(), c.Repositories[repositorySproozi].Snapshot, nil, testLimit)
+	upload, err := checkpoint.CaptureLocal(t.Context(), c.Repositories[repositorySproozi].Snapshot, nil, testLimit, testLimit)
 	if err != nil {
 		t.Fatal(err)
 	}

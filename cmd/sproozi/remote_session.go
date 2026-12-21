@@ -86,18 +86,23 @@ func captureUpload(ctx context.Context, path string, includeIgnored []string, li
 		return nil, errors.New("the cluster executor did not report its checkpoint limit, so nothing " +
 			"was uploaded; update the executor, or leave out PATH to start from the approved repository")
 	}
-	data, err := checkpoint.CaptureLocal(ctx, path, includeIgnored, limit)
+	// What an upload holds is bounded by the cluster's workspace, which refuses one
+	// larger than it, and its file by the executor's maxCheckpointBytes.
+	data, err := checkpoint.CaptureLocal(ctx, path, includeIgnored, checkpoint.MaxRoom, limit)
 	switch {
 	case err == nil:
 		return data, nil
 	case ctx.Err() != nil:
 		return nil, err
+	case errors.Is(err, checkpoint.ErrPackedTooLarge):
+		return nil, fmt.Errorf("the workspace packs to more than the %.1f MiB the cluster accepts (its "+
+			"maxCheckpointBytes): ask its administrator to raise it, or leave out PATH to start from the "+
+			"approved repository", float64(limit)/(1<<20))
 	case errors.Is(err, workspace.ErrByteLimit):
-		return nil, fmt.Errorf("%w; the cluster accepts uploads of at most %.1f MiB (its maxCheckpointBytes): "+
-			"ask its administrator to raise it, or leave out PATH to start from the approved repository", err,
-			float64(limit)/(1<<20))
+		return nil, fmt.Errorf("%w; that is more than any session's workspace can hold: leave large files out "+
+			"of the repository, or leave out PATH to start from the approved repository", err)
 	}
-	return nil, errors.New(home.WorkspaceProblem(path, err, limit))
+	return nil, errors.New(home.WorkspaceProblem(path, err))
 }
 
 // startedRemote reports a session the cluster started or resumed and, unless

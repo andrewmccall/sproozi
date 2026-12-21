@@ -74,7 +74,7 @@ func retainedInput(t *testing.T) []byte {
 		if retained.tree, retained.err = treeFiles(template.repo); retained.err != nil {
 			return
 		}
-		retained.input, retained.err = checkpoint.CaptureLocal(context.Background(), template.repo, nil, testLimit)
+		retained.input, retained.err = checkpoint.CaptureLocal(context.Background(), template.repo, nil, testLimit, testLimit)
 		retained.sum = sha256.Sum256(retained.input)
 	})
 	if retained.err != nil {

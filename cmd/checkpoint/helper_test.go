@@ -56,7 +56,7 @@ func workspaceArtifact(t *testing.T) []byte {
 			t.Fatalf("git %v: %v: %s", args, err, out)
 		}
 	}
-	data, err := checkpoint.CaptureLocal(t.Context(), root, nil, testLimit)
+	data, err := checkpoint.CaptureLocal(t.Context(), root, nil, testLimit, testLimit)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -388,7 +388,7 @@ has the details.
 | `Not logged in · Please run /login` in Claude Code | Type `/login` in the session; see [The agent's own sign-in](#the-agents-own-sign-in). |
 | `the harness sent no provider credential; sign the harness in to its model provider` | The agent has no sign-in yet. Sign in inside the session. |
 | `workspace: the repository has no commits` | Make a first commit, then `sproozi run` again. |
-| `workspace: byte limit exceeded` | The repository's history is larger than one checkpoint. The message gives the size and how to raise `local.maxCheckpointBytes`, up to 64 MiB. |
+| `workspace: byte limit exceeded` or `the workspace packs to more than ...` | The repository is bounded as a save is: what it holds by `local.volumeBytes`, its packed file by `local.maxCheckpointBytes`. The message names whichever it passed and how to raise it, or, at its highest value, what to leave out. |
 | `the Sproozi service is not running, so this machine's sessions can't be listed` | Run `sproozi service start`, or any session command. |
 | `doctor` shows `restart pending` | You added an agent or key while sessions ran. Stop them, then `sproozi service stop` and `sproozi service start`. |
 | `setup at … is incomplete` | `init` stopped part-way, for example with no terminal to ask for the key. Run `sproozi init` again. |
