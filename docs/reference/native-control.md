@@ -273,7 +273,9 @@ the first 20 by path, each path cut to 200 bytes; `stop`, `status` and
 `resume` print them
 ([session commands](session-commands.md#stopping-removing-and-recovering)). A
 file or directory the capture can't read is left out and named too; one its own
-user closed to themselves is opened and saved. When Git's history can't be saved,
+user closed to themselves is opened and saved. Such a directory's mode is not
+kept: a resume gives it 700, and it is named under "Left out" with the mode it
+had. When Git's history can't be saved,
 `.git` is the first entry listed. Names are saved as bytes, so a name that isn't
 UTF-8 comes back unchanged on Linux; where the restoring disk can't hold it, as on
 macOS, its invalid bytes are written as `%XX`. A name that differs only in case
