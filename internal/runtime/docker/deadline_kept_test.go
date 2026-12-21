@@ -271,8 +271,8 @@ func (v deadlineVisit) helper(t *testing.T) *fakeContainer {
 
 // The helper has ended by the time the service stops the visit: as the service
 // was down for the whole of session.SaveGrace, or a v0.3.2 service made the
-// helper to end at the deadline itself. The agent had ended too, so no container
-// held the volume, which is memory: the stop finishes, says work is lost and
+// helper to end at the deadline itself. The agent and the holder had ended too, so
+// no container held the volume, which is memory: the stop finishes, says work is lost and
 // leaves what the visit started from, whatever the harness.
 func TestAVisitWhoseHelperEndedUnsavedEndsHonestly(t *testing.T) {
 	t.Parallel()
@@ -288,6 +288,8 @@ func TestAVisitWhoseHelperEndedUnsavedEndsHonestly(t *testing.T) {
 					} else {
 						v.p.now = func() time.Time { return v.l.Deadline.Add(session.SaveGrace) }
 					}
+					// Its holder ended at the same time, or a v0.3.2 service started none.
+					endHolders(v.f)
 					stopped := v.stop(t)
 					if !stopped.Exit.Failed() || stopped.Exit.Output != (*session.Exit)(nil).Unsaved().Output ||
 						stopped.CheckpointDigest != "" || len(v.s.Operations) != 0 {

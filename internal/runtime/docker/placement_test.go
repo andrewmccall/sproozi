@@ -832,7 +832,7 @@ func TestPlacementDurablePrepareActivateStop(t *testing.T) {
 		t.Fatal("preparation activated gateway")
 	}
 	again, err := p.Prepare(context.Background(), l, data)
-	if err != nil || again != inc || f.next != 3 {
+	if err != nil || again != inc || f.next != 4 {
 		t.Fatalf("prepare replay: %+v %v", again, err)
 	}
 	changed := l
@@ -851,7 +851,7 @@ func TestPlacementDurablePrepareActivateStop(t *testing.T) {
 	if err = p.Activate(context.Background(), l, inc); err != nil {
 		t.Fatal(err)
 	}
-	if f.next != 3 || !a.active {
+	if f.next != 4 || !a.active {
 		t.Fatal("activation replay created replacement")
 	}
 	stopped, err := p.Stop(context.Background(), l, inc)

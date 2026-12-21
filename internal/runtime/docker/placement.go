@@ -376,6 +376,12 @@ func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data [
 	if err := p.resource(ctx, r, roleAgent, &r.Agent); err != nil {
 		return err
 	}
+	// From the start: the volume is memory, and a helper that ends while nothing else
+	// holds it, as when the agent ends at its deadline before any stop began, would
+	// take the work with it.
+	if err := p.resource(ctx, r, roleHolder, &r.Holder); err != nil {
+		return err
+	}
 	inc, err := p.incarnation(*r)
 	if err != nil {
 		return err
@@ -1355,10 +1361,10 @@ func (p *Placement) helperBeforeFence(ctx context.Context, r *placementRecord) e
 	return err
 }
 
-// holdBeforeFence starts a container that holds the volume, read-only, before the
-// agent is stopped: the volume is memory, so once the agent has stopped, a helper that
-// ends while it saves would otherwise take the work with it. A holder that an earlier
-// stop left is found by its name and used again. An earlier release's image has no
+// holdBeforeFence has a container hold the volume, read-only, before the agent is
+// stopped: the volume is memory, so once the agent has stopped, a helper that ends
+// while it saves would otherwise take the work with it. The visit's own holder, started
+// with it, or one that an earlier stop left, is found by its name and used again. An earlier release's image has no
 // holder, whose container then ends at once, and the stop goes on as before.
 func (p *Placement) holdBeforeFence(ctx context.Context, r *placementRecord) error {
 	if r.ActualStopped || r.Kept != 0 || r.CheckpointDigest != "" || r.Volume == nil {
@@ -1367,6 +1373,22 @@ func (p *Placement) holdBeforeFence(ctx context.Context, r *placementRecord) err
 	// A volume that is gone has nothing to hold, and the stop says so later.
 	if present, err := p.engine.hasVolume(ctx, *r.Volume); err != nil || !present {
 		return err
+	}
+	if r.Holder != nil {
+		// One that ended, or was removed, is replaced: a container never starts again.
+		holder, err := p.observe(ctx, *r, *r.Holder)
+		switch {
+		case err != nil:
+			if gone, goneErr := p.removed(ctx, *r, *r.Holder); goneErr != nil || !gone {
+				return errors.Join(err, goneErr)
+			}
+			r.Holder = nil
+		case !holder.Running:
+			if err = p.engine.removeManaged(ctx, *r.Holder, p.spec(*r, roleHolder).Name); err != nil {
+				return err
+			}
+			r.Holder = nil
+		}
 	}
 	return p.resource(ctx, r, roleHolder, &r.Holder)
 }

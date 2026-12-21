@@ -408,7 +408,7 @@ func TestCoordinatorRecoversExactDockerActivationAfterLostReply(t *testing.T) {
 	}
 	move := pending.Operations[len(pending.Operations)-1]
 	want := *move.Incarnation
-	if !f.containers[want.ResourceUID].State.Running || f.next != 3 {
+	if !f.containers[want.ResourceUID].State.Running || f.next != 4 {
 		t.Fatal("native activation did not occur on the original incarnation")
 	}
 	if err = c.Close(); err != nil {
@@ -431,13 +431,13 @@ func TestCoordinatorRecoversExactDockerActivationAfterLostReply(t *testing.T) {
 	if _, err = c.Recover(ctx, launch.ExecutionID); err == nil {
 		t.Fatal("recovery bypassed fresh authority admission")
 	}
-	if f.next != 3 {
+	if f.next != 4 {
 		t.Fatal("failed recovery created a replacement")
 	}
 	a.activateErr = nil
 	recovered, err := c.Recover(ctx, launch.ExecutionID)
 	if err != nil || recovered.Active == nil || recovered.Active.Incarnation != want ||
-		recovered.Phase != session.PhaseActive || recovered.PendingOperation != "" || f.next != 3 {
+		recovered.Phase != session.PhaseActive || recovered.PendingOperation != "" || f.next != 4 {
 		t.Fatalf("same-incarnation recovery: record=%+v error=%v", recovered, err)
 	}
 	if recovered.Active.Launch.AllocationID != move.Launch.AllocationID {
