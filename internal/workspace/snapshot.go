@@ -288,16 +288,21 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 		return nil, fmt.Errorf("%w: it takes %s of %s", ErrByteLimit, mebibytes(needs), mebibytes(maxBytes))
 	}
 	if take.Packed {
-		// Less room than the volume is the saved file's bound, whatever left it out.
-		for i, o := range s.omitted.Listed {
-			if size, ok := strings.CutPrefix(o.Reason, reasonTooLarge); ok {
-				s.omitted.Listed[i].Reason = reasonPacked + size
-			} else if o.Reason == reasonHistory+reasonNoRoom {
-				s.omitted.Listed[i].Reason = reasonHistory + reasonPacked
-			}
-		}
+		s.namePacked()
 	}
 	return s, nil
+}
+
+// namePacked names the saved file's bound for what this snapshot leaves out for
+// room: less room than the volume is that bound's, whatever left it out.
+func (s *Snapshot) namePacked() {
+	for i, o := range s.omitted.Listed {
+		if size, ok := strings.CutPrefix(o.Reason, reasonTooLarge); ok {
+			s.omitted.Listed[i].Reason = reasonPacked + size
+		} else if o.Reason == reasonHistory+reasonNoRoom {
+			s.omitted.Listed[i].Reason = reasonHistory + reasonPacked
+		}
+	}
 }
 
 // nameDirectories names those the agent closed, which can't be listed, and those that
