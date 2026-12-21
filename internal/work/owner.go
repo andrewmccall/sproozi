@@ -686,8 +686,15 @@ func (c Config) validateLimits() error {
 	return nil
 }
 
+// maxWorkCheckpoint is the highest maxCheckpointBytes of an executor that runs remote work.
+const maxWorkCheckpoint = 64 << 20
+
 func (c Config) validate() error {
-	if !filepath.IsAbs(c.Directory) || c.Principal == "" || !harness.RemoteExecutorKind(c.Harness) || c.Placement == "" || len(c.InstructionDigest) != 64 || c.MaxDuration < 0 || c.MaxCheckpointBytes <= 0 || c.MaxCheckpointBytes > 64<<20 || c.Coordinator == nil || c.Profiles == nil || len(c.Repositories)+len(c.Projects) == 0 || len(c.Allowances) == 0 {
+	if c.MaxCheckpointBytes > maxWorkCheckpoint {
+		return fmt.Errorf("work: maxCheckpointBytes is %.1f MiB, but an executor with repositories or projects "+
+			"takes at most %d MiB", float64(c.MaxCheckpointBytes)/(1<<20), maxWorkCheckpoint>>20)
+	}
+	if !filepath.IsAbs(c.Directory) || c.Principal == "" || !harness.RemoteExecutorKind(c.Harness) || c.Placement == "" || len(c.InstructionDigest) != 64 || c.MaxDuration < 0 || c.MaxCheckpointBytes <= 0 || c.Coordinator == nil || c.Profiles == nil || len(c.Repositories)+len(c.Projects) == 0 || len(c.Allowances) == 0 {
 		return errors.New("work: fixed owner configuration required")
 	}
 	if err := c.validateLimits(); err != nil {
