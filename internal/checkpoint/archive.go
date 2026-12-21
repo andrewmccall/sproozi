@@ -175,8 +175,9 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 		s.Bytes, s.Room = s.Bytes+f.size, s.Room+f.size
 	}
 	if s.ThreadID != "" {
-		if i := slices.IndexFunc(files, func(f chatFile) bool { return f.chat == s.ThreadID }); i < 0 || c.unreadable {
-			s.Open = Open{Unopened: unopened(s.ThreadID, files, left)}
+		// A chat opens only with its transcript, not with the files beside it.
+		if i := slices.IndexFunc(files, func(f chatFile) bool { return f.chat == s.ThreadID && f.row() }); i < 0 || c.unreadable {
+			s.Open = Open{Unopened: unopened(s.ThreadID, files, left, c.unreadable)}
 			name(s.Unopened)
 		}
 	}
@@ -525,13 +526,13 @@ func (r *Reader) eachChat(write func(name string, written time.Time, body io.Rea
 			return invalid("unexpected entry %q", harness.Printable(h.Name, 200))
 		}
 		chat, _, _ := r.chats.Chat(name)
-		opens = opens || chat == r.Summary.ThreadID
+		opens = opens || chat == r.Summary.ThreadID && chatFile{path: name}.row()
 		if err = write(name, h.ModTime, body); err != nil {
 			return err
 		}
 	}
 	if !opens {
-		return invalid("it lacks the conversation to open")
+		return invalid("it lacks the transcript of the chat to open")
 	}
 	if r.left != 0 {
 		return invalid("it holds less than it says")

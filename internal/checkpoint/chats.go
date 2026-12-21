@@ -75,19 +75,24 @@ func (l *LeftOut) Names(file string) bool {
 	return l != nil && slices.ContainsFunc(l.Listed, func(f LeftOutFile) bool { return f.Path == file })
 }
 
-// unopened describes the conversation thread, which was open and can't be opened.
-func unopened(thread string, files []chatFile, left *LeftOut) *LeftOutFile {
+// unopened describes the chat thread, which was open and can't be opened: its
+// transcript left out, gone, or kept but unreadable, as when it could not be read.
+func unopened(thread string, files []chatFile, left *LeftOut, unreadable bool) *LeftOutFile {
 	for _, f := range left.Listed {
-		if f.Chat == thread {
+		if f.Chat == thread && (chatFile{path: f.Path}).row() {
 			return &f
 		}
 	}
 	kept := LeftOutFile{Chat: thread, Reason: leftGone}
+	damaged := leftDamaged
+	if unreadable {
+		damaged = leftUnreadable
+	}
 	var newest time.Time
 	for _, f := range files {
 		if f.chat == thread && f.row() && !f.written.Before(newest) {
 			newest = f.written
-			kept.Path, kept.Bytes, kept.Reason = harness.Printable(f.path, maxPath), f.size, leftDamaged
+			kept.Path, kept.Bytes, kept.Reason = harness.Printable(f.path, maxPath), f.size, damaged
 		}
 	}
 	return &kept
