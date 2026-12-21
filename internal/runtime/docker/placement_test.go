@@ -669,8 +669,8 @@ func buildFixtureArtifact(t *testing.T, thread string) []byte {
 	return paddedArtifact(t, thread, 0, 1<<20)
 }
 
-// paddedArtifact is buildFixtureArtifact's session with about padding more bytes of
-// chat, saved with room.
+// paddedArtifact is buildFixtureArtifact's session with a working file of padding
+// bytes beside it, saved with room.
 func paddedArtifact(t *testing.T, thread string, padding int, room int64) []byte {
 	t.Helper()
 	root := testutil.PrivateDir(t)
@@ -703,16 +703,15 @@ func paddedArtifact(t *testing.T, thread string, padding int, room int64) []byte
 	dev, _ := json.Marshal(map[string]any{typeField: "response_item", "payload": map[string]any{typeField: "message", "role": "developer", "content": []map[string]string{{typeField: "input_text", "text": "An app's own instructions."}}}})
 	journal := string(meta) + "\n" + string(dev) + `\n`
 	journal = strings.TrimSuffix(journal, `\n`) + "\n" + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-one"}}` + "\n"
-	var padded strings.Builder
-	line := `{"type":"event_msg","payload":{"type":"agent_message","message":"` + strings.Repeat("padding ", 124) + `"}}` + "\n"
-	padded.Grow(len(journal) + padding + len(line))
-	padded.WriteString(journal)
-	for written := 0; written < padding; written += 1 << 10 {
-		padded.WriteString(line)
-	}
-	journal = padded.String() + `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-one"}}` + "\n"
+	journal += `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-one"}}` + "\n"
 	if err := testutil.WriteFile(filepath.Join(dir, "rollout-2026-10-11T12-00-00-"+thread+".jsonl"), []byte(journal), 0600); err != nil {
 		t.Fatal(err)
+	}
+	// Zeros, which pack to almost nothing: the save is large only once restored.
+	if padding > 0 {
+		if err := testutil.WriteFile(filepath.Join(repo, "padding"), make([]byte, padding), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	data, _, err := savedsession.Capture(context.Background(), harness.NativeCodex, home, repo, thread, nil, room)
 	if err != nil {
@@ -734,7 +733,6 @@ func freshWorkspace(t *testing.T) []byte {
 	}
 	return data
 }
-
 // fixtureLaunch is a visit whose deadline is an hour away: tests set the placement's
 // clock from it, but a helper's tries are timed by the real one, which a slow run must
 // not see run out.
