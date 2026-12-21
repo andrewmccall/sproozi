@@ -94,7 +94,7 @@ guard.
    `ValidateContinuity(maxBytes)`. `CodexState`, `ClaudeState` and
    `CopilotState` implement it. `ValidateContinuity` checks what only that
    kind's continuation needs, and has nothing to check for Claude Code and
-   Copilot. Corrected 2026-12-20: a saved session holds each chat's files as
+   Copilot. Corrected 2026-12-20: a checkpoint holds each chat's files as
    they are on disk (ADR 0103), so `Chats` in the registry entry says which
    files those are, and no code per harness encodes or restores a
    conversation. The state is read only to say how the open chat ended and, for
@@ -159,7 +159,7 @@ The eight fall-throughs are each closed or named:
 | 5 | `ModelFlag` is a required fact | `TestManagedKindsSupplyEveryFact` |
 | 6 | `ConfigOverride` or an exemption with a reason | `TestManagedKindsSupplyEveryFact` |
 | 7 | every adapter function is required unless named optional | `TestEveryAdapterSetsEveryRequiredFunction` |
-| 8 | `Chats` is a required fact: the files that a saved session holds, which no code per harness encodes or restores (0.4.0, ADR 0103) | `TestManagedKindsSupplyEveryFact`; the capture test |
+| 8 | `Chats` is a required fact: the files that a checkpoint holds, which no code per harness encodes or restores (0.4.0, ADR 0103) | `TestManagedKindsSupplyEveryFact`; the capture test |
 
 For a new managed harness, what is missing fails here:
 

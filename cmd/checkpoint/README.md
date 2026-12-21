@@ -6,7 +6,7 @@ and restores them for the next visit. Build it into the agent image at
 the agent stopped and activation. This command never infers that the agent
 stopped from a chat file, a hook or a process exit.
 
-A saved session is a tar stream compressed with zstd (format version 3,
+A checkpoint is a tar stream compressed with zstd (format version 3,
 [ADR 0103](../../docs/adr/0103-a-saved-session-holds-every-chat.md)). Its first
 entry, `sproozi.json`, names the harness, the chat that was open, what the save
 holds and what it left out; the workspace's parts follow under `workspace/`, then
@@ -21,10 +21,10 @@ releases before 0.4.0 wrote, still restore, with their one chat.
 | `hold --deadline TIME` | The helper container's first process. It keeps its private directory, `/tmp/sproozi-checkpoint`, and its control socket, which the agent's container never mounts. The deadline ends it: the execution's for a task, and 5 minutes after it for an interactive session. |
 | `keep --deadline TIME` | A container that only holds the visit's volume, mounted read-only, with no network and no capabilities. A Docker volume is memory that only a container that mounts it keeps, so each visit starts one with its agent and keeps it until its save is recorded. |
 | `version` | Prints the format the helper saves, `3`. A helper before 0.4.0 refuses the command, which is how a placement knows it. |
-| `prepare --harness KIND --sha256 DIGEST --max-bytes N < saved` | Restores a saved session into `/workspace/session`: `workspace` and the harness's directory (`codex`, `claude` or `copilot`), with every chat at its path. `N` is the room it may fill, the session's volume. It writes a receipt, `restore.json`, first as `restoring` and then as `restored`; a repeated `prepare` of the same digest restores nothing again, and one of a `restoring` receipt restores again. |
+| `prepare --harness KIND --sha256 DIGEST --max-bytes N < saved` | Restores a checkpoint into `/workspace/session`: `workspace` and the harness's directory (`codex`, `claude` or `copilot`), with every chat at its path. `N` is the room it may fill, the session's volume. It writes a receipt, `restore.json`, first as `restoring` and then as `restored`; a repeated `prepare` of the same digest restores nothing again, and one of a `restoring` receipt restores again. |
 | `adopt --harness KIND --sha256 DIGEST [--thread ID]` | A helper that replaced one which ended takes over its acknowledged restore, which the placement names. It checks only that the pair of folders is there. A volume without the restored pair, or with something else in its place, ends with 66: the volume's work is gone. A receipt for another restore ends with 1. |
 | `check --harness KIND --home DIR --workspace DIR --max-bytes N` | Runs beside the agent and prints, as JSON, what a save of the workspace would leave out. |
-| `capture --harness KIND --home DIR --workspace DIR --max-bytes N [--max-packed M] [--thread ID] [--newest] [--proven] [--hurried] [--timeout DURATION] [--include-ignored FILE]...` | After the placement proved the agent stopped, writes the saved session to stdout. `--hurried` says the time left allows no other try that is as long. `--timeout` is the longest the try may take (4 minutes by default, 30 for the other commands that take it, at most 1 hour); a command that hangs past it by 10 seconds ends by itself, a capture with 75. |
+| `capture --harness KIND --home DIR --workspace DIR --max-bytes N [--max-packed M] [--thread ID] [--newest] [--proven] [--hurried] [--timeout DURATION] [--include-ignored FILE]...` | After the placement proved the agent stopped, writes the checkpoint to stdout. `--hurried` says the time left allows no other try that is as long. `--timeout` is the longest the try may take (4 minutes by default, 30 for the other commands that take it, at most 1 hour); a command that hangs past it by 10 seconds ends by itself, a capture with 75. |
 | `restore --harness KIND --destination DIR --max-bytes N < saved` | Restores into an absent folder owned by the caller, for inspection. It starts nothing and writes no sign-in. |
 | `finish` | Tells the helper's first process that the save is recorded, after which it ends. It proves nothing about the agent. |
 
@@ -54,7 +54,7 @@ placements import:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | The saved session is on stdout, including when it left something out. |
+| 0 | The checkpoint is on stdout, including when it left something out. |
 | 65 | The state was refused: capturing again finds the same, such as a task's chat whose last turn did not end, or a workspace whose least that a save keeps is still over its bounds. |
 | 74 | The capture could not be carried out, such as an I/O error. Repeating it may succeed. |
 | 75 | A part failed, such as Git killed for want of memory, and is noted in `/tmp/sproozi-checkpoint/notes`. Capture again: a part that failed twice is left out and named, the least loss first. |

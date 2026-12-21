@@ -15,7 +15,7 @@ on a conversation that can't be read.
 
 A session can have many chats. `/new` and `/clear` begin one, a fork begins one,
 going back in Codex begins one, and so does a chat begun from the phone. Before
-0.4.0 a saved session held one conversation: the one the person had open at the
+0.4.0 a checkpoint held one conversation: the one the person had open at the
 stop. Every other chat of the visit was lost without a word, though a person uses
 `/clear` and `/new` as an ordinary part of their work.
 
@@ -30,7 +30,7 @@ saved by v0.3.2 still resumes.
 
 ## Decision
 
-1. **The agent's chat files, as files.** A saved session is a tar stream
+1. **The agent's chat files, as files.** A checkpoint is a tar stream
    compressed with zstd (8 MiB window). Its first entry, `sproozi.json`, is format
    version 3: the agent, the chat to open, its last turn and whether that turn was
    cut, a task's final text, the totals, and what was left out with the reason.

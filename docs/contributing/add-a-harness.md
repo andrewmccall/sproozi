@@ -383,7 +383,7 @@ which runs it on a terminal. Follow the steps in order; after each, the
      and the supervisor then run it.
    - Say which files of its home hold its conversations, in
      [`internal/harness/chats.go`](../../internal/harness/chats.go), and name them
-     as `Chats` in its registry entry. A saved session holds those files and
+     as `Chats` in its registry entry. A checkpoint holds those files and
      nothing else of the home, so leave out settings, sign-ins, hooks and
      databases. Check with the stock client that it lists and continues every
      conversation from those files alone.

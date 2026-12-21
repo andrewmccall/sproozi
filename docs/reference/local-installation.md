@@ -124,7 +124,7 @@ service with `sproozi service stop` and `sproozi service start`.
 | Worker CPU, memory, processes | 1 CPU, 1 GiB, 256 |
 | Checkpoint helper | 0.5 CPU, 128 processes, and 512 MiB of memory or the volume and 256 MiB, whichever is more: a resume's files are in the volume's memory, which counts as the helper's |
 | Network anchor | 0.1 CPU, 64 MiB, 32 processes |
-| Managed workspace volume (`local.volumeBytes`) | 512 MiB, at most 4 GiB, in memory. A saved session holds at most this much, and a resume refuses one that holds more, naming the setting. The service takes a new value only while no session has containers: stop the running ones first. |
+| Managed workspace volume (`local.volumeBytes`) | 512 MiB, at most 4 GiB, in memory. A checkpoint holds at most this much, and a resume refuses one that holds more, naming the setting. The service takes a new value only while no session has containers: stop the running ones first. |
 | Maximum checkpoint (`local.maxCheckpointBytes`) | 64 MiB, the highest value home accepts; 32 MiB before 0.4.0. It bounds the saved file after compression: conversation text packs to a fraction of its size, images and Git's history hardly at all. A stop leaves out what doesn't fit and names it ([the two limits](session-commands.md#stopping-removing-and-recovering)). It bounds the packed workspace at `run` the same way, while `local.volumeBytes` bounds what that workspace holds. |
 | Retained checkpoint storage (`local.retainedBytes`) | 512 MiB; at least twice the maximum checkpoint |
 | Model | None: each harness uses its own default model unless `--model` names one |

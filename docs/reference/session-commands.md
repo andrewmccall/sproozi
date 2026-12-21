@@ -149,7 +149,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `--timeout DURATION` | Limit for `init`; default 30 minutes. |
 | `--check-provider` | Make `doctor` ask each provider to check its key (lists models only). |
 | `--leave-running` | Stop the service even while sessions run; they keep running until their deadline, or until stopped when they have none. |
-| `--anyway` | Make `stop` or `move` begin although the saved session would lack something, such as an unfinished merge or a file that can't be saved. A session in an agent image from before 0.4.0 saves only the open chat and its files; the stop says so when it ends and `--anyway` is not needed. Without the flag, the command names what would be left out and the session runs on. |
+| `--anyway` | Make `stop` or `move` begin although the checkpoint would lack something, such as an unfinished merge or a file that can't be saved. A session in an agent image from before 0.4.0 saves only the open chat and its files; the stop says so when it ends and `--anyway` is not needed. Without the flag, the command names what would be left out and the session runs on. |
 | `--yes` | Make `rm` delete without asking. |
 | `--json` | Print JSON instead of text. |
 
@@ -348,15 +348,15 @@ runs, and after the service restarts, they only name the command that continues
 the stop. Running `stop` again, with
 any operation, continues the same stop, and `recover`, `attach` and `resume`
 name `sproozi stop ID` too, so there is one way on. A session with no
-conversation yet stops within a few seconds and keeps its files; `resume` then
-starts a new conversation with them. A resumed session stopped
-without a new prompt stops at once and keeps its conversation.
+chat yet stops within a few seconds and keeps its files; `resume` then
+starts a new chat with them. A resumed session stopped
+without a new prompt stops at once and keeps its chat.
 
 A checkpoint holds the workspace and every chat, within two limits. What it holds
 is at most the session's volume: `local.volumeBytes`, 512 MiB by default, on this
 machine, and the AgentRuntime's workspace `sizeLimit` on a cluster. Its file, packed,
 is at most `maxCheckpointBytes`: `local.maxCheckpointBytes`, 64 MiB at most, on this
-machine, and the executor's own on a cluster: 256 MiB at most, or 64 MiB at most for an executor that also runs remote work. Conversation text
+machine, and the executor's own on a cluster: 256 MiB at most, or 64 MiB at most for an executor that also runs remote work. Chat text
 packs to a fraction of its size; images, PDFs and Git's history hardly pack at all.
 When a session holds more than either limit allows, the stop saves the rest and lists
 what it left out, with the limit that left it out: Git's history first, when that lets
@@ -376,26 +376,26 @@ changing, and says what for:
 | --- | --- |
 | `a Codex tool call to record its result` | A tool of the last turn may still run. Keep waiting. If nothing runs any more, `sproozi cancel ID` ends the stop and discards the session. |
 | `Codex to start its first turn` or `the current Codex turn to complete` | The turn is still under way. Wait, or press Esc in the terminal first to interrupt it. |
-| `a Codex subagent to finish its turn` or `another Codex conversation to finish its turn`, with the other conversation's title when it has one | Wait: the stop keeps the conversation you used last once the others have ended their turns. |
+| `a Codex subagent to finish its turn` or `another Codex conversation to finish its turn`, with the other chat's title when it has one | Wait: the stop keeps the chat you used last once the others have ended their turns. |
 | `Codex's session journal to settle` | Codex wrote to its files a moment ago, or a prompt was typed just before the stop. The stop goes on by itself once the files are still. |
-| `Codex, whose conversation files are damaged`, `Codex, whose conversation is larger than a stop can save` or `Codex, whose home holds more threads than a stop can check` | Run `sproozi stop ID` again: these often show only while the files settle, and the stop then finishes. If it still waits after a minute, Sproozi can't tell which conversation to keep. Copy what you need from the terminal, then `sproozi cancel ID`, which discards the session. |
+| `Codex, whose conversation files are damaged`, `Codex, whose conversation is larger than a stop can save` or `Codex, whose home holds more threads than a stop can check` | Run `sproozi stop ID` again: these often show only while the files settle, and the stop then finishes. If it still waits after a minute, Sproozi can't tell which chat to keep. Copy what you need from the terminal, then `sproozi cancel ID`, which discards the session. |
 
-A conversation that no limit saves, or whose files are damaged, doesn't hold the
-stop. The session stops and keeps its files, with the conversation as it was when
+A chat that no limit saves, or whose files are damaged, doesn't hold the
+stop. The session stops and keeps its files, with the chat as it was when
 it last started, and `stop` and `status` say `Lost`. Commands such as `/new` can't help once a stop has begun,
 because the terminal's input is paused. Before you stop, `/new` and a prompt start
-a conversation that a stop can save; the large one is then left behind.
+a chat that a stop can save; the large one is then left behind.
 
 A turn that ended without completing does not hold a stop: one that failed on a
 provider error, a rejected key or a spent allowance, one you interrupted with
 Esc, or a Codex `!` shell command. `stop` keeps the workspace and the whole
-conversation, and `resume` continues it, with a new allowance. Copilot takes a
-prompt you interrupted before any reply back out of the conversation. While
+chat, and `resume` continues it, with a new allowance. Copilot takes a
+prompt you interrupted before any reply back out of the chat. While
 the agent is still retrying a failed model call its turn is running, so `stop`
 waits: Claude Code repeats a refused call up to ten times, which takes about
 three minutes, and Copilot up to five, about one. Press Esc first to stop
 sooner. A first visit of Claude Code or Copilot whose only turns failed, or for
-Copilot were interrupted, has no conversation to keep; its files are kept.
+Copilot were interrupted, has no chat to keep; its files are kept.
 
 `cancel` ends a stop that still waits, and it discards the session.
 
@@ -404,12 +404,12 @@ Commands you type inside the agent, such as `/model`, `/compact` or a finished
 subagent of Codex or Claude Code still working. A process the agent left running in the background
 after its turn doesn't: it ends with the container.
 
-Every conversation of the session is kept, also after `/new`, `/clear`, `/fork`,
+Every chat of the session is kept, also after `/new`, `/clear`, `/fork`,
 `/branch`, `/resume`, or when a vendor's app began it. `resume` opens the one you
 prompted last, and the others are in the agent's own list (`/resume`). A turn or
-command still running in another conversation holds the stop too, and the message
-names that conversation. After you go back in Codex with Esc, `resume` opens the
-conversation as you left it. A conversation that couldn't be saved is named with
+command still running in another chat holds the stop too, and the message
+names that chat. After you go back in Codex with Esc, `resume` opens the
+chat as you left it. A chat that couldn't be saved is named with
 the reason.
 
 `stop` and `move` refuse to begin while Claude Code shows a dialog, such as the
@@ -418,7 +418,7 @@ Only you can end those, and a stop pauses your input. The session runs on as it
 was, and the message says what is open. Attach, close the dialog or answer the
 question, and try again. If you can't, `sproozi cancel ID` ends the session and
 discards its work; it and the session's deadline don't ask. A Copilot question
-you left open in another conversation with `/new` isn't refused, and still holds
+you left open in another chat with `/new` isn't refused, and still holds
 a stop. A dialog Claude Code opens after the stop began still holds it: then
 keep waiting, or cancel, which discards the session. Codex's and Copilot's menus
 don't hold a stop, and a draft you left unsent in any of them isn't sent or
@@ -457,7 +457,7 @@ recreate what the agent needs, such as cloning the repository again. With
 
 If the agent exits by itself, for example after `/exit`, `/quit` or Ctrl-D or on
 an argument it rejects, the service notices within about five seconds, stops the
-session through the same path and saves its files and conversation as they were,
+session through the same path and saves its files and chat as they were,
 with every managed harness; `resume` continues both. A nonzero exit code leaves it `failed`;
 `status` prints `Exited     code N` and the last lines the agent printed, and
 `attach` refuses with `session ID stopped because its agent exited with code
@@ -465,7 +465,7 @@ N; see "sproozi status ID", then "sproozi resume ID" to continue it or
 "sproozi rm ID" to remove it`. Code 0 leaves it `retained`. `stop` and `status` add
 one of the lines in the table below when something was cut short or
 lost, and the service logs `Discarded the captured state of stopped visit …`
-when it could not save the conversation. A capture
+when it could not save the chat. A capture
 that fails for any other reason fails the stop; `sproozi stop ID` tries
 again, and `sproozi cancel ID` ends a stop that cannot finish
 ([what a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps)).
@@ -485,7 +485,7 @@ its JSON `exit` has `"deadline": true`. The deadline is wall-clock time. If the
 computer slept past it, the service stops the agent within about five seconds
 of waking.
 
-The agent's files and conversation are saved as they were at the deadline, with
+The agent's files and chat are saved as they were at the deadline, with
 every managed harness, on this machine and on a cluster, and `resume` continues
 both ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). As with any stop, what
 doesn't fit the [two limits](#stopping-removing-and-recovering) is left out and
@@ -499,8 +499,8 @@ lost:
 
 | Line | Meaning | In JSON |
 | --- | --- | --- |
-| `Unfinished its last turn` | The agent ended in the middle of a turn, at the deadline or because it was quit. The conversation is saved up to there, without any reply text the agent had not yet written down. | `checkpointInfo.interrupted` |
-| `Lost       its conversation since the last save` | The conversation could not be read, or is too large to save. The files are saved, with the conversation as last saved. | `exit.lost` is `conversation` |
+| `Unfinished its last turn` | The agent ended in the middle of a turn, at the deadline or because it was quit. The chat is saved up to there, without any reply text the agent had not yet written down. | `checkpointInfo.interrupted` |
+| `Lost       its conversation since the last save` | The chat could not be read, or is too large to save. The files are saved, with the chat as last saved. | `exit.lost` is `conversation` |
 | `Lost       its work since the last save` | Nothing could be saved, as with a sandbox image from an earlier Sproozi. | `exit.lost` is `all` |
 
 The agent ends at the deadline, and the service on this machine, or the cluster
@@ -528,7 +528,7 @@ not left waiting
 The session is then `retained` with what it had kept. That is the checkpoint
 the move's stop saved, the checkpoint from before an interrupted resume, or,
 for a run that never started, the workspace it captured, which `resume` starts
-a new conversation from. If the destination had in fact started without the
+a new chat from. If the destination had in fact started without the
 service recording it, it is stopped forcibly, so whatever the agent did there
 by itself is not kept; no input can be lost, because nothing could attach to
 it.
@@ -696,7 +696,7 @@ from a backup.
 `rm ID` of a `damaged` session doesn't read what it kept. It stops and removes what the
 session still runs on this machine, whatever its phase was, and then deletes its
 entry, journals and checkpoints. In a terminal it first says that the commits, files
-and conversation it kept are lost, and asks. It looks at the file again before it deletes
+and chat it kept are lost, and asks. It looks at the file again before it deletes
 anything. If the file was put right or changed while `rm` waited for your answer, it
 refuses and the session stays as it is. If that happened while `rm` stopped what the
 session ran, `rm` deletes nothing either, but a session that was running has been stopped

@@ -171,6 +171,10 @@ conversation, for every managed harness and in the middle of a turn.
 ADR 0102 replaces ADR 0011's Bash-only tools for Claude Code, and ADR 0025's
 rule that a repository's `CLAUDE.md` is never loaded.
 
+ADR 0103 replaces ADR 0008's one selected conversation and its file format: a
+checkpoint holds every chat the agent wrote. It amends ADRs 0072, 0083, 0099 and
+0101 on what a save leaves out and which chat a stop keeps.
+
 | Decision | Topic |
 | --- | --- |
 | [0001](0001-mcp-capabilities-through-shared-gateway.md) | MCP access through the shared gateway. |
@@ -256,7 +260,7 @@ rule that a repository's `CLAUDE.md` is never loaded.
 | [0100](0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md) | Amends ADRs 0056 and 0060 for interactive sessions on Kubernetes. The deadline ends the agent and its gateway access; the controller then keeps the sandbox up to 5 minutes, counted from the registration's deadline, so the executor can save the work, repeating a save that fails, and ends it at once if the agent is not proven stopped within 30 seconds or can no longer be captured. The checkpoint helper shares the bound. A session whose sandbox ended unsaved ends `failed`, says so and resumes from its last checkpoint. Tasks are unchanged. |
 | [0101](0101-a-deadline-saves-the-work-as-it-was.md) | Amends ADR 0038 and ADR 0083 for an interactive session whose agent ended without a graceful stop: at its deadline, because the person quit it, or in a crash. On Docker and Kubernetes and for every managed harness, its work is saved once the agent has ended: files as they are on disk, and the open conversation with a cut last turn marked as interrupted. Docker holds the checkpoint helper for the same 5 minutes as ADR 0100. A conversation that cannot be read does not take the files with it, and `status` says what was lost. Also amends ADR 0032: a `stop` before any conversation keeps the files too. Tasks are unchanged. |
 | [0102](0102-claude-code-has-its-file-tools-subagents-and-the-repositorys-instructions.md) | Claude Code has its file and search tools, foreground subagents and the repository's `CLAUDE.md`, but nothing in the background and none of the repository's settings, hooks, skills or MCP servers. |
-| [0103](0103-a-saved-session-holds-every-chat.md) | Replaces ADR 0008's single conversation and its format: a saved session is a compressed tar stream of the workspace and every chat file the agent wrote, and a resume restores them all. Whatever does not fit the session's volume, or its file's `maxCheckpointBytes` once packed, is left out in one plan's order and named; every end saves what it can. Amends ADRs 0072, 0083, 0099 and 0101. |
+| [0103](0103-a-saved-session-holds-every-chat.md) | Replaces ADR 0008's single conversation and its format: a checkpoint is a compressed tar stream of the workspace and every chat file the agent wrote, and a resume restores them all. Whatever does not fit the session's volume, or its file's `maxCheckpointBytes` once packed, is left out in one plan's order and named; every end saves what it can. Amends ADRs 0072, 0083, 0099 and 0101. |
 
 ## Reserved numbers
 
@@ -266,8 +270,6 @@ These numbers belong to records that are not on `main` yet. Do not use them.
 | --- | --- |
 | 0055 | Release Please, proposed on an unmerged branch; superseded by ADR 0095, which chose merge commits and pull request titles over its squash merges. |
 | 0059 | Renovate proposes pin updates, proposed on an unmerged branch; superseded by ADR 0096, which starts from Renovate's recommended preset with conventional titles. |
-| 0098 | Remote control per session, on the branch `feat/sproozi-remote`. |
-| 0103 | A session keeps every chat, on the branch `feat/keep-every-chat`. |
 
 ## Removed
 
