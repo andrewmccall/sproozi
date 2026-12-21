@@ -131,12 +131,15 @@ func TestATryThatRunsOutOfTimeNotesItsPart(t *testing.T) {
 	}
 }
 
-// lateReader takes its first write only once the try's time is over.
-type lateReader struct{ until time.Time }
+// lateReader holds its first write for hold, counted from when the write comes, so that
+// the try's time runs out while it waits however long the try took to get there.
+type lateReader struct{ hold time.Duration }
 
 func (r *lateReader) Write(data []byte) (int, error) {
-	testutil.PassedDeadline(r.until)
-	r.until = time.Time{}
+	if r.hold > 0 {
+		testutil.PassedDeadline(time.Now().Add(r.hold))
+		r.hold = 0
+	}
 	return len(data), nil
 }
 
@@ -149,9 +152,10 @@ func TestASlowReaderCostsNoPart(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.Workspace, "large"), large, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The reader holds the first write for three times the try's time.
-	args := append(restoredHelper(t, s), "--timeout", "3s", "--hurried")
-	out := &lateReader{time.Now().Add(9 * time.Second)}
+	// The try's time is enough for its parts on a busy machine, and the reader holds
+	// the first write for longer than all of it: the time runs out in the reader.
+	args := append(restoredHelper(t, s), "--timeout", "10s", "--hurried")
+	out := &lateReader{hold: 15 * time.Second}
 	if err := run(args, nil, out); exitCode(args, err) != checkpoint.ExitTryAgain {
 		t.Fatalf("exit code %d: %v", exitCode(args, err), err)
 	}
