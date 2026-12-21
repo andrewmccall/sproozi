@@ -196,3 +196,32 @@ func TestAnUnreadableOpenChatIsNamedAndTheRestSaved(t *testing.T) {
 		})
 	}
 }
+
+// A link or a pipe in Codex's home, named as a rollout, is named as left out and the
+// open chat beside it is saved.
+func TestALinkedRolloutIsNamedBesideTheOpenChat(t *testing.T) {
+	for name, plant := range map[string]func(string) error{
+		"a link": func(path string) error { return os.Symlink("/etc/hosts", path) },
+		"a pipe": func(path string) error { return syscall.Mkfifo(path, 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, root := filepath.Join(testutil.PrivateDir(t), "home"), testutil.PrivateDir(t)
+			put(t, home, codexChat(chatA), `{"type":"session_meta","payload":{"id":"`+chatA+`","cli_version":"0.178.0","cwd":"`+root+
+				`","source":"cli"}}`+"\n"+`{"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}`+"\n"+
+				`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"one"}}`+"\n", chatDate)
+			put(t, root, "note.txt", "kept", chatDate)
+			planted := filepath.Join(home, filepath.FromSlash(strings.ReplaceAll(codexChat(chatB), "T10", "T11")))
+			if err := plant(planted); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			s, err := Capture(t.Context(), &out, Selection{Harness: harness.NativeCodex, Home: home, Workspace: root, Thread: chatA}, checkpointLimit)
+			if err != nil || s.ThreadID != chatA || !bytes.Contains(unpacked(t, out.Bytes()), []byte("kept")) {
+				t.Fatalf("saved %+v %+v %+v, %v", s.Open.Unopened, s.Omitted, s.LeftOut, err)
+			}
+			if s.LeftOut == nil || !s.LeftOut.Names(filepath.ToSlash(strings.TrimPrefix(planted, home+"/"))) {
+				t.Errorf("left out %+v", s.LeftOut)
+			}
+		})
+	}
+}

@@ -289,9 +289,13 @@ var ErrCodexThreads = errors.New("codex home holds more threads than can be chec
 var codexMaxRollouts = 20000
 
 // CodexRollouts lists the rollouts of a Codex home by their names, the one
-// written last first, without reading them. It leaves out any other file.
+// written last first, without reading them. It leaves out any other file, and a
+// link or special file, which it refuses only when there is nothing else.
 func CodexRollouts(home string) ([]CodexRollout, error) {
 	var rollouts []CodexRollout
+	// skipped is a link or special file, which Codex doesn't write and the helper
+	// names: it holds back only a home that shows nothing else.
+	var skipped error
 	files := 0
 	err := filepath.WalkDir(filepath.Join(home, "sessions"), func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -301,7 +305,8 @@ func CodexRollouts(home string) ([]CodexRollout, error) {
 			return refusedState(ErrCodexThreads)
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			return refusedState(fmt.Errorf("native session symlinks are unsupported"))
+			skipped = cmp.Or(skipped, refusedState(fmt.Errorf("native session symlinks are unsupported")))
+			return nil
 		}
 		relative, err := filepath.Rel(home, name)
 		if err != nil {
@@ -313,7 +318,8 @@ func CodexRollouts(home string) ([]CodexRollout, error) {
 			return nil
 		}
 		if !entry.Type().IsRegular() {
-			return refusedState(fmt.Errorf("native session is not a regular file"))
+			skipped = cmp.Or(skipped, refusedState(fmt.Errorf("native session is not a regular file")))
+			return nil
 		}
 		info, err := entry.Info()
 		if err != nil {
@@ -332,6 +338,9 @@ func CodexRollouts(home string) ([]CodexRollout, error) {
 		rollouts[i].Superseded = newest[rollout.ThreadID].after(rollout)
 	}
 	slices.SortStableFunc(rollouts, func(a, b CodexRollout) int { return b.Written.Compare(a.Written) })
+	if err == nil && len(rollouts) == 0 {
+		err = skipped
+	}
 	return rollouts, err
 }
 
