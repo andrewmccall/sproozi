@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"crypto/rand"
 	"os"
 	"path/filepath"
@@ -128,6 +129,35 @@ func TestATrackedNameIsNoPattern(t *testing.T) {
 	writeFixture(t, root, "ab", []byte("untracked\n"), 0o644)
 	got := trackedAfterLostHistory(t, root, func(p []part) []part { return p })
 	if !slices.Contains(got, "a[bc]") || slices.Contains(got, "ab") {
+		t.Fatalf("the restored index tracks %q", got)
+	}
+}
+
+// On a disk where names that differ only in case are one, a tracked file restored
+// under caseSuffix is tracked under that name, not under its twin's.
+func TestATrackedCaseTwinIsTrackedWhereItWasRestored(t *testing.T) {
+	t.Parallel()
+	probe := testutil.PrivateDir(t)
+	writeFixture(t, probe, "X", nil, 0o600)
+	if _, err := os.Lstat(filepath.Join(probe, "x")); err != nil {
+		t.Skip("names that differ in case are two on this disk")
+	}
+	root := trackedIgnoredRepo(t)
+	if err := os.Rename(filepath.Join(root, "dist"), filepath.Join(root, "xist")); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, root, "Dist", []byte("twin\n"), 0o644)
+	fixtureGit(t, root, "add", "-A", "--force")
+	fixtureGit(t, root, "rm", "--cached", "--quiet", "Dist")
+	// The twin Dist and the tracked xist/app.js, saved as dist/app.js: both can't be
+	// on this disk at once.
+	got := trackedAfterLostHistory(t, root, func(parts []part) []part {
+		for i := range parts {
+			parts[i].body = bytes.ReplaceAll(parts[i].body, []byte(`"xist/app.js"`), []byte(`"dist/app.js"`))
+		}
+		return parts
+	})
+	if !slices.Contains(got, "dist.case2/app.js") || slices.Contains(got, "dist/app.js") {
 		t.Fatalf("the restored index tracks %q", got)
 	}
 }

@@ -496,7 +496,7 @@ func TestNamesThatDifferInCaseAreBothRestored(t *testing.T) {
 	t.Parallel()
 	repo := testutil.PrivateDir(t)
 	for _, name := range []string{"README.md", "readme.md", "Readme.md", "Dir/a", "dir/A", "dir/b", "File", "file/below"} {
-		if err := (workingFile{Path: name, Mode: 0o600}).create(repo, strings.NewReader(name)); err != nil {
+		if _, err := (workingFile{Path: name, Mode: 0o600}).create(repo, strings.NewReader(name)); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}

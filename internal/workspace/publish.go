@@ -208,16 +208,23 @@ func Publish(ctx context.Context, source Source, target string, maxBytes int64) 
 	}
 	g := gitRunner{home: staging, limit: maxListing}
 	var m stored
+	var tracked []string
 	m, err = source.each(func(m stored) error {
 		_, err := g.run(ctx, repo, "init", quietFlag, "--template=", "--object-format="+m.Format)
 		return err
 	}, func(pack io.Reader) error {
 		return g.stream(ctx, repo, pack, io.Discard, "index-pack", "--stdin", "--strict", "--threads=1")
-	}, func(f workingFile, body io.Reader) error { return f.create(repo, body) })
+	}, func(f workingFile, body io.Reader) error {
+		name, err := f.create(repo, body)
+		if f.Tracked && err == nil {
+			tracked = append(tracked, name)
+		}
+		return err
+	})
 	if err != nil {
 		return Metadata{}, err
 	}
-	if err = publishGit(ctx, g, repo, m, maxBytes); err != nil {
+	if err = publishGit(ctx, g, repo, m, tracked, maxBytes); err != nil {
 		return Metadata{}, err
 	}
 	if _, err = os.Lstat(target); !os.IsNotExist(err) {
@@ -260,8 +267,8 @@ func restoreDestination(target string) (string, string, error) {
 
 // create writes f, which is the first of that path. Where names that differ only in case
 // are the same one, as on macOS and Windows, a later one goes below a directory, or is
-// a file, with caseSuffix, so that neither is lost.
-func (f workingFile) create(repo string, body io.Reader) error {
+// a file, with caseSuffix, so that neither is lost. It gives the name f has in repo.
+func (f workingFile) create(repo string, body io.Reader) (string, error) {
 	var name string
 	var file *os.File
 	var err error
@@ -285,26 +292,30 @@ func (f workingFile) create(repo string, body io.Reader) error {
 		suffix = caseSuffix + strconv.Itoa(i+1)
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	_, err = io.Copy(file, body)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
-	return os.Chmod(name, os.FileMode(f.Mode))
+	restored, err := filepath.Rel(repo, name)
+	if err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(restored), os.Chmod(name, os.FileMode(f.Mode))
 }
 
 // addTracked adds the tracked files whose content no history holds to the index, as
-// intent to add, so that Git tracks them again. One a case-insensitive disk put
-// elsewhere is not there to add. A name is no pattern.
-func addTracked(ctx context.Context, g gitRunner, repo string, files []workingFile) error {
+// intent to add, so that Git tracks them again. Each is named as it was restored, which
+// a case-insensitive disk may have changed, and is no pattern.
+func addTracked(ctx context.Context, g gitRunner, repo string, restored []string) error {
 	var names bytes.Buffer
-	for _, f := range files {
-		if _, err := os.Lstat(filepath.Join(repo, filepath.FromSlash(f.Path))); f.Tracked && err == nil {
-			names.WriteString(f.Path + "\x00")
+	for _, name := range restored {
+		if _, err := os.Lstat(filepath.Join(repo, filepath.FromSlash(name))); err == nil {
+			names.WriteString(name + "\x00")
 		}
 	}
 	if names.Len() == 0 {
@@ -316,7 +327,7 @@ func addTracked(ctx context.Context, g gitRunner, repo string, files []workingFi
 
 // publishGit checks the objects of a repository that has nothing else yet, and
 // sets its references, HEAD and index.
-func publishGit(ctx context.Context, g gitRunner, repo string, m stored, maxBytes int64) error {
+func publishGit(ctx context.Context, g gitRunner, repo string, m stored, tracked []string, maxBytes int64) error {
 	var tips, packed strings.Builder
 	tips.WriteString(m.Head + "\n" + m.Index + "\n")
 	for _, ref := range m.Refs {
@@ -354,7 +365,7 @@ func publishGit(ctx context.Context, g gitRunner, repo string, m stored, maxByte
 			return err
 		}
 	}
-	if err := addTracked(ctx, g, repo, m.Files); err != nil {
+	if err := addTracked(ctx, g, repo, tracked); err != nil {
 		return err
 	}
 	info := filepath.Join(repo, gitDir, "info")
