@@ -845,6 +845,11 @@ func (p *Placement) abort(ctx context.Context, r placementRecord, i session.Inca
 	if r.Anchor != nil {
 		_ = p.engine.Stop(ctx, *r.Anchor)
 	}
+	// The cancelled work is discarded: its holder no longer keeps the volume, also
+	// when release keeps the containers for a later try.
+	if r.Holder != nil {
+		_ = p.engine.Stop(ctx, *r.Holder)
+	}
 	_ = p.release(ctx, &r)
 	return o, err
 }

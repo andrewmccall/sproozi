@@ -79,3 +79,23 @@ func TestAVisitsHolderLastsUntilItsSave(t *testing.T) {
 		t.Errorf("%d holders left after a cancel", all)
 	}
 }
+
+// A cancel whose sealing or removal fails keeps the visit's containers for a later
+// try, but none of them runs: its holder no longer keeps the discarded work in memory.
+func TestACancelThatKeepsItsContainersLeavesNoHolderRunning(t *testing.T) {
+	t.Parallel()
+	for name, fail := range map[string]func(*fakeDocker, *fakeAuthority){
+		"sealing fails": func(_ *fakeDocker, a *fakeAuthority) { a.sealFail = true },
+		"removal fails": func(f *fakeDocker, _ *fakeAuthority) { f.failRemove = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, f, a, l, i := activeFixture(t, testutil.PrivateDir(t))
+			fail(f, a)
+			_, _ = p.Abort(t.Context(), l, i)
+			if all, running := holders(f); all == 0 || running != 0 {
+				t.Fatalf("after the cancel %d holders are kept and %d run", all, running)
+			}
+		})
+	}
+}
