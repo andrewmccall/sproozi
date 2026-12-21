@@ -339,3 +339,28 @@ func TestATryEndedByItsBoundIsTriedAgain(t *testing.T) {
 		t.Errorf("after %d tries: %v", tries, err)
 	}
 }
+
+// A save is shown as one from before the helper says which release it is: a question
+// that hangs is never shown as a wait for the agent.
+func TestASaveIsShownBeforeTheHelperSaysItsRelease(t *testing.T) {
+	t.Parallel()
+	visit, err := checkpoint.OfVisit(harness.NativeCodex, interrupted.Thread, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	toldFirst := false
+	_, _ = checkpoint.Helper{
+		Failed:   func(error) bool { return false },
+		Progress: func(text string) { told = append(told, text) },
+		Run: func(args []string, _ []byte) ([]byte, error) {
+			if args[0] == checkpoint.VersionCommand {
+				toldFirst = len(told) == 1 && strings.Contains(told[0], "the first try")
+			}
+			return nil, checkpoint.ErrCallCutShort
+		},
+	}.Capture(visit, limit)
+	if !toldFirst {
+		t.Errorf("told %q before the question", told)
+	}
+}

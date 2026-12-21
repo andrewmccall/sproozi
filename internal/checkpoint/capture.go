@@ -479,6 +479,19 @@ func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, e
 	if end := time.Now().Add(StopBudget); !s.until.Set() || s.until.Time().After(end) {
 		s.until = deadline.At(end)
 	}
+	// From the first question on, so that a person never sees a running save as a wait.
+	progress := func(try int) {
+		if h.Progress == nil {
+			return
+		}
+		left, _ := s.until.Remaining(time.Now())
+		what := "the first try"
+		if try > 1 {
+			what = fmt.Sprintf("try %d, as the one before failed", try)
+		}
+		h.Progress(fmt.Sprintf(Saving+": %s; at most %s more before it saves what it can", what, left.Round(time.Second)))
+	}
+	progress(1)
 	// Which release the helper is comes from its own answer, never from how a try ended.
 	if older, err = h.older(); err != nil || older {
 		if err == nil {
@@ -488,15 +501,8 @@ func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, e
 	}
 	killed, late := 0, 0
 	for try := 1; try <= maxTries; try++ {
-		// From the first try on, so that a person never sees a running save as a wait.
-		if h.Progress != nil {
-			left, _ := s.until.Remaining(time.Now())
-			what := "the first try"
-			if try > 1 {
-				what = fmt.Sprintf("try %d, as the one before failed", try)
-			}
-			h.Progress(fmt.Sprintf(Saving+": %s; at most %s more before it saves what it can", what,
-				left.Round(time.Second)))
+		if try > 1 {
+			progress(try)
 		}
 		data, err = h.Run(s.args(CaptureCommand, maxBytes), nil)
 		code, exited := HelperExitCode(err)
