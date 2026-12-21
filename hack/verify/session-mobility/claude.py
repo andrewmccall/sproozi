@@ -7,7 +7,6 @@ remain in owned private directories. A completed provider reply is not a native
 Stop hook or a writer fence: only production Stop supplies those observations.
 """
 import argparse
-import base64
 import contextlib
 import hashlib
 import importlib.util
@@ -455,15 +454,22 @@ class Proof(BASE.Proof):
                    "Committed artifact escapes journal or exceeds bound")
         artifact = path.read_bytes()
         BASE.check(BASE.digest(artifact) == checkpoint["metadata"]["sha256"], "Trusted checkpoint digest differs")
-        body = json.loads(artifact)
-        BASE.check(body["version"] == 2 and body["harness"] == "claude-code" and "codex" not in body,
-                   "Portable checkpoint is not exclusively the selected Claude adapter")
-        native = body["claude"]
-        BASE.check(set(native) == {"ThreadID", "Workspace", "Path", "Transcript"},
-                   "Portable native state contains configuration beyond the selected transcript")
-        BASE.check(native["ThreadID"] == record["threadId"] and checkpoint["metadata"]["harness"] == "claude-code",
-                   "Checkpoint changed selected native UUID or harness")
-        transcript = base64.b64decode(native["Transcript"], validate=True)
+        BASE.check(checkpoint["metadata"]["harness"] == "claude-code", "Checkpoint changed harness")
+        restored = self.out / ("restored-turn-%d" % count)
+        BASE.restore(self.run, self.checkpoint_binary, artifact, "claude-code", restored, self.config["local"]["VolumeBytes"])
+        actual = self.workspace(restored / "workspace")
+        BASE.check(actual == expected, "Git history, index, unfinished files or actual Bash effect changed on restore")
+        BASE.check(not (restored / "workspace/.env").exists() and not (restored / "workspace/ignored").exists(),
+                   "Unselected ignored files were transferred")
+        # Every chat is saved, and nothing else of the home: no sign-in, settings or memory.
+        portable_files = [p.relative_to(restored / "claude").as_posix()
+                          for p in (restored / "claude").rglob("*") if p.is_file()]
+        BASE.check(portable_files and all(f.startswith("projects/") and "/memory/" not in f and
+                                          not f.endswith("settings.json") for f in portable_files),
+                   "Native restore included credentials, settings or other state than chats")
+        transcripts = [restored / "claude" / f for f in portable_files if f.endswith("/" + record["threadId"] + ".jsonl")]
+        BASE.check(len(transcripts) == 1, "Checkpoint changed selected native UUID")
+        transcript = transcripts[0].read_bytes()
         events = [json.loads(line) for line in transcript.splitlines() if line]
         records = [e for e in events if e.get("type") in ("user", "assistant") and not e.get("isSidechain")]
         BASE.check(records and records[-1]["uuid"] == checkpoint["metadata"]["turnId"],
@@ -474,21 +480,10 @@ class Proof(BASE.Proof):
             BASE.check(any(block.get("type") == "text" and block.get("text") == answer
                           for e in records if e["type"] == "assistant" for block in e["message"].get("content", [])),
                        "Genuine native history lacks the prior answer")
-        restored = self.out / ("restored-turn-%d" % count)
-        self.run([str(self.checkpoint_binary.resolve()), "restore", "--destination", str(restored), "--max-bytes",
-                  str(self.config["local"]["MaxCheckpointBytes"])], "restore-final", data=artifact)
-        actual = self.workspace(restored / "workspace")
-        BASE.check(actual == expected, "Git history, index, unfinished files or actual Bash effect changed on restore")
-        BASE.check(not (restored / "workspace/.env").exists() and not (restored / "workspace/ignored").exists(),
-                   "Unselected ignored files were transferred")
-        portable_files = [p.relative_to(restored / "claude").as_posix()
-                          for p in (restored / "claude").rglob("*") if p.is_file()]
-        BASE.check(len(portable_files) == 1 and portable_files[0].endswith("/" + record["threadId"] + ".jsonl"),
-                   "Native restore included credentials, settings or unrelated session state")
         return {"sha256": BASE.digest(artifact), "bytes": len(artifact), "nativeTranscriptSHA256": BASE.digest(transcript),
                 "stoppedNativeLeaf": records[-1]["uuid"], "nativeVersion": records[-1]["version"], "gitWorkspaceMatches": True,
                 "actualBashFilePreserved": count >= 2, "ignoredFilesExcluded": True, "selectedIgnoredFilePreserved": True,
-                "portableNativeStateIsTranscriptOnly": True,
+                "portableNativeStateIsChatsOnly": True,
                 "completionEvidence": "production placement Stop hook, actual writer fence and immutable receipt; leaf is compatibility evidence"}
 
     def execute(self):
