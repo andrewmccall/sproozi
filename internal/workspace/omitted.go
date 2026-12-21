@@ -3,6 +3,7 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -108,6 +109,24 @@ func (o *Omissions) leaveOut(err error) error {
 		o.Listed = append(o.Listed, omission(r.path, r.reason))
 	}
 	return nil
+}
+
+// withoutHistory gives the reasons that counted on Git's history, which is left out
+// after all, what is true without it.
+func (o *Omissions) withoutHistory() {
+	o.Listed = slices.DeleteFunc(o.Listed, func(l Omission) bool {
+		// The history's entry says that the commits and the stash are gone with it.
+		gone := l.Reason == reasonUnfinished || l.Reason == reasonStash
+		if gone {
+			o.Count--
+		}
+		return gone
+	})
+	for i := range o.Listed {
+		if o.Listed[i].Reason == reasonLinkKept {
+			o.Listed[i].Reason = reasonLink
+		}
+	}
 }
 
 // first records an entry ahead of the others, so that it is always listed.

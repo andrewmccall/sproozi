@@ -68,3 +68,29 @@ func TestATrackedIgnoredFileOutlivesALostHistory(t *testing.T) {
 		})
 	}
 }
+
+// Once the history is left out, no reason still says that the history keeps something.
+func TestNoReasonCountsOnAHistoryLeftOut(t *testing.T) {
+	t.Parallel()
+	root := trackedIgnoredRepo(t)
+	if err := os.Symlink("a.txt", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	random := make([]byte, 3<<20)
+	_, _ = rand.Read(random)
+	writeFixture(t, root, "hist.bin", random, 0o644)
+	fixtureGit(t, root, "add", "hist.bin", "link")
+	fixtureGit(t, root, "-c", "maintenance.auto=false", "commit", "--quiet", "-m", "h")
+	if err := os.Remove(filepath.Join(root, "hist.bin")); err != nil {
+		t.Fatal(err)
+	}
+	s := prepared(t, root, Selection{Stopped: true, Spare: []int64{testLimit - 2<<20}})
+	if s.lost == "" {
+		t.Fatalf("the history was kept: %+v", s.Omitted())
+	}
+	for _, o := range s.Omitted().Listed {
+		if o.Reason == reasonLinkKept || o.Reason == reasonUnfinished {
+			t.Fatalf("%s: %q, with the history left out", o.Path, o.Reason)
+		}
+	}
+}

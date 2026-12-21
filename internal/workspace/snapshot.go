@@ -427,6 +427,7 @@ func (s *Snapshot) withoutHistory(ctx context.Context, why string, maxBytes int6
 		return err
 	}
 	s.manifest.Files, s.manifest.Exclude = files, exclude
+	s.omitted.withoutHistory()
 	return s.measurePack(ctx, maxBytes-s.Needs())
 }
 
