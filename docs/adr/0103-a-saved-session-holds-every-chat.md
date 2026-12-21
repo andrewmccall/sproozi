@@ -69,16 +69,15 @@ saved by v0.3.2 still resumes.
    order until the file fits. The file is then written from the same prepared
    workspace and must be the size counted, or the try fails and is repeated; it
    never passes the bound. `stop`, `status` and `resume` name each file left
-   out, under "Not saved", with its chat and the reason, which names
-   `maxCheckpointBytes` when the file's bound left it out; `--json` has the same.
+   out, a chat's files under "Not saved" and the workspace's under "Left out", with
+   the reason, which names `maxCheckpointBytes` when the file's bound left it out; `--json` has the same.
    On Docker a resume refuses, before it makes anything, a save that holds more
    than the volume; on Kubernetes the executor refuses it once the Pod exists,
    before the helper restores anything, naming both sizes and
-   `ephemeralWorkspace.sizeLimit`. A Docker helper has the volume and 256 MiB of memory, as a restore's
-   files in the volume's memory count as the helper's (the
-   [local installation reference](../reference/local-installation.md) and the
-   [cluster executor reference](../reference/cluster-executors.md) give the
-   values).
+   `ephemeralWorkspace.sizeLimit`. A Docker helper has 512 MiB of memory or the volume and 256 MiB,
+   whichever is more, as a restore's files in the volume's memory count as the
+   helper's (the [local installation reference](../reference/local-installation.md)
+   gives the values).
 7. **Every end saves what it can.** A stop, a deadline, a quit or a crash goes
    through one capture with one time budget, retries a part that failed, and saves
    the rest; what it can't save it names (ADR 0101). A checkpoint helper killed
