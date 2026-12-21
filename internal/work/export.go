@@ -41,7 +41,11 @@ func ValidateExport(e Export, max int64) error {
 	if string(a) != string(b) {
 		return &profile.Rejection{Code: profile.CodeUnavailable}
 	}
-	meta, err := checkpoint.Inspect(e.Checkpoint, max)
+	// max bounds the saved file; what it holds is checked against a volume where it is restored.
+	if int64(len(e.Checkpoint)) > max {
+		return &profile.Rejection{Code: profile.CodeUnsupported}
+	}
+	meta, err := checkpoint.Inspect(e.Checkpoint, checkpoint.MaxRoom)
 	if err != nil {
 		return &profile.Rejection{Code: profile.CodeUnsupported}
 	}
@@ -135,7 +139,7 @@ func (o *Owner) export(ctx context.Context, id, operation, digest string, claim 
 	if err != nil {
 		return Export{}, err
 	}
-	info, err := checkpoint.Inspect(data, o.config.MaxCheckpointBytes)
+	info, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		return Export{}, err
 	}

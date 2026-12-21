@@ -100,7 +100,7 @@ func validateStopped(l session.Launch, i session.Incarnation, s *session.Stopped
 	}
 	if len(data) > 0 {
 		// The visit may have ended in another conversation than it started.
-		meta, err := checkpoint.Inspect(data, max)
+		meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 		if err != nil || meta.Harness != l.Harness || meta.SHA256 != s.CheckpointDigest ||
 			s.ThreadID != "" && meta.ThreadID != s.ThreadID {
 			return errors.New("profile: checkpoint identity/digest mismatch")

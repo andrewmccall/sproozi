@@ -53,7 +53,7 @@ func judge(path string, err error) verdict {
 		if fmt.Sprintf("%x", sha256.Sum256(data)) != name {
 			return lost("is damaged: its content doesn't match its digest")
 		}
-		_, refused = checkpoint.Inspect(data, MaxCheckpointBytes)
+		_, refused = checkpoint.Inspect(data, checkpoint.MaxRoom)
 	case !json.Valid(data):
 		return lost("is cut short or isn't valid JSON")
 	default:

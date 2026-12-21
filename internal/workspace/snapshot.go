@@ -99,6 +99,9 @@ type Selection struct {
 	// files and the open chat.
 	Keep  int64
 	Spare []int64
+	// Packed: maxBytes is what the saved file's bound leaves, so what does not fit is
+	// left out for that.
+	Packed bool
 	// Skip names files that an earlier try could not read to the end.
 	Skip []string
 	// Beforehand only lists what is known to be left out, in a workspace that is still
@@ -140,6 +143,9 @@ type Snapshot struct {
 
 // Close removes what Prepare made.
 func (s *Snapshot) Close() {
+	if s == nil {
+		return
+	}
 	if s.closeDirectories != nil {
 		s.closeDirectories()
 	}
@@ -314,15 +320,19 @@ func (s *Snapshot) makeRoom(ctx context.Context, take Selection, maxBytes int64)
 	}
 	r.floor += s.Needs() - r.history
 	p := r.plan()
+	noRoom, tooLarge := reasonNoRoom, reasonTooLarge
+	if take.Packed {
+		noRoom, tooLarge = reasonPacked, reasonPacked
+	}
 	if r.history > 0 && !p.history {
-		if err := s.withoutHistory(ctx, reasonNoRoom, maxBytes); err != nil {
+		if err := s.withoutHistory(ctx, noRoom, maxBytes); err != nil {
 			return err
 		}
 	}
 	out := map[string]bool{}
 	for _, f := range bySize[:p.leftOut] {
 		out[f.Path] = true
-		s.omitted.first(f.Path, fmt.Sprintf("%s, %s", reasonTooLarge, mebibytes(f.Size)))
+		s.omitted.first(f.Path, fmt.Sprintf("%s, %s", tooLarge, mebibytes(f.Size)))
 	}
 	s.manifest.Files = slices.DeleteFunc(s.manifest.Files, func(f workingFile) bool { return out[f.Path] })
 	if s.lost != "" {

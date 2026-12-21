@@ -303,7 +303,7 @@ func ParseJournal(id string, data []byte) (Record, error) {
 // commitCheckpoint retains a saved session. The conversation that it opens is the
 // one its own summary names, which may be none.
 func (c *Coordinator) commitCheckpoint(execution string, data []byte, kind harness.NativeKind, digest string) (Checkpoint, error) {
-	meta, err := checkpoint.Inspect(data, c.maxCheckpoint)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		return Checkpoint{}, err
 	}
@@ -362,7 +362,7 @@ func (c *Coordinator) checkpointBytes(r Record) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	meta, err := checkpoint.Inspect(data, c.maxCheckpoint)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		return nil, err
 	}

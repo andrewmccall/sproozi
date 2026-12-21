@@ -126,6 +126,16 @@ func useSessionLogin(pod *corev1.Pod, rt *api.AgentRuntime, binding *registry.Re
 // creating, cancelled or stopped. Only then does the run's admission check the
 // runtime against the managed rules; a completed stop ends its run without a
 // Pod, whatever the runtime says now.
+// WorkspaceRoom is the size of pod's workspace volume, or 0 when it has none.
+func WorkspaceRoom(pod *corev1.Pod) int64 {
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == workspaceVolume && v.EmptyDir != nil && v.EmptyDir.SizeLimit != nil {
+			return v.EmptyDir.SizeLimit.Value()
+		}
+	}
+	return 0
+}
+
 func BuildsManagedPod(r *registry.Record) bool {
 	return r != nil && r.Phase != registry.Creating && r.Phase != registry.Cancelled && r.Phase != registry.Stopped
 }

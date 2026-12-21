@@ -766,11 +766,11 @@ func (s *Service) checkpointInfo(stopped session.Stopped) (*checkpoint.Metadata,
 			return nil, nil, err
 		}
 	}
-	meta, err := checkpoint.Inspect(data, MaxCheckpointBytes)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		return nil, nil, err
 	}
-	summary, err := checkpoint.Describe(data, MaxCheckpointBytes)
+	summary, err := checkpoint.Describe(data, checkpoint.MaxRoom)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -660,6 +660,13 @@ func fixtureArtifact(t *testing.T) []byte {
 
 func buildFixtureArtifact(t *testing.T, thread string) []byte {
 	t.Helper()
+	return paddedArtifact(t, thread, 0, 1<<20)
+}
+
+// paddedArtifact is buildFixtureArtifact's session with about padding more bytes of
+// chat, saved with room.
+func paddedArtifact(t *testing.T, thread string, padding int, room int64) []byte {
+	t.Helper()
 	root := testutil.PrivateDir(t)
 	repo := filepath.Join(root, "repository")
 	if err := testutil.Mkdir(repo, 0700); err != nil {
@@ -689,11 +696,15 @@ func buildFixtureArtifact(t *testing.T, thread string) []byte {
 	// Begun from an app, so without the approved instructions.
 	dev, _ := json.Marshal(map[string]any{typeField: "response_item", "payload": map[string]any{typeField: "message", "role": "developer", "content": []map[string]string{{typeField: "input_text", "text": "An app's own instructions."}}}})
 	journal := string(meta) + "\n" + string(dev) + `\n`
-	journal = strings.TrimSuffix(journal, `\n`) + "\n" + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-one"}}` + "\n" + `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-one"}}` + "\n"
+	journal = strings.TrimSuffix(journal, `\n`) + "\n" + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-one"}}` + "\n"
+	for written := 0; written < padding; written += 1 << 10 {
+		journal += `{"type":"event_msg","payload":{"type":"agent_message","message":"` + strings.Repeat("padding ", 124) + `"}}` + "\n"
+	}
+	journal += `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-one"}}` + "\n"
 	if err := testutil.WriteFile(filepath.Join(dir, "rollout-2026-10-11T12-00-00-"+thread+".jsonl"), []byte(journal), 0600); err != nil {
 		t.Fatal(err)
 	}
-	data, _, err := savedsession.Capture(context.Background(), harness.NativeCodex, home, repo, thread, nil, 1<<20)
+	data, _, err := savedsession.Capture(context.Background(), harness.NativeCodex, home, repo, thread, nil, room)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -719,7 +730,7 @@ func freshWorkspace(t *testing.T) []byte {
 // not see run out.
 func fixtureLaunch(t *testing.T, data []byte) session.Launch {
 	t.Helper()
-	meta, err := checkpoint.Inspect(data, 1<<20)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		t.Fatal(err)
 	}

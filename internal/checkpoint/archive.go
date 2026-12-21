@@ -53,6 +53,10 @@ const (
 	maxFinalText = 32 << 10
 )
 
+// MaxRoom is the most that a saved session can hold, as the largest volume a session can
+// have. A placement checks one against its own volume before it restores it.
+const MaxRoom = 4 << 30
+
 // Summary is the first entry. The checkpoint helper writes it once the agent is
 // gone, so the host believes it and reads no conversation. The texts in it can
 // still be the agent's own.
@@ -103,6 +107,9 @@ type Contents struct {
 	OnlyOpen, WithoutAll string
 	// unreadable: the conversation to open can't be read.
 	unreadable bool
+	// packed: room is what the saved file's bound leaves, so a chat that does not fit
+	// is left out for that.
+	packed bool
 	// begin, if set, is told whose part is written.
 	begin func(Part)
 	// files is used instead of the home that Home names.
@@ -177,6 +184,9 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 		s.LeftOut = left
 		for i := range left.Listed {
 			name(&left.Listed[i])
+			if c.packed && left.Listed[i].Reason == leftTooLarge {
+				left.Listed[i].Reason = leftPacked
+			}
 		}
 	}
 	if err := s.check(); err != nil {

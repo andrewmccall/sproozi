@@ -31,6 +31,7 @@ const (
 // Why a chat file is left out. Each completes "CHAT was not saved: ".
 const (
 	leftTooLarge   = "it does not fit in the space that is left"
+	leftPacked     = "the saved file has no room left for it: maxCheckpointBytes bounds its size"
 	leftTooMany    = "the session has too many chat files"
 	leftNotRegular = "it is not a regular file"
 	leftUnreadable = "it could not be read"

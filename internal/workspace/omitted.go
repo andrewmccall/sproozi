@@ -37,6 +37,7 @@ const (
 	reasonTooLarge    = "too large for the space a saved session has"
 	reasonTooMany     = "more files than a saved session can list"
 	reasonNoRoom      = "there is no room for it beside the files and the chats"
+	reasonPacked      = "the saved file has no room left for it: maxCheckpointBytes bounds its size"
 	reasonUnlisted    = "its untracked files, which are too many for Git to list; the tracked files are saved"
 	reasonNoTime      = "there was no time left to look at it"
 	reasonUnreadable  = "it can't be read"

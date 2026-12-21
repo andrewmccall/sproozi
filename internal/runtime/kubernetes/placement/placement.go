@@ -385,7 +385,7 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 	if err != nil {
 		return session.Incarnation{}, err
 	}
-	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil || !l.StartsFrom(meta) {
 		return session.Incarnation{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
@@ -508,7 +508,7 @@ func (p *Placement) prepare(ctx context.Context, local retained, r registry.Reco
 		return session.Incarnation{}, err
 	}
 	digest := cmp.Or(r.CheckpointDigest, local.WorkspaceDigest)
-	if err = p.helper(ctx, pod, 64<<10).Prepare(r.Harness, r.NativeUUID, digest, data, p.config.MaxCheckpointBytes); errors.Is(err, checkpoint.ErrOlderHelper) {
+	if err = p.helper(ctx, pod, 64<<10).Prepare(r.Harness, r.NativeUUID, digest, data, p.room(pod)); errors.Is(err, checkpoint.ErrOlderHelper) {
 		return session.Incarnation{}, refuse("the cluster's agent image is from before 0.4.0 and can't keep a session of this " +
 			"release; have its administrator update the AgentRuntime's image")
 	} else if err != nil {

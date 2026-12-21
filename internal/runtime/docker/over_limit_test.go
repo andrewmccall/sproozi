@@ -84,6 +84,26 @@ func TestPrepareRefusesACheckpointOverTheLimitByName(t *testing.T) {
 	}
 }
 
+// A session that holds more than this machine's volume is refused before anything is
+// made for it, naming the setting, although its file is within the checkpoint limit.
+func TestPrepareRefusesASessionLargerThanTheVolumeByName(t *testing.T) {
+	t.Parallel()
+	small := fixtureConfig()
+	data := paddedArtifact(t, fixtureThread, int(small.VolumeBytes), 2*small.VolumeBytes)
+	if int64(len(data)) > small.MaxCheckpointBytes {
+		t.Fatalf("the fixture packs to %d bytes", len(data))
+	}
+	f := newFakeDocker()
+	p := openFixtureWith(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f}, small)
+	_, err := p.Prepare(t.Context(), fixtureLaunch(t, data), data)
+	if !errors.Is(err, session.ErrStartRefused) || !strings.Contains(err.Error(), "local.volumeBytes") {
+		t.Fatalf("prepare: %v", err)
+	}
+	if len(f.containers) != 0 || len(f.volumes) != 0 {
+		t.Fatalf("made %d containers and %d volumes", len(f.containers), len(f.volumes))
+	}
+}
+
 // A stop saves the work although the placement is full, because its agent has
 // ended. The next visit is refused, naming the setting.
 func TestAFullPlacementKeepsNoVisitFromStopping(t *testing.T) {
@@ -138,4 +158,19 @@ func TestADamagedStorageLimitsFileIsNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	openFixtureWith(t, dir, f, a, raised)
+}
+
+// A restore's files are in the volume's memory, which counts as the helper's: it has
+// room for a volume of them beside its own work. The holder only holds the volume.
+func TestTheHelperHasMemoryForAVolumeOfFiles(t *testing.T) {
+	t.Parallel()
+	f := newFakeDocker()
+	p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
+	r := placementRecord{Execution: "spz-" + strings.Repeat("a", 32), Launch: fixtureLaunch(t, fixtureArtifact(t))}
+	if got, want := p.spec(r, roleHelper).MemoryBytes, fixtureConfig().VolumeBytes+helperMemory; got != want {
+		t.Errorf("the helper has %d bytes of memory, not %d", got, want)
+	}
+	if got, want := p.spec(r, roleHolder).MemoryBytes, fixtureConfig().HelperLimits.MemoryBytes; got != want {
+		t.Errorf("the holder has %d bytes of memory, not %d", got, want)
+	}
 }

@@ -604,7 +604,8 @@ func freePort(start uint16, inst Installation) (uint16, error) {
 // Default local limits, from the onboarding proposal's starter values. The
 // checkpoint limit is the highest one: a checkpoint holds about three quarters
 // of it as conversation and files, and a few images fill much of that (ADR
-// 0029). A capture that large needs about 400 MiB of the helper's memory.
+// 0029). The placement gives the helper at least the volume and 256 MiB, as a
+// restore's files count as its memory.
 var (
 	agentLimits  = runtimedocker.ResourceLimits{MemoryBytes: 1 << 30, CPUMilli: 1000, PIDs: 256}
 	helperLimits = runtimedocker.ResourceLimits{MemoryBytes: 512 << 20, CPUMilli: 500, PIDs: 128}

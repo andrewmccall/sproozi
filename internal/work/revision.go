@@ -62,7 +62,7 @@ func (o *Owner) revisionSource(source RevisionSource, target project.Association
 		Checkpoint: data}, o.config.MaxCheckpointBytes); err != nil {
 		return nil, err
 	}
-	meta, err := checkpoint.Inspect(data, o.config.MaxCheckpointBytes)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		return nil, err
 	}

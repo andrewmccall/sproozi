@@ -896,7 +896,15 @@ func (p *Placement) LeavesOut(ctx context.Context, l session.Launch, i session.I
 	if err != nil {
 		return nil, err
 	}
-	return p.helper(ctx, pod, 64<<10).LeavesOut(visit, p.config.MaxCheckpointBytes)
+	return p.helper(ctx, pod, 64<<10).LeavesOut(visit, p.room(pod))
+}
+
+// room is how much a save of pod's visit may hold: its workspace volume's size.
+func (p *Placement) room(pod *corev1.Pod) int64 {
+	if room := runtimekube.WorkspaceRoom(pod); room > 0 && room <= checkpoint.MaxRoom {
+		return room
+	}
+	return p.config.MaxCheckpointBytes
 }
 
 // unstoppedPod is the Pod of an active visit no stop has quieted, or nil when the
@@ -976,7 +984,9 @@ func (p *Placement) capture(ctx context.Context, local retained, r registry.Reco
 		return local, err
 	}
 	visit.Newest = local.Open == harness.NativeOpenUnknown
-	saved, err := p.helper(ctx, pod, p.config.MaxCheckpointBytes).Capture(visit.SavedBy(session.SaveBy(r.OriginalDeadline, r.Task)), p.config.MaxCheckpointBytes)
+	// What the save holds has the volume's room, and its file the checkpoint limit.
+	visit.Packed = p.config.MaxCheckpointBytes
+	saved, err := p.helper(ctx, pod, p.config.MaxCheckpointBytes).Capture(visit.SavedBy(session.SaveBy(r.OriginalDeadline, r.Task)), p.room(pod))
 	if err != nil {
 		return local, err
 	}
@@ -1029,7 +1039,7 @@ func (p *Placement) keepStart(local retained, r registry.Record) (retained, erro
 	if err != nil {
 		return local, err
 	}
-	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil || !local.Launch.StartsFrom(meta) {
 		return local, errors.New("placement: retained input checkpoint invalid")
 	}
@@ -1059,7 +1069,7 @@ func (p *Placement) stopped(local retained, r registry.Record) (session.Stopped,
 	if err != nil {
 		return session.Stopped{}, err
 	}
-	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil || meta.SHA256 != local.OutputDigest || meta.Harness != local.Launch.Harness {
 		return session.Stopped{}, errors.New("placement: retained checkpoint invalid")
 	}

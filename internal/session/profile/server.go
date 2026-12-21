@@ -271,7 +271,7 @@ func (h *handler) validatePayload(action string, input request) error {
 		if named != (len(input.Profile) > 0) || named && agentprofile.Verify(input.Launch.ProfileDigest, input.Profile) != nil {
 			return &Rejection{Code: CodeInvalid}
 		}
-		meta, err := checkpoint.Inspect(input.Checkpoint, h.config.MaxCheckpointBytes)
+		meta, err := checkpoint.Inspect(input.Checkpoint, checkpoint.MaxRoom)
 		if err != nil || meta.Harness != input.Launch.Harness || meta.ThreadID != input.Launch.ThreadID || meta.SHA256 != input.Launch.CheckpointDigest {
 			return &Rejection{Code: CodeInvalid}
 		}

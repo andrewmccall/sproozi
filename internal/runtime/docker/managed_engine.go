@@ -355,10 +355,12 @@ func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, visit checkp
 	if err := workspace.ValidateIgnoredPaths(visit.IncludeIgnored); err != nil {
 		return checkpoint.Saved{}, err
 	}
-	if visit.Thread != "" && !resourceName.MatchString(visit.Thread) || maxBytes <= 0 || maxBytes > 1<<30 {
+	if visit.Thread != "" && !resourceName.MatchString(visit.Thread) || maxBytes <= 0 || maxBytes > checkpoint.MaxRoom ||
+		visit.Packed <= 0 || visit.Packed > 1<<30 {
 		return checkpoint.Saved{}, errors.New("invalid checkpoint capture selection")
 	}
-	return e.helper(ctx, i, int(maxBytes)).Capture(visit, maxBytes)
+	// maxBytes is what the save holds; the saved file is at most visit.Packed.
+	return e.helper(ctx, i, int(visit.Packed)).Capture(visit, maxBytes)
 }
 func (e *Engine) exec(ctx context.Context, i Instance, command []string, input []byte, maxOutput int) ([]byte, error) {
 	state, err := e.Observe(ctx, i)

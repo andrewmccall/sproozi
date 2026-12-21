@@ -147,7 +147,7 @@ func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (se
 		return session.Incarnation{}, &session.StartRefused{Reason: fmt.Sprintf("the session holds %.1f MiB, but the cluster "+
 			"executor accepts at most %.1f MiB (its maxCheckpointBytes)", float64(size)/(1<<20), float64(c.maxCheckpoint)/(1<<20))}
 	}
-	if meta, err := checkpoint.Inspect(data, c.maxCheckpoint); err != nil || !l.StartsFrom(meta) {
+	if meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom); err != nil || !l.StartsFrom(meta) {
 		return session.Incarnation{}, errors.New("profile: checkpoint identity/digest mismatch")
 	}
 	input := request{Launch: l, Checkpoint: data}

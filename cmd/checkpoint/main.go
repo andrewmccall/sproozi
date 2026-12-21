@@ -33,8 +33,9 @@ func (s *selections) Set(value string) error {
 }
 
 // memoryLimit is what a command's own heap may grow to before it is collected
-// harder. The placements give the helper 512 MiB by default, which must also
-// hold Git. It is soft, so a command that needs more still gets it.
+// harder. A Docker placement gives the helper the volume and 256 MiB, as a
+// restore's files count as its memory, and Git needs some too. It is soft, so a
+// command that needs more still gets it.
 const memoryLimit = 256 << 20
 
 func main() {
@@ -150,6 +151,7 @@ func parseCommand(operation string, args []string) (command, error) {
 	target := flags.String("destination", "", "the directory to restore to, which must not exist")
 	digest := flags.String("sha256", "", "the digest of the saved session to restore")
 	limit := flags.Int64("max-bytes", 64<<20, "the most that a saved session may hold, before compression")
+	packed := flags.Int64("max-packed", 0, "the most that a capture's saved file may hold; 0 leaves it to --max-bytes")
 	usual := restoreTimeout
 	if operation == checkpoint.CaptureCommand {
 		usual = checkpoint.CaptureTimeout
@@ -161,16 +163,17 @@ func parseCommand(operation string, args []string) (command, error) {
 	if err := flags.Parse(args); err != nil {
 		return command{}, err
 	}
-	if flags.NArg() != 0 || *limit <= 0 || *limit > maxLimit || *timeout <= 0 || *timeout > time.Hour {
+	if flags.NArg() != 0 || *limit <= 0 || *limit > maxLimit || *packed < 0 || *packed > maxLimit ||
+		*packed != 0 && operation != checkpoint.CaptureCommand || *timeout <= 0 || *timeout > time.Hour {
 		return command{}, fmt.Errorf("invalid checkpoint limits or arguments")
 	}
 	return command{Selection: checkpoint.Selection{Harness: harness.NativeKind(*kind), Home: *home, Workspace: *repository,
-		Thread: *thread, Proven: *proven, Newest: *newest, IncludeIgnored: ignored, Hurried: *hurried},
+		Thread: *thread, Proven: *proven, Newest: *newest, IncludeIgnored: ignored, Hurried: *hurried, Packed: *packed},
 		target: *target, digest: *digest, limit: *limit, timeout: *timeout, notes: &notes{}}, nil
 }
 
 // maxLimit is the largest volume that a session can have.
-const maxLimit = 4 << 30
+const maxLimit = checkpoint.MaxRoom
 
 // hangGrace is how long after its time a command that does not end is ended.
 const hangGrace = 10 * time.Second

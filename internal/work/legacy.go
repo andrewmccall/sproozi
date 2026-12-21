@@ -128,7 +128,7 @@ func (o *Owner) exportLegacy(id, operation, digest string, claim bool) (Export, 
 	if claim && (r.Transfer != operation || digest != stopped.CheckpointDigest) {
 		return Export{}, &profile.Rejection{Code: profile.CodeConflict}
 	}
-	info, err := checkpoint.Inspect(data, o.config.MaxCheckpointBytes)
+	info, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		return Export{}, err
 	}

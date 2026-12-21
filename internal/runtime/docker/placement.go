@@ -239,9 +239,16 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 			"local.maxCheckpointBytes lets this machine run at most %.1f MiB; raise it in config.json, then run sproozi "+
 			"service stop --leave-running and sproozi service start", float64(size)/(1<<20), float64(limit)/(1<<20))}
 	}
-	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		return session.Incarnation{}, err
+	}
+	if meta.Unpacked > p.config.VolumeBytes {
+		// As one that comes back from a cluster, or a machine, with a larger volume.
+		return session.Incarnation{}, &session.StartRefused{Reason: fmt.Sprintf("the session takes %.1f MiB once it is "+
+			"restored, but local.volumeBytes gives a session %.1f MiB; while no session runs, raise it in config.json, "+
+			"up to 4 GiB, then run sproozi service stop and sproozi service start",
+			float64(meta.Unpacked)/(1<<20), float64(p.config.VolumeBytes)/(1<<20))}
 	}
 	if !l.StartsFrom(meta) {
 		return session.Incarnation{}, errors.New("docker checkpoint identity mismatch")
@@ -284,6 +291,10 @@ func (p *Placement) prepare(ctx context.Context, l session.Launch, data []byte) 
 	}
 	return p.incarnation(r)
 }
+
+// helperMemory is what the helper needs beside a volume's worth of restored files.
+const helperMemory = 256 << 20
+
 func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 	limits, image, network := p.config.AgentLimits, p.config.NativeImageID, ""
 	switch role {
@@ -291,6 +302,10 @@ func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 		limits, image, network = p.config.AnchorLimits, p.config.AnchorImageID, p.config.NetworkName
 	case roleHelper, roleHolder:
 		limits, image, network = p.config.HelperLimits, p.config.HelperImageID, "none"
+		if role == roleHelper {
+			// A restore's files are in the volume's memory, which counts as the helper's.
+			limits.MemoryBytes = max(limits.MemoryBytes, p.config.VolumeBytes+helperMemory)
+		}
 	case roleAgent:
 		if r.Anchor != nil {
 			network = "container:" + r.Anchor.ID
@@ -362,7 +377,7 @@ func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data [
 	if err := p.resource(ctx, r, roleHelper, &r.Helper); err != nil {
 		return err
 	}
-	if err := p.engine.PrepareArtifact(ctx, *r.Helper, p.config.Harness, r.Launch.ThreadID, r.InputDigest, data, p.config.MaxCheckpointBytes); err != nil {
+	if err := p.engine.PrepareArtifact(ctx, *r.Helper, p.config.Harness, r.Launch.ThreadID, r.InputDigest, data, p.config.VolumeBytes); err != nil {
 		if errors.Is(err, checkpoint.ErrOlderHelper) {
 			return errOlderImage
 		}
@@ -627,7 +642,7 @@ func (p *Placement) stopped(r placementRecord) (session.Stopped, error) {
 		if err != nil {
 			return stopped, err
 		}
-		meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
+		meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 		if err != nil || meta.SHA256 != r.CheckpointDigest || meta.Harness != r.Launch.Harness {
 			return stopped, errors.New("retained Docker checkpoint changed")
 		}
@@ -1072,7 +1087,7 @@ func (p *Placement) LeavesOut(ctx context.Context, l session.Launch, i session.I
 	if err != nil {
 		return nil, err
 	}
-	return p.engine.helper(ctx, *r.Helper, 64<<10).LeavesOut(visit, p.config.MaxCheckpointBytes)
+	return p.engine.helper(ctx, *r.Helper, 64<<10).LeavesOut(visit, p.config.VolumeBytes)
 }
 
 // atWork is the record of an active visit, or nil when it isn't active. It holds no
@@ -1404,6 +1419,8 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 		return err
 	}
 	visit.Newest = r.Open == harness.NativeOpenUnknown
+	// What the save holds has the volume's room, and its file the checkpoint limit.
+	visit.Packed = p.config.MaxCheckpointBytes
 	until := session.SaveBy(r.Launch.Deadline, r.Launch.Task)
 	if limit := deadline.At(p.now().Add(checkpoint.StopBudget)); !until.Set() || until.Time().After(limit.Time()) {
 		until = limit
@@ -1413,7 +1430,7 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 		if err = p.engine.VerifyManaged(ctx, *r.Helper, p.spec(*r, roleHelper)); err != nil {
 			return err
 		}
-		if saved, err = p.engine.CaptureCheckpoint(ctx, *r.Helper, visit.SavedBy(until), p.config.MaxCheckpointBytes); err == nil {
+		if saved, err = p.engine.CaptureCheckpoint(ctx, *r.Helper, visit.SavedBy(until), p.config.VolumeBytes); err == nil {
 			break
 		}
 		if renewed == helperRenewals || errors.Is(err, checkpoint.ErrStateRefused) {

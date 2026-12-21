@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -78,6 +79,9 @@ type Selection struct {
 	Failed []Failure
 	// Hurried: the time left allows no other try that is as long.
 	Hurried bool
+	// Packed bounds the saved file, as maxBytes bounds what it holds. Zero leaves it to
+	// maxBytes.
+	Packed int64
 	// Begin, if set, is told which part begins.
 	Begin func(Part)
 	// until is when the helper ends by itself.
@@ -194,24 +198,124 @@ func Capture(ctx context.Context, w io.Writer, s Selection, maxBytes int64) (Sum
 			c.Open = open
 		}
 	}
-	s.begin(PartWorkspace)
-	open, others := c.chatBytes(ctx)
-	files, err := workspace.Prepare(ctx, s.Workspace, workspace.Selection{Ignored: s.IncludeIgnored, Stopped: true,
-		Keep: open, Spare: others,
-		WithoutHistory: s.after(PartWorkspace, 1), WithoutFiles: s.after(PartWorkspace, 2),
-		Again: slices.Contains(s.Failed, Failure{Part: PartWorkspace, Slow: true}), Hurried: s.Hurried, Skip: s.skip(workspaceDir)}, maxBytes)
-	if err != nil {
-		return Summary{}, refuseSize(err)
+	if s.Packed <= 0 {
+		files, err := s.prepare(ctx, c, maxBytes)
+		if err != nil {
+			return Summary{}, refuseSize(err)
+		}
+		defer files.Close()
+		c.Workspace = files
+		summary, err := s.write(ctx, w, c, maxBytes)
+		return summary, refuseSize(err)
 	}
-	defer files.Close()
-	c.Workspace = files
-	s.begin(PartChats)
-	summary, err := Write(ctx, w, c, maxBytes)
-	if err == nil && s.Proven && summary.ThreadID != s.Thread {
-		err = RefuseState(fmt.Errorf("checkpoint: the task's conversation could not be saved: %v", summary.Unopened))
+	// The saved file's size is only known once it is written: passes that count it find
+	// the room for which the plan leaves out enough, as it would for less room.
+	var last Summary
+	defer func() { c.Workspace.Close() }()
+	room, size, err := fitPacked(maxBytes, s.Packed, func(room int64) (int64, int64, error) {
+		c.Workspace.Close()
+		files, err := s.prepare(ctx, c, room)
+		c.Workspace, c.packed = files, room < maxBytes
+		if err != nil {
+			return 0, 0, err
+		}
+		counted := &boundedWriter{left: math.MaxInt64}
+		last, err = s.write(ctx, counted, c, room)
+		return last.Room, counted.written, err
+	})
+	if err != nil {
+		return last, refuseSize(err)
+	}
+	// What was counted, written again, is the same bytes: a file that is not stops before
+	// it passes the bound, and is a try that failed.
+	out := &boundedWriter{to: w, left: s.Packed}
+	summary, err := s.write(ctx, out, c, room)
+	if err == nil && out.written != size {
+		err = fmt.Errorf("checkpoint: the saved file took %d bytes, and %d when it was counted", out.written, size)
 	}
 	return summary, refuseSize(err)
 }
+
+// fitPacked finds the most room, up to room, for which pass writes a file of at most
+// packed bytes, and that size. pass reports the room that what it wrote takes, the
+// size of the file, and workspace.ErrByteLimit for room that the workspace alone
+// passes. Less room leaves out more, in the plan's order; the plan can keep Git's
+// history for less room, so the room is found by halving, from an estimate.
+func fitPacked(room, packed int64, pass func(room int64) (used, size int64, err error)) (int64, int64, error) {
+	// The workspace alone needs more than low, and high makes too large a file.
+	low, high := int64(0), room+1
+	for try, first := room, true; first || high-low > minFitStep; first = false {
+		used, size, err := pass(try)
+		switch {
+		case errors.Is(err, workspace.ErrByteLimit) && try < room:
+			low = try
+		case err != nil:
+			return 0, 0, err
+		case size <= packed:
+			return try, size, nil
+		default:
+			high = try
+			// As much less room as the file is over, and a little more, so that the plan
+			// leaves out at least one more thing.
+			try = min(used-used/16, int64(float64(used)*float64(packed)/float64(size)))
+		}
+		if try <= low || try >= high {
+			try = low + (high-low)/2
+		}
+	}
+	return 0, 0, RefuseState(fmt.Errorf("%w: even the least that a save keeps takes more than the %s its file may "+
+		"hold (maxCheckpointBytes)", errPackedTooLarge, mebibytes(packed)))
+}
+
+// minFitStep is the least room that fitPacked tells apart.
+const minFitStep = 64 << 10
+
+// prepare reads the workspace for a save of room.
+func (s Selection) prepare(ctx context.Context, c Contents, room int64) (*workspace.Snapshot, error) {
+	s.begin(PartWorkspace)
+	open, others := c.chatBytes(ctx)
+	return workspace.Prepare(ctx, s.Workspace, workspace.Selection{Ignored: s.IncludeIgnored, Stopped: true,
+		Keep: open, Spare: others, Packed: c.packed,
+		WithoutHistory: s.after(PartWorkspace, 1), WithoutFiles: s.after(PartWorkspace, 2),
+		Again: slices.Contains(s.Failed, Failure{Part: PartWorkspace, Slow: true}), Hurried: s.Hurried, Skip: s.skip(workspaceDir)}, room)
+}
+
+// write writes c, whose workspace was prepared for room, to w.
+func (s Selection) write(ctx context.Context, w io.Writer, c Contents, room int64) (Summary, error) {
+	s.begin(PartChats)
+	summary, err := Write(ctx, w, c, room)
+	if err == nil && s.Proven && summary.ThreadID != s.Thread {
+		err = RefuseState(fmt.Errorf("checkpoint: the task's conversation could not be saved: %v", summary.Unopened))
+	}
+	return summary, err
+}
+
+// errPackedTooLarge is a save whose file would pass its bound.
+var errPackedTooLarge = fmt.Errorf("checkpoint: the saved file is larger than its limit: %w", harness.ErrStateTooLarge)
+
+// boundedWriter counts what it writes to to, if any, and fails before it writes more than left.
+type boundedWriter struct {
+	to      io.Writer
+	left    int64
+	written int64
+}
+
+func (b *boundedWriter) Write(data []byte) (int, error) {
+	if int64(len(data)) > b.left {
+		return 0, fmt.Errorf("%w: it passes its bound", errPackedTooLarge)
+	}
+	n := len(data)
+	var err error
+	if b.to != nil {
+		n, err = b.to.Write(data)
+	}
+	b.left -= int64(n)
+	b.written += int64(n)
+	return n, err
+}
+
+// mebibytes is n as a number of MiB.
+func mebibytes(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
 
 // newest is the person's conversation that was written last, or "". One that can't be
 // read counts: the capture then names it.
@@ -556,6 +660,10 @@ func (h Helper) legacy(s Selection, maxBytes int64) ([]byte, error) {
 		return nil, RefuseState(errors.New("checkpoint: the session runs in an earlier release's image, which " +
 			"can't save it before its first turn ends, or after /clear in Claude Code"))
 	}
+	// Its limit is that of the file it writes.
+	if s.Packed > 0 {
+		maxBytes = s.Packed
+	}
 	data, err := h.Run(s.args(legacyCapture, maxBytes), nil)
 	if err != nil {
 		if h.Failed(err) {
@@ -708,6 +816,9 @@ func (s Selection) args(command string, maxBytes int64) []string {
 	}
 	if s.Newest && command == CaptureCommand {
 		args = append(args, "--newest")
+	}
+	if s.Packed > 0 && command == CaptureCommand {
+		args = append(args, "--max-packed", strconv.FormatInt(s.Packed, 10))
 	}
 	if command == CaptureCommand {
 		args = append(args, "--timeout", s.timeout().String())

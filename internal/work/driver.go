@@ -538,9 +538,9 @@ func (o *Owner) finish(r record) next {
 	data, err := o.config.Coordinator.Checkpoint(r.Current)
 	if err == nil {
 		var info checkpoint.Metadata
-		if info, err = checkpoint.Inspect(data, o.config.MaxCheckpointBytes); err == nil {
+		if info, err = checkpoint.Inspect(data, checkpoint.MaxRoom); err == nil {
 			var summary checkpoint.Summary
-			summary, err = checkpoint.Describe(data, o.config.MaxCheckpointBytes)
+			summary, err = checkpoint.Describe(data, checkpoint.MaxRoom)
 			r.CheckpointInfo, r.Result, r.ResultTruncated = &info, summary.FinalText, summary.FinalTextCut
 		}
 	} else if rec, inspectErr := o.config.Coordinator.Inspect(r.Current); inspectErr == nil && rec.Checkpoint.Path == "" {
