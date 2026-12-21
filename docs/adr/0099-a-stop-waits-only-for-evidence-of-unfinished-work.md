@@ -156,6 +156,19 @@ sandbox, so it can only refuse, never allow: with no answer in ten seconds, or
 from an older executor, the stop goes on as before. `cancel` and a passed
 deadline never ask. Tasks are never refused, as no person answers them.
 
+**A stop that nothing could carry out is refused before it begins.** Added
+2026-12-21. A Docker stop that found one of the visit's containers differing
+from what the placement made failed after the coordinator recorded it, so the
+session ended as `unknown-stop` and the person was told "the outcome is
+unknown", though nothing had been stopped or changed. The placement's
+`CannotStop` check now runs before the coordinator records the stop or move, as
+the dialog check does, and also when a deadline passed: nothing could stop the
+visit safely, and recording the stop would only hide that. The session runs on
+with its last save, and the reply names the container and the repair. The same
+check opens the placement's own stop, so one found after the stop was recorded
+leaves the session `stopping`, which stopping again continues. A container the
+placement can't look at is left to the stop, as before.
+
 **Codex is quit the same way from any screen.** Added 2026-12-19. The keys were
 typed after Ctrl+U, with Enter 300 ms later. An unsent `!` draft made `/quit` a
 shell command, an open menu swallowed it, and a Codex that stalled read the Enter

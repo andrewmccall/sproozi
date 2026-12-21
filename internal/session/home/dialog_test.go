@@ -79,3 +79,30 @@ func TestAStopThatWouldLeaveSomethingOutLeavesTheSessionAsItWas(t *testing.T) {
 		t.Fatalf("stop anyway: %+v %v", st, err)
 	}
 }
+
+// A stop its placement could not begin leaves the session as it was and says why, with
+// no "outcome is unknown": repeating it unchanged cannot help, putting it right does.
+func TestAStopThatCannotBeginLeavesTheSessionAsItWas(t *testing.T) {
+	t.Parallel()
+	s, local, _, repo := testService(t)
+	id := startedOn(t, s, repo, testLocal)
+	local.cannotStop = &session.CannotStop{Cause: errors.New("fixture: the helper isn't the one Sproozi made")}
+	op := uuid.NewString()
+	for name, end := range map[string]func() error{
+		"a stop": func() error { _, err := s.Stop(t.Context(), id, op); return err },
+		"a move": func() error { _, err := s.Move(t.Context(), id, uuid.NewString(), testRemote); return err },
+	} {
+		told := needsRecovery(end(), id, ActionStop)
+		if !errors.Is(told, ErrRejected) || !strings.Contains(told.Error(), "nothing was stopped or changed") ||
+			!strings.Contains(told.Error(), "isn't the one Sproozi made") {
+			t.Fatalf("%s that cannot begin: %v", name, told)
+		}
+		if st, err := s.Status(id); err != nil || st.Phase != string(session.PhaseActive) {
+			t.Fatalf("status after the %s that cannot begin: %+v %v", name, st.Phase, err)
+		}
+	}
+	local.cannotStop = nil
+	if st, err := s.Stop(t.Context(), id, op); err != nil || local.stops != 1 {
+		t.Fatalf("stop once it can: %+v %v", st, err)
+	}
+}

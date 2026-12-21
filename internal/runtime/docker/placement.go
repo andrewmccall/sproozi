@@ -673,10 +673,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		_ = p.release(ctx, &r)
 		return p.stopped(r)
 	}
-	if err = r.admit(evStop, p.now()); err != nil {
-		return session.Stopped{}, err
-	}
-	if err = p.commit(&r, evStop); err != nil {
+	if err = p.beginStop(ctx, &r); err != nil {
 		return session.Stopped{}, err
 	}
 	// No prompt may arrive from the vendor's app once the stop has begun.
@@ -1097,6 +1094,52 @@ func (p *Placement) LeavesOut(ctx context.Context, l session.Launch, i session.I
 		return nil, err
 	}
 	return p.engine.helper(ctx, *r.Helper, 64<<10).LeavesOut(visit, p.config.VolumeBytes)
+}
+
+// beginStop records r's stop, unless its containers aren't the ones this placement
+// made, when it changes nothing.
+func (p *Placement) beginStop(ctx context.Context, r *placementRecord) error {
+	if r.Phase == phaseActive {
+		if err := p.stoppable(ctx, *r); err != nil {
+			return err
+		}
+	}
+	if err := r.admit(evStop, p.now()); err != nil {
+		return err
+	}
+	return p.commit(r, evStop)
+}
+
+// CannotStop refuses a stop of an active visit whose containers aren't the ones this
+// placement made, before the stop changes anything: none of its steps could be trusted.
+func (p *Placement) CannotStop(ctx context.Context, l session.Launch, i session.Incarnation) error {
+	unlock, err := p.lockOperation(l)
+	if err != nil {
+		return nil
+	}
+	defer unlock()
+	r, err := p.bound(l, i)
+	if err != nil || r.Phase != phaseActive {
+		return nil
+	}
+	return p.stoppable(ctx, r)
+}
+
+// stoppable is a *session.CannotStop naming the first of r's containers that isn't the
+// one this placement made, or nil. A container it can't look at is left to the stop.
+func (p *Placement) stoppable(ctx context.Context, r placementRecord) error {
+	for role, i := range map[string]*Instance{roleAnchor: r.Anchor, roleHelper: r.Helper, roleAgent: r.Agent,
+		roleHolder: r.Holder} {
+		if i == nil {
+			continue
+		}
+		if err := p.engine.VerifyManaged(ctx, *i, p.spec(r, role)); errors.Is(err, errContractChanged) {
+			return &session.CannotStop{Cause: fmt.Errorf("the session's %s container is not the one Sproozi made "+
+				"(%w): if the service's settings or release changed while it ran, put them back, run sproozi "+
+				"service stop and sproozi service start, and stop it again", role, err)}
+		}
+	}
+	return nil
 }
 
 // atWork is the record of an active visit, or nil when it isn't active. It holds no

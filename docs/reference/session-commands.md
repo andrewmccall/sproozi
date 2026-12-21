@@ -418,6 +418,15 @@ keep waiting, or cancel, which discards the session. Codex's and Copilot's menus
 don't hold a stop, and a draft you left unsent in any of them isn't sent or
 kept.
 
+On this machine, `stop` and `move` also refuse to begin when one of the
+session's containers isn't the one Sproozi made, as when the service's settings
+or release changed while the session ran. Nothing is stopped or changed: the
+session runs on with its last save, and the message names the container. Put the
+settings or release back, restart the service, and stop again. The deadline's
+stop is refused the same way, since nothing could stop the session safely. One
+found only after the stop began leaves the session stopping, and stopping again
+goes on once it is put right; neither ends as `unknown-stop`.
+
 A stop keeps the workspace except the entries its checkpoint cannot hold,
 which it leaves out rather than failing: a symbolic link the agent made, a
 repository it cloned inside the workspace, and the others listed under [what

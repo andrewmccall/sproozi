@@ -20,6 +20,25 @@ const dialogWait = 10 * time.Second
 // yet, so a refusal leaves the session as it was. The answer comes from the
 // sandbox and may be missing: the stop then goes on, and a deadline that has
 // passed or a cancellation never asks.
+// refuseUnstoppable refuses a stop or move that r's placement says it could not carry
+// out, before anything is recorded. A deadline doesn't change that: nothing could stop
+// the visit, and recording the stop would only make its outcome unknown.
+func (c *Coordinator) refuseUnstoppable(ctx context.Context, r Record) error {
+	if r.Active == nil {
+		return nil
+	}
+	p, _ := c.placement(r.Active.Launch.Placement)
+	checker, ok := p.(StopChecker)
+	if !ok {
+		return nil
+	}
+	err := checker.CannotStop(ctx, r.Active.Launch, r.Active.Incarnation)
+	if _, refused := errors.AsType[*CannotStop](err); refused {
+		return err
+	}
+	return ctx.Err()
+}
+
 func (c *Coordinator) refuseDialog(ctx context.Context, r Record) error {
 	if r.Active == nil || c.PastDeadline(r) {
 		return nil
@@ -163,6 +182,9 @@ func (c *Coordinator) finalize(ctx context.Context, id, operationID string, whol
 	}
 	if len(r.Operations) >= maxOperations {
 		return r, errors.New("session: operation retention limit reached")
+	}
+	if err = c.refuseUnstoppable(ctx, r); err != nil {
+		return r, err
 	}
 	if err = c.refuseDialog(ctx, r); err != nil {
 		return r, err

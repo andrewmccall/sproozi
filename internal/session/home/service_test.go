@@ -88,6 +88,8 @@ type placementFixture struct {
 	stopErr error
 	// leavesOut is what LeavesOut reports.
 	leavesOut *workspace.Omissions
+	// cannotStop is what CannotStop reports.
+	cannotStop error
 	// dialog is what OpenDialog reports.
 	dialog string
 	// refuse, when set, refuses every Prepare with it, as an executor whose
@@ -169,6 +171,10 @@ func (p *placementFixture) Inspect(_ context.Context, l session.Launch) (session
 		return r, nil
 	}
 	return session.Observation{Launch: l, State: session.PlacementAbsent}, nil
+}
+
+func (p *placementFixture) CannotStop(context.Context, session.Launch, session.Incarnation) error {
+	return p.cannotStop
 }
 
 func (p *placementFixture) LeavesOut(context.Context, session.Launch, session.Incarnation) (*workspace.Omissions, error) {

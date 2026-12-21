@@ -6,6 +6,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -441,6 +442,25 @@ type RemoteController interface {
 type DialogObserver interface {
 	OpenDialog(context.Context, Launch, Incarnation) (string, error)
 }
+
+// StopChecker is implemented by placements that can tell, before a stop begins, that
+// they could not carry it out, as when what the visit runs on isn't what they made.
+// CannotStop is then a *CannotStop; it is nil when the stop can begin or the visit
+// can't be asked.
+type StopChecker interface {
+	CannotStop(context.Context, Launch, Incarnation) error
+}
+
+// CannotStop is a stop or move its placement could not carry out, found before it
+// stopped or changed anything: the agent runs on as it was, with the session's last
+// save. Repeating it unchanged cannot help.
+type CannotStop struct{ Cause error }
+
+func (e *CannotStop) Error() string {
+	return fmt.Sprintf("nothing was stopped or changed, and the session runs on with its last save: %v", e.Cause)
+}
+
+func (e *CannotStop) Unwrap() error { return e.Cause }
 
 // OmissionObserver is implemented by placements that can tell, while a visit's agent
 // still runs, what of its workspace a save would leave out. LeavesOut is nil when that

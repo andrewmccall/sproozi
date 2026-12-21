@@ -494,6 +494,9 @@ func TestAnOpenDialogNeverRefusesACancel(t *testing.T) {
 }
 
 type fakePlacement struct {
+	// cannotStop is what CannotStop reports; stopRefused makes Stop report it instead.
+	cannotStop  error
+	stopRefused bool
 	// dialog is what OpenDialog reports, unless dialogErr fails it.
 	dialog    string
 	dialogErr error
@@ -630,7 +633,17 @@ func (p *fakePlacement) Inspect(_ context.Context, l Launch) (Observation, error
 	}
 	return Observation{Launch: l, State: PlacementAbsent}, nil
 }
+func (p *fakePlacement) CannotStop(context.Context, Launch, Incarnation) error {
+	if p.stopRefused {
+		return nil
+	}
+	return p.cannotStop
+}
+
 func (p *fakePlacement) Stop(_ context.Context, l Launch, i Incarnation) (Stopped, error) {
+	if p.stopRefused {
+		return Stopped{}, p.cannotStop
+	}
 	if p.unknownStop {
 		return Stopped{}, errors.New("unreachable placement")
 	}

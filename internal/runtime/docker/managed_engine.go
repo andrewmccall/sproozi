@@ -290,6 +290,16 @@ func (e *Engine) lookup(ctx context.Context, name, execution string) (Instance, 
 	}
 	return Instance{ID: ids[0], Execution: execution}, true, nil
 }
+
+// errContractChanged matches a container that isn't the one its placement made.
+var errContractChanged = errors.New("docker managed contract changed")
+
+// contractChanged is a container that differs from what its placement made, as it says.
+type contractChanged string
+
+func (e contractChanged) Error() string        { return string(e) }
+func (e contractChanged) Is(target error) bool { return target == errContractChanged }
+
 func (e *Engine) VerifyManaged(ctx context.Context, i Instance, s ManagedSpec) error {
 	if _, err := e.Observe(ctx, i); err != nil {
 		return err
@@ -309,26 +319,26 @@ func (e *Engine) VerifyManaged(ctx context.Context, i Instance, s ManagedSpec) e
 		return err
 	}
 	if !matchesManagedLaunch(r, i, s, cmd) || !matchesManagedResources(h, s) {
-		return errors.New("docker managed security or resource contract changed")
+		return contractChanged("docker managed security or resource contract changed")
 	}
 
 	if len(h.SecurityOpt) != 1 || (h.SecurityOpt[0] != "no-new-privileges" && h.SecurityOpt[0] != "no-new-privileges:true") {
-		return errors.New("docker privilege boundary changed")
+		return contractChanged("docker privilege boundary changed")
 	}
 	tmpfs := map[string]string{"/tmp": "rw,noexec,nosuid,nodev,size=16777216,uid=1000,gid=1000,mode=700"}
 	if s.Role == roleAgent {
 		tmpfs["/home/agent"] = tmpfs["/tmp"]
 	}
 	if !reflect.DeepEqual(h.Tmpfs, tmpfs) {
-		return errors.New("docker temporary storage contract changed")
+		return contractChanged("docker temporary storage contract changed")
 	}
 	if s.Volume == nil {
 		if len(r.Mounts) != 0 {
-			return errors.New("docker unexpected mount")
+			return contractChanged("docker unexpected mount")
 		}
 	} else {
 		if !matchesManagedMounts(r, s) {
-			return errors.New("docker workspace mount changed")
+			return contractChanged("docker workspace mount changed")
 		}
 		if _, err = e.volume(ctx, *s.Volume); err != nil {
 			return err

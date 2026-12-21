@@ -187,6 +187,9 @@ func (c *Coordinator) move(ctx context.Context, id, operationID, destination str
 	if err = c.admitStart(ctx, destination); err != nil {
 		return r, err
 	}
+	if err = c.refuseUnstoppable(ctx, r); err != nil {
+		return r, err
+	}
 	if err = c.refuseDialog(ctx, r); err != nil {
 		return r, err
 	}
@@ -456,6 +459,12 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 				return r, err
 			}
 			return r, errors.Join(err, c.commit(&r, evTurnPending))
+		}
+		if _, refused := errors.AsType[*CannotStop](err); refused {
+			// The placement found it could not stop the visit before it changed anything:
+			// the session stays stopping, which is known, and stopping again goes on.
+			c.waiting.Store(r.ID, "the last try could not begin: "+err.Error())
+			return r, err
 		}
 		if errors.Is(err, ErrSaveFailed) {
 			// The writer is stopped and what it wrote is kept: a failed save is

@@ -464,6 +464,11 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 // operation is unfinished or cancelled. Repeating the refused request cannot
 // help, so the reply is a rejection without a retry hint.
 func needsRecovery(err error, id, continueWith string) error {
+	if _, ok := errors.AsType[*session.CannotStop](err); ok {
+		// Its outcome is known: nothing changed, or the stop stays pending. Only putting
+		// its cause right helps.
+		return rejectedError(fmt.Sprintf("session %s: %v", id, err))
+	}
 	if _, ok := errors.AsType[*session.LeavesOut](err); ok {
 		again := fmt.Sprintf("stop again, or save it without this: \"sproozi stop %s --anyway\"", id)
 		if continueWith != ActionStop {
