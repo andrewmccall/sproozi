@@ -23,7 +23,7 @@ func startingAgainst(t *testing.T, stored []byte) (*loginSync, *lockedBuffer, er
 	l := &loginSync{stored: filepath.Join(store, "auth.json"),
 		native:   filepath.Join(testutil.PrivateDir(t), "auth.json"),
 		interval: quietInterval, quit: make(chan struct{}), stopped: make(chan struct{}),
-		diagnostics: diagnostics, wait: testSaveWait}
+		diagnostics: diagnostics, wait: unreachedSaveWait}
 	err := l.begin()
 	t.Cleanup(l.end)
 	return l, diagnostics, err
@@ -82,7 +82,7 @@ func TestUnboundedStoreStartsSignedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(testutil.PrivateDir(t), "auth.json"),
-		diagnostics: &lockedBuffer{}, wait: testSaveWait}
+		diagnostics: &lockedBuffer{}, wait: unreachedSaveWait}
 	if err := l.begin(); err != nil {
 		t.Fatalf("a store that is not a regular file failed the session's start: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestOversizedStoreThatCannotBeEmptiedStillStartsSignedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := &loginSync{stored: name, native: filepath.Join(testutil.PrivateDir(t), "auth.json"),
-		diagnostics: &lockedBuffer{}, wait: testSaveWait}
+		diagnostics: &lockedBuffer{}, wait: unreachedSaveWait}
 	if err := l.begin(); err != nil {
 		t.Fatalf("a read-only oversized store failed the session's start: %v", err)
 	}
