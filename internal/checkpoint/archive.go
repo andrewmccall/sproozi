@@ -578,17 +578,7 @@ func (r *Reader) Restore(ctx context.Context, kind harness.NativeKind, target, d
 	if err = os.Mkdir(filepath.Join(staging, directory), 0o700); err != nil {
 		return err
 	}
-	home, err := os.OpenRoot(filepath.Join(staging, directory))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = home.Close() }()
-	if err = home.Chmod(".", 0o700); err != nil {
-		return err
-	}
-	if err = r.eachChat(func(name string, written time.Time, body io.Reader) error {
-		return restoreChat(home, name, written, body)
-	}); err != nil {
+	if err = r.restoreChats(filepath.Join(staging, directory)); err != nil {
 		return err
 	}
 	if digest != "" && r.Metadata().SHA256 != digest {
@@ -613,6 +603,22 @@ func restoreChat(home *os.Root, name string, written time.Time, body io.Reader) 
 		return err
 	}
 	return home.Chtimes(name, written, written)
+}
+
+// restoreChats writes the chat files below directory. The root it opens there is closed
+// before it returns, as Windows renames no directory that is open below it.
+func (r *Reader) restoreChats(directory string) error {
+	home, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = home.Close() }()
+	if err = home.Chmod(".", 0o700); err != nil {
+		return err
+	}
+	return r.eachChat(func(name string, written time.Time, body io.Reader) error {
+		return restoreChat(home, name, written, body)
+	})
 }
 
 // stageBeside makes a private directory beside target, whose parent it resolves.
