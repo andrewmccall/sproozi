@@ -436,7 +436,7 @@ func TestAnEarlierImageAfterClearNamesTheCopyBeforeCancel(t *testing.T) {
 	id := "5f0c2a1e-9d3b-4c7a-8e21-6b4f0d9a3c71"
 	err := needsRecovery(harness.ErrOlderImageChat, id, ActionStop)
 	text := err.Error()
-	copyAt, cancelAt := strings.Index(text, "docs/guides/install.md#upgrade"), strings.Index(text, "sproozi cancel "+id)
+	copyAt, cancelAt := strings.Index(text, "https://github.com/andrewmccall/sproozi/blob/main/docs/guides/install.md#upgrade"), strings.Index(text, "sproozi cancel "+id)
 	if !errors.Is(err, ErrRejected) || !strings.Contains(text, "before 0.4.0") || copyAt < 0 || cancelAt < copyAt ||
 		strings.Contains(text, "attach") {
 		t.Errorf("%q", text)

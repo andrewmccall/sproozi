@@ -31,8 +31,8 @@ const (
 	roleAgent  = "agent"
 	roleHelper = "helper"
 	roleAnchor = "anchor"
-	// roleHolder only holds the volume, read-only, while the agent is stopped and the
-	// helper saves.
+	// roleHolder only holds the volume, read-only. It starts with the visit, so that
+	// the volume stays while the agent is stopped and the helper saves.
 	roleHolder            = "holder"
 	nativeCommandPath     = "/usr/local/bin/native-session"
 	checkpointCommandPath = "/usr/local/bin/checkpoint"
@@ -225,7 +225,8 @@ func checkpointRefusal(size, limit int64) *session.StartRefused {
 // errOlderImage refuses a start in an image that can't save or restore a session of
 // this release.
 var errOlderImage = &session.StartRefused{Here: true, Reason: "this machine's agent image is from before 0.4.0 and can't keep a " +
-	"session of this release; run sproozi images prepare, or select a newer image in config.json"}
+	"session of this release; run sproozi images prepare to select this release's image, or sproozi images prepare " +
+	"--image REF for another"}
 
 // AdmitStart refuses a start in an earlier release's image, before anything is
 // created or stopped for it.

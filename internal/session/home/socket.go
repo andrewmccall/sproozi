@@ -479,7 +479,7 @@ func needsRecovery(err error, id, continueWith string) error {
 	switch {
 	case errors.Is(err, harness.ErrOlderImageChat):
 		return rejectedError(fmt.Sprintf("%v. The session runs on as it was. Copy its files out as the upgrade guide "+
-			"says (docs/guides/install.md#upgrade), then end it with \"sproozi cancel %s\", which discards everything "+
+			"says (https://github.com/andrewmccall/sproozi/blob/main/docs/guides/install.md#upgrade), then end it with \"sproozi cancel %s\", which discards everything "+
 			"you didn't copy", err, id))
 	case errors.Is(err, harness.ErrNativeDialogOpen):
 		return rejectedError(fmt.Sprintf("%v. The session runs on as it was: attach with \"sproozi attach %s\", "+
