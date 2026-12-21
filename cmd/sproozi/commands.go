@@ -162,8 +162,9 @@ var commands = []command{
 		hiddenFlags: sessionPlumbing(true)},
 	{name: cmdPull, operands: "ID", group: groupRemote, session: true,
 		summary: "Bring a stopped session from a cluster to this machine",
-		about:   "Bring a stopped session from a cluster to this machine, with its workspace and every chat its\nagent wrote.",
-		flags:   []string{"context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
+		about: "Bring a stopped session from a cluster to this machine, with its workspace and every chat its\n" +
+			"agent wrote.",
+		flags: []string{"context", "namespace", "json", "root"}, hiddenFlags: sessionPlumbing(true)},
 	{name: cmdInit, group: groupSetup, summary: "Set up this machine to run agents in Docker",
 		about: "Set up Sproozi on this machine: the agent image, a private Docker network, certificates,\n" +
 			"your provider key and the background service. In a terminal it asks which agent to set up\n" +
