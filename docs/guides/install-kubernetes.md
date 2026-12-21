@@ -191,7 +191,11 @@ controller still runs, and save your runtimes, policies and templates (see
 new release's CRDs and overlay as in [Install](#install), and reapply
 `cli-access/` if you use it. If the cluster has an
 [executor](../reference/cluster-executors.md), update it after the gateway and
-the controller.
+the controller, and update the agent image of its AgentRuntimes (the `image` of
+the `agent` container, the release's native image or your build of it) after
+the executor, not before: an executor before 0.4.0 can't stop a session in a
+0.4.0 image. A 0.4.0 executor refuses to start or resume a session in an image
+from before 0.4.0, and says so, until the image is updated.
 
 `kubectl apply` does not delete objects a new release no longer ships. The
 release notes' "Breaking changes" name any you must delete and how.

@@ -387,9 +387,15 @@ update these parts to 0.4.0 or later, in this order:
    overlay](../guides/install-kubernetes.md#upgrade). Until then sessions run as
    before, but without remote control and the
    [`account` permission](#permissions).
-2. The agent image. An older one refuses to start a session that could have
-   remote control.
-3. The executor.
+2. The executor. Do this before the agent image: an executor before 0.4.0
+   stops a session with a helper command (`capture-stopped`) that a 0.4.0 image
+   no longer has, so every stop it makes in an updated image fails. A 0.4.0
+   executor stops a session in an older image with that image's own command,
+   and keeps only the open chat; it refuses to start or resume a session there
+   until the image is updated.
+3. The agent image, the AgentRuntime's `image` (the release's native image or
+   your own build of it). An older one refuses to start a session that could
+   have remote control.
 
 - It needs a harness that supports it and its own sign-in: an AgentRuntime with
   [`clientConfig.signIn`](agentruntime.md#harness-sign-in), and the gateway in
