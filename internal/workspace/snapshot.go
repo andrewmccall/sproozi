@@ -237,17 +237,7 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 		cancel()
 		err = s.stoppedGit(ctx, take, maxBytes)
 		s.nameWorktrees()
-		for _, name := range closed {
-			if name != gitDir && !strings.HasPrefix(name, gitDir+"/") {
-				_ = omitted.leaveOut(&refusal{name, reasonClosed})
-			}
-		}
-		// Their files are saved; the mode the agent gave them is not.
-		for _, name := range slices.Sorted(maps.Keys(modes)) {
-			if name != gitDir && !strings.HasPrefix(name, gitDir+"/") && !slices.Contains(closed, name) {
-				_ = omitted.leaveOut(&refusal{name, fmt.Sprintf(reasonModeNotKept, modes[name].Perm())})
-			}
-		}
+		s.nameDirectories(closed, modes)
 	} else if err = s.link(ctx); err == nil {
 		err = s.readGit(ctx, maxBytes)
 	}
@@ -292,6 +282,21 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 		return nil, fmt.Errorf("%w: it takes %s of %s", ErrByteLimit, mebibytes(needs), mebibytes(maxBytes))
 	}
 	return s, nil
+}
+
+// nameDirectories names those the agent closed, which can't be listed, and those that
+// were opened to save their files, whose modes aren't kept. Git's own are not.
+func (s *Snapshot) nameDirectories(closed []string, modes map[string]fs.FileMode) {
+	for _, name := range closed {
+		if name != gitDir && !strings.HasPrefix(name, gitDir+"/") {
+			_ = s.omitted.leaveOut(&refusal{name, reasonClosed})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(modes)) {
+		if name != gitDir && !strings.HasPrefix(name, gitDir+"/") && !slices.Contains(closed, name) {
+			_ = s.omitted.leaveOut(&refusal{name, fmt.Sprintf(reasonModeNotKept, modes[name].Perm())})
+		}
+	}
 }
 
 // makeRoom fits what a stop saves in maxBytes beside the chats, as one plan decides:

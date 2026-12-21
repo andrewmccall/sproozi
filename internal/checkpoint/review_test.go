@@ -217,7 +217,7 @@ func TestALinkedRolloutIsNamedBesideTheOpenChat(t *testing.T) {
 			var out bytes.Buffer
 			s, err := Capture(t.Context(), &out, Selection{Harness: harness.NativeCodex, Home: home, Workspace: root, Thread: chatA}, checkpointLimit)
 			if err != nil || s.ThreadID != chatA || !bytes.Contains(unpacked(t, out.Bytes()), []byte("kept")) {
-				t.Fatalf("saved %+v %+v %+v, %v", s.Open.Unopened, s.Omitted, s.LeftOut, err)
+				t.Fatalf("saved %+v %+v %+v, %v", s.Unopened, s.Omitted, s.LeftOut, err)
 			}
 			if s.LeftOut == nil || !s.LeftOut.Names(filepath.ToSlash(strings.TrimPrefix(planted, home+"/"))) {
 				t.Errorf("left out %+v", s.LeftOut)
