@@ -691,9 +691,15 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		if err != nil {
 			return session.Stopped{}, err
 		}
+		renewed := false
 		if helper.Status == exitedStatus {
+			renewed, err = p.renewHelper(ctx, &r)
+		}
+		switch {
+		case err != nil:
+		case helper.Status == exitedStatus && !renewed:
 			err = p.keepWithoutHelper(&r)
-		} else {
+		default:
 			err = p.keep(ctx, &r)
 		}
 		if err != nil {
@@ -1238,19 +1244,58 @@ func (p *Placement) keepWithoutHelper(r *placementRecord) error {
 	return p.retainKept(r, kept, checkpoint.Saved{})
 }
 
-// capture retains the stopped visit's checkpoint.
-func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
-	if err := p.engine.VerifyManaged(ctx, *r.Helper, p.spec(*r, roleHelper)); err != nil {
-		return err
+// renewHelper replaces a checkpoint helper that ended before its time, killed or out
+// of memory, with a new one on the same volume, and reports whether it did. Its end
+// says nothing about the work, which is lost only with the volume.
+func (p *Placement) renewHelper(ctx context.Context, r *placementRecord) (bool, error) {
+	if r.Volume == nil || r.Helper == nil || session.SaveBy(r.Launch.Deadline, r.Launch.Task).Passed(p.now()) {
+		return false, nil
 	}
+	helper, err := p.observe(ctx, *r, *r.Helper)
+	if err != nil || helper.Running {
+		return false, err
+	}
+	if present, err := p.engine.hasVolume(ctx, *r.Volume); err != nil || !present {
+		return false, err
+	}
+	if err = p.engine.removeManaged(ctx, *r.Helper, p.spec(*r, roleHelper).Name); err != nil {
+		return false, err
+	}
+	p.logf("Replaced the ended checkpoint helper of stopped visit %s of execution %s", r.Launch.AllocationID,
+		r.Launch.ExecutionID)
+	r.Helper = nil
+	return true, p.resource(ctx, r, roleHelper, &r.Helper)
+}
+
+// helperRenewals is how many times one stop replaces a helper that ends during it.
+const helperRenewals = 2
+
+// capture retains the stopped visit's checkpoint. A helper that ends while it saves
+// is replaced, and the save goes on within the same time.
+func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	visit, err := checkpoint.OfVisit(r.Launch.Harness, r.thread(), r.Launch.Task, r.Launch.IncludeIgnored)
 	if err != nil {
 		return err
 	}
 	visit.Newest = r.Open == harness.NativeOpenUnknown
-	saved, err := p.engine.CaptureCheckpoint(ctx, *r.Helper, visit.SavedBy(session.SaveBy(r.Launch.Deadline, r.Launch.Task)), p.config.MaxCheckpointBytes)
-	if err != nil {
-		return err
+	until := session.SaveBy(r.Launch.Deadline, r.Launch.Task)
+	if budget := deadline.At(p.now().Add(checkpoint.StopBudget)); !until.Set() || until.Time().After(budget.Time()) {
+		until = budget
+	}
+	var saved checkpoint.Saved
+	for renewed := 0; ; renewed++ {
+		if err = p.engine.VerifyManaged(ctx, *r.Helper, p.spec(*r, roleHelper)); err != nil {
+			return err
+		}
+		if saved, err = p.engine.CaptureCheckpoint(ctx, *r.Helper, visit.SavedBy(until), p.config.MaxCheckpointBytes); err == nil {
+			break
+		}
+		if renewed == helperRenewals || errors.Is(err, checkpoint.ErrStateRefused) {
+			return err
+		}
+		if again, renewErr := p.renewHelper(ctx, r); renewErr != nil || !again {
+			return errors.Join(err, renewErr)
+		}
 	}
 	if err = p.retain("out-"+saved.SHA256+".checkpoint", saved.Data, true); err != nil {
 		return err

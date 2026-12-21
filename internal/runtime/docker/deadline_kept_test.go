@@ -266,10 +266,11 @@ func (v deadlineVisit) helper(t *testing.T) *fakeContainer {
 	return nil
 }
 
-// The helper has ended by the time the service stops the visit: as the service
-// was down for the whole of session.SaveGrace, or a v0.3.2 service made the
-// helper to end at the deadline itself. The stop finishes, says work is lost
-// and leaves what the visit started from, whatever the harness.
+// The helper has ended by the time the service stops the visit. When the service
+// was down for the whole of session.SaveGrace, the stop finishes, says work is
+// lost and leaves what the visit started from, whatever the harness. When a v0.3.2
+// service made the helper to end at the deadline itself, the grace is still running
+// and the volume is there: a new helper saves the work.
 func TestAVisitWhoseHelperEndedUnsavedEndsHonestly(t *testing.T) {
 	t.Parallel()
 	for _, kind := range harness.ManagedKinds() {
@@ -285,6 +286,12 @@ func TestAVisitWhoseHelperEndedUnsavedEndsHonestly(t *testing.T) {
 						v.p.now = func() time.Time { return v.l.Deadline.Add(session.SaveGrace) }
 					}
 					stopped := v.stop(t)
+					if older {
+						if stopped.CheckpointDigest == "" || stopped.Exit.Lost == session.LostAll {
+							t.Fatalf("stopped %+v, exit %+v", stopped.CheckpointDigest, stopped.Exit)
+						}
+						return
+					}
 					if !stopped.Exit.Failed() || stopped.Exit.Output != (*session.Exit)(nil).Unsaved().Output ||
 						stopped.CheckpointDigest != "" || len(v.s.Operations) != 0 {
 						t.Fatalf("stopped %+v, exit %+v, captures %v", stopped, stopped.Exit, v.s.Operations)

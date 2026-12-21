@@ -98,10 +98,14 @@ repeats a failed save for in the same way, from when it first finds that save du
 A cluster is unaffected: its controller counts wall-clock time and deletes the
 Pod. The helper's command is unchanged, so an older helper keeps the wall clock.
 
-When the helper has ended first, the workspace it held is gone, and the session
-ends as an unsaved one does on a cluster: `failed`, with a message, and resumable from the
-last save. A helper that v0.3.2 or earlier created ends at the deadline itself.
-The placement accepts its command, so such a session ends the same way.
+When the helper has ended at its own time, the end of the grace, the session ends
+as an unsaved one does on a cluster: `failed`, with a message, and resumable from the
+last save. A helper that ended before its time, killed alone or out of memory, says
+nothing about the work: while the volume is there, the stop replaces it with a new one
+on the same volume, at most twice within the stop's budget, and saves. A helper that
+v0.3.2 or earlier created ends at the deadline itself, inside the grace, so its
+session is saved the same way. On a cluster a helper killed alone is not yet replaced;
+that needs a new Pod on the volume, which slice 4 proves on Kind.
 
 **One rule, one fact per harness.** Both placements run the same loop
 (`session.Keep`). A harness supplies its adapter's `open`, which names the open
