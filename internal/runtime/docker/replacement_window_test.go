@@ -51,3 +51,19 @@ func TestAReplacementTheRecordMissedIsTakenOver(t *testing.T) {
 		})
 	}
 }
+
+// A replacement that already ended is recorded but not started again: a container
+// never starts again, and the stop replaces it as any that ended.
+func TestAnEndedReplacementIsNotStartedAgain(t *testing.T) {
+	t.Parallel()
+	p, f, _, l, i := activeFixture(t, testutil.PrivateDir(t))
+	replacedUnrecorded(t, f, roleHelper)
+	ended := f.containers[strings.Repeat("e", 64)]
+	ended.State.Status = "exited"
+	if s, err := p.Stop(t.Context(), l, i); err != nil || !s.ActualStopped || len(s.Checkpoint) == 0 {
+		t.Fatalf("stop: %v", err)
+	}
+	if started := f.started[strings.Repeat("e", 64)]; started != 0 {
+		t.Fatalf("the ended replacement was started %d times", started)
+	}
+}

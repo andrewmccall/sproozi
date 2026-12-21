@@ -816,8 +816,9 @@ func (p *Placement) Abort(ctx context.Context, l session.Launch, i session.Incar
 // replacement was recorded. Docker names are unique, and only this placement makes a
 // container with the visit's name and label: one found under the name that isn't the
 // recorded one is that replacement, once it is checked as any of the visit's are. A
-// helper that replaced one has yet to take over the restore. start starts them, as
-// their making would have, for a stop to use.
+// helper that replaced one has yet to take over the restore. start starts those not yet
+// started, as their making would have, for a stop to use: one that ended is left to
+// the stop to replace, as a container never starts again.
 func (p *Placement) adoptReplacements(ctx context.Context, r *placementRecord, start bool) error {
 	if r.Removed || r.Removing {
 		return nil
@@ -849,7 +850,11 @@ func (p *Placement) adoptReplacements(ctx context.Context, r *placementRecord, s
 		return err
 	}
 	for _, i := range adopted {
-		if err := p.engine.Start(ctx, i); err != nil {
+		o, err := p.engine.Observe(ctx, i)
+		if err == nil && o.Status == createdStatus {
+			err = p.engine.Start(ctx, i)
+		}
+		if err != nil {
 			return err
 		}
 	}

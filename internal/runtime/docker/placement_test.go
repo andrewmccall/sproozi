@@ -102,8 +102,10 @@ type fakeDocker struct {
 	helper     func(ctx context.Context, args []string) ([]byte, error)
 	containers map[string]*fakeContainer
 	volumes    map[string]map[string]any
-	next       int
-	capture    []byte
+	// started counts each container's starts.
+	started map[string]int
+	next    int
+	capture []byte
 	// moved is the conversation the supervisor reports instead of the
 	// launch's, as after /clear.
 	moved                                    string
@@ -353,6 +355,10 @@ func (f *fakeDocker) containerCommand(args []string) ([]byte, error) {
 		}
 		return c.logs, nil
 	case "start":
+		if f.started == nil {
+			f.started = map[string]int{}
+		}
+		f.started[c.ID]++
 		c.State.Running = true
 		c.State.Status = "running"
 		c.State.Pid = f.next + 10
