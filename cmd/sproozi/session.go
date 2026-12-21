@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/localsetup"
 	"github.com/andrewmccall/sproozi/internal/session/home"
@@ -71,7 +73,7 @@ func (q *options) session(ctx context.Context) error {
 	if done || err != nil {
 		return err
 	}
-	stopNotice := waitNotice(q)
+	stopNotice := waitNotice(ctx, q)
 	response, err := home.Call(ctx, q.socket, request)
 	stopNotice()
 	if err != nil {
@@ -370,16 +372,68 @@ func stopNoticeText(id, cancel string) string {
 		"another terminal to stop it now instead, which discards the session.\n", id, cancel)
 }
 
-// waitNotice prints stopNoticeText once stop or move has waited a while. The
-// returned function cancels the notice.
-func waitNotice(q *options) func() {
+// stopPoll is how often a waiting stop or move looks at what it waits for.
+var stopPoll = 2 * time.Second
+
+// waitNotice says, once stop or move has waited a while, what it waits for: while
+// the save tries again, the same progress as status, and otherwise
+// stopNoticeText. The returned function ends it; nothing is printed after that.
+func waitNotice(ctx context.Context, q *options) func() {
 	if q.action() != cmdStop && q.action() != cmdMove {
 		return func() {}
 	}
-	timer := time.AfterFunc(stopNoticeAfter, func() {
-		_, _ = io.WriteString(plainStderr(), stopNoticeText(shortID(q.id), "sproozi cancel "+shortID(q.id)))
-	})
-	return func() { timer.Stop() }
+	look := func() string {
+		response, err := home.Call(ctx, q.socket, home.Request{Action: home.ActionStatus, ID: q.id})
+		if err != nil || response.Status == nil {
+			return ""
+		}
+		return response.Status.Waiting
+	}
+	return noticeWhile(plainStderr(), shortID(q.id), look)
+}
+
+// noticeWhile prints to out what the stop of session id waits for, as look reports
+// it, from stopNoticeAfter on, until the returned function is called.
+func noticeWhile(out io.Writer, id string, look func() string) func() {
+	var mu sync.Mutex
+	ended, done := false, make(chan struct{})
+	say := func(text string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !ended {
+			_, _ = io.WriteString(out, text)
+		}
+	}
+	first, every := stopNoticeAfter, stopPoll
+	go func() {
+		said, turn := "", false
+		for wait := first; ; wait = every {
+			select {
+			case <-done:
+				return
+			case <-time.After(wait):
+			}
+			switch waiting := look(); {
+			case strings.HasPrefix(waiting, checkpoint.Saving):
+				// A save that makes progress is never a reason to cancel.
+				if waiting != said {
+					said = waiting
+					say(fmt.Sprintf("Session %s is still stopping: %s\n", id, printable(waiting)))
+				}
+			case !turn:
+				turn = true
+				say(stopNoticeText(id, "sproozi cancel "+id))
+			}
+		}
+	}()
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !ended {
+			ended = true
+			close(done)
+		}
+	}
 }
 
 // remoteSession runs a session command on a cluster's session: status,

@@ -479,7 +479,7 @@ func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, e
 	for try := 1; try <= maxTries; try++ {
 		if try > 1 && h.Progress != nil {
 			left, _ := s.until.Remaining(time.Now())
-			h.Progress(fmt.Sprintf("its work to be saved: try %d, as the one before failed; at most %s more before it saves "+
+			h.Progress(fmt.Sprintf(Saving+": try %d, as the one before failed; at most %s more before it saves "+
 				"what it can", try, left.Round(time.Second)))
 		}
 		data, err = h.Run(s.args(CaptureCommand, maxBytes), nil)
@@ -536,6 +536,9 @@ func (s Selection) SavedBy(d deadline.Deadline) Selection {
 	s.until = d
 	return s
 }
+
+// Saving starts the progress a stop reports while its save tries again.
+const Saving = "its work to be saved"
 
 // lateTries is how many tries may fail once a stop's time is spent: one for each step
 // down (the workspace without history, then without files; the chats but the open one,
