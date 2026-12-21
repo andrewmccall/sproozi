@@ -88,10 +88,11 @@ that later work is lost. The volume is memory, so it is empty once every contain
 it has ended, as after a computer's restart; the new helper then finds no restored
 pair, and says so with its own exit code. So a stop replaces a helper that ended,
 and has it take the restore over, before it stops the agent, while the agent still
-holds the volume. Before it stops the agent, the stop also starts a holder: a
+holds the volume. The visit also has a holder, which it starts with the agent so that a
+helper or an agent that ends alone can't take the volume with it: a
 container of the same image with no network and no capabilities, a read-only root
 and the volume mounted read-only, which does nothing but wait (`checkpoint keep`).
-It holds the volume while the agent is stopped and the helper saves, so a helper
+It holds the volume throughout, and above all while the agent is stopped and the helper saves, so a helper
 that ends then is replaced as above and the save goes on: a failed try, not lost
 work. The holder is stopped once the save is recorded and removed with the visit's
 other containers, or on cancel; one that an earlier stop left is found by its name
