@@ -107,9 +107,10 @@ type Contents struct {
 	OnlyOpen, WithoutAll string
 	// unreadable: the conversation to open can't be read.
 	unreadable bool
-	// packed: room is what the saved file's bound leaves, so a chat that does not fit
-	// is left out for that.
+	// packed: room is what the saved file's bound leaves, so a chat that does not fit,
+	// but would in volume, the room without that bound, is left out for that.
 	packed bool
+	volume int64
 	// begin, if set, is told whose part is written.
 	begin func(Part)
 	// files is used instead of the home that Home names.
@@ -185,7 +186,7 @@ func (c Contents) writeTar(ctx context.Context, w io.Writer, maxBytes int64) (Su
 		s.LeftOut = left
 		for i := range left.Listed {
 			name(&left.Listed[i])
-			if c.packed && left.Listed[i].Reason == leftTooLarge {
+			if c.packed && left.Listed[i].Reason == leftTooLarge && c.Workspace.Needs()+left.Listed[i].Bytes <= c.volume {
 				left.Listed[i].Reason = leftPacked
 			}
 		}

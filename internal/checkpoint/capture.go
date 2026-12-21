@@ -215,7 +215,7 @@ func Capture(ctx context.Context, w io.Writer, s Selection, maxBytes int64) (Sum
 	room, size, err := fitPacked(maxBytes, s.Packed, func(room int64) (int64, int64, error) {
 		c.Workspace.Close()
 		// What less room leaves out is the file bound's, in the workspace as in the chats.
-		c.packed = room < maxBytes
+		c.packed, c.volume = room < maxBytes, maxBytes
 		files, err := s.prepare(ctx, c, room)
 		c.Workspace = files
 		if err != nil {
