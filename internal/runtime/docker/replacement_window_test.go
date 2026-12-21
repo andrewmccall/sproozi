@@ -52,6 +52,31 @@ func TestAReplacementTheRecordMissedIsTakenOver(t *testing.T) {
 	}
 }
 
+// A stop that its phase refuses records and starts no replacement it finds.
+func TestARefusedStopTakesNoReplacementOver(t *testing.T) {
+	t.Parallel()
+	p, f, _, l, i := activeFixture(t, testutil.PrivateDir(t))
+	r, err := p.load(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := r.Helper.ID
+	r.Phase = phaseAborting
+	if err = p.save(r); err != nil {
+		t.Fatal(err)
+	}
+	replacedUnrecorded(t, f, roleHelper)
+	if _, err = p.Stop(t.Context(), l, i); err == nil {
+		t.Fatal("an aborting visit was stopped")
+	}
+	if r, err = p.load(l); err != nil || r.Helper.ID != recorded {
+		t.Fatalf("the refused stop recorded the replacement: %v", err)
+	}
+	if c := f.containers[strings.Repeat("e", 64)]; c == nil || c.State.Status != "created" {
+		t.Fatal("the refused stop started the replacement")
+	}
+}
+
 // A replacement that already ended is recorded but not started again: a container
 // never starts again, and the stop replaces it as any that ended.
 func TestAnEndedReplacementIsNotStartedAgain(t *testing.T) {

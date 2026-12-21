@@ -681,15 +681,19 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 	if err != nil {
 		return session.Stopped{}, err
 	}
-	if err = p.adoptReplacements(ctx, &r, true); err != nil {
-		return session.Stopped{}, err
-	}
 	// An aborting or aborted visit has no new move checkpoint, and a
 	// preparation is cancelled rather than stopped.
 	if r.Phase == phaseStopped {
 		// The stop is durable; removal failure is retried by the next call.
 		_ = p.release(ctx, &r)
 		return p.stopped(r)
+	}
+	// A replacement is taken over only for a stop that its phase admits.
+	if err = r.admit(evStop, p.now()); err != nil {
+		return session.Stopped{}, err
+	}
+	if err = p.adoptReplacements(ctx, &r, true); err != nil {
+		return session.Stopped{}, err
 	}
 	if err = p.beginStop(ctx, &r); err != nil {
 		return session.Stopped{}, err
