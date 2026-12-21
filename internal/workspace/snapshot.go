@@ -343,13 +343,18 @@ func (s *Snapshot) makeRoom(ctx context.Context, take Selection, maxBytes int64)
 		r.files[i] = fileRoom(f)
 		r.floor -= r.files[i]
 	}
-	if s.lost == "" && !take.Beforehand {
+	if s.lost == "" {
 		r.history = s.manifest.Pack + s.objects*packIndexRow
 		r.floor += emptyHistory
 	}
 	r.floor += s.Needs() - r.history
 	p := r.plan()
-	if r.history > 0 && !p.history {
+	switch {
+	case r.history == 0 || p.history:
+	case take.Beforehand:
+		// Nothing is written beforehand: the forecast names what the save will do.
+		s.omitted.first(gitDir, reasonHistory+reasonNoRoom)
+	default:
 		if err := s.withoutHistory(ctx, reasonNoRoom, maxBytes); err != nil {
 			return err
 		}
