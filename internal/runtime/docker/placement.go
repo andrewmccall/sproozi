@@ -680,6 +680,9 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 	if err != nil {
 		return session.Stopped{}, err
 	}
+	if err = p.adoptReplacements(ctx, &r, true); err != nil {
+		return session.Stopped{}, err
+	}
 	// An aborting or aborted visit has no new move checkpoint, and a
 	// preparation is cancelled rather than stopped.
 	if r.Phase == phaseStopped {
@@ -801,7 +804,55 @@ func (p *Placement) Abort(ctx context.Context, l session.Launch, i session.Incar
 	if err != nil {
 		return o, err
 	}
+	if err = p.adoptReplacements(ctx, &r, false); err != nil {
+		return o, err
+	}
 	return p.abort(ctx, r, i)
+}
+
+// adoptReplacements records the helper or holder that replaced r's, when the service
+// ended, or saving the record failed, after the one recorded was removed and before the
+// replacement was recorded. Docker names are unique, and only this placement makes a
+// container with the visit's name and label: one found under the name that isn't the
+// recorded one is that replacement, once it is checked as any of the visit's are. A
+// helper that replaced one has yet to take over the restore. start starts them, as
+// their making would have, for a stop to use.
+func (p *Placement) adoptReplacements(ctx context.Context, r *placementRecord, start bool) error {
+	if r.Removed || r.Removing {
+		return nil
+	}
+	var adopted []Instance
+	for _, at := range []struct {
+		role   string
+		target **Instance
+	}{{roleHelper, &r.Helper}, {roleHolder, &r.Holder}} {
+		role, target := at.role, at.target
+		spec := p.spec(*r, role)
+		current, found, err := p.engine.lookup(ctx, spec.Name, spec.Execution)
+		if err != nil {
+			return err
+		}
+		if !found || *target != nil && (*target).ID == current.ID {
+			continue
+		}
+		if err = p.engine.VerifyManaged(ctx, current, spec); err != nil {
+			return err
+		}
+		*target, adopted = &current, append(adopted, current)
+		r.Adopting = r.Adopting || role == roleHelper
+	}
+	if len(adopted) == 0 {
+		return nil
+	}
+	if err := p.save(*r); err != nil || !start {
+		return err
+	}
+	for _, i := range adopted {
+		if err := p.engine.Start(ctx, i); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *Placement) abort(ctx context.Context, r placementRecord, i session.Incarnation) (session.Observation, error) {
@@ -1142,8 +1193,9 @@ func (p *Placement) CannotStop(ctx context.Context, l session.Launch, i session.
 // stoppable is a *session.CannotStop naming the first of r's containers that isn't the
 // one this placement made, or nil. A container it can't look at is left to the stop.
 func (p *Placement) stoppable(ctx context.Context, r placementRecord) error {
-	for role, i := range map[string]*Instance{roleAnchor: r.Anchor, roleHelper: r.Helper, roleAgent: r.Agent,
-		roleHolder: r.Holder} {
+	roles := []string{roleAnchor, roleHelper, roleAgent, roleHolder}
+	for n, i := range []*Instance{r.Anchor, r.Helper, r.Agent, r.Holder} {
+		role := roles[n]
 		if i == nil {
 			continue
 		}
