@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -137,9 +138,10 @@ func TestSnapshotKeepsEveryState(t *testing.T) {
 			if meta.Revision != fixtureGit(t, root, "rev-parse", "HEAD") {
 				t.Fatalf("metadata %+v", meta)
 			}
+			// Windows keeps no executable bit, so it has no mode to restore.
 			for _, file := range []string{"ignored.dat", "loose/runner"} {
 				info, err := os.Stat(filepath.Join(target, file))
-				if err != nil || info.Mode().Perm() != 0o755 {
+				if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o755 {
 					t.Fatalf("%s: %v %v", file, info, err)
 				}
 			}
@@ -253,7 +255,13 @@ func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
 		}},
 		"committed names that differ in case": {commits: true, change: func(t *testing.T, root string) {
 			blob := strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD:note.txt"))
-			for _, name := range []string{"NOTE.TXT", "aux.c"} {
+			names := []string{"NOTE.TXT", "aux.c"}
+			if runtime.GOOS == "windows" {
+				// Git for Windows refuses a reserved name in the index
+				// (core.protectNTFS), so no workspace there holds one.
+				names = names[:1]
+			}
+			for _, name := range names {
 				fixtureGit(t, root, "update-index", "--add", "--cacheinfo", "100644,"+blob+","+name)
 			}
 			fixtureGit(t, root, "commit", "--quiet", "-m", "case")
