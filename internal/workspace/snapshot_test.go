@@ -195,6 +195,16 @@ func TestSnapshotCountsWhatItSaves(t *testing.T) {
 	}
 }
 
+// committableNames differ from note.txt only in case, and one is a name Windows
+// reserves. Git for Windows refuses a reserved name in the index
+// (core.protectNTFS), so no workspace there holds one.
+func committableNames() []string {
+	if runtime.GOOS == "windows" {
+		return []string{"NOTE.TXT"}
+	}
+	return []string{"NOTE.TXT", "aux.c"}
+}
+
 // Nobody can repair a stopped visit's repository, so what can't be saved of it costs
 // neither the files nor, when only the index is wrong, the commits. A restore takes no
 // more than was counted.
@@ -255,13 +265,7 @@ func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
 		}},
 		"committed names that differ in case": {commits: true, change: func(t *testing.T, root string) {
 			blob := strings.TrimSpace(fixtureGit(t, root, "rev-parse", "HEAD:note.txt"))
-			names := []string{"NOTE.TXT", "aux.c"}
-			if runtime.GOOS == "windows" {
-				// Git for Windows refuses a reserved name in the index
-				// (core.protectNTFS), so no workspace there holds one.
-				names = names[:1]
-			}
-			for _, name := range names {
+			for _, name := range committableNames() {
 				fixtureGit(t, root, "update-index", "--add", "--cacheinfo", "100644,"+blob+","+name)
 			}
 			fixtureGit(t, root, "commit", "--quiet", "-m", "case")
