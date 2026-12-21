@@ -96,7 +96,10 @@ It holds the volume throughout, and above all while the agent is stopped and the
 that ends then is replaced as above and the save goes on: a failed try, not lost
 work. The holder is stopped once the save is recorded and removed with the visit's
 other containers, or on cancel; one that an earlier stop left is found by its name
-and used again. Pausing the agent instead would also keep the volume, but would skip
+and used again. The same holds for a helper or holder that a stop made after it
+removed the one recorded, if the service ended before it recorded the new one: the
+next stop or cancel finds it by its name, checks it as any of the visit's
+containers, and records it (added 2026-12-21). Pausing the agent instead would also keep the volume, but would skip
 the agent's own graceful exit, which writes its chats. When every container has
 ended, as after a restart, the volume is empty: the new helper says so,
 as it does for a pair that the agent

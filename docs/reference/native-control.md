@@ -272,7 +272,9 @@ file or directory the capture can't read is left out and named too; one its own
 user closed to themselves is opened and saved. Such a directory's mode is not
 kept: a resume gives it 700, and it is named under "Left out" with the mode it
 had. When Git's history can't be saved,
-`.git` is the first entry listed. Names are saved as bytes, so a name that isn't
+`.git` is the first entry listed. The files Git tracked are kept all the same,
+also those `.gitignore` matches, and a resume adds them to the index as intent
+to add (`git add -N`), so they stay tracked and the next stop keeps them. Names are saved as bytes, so a name that isn't
 UTF-8 comes back unchanged on Linux; where the restoring disk can't hold it, as on
 macOS, its invalid bytes are written as `%XX`. A name that differs only in case
 from one already restored on such a disk goes under its first part with `.case2`,
