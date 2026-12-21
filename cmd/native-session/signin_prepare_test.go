@@ -25,7 +25,7 @@ func startedAgainst(t *testing.T, stored string) *loginSync {
 	l := &loginSync{stored: filepath.Join(store, "config.json"), fields: copilotEntry.SignInFields,
 		native:   filepath.Join(testutil.PrivateDir(t), "config.json"),
 		interval: syncsEvery, quit: make(chan struct{}), stopped: make(chan struct{}),
-		diagnostics: &lockedBuffer{}, wait: testSaveWait}
+		diagnostics: &lockedBuffer{}, wait: unreachedSaveWait}
 	if err := l.begin(); err != nil {
 		t.Fatal(err)
 	}

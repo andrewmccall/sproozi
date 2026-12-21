@@ -78,10 +78,12 @@ func runningWithin(t *testing.T, interval, wait time.Duration) *loginSync {
 	l := &loginSync{stored: filepath.Join(testutil.PrivateDir(t), "auth.json"),
 		native:   filepath.Join(testutil.PrivateDir(t), "auth.json"),
 		interval: interval, quit: make(chan struct{}), stopped: make(chan struct{}), diagnostics: &lockedBuffer{},
-		wait: wait}
+		wait: unreachedSaveWait}
+	// The first sync isn't what a test of the bound measures, and nothing holds its store.
 	if err := l.sync(); err != nil {
 		t.Fatal(err)
 	}
+	l.wait = wait
 	l.settled()
 	t.Cleanup(func() {
 		l.stop()

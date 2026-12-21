@@ -135,7 +135,7 @@ func TestStartWithAnUnfinishedStoreStartsWithoutALogin(t *testing.T) {
 	store := testutil.PrivateDir(t)
 	write(t, filepath.Join(store, "auth.json"), `{"refresh":"r`)
 	l := &loginSync{stored: filepath.Join(store, "auth.json"), native: filepath.Join(testutil.PrivateDir(t), "auth.json"),
-		quit: make(chan struct{}), stopped: make(chan struct{}), diagnostics: &lockedBuffer{}, wait: testSaveWait}
+		quit: make(chan struct{}), stopped: make(chan struct{}), diagnostics: &lockedBuffer{}, wait: unreachedSaveWait}
 	if err := l.begin(); err != nil {
 		t.Fatal(err)
 	}
