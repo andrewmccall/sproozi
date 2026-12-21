@@ -247,9 +247,14 @@ workspace`) to the service's or the executor's log. A stop that fails on
 every repeat, as a Kubernetes stop of a refused state with an older helper
 image does, ends with `cancel`, or with a newer image.
 
-A graceful stop no longer checks beforehand whether the work can be saved, and no
-limit or lack of room holds it: it asks the agent to quit once the turn has ended,
-and the capture of the fenced state saves what fits and lists what it left out
+Before a person's `stop` or `move` begins, the placement forecasts what the
+checkpoint would lack, such as an unfinished merge, a file that can't be saved, a
+file too large for the room, or Git's history when there is no room for it. If the
+forecast leaves anything out, the command names it and does not begin, and the
+session runs on; `--anyway` begins it all the same
+([session commands](session-commands.md)). A stop that begins asks the agent to
+quit once the turn has ended, and the capture of the fenced state saves what fits
+and lists what it left out
 ([ADR 0103](../adr/0103-a-saved-session-holds-every-chat.md)).
 
 A working-tree entry the capture refuses for its own content does not fail
