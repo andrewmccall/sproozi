@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -637,7 +638,17 @@ func readNativeFile(home, relative string, maxBytes int64) ([]byte, time.Time, e
 	if info, err := os.Lstat(directory); err != nil || !info.IsDir() {
 		return nil, time.Time{}, cmp.Or(err, errors.New("unsafe native directory"))
 	}
-	f, err := os.OpenFile(filepath.Join(home, relative), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	name := filepath.Join(home, relative)
+	f, err := harness.OpenOwn(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK)
+	if errors.Is(err, fs.ErrPermission) {
+		// Not even its owner can read it: it can't be saved, and when it was
+		// last written says whether a stop may go on without it.
+		var written time.Time
+		if info, statErr := os.Lstat(name); statErr == nil {
+			written = info.ModTime()
+		}
+		return nil, written, fmt.Errorf("%w: %w", harness.ErrStateRefused, err)
+	}
 	if err != nil {
 		return nil, time.Time{}, err
 	}

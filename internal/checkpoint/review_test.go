@@ -5,6 +5,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -160,5 +161,38 @@ func TestAnErrorAboutOneChatPathIsANamedOmission(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An open chat that not even its owner can read is named, by every agent, and the
+// rest is saved: a resume opens a new chat and says which could not be opened.
+func TestAnUnreadableOpenChatIsNamedAndTheRestSaved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	for _, h := range chatHomes {
+		t.Run(string(h.kind), func(t *testing.T) {
+			home, root := filepath.Join(testutil.PrivateDir(t), "home"), testutil.PrivateDir(t)
+			put(t, home, h.main(chatA), "{}\n", chatDate)
+			put(t, root, "note.txt", "kept", chatDate)
+			chat := filepath.Join(home, filepath.FromSlash(h.main(chatA)))
+			if err := os.Chmod(chat, 0); err != nil {
+				t.Fatal(err)
+			}
+			// An immutable file keeps its mode: only macOS lets its owner make one.
+			if err := exec.Command("chflags", "uchg", chat).Run(); err != nil {
+				_ = os.Chmod(chat, 0o600)
+				t.Skip("no immutable files here:", err)
+			}
+			t.Cleanup(func() { _ = exec.Command("chflags", "nouchg", chat).Run(); _ = os.Chmod(chat, 0o600) })
+			var out bytes.Buffer
+			s, err := Capture(t.Context(), &out, Selection{Harness: h.kind, Home: home, Workspace: root, Thread: chatA}, checkpointLimit)
+			if err != nil || !bytes.Contains(unpacked(t, out.Bytes()), []byte("kept")) {
+				t.Fatalf("saved %+v, %v", s, err)
+			}
+			if s.ThreadID != "" || s.Unopened == nil || s.Unopened.Chat != chatA {
+				t.Errorf("opens %q, names %+v", s.ThreadID, s.Unopened)
+			}
+		})
 	}
 }

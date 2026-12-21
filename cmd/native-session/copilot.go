@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -345,7 +346,8 @@ var errCopilotElsewhere = errors.New("another open Copilot session has not ended
 func copilotStuck(id string, err error, maxBytes int64) (written time.Time, stuck bool) {
 	written, statErr := copilotJournalWritten(id)
 	return written, statErr == nil && cannotBeSaved(err) &&
-		(errors.Is(err, harness.ErrRowCut) && still(written) || harness.CopilotTailIdle(copilotHome, id, maxBytes))
+		((errors.Is(err, harness.ErrRowCut) || errors.Is(err, fs.ErrPermission)) && still(written) ||
+			harness.CopilotTailIdle(copilotHome, id, maxBytes))
 }
 
 // copilotInterrupted is the turn that an earlier visit left without its end.
