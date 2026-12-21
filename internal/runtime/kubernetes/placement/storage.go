@@ -30,7 +30,10 @@ type retained struct {
 	Launch          session.Launch     `json:"launch"`
 	Reference       registry.Reference `json:"reference"`
 	OutputDigest    string             `json:"outputDigest,omitempty"`
-	NativeQuiet     bool               `json:"nativeQuiet,omitempty"`
+	// FilesDigest is what builds after v0.3.2 and before 0.4.0 wrote for a first visit
+	// with no chat to keep. It is read so that such a record stays usable, and unused.
+	FilesDigest string `json:"filesDigest,omitempty"`
+	NativeQuiet bool   `json:"nativeQuiet,omitempty"`
 	// Turnless records that the supervisor quiesced a visit with no
 	// native conversation (ADR 0032): its stop captures nothing.
 	Turnless     bool `json:"turnless,omitempty"`

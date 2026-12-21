@@ -67,6 +67,10 @@ type placementRecord struct {
 	// stopped and before it removes any of them. From then on an absent
 	// container is one this placement removed, not missing writer evidence.
 	Removing bool `json:"removing,omitempty"`
+	// FilesDigest is what builds after v0.3.2 and before 0.4.0 wrote for a first visit
+	// with no chat to keep: the out-*.workspace file it left. It is read so that such a
+	// record stays usable, and its file is kept while the record is.
+	FilesDigest string `json:"filesDigest,omitempty"`
 	// Removed records that the containers and workspace volume are gone.
 	Removed bool `json:"removed,omitempty"`
 }

@@ -70,10 +70,13 @@ func (p *Placement) visitFiles() (visitFiles, error) {
 
 // kept names the file that holds what r's stop kept, or is "".
 func (r placementRecord) kept() string {
-	if r.CheckpointDigest == "" {
-		return ""
+	switch {
+	case r.CheckpointDigest != "":
+		return "out-" + r.CheckpointDigest + ".checkpoint"
+	case r.FilesDigest != "":
+		return "out-" + r.FilesDigest + ".workspace"
 	}
-	return "out-" + r.CheckpointDigest + ".checkpoint"
+	return ""
 }
 
 // shared reports whether another visit may need the file that ended's stop kept:
