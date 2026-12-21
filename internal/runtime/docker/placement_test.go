@@ -703,10 +703,14 @@ func paddedArtifact(t *testing.T, thread string, padding int, room int64) []byte
 	dev, _ := json.Marshal(map[string]any{typeField: "response_item", "payload": map[string]any{typeField: "message", "role": "developer", "content": []map[string]string{{typeField: "input_text", "text": "An app's own instructions."}}}})
 	journal := string(meta) + "\n" + string(dev) + `\n`
 	journal = strings.TrimSuffix(journal, `\n`) + "\n" + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-one"}}` + "\n"
+	var padded strings.Builder
+	line := `{"type":"event_msg","payload":{"type":"agent_message","message":"` + strings.Repeat("padding ", 124) + `"}}` + "\n"
+	padded.Grow(len(journal) + padding + len(line))
+	padded.WriteString(journal)
 	for written := 0; written < padding; written += 1 << 10 {
-		journal += `{"type":"event_msg","payload":{"type":"agent_message","message":"` + strings.Repeat("padding ", 124) + `"}}` + "\n"
+		padded.WriteString(line)
 	}
-	journal += `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-one"}}` + "\n"
+	journal = padded.String() + `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-one"}}` + "\n"
 	if err := testutil.WriteFile(filepath.Join(dir, "rollout-2026-10-11T12-00-00-"+thread+".jsonl"), []byte(journal), 0600); err != nil {
 		t.Fatal(err)
 	}
