@@ -450,13 +450,13 @@ func (p *Placement) room(size int64) error {
 		}
 	}
 	if total > p.config.RetainedBytes {
-		return &session.StartRefused{Reason: fmt.Sprintf("the sessions kept on this machine would take %.1f MiB, but "+
+		return &session.StartRefused{Here: true, Reason: fmt.Sprintf("the sessions kept on this machine would take %.1f MiB, but "+
 			"local.retainedBytes is %.1f MiB; remove sessions you no longer need with \"sproozi rm\", or raise it in "+
 			"config.json, then run sproozi service stop --leave-running and sproozi service start",
 			float64(total)/(1<<20), float64(p.config.RetainedBytes)/(1<<20))}
 	}
 	if records > 1000 {
-		return &session.StartRefused{Reason: "this machine keeps as many visits as it can; remove sessions you no " +
+		return &session.StartRefused{Here: true, Reason: "this machine keeps as many visits as it can; remove sessions you no " +
 			"longer need with \"sproozi rm\""}
 	}
 	return nil

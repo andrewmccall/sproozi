@@ -534,9 +534,9 @@ func fitsWorkspace(data []byte, room int64) error {
 	if err != nil || summary.Room <= room {
 		return nil
 	}
-	return refuse("the saved session holds %.1f MiB, more than the %.1f MiB of the cluster's sandbox workspace; "+
-		"have its administrator raise the AgentRuntime's ephemeralWorkspace.sizeLimit, up to 4 GiB, or "+
-		"continue it on this machine", float64(summary.Room)/(1<<20), float64(room)/(1<<20))
+	return refuse("it needs %.1f MiB of room once restored, more than the %.1f MiB of the cluster's sandbox "+
+		"workspace; its administrator can raise the AgentRuntime's ephemeralWorkspace.sizeLimit, up to 4 GiB",
+		float64(summary.Room)/(1<<20), float64(room)/(1<<20))
 }
 
 func (p *Placement) ensureRun(ctx context.Context, r registry.Record) (*api.AgentRun, error) {

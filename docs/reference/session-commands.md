@@ -362,7 +362,12 @@ When a session holds more than either limit allows, the stop saves the rest and 
 what it left out, with the limit that left it out: Git's history first, when that lets
 a chat in, then the chats least recently used, then the largest working files, and the
 open chat only when it can't fit at all. A resume on this machine refuses a session that
-holds more than `local.volumeBytes` before it makes anything, naming the setting.
+holds more than `local.volumeBytes` before it makes anything: `session ID can't start on
+this machine: it needs N MiB of room once restored, more than the M MiB that
+local.volumeBytes gives a session; ...`, with how to raise the setting. Its work is
+kept, and `sproozi resume ID` continues it once the setting is raised. This
+machine's other refusals of a resume, such as a saved file larger than
+`local.maxCheckpointBytes`, read the same way.
 
 When the session's volume has no room to copy the Git history, the stop waits with the
 agent still running and says so:

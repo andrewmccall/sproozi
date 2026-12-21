@@ -618,8 +618,9 @@ from one with a higher limit than this machine's is refused whatever the size.
 unpacked, is at most the AgentRuntime's workspace `sizeLimit`, which a restore
 fills: a stop leaves out what doesn't fit either bound and names it. A session
 that holds more than a cluster's volume can't be resumed or moved there: the
-executor refuses it, naming both sizes and `ephemeralWorkspace.sizeLimit`, and it
-stays stopped with its save.
+executor refuses it with `it needs N MiB of room once restored, more than the M
+MiB of the cluster's sandbox workspace`, naming `ephemeralWorkspace.sizeLimit`, and
+it stays stopped with its save, which `sproozi resume ID` continues on this machine.
 
 A session moved to an executor before 0.4.0 runs there without remote control.
 It can have it again once it moves on.

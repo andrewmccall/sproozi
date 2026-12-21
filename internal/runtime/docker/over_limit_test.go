@@ -79,8 +79,15 @@ func TestPrepareRefusesACheckpointOverTheLimitByName(t *testing.T) {
 	f := newFakeDocker()
 	p := openFixtureWith(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f}, small)
 	_, err := p.Prepare(t.Context(), fixtureLaunch(t, data), data)
-	if !errors.Is(err, session.ErrStartRefused) || !strings.Contains(err.Error(), "local.maxCheckpointBytes") {
+	if refused, ok := errors.AsType[*session.StartRefused](err); !ok || !refused.Here ||
+		!strings.Contains(err.Error(), "local.maxCheckpointBytes") || !strings.Contains(err.Error(), "up to 64 MiB") {
 		t.Fatalf("prepare: %v", err)
+	}
+	// At the highest limit, nothing here can be raised.
+	small.MaxCheckpointBytes = 64 << 20
+	if reason := checkpointRefusal(65<<20, small.MaxCheckpointBytes).Reason; strings.Contains(reason, "raise") ||
+		!strings.Contains(reason, "the most this machine can take") {
+		t.Fatalf("refusal at the highest limit: %s", reason)
 	}
 }
 
@@ -96,7 +103,9 @@ func TestPrepareRefusesASessionLargerThanTheVolumeByName(t *testing.T) {
 	f := newFakeDocker()
 	p := openFixtureWith(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f}, small)
 	_, err := p.Prepare(t.Context(), fixtureLaunch(t, data), data)
-	if !errors.Is(err, session.ErrStartRefused) || !strings.Contains(err.Error(), "local.volumeBytes") {
+	refused, ok := errors.AsType[*session.StartRefused](err)
+	if !ok || !refused.Here || !strings.Contains(err.Error(), "more than the 64.0 MiB that local.volumeBytes gives") ||
+		!strings.Contains(err.Error(), "MiB of room once restored") || !strings.Contains(err.Error(), "up to 4 GiB") {
 		t.Fatalf("prepare: %v", err)
 	}
 	if len(f.containers) != 0 || len(f.volumes) != 0 {

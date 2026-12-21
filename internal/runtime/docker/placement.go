@@ -149,7 +149,7 @@ func (c PlacementConfig) validate() error {
 		return errors.New("docker anchor requires a bridge network")
 	}
 	ip, err := netip.ParseAddr(c.GatewayIPv4)
-	if !resourceName.MatchString(c.Name) || !resourceName.MatchString(c.NetworkName) || err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() || c.GatewayPort == 0 || c.Instructions == "" || fmt.Sprintf("%x", sha256.Sum256([]byte(c.Instructions))) != c.InstructionDigest || c.VolumeBytes < 16<<20 || c.VolumeBytes > 4<<30 || c.MaxCheckpointBytes <= 0 || c.MaxCheckpointBytes > 64<<20 || c.RetainedBytes < c.MaxCheckpointBytes*2 {
+	if !resourceName.MatchString(c.Name) || !resourceName.MatchString(c.NetworkName) || err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() || c.GatewayPort == 0 || c.Instructions == "" || fmt.Sprintf("%x", sha256.Sum256([]byte(c.Instructions))) != c.InstructionDigest || c.VolumeBytes < 16<<20 || c.VolumeBytes > 4<<30 || c.MaxCheckpointBytes <= 0 || c.MaxCheckpointBytes > maxCheckpointBytes || c.RetainedBytes < c.MaxCheckpointBytes*2 {
 		return errors.New("invalid Docker placement configuration")
 	}
 	if err := c.validateHarnessFiles(); err != nil {
@@ -206,9 +206,25 @@ func (p *Placement) validateLaunch(l session.Launch) error {
 	return nil
 }
 
+// maxCheckpointBytes is the highest local.maxCheckpointBytes this machine takes.
+const maxCheckpointBytes = 64 << 20
+
+// checkpointRefusal refuses a saved session whose file of size is larger than limit,
+// local.maxCheckpointBytes, naming what can be raised, if anything.
+func checkpointRefusal(size, limit int64) *session.StartRefused {
+	if limit < maxCheckpointBytes {
+		return &session.StartRefused{Here: true, Reason: fmt.Sprintf("its saved file is %.1f MiB, more than the %.1f MiB "+
+			"that local.maxCheckpointBytes lets this machine take; raise local.maxCheckpointBytes in config.json, up "+
+			"to 64 MiB, keeping local.retainedBytes at least twice it, then run sproozi service stop --leave-running "+
+			"and sproozi service start", float64(size)/(1<<20), float64(limit)/(1<<20))}
+	}
+	return &session.StartRefused{Here: true, Reason: fmt.Sprintf("its saved file is %.1f MiB, more than %d MiB, the "+
+		"most this machine can take", float64(size)/(1<<20), maxCheckpointBytes>>20)}
+}
+
 // errOlderImage refuses a start in an image that can't save or restore a session of
 // this release.
-var errOlderImage = &session.StartRefused{Reason: "this machine's agent image is from before 0.4.0 and can't keep a " +
+var errOlderImage = &session.StartRefused{Here: true, Reason: "this machine's agent image is from before 0.4.0 and can't keep a " +
 	"session of this release; run sproozi images prepare, or select a newer image in config.json"}
 
 // AdmitStart refuses a start in an earlier release's image, before anything is
@@ -233,11 +249,9 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 	if err := p.validateLaunch(l); err != nil {
 		return session.Incarnation{}, err
 	}
-	if size, limit := len(data), p.config.MaxCheckpointBytes; int64(size) > limit {
+	if size, limit := int64(len(data)), p.config.MaxCheckpointBytes; size > limit {
 		// As one that comes back from a cluster with a higher limit.
-		return session.Incarnation{}, &session.StartRefused{Reason: fmt.Sprintf("the session holds %.1f MiB, but "+
-			"local.maxCheckpointBytes lets this machine run at most %.1f MiB; raise it in config.json, then run sproozi "+
-			"service stop --leave-running and sproozi service start", float64(size)/(1<<20), float64(limit)/(1<<20))}
+		return session.Incarnation{}, checkpointRefusal(size, limit)
 	}
 	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
@@ -245,9 +259,9 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 	}
 	if meta.Unpacked > p.config.VolumeBytes {
 		// As one that comes back from a cluster, or a machine, with a larger volume.
-		return session.Incarnation{}, &session.StartRefused{Reason: fmt.Sprintf("the session takes %.1f MiB once it is "+
-			"restored, but local.volumeBytes gives a session %.1f MiB; while no session runs, raise it in config.json, "+
-			"up to 4 GiB, then run sproozi service stop and sproozi service start",
+		return session.Incarnation{}, &session.StartRefused{Here: true, Reason: fmt.Sprintf("it needs %.1f MiB of room "+
+			"once restored, more than the %.1f MiB that local.volumeBytes gives a session; while no session runs, raise "+
+			"local.volumeBytes in config.json, up to 4 GiB, then run sproozi service stop and sproozi service start",
 			float64(meta.Unpacked)/(1<<20), float64(p.config.VolumeBytes)/(1<<20))}
 	}
 	if !l.StartsFrom(meta) {

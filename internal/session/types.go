@@ -307,7 +307,10 @@ const reasonMax = 512
 // it then ended the start, which ErrStartEnded also matches.
 type StartRefused struct {
 	Reason string
-	Ended  bool
+	// Here marks this machine's own refusal: continuing on this machine is what
+	// it refused, so its reply names putting the reason right and resume instead.
+	Here  bool
+	Ended bool
 	// spent marks the coordinator's refusal, not a placement's.
 	spent bool
 }

@@ -138,3 +138,32 @@ func TestUnprovenRefusedMoveNamesRetryAndCancel(t *testing.T) {
 		t.Fatalf("unproven refused move was recorded: %+v %v", status, err)
 	}
 }
+
+// This machine's own refusal of a resume, as for a session larger than its volume,
+// says plainly that it can't start here and why, that its work is kept, and that
+// resume continues it once that is put right; never to continue it on this machine.
+func TestAResumeThisMachineRefusesSaysWhyAndKeepsTheWork(t *testing.T) {
+	t.Parallel()
+	pulled, local, source := importedFixture(t)
+	status, err := pulled.Pull(t.Context(), source.export.ID, source.export.OperationID, testRemote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := "it needs 600.0 MiB of room once restored, more than the 512.0 MiB that local.volumeBytes gives a session"
+	local.refuse = &session.StartRefused{Reason: reason, Here: true}
+	r := exchange(t, pulled, Request{Action: ActionResume, ID: status.ID, OperationID: uuid.NewString()})
+	for _, want := range []string{"session " + status.ID + " can't start on this machine: " + reason,
+		"Its work is kept", `"sproozi resume ` + status.ID + `"`} {
+		if !r.Rejected || !strings.Contains(r.Error, want) {
+			t.Fatalf("refused resume lacks %q: %+v", want, r)
+		}
+	}
+	for _, not := range []string{"can never", "continue it on this machine"} {
+		if strings.Contains(r.Error, not) {
+			t.Fatalf("refused resume says %q: %s", not, r.Error)
+		}
+	}
+	if status, err = pulled.Status(status.ID); err != nil || status.Phase != string(PhaseRetained) {
+		t.Fatalf("refused resume: %+v %v", status.Phase, err)
+	}
+}

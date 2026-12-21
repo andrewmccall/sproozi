@@ -547,6 +547,10 @@ func refusalReason(err error) string {
 // the session stopped with its work kept, and names the one command that
 // continues it (ADR 0067).
 func refusedProblem(id string, err error) error {
+	if refused, ok := errors.AsType[*session.StartRefused](err); ok && refused.Here {
+		return rejectedError(fmt.Sprintf("session %s can't start on this machine: %s. Its work is kept; once that is "+
+			"done, continue it with \"sproozi resume %s\"", id, refusalReason(err), id))
+	}
 	return rejectedError(fmt.Sprintf("session %s can never start at its destination: %s, so it is stopped with its "+
 		"work kept; continue it on this machine with \"sproozi resume %s\"", id, refusalReason(err), id))
 }

@@ -25,7 +25,10 @@ func TestASaveLargerThanThePodsWorkspaceIsRefusedNamingTheLimit(t *testing.T) {
 	if !errors.As(err, &refused) {
 		t.Fatalf("a save larger than the workspace: %v", err)
 	}
-	for _, want := range []string{"ephemeralWorkspace.sizeLimit", " MiB"} {
+	if strings.Contains(refused.Error(), "continue it on this machine") {
+		t.Fatalf("the reason names the way on the reply names: %v", refused)
+	}
+	for _, want := range []string{"ephemeralWorkspace.sizeLimit", "MiB of room once restored, more than the"} {
 		if !strings.Contains(refused.Error(), want) {
 			t.Errorf("the refusal %q doesn't name %q", refused.Error(), want)
 		}
