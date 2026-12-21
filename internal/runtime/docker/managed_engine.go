@@ -166,7 +166,10 @@ type ManagedSpec struct {
 	// Login is the agent's own sign-in file, when its harness signs in itself.
 	Login                       *LoginMount
 	MemoryBytes, CPUMilli, PIDs int64
-	Deadline                    string
+	// EarlierMemoryBytes, when set, is a memory limit an earlier build gave the same
+	// container, which a running one may still have. A new container gets MemoryBytes.
+	EarlierMemoryBytes int64
+	Deadline           string
 	// SaveBy is when the checkpoint helper ends by itself (session.SaveBy).
 	SaveBy      string
 	GatewayIPv4 string
@@ -582,6 +585,7 @@ func matchesManagedLaunch(r managedInspection, i Instance, s ManagedSpec, cmd []
 		capsMatch && len(r.HostConfig.Binds) == 0
 }
 func matchesManagedResources(h managedHost, s ManagedSpec) bool {
-	return h.Memory == s.MemoryBytes && h.MemorySwap == s.MemoryBytes && h.NanoCpus == s.CPUMilli*1000000 &&
+	memory := h.Memory == s.MemoryBytes || s.EarlierMemoryBytes > 0 && h.Memory == s.EarlierMemoryBytes
+	return memory && h.MemorySwap == h.Memory && h.NanoCpus == s.CPUMilli*1000000 &&
 		h.PidsLimit != nil && *h.PidsLimit == s.PIDs
 }

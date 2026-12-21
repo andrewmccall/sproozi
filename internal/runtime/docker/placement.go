@@ -297,6 +297,7 @@ const helperMemory = 256 << 20
 
 func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 	limits, image, network := p.config.AgentLimits, p.config.NativeImageID, ""
+	var earlier int64
 	switch role {
 	case roleAnchor:
 		limits, image, network = p.config.AnchorLimits, p.config.AnchorImageID, p.config.NetworkName
@@ -304,6 +305,9 @@ func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 		limits, image, network = p.config.HelperLimits, p.config.HelperImageID, "none"
 		if role == roleHelper {
 			// A restore's files are in the volume's memory, which counts as the helper's.
+			// A helper of v0.3.2 or of an earlier 0.4 build had its own limit only, and
+			// the volume can't change while a visit runs.
+			earlier = limits.MemoryBytes
 			limits.MemoryBytes = max(limits.MemoryBytes, p.config.VolumeBytes+helperMemory)
 		}
 	case roleAgent:
@@ -311,7 +315,7 @@ func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 			network = "container:" + r.Anchor.ID
 		}
 	}
-	spec := ManagedSpec{Name: r.name(role), Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: deadline.At(r.Launch.Deadline).String(), SaveBy: session.SaveBy(r.Launch.Deadline, r.Launch.Task).String(), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
+	spec := ManagedSpec{Name: r.name(role), Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, EarlierMemoryBytes: earlier, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: deadline.At(r.Launch.Deadline).String(), SaveBy: session.SaveBy(r.Launch.Deadline, r.Launch.Task).String(), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
 	encoded, _ := json.Marshal(r.Launch)
 	spec.IntentDigest = fmt.Sprintf("%x", sha256.Sum256(append(encoded, []byte(r.ConfigDigest+r.InputDigest)...)))
 	if role == roleAnchor {
