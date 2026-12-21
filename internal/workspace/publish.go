@@ -299,7 +299,7 @@ func (f workingFile) create(repo string, body io.Reader) error {
 
 // addTracked adds the tracked files whose content no history holds to the index, as
 // intent to add, so that Git tracks them again. One a case-insensitive disk put
-// elsewhere is not there to add.
+// elsewhere is not there to add. A name is no pattern.
 func addTracked(ctx context.Context, g gitRunner, repo string, files []workingFile) error {
 	var names bytes.Buffer
 	for _, f := range files {
@@ -310,8 +310,8 @@ func addTracked(ctx context.Context, g gitRunner, repo string, files []workingFi
 	if names.Len() == 0 {
 		return nil
 	}
-	return g.stream(ctx, repo, &names, io.Discard, "add", "--intent-to-add", "--force", "--pathspec-from-file=-",
-		"--pathspec-file-nul", "--")
+	return g.stream(ctx, repo, &names, io.Discard, "--literal-pathspecs", "add", "--intent-to-add", "--force",
+		"--pathspec-from-file=-", "--pathspec-file-nul", "--")
 }
 
 // publishGit checks the objects of a repository that has nothing else yet, and

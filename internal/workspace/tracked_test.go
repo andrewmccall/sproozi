@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -105,5 +106,28 @@ func TestNoIndexIsNamedWithoutARepository(t *testing.T) {
 	s := prepared(t, root, Selection{Stopped: true})
 	if o := s.Omitted(); o.Count != 1 || o.Listed[0].Path != gitDir {
 		t.Fatalf("left out %+v", o)
+	}
+}
+
+// trackedAfterLostHistory saves root without its history, restores it, and gives the
+// files the restored index tracks.
+func trackedAfterLostHistory(t *testing.T, root string, change func([]part) []part) []string {
+	t.Helper()
+	parts := change(partsOf(t, prepared(t, root, Selection{Stopped: true, WithoutHistory: reasonTooLong})))
+	return strings.Split(strings.TrimSpace(fixtureGit(t, published(t, parts), "ls-files", "--cached")), "\n")
+}
+
+// A tracked file is added back by its own name: one with a glob character in it doesn't
+// also add the files that the glob would match.
+func TestATrackedNameIsNoPattern(t *testing.T) {
+	t.Parallel()
+	root := trackedIgnoredRepo(t)
+	writeFixture(t, root, "a[bc]", []byte("tracked\n"), 0o644)
+	fixtureGit(t, root, "add", "a[bc]")
+	fixtureGit(t, root, "-c", "maintenance.auto=false", "commit", "--quiet", "-m", "glob")
+	writeFixture(t, root, "ab", []byte("untracked\n"), 0o644)
+	got := trackedAfterLostHistory(t, root, func(p []part) []part { return p })
+	if !slices.Contains(got, "a[bc]") || slices.Contains(got, "ab") {
+		t.Fatalf("the restored index tracks %q", got)
 	}
 }
