@@ -43,7 +43,7 @@ func TestATrackedIgnoredFileOutlivesALostHistory(t *testing.T) {
 	_, _ = rand.Read(random)
 	for name, take := range map[string]func(t *testing.T, root string) Selection{
 		"history unreadable": func(*testing.T, string) Selection {
-			return Selection{Stopped: true, WithoutHistory: "it takes too long"}
+			return Selection{Stopped: true, WithoutHistory: reasonTooLong}
 		},
 		"history dropped for room": func(t *testing.T, root string) Selection {
 			writeFixture(t, root, "hist.bin", random, 0o644)

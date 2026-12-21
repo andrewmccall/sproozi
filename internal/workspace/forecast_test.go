@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // The forecast before a stop names what the save would leave out, in the save's own
@@ -13,7 +15,7 @@ import (
 // save keeps is never named, and the history it leaves out is.
 func TestTheForecastLeavesOutWhatTheSaveDoes(t *testing.T) {
 	t.Parallel()
-	root := filepath.Join(t.TempDir(), "r")
+	root := filepath.Join(testutil.PrivateDir(t), "r")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
 	}

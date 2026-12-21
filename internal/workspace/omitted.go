@@ -56,6 +56,8 @@ const (
 	// files are saved, and a resume gives it the owner's 0700.
 	reasonModeNotKept = "its files are saved, but not its mode, %03o: a resume gives it 700"
 	reasonHistory     = "Git's history can't be saved, only the files: "
+	// reasonTooLong ends reasonHistory for a history that takes too long to read.
+	reasonTooLong = "it takes too long"
 )
 
 // Omission is one working-tree entry a stop's capture left out, and why.

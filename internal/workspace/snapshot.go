@@ -437,7 +437,7 @@ func whyNoHistory(err error) string {
 	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return "it takes too long"
+		return reasonTooLong
 	case errors.Is(err, ErrByteLimit):
 		return "it is too large"
 	case errors.Is(err, ErrNotRepository):

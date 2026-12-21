@@ -365,7 +365,7 @@ func TestAStoppedVisitKeepsItsFilesWhateverItsRepositoryIs(t *testing.T) {
 func TestAStoppedVisitsHistoryCanBeLeftOut(t *testing.T) {
 	t.Parallel()
 	root := newFixture(t)
-	s := prepared(t, root, Selection{Stopped: true, WithoutHistory: "it takes too long"})
+	s := prepared(t, root, Selection{Stopped: true, WithoutHistory: reasonTooLong})
 	if got := s.Omitted().Listed; len(got) != 1 || !strings.Contains(got[0].Reason, "too long") {
 		t.Errorf("left out %+v", got)
 	}
