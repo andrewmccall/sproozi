@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // trackedIgnoredRepo commits dist/app.js, which its .gitignore matches.
 func trackedIgnoredRepo(t *testing.T) string {
 	t.Helper()
-	root := filepath.Join(t.TempDir(), "r")
+	root := filepath.Join(testutil.PrivateDir(t), "r")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -92,5 +94,16 @@ func TestNoReasonCountsOnAHistoryLeftOut(t *testing.T) {
 		if o.Reason == reasonLinkKept || o.Reason == reasonUnfinished {
 			t.Fatalf("%s: %q, with the history left out", o.Path, o.Reason)
 		}
+	}
+}
+
+// A workspace with no repository names its history once, and no index that isn't there.
+func TestNoIndexIsNamedWithoutARepository(t *testing.T) {
+	t.Parallel()
+	root := testutil.PrivateDir(t)
+	writeFixture(t, root, "a.txt", []byte("a\n"), 0o644)
+	s := prepared(t, root, Selection{Stopped: true})
+	if o := s.Omitted(); o.Count != 1 || o.Listed[0].Path != gitDir {
+		t.Fatalf("left out %+v", o)
 	}
 }

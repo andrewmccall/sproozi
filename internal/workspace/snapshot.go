@@ -642,7 +642,8 @@ func (s *Snapshot) emptyGit(ctx context.Context) error {
 // history out. An index that can't be read is named: what it tracked, and .gitignore
 // matches, can't be told apart from what is ignored.
 func (s *Snapshot) lostIndex(ctx context.Context) map[string]bool {
-	if _, err := s.entry(gitDir + "/index"); err != nil {
+	// entry gives no information and no error for a path that isn't there.
+	if info, err := s.entry(gitDir + "/index"); err != nil || info == nil {
 		return nil
 	}
 	names, err := []byte(nil), s.link(ctx)
