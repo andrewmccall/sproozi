@@ -14,12 +14,10 @@ the real CLI, service, gateway and containers:
   case and commits on another branch. A plain stop names the merge and stops nothing;
   stop --anyway saves the rest. Stopped again without a prompt, and again with one;
 - gone: every container is killed, as after a computer's restart, in a
-  first visit and in a later one. Their volume is still there, so a new helper saves
-  the work: nothing is called lost, and the session resumes with all of it;
+  first visit and in a later one. The session says that its work since the last save
+  is lost, and resumes from that;
 - removed: the same with the containers removed, as docker container prune does, and
-  in the later visit their volume too. Only that visit's work, whose volume is gone,
-  is called lost, and the session resumes from its last save. A session in that state
-  can also be cancelled;
+  in the later visit their volume too. A session in that state can also be cancelled;
 - killed: only the agent's container is killed. Its files and its chat are saved all
   the same, nothing is called lost, and resume opens that chat.
 
@@ -218,13 +216,8 @@ def gone(install, kind, case="gone"):
             facts["volumeRemoved"] = len(held) == 1 and subprocess.run(["docker", "volume", "rm", *held], capture_output=True).returncode == 0
         told = refused(install, "stop", session["id"], "--anyway")
         stopped = install.status(session["id"])
-        lost = "lost" in (stopped.get("exit") or {}).get("output", "")
-        if case == "removed" and name == "laterVisit":
-            # The volume is gone: nothing of that visit could be saved, which the session calls failed.
-            facts[name] = stopped["phase"] in ("retained", "failed") and lost
-        else:
-            # A new helper on the same volume saved it.
-            facts[name] = stopped["phase"] == "retained" and not lost
+        # Nothing of the first visit was saved, which the session calls failed.
+        facts[name] = stopped["phase"] in ("retained", "failed") and "lost" in (stopped.get("exit") or {}).get("output", "")
         if not facts[name]:
             print(f"{kind} {name}: {told} {json.dumps(stopped)}", flush=True)
     install.inside(session, f"echo never-saved > {WORKSPACE}/first")
@@ -238,13 +231,9 @@ def gone(install, kind, case="gone"):
     install.inside(session, f"echo never-saved > {WORKSPACE}/third")
     lose("laterVisit")
     session = resumed(install, session["id"])
-    kept = "saved\nfirst\nthird\n" if case == "gone" else "saved\nfirst\n"
-    facts["lastSave"] = install.inside(session, f"cd {WORKSPACE} && cat second; ls third first 2>/dev/null") == kept
+    facts["lastSave"] = install.inside(session, f"cd {WORKSPACE} && cat second; ls third first 2>/dev/null") == "saved\n"
     install.turn(session, kind, f"FIXTURE-{case}-THREE")
-    if case == "gone":
-        facts["chat"] = has(kind, f"FIXTURE-{case}-THREE", [f"FIXTURE-{case}-ONE", f"FIXTURE-{case}-TWO"])
-    else:
-        facts["chat"] = has(kind, f"FIXTURE-{case}-THREE", [f"FIXTURE-{case}-ONE"], [f"FIXTURE-{case}-TWO"])
+    facts["chat"] = has(kind, f"FIXTURE-{case}-THREE", [f"FIXTURE-{case}-ONE"], [f"FIXTURE-{case}-TWO"])
     install.sproozi("stop", session["id"])
     return facts
 

@@ -29,6 +29,10 @@ const (
 	// ExitPrepareFailed (EX_CANTCREAT): the saved session could not be restored. An
 	// older helper, which can't read this release's, ends with 1.
 	ExitPrepareFailed = 73
+	// ExitNothingToTakeOver (EX_NOINPUT): a helper that replaced one which ended
+	// found no restored pair on the volume. A Docker volume is memory, which ends
+	// with the last container that mounts it, so its work is gone.
+	ExitNothingToTakeOver = 66
 )
 
 // HelperFailurePrefix starts the line every release of the helper writes to

@@ -43,7 +43,13 @@ first helper acknowledge the restore, names it:
 
 `adopt` checks that the restored pair is on the volume and records it as this
 helper's acknowledged restore. A different digest than one already recorded is
-refused. A helper before 0.4.0 doesn't know `adopt`, and that visit's work is then
+refused. The agent may have changed the folders' modes, so only that both are
+folders is checked. Anything else ends with 66, naming the path: no
+`/workspace/session` at all (a Docker volume is memory, which ended with the last
+container that mounted it), a part missing, or a link or a file in a folder's
+place. No helper can ever save from that volume, so the visit's work is lost.
+Taking over the same restore again changes nothing, so a placement asks on every
+stop until one has. A helper before 0.4.0 doesn't know `adopt`, and that visit's work is then
 lost, as it was before.
 
 `prepare` validates the selected kind and native continuity before publishing

@@ -452,9 +452,9 @@ func mutatesDocker(args []string) bool {
 func (e *Engine) helper(ctx context.Context, i Instance, maxOutput int) checkpoint.Helper {
 	return checkpoint.Helper{Failed: olderHelper, Progress: checkpoint.ProgressOf(ctx), Run: func(args []string, input []byte) ([]byte, error) {
 		// Output that nobody reads never holds the stop past what the call may take.
-		call, cancel := checkpoint.CallContext(ctx, args)
-		defer cancel()
-		return e.exec(call, i, append([]string{checkpointCommandPath}, args...), input, maxOutput)
+		return checkpoint.BoundCall(ctx, args, func(call context.Context) ([]byte, error) {
+			return e.exec(call, i, append([]string{checkpointCommandPath}, args...), input, maxOutput)
+		})
 	}}
 }
 

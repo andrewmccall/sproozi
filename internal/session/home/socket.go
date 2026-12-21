@@ -107,6 +107,9 @@ type Response struct {
 	// Rejected says Error reports a request home refused before recording
 	// anything, so repeating it unchanged cannot help.
 	Rejected bool `json:"rejected,omitempty"`
+	// SaveFailed says Error reports a stop whose agent stopped and whose save failed:
+	// the session is known to be stopping, and stopping again goes on.
+	SaveFailed bool `json:"saveFailed,omitempty"`
 }
 
 // ErrRejected matches a reply to a request home refused before recording it.
@@ -120,6 +123,11 @@ func (e rejectedError) Is(target error) bool { return target == ErrRejected }
 // ErrUnknownSession matches a reply that home retains no session with the
 // requested UUID, so the client knows a retry cannot help.
 var ErrUnknownSession = errors.New("no such session on this machine")
+
+type saveFailedError string
+
+func (e saveFailedError) Error() string        { return string(e) }
+func (e saveFailedError) Is(target error) bool { return target == session.ErrSaveFailed }
 
 type unknownSessionError string
 
@@ -135,6 +143,8 @@ func replyError(r Response) error {
 		return unknownSessionError(r.Error)
 	case r.Rejected:
 		return rejectedError(r.Error)
+	case r.SaveFailed:
+		return saveFailedError(r.Error)
 	}
 	return errors.New(r.Error)
 }
@@ -441,6 +451,7 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 		err = needsRecovery(s.damageError(ctx, q, err), subject, s.continueCommand(q))
 		response.Error = err.Error()
 		response.Rejected = errors.Is(err, ErrRejected)
+		response.SaveFailed = errors.Is(err, session.ErrSaveFailed)
 		if unknown, ok := s.unknownSession(q, err); ok {
 			response = unknown
 		}

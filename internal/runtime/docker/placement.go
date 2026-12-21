@@ -652,6 +652,9 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 	if err = p.authority.SetRemote(ctx, r.Launch, i, false); err != nil {
 		return session.Stopped{}, err
 	}
+	if err = p.helperBeforeFence(ctx, &r); err != nil {
+		return session.Stopped{}, err
+	}
 	// Preserve admitted capability work while input is gated and the native turn
 	// drains. Graceful move must not revoke a held model/tool request mid-turn.
 	if !r.ActualStopped {
@@ -691,16 +694,23 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		if err != nil {
 			return session.Stopped{}, err
 		}
-		renewed := false
+		// Each stop checks what it needs, whatever an earlier one got to: a helper on
+		// the volume, and one that holds the restore.
+		var held bool
 		if helper.Status == exitedStatus {
-			renewed, err = p.renewHelper(ctx, &r)
+			held, err = p.renewHelper(ctx, &r)
+		} else {
+			held, err = p.takeOver(ctx, &r)
 		}
 		switch {
 		case err != nil:
-		case helper.Status == exitedStatus && !renewed:
+		case !held:
 			err = p.keepWithoutHelper(&r)
 		default:
 			err = p.keep(ctx, &r)
+			if errors.Is(err, errNothingHeld) {
+				err = p.keepWithoutHelper(&r)
+			}
 		}
 		if err != nil {
 			return session.Stopped{}, fmt.Errorf("%w: %w", session.ErrSaveFailed, err)
@@ -1252,8 +1262,11 @@ func (p *Placement) renewHelper(ctx context.Context, r *placementRecord) (bool, 
 		return false, nil
 	}
 	helper, err := p.observe(ctx, *r, *r.Helper)
-	if err != nil || helper.Running {
+	if err != nil {
 		return false, err
+	}
+	if helper.Running {
+		return false, errHelperRunning
 	}
 	if present, err := p.engine.hasVolume(ctx, *r.Volume); err != nil || !present {
 		return false, err
@@ -1263,17 +1276,68 @@ func (p *Placement) renewHelper(ctx context.Context, r *placementRecord) (bool, 
 	}
 	p.logf("Replaced the ended checkpoint helper of stopped visit %s of execution %s", r.Launch.AllocationID,
 		r.Launch.ExecutionID)
-	r.Helper = nil
+	// Recorded with the new helper, so that a stop after a failed adopt adopts again.
+	r.Helper, r.Adopting = nil, true
 	if err := p.resource(ctx, r, roleHelper, &r.Helper); err != nil {
 		return false, err
 	}
-	// The new helper saves only the restore that the first one acknowledged.
-	err = p.engine.AdoptArtifact(ctx, *r.Helper, p.config.Harness, r.Launch.ThreadID, r.InputDigest)
-	if errors.Is(err, checkpoint.ErrOlderHelper) {
-		// An earlier release's helper can't take it over: as before, the work is lost.
-		return false, nil
+	return p.takeOver(ctx, r)
+}
+
+// takeOver has a helper that replaced one which ended take over the restore that the
+// first one acknowledged, and reports whether the volume holds the work. Taking over
+// the same restore again changes nothing, so every stop asks until it is done. A
+// failure that would only recur, as an earlier release's helper or a volume without
+// the restored pair, means the work is lost; any other is tried again.
+func (p *Placement) takeOver(ctx context.Context, r *placementRecord) (bool, error) {
+	if !r.Adopting {
+		return true, nil
 	}
-	return err == nil, err
+	err := p.engine.AdoptArtifact(ctx, *r.Helper, p.config.Harness, r.Launch.ThreadID, r.InputDigest)
+	switch {
+	case errors.Is(err, checkpoint.ErrOlderHelper):
+		// An earlier release's helper can't take it over: as before, the work is lost.
+		p.logf("Found that the new checkpoint helper of stopped visit %s of execution %s can't take over its restore: "+
+			"the work since the last save is lost", r.Launch.AllocationID, r.Launch.ExecutionID)
+		return false, nil
+	case errors.Is(err, checkpoint.ErrNothingToTakeOver):
+		p.logf("Found no restored work on the volume of stopped visit %s of execution %s, so the work since the "+
+			"last save is lost: %v", r.Launch.AllocationID, r.Launch.ExecutionID, err)
+		return false, nil
+	case err != nil:
+		p.logf("Failed to hand the restore of stopped visit %s of execution %s to its new checkpoint helper: %v",
+			r.Launch.AllocationID, r.Launch.ExecutionID, err)
+		return false, err
+	}
+	r.Adopting = false
+	return true, p.save(*r)
+}
+
+// errHelperRunning is a helper that a stop would replace although it still runs.
+var errHelperRunning = errors.New("docker placement: the checkpoint helper still runs")
+
+// errNothingHeld is a capture whose new helper found no work on the volume to save.
+var errNothingHeld = errors.New("docker placement: the volume holds no work to save")
+
+// helperBeforeFence has a helper that holds the restore while the agent still holds
+// the volume, which is memory: a helper that ended is replaced, and one that has yet
+// to take the restore over is asked again, before the agent is stopped. A failure that
+// may pass fails the stop with the agent still running, and the next stop goes on
+// from here; lost work is said once the agent is stopped.
+func (p *Placement) helperBeforeFence(ctx context.Context, r *placementRecord) error {
+	if r.ActualStopped || r.Kept != 0 || r.CheckpointDigest != "" {
+		return nil
+	}
+	helper, err := p.observe(ctx, *r, *r.Helper)
+	if err != nil {
+		return err
+	}
+	if helper.Status == exitedStatus {
+		_, err = p.renewHelper(ctx, r)
+	} else {
+		_, err = p.takeOver(ctx, r)
+	}
+	return err
 }
 
 // helperRenewals is how many times one stop replaces a helper that ends during it.
@@ -1302,8 +1366,16 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 		if renewed == helperRenewals || errors.Is(err, checkpoint.ErrStateRefused) {
 			return err
 		}
-		if again, renewErr := p.renewHelper(ctx, r); renewErr != nil || !again {
+		held, renewErr := p.renewHelper(ctx, r)
+		switch {
+		case errors.Is(renewErr, errHelperRunning):
+			// The helper is there, and this failure is the capture's own.
+			return err
+		case renewErr != nil:
 			return errors.Join(err, renewErr)
+		case !held:
+			// No helper can save it: the volume or what it held is gone.
+			return errNothingHeld
 		}
 	}
 	if err = p.retain("out-"+saved.SHA256+".checkpoint", saved.Data, true); err != nil {

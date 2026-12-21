@@ -937,9 +937,9 @@ func (p *Placement) native(pod *corev1.Pod) harness.NativeControl {
 func (p *Placement) helper(ctx context.Context, pod *corev1.Pod, maxOutput int64) checkpoint.Helper {
 	return checkpoint.Helper{Failed: olderHelper, Progress: checkpoint.ProgressOf(ctx), Run: func(args []string, input []byte) ([]byte, error) {
 		// Output that nobody reads never holds the stop past what the call may take.
-		call, cancel := checkpoint.CallContext(ctx, args)
-		defer cancel()
-		return p.control(call, pod, runtimekube.CaptureContainer, append([]string{helperPath}, args...), input, maxOutput)
+		return checkpoint.BoundCall(ctx, args, func(call context.Context) ([]byte, error) {
+			return p.control(call, pod, runtimekube.CaptureContainer, append([]string{helperPath}, args...), input, maxOutput)
+		})
 	}}
 }
 

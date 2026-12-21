@@ -136,7 +136,9 @@ func awaitAllocationResult(t *testing.T, result <-chan error) error {
 	select {
 	case err := <-result:
 		return err
-	case <-time.After(2 * time.Second):
+	// Only a hang reaches this bound, which a loaded race run must not: it ended a
+	// preparation that was slow, not stuck, after 2 seconds.
+	case <-time.After(30 * time.Second):
 		t.Fatal("allocation operation did not return")
 		return nil
 	}

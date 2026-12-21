@@ -17,6 +17,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/localsetup"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
@@ -120,8 +121,10 @@ func (q *options) callError(ctx context.Context, err error) error {
 		return fmt.Errorf("%w; nothing was started", errServiceWithoutRemote)
 	}
 	repeatable := q.operation != "" || q.action() == cmdPull
+	// A failed save has a known outcome: the session is stopping, and stopping again
+	// goes on.
 	if repeatable && !errors.Is(err, home.ErrUnknownSession) && !errors.Is(err, home.ErrRejected) &&
-		!errors.Is(err, home.ErrControlUnavailable) {
+		!errors.Is(err, home.ErrControlUnavailable) && !errors.Is(err, session.ErrSaveFailed) {
 		return &retryError{err: q.homeError(err), id: q.id, operation: q.operation, newSession: q.action() == cmdRun}
 	}
 	return q.homeError(err)

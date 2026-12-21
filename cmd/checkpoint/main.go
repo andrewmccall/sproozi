@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"syscall"
 	"time"
@@ -56,6 +57,8 @@ func exitCode(args []string, err error) int {
 		return checkpoint.CaptureExitCode(err)
 	case len(args) > 0 && args[0] == checkpoint.PrepareCommand:
 		return checkpoint.ExitPrepareFailed
+	case len(args) > 0 && args[0] == checkpoint.AdoptCommand && errors.Is(err, errNothingToTakeOver):
+		return checkpoint.ExitNothingToTakeOver
 	}
 	return 1
 }
@@ -193,8 +196,13 @@ func (c command) prepare(ctx context.Context, input io.Reader, output io.Writer)
 
 // adopt takes over the acknowledged restore of a helper that ended, whose volume this
 // helper has: the placement saw that restore acknowledged, and names it.
+// errNothingToTakeOver is a volume without the restored pair: what was on it ended
+// with the containers that mounted it, or something else stands in its place.
+var errNothingToTakeOver = errors.New("checkpoint helper has no restored pair to take over")
+
 func (c command) adopt() error {
-	if c.captures() || c.target != "" || c.digest == "" || c.Harness.Validate() != nil {
+	if c.Home != "" || c.Workspace != "" || c.Proven || len(c.IncludeIgnored) != 0 || c.target != "" || c.digest == "" ||
+		c.Harness.Validate() != nil {
 		return fmt.Errorf("adopt requires only a harness, a digest and the thread")
 	}
 	meta := checkpoint.Acknowledgement{Harness: c.Harness, ThreadID: c.Thread, SHA256: c.digest}
@@ -207,8 +215,19 @@ func (c command) adopt() error {
 	case ok:
 		return errors.New("checkpoint helper restore intent conflicts")
 	}
-	if err = validateRestoredPair(c.Harness); err != nil {
+	// The agent may have changed the modes of what it worked in, so only that the pair
+	// is there, as directories and not links, is checked.
+	directory, err := harness.NativeDirectory(c.Harness)
+	if err != nil {
 		return err
+	}
+	// Anything else than the pair of folders, a link or a file in its place or a part
+	// missing, is a volume this helper can never save from.
+	pair := []string{helperTarget, filepath.Join(helperTarget, directory), filepath.Join(helperTarget, "workspace")}
+	for _, path := range pair {
+		if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+			return fmt.Errorf("%w: %s is not a folder", errNothingToTakeOver, path)
+		}
 	}
 	return writeReceipt(restoreReceipt{Stage: stageRestored, Metadata: meta})
 }

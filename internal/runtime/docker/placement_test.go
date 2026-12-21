@@ -83,6 +83,14 @@ type fakeDocker struct {
 	v032 bool
 	// olderHelper makes the checkpoint helper one from before 0.4.0.
 	olderHelper bool
+	// volumeEmptied: the volume is memory that ended with its containers, so a new
+	// helper finds nothing to take over.
+	volumeEmptied bool
+	// held and emptied model a volume as memory, as Docker's tmpfs is: one that a
+	// running container mounted is emptied once none does.
+	held, emptied map[string]bool
+	// adoptFails is how many of the next adopts fail as a passing failure would.
+	adoptFails int
 	// helperSaysRelease lets helper answer which release it is.
 	helperSaysRelease bool
 	// stalled, when set, is told of a request for remote control that the
@@ -145,6 +153,7 @@ func (f *fakeDocker) running(id string) bool {
 func (f *fakeDocker) run(ctx context.Context, input []byte, _ int, args []string) ([]byte, error) {
 	f.calls = append(f.calls, strings.Join(args, " "))
 	f.endHelpers()
+	f.settleVolumes()
 	switch args[0] {
 	case volumeCommand:
 		return f.volumeCommand(args)
@@ -162,6 +171,26 @@ func (f *fakeDocker) run(ctx context.Context, input []byte, _ int, args []string
 		return []byte(f.savedSessions + "\n"), nil
 	}
 	return nil, errors.New("unexpected Docker command")
+}
+
+// settleVolumes empties each volume that a running container held and none holds now.
+func (f *fakeDocker) settleVolumes() {
+	if f.held == nil {
+		f.held, f.emptied = map[string]bool{}, map[string]bool{}
+	}
+	mounted := map[string]bool{}
+	for _, c := range f.containers {
+		for _, m := range c.Mounts {
+			mounted[m.Name] = mounted[m.Name] || c.State.Running
+		}
+	}
+	for name := range f.volumes {
+		if mounted[name] {
+			f.held[name] = true
+		} else if f.held[name] {
+			f.emptied[name] = true
+		}
+	}
 }
 
 // endHelpers ends each checkpoint helper whose own deadline has passed.
@@ -443,6 +472,18 @@ func (f *fakeDocker) helperCommand(ctx context.Context, c *fakeContainer, args [
 		}
 		return json.Marshal(workspace.Omissions{Count: 1, Listed: []workspace.Omission{{Path: ".git", Reason: "an unfinished merge"}}})
 	case checkpoint.AdoptCommand:
+		if f.adoptFails > 0 {
+			f.adoptFails--
+			return nil, exitCoded(1)
+		}
+		if f.volumeEmptied || slices.ContainsFunc(c.Mounts, func(m struct {
+			Type, Name, Destination string
+			RW                      bool
+		}) bool {
+			return f.emptied[m.Name]
+		}) {
+			return nil, exitCoded(checkpoint.ExitNothingToTakeOver)
+		}
 		c.restored = true
 		return nil, nil
 	case checkpoint.CaptureCommand, olderCapture:

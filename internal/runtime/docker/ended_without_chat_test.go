@@ -72,13 +72,11 @@ func TestAKilledAgentsConversationIsFound(t *testing.T) {
 	}
 }
 
-// When the computer restarts, all of a visit's containers have ended. Its volume is
-// still there, so a new helper saves its work, and its stop ends.
+// When the computer restarts, all of a visit's containers have ended, and the volume,
+// which is memory, is empty. Its stop ends too, and the session keeps its last save.
 func TestAVisitWhoseContainersAllEndedStops(t *testing.T) {
 	t.Parallel()
 	f, p, l, i := activeWithoutChat(t)
-	// What the helper saves of a visit with no conversation: its files.
-	f.capture = filesOnly(t)
 	for _, c := range f.containers {
 		c.State.Running, c.State.Pid, c.State.Status = false, 0, exitedStatus
 	}
@@ -86,7 +84,7 @@ func TestAVisitWhoseContainersAllEndedStops(t *testing.T) {
 		t.Fatalf("it ended: %v, %v", ended, err)
 	}
 	stopped, err := p.Stop(t.Context(), l, i)
-	if err != nil || stopped.Exit != nil && stopped.Exit.Lost != "" || stopped.CheckpointDigest == "" {
+	if err != nil || stopped.Exit == nil || stopped.Exit.Lost != session.LostAll || stopped.CheckpointDigest != "" {
 		t.Fatalf("stopped %+v (%+v), %v", stopped, stopped.Exit, err)
 	}
 }

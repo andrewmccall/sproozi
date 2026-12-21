@@ -83,8 +83,19 @@ When it is gone too but the volume is not, a new helper on the volume saves it, 
 the placement has named the restore that the first helper acknowledged (`checkpoint
 adopt`): the new helper's own receipt is empty, and nothing on the volume, which the
 agent can write, may stand in for it. Only
-when the volume is gone does the session resume from its last save and say that later
-work is lost. Without the proof, the commands are refused and name the likely cause. A
+when the volume is gone, or empty, does the session resume from its last save and say
+that later work is lost. The volume is memory, so it is empty once every container on
+it has ended, as after a computer's restart; the new helper then finds no restored
+pair, and says so with its own exit code. So a stop replaces a helper that ended,
+and has it take the restore over, before it stops the agent, while the agent still
+holds the volume. Once the agent has stopped, the helper is the only container that
+holds it: a helper that ends then takes the work with it. The new helper says so,
+as it does for a pair that the agent
+replaced with a link or a file. That can never change, so it is no reason to try
+again. Every stop checks what it needs, whatever an earlier one got to: the record
+says when the helper has not yet taken the restore over, and the next stop asks it
+again, which changes nothing once done. Only a failure that may pass, such as a
+command cut short, is tried again. Without the proof, the commands are refused and name the likely cause. A
 visit recorded before 0.4.0 has no daemon ID, so only its volume proves it. A
 daemon started from a copy of another's data directory, such as a cloned VM disk or a
 restored backup, reports the same ID; that needs the person's own host setup, and is

@@ -2,7 +2,9 @@ package checkpoint_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -211,7 +213,9 @@ func TestAStopsTriesShareOneBudget(t *testing.T) {
 	if !slices.Equal(timeouts, []string{"4m0s", "4m0s", "4m0s"}) || slices.Contains(hurried, true) {
 		t.Errorf("timeouts %v, hurried %v", timeouts, hurried)
 	}
-	if len(told) != 2 || !strings.Contains(told[1], "try 3") || !strings.Contains(told[1], "saves what it can") {
+	// From the first try on: a running save is never shown as a wait.
+	if len(told) != 3 || !strings.Contains(told[0], "the first try") || !strings.Contains(told[2], "try 3") ||
+		!strings.Contains(told[2], "saves what it can") {
 		t.Errorf("told %q", told)
 	}
 	late := visit.SavedBy(deadline.At(time.Now().Add(time.Minute)))
@@ -300,5 +304,38 @@ func TestEveryCallToTheHelperIsBound(t *testing.T) {
 	defer cancel()
 	if _, ok := ctx.Deadline(); ok {
 		t.Error("a restore is bound")
+	}
+}
+
+// A try whose call its own bound ended, as when output nobody reads holds it, is a
+// failed try: the next one goes on within the same stop and saves.
+func TestATryEndedByItsBoundIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	// The bound marks a call that it ended, and only that one.
+	hung := func(call context.Context) ([]byte, error) { <-call.Done(); return nil, call.Err() }
+	short := []string{checkpoint.CaptureCommand, "--timeout", (10*time.Millisecond - checkpoint.HelperGrace).String()}
+	if _, err := checkpoint.BoundCall(t.Context(), short, hung); !errors.Is(err, checkpoint.ErrCallCutShort) {
+		t.Errorf("a call ended by its bound: %v", err)
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := checkpoint.BoundCall(gone, short, hung); errors.Is(err, checkpoint.ErrCallCutShort) {
+		t.Errorf("a call whose stop ended: %v", err)
+	}
+	s := interrupted.New(t, harness.NativeCodex)
+	visit, err := checkpoint.OfVisit(s.Kind, interrupted.Thread, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tries := 0
+	_, err = checkpoint.Helper{Failed: func(err error) bool { return errors.Is(err, ended(1)) },
+		Run: current(func(args []string, _ []byte) ([]byte, error) {
+			if tries++; tries == 1 {
+				return nil, fmt.Errorf("%w: signal: killed", checkpoint.ErrCallCutShort)
+			}
+			return s.Capture(t.Context(), args)
+		})}.Capture(visit, limit)
+	if err != nil || tries != 2 {
+		t.Errorf("after %d tries: %v", tries, err)
 	}
 }

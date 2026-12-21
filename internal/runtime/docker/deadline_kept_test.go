@@ -47,6 +47,9 @@ func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report
 	v.p.SetLog(v.log)
 	v.l = fixtureLaunch(t, fixtureArtifact(t))
 	v.l.Harness, v.l.InstructionDigest = kind, cfg.InstructionDigest
+	// The placement's clock is set from the deadline, but the helper's tries are timed
+	// by the real one: a deadline an hour away gives a slow run its whole try.
+	v.l.Deadline = time.Now().UTC().Add(time.Hour)
 	input := v.s.Start
 	if first {
 		v.l.ThreadID, v.l.CheckpointDigest, input = "", "", freshWorkspace(t)
@@ -269,11 +272,11 @@ func (v deadlineVisit) helper(t *testing.T) *fakeContainer {
 	return nil
 }
 
-// The helper has ended by the time the service stops the visit. When the service
-// was down for the whole of session.SaveGrace, the stop finishes, says work is
-// lost and leaves what the visit started from, whatever the harness. When a v0.3.2
-// service made the helper to end at the deadline itself, the grace is still running
-// and the volume is there: a new helper saves the work.
+// The helper has ended by the time the service stops the visit: as the service
+// was down for the whole of session.SaveGrace, or a v0.3.2 service made the
+// helper to end at the deadline itself. The agent had ended too, so no container
+// held the volume, which is memory: the stop finishes, says work is lost and
+// leaves what the visit started from, whatever the harness.
 func TestAVisitWhoseHelperEndedUnsavedEndsHonestly(t *testing.T) {
 	t.Parallel()
 	for _, kind := range harness.ManagedKinds() {
@@ -289,12 +292,6 @@ func TestAVisitWhoseHelperEndedUnsavedEndsHonestly(t *testing.T) {
 						v.p.now = func() time.Time { return v.l.Deadline.Add(session.SaveGrace) }
 					}
 					stopped := v.stop(t)
-					if older {
-						if stopped.CheckpointDigest == "" || stopped.Exit.Lost == session.LostAll {
-							t.Fatalf("stopped %+v, exit %+v", stopped.CheckpointDigest, stopped.Exit)
-						}
-						return
-					}
 					if !stopped.Exit.Failed() || stopped.Exit.Output != (*session.Exit)(nil).Unsaved().Output ||
 						stopped.CheckpointDigest != "" || len(v.s.Operations) != 0 {
 						t.Fatalf("stopped %+v, exit %+v, captures %v", stopped, stopped.Exit, v.s.Operations)

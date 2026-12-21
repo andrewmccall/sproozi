@@ -30,8 +30,8 @@ func TestAVisitWhoseContainersWereRemoved(t *testing.T) {
 		refused string
 		lost    session.Lost
 	}{
-		// The volume is still there, so a new helper saves its work.
-		"all, as after a restart": {change: func(f *fakeDocker, _ session.Incarnation) { f.endAll(); f.prune() }},
+		// The volume is still there but, as memory, empty.
+		"all, as after a restart": {change: func(f *fakeDocker, _ session.Incarnation) { f.endAll(); f.prune() }, lost: session.LostAll},
 		"the agent alone":         {change: func(f *fakeDocker, i session.Incarnation) { delete(f.containers, i.ResourceUID) }},
 		"all and the volume": {change: func(f *fakeDocker, _ session.Incarnation) {
 			f.endAll()

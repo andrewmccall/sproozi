@@ -434,7 +434,7 @@ func (h Helper) Prepare(kind harness.NativeKind, thread, digest string, data []b
 		}
 		return err
 	}
-	output, err := h.Run([]string{PrepareCommand, "--harness", string(kind),
+	output, err := h.Run([]string{PrepareCommand, harnessFlag, string(kind),
 		"--max-bytes", strconv.FormatInt(maxBytes, 10), "--sha256", digest}, data)
 	if err != nil {
 		return err
@@ -487,10 +487,15 @@ func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, e
 	}
 	killed, late := 0, 0
 	for try := 1; try <= maxTries; try++ {
-		if try > 1 && h.Progress != nil {
+		// From the first try on, so that a person never sees a running save as a wait.
+		if h.Progress != nil {
 			left, _ := s.until.Remaining(time.Now())
-			h.Progress(fmt.Sprintf(Saving+": try %d, as the one before failed; at most %s more before it saves "+
-				"what it can", try, left.Round(time.Second)))
+			what := "the first try"
+			if try > 1 {
+				what = fmt.Sprintf("try %d, as the one before failed", try)
+			}
+			h.Progress(fmt.Sprintf(Saving+": %s; at most %s more before it saves what it can", what,
+				left.Round(time.Second)))
 		}
 		data, err = h.Run(s.args(CaptureCommand, maxBytes), nil)
 		code, exited := HelperExitCode(err)
@@ -499,6 +504,8 @@ func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, e
 			return nil, false, RefuseState(fmt.Errorf("checkpoint: the helper was killed every time, as when it runs out of memory: %w", err))
 		case exited && code == exitKilled:
 			killed++
+		case errors.Is(err, ErrCallCutShort):
+			// The next try takes over from the one that hangs.
 		case !exited || code != ExitTryAgain:
 			return data, false, err
 		}
@@ -555,18 +562,30 @@ func (h Helper) legacy(s Selection, maxBytes int64) ([]byte, error) {
 // Adopt tells a helper that replaced one which ended which restore the volume holds,
 // so that it may save it: the placement saw the first helper acknowledge it.
 func (h Helper) Adopt(kind harness.NativeKind, thread, digest string) error {
-	args := []string{AdoptCommand, "--harness", string(kind), "--sha256", digest}
-	if thread != "" {
-		args = append(args, "--thread", thread)
-	}
-	if _, err := h.Run(args, nil); err != nil {
-		if h.Failed(err) {
-			return fmt.Errorf("%w: %w", ErrOlderHelper, err)
+	// As for every command, only the helper's own answer makes it an earlier one.
+	if older, err := h.older(); err != nil || older {
+		if older {
+			err = ErrOlderHelper
 		}
 		return err
 	}
-	return nil
+	args := []string{AdoptCommand, harnessFlag, string(kind), "--sha256", digest}
+	if thread != "" {
+		args = append(args, "--thread", thread)
+	}
+	_, err := h.Run(args, nil)
+	if code, exited := HelperExitCode(err); exited && code == ExitNothingToTakeOver {
+		return fmt.Errorf("%w: %w", ErrNothingToTakeOver, err)
+	}
+	return err
 }
+
+// ErrNothingToTakeOver is a helper that replaced one which ended and found the volume
+// empty: its work ended with the containers, as a Docker volume in memory does.
+var ErrNothingToTakeOver = errors.New("checkpoint: the volume holds no work to save")
+
+// harnessFlag names the agent of a helper command.
+const harnessFlag = "--harness"
 
 // CallLimit is how long a placement lets one run of the helper with args take before
 // it ends it, so that output nobody reads never holds a stop past its budget: a try's
@@ -597,6 +616,23 @@ func CallContext(ctx context.Context, args []string) (context.Context, context.C
 		return context.WithTimeout(ctx, limit)
 	}
 	return context.WithCancel(ctx)
+}
+
+// ErrCallCutShort is a run of the helper that its placement ended at CallLimit, as
+// when output nobody reads holds it. It says nothing of the work: a try ended so is
+// a failed try, and the next one goes on while the stop has time.
+var ErrCallCutShort = errors.New("checkpoint: the helper's call ran past its time and was ended")
+
+// BoundCall runs the helper once through run, bounded by CallContext, and marks a run
+// that the bound ended with ErrCallCutShort.
+func BoundCall(ctx context.Context, args []string, run func(context.Context) ([]byte, error)) ([]byte, error) {
+	call, cancel := CallContext(ctx, args)
+	defer cancel()
+	data, err := run(call)
+	if err != nil && ctx.Err() == nil && errors.Is(call.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("%w: %w", ErrCallCutShort, err)
+	}
+	return data, err
 }
 
 // HelperGrace is how long after its own time a helper's command ends by itself,
@@ -652,7 +688,7 @@ func (s Selection) timeout() time.Duration {
 func (s Selection) hurried() bool { return s.timeout() < CaptureTimeout }
 
 func (s Selection) args(command string, maxBytes int64) []string {
-	args := []string{command, "--harness", string(s.Harness), "--home", s.Home, "--workspace", s.Workspace,
+	args := []string{command, harnessFlag, string(s.Harness), "--home", s.Home, "--workspace", s.Workspace,
 		"--max-bytes", strconv.FormatInt(maxBytes, 10)}
 	if s.Thread != "" {
 		args = append(args, "--thread", s.Thread)
