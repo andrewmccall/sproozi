@@ -135,7 +135,7 @@ func readCopilotEvents(home, threadID string, maxBytes int64) ([]byte, error) {
 	if info.Size() > maxBytes {
 		return nil, refusedState(ErrStateTooLarge)
 	}
-	f, err := os.Open(name)
+	f, err := openOwn(name)
 	if err != nil {
 		return nil, stateFileError(err)
 	}
@@ -234,7 +234,7 @@ func CopilotTailIdle(home, threadID string, maxBytes int64) bool {
 	if err != nil {
 		return false
 	}
-	file, err := os.Open(filepath.Join(home, filepath.FromSlash(relative)))
+	file, err := openOwn(filepath.Join(home, filepath.FromSlash(relative)))
 	if err != nil {
 		return false
 	}

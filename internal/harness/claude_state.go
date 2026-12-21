@@ -108,7 +108,7 @@ func captureClaudeState(home, workspace, threadID string, unended UnendedTurn, m
 	if info.Size() > maxBytes {
 		return ClaudeState{}, refusedState(ErrStateTooLarge)
 	}
-	file, err := os.Open(name)
+	file, err := openOwn(name)
 	if err != nil {
 		return ClaudeState{}, stateFileError(err)
 	}

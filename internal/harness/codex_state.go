@@ -194,7 +194,7 @@ func readCodexRollout(home string, rollout CodexRollout, maxBytes int64) ([]byte
 	if info.Size() > maxBytes {
 		return nil, refusedState(ErrStateTooLarge)
 	}
-	file, err := os.Open(name)
+	file, err := openOwn(name)
 	if err != nil {
 		return nil, stateFileError(err)
 	}
@@ -348,7 +348,7 @@ const codexMetaMaxBytes = 1 << 20
 // ReadCodexThreadKind reads who started a rollout's thread from its first row,
 // and how many bytes that took. known is false while that row is incomplete.
 func ReadCodexThreadKind(home string, rollout CodexRollout) (kind CodexThreadKind, known bool, read int, err error) {
-	file, err := os.Open(filepath.Join(home, filepath.FromSlash(rollout.Path)))
+	file, err := openOwn(filepath.Join(home, filepath.FromSlash(rollout.Path)))
 	if err != nil {
 		return 0, false, 0, stateFileError(err)
 	}
@@ -390,7 +390,7 @@ type CodexTurn struct {
 
 // CodexLastTurn reads a thread's last turn.
 func CodexLastTurn(home string, rollout CodexRollout, maxBytes int64) (turn CodexTurn, err error) {
-	file, err := os.Open(filepath.Join(home, filepath.FromSlash(rollout.Path)))
+	file, err := openOwn(filepath.Join(home, filepath.FromSlash(rollout.Path)))
 	if err != nil {
 		return turn, stateFileError(err)
 	}

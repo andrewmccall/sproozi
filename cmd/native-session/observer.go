@@ -117,7 +117,7 @@ func readCodexJournal(home, selected string, maxBytes int64, launched launch) (h
 		}
 		kind, known, read, err := harness.ReadCodexThreadKind(home, rollout)
 		if err != nil {
-			return none, time.Time{}, err
+			return unreadable(rollout, kept, err)
 		}
 		budget -= read
 		if kind == harness.CodexOther || kind == harness.CodexSubagent && old {
@@ -134,7 +134,7 @@ func readCodexJournal(home, selected string, maxBytes int64, launched launch) (h
 		}
 		turn, err := harness.CodexLastTurn(home, rollout, maxBytes)
 		if err != nil {
-			return none, time.Time{}, err
+			return unreadable(rollout, kept, err)
 		}
 		longTurns -= turn.Read
 		// The person went back in this thread, which goes on in another rollout.
@@ -189,6 +189,17 @@ func readCodexJournal(home, selected string, maxBytes int64, launched launch) (h
 // was cut short it does only while the file still changes.
 func (l launch) runs(rollout harness.CodexRollout, turn harness.CodexTurn) bool {
 	return turn.Running && turn.Start >= l.lengths[rollout.Path] && (!turn.Cut || !still(rollout.Written))
+}
+
+// unreadable is the answer when a rollout can't be read even by its owner. When it
+// is the one used last, it is the conversation, which a stop can't save whole: the
+// stop goes on once it is still, names it, and a resume opens a new chat. The
+// helper's capture reads it the same way, so it is never taken for another.
+func unreadable(rollout harness.CodexRollout, kept string, err error) (harness.CodexState, time.Time, error) {
+	if kept != "" || !errors.Is(err, harness.ErrStateRefused) || errors.Is(err, fs.ErrNotExist) {
+		return harness.CodexState{}, time.Time{}, err
+	}
+	return harness.CodexState{ThreadID: rollout.ThreadID}, rollout.Written, err
 }
 
 // noCodexThread is the answer when no rollout has a first row that can be read.
