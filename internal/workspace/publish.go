@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -296,6 +297,23 @@ func (f workingFile) create(repo string, body io.Reader) error {
 	return os.Chmod(name, os.FileMode(f.Mode))
 }
 
+// addTracked adds the tracked files whose content no history holds to the index, as
+// intent to add, so that Git tracks them again. One a case-insensitive disk put
+// elsewhere is not there to add.
+func addTracked(ctx context.Context, g gitRunner, repo string, files []workingFile) error {
+	var names bytes.Buffer
+	for _, f := range files {
+		if _, err := os.Lstat(filepath.Join(repo, filepath.FromSlash(f.Path))); f.Tracked && err == nil {
+			names.WriteString(f.Path + "\x00")
+		}
+	}
+	if names.Len() == 0 {
+		return nil
+	}
+	return g.stream(ctx, repo, &names, io.Discard, "add", "--intent-to-add", "--force", "--pathspec-from-file=-",
+		"--pathspec-file-nul", "--")
+}
+
 // publishGit checks the objects of a repository that has nothing else yet, and
 // sets its references, HEAD and index.
 func publishGit(ctx context.Context, g gitRunner, repo string, m stored, maxBytes int64) error {
@@ -335,6 +353,9 @@ func publishGit(ctx context.Context, g gitRunner, repo string, m stored, maxByte
 		if _, err := g.run(ctx, repo, command...); err != nil {
 			return err
 		}
+	}
+	if err := addTracked(ctx, g, repo, m.Files); err != nil {
+		return err
 	}
 	info := filepath.Join(repo, gitDir, "info")
 	if err := os.MkdirAll(info, 0o700); err != nil {

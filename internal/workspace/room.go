@@ -70,7 +70,7 @@ func largestFirst(files []workingFile) []workingFile {
 }
 
 // fileRoom is what a working file takes on restore, with its row in Git's index.
-func fileRoom(f workingFile) int64 { return f.Size + fileIndexRow + int64(len(f.Path)) }
+func fileRoom(f workingFile) int64 { return f.Size + fileIndexRow + int64(len(f.Path)) + trackedRow }
 
 // emptyHistory is room for the one empty commit that replaces a history left out.
 const emptyHistory = 64 << 10

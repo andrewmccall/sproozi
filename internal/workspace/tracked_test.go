@@ -1,0 +1,70 @@
+package workspace
+
+import (
+	"crypto/rand"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+// trackedIgnoredRepo commits dist/app.js, which its .gitignore matches.
+func trackedIgnoredRepo(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "r")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, root, "init", "--quiet", "--template=", "-b", "main")
+	writeFixture(t, root, ".gitignore", []byte("dist/\n"), 0o644)
+	writeFixture(t, root, "dist/app.js", []byte("built\n"), 0o644)
+	writeFixture(t, root, "a.txt", []byte("a\n"), 0o644)
+	fixtureGit(t, root, "add", "-f", ".gitignore", "dist/app.js", "a.txt")
+	fixtureGit(t, root, "-c", "maintenance.auto=false", "commit", "--quiet", "-m", "x")
+	return root
+}
+
+func fileNames(s *Snapshot) []string {
+	var n []string
+	for _, f := range s.manifest.Files {
+		n = append(n, f.Path)
+	}
+	return n
+}
+
+// A file Git tracks although .gitignore matches it is kept when the history can't be,
+// and stays tracked once restored, so that the next save keeps it too: never left out
+// unnamed.
+func TestATrackedIgnoredFileOutlivesALostHistory(t *testing.T) {
+	t.Parallel()
+	random := make([]byte, 3<<20)
+	_, _ = rand.Read(random)
+	for name, take := range map[string]func(t *testing.T, root string) Selection{
+		"history unreadable": func(*testing.T, string) Selection {
+			return Selection{Stopped: true, WithoutHistory: "it takes too long"}
+		},
+		"history dropped for room": func(t *testing.T, root string) Selection {
+			writeFixture(t, root, "hist.bin", random, 0o644)
+			fixtureGit(t, root, "add", "hist.bin")
+			fixtureGit(t, root, "-c", "maintenance.auto=false", "commit", "--quiet", "-m", "h")
+			if err := os.Remove(filepath.Join(root, "hist.bin")); err != nil {
+				t.Fatal(err)
+			}
+			return Selection{Stopped: true, Spare: []int64{testLimit - 2<<20}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := trackedIgnoredRepo(t)
+			s := prepared(t, root, take(t, root))
+			if s.lost == "" || !slices.Contains(fileNames(s), "dist/app.js") {
+				t.Fatalf("saved without history (%q): %v, left out %+v", s.lost, fileNames(s), s.Omitted())
+			}
+			restored := published(t, partsOf(t, s))
+			again := prepared(t, restored, Selection{Stopped: true})
+			if !slices.Contains(fileNames(again), "dist/app.js") {
+				t.Fatalf("the next save of the restored workspace: %v, left out %+v", fileNames(again), again.Omitted())
+			}
+		})
+	}
+}

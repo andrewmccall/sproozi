@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -441,7 +442,7 @@ func (t tree) workingFile(ctx context.Context, name string, take Selection, leav
 // not nil, leaves it out and records it there, also one of more than room bytes or one
 // that it has no time for.
 func (t tree) selectWorkingFiles(ctx context.Context, run func(...string) ([]byte, error), take Selection, omitted *Omissions,
-	room int64) ([]workingFile, error) {
+	tracked map[string]bool, room int64) ([]workingFile, error) {
 	names, err := run("ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	if errors.Is(err, ErrByteLimit) && omitted != nil {
 		// Every try would list as many; the tracked files are fewer.
@@ -452,7 +453,10 @@ func (t tree) selectWorkingFiles(ctx context.Context, run func(...string) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	selected := map[string]bool{}
+	selected := maps.Clone(tracked)
+	if selected == nil {
+		selected = map[string]bool{}
+	}
 	for _, name := range splitZero(names) {
 		selected[name] = true
 	}

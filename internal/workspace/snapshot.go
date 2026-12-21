@@ -47,9 +47,12 @@ var packMemory int64 = defaultPackMemory
 
 // workingFile is one file of the working tree.
 type workingFile struct {
-	Path    string `json:"path"`
-	Size    int64  `json:"size"`
-	Mode    int64  `json:"mode"`
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	Mode int64  `json:"mode"`
+	// Tracked: Git tracks it, but the saved history doesn't hold it, as when the history
+	// is left out. A restore adds it to the index again, as intent to add.
+	Tracked bool `json:"tracked,omitempty"`
 	written time.Time
 }
 
@@ -127,8 +130,10 @@ type Snapshot struct {
 	// large: a large file is stored as a difference, which a restore would need memory
 	// for. Git stores it whole instead.
 	large bool
-	// lost is why Git's history is left out, if it is.
-	lost string
+	// lost is why Git's history is left out, if it is. tracked are then the files that
+	// the workspace's index tracked, which the save keeps tracked.
+	lost    string
+	tracked map[string]bool
 	// closeDirectories gives directories that the save opened their modes back.
 	closeDirectories func()
 	// own: a person's own repository, not a stopped visit's.
@@ -171,6 +176,10 @@ func (s *Snapshot) Needs() int64 {
 	total := s.Size() + emptyRepository + s.objects*packIndexRow
 	for _, f := range s.manifest.Files {
 		total += fileIndexRow + int64(len(f.Path))
+		if !f.Tracked {
+			// Room for it to become tracked, when the history is left out later.
+			total += trackedRow
+		}
 	}
 	return total
 }
@@ -183,6 +192,8 @@ const (
 	packIndexRow = 48
 	// fileIndexRow is a file's row in Git's index, without its path.
 	fileIndexRow = 84
+	// trackedRow is what marking a file tracked adds to the list of files.
+	trackedRow = int64(len(`,"tracked":true`))
 )
 
 // Metadata is the snapshot's committed revision.
@@ -253,7 +264,10 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 	run := func(a ...string) ([]byte, error) { return s.run(ctx, a...) }
 	look, cancel := Share(ctx, 2)
 	defer cancel()
-	if s.manifest.Files, err = s.selectWorkingFiles(look, run, take, omitted, maxBytes); err != nil {
+	if s.manifest.Files, err = s.selectWorkingFiles(look, run, take, omitted, s.tracked, maxBytes); err != nil {
+		return nil, err
+	}
+	if err = s.markTracked(ctx); err != nil {
 		return nil, err
 	}
 	s.manifest.Exclude, err = s.readExclude()
@@ -383,6 +397,7 @@ func (s *Snapshot) stoppedGit(ctx context.Context, take Selection, maxBytes int6
 			s.lost = reasonPacked
 		}
 	}
+	s.tracked = s.lostIndex(ctx)
 	if err := s.emptyGit(ctx); err != nil {
 		return err
 	}
@@ -396,7 +411,10 @@ func (s *Snapshot) stoppedGit(ctx context.Context, take Selection, maxBytes int6
 // the files that were chosen.
 func (s *Snapshot) withoutHistory(ctx context.Context, why string, maxBytes int64) error {
 	files, exclude := s.manifest.Files, s.manifest.Exclude
-	s.lost = why
+	s.lost, s.tracked = why, s.lostIndex(ctx)
+	for i := range files {
+		files[i].Tracked = files[i].Tracked || s.tracked[files[i].Path]
+	}
 	if err := s.emptyGit(ctx); err != nil {
 		return err
 	}
@@ -610,6 +628,53 @@ func (s *Snapshot) emptyGit(ctx context.Context) error {
 		if _, err := s.git.run(ctx, s.repo, a...); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// lostIndex is the set of files that root's own index tracks, for a save that leaves its
+// history out. An index that can't be read is named: what it tracked, and .gitignore
+// matches, can't be told apart from what is ignored.
+func (s *Snapshot) lostIndex(ctx context.Context) map[string]bool {
+	if _, err := s.entry(gitDir + "/index"); err != nil {
+		return nil
+	}
+	names, err := []byte(nil), s.link(ctx)
+	if err == nil {
+		names, err = s.run(ctx, "ls-files", "--cached", "-z")
+	}
+	if err != nil {
+		s.omitted.first(gitDir+"/index", reasonTrackedUnread)
+		return nil
+	}
+	tracked := map[string]bool{}
+	for _, name := range splitZero(names) {
+		tracked[name] = true
+	}
+	return tracked
+}
+
+// markTracked marks the files that the index tracks but whose content the saved history
+// doesn't hold: those of an index that was lost with its history, and those added with
+// intent to add.
+func (s *Snapshot) markTracked(ctx context.Context) error {
+	cached, err := s.run(ctx, "ls-files", "--cached", "-z")
+	if err != nil {
+		return err
+	}
+	inTree, err := s.run(ctx, "ls-tree", "-r", "-z", "--name-only", s.manifest.Index)
+	if err != nil {
+		return err
+	}
+	intent := map[string]bool{}
+	for _, name := range splitZero(cached) {
+		intent[name] = true
+	}
+	for _, name := range splitZero(inTree) {
+		delete(intent, name)
+	}
+	for i, f := range s.manifest.Files {
+		s.manifest.Files[i].Tracked = s.tracked[f.Path] || intent[f.Path]
 	}
 	return nil
 }
