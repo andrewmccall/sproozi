@@ -98,6 +98,9 @@ func validateStopped(l session.Launch, i session.Incarnation, s *session.Stopped
 	if !sameLaunch(l, s.Launch) || s.Incarnation != i {
 		return errors.New("profile: stopped intent mismatch")
 	}
+	if int64(len(data)) > max {
+		return errors.New("profile: checkpoint larger than its limit")
+	}
 	if len(data) > 0 {
 		// The visit may have ended in another conversation than it started.
 		meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
