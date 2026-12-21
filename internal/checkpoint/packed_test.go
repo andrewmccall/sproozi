@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,5 +78,42 @@ func TestWhatPacksPastTheFileIsLeftOutAndNamed(t *testing.T) {
 	}
 	if s.LeftOut == nil || s.LeftOut.Count != 1 || s.LeftOut.Listed[0].Chat != chatB || s.LeftOut.Listed[0].Reason != leftPacked {
 		t.Fatalf("left out %+v", s.LeftOut)
+	}
+}
+
+// A working file and Git's history that pack no smaller are left out for the file's
+// bound, and named for it, as a chat is.
+func TestWorkspaceDataThatPacksPastTheFileIsNamedForIt(t *testing.T) {
+	t.Parallel()
+	const packed = 4 << 20
+	home, root := filepath.Join(testutil.PrivateDir(t), "home"), testutil.PrivateDir(t)
+	data := make([]byte, 6<<20)
+	_, _ = rand.Read(data)
+	put(t, root, "blob.bin", string(data), chatDate)
+	put(t, root, "note.txt", "kept", chatDate)
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "."}, {"commit", "-qm", "one"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=a",
+			"GIT_AUTHOR_EMAIL=a@invalid", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	put(t, root, "blob.bin", string(data[:len(data)-1]), chatDate)
+	longChat(t, home, root, chatA, 1<<20, false)
+	var out bytes.Buffer
+	s, err := Capture(t.Context(), &out, Selection{Harness: harness.NativeCodex, Home: home, Workspace: root, Thread: chatA,
+		Packed: packed}, 64<<20)
+	if err != nil || s.ThreadID != chatA || s.LeftOut != nil || !bytes.Contains(unpacked(t, out.Bytes()), []byte("kept")) {
+		t.Fatalf("saved %+v %+v, %v", s.Omitted, s.LeftOut, err)
+	}
+	if out.Len() > packed || s.Omitted == nil {
+		t.Fatalf("a file of %d bytes left out %+v", out.Len(), s.Omitted)
+	}
+	for _, o := range s.Omitted.Listed {
+		if (o.Path == ".git" || o.Path == "blob.bin") && !strings.Contains(o.Reason, "maxCheckpointBytes") {
+			t.Errorf("%s is named for %q", o.Path, o.Reason)
+		}
 	}
 }

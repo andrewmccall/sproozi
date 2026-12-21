@@ -287,6 +287,16 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 	if needs := s.Needs(); needs > maxBytes {
 		return nil, fmt.Errorf("%w: it takes %s of %s", ErrByteLimit, mebibytes(needs), mebibytes(maxBytes))
 	}
+	if take.Packed {
+		// Less room than the volume is the saved file's bound, whatever left it out.
+		for i, o := range s.omitted.Listed {
+			if size, ok := strings.CutPrefix(o.Reason, reasonTooLarge); ok {
+				s.omitted.Listed[i].Reason = reasonPacked + size
+			} else if o.Reason == reasonHistory+reasonNoRoom {
+				s.omitted.Listed[i].Reason = reasonHistory + reasonPacked
+			}
+		}
+	}
 	return s, nil
 }
 
@@ -320,19 +330,15 @@ func (s *Snapshot) makeRoom(ctx context.Context, take Selection, maxBytes int64)
 	}
 	r.floor += s.Needs() - r.history
 	p := r.plan()
-	noRoom, tooLarge := reasonNoRoom, reasonTooLarge
-	if take.Packed {
-		noRoom, tooLarge = reasonPacked, reasonPacked
-	}
 	if r.history > 0 && !p.history {
-		if err := s.withoutHistory(ctx, noRoom, maxBytes); err != nil {
+		if err := s.withoutHistory(ctx, reasonNoRoom, maxBytes); err != nil {
 			return err
 		}
 	}
 	out := map[string]bool{}
 	for _, f := range bySize[:p.leftOut] {
 		out[f.Path] = true
-		s.omitted.first(f.Path, fmt.Sprintf("%s, %s", tooLarge, mebibytes(f.Size)))
+		s.omitted.first(f.Path, fmt.Sprintf("%s, %s", reasonTooLarge, mebibytes(f.Size)))
 	}
 	s.manifest.Files = slices.DeleteFunc(s.manifest.Files, func(f workingFile) bool { return out[f.Path] })
 	if s.lost != "" {
@@ -368,6 +374,9 @@ func (s *Snapshot) stoppedGit(ctx context.Context, take Selection, maxBytes int6
 			return err
 		}
 		s.lost = whyNoHistory(err)
+		if take.Packed && errors.Is(err, ErrByteLimit) {
+			s.lost = reasonPacked
+		}
 	}
 	if err := s.emptyGit(ctx); err != nil {
 		return err
