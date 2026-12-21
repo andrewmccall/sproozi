@@ -557,7 +557,7 @@ The start retry must repeat every original ignored-file flag. A changed operatio
 or destination cannot supersede an unfinished move. Requests to the executor
 wait as long as the executor may take over them
 ([timeouts](../reference/cluster-executors.md#request-timeouts-and-dropped-connections)):
-a stop up to 18 minutes 13 seconds, and the executor finishes a stop even when
+a stop up to 17 minutes 43 seconds, and the executor finishes a stop even when
 the connection drops. Repeat the exact intent or recover after the backend can
 establish its retained state. Attachment disconnects do not cancel the native
 turn.

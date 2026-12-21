@@ -191,7 +191,7 @@ the answer to arrive
 
 | Request | The executor takes at most | The client waits |
 | --- | --- | --- |
-| Placement `stop`; owner `stop` and `recover` | 17 minutes 13 seconds: two 2-minute waits, for the conversation to name and then its turn to end, up to 30 seconds to check that it can be saved, the supervisor's 30-second wait for the agent to quit, 3 seconds after killing one that did not, and 10 seconds for its reply to be read ([native control](native-control.md)), then 12 minutes to end the container (at most 1 minute), seal usage and capture the checkpoint, whose tries share 10 minutes | 18 minutes 13 seconds |
+| Placement `stop`; owner `stop` and `recover` | 16 minutes 43 seconds: two 2-minute waits, for the chat to name and then its turn to end, the supervisor's 30-second wait for the agent to quit, 3 seconds after killing one that did not, and 10 seconds for its reply to be read ([native control](native-control.md)), then 12 minutes to end the container (at most 1 minute), seal usage and capture the checkpoint, whose tries share 10 minutes | 17 minutes 43 seconds |
 | Placement `prepare` | 2 minutes for an interactive visit's Pod to run, plus sending and restoring the checkpoint | 8 minutes |
 | Placement `abort`; owner `cancel` | The Pod's termination grace period, 30 seconds by default, and sealing usage. A wait for a deleted Pod's agent container to be seen to stop ends after 90 seconds, as on a lost node; the cancellation is then `unknown-stop`, and `recover` waits again ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)) | 2 minutes |
 | Placement `abort-preparation` | 30 seconds once no other operation on the same visit holds it ([cancelling a preparation](#cancelling-a-preparation)) | 2 minutes |
@@ -217,10 +217,10 @@ same way: the stop still finishes on the executor.
 
 On `SIGTERM` the executor stops accepting requests, gives those in flight 10
 seconds and closes their connections, attachments included. It then waits up
-to 17 minutes 13 seconds for the stops it carries on and refuses new ones,
+to 16 minutes 43 seconds for the stops it carries on and refuses new ones,
 interrupts any still running, waits up to 15 seconds for them to return, and
 exits. For a stop in flight at a rollout to finish, set the executor Pod's
-`terminationGracePeriodSeconds` above 1058 seconds; the
+`terminationGracePeriodSeconds` above 1028 seconds; the
 [examples](../../examples/portable-workflows/kubernetes/owner.yaml) set 1080.
 With less, the kubelet kills the executor at the grace period. That is
 safe, since nothing half-written is kept, but like an interrupted stop it
