@@ -70,6 +70,11 @@ type Harness struct {
 	// so a stopped or exited process is enough evidence. Without it, as for
 	// Claude Code, a stop needs the supervisor's acknowledgement.
 	StateProvesCompletion bool
+	// OlderImageNamesThread: a supervisor before 0.4.0 names the visit's
+	// conversation while it runs from its first turn on, as Codex's does, so
+	// naming none means it had no turn. Copilot's names one only once a stop
+	// has gated input.
+	OlderImageNamesThread bool
 
 	// The facts below are required for every managed harness (a Native kind);
 	// the guard tests fail on an entry that leaves one out, so a new managed
@@ -261,7 +266,7 @@ const mcpServersField = "mcpServers"
 
 var registry = []Harness{
 	{Selector: string(NativeCodex), Native: NativeCodex, NativeDirectory: string(NativeCodex), Protocol: ProtocolOpenAI,
-		SignInFile: "auth.json", StateProvesCompletion: true,
+		SignInFile: "auth.json", StateProvesCompletion: true, OlderImageNamesThread: true,
 		// The installation IDs of the login's sessions (cmd/native-session).
 		SignInItems: []SignInItem{{Store: "installations"}},
 		DisplayName: "Codex", Product: "OpenAI Codex CLI", Executable: "/usr/local/bin/codex", InstructionsFile: "AGENTS.md",

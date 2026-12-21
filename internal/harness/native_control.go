@@ -262,14 +262,13 @@ func NativeDialog(ctx context.Context, control NativeControl, interactive bool, 
 // names Copilot's conversation only once a stop has gated input that followed it,
 // and Claude Code's only while no input followed it: an unnamed one may have had
 // turns, and its stop then saves them. Its Codex names a conversation from its
-// first turn.
+// first turn (OlderImageNamesThread).
 func olderImageAwaitsFirstTurn(status NativeReply, kind NativeKind) bool {
-	switch {
-	case status.Completion != nil:
+	if status.Completion != nil {
 		return !status.Completion.Started && status.Completion.PromptGeneration == 0
-	default:
-		return kind == NativeCodex
 	}
+	h, err := Managed(kind)
+	return err == nil && h.OlderImageNamesThread
 }
 
 // QuiesceNative is the shared graceful handoff: gate new input, wait for the
