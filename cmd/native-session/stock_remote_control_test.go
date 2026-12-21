@@ -526,7 +526,7 @@ func remoteVisit(t *testing.T, v *vendorFixture, home, thread string, signedIn b
 		t.Fatal(err)
 	}
 	v.login.settled()
-	t.Cleanup(v.login.stop)
+	t.Cleanup(v.login.end)
 	native, err := nativepty.Start(nativepty.Launch{Executable: binary, Args: args, Dir: workspace, Env: env,
 		Size: nativepty.Size{Rows: 45, Columns: 150}})
 	if err != nil {

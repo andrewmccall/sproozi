@@ -34,7 +34,7 @@ func copilotLaunched(t *testing.T, store string) *loginSync {
 	if err := l.begin(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(l.stop)
+	t.Cleanup(l.end)
 	if err := trustCopilotWorkspace(l.native); err != nil {
 		t.Fatal(err)
 	}

@@ -25,7 +25,7 @@ func startingAgainst(t *testing.T, stored []byte) (*loginSync, *lockedBuffer, er
 		interval: quietInterval, quit: make(chan struct{}), stopped: make(chan struct{}),
 		diagnostics: diagnostics, wait: testSaveWait}
 	err := l.begin()
-	t.Cleanup(l.stop)
+	t.Cleanup(l.end)
 	return l, diagnostics, err
 }
 

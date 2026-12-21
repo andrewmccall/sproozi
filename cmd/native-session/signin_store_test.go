@@ -139,7 +139,7 @@ func TestStartWithAnUnfinishedStoreStartsWithoutALogin(t *testing.T) {
 	if err := l.begin(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(l.stop)
+	t.Cleanup(l.end)
 	if content(t, l.native) != missing {
 		t.Fatalf("the harness started with %q", content(t, l.native))
 	}

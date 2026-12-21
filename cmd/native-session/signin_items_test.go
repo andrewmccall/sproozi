@@ -49,7 +49,7 @@ func startClaude(t *testing.T, store string) claudeSession {
 	}
 	write(t, item.native, `{"theme":"dark"}`)
 	l.settled()
-	t.Cleanup(l.stop)
+	t.Cleanup(l.end)
 	return claudeSession{loginSync: l, t: t, preferences: item.native, log: log}
 }
 

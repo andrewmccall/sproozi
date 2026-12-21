@@ -69,6 +69,8 @@ type loginSync struct {
 	// quit ends run, which closes stopped; once makes stop idempotent.
 	quit, stopped chan struct{}
 	once          sync.Once
+	// saving is the last save that stop began, which outlives a stop that gave up on it.
+	saving sync.WaitGroup
 	// started starts run once, from settled, or marks it never started
 	// from stop.
 	started sync.Once
@@ -389,10 +391,10 @@ func (l *loginSync) stop() {
 		ctx, cancel := context.WithTimeout(context.Background(), l.saveWait())
 		defer cancel()
 		saved := make(chan error, 1)
-		go func() {
+		l.saving.Go(func() {
 			<-l.stopped
 			saved <- l.syncWithin(ctx)
-		}()
+		})
 		select {
 		case err := <-saved:
 			if err != nil {

@@ -29,7 +29,7 @@ func startedAgainst(t *testing.T, stored string) *loginSync {
 	if err := l.begin(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(l.stop)
+	t.Cleanup(l.end)
 	return l
 }
 

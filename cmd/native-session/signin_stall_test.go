@@ -32,6 +32,13 @@ func lockedByPeer(t *testing.T, stored string) {
 // testSaveWait bounds a test's login syncs' waits for their stores.
 const testSaveWait = 200 * time.Millisecond
 
+// end stops l and waits for the save its stop began, which can outlast the stop
+// when the machine is busy, so that nothing writes in a folder the test removes.
+func (l *loginSync) end() {
+	l.stop()
+	l.saving.Wait()
+}
+
 // lockedBuffer keeps the diagnostics of syncs that run in the background.
 type lockedBuffer struct {
 	mu sync.Mutex
