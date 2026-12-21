@@ -44,6 +44,8 @@ type placementRecord struct {
 	Daemon                string  `json:"daemon,omitempty"`
 	Volume                *Volume `json:"volume,omitempty"`
 	Agent, Helper, Anchor *Instance
+	// Holder holds the volume while the agent is stopped and the helper saves.
+	Holder *Instance `json:"holder,omitempty"`
 	// Adopting records a helper that replaced one which ended and has not yet taken
 	// over the restore: every stop names it again until it has.
 	Adopting      bool `json:"adopting,omitempty"`

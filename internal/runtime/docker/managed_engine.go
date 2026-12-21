@@ -196,6 +196,8 @@ func (s ManagedSpec) command() ([]string, error) {
 		return []string{nativeCommandPath, "serve", "--bootstrap", deadlineFlag, s.Deadline}, nil
 	case roleHelper:
 		return []string{checkpointCommandPath, holdCommand, deadlineFlag, s.SaveBy}, nil
+	case roleHolder:
+		return []string{checkpointCommandPath, checkpoint.KeepCommand, deadlineFlag, s.SaveBy}, nil
 	case roleAnchor:
 		ip, err := netip.ParseAddr(s.GatewayIPv4)
 		if err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() || s.GatewayPort == 0 {
@@ -242,7 +244,11 @@ func (e *Engine) EnsureManaged(ctx context.Context, s ManagedSpec) (Instance, er
 			if _, err = e.volume(ctx, *s.Volume); err != nil {
 				return Instance{}, err
 			}
-			args = append(args, "--mount", "type=volume,source="+s.Volume.Name+",target=/workspace,volume-nocopy")
+			mount := "type=volume,source=" + s.Volume.Name + ",target=/workspace,volume-nocopy"
+			if s.Role == roleHolder {
+				mount += ",readonly"
+			}
+			args = append(args, "--mount", mount)
 		}
 		if s.Login != nil {
 			if s.Role != roleAgent || s.Volume == nil || !s.Login.valid() {
@@ -549,7 +555,8 @@ func matchesManagedMounts(r managedInspection, s ManagedSpec) bool {
 		return false
 	}
 	for _, m := range r.Mounts {
-		if m.Type != volumeCommand || !m.RW || want[m.Destination] != m.Name {
+		// Only the holder mounts the volume read-only.
+		if m.Type != volumeCommand || m.RW == (s.Role == roleHolder) || want[m.Destination] != m.Name {
 			return false
 		}
 	}

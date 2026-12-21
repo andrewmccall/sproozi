@@ -31,7 +31,12 @@ func (c *Coordinator) refuseDialog(ctx context.Context, r Record) error {
 	}
 	asking, cancel := context.WithTimeout(ctx, dialogWait)
 	defer cancel()
-	if waiting, err := observer.OpenDialog(asking, r.Active.Launch, r.Active.Incarnation); err == nil && waiting != "" {
+	waiting, err := observer.OpenDialog(asking, r.Active.Launch, r.Active.Incarnation)
+	switch {
+	case errors.Is(err, harness.ErrOlderImageChat):
+		// Nothing goes on from there, --anyway included: the stop could save nothing.
+		return err
+	case err == nil && waiting != "":
 		return &harness.NativeDialogOpen{Waiting: harness.NativeWaiting(waiting)}
 	}
 	// The request may have ended meanwhile, as when the service shuts down.

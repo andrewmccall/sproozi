@@ -584,6 +584,9 @@ func (h Helper) Adopt(kind harness.NativeKind, thread, digest string) error {
 // empty: its work ended with the containers, as a Docker volume in memory does.
 var ErrNothingToTakeOver = errors.New("checkpoint: the volume holds no work to save")
 
+// KeepCommand runs a container that only holds the visit's volume (cmd/checkpoint).
+const KeepCommand = "keep"
+
 // harnessFlag names the agent of a helper command.
 const harnessFlag = "--harness"
 

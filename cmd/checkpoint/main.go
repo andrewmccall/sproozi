@@ -77,6 +77,13 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	if len(args) == 3 && args[0] == "init-login" && args[1] == "--file" {
 		return initLogin(args[2], nativeUID, nativeGID)
 	}
+	if len(args) == 3 && args[0] == checkpoint.KeepCommand && args[1] == "--deadline" {
+		until, err := deadline.Parse(args[2])
+		if err != nil {
+			return err
+		}
+		return keep(until)
+	}
 	if len(args) == 3 && args[0] == "hold" && args[1] == "--deadline" {
 		until, err := deadline.Parse(args[2])
 		if err != nil {
@@ -305,4 +312,31 @@ func (c command) restore(ctx context.Context, input io.Reader) error {
 	}
 	defer r.Close()
 	return r.Restore(ctx, c.Harness, c.target, c.digest)
+}
+
+// keep holds the volume that its container mounts, read-only, and does nothing else,
+// until its deadline or until it is told to end. The volume is memory, which only a
+// container that mounts it keeps, so this one keeps it while the agent is stopped and
+// the helper saves: a helper that ends then can be replaced (ADR 0020).
+func keep(until deadline.Deadline) error {
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer cancel()
+	return keepUntil(ctx, until)
+}
+
+// keepUntil waits until ctx ends or until passes. A visit with no deadline has a
+// holder that only its stop ends.
+func keepUntil(ctx context.Context, until deadline.Deadline) error {
+	if until.Passed(time.Now()) {
+		return errors.New("checkpoint holder deadline expired")
+	}
+	var passed <-chan time.Time
+	if left, ok := until.Remaining(time.Now()); ok {
+		passed = time.After(left)
+	}
+	select {
+	case <-ctx.Done():
+	case <-passed:
+	}
+	return nil
 }

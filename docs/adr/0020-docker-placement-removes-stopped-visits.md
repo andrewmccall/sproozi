@@ -88,8 +88,16 @@ that later work is lost. The volume is memory, so it is empty once every contain
 it has ended, as after a computer's restart; the new helper then finds no restored
 pair, and says so with its own exit code. So a stop replaces a helper that ended,
 and has it take the restore over, before it stops the agent, while the agent still
-holds the volume. Once the agent has stopped, the helper is the only container that
-holds it: a helper that ends then takes the work with it. The new helper says so,
+holds the volume. Before it stops the agent, the stop also starts a holder: a
+container of the same image with no network and no capabilities, a read-only root
+and the volume mounted read-only, which does nothing but wait (`checkpoint keep`).
+It holds the volume while the agent is stopped and the helper saves, so a helper
+that ends then is replaced as above and the save goes on: a failed try, not lost
+work. The holder is stopped once the save is recorded and removed with the visit's
+other containers, or on cancel; one that an earlier stop left is found by its name
+and used again. Pausing the agent instead would also keep the volume, but would skip
+the agent's own graceful exit, which writes its chats. When every container has
+ended, as after a restart, the volume is empty: the new helper says so,
 as it does for a pair that the agent
 replaced with a link or a file. That can never change, so it is no reason to try
 again. Every stop checks what it needs, whatever an earlier one got to: the record

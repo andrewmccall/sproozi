@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,10 +75,10 @@ func TestAHelperKilledWhileTheAgentRunsIsReplacedFirst(t *testing.T) {
 	}
 }
 
-// A helper that ends while it saves, once the agent has stopped, takes the volume
-// with it: the new helper finds nothing, and the stop ends and calls that visit's
-// work lost, instead of failing again for ever.
-func TestAHelperThatEndsWhileItSavesNothingHeldIsLost(t *testing.T) {
+// A helper that ends while it saves, once the agent has stopped, leaves the volume to
+// the holder that the stop started before the fence: a new helper takes the restore
+// over and the save goes on. That is a failed try, not lost work.
+func TestAHelperThatEndsWhileItSavesIsReplaced(t *testing.T) {
 	t.Parallel()
 	v := newDeadlineVisit(t, harness.NativeCodex, false, deadlineReport)
 	killed := v.helper(t)
@@ -90,7 +91,17 @@ func TestAHelperThatEndsWhileItSavesNothingHeldIsLost(t *testing.T) {
 		return capture(ctx, args)
 	}
 	stopped := v.stop(t)
-	if stopped.CheckpointDigest != "" || stopped.Exit.Lost != session.LostAll {
+	if stopped.CheckpointDigest == "" || stopped.Exit.Lost == session.LostAll {
 		t.Fatalf("stopped %+v, exit %+v, log %q", stopped.CheckpointDigest, stopped.Exit, v.log)
+	}
+	for _, c := range v.f.containers {
+		if strings.HasSuffix(c.Name, "-"+roleHolder) && (c.State.Running || slices.ContainsFunc(c.Mounts, func(m struct {
+			Type, Name, Destination string
+			RW                      bool
+		}) bool {
+			return m.RW
+		})) {
+			t.Errorf("the holder %+v runs on, or may write", c.State)
+		}
 	}
 }

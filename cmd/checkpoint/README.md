@@ -38,6 +38,16 @@ receipt of its own, so it refuses to capture until the placement, which saw the
 first helper acknowledge the restore, names it:
 
 ```sh
+/usr/local/bin/checkpoint keep --deadline TIME
+```
+
+`keep` runs a container that only holds the visit's volume, mounted read-only, with
+no network and no capabilities, until its deadline or until it is stopped. A Docker
+volume is memory, which only a container that mounts it keeps: a stop starts the
+holder before it stops the agent, so that a helper that ends while it saves can be
+replaced and the save goes on.
+
+```sh
 /usr/local/bin/checkpoint adopt --harness codex --sha256 DIGEST [--thread ID]
 ```
 

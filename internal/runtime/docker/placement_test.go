@@ -308,6 +308,7 @@ func (f *fakeDocker) createCommand(args []string) ([]byte, error) {
 			c.HostConfig.Tmpfs[k] = value
 		case "--mount":
 			var name, target string
+			rw := true
 			for field := range strings.SplitSeq(v, ",") {
 				if source, ok := strings.CutPrefix(field, "source="); ok {
 					name = source
@@ -315,11 +316,12 @@ func (f *fakeDocker) createCommand(args []string) ([]byte, error) {
 				if destination, ok := strings.CutPrefix(field, "target="); ok {
 					target = destination
 				}
+				rw = rw && field != "readonly"
 			}
 			c.Mounts = append(c.Mounts, struct {
 				Type, Name, Destination string
 				RW                      bool
-			}{volumeCommand, name, target, true})
+			}{volumeCommand, name, target, rw})
 		}
 	}
 	f.containers[c.ID] = c
@@ -712,13 +714,16 @@ func freshWorkspace(t *testing.T) []byte {
 	return data
 }
 
+// fixtureLaunch is a visit whose deadline is an hour away: tests set the placement's
+// clock from it, but a helper's tries are timed by the real one, which a slow run must
+// not see run out.
 func fixtureLaunch(t *testing.T, data []byte) session.Launch {
 	t.Helper()
 	meta, err := checkpoint.Inspect(data, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return session.Launch{Harness: harness.NativeCodex, ExecutionID: uuid.NewString(), OperationID: uuid.NewString(), AllocationID: uuid.NewString(), Epoch: 1, Placement: localVolumeDriver, ThreadID: fixtureThread, InstructionDigest: fixtureConfig().InstructionDigest, Deadline: time.Now().UTC().Add(time.Minute), Allowances: map[string]session.Allowance{modelFixtureCapability: {Units: session.Limit{Bounded: true, Value: 100}, CostMicros: session.Limit{Bounded: true, Value: 1000}}}, CheckpointDigest: meta.SHA256}
+	return session.Launch{Harness: harness.NativeCodex, ExecutionID: uuid.NewString(), OperationID: uuid.NewString(), AllocationID: uuid.NewString(), Epoch: 1, Placement: localVolumeDriver, ThreadID: fixtureThread, InstructionDigest: fixtureConfig().InstructionDigest, Deadline: time.Now().UTC().Add(time.Hour), Allowances: map[string]session.Allowance{modelFixtureCapability: {Units: session.Limit{Bounded: true, Value: 100}, CostMicros: session.Limit{Bounded: true, Value: 1000}}}, CheckpointDigest: meta.SHA256}
 }
 func openFixture(t *testing.T, dir string, f *fakeDocker, a *fakeAuthority) *Placement {
 	t.Helper()

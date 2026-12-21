@@ -68,8 +68,9 @@ Upgrading the CLI replaces only the `sproozi` program. An installation made by
 its agent image, which holds the coding agents and the programs that run them
 in the container, and the background service, if it is running.
 
-1. Stop your sessions. `sproozi ls` lists them, and `sproozi stop ID` stops one and
-   keeps its work. Stopped sessions stay, and resume in the new agent image.
+1. Stop every session with the CLI you have now, before you upgrade it. `sproozi ls`
+   lists them, and `sproozi stop ID` stops one and keeps its work. Stopped sessions
+   stay, and resume in the new agent image.
 2. Stop the service and upgrade the CLI:
 
    ```sh
@@ -97,8 +98,9 @@ it. A stop then keeps what that release kept: the files and the chat that is
 open, once its turn has ended. Its other chats aren't saved. Before the first turn
 has ended there is nothing that the earlier image can save, so `sproozi stop` says
 so and leaves the session running. After `/clear` in Claude Code that image never
-saves again: copy the files out, without `.git`, and then cancel the session. The
-container is the one in `docker ps` whose name ends in `-agent`:
+saves again, so `sproozi stop`, with or without `--anyway`, says so and leaves the
+session running: copy the files out, without `.git`, and then cancel the session.
+The container is the one in `docker ps` whose name ends in `-agent`:
 
 ```sh
 mkdir saved

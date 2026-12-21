@@ -375,6 +375,13 @@ func TestAnOpenDialogRefusesAStopBeforeItBegins(t *testing.T) {
 	if after, err := c.Inspect(id); err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("the refused stop changed the session: %+v %v", after, err)
 	}
+	// An earlier release's image after /clear: nothing goes on, --anyway included.
+	remote.dialog, remote.dialogErr = "", harness.ErrOlderImageChat
+	for _, stop := range []func(context.Context, string, string) (Record, error){c.Finalize, c.FinalizeWhole} {
+		if _, err := stop(t.Context(), id, op); !errors.Is(err, harness.ErrOlderImageChat) {
+			t.Fatalf("stop of an earlier image after /clear: %v", err)
+		}
+	}
 	remote.dialogErr = errors.New("no answer")
 	if r, err := c.Finalize(t.Context(), id, op); err != nil || r.Phase != PhaseIdle {
 		t.Fatalf("stop of a session that can't say: %+v %v", r.Phase, err)

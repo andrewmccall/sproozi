@@ -28,9 +28,12 @@ import (
 )
 
 const (
-	roleAgent             = "agent"
-	roleHelper            = "helper"
-	roleAnchor            = "anchor"
+	roleAgent  = "agent"
+	roleHelper = "helper"
+	roleAnchor = "anchor"
+	// roleHolder only holds the volume, read-only, while the agent is stopped and the
+	// helper saves.
+	roleHolder            = "holder"
 	nativeCommandPath     = "/usr/local/bin/native-session"
 	checkpointCommandPath = "/usr/local/bin/checkpoint"
 	networkCommandPath    = "/usr/local/bin/sproozi-network"
@@ -286,7 +289,7 @@ func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 	switch role {
 	case roleAnchor:
 		limits, image, network = p.config.AnchorLimits, p.config.AnchorImageID, p.config.NetworkName
-	case roleHelper:
+	case roleHelper, roleHolder:
 		limits, image, network = p.config.HelperLimits, p.config.HelperImageID, "none"
 	case roleAgent:
 		if r.Anchor != nil {
@@ -451,13 +454,17 @@ func (p *Placement) verify(ctx context.Context, r placementRecord) error {
 		return errors.New("docker execution registration incomplete")
 	}
 	stopping := slices.Contains(stoppingOrLater, r.Phase)
-	for _, role := range []string{roleAnchor, roleHelper, roleAgent} {
+	for _, role := range []string{roleAnchor, roleHelper, roleAgent, roleHolder} {
 		i := r.Agent
 		switch role {
 		case roleAnchor:
 			i = r.Anchor
 		case roleHelper:
 			i = r.Helper
+		case roleHolder:
+			if i = r.Holder; i == nil {
+				continue
+			}
 		}
 		if err := p.engine.VerifyManaged(ctx, *i, p.spec(r, role)); err != nil {
 			if !stopping {
@@ -655,6 +662,9 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 	if err = p.helperBeforeFence(ctx, &r); err != nil {
 		return session.Stopped{}, err
 	}
+	if err = p.holdBeforeFence(ctx, &r); err != nil {
+		return session.Stopped{}, err
+	}
 	// Preserve admitted capability work while input is gated and the native turn
 	// drains. Graceful move must not revoke a held model/tool request mid-turn.
 	if !r.ActualStopped {
@@ -723,6 +733,9 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 	// Cleanup failure cannot erase the durable source stop and sealed receipt.
 	_ = p.engine.FinishHelper(ctx, *r.Helper)
 	_ = p.engine.Stop(ctx, *r.Helper)
+	if r.Holder != nil {
+		_ = p.engine.Stop(ctx, *r.Holder)
+	}
 	_ = p.engine.Stop(ctx, *r.Anchor)
 	_ = p.release(ctx, &r)
 	return p.stopped(r)
@@ -851,8 +864,8 @@ func (p *Placement) release(ctx context.Context, r *placementRecord) error {
 	if r.Removed || !r.releasable() {
 		return nil
 	}
-	roles := []string{roleAgent, roleHelper, roleAnchor}
-	instances := []*Instance{r.Agent, r.Helper, r.Anchor}
+	roles := []string{roleAgent, roleHelper, roleAnchor, roleHolder}
+	instances := []*Instance{r.Agent, r.Helper, r.Anchor, r.Holder}
 	if !r.Removing {
 		for _, instance := range instances {
 			if instance != nil {
@@ -913,7 +926,7 @@ func (p *Placement) AbortPreparation(ctx context.Context, l session.Launch) erro
 		return nil
 	}
 	// Removed resources are answered from the record, never looked up again.
-	for _, role := range []string{roleAnchor, roleHelper, roleAgent} {
+	for _, role := range []string{roleAnchor, roleHelper, roleAgent, roleHolder} {
 		if r.Removing {
 			break
 		}
@@ -923,6 +936,8 @@ func (p *Placement) AbortPreparation(ctx context.Context, l session.Launch) erro
 			target = &r.Helper
 		case roleAgent:
 			target = &r.Agent
+		case roleHolder:
+			target = &r.Holder
 		}
 		if err = p.observeResource(ctx, &r, role, target); err != nil {
 			return err
@@ -952,7 +967,7 @@ func (p *Placement) AbortPreparation(ctx context.Context, l session.Launch) erro
 	}
 	// The creating phase never activated an allocation or the native gate.
 	// Persisted cancellation denies every future prepare/activate retry.
-	for _, instance := range []*Instance{r.Agent, r.Helper, r.Anchor} {
+	for _, instance := range []*Instance{r.Agent, r.Helper, r.Anchor, r.Holder} {
 		if instance != nil {
 			if err = p.end(ctx, r, *instance); err != nil {
 				return err
@@ -1338,6 +1353,22 @@ func (p *Placement) helperBeforeFence(ctx context.Context, r *placementRecord) e
 		_, err = p.takeOver(ctx, r)
 	}
 	return err
+}
+
+// holdBeforeFence starts a container that holds the volume, read-only, before the
+// agent is stopped: the volume is memory, so once the agent has stopped, a helper that
+// ends while it saves would otherwise take the work with it. A holder that an earlier
+// stop left is found by its name and used again. An earlier release's image has no
+// holder, whose container then ends at once, and the stop goes on as before.
+func (p *Placement) holdBeforeFence(ctx context.Context, r *placementRecord) error {
+	if r.ActualStopped || r.Kept != 0 || r.CheckpointDigest != "" || r.Volume == nil {
+		return nil
+	}
+	// A volume that is gone has nothing to hold, and the stop says so later.
+	if present, err := p.engine.hasVolume(ctx, *r.Volume); err != nil || !present {
+		return err
+	}
+	return p.resource(ctx, r, roleHolder, &r.Holder)
 }
 
 // helperRenewals is how many times one stop replaces a helper that ends during it.

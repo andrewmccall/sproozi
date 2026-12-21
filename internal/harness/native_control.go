@@ -136,6 +136,16 @@ const genericNativeWaiting = "the native turn to complete"
 const nativeFirstTurn = "a first turn, as the session's agent image is from before 0.4.0. " +
 	"If that can't end the wait, copy its files out before you cancel (docs/guides/install.md)"
 
+// ErrOlderImageChat refuses a stop that an earlier release's image can never finish:
+// after /clear in Claude Code, its supervisor no longer follows the chat that is
+// open, so no turn ends the wait and its helper has no chat to save, nor the files.
+var ErrOlderImageChat = errors.New("the stop was not started: this session's agent image is from before 0.4.0, " +
+	"and after /clear in Claude Code it can't save the chat that is open, nor its files")
+
+// olderImageCleared is what a supervisor before 0.4.0 reports of Claude's hooks for a
+// chat that /clear opened.
+const olderImageCleared = "identity_conflict"
+
 // NativeWaiting is s when it is plain printable text within nativeWaitingMax
 // bytes, and a generic description otherwise. s comes from a socket the
 // harness can serve, and a person reads it.
@@ -237,6 +247,9 @@ func NativeDialog(ctx context.Context, control NativeControl, interactive bool) 
 	}
 	status, err := decodeNativeReply(output, NativeStatus, NativeActive)
 	if err == nil && interactive && status.ThreadID == "" && (status.Completion == nil || status.Completion.Observation != NativeSavesAlways) {
+		if status.Completion != nil && status.Completion.Rejected == olderImageCleared {
+			return "", ErrOlderImageChat
+		}
 		return nativeFirstTurn, nil
 	}
 	return status.Waiting, err

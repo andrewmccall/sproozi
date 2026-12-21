@@ -34,7 +34,7 @@ func (p *Placement) removed(ctx context.Context, r placementRecord, i Instance) 
 		filters = append(filters, "volume="+r.Volume.Name)
 	}
 	known := map[string]bool{}
-	for _, own := range []*Instance{r.Agent, r.Helper, r.Anchor} {
+	for _, own := range []*Instance{r.Agent, r.Helper, r.Anchor, r.Holder} {
 		if own != nil {
 			known[own.ID] = true
 		}

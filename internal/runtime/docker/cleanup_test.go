@@ -158,7 +158,7 @@ func TestRemovalConvergesAfterEngineFailure(t *testing.T) {
 			t.Fatalf("removal failure changed the durable stop: %v", err)
 		}
 		r, err := p.load(l)
-		if err != nil || !r.Removing || r.Removed || len(f.containers) != 3 {
+		if err != nil || !r.Removing || r.Removed || len(f.containers) != 4 {
 			t.Fatalf("removal intent was not recorded first: %+v %v", r, err)
 		}
 		// A restart between recording and removal keeps the stop answerable.
@@ -190,7 +190,7 @@ func TestRemovalConvergesAfterEngineFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f.containers[i.ResourceUID] != nil || len(f.containers) != 2 {
+		if f.containers[i.ResourceUID] != nil || len(f.containers) != 3 {
 			t.Fatal("expected only the agent to be removed")
 		}
 		p.engine.execute = original

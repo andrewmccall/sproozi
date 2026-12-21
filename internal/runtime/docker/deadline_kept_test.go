@@ -47,9 +47,6 @@ func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report
 	v.p.SetLog(v.log)
 	v.l = fixtureLaunch(t, fixtureArtifact(t))
 	v.l.Harness, v.l.InstructionDigest = kind, cfg.InstructionDigest
-	// The placement's clock is set from the deadline, but the helper's tries are timed
-	// by the real one: a deadline an hour away gives a slow run its whole try.
-	v.l.Deadline = time.Now().UTC().Add(time.Hour)
 	input := v.s.Start
 	if first {
 		v.l.ThreadID, v.l.CheckpointDigest, input = "", "", freshWorkspace(t)
