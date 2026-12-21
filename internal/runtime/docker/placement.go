@@ -1049,7 +1049,7 @@ func (p *Placement) OpenDialog(ctx context.Context, l session.Launch, i session.
 	}
 	return harness.NativeDialog(ctx, func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
 		return p.engine.NativeOperation(ctx, *r.Agent, op, nil)
-	}, l.Task == "")
+	}, l.Task == "", l.Harness)
 }
 
 // LeavesOut asks the active visit's helper what a save would leave out of its workspace.

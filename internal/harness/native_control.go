@@ -236,11 +236,11 @@ type NativeControl func(context.Context, NativeOp) ([]byte, error)
 // of the stopped writer can resolve it, and Claude never accepts that shortcut.
 var ErrQuiesceUnacknowledged = errors.New("native quiesce reply unavailable")
 
-// NativeDialog asks the supervisor of a running visit what only its person can
-// end and a stop begun now would wait for. It is empty when there is nothing,
+// NativeDialog asks the supervisor of a running kind visit what only its person
+// can end and a stop begun now would wait for. It is empty when there is nothing,
 // and for a supervisor that doesn't say. An interactive visit under a supervisor
 // before 0.4.0 also waits for a conversation, without which its stop saves nothing.
-func NativeDialog(ctx context.Context, control NativeControl, interactive bool) (string, error) {
+func NativeDialog(ctx context.Context, control NativeControl, interactive bool, kind NativeKind) (string, error) {
 	output, err := control(ctx, NativeStatus)
 	if err != nil {
 		return "", err
@@ -250,9 +250,26 @@ func NativeDialog(ctx context.Context, control NativeControl, interactive bool) 
 		if status.Completion != nil && status.Completion.Rejected == olderImageCleared {
 			return "", ErrOlderImageChat
 		}
-		return nativeFirstTurn, nil
+		if olderImageAwaitsFirstTurn(status, kind) {
+			return nativeFirstTurn, nil
+		}
 	}
 	return status.Waiting, err
+}
+
+// olderImageAwaitsFirstTurn reports that an active kind visit under a supervisor
+// before 0.4.0, which names no conversation, has had no turn. That supervisor
+// names Copilot's conversation only once a stop has gated input that followed it,
+// and Claude Code's only while no input followed it: an unnamed one may have had
+// turns, and its stop then saves them. Its Codex names a conversation from its
+// first turn.
+func olderImageAwaitsFirstTurn(status NativeReply, kind NativeKind) bool {
+	switch {
+	case status.Completion != nil:
+		return !status.Completion.Started && status.Completion.PromptGeneration == 0
+	default:
+		return kind == NativeCodex
+	}
 }
 
 // QuiesceNative is the shared graceful handoff: gate new input, wait for the
