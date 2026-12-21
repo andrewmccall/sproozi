@@ -225,9 +225,14 @@ func TestACaptureThatDoesNotEndIsKilled(t *testing.T) {
 	ended := make(chan error, 1)
 	go func() { ended <- errors.Join(running.Wait(), privatefs.UnlockClose(held)) }()
 	(&notes{running: checkpoint.PartWorkspace}).write()
-	lock, killed, err := takeOver(t.Context())
+	// Bounded, so that one which is never killed fails here rather than at the test's
+	// own time limit: two tries of takeOverEvery each before the kill, and the kill.
+	bounded, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	lock, killed, err := takeOver(bounded)
 	if err != nil || !killed {
-		t.Fatal(killed, err)
+		_ = running.Process.Kill()
+		t.Fatal("the earlier one was not killed:", killed, err)
 	}
 	defer func() { _ = privatefs.UnlockClose(lock) }()
 	if err = <-ended; err == nil || err.Error() != "signal: killed" {

@@ -457,6 +457,15 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 			}
 			return r, errors.Join(err, c.commit(&r, evTurnPending))
 		}
+		if errors.Is(err, ErrSaveFailed) {
+			// The writer is stopped and what it wrote is kept: a failed save is
+			// repeated by the next stop, and leaves nothing unknown.
+			c.waiting.Store(r.ID, checkpoint.Saving+": the last try failed, and stopping again goes on")
+			if r.Phase == PhaseStopping {
+				return r, err
+			}
+			return r, errors.Join(err, c.commit(&r, evSaveFailed))
+		}
 		fenced := fencedBy(source.Launch, source.Incarnation, stopped)
 		if err != nil && (!errors.Is(err, ErrUsageUnsealed) || !fenced) {
 			return r, errors.Join(err, c.commit(&r, evStopUnproven))

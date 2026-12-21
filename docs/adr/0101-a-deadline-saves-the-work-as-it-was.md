@@ -142,8 +142,11 @@ fail for a managed harness without either.
 - A task's deadline still ends it with nothing to resume.
 - An agent that exits before its first prompt, as on an argument it rejects, also
   has its files captured. If that capture fails, the stop fails and is repeated.
-- An older helper does not know the new commands. The placement falls back to
-  `capture-stopped`, which saves a conversation whose last turn ended. A cut
+- An older helper does not know the new commands. The placement asks each helper
+  `version` before its first try, and only one that doesn't know that command is
+  an older one; how a try ends never decides it. It then falls back to
+  `capture-stopped`, inside the same budget, which saves a conversation whose last
+  turn ended. A cut
   turn loses the visit's work and `status` says so; no session stays `active`.
 - A client of v0.3.2 or earlier refuses an answer with a field it doesn't know, so
   an executor leaves `checkpointInfo.interrupted` and `exit.lost` out of its

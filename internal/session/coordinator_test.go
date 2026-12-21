@@ -78,11 +78,14 @@ func TestStopOutcomeSeparatesUnsealedUsageFromUnknownStop(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		unsealed   bool
+		saveFails  bool
 		wantPhase  Phase
 		wantFenced bool
 	}{
 		{name: "fenced writer, unsealed usage", unsealed: true, wantPhase: PhaseUnknownUsage, wantFenced: true},
 		{name: "unreachable placement", wantPhase: PhaseUnknownStop},
+		// A failed save leaves nothing unknown: the stop is repeated.
+		{name: "fenced writer, failed save", saveFails: true, wantPhase: PhaseStopping},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _, local, remote, start := setup(t)
@@ -90,7 +93,7 @@ func TestStopOutcomeSeparatesUnsealedUsageFromUnknownStop(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			remote.unsealed, remote.unknownStop = tc.unsealed, !tc.unsealed
+			remote.unsealed, remote.saveFails, remote.unknownStop = tc.unsealed, tc.saveFails, !tc.unsealed && !tc.saveFails
 			r, err = c.Move(t.Context(), r.ID, uuid.NewString(), testLocal)
 			if err == nil {
 				t.Fatal("move succeeded without sealed source usage")
@@ -507,8 +510,10 @@ type fakePlacement struct {
 	// inspections counts Inspect calls.
 	prepareCalls, inspections int
 	unknownStop               bool
-	missingUsage              bool
-	unsealed                  bool
+	// saveFails proves the writer stopped and its usage sealed, but its save failed.
+	saveFails    bool
+	missingUsage bool
+	unsealed     bool
 	// turnless stops a visit from the retained workspace with no native
 	// conversation: no thread and no checkpoint.
 	turnless bool
@@ -624,6 +629,9 @@ func (p *fakePlacement) Stop(_ context.Context, l Launch, i Incarnation) (Stoppe
 	}
 	if p.pendingTurn {
 		return Stopped{}, fmt.Errorf("fixture: %w", &harness.NativeTurnPending{Waiting: "the current turn"})
+	}
+	if p.saveFails {
+		return Stopped{}, fmt.Errorf("%w: fixture: the helper did not say which release it is", ErrSaveFailed)
 	}
 	o, ok := p.records[l.AllocationID]
 	if !ok || o.Incarnation != i || !SameLaunch(o.Launch, l) {

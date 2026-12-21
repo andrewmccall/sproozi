@@ -657,7 +657,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		local, err = p.keep(ctx, local, r, pod)
 	}
 	if err != nil {
-		return session.Stopped{}, err
+		return session.Stopped{}, fmt.Errorf("%w: %w", session.ErrSaveFailed, err)
 	}
 	r, err = p.registry.CompleteStop(ctx, r.Reference, local.OutputDigest, seals)
 	if err != nil {
@@ -936,7 +936,10 @@ func (p *Placement) native(pod *corev1.Pod) harness.NativeControl {
 // bounds.
 func (p *Placement) helper(ctx context.Context, pod *corev1.Pod, maxOutput int64) checkpoint.Helper {
 	return checkpoint.Helper{Failed: olderHelper, Progress: checkpoint.ProgressOf(ctx), Run: func(args []string, input []byte) ([]byte, error) {
-		return p.control(ctx, pod, runtimekube.CaptureContainer, append([]string{helperPath}, args...), input, maxOutput)
+		// Output that nobody reads never holds the stop past what the call may take.
+		call, cancel := checkpoint.CallContext(ctx, args)
+		defer cancel()
+		return p.control(call, pod, runtimekube.CaptureContainer, append([]string{helperPath}, args...), input, maxOutput)
 	}}
 }
 

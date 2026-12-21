@@ -193,7 +193,11 @@ volume, that is always so: nothing since the last save can be kept.
 The rows of an interactive session hold for every managed harness. The
 placement asks the helper for `capture-interrupted` or `capture-files` instead of `capture-stopped`
 ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). An
-older helper that does not know them keeps what it kept before.
+older helper, one that doesn't answer `version`, keeps what it kept before, inside
+the same 10-minute budget. A conversation file of the open chat that the agent made
+unreadable is read as the helper's owner can read it, with its mode put back after;
+one that still can't be read is left out and named, the rest is saved, and the
+session opens a new chat on resume and says so.
 
 The stopped state is refused when the checkpoint helper's capture command
 exits 65, or when what it returned does not validate in the placement's own
@@ -206,10 +210,11 @@ way. The helper's exit codes
 | 65 | The stopped state was refused: no completed turn, or for Codex no ended one, as when the agent left its turn unfinished; another conversation; a conversation file the agent deleted, made unreadable or replaced, or a native directory that fails the safety checks; a failed continuity check; a state over the checkpoint bound. | Refused | Refused |
 | 74 | The capture could not be carried out: the volume or the output failed. | The stop fails | The stop fails |
 | 75 | A part of the save failed and is noted, such as Git killed for lack of memory. | Captures again | Captures again |
-| 1 | Any failure of a helper image older than these codes. Docker counts it only when the failure carries the helper's line `Checkpoint operation failed:`; the docker CLI's own code 1 fails the stop. | Refused after an exit, as before them; a graceful stop fails | The stop fails, as before them |
+| 1 | Any other failure of the helper. It never makes the helper an older one: before its first try the stop asks the helper `version`, and only a helper that doesn't know that command, as one before 0.4.0, is an older one. | The stop fails, and is repeated | The stop fails, and is repeated |
 
 Everything else fails the stop too, and repeating it captures again: the
-stop's bound or an abort cutting the capture off, any other exit code, an exec or
+stop's bound or an abort cutting the capture off, a helper that doesn't answer which
+release it is, any other exit code, an exec or
 Docker failure, a failed write. A capture whose helper is killed (code 137), as
 when it runs out of memory, or that exits 75 is repeated by the same stop. A part of
 the save that failed twice (the open chat, the workspace or the other chats) is left
@@ -222,7 +227,15 @@ minutes, on both placements: each try has less of what is left, and once that is
 4 minutes a part that runs out of time is left out at once. `status` shows the try
 under `Waiting`; `stop --cluster` says at once that saving can take up to about 10
 minutes. When the budget is spent, at most six more tries step down what fails, then
-the stop fails with the reason and can be repeated. When room is short, Git's history
+the stop fails with the reason and can be repeated. Each call to the helper is bound
+by its own `--timeout` and 30 seconds more, the question of its release by 30 seconds
+and an older helper's capture by the rest of the budget, so a helper whose output
+nobody reads can't hold the stop past the budget either. A helper that ends because
+it hangs past its own time gives the folders it opened their modes back first. A save that fails once the agent is
+stopped leaves the session `stopping`, never `unknown-stop`: `status` says the last
+try failed, and repeating the stop saves again. Under `Waiting`, the local `stop`
+prints the same try as `status` each time it changes, and names `cancel` only when
+nothing is being saved. When room is short, Git's history
 is left out before the other chats, but only when the files need its room or that lets
 one more chat in, and the other chats before the workspace's files and the open chat.
 No room is kept for a chat that is left out anyway. A save that fails puts back

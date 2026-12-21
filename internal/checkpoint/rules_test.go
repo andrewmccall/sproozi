@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -440,7 +441,7 @@ func TestTheHostChecksTheHelpersAnswer(t *testing.T) {
 		"half of it":       {archive(func(*Summary) {})[:200], ask, false, false},
 		"nothing":          {nil, ask, false, false},
 	} {
-		h := Helper{Failed: func(error) bool { return false }, Run: func([]string, []byte) ([]byte, error) { return test.answer, nil }}
+		h := Helper{Failed: func(error) bool { return false }, Run: answering(func([]string, []byte) ([]byte, error) { return test.answer, nil })}
 		_, err := h.Capture(test.ask, checkpointLimit)
 		if (err == nil) != test.saves || errors.Is(err, ErrStateRefused) != test.refuse {
 			t.Errorf("%s: %v", name, err)
@@ -449,7 +450,7 @@ func TestTheHostChecksTheHelpersAnswer(t *testing.T) {
 	digest := strings.Repeat("0", 64)
 	for name, answer := range map[string]Acknowledgement{"": {harness.NativeCodex, chatA, digest}, "agent": {harness.NativeClaude, chatA, digest},
 		"chat": {harness.NativeCodex, chatB, digest}, "digest": {harness.NativeCodex, chatA, strings.Repeat("1", 64)}} {
-		h := Helper{Failed: func(error) bool { return false }, Run: func([]string, []byte) ([]byte, error) { return []byte(mustJSON(t, answer)), nil }}
+		h := Helper{Failed: func(error) bool { return false }, Run: answering(func([]string, []byte) ([]byte, error) { return []byte(mustJSON(t, answer)), nil })}
 		if err := h.Prepare(harness.NativeCodex, chatA, digest, nil, checkpointLimit); (err == nil) != (name == "") {
 			t.Errorf("a restore of another %q: %v", name, err)
 		}
@@ -463,4 +464,15 @@ func mustJSON(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// answering answers the question of which release the helper is as this release's
+// helper does, and leaves the rest to run.
+func answering(run func([]string, []byte) ([]byte, error)) func([]string, []byte) ([]byte, error) {
+	return func(args []string, input []byte) ([]byte, error) {
+		if args[0] == VersionCommand {
+			return []byte(strconv.Itoa(FormatVersion) + "\n"), nil
+		}
+		return run(args, input)
+	}
 }

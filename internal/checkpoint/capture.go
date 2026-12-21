@@ -360,12 +360,12 @@ func CheckWorkspace(ctx context.Context, s Selection, maxBytes int64) (workspace
 // An earlier release's helper doesn't know the command, and saves only the open chat.
 func (h Helper) LeavesOut(s Selection, maxBytes int64) (*workspace.Omissions, error) {
 	s.Thread, s.Proven, s.Newest = "", false, false
-	data, err := h.Run(append(s.args(CheckCommand, maxBytes), "--timeout", checkTimeout.String()), nil)
-	if err != nil && h.Failed(err) && strings.Contains(err.Error(), legacyUnknown) {
+	if older, err := h.older(); err != nil || older {
 		// Its helper saves only the open chat. The stop says so when it ends, and holds
 		// nothing for it: a refusal on every stop would only teach --anyway.
-		return nil, nil
+		return nil, err
 	}
+	data, err := h.Run(append(s.args(CheckCommand, maxBytes), "--timeout", checkTimeout.String()), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -428,12 +428,15 @@ var ErrOlderHelper = errors.New("checkpoint: the image is from an earlier releas
 // Prepare has the helper restore a saved session for a visit that opens thread, if
 // any. A repeated one restores nothing again.
 func (h Helper) Prepare(kind harness.NativeKind, thread, digest string, data []byte, maxBytes int64) error {
+	if older, err := h.older(); err != nil || older {
+		if older {
+			err = ErrOlderHelper
+		}
+		return err
+	}
 	output, err := h.Run([]string{PrepareCommand, "--harness", string(kind),
 		"--max-bytes", strconv.FormatInt(maxBytes, 10), "--sha256", digest}, data)
 	if err != nil {
-		if h.Failed(err) {
-			return fmt.Errorf("%w: %w", ErrOlderHelper, err)
-		}
 		return err
 	}
 	var restored Acknowledgement
@@ -475,6 +478,13 @@ func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, e
 	if end := time.Now().Add(StopBudget); !s.until.Set() || s.until.Time().After(end) {
 		s.until = deadline.At(end)
 	}
+	// Which release the helper is comes from its own answer, never from how a try ended.
+	if older, err = h.older(); err != nil || older {
+		if err == nil {
+			data, err = h.legacy(s, maxBytes)
+		}
+		return data, older, err
+	}
 	killed, late := 0, 0
 	for try := 1; try <= maxTries; try++ {
 		if try > 1 && h.Progress != nil {
@@ -485,18 +495,6 @@ func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, e
 		data, err = h.Run(s.args(CaptureCommand, maxBytes), nil)
 		code, exited := HelperExitCode(err)
 		switch {
-		case err != nil && h.Failed(err):
-			if s.Thread == "" {
-				return nil, false, RefuseState(errors.New("checkpoint: the session runs in an earlier release's image, which " +
-					"can't save it before its first turn ends, or after /clear in Claude Code"))
-			}
-			if data, err = h.Run(s.args(legacyCapture, maxBytes), nil); err != nil {
-				if h.Failed(err) {
-					err = RefuseState(err)
-				}
-				err = fmt.Errorf("%w: %w", ErrOlderHelper, err)
-			}
-			return data, true, err
 		case exited && code == exitKilled && killed == maxFailed:
 			return nil, false, RefuseState(fmt.Errorf("checkpoint: the helper was killed every time, as when it runs out of memory: %w", err))
 		case exited && code == exitKilled:
@@ -517,6 +515,97 @@ func (h Helper) capture(s Selection, maxBytes int64) (data []byte, older bool, e
 	return nil, false, errors.New("checkpoint: the helper still fails at what the agent left")
 }
 
+// older asks the helper which format it saves, before anything else. An earlier
+// release's helper answers that it doesn't know the command; any other failure says
+// nothing of the release and is the stop's, to be repeated.
+func (h Helper) older() (bool, error) {
+	data, err := h.Run([]string{VersionCommand}, nil)
+	if err != nil {
+		// Only a helper before 0.4.0 fails the question itself: it refuses every
+		// command it doesn't know. Anything else, such as a call cut short, says
+		// nothing about the release.
+		if h.Failed(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("checkpoint: the helper did not say which release it is: %w", err)
+	}
+	if format, err := strconv.Atoi(strings.TrimSpace(string(data))); err != nil || format < FormatVersion {
+		return false, fmt.Errorf("checkpoint: the helper names no format this release saves: %q", data)
+	}
+	return false, nil
+}
+
+// legacy has an earlier release's helper save what it can: only a conversation that
+// was open.
+func (h Helper) legacy(s Selection, maxBytes int64) ([]byte, error) {
+	if s.Thread == "" {
+		return nil, RefuseState(errors.New("checkpoint: the session runs in an earlier release's image, which " +
+			"can't save it before its first turn ends, or after /clear in Claude Code"))
+	}
+	data, err := h.Run(s.args(legacyCapture, maxBytes), nil)
+	if err != nil {
+		if h.Failed(err) {
+			err = RefuseState(err)
+		}
+		err = fmt.Errorf("%w: %w", ErrOlderHelper, err)
+	}
+	return data, err
+}
+
+// Adopt tells a helper that replaced one which ended which restore the volume holds,
+// so that it may save it: the placement saw the first helper acknowledge it.
+func (h Helper) Adopt(kind harness.NativeKind, thread, digest string) error {
+	args := []string{AdoptCommand, "--harness", string(kind), "--sha256", digest}
+	if thread != "" {
+		args = append(args, "--thread", thread)
+	}
+	if _, err := h.Run(args, nil); err != nil {
+		if h.Failed(err) {
+			return fmt.Errorf("%w: %w", ErrOlderHelper, err)
+		}
+		return err
+	}
+	return nil
+}
+
+// CallLimit is how long a placement lets one run of the helper with args take before
+// it ends it, so that output nobody reads never holds a stop past its budget: a try's
+// own time and the grace in which the helper ends itself, or for a command with no
+// time of its own, the whole budget. A restore has none.
+func CallLimit(args []string) time.Duration {
+	if i := slices.Index(args, "--timeout"); i >= 0 && i+1 < len(args) {
+		if limit, err := time.ParseDuration(args[i+1]); err == nil {
+			return limit + HelperGrace
+		}
+	}
+	switch {
+	case len(args) == 0:
+		return StopBudget
+	case args[0] == PrepareCommand:
+		return 0
+	case args[0] == VersionCommand, args[0] == AdoptCommand:
+		return HelperGrace
+	}
+	// An earlier release's capture has no time of its own: with the question asked
+	// before it, it stays inside the stop's budget.
+	return StopBudget - HelperGrace
+}
+
+// CallContext bounds ctx by CallLimit(args), for one run of the helper.
+func CallContext(ctx context.Context, args []string) (context.Context, context.CancelFunc) {
+	if limit := CallLimit(args); limit > 0 {
+		return context.WithTimeout(ctx, limit)
+	}
+	return context.WithCancel(ctx)
+}
+
+// HelperGrace is how long after its own time a helper's command ends by itself,
+// whatever it hangs in, and how much more a placement waits for that.
+const HelperGrace = 30 * time.Second
+
+// AdoptCommand has a helper take over the restore of one that ended (Helper.Adopt).
+const AdoptCommand = "adopt"
+
 const (
 	// CaptureCommand is the helper's command that saves a stopped visit.
 	CaptureCommand = "capture"
@@ -524,10 +613,10 @@ const (
 	PrepareCommand = "prepare"
 	// CheckCommand is its command that lists what a save would leave out.
 	CheckCommand = "check"
+	// VersionCommand is its command that names the format it saves.
+	VersionCommand = "version"
 	// legacyCapture was that of releases before 0.4.0.
 	legacyCapture = "capture-stopped"
-	// legacyUnknown is how their helper refuses a command that it doesn't know.
-	legacyUnknown = "unsupported checkpoint operation"
 )
 
 // SavedBy is s for a helper that ends at d: what it can't check before then must

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
 // Every harness reads its chats through openOwn: a file the agent closed to its own
@@ -14,7 +16,7 @@ func TestAChatFileTheAgentClosedIsRead(t *testing.T) {
 		t.Skip("root reads everything")
 	}
 	t.Parallel()
-	name := filepath.Join(t.TempDir(), "chat.jsonl")
+	name := filepath.Join(testutil.PrivateDir(t), "chat.jsonl")
 	if err := os.WriteFile(name, []byte("row\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -206,6 +206,11 @@ type Observation struct {
 // repeats only the seal and capture, never the native handoff.
 var ErrUsageUnsealed = errors.New("session: writer stopped but usage is not sealed")
 
+// ErrSaveFailed reports that a placement proved the exact writer stopped and sealed
+// its usage, but could not save its work yet. Nothing is unknown: the session stays
+// stopping, and repeating the stop saves again.
+var ErrSaveFailed = errors.New("session: the agent is stopped, but its work is not saved yet; stop again to go on")
+
 // ErrRecordContradicted matches a placement refusing to start or extend
 // work because what it retains about the visit contradicts itself or the
 // placement's other records (ADR 0066). Retrying never helps; stopping or

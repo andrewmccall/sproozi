@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 
@@ -396,10 +397,16 @@ func (e *Engine) runCommand(ctx context.Context, input []byte, maxOutput int, ar
 	return out.Bytes(), nil
 }
 
+// dockerWaitDelay is how long a killed docker client's streams may stay open.
+const dockerWaitDelay = 5 * time.Second
+
 func (e *Engine) dockerCommand(ctx context.Context, args ...string) *exec.Cmd {
 	all := append([]string{"--host", e.endpoint, "--config", e.config}, args...)
 	cmd := exec.CommandContext(ctx, e.binary, all...)
 	cmd.Env = dockerProcessEnvironment(e.config)
+	// A docker client that is held, as a stopped process is, ends with its context:
+	// its streams are closed soon after it is killed, so nothing waits past the bound.
+	cmd.WaitDelay = dockerWaitDelay
 	return cmd
 }
 
@@ -444,7 +451,10 @@ func mutatesDocker(args []string) bool {
 // helper runs the checkpoint helper in i, whose answers maxOutput bounds.
 func (e *Engine) helper(ctx context.Context, i Instance, maxOutput int) checkpoint.Helper {
 	return checkpoint.Helper{Failed: olderHelper, Progress: checkpoint.ProgressOf(ctx), Run: func(args []string, input []byte) ([]byte, error) {
-		return e.exec(ctx, i, append([]string{checkpointCommandPath}, args...), input, maxOutput)
+		// Output that nobody reads never holds the stop past what the call may take.
+		call, cancel := checkpoint.CallContext(ctx, args)
+		defer cancel()
+		return e.exec(call, i, append([]string{checkpointCommandPath}, args...), input, maxOutput)
 	}}
 }
 
@@ -455,6 +465,13 @@ func (e *Engine) PrepareArtifact(ctx context.Context, i Instance, kind harness.N
 	}
 	return e.helper(ctx, i, 64<<10).Prepare(kind, thread, digest, data, maxBytes)
 }
+
+// AdoptArtifact has a helper that replaced one which ended take over its acknowledged
+// restore of the saved session with that digest.
+func (e *Engine) AdoptArtifact(ctx context.Context, i Instance, kind harness.NativeKind, thread, digest string) error {
+	return e.helper(ctx, i, 4096).Adopt(kind, thread, digest)
+}
+
 func (e *Engine) FinishHelper(ctx context.Context, i Instance) error {
 	_, err := e.exec(ctx, i, []string{checkpointCommandPath, "finish"}, nil, 4096)
 	return err

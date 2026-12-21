@@ -25,6 +25,16 @@ func (e exitCoded) Error() string {
 }
 func (e exitCoded) ExitCode() int { return int(e) }
 
+// unknownCommand is how an earlier release's helper refuses a command that it
+// doesn't know.
+type unknownCommand struct{}
+
+func (unknownCommand) Error() string {
+	return "docker fixed operation failed: exit status 1: " + checkpoint.HelperFailurePrefix +
+		" unsupported checkpoint operation"
+}
+func (unknownCommand) ExitCode() int { return 1 }
+
 // cliFailure is the docker CLI's own failure, which exits 1 without the
 // helper's failure line.
 type cliFailure struct{}
@@ -46,7 +56,9 @@ func TestDockerStopReadsTheCaptureHelpersExitCode(t *testing.T) {
 		fallBack bool
 	}{
 		{"state refused", checkpoint.ExitStateRefused, true},
-		{"older helper", 1, true},
+		// Exit 1 from a try is a failure like any other: only the helper's own answer
+		// makes it an earlier one.
+		{"exit 1", 1, false},
 		{"could not be carried out", checkpoint.ExitCaptureFailed, false},
 		{"helper killed every time", 137, true},
 	} {
@@ -141,7 +153,8 @@ func TestAStartInAnEarlierImageIsRefused(t *testing.T) {
 		code    exitCoded
 		refused bool
 	}{
-		"earlier image": {1, true},
+		"earlier image": {0, true},
+		"exit 1":        {1, false},
 		"other failure": {checkpoint.ExitPrepareFailed, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -149,7 +162,10 @@ func TestAStartInAnEarlierImageIsRefused(t *testing.T) {
 			data := fixtureArtifact(t)
 			l := fixtureLaunch(t, data)
 			f := newFakeDocker()
-			f.prepareFails = test.code
+			if test.code != 0 {
+				f.prepareFails = test.code
+			}
+			f.olderHelper = test.refused
 			p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
 			_, err := p.Prepare(t.Context(), l, data)
 			refused, ok := errors.AsType[*session.StartRefused](err)
@@ -157,7 +173,7 @@ func TestAStartInAnEarlierImageIsRefused(t *testing.T) {
 				t.Fatalf("prepare: %v", err)
 			}
 			if !ok {
-				f.prepareFails = nil
+				f.prepareFails, f.olderHelper = nil, false
 				if _, err = p.Prepare(t.Context(), l, data); err != nil {
 					t.Fatalf("repeated: %v", err)
 				}

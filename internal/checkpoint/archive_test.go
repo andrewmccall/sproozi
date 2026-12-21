@@ -643,3 +643,66 @@ func TestReaderReadsWhatEarlierReleasesSaved(t *testing.T) {
 		})
 	}
 }
+
+// A chat is written only where there was nothing: one name that comes twice, or a file
+// that is already there, never replaces what was written first.
+func TestARestoredChatNeverReplacesAFile(t *testing.T) {
+	t.Parallel()
+	dir := testutil.PrivateDir(t)
+	home, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = home.Close() }()
+	name := codexChat(chatA)
+	if err = restoreChat(home, name, chatDate, strings.NewReader("first\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err = restoreChat(home, name, chatDate, strings.NewReader("second\n")); err == nil {
+		t.Error("the second was written over the first")
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name))); err != nil || string(got) != "first\n" {
+		t.Errorf("it holds %q, %v", got, err)
+	}
+}
+
+// Another chat's tool results that don't fit beside the rest are left out and named,
+// as the chat's own file would be, while its transcript is saved.
+func TestAChatsToolResultsThatDontFitAreNamed(t *testing.T) {
+	t.Parallel()
+	home := testutil.PrivateDir(t)
+	dir := "projects/-workspace-session-workspace/"
+	pad := dir + chatA + "/tool-results/pad.txt"
+	put(t, home, dir+chatB+".jsonl", "{\"type\":\"user\"}\n", chatDate)
+	put(t, home, dir+chatA+".jsonl", "{\"type\":\"user\"}\n", chatDate.Add(-time.Hour))
+	put(t, home, pad, strings.Repeat("x", 3<<20), chatDate.Add(-time.Hour))
+	files := smallWorkspace(t)
+	var out bytes.Buffer
+	s, err := Write(t.Context(), &out, Contents{Harness: harness.NativeClaude, Workspace: files, Home: home,
+		Open: Open{ThreadID: chatB}}, files.Needs()+1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.LeftOut == nil || s.LeftOut.Count != 1 || s.LeftOut.Listed[0].Path != pad || s.LeftOut.Listed[0].Chat != chatA {
+		t.Fatalf("left out %+v", s.LeftOut)
+	}
+	r, err := NewReader(bytes.NewReader(out.Bytes()), checkpointLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	target := filepath.Join(testutil.PrivateDir(t), "session")
+	if err = r.Restore(t.Context(), harness.NativeClaude, target, ""); err != nil {
+		t.Fatal(err)
+	}
+	native, err := harness.NativeDirectory(harness.NativeClaude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(target, native, filepath.FromSlash(dir+chatA+".jsonl"))); err != nil {
+		t.Errorf("its transcript: %v", err)
+	}
+	if left := r.Metadata().LeftOut; left == nil || left.Count != 1 {
+		t.Errorf("what it says it left out: %+v", left)
+	}
+}

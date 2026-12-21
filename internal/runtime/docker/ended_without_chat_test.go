@@ -18,16 +18,7 @@ import (
 // conversation, as after a first visit that nobody prompted.
 func activeWithoutChat(t *testing.T) (*fakeDocker, *Placement, session.Launch, session.Incarnation) {
 	t.Helper()
-	s, err := workspace.PrepareEmpty(t.Context(), testutil.PrivateDir(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	data, err := checkpoint.OfWorkspace(t.Context(), s, 1<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data = savedAs(t, data, harness.NativeCodex)
+	data := filesOnly(t)
 	l := fixtureLaunch(t, data)
 	l.ThreadID = ""
 	f := newFakeDocker()
@@ -81,11 +72,13 @@ func TestAKilledAgentsConversationIsFound(t *testing.T) {
 	}
 }
 
-// When the computer restarts, all of a visit's containers have ended. Its stop ends
-// too, and the session keeps its last save.
+// When the computer restarts, all of a visit's containers have ended. Its volume is
+// still there, so a new helper saves its work, and its stop ends.
 func TestAVisitWhoseContainersAllEndedStops(t *testing.T) {
 	t.Parallel()
 	f, p, l, i := activeWithoutChat(t)
+	// What the helper saves of a visit with no conversation: its files.
+	f.capture = filesOnly(t)
 	for _, c := range f.containers {
 		c.State.Running, c.State.Pid, c.State.Status = false, 0, exitedStatus
 	}
@@ -93,12 +86,27 @@ func TestAVisitWhoseContainersAllEndedStops(t *testing.T) {
 		t.Fatalf("it ended: %v, %v", ended, err)
 	}
 	stopped, err := p.Stop(t.Context(), l, i)
-	if err != nil || stopped.Exit == nil || stopped.Exit.Lost != session.LostAll || stopped.CheckpointDigest != "" {
+	if err != nil || stopped.Exit != nil && stopped.Exit.Lost != "" || stopped.CheckpointDigest == "" {
 		t.Fatalf("stopped %+v (%+v), %v", stopped, stopped.Exit, err)
 	}
 }
 
 // savedAs is a saved session of a workspace as kind's agent leaves it.
+// filesOnly is a save of a workspace with no conversation.
+func filesOnly(t *testing.T) []byte {
+	t.Helper()
+	s, err := workspace.PrepareEmpty(t.Context(), testutil.PrivateDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	data, err := checkpoint.OfWorkspace(t.Context(), s, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return savedAs(t, data, harness.NativeCodex)
+}
+
 func savedAs(t *testing.T, data []byte, kind harness.NativeKind) []byte {
 	t.Helper()
 	root := filepath.Join(testutil.PrivateDir(t), "session")

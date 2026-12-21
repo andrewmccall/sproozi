@@ -79,7 +79,10 @@ check for ended agents treat such a container as ended, under two conditions
   volume, except the ones that the visit recorded.
 
 When the helper is still there, the stop saves the work as for any agent that ended.
-When it is gone too but the volume is not, a new helper on the volume saves it. Only
+When it is gone too but the volume is not, a new helper on the volume saves it, once
+the placement has named the restore that the first helper acknowledged (`checkpoint
+adopt`): the new helper's own receipt is empty, and nothing on the volume, which the
+agent can write, may stand in for it. Only
 when the volume is gone does the session resume from its last save and say that later
 work is lost. Without the proof, the commands are refused and name the likely cause. A
 visit recorded before 0.4.0 has no daemon ID, so only its volume proves it. A

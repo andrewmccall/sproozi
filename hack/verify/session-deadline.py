@@ -397,7 +397,10 @@ def failed_once(install, sessions):
     subprocess.run(["docker", "pause", *helpers.values()], check=True, capture_output=True)
     try:
         for (kind, case), session in sessions.items():
-            until(f"a failed save of {kind} {case}", lambda: install.status(session["id"])["phase"] == "unknown-stop",
+            # The agent is stopped, so nothing is unknown: the session stays stopping, says
+            # that the last try failed, and the service tries again.
+            until(f"a failed save of {kind} {case}", lambda: (lambda s: s["phase"] == "stopping" and
+                                                             "last try failed" in s.get("waiting", ""))(install.status(session["id"])),
                   max(left(session), 0) + 90)
     finally:
         subprocess.run(["docker", "unpause", *helpers.values()], check=True, capture_output=True)

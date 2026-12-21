@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // tree is a working tree that is read. An error about one path in it is that path's: a
@@ -122,14 +123,14 @@ func OpenDirectories(ctx context.Context, root string, look bool) (closed []stri
 
 func (t tree) openDirectories(ctx context.Context) (closed []string, restore func()) {
 	opened := map[string]fs.FileMode{}
-	restore = func() {
+	restore = outstanding.add(func() {
 		// The deepest first, so that each is still reached.
 		names := slices.Sorted(maps.Keys(opened))
 		slices.Reverse(names)
 		for _, name := range names {
 			_ = os.Chmod(name, opened[name])
 		}
-	}
+	})
 	_ = filepath.WalkDir(t.root, func(path string, entry fs.DirEntry, err error) error {
 		switch {
 		case ctx.Err() != nil:
@@ -186,4 +187,44 @@ func (t tree) small(name string, limit int64, tooLarge string) (string, error) {
 // a mode given back keeps.
 func OwnMode(info fs.FileInfo) fs.FileMode {
 	return info.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+}
+
+// outstanding holds what puts back the modes of directories that are still open, so
+// that a process which ends at once still gives them back (PutBackModes).
+var outstanding = &openModes{put: map[int]func(){}}
+
+type openModes struct {
+	mu   sync.Mutex
+	next int
+	put  map[int]func()
+}
+
+// add keeps put until it has run, and returns what runs it once.
+func (o *openModes) add(put func()) func() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	id := o.next
+	o.next++
+	o.put[id] = put
+	return func() {
+		o.mu.Lock()
+		put, ok := o.put[id]
+		delete(o.put, id)
+		o.mu.Unlock()
+		if ok {
+			put()
+		}
+	}
+}
+
+// PutBackModes gives every directory that a save opened, and hasn't closed yet, its
+// mode back. A process that has to end before its save ends calls it first.
+func PutBackModes() {
+	outstanding.mu.Lock()
+	put := slices.Collect(maps.Values(outstanding.put))
+	clear(outstanding.put)
+	outstanding.mu.Unlock()
+	for _, p := range put {
+		p()
+	}
 }

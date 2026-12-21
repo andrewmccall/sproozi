@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -267,7 +268,9 @@ const olderCapture = "capture-stopped"
 
 type protocolExecutor struct {
 	// helperCaptures, when set, answers the checkpoint helper's captures.
-	helperCaptures             func(ctx context.Context, args []string) ([]byte, error)
+	helperCaptures func(ctx context.Context, args []string) ([]byte, error)
+	// olderHelper makes the checkpoint helper one from before 0.4.0.
+	olderHelper                bool
 	kube                       client.Client
 	data                       []byte
 	meta                       checkpoint.Metadata
@@ -323,7 +326,9 @@ func (e *protocolExecutor) Logs(_ context.Context, _, _, container string) ([]by
 }
 
 func (e *protocolExecutor) Execute(ctx context.Context, namespace, pod, container string, args []string, input io.Reader, output, _ io.Writer) error {
-	if e.onCommand != nil {
+	// The question of the helper's release changes nothing, so the order of what a
+	// stop does leaves it out.
+	if e.onCommand != nil && args[1] != checkpoint.VersionCommand {
 		if err := e.onCommand(args[1]); err != nil {
 			return err
 		}
@@ -354,6 +359,18 @@ func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, ar
 		}
 		return true, json.NewEncoder(output).Encode(checkpoint.Acknowledgement{Harness: harness.NativeKind(args[3]),
 			ThreadID: meta.ThreadID, SHA256: meta.SHA256})
+	case checkpoint.VersionCommand:
+		// A helper that the test answers for says itself whether it is an earlier one.
+		older := e.olderHelper
+		if e.helperCaptures != nil {
+			_, err := e.helperCaptures(ctx, args[1:])
+			older = older || errors.Is(err, exitStatus(1))
+		}
+		if older {
+			return true, exitStatus(1)
+		}
+		_, err := io.WriteString(output, strconv.Itoa(checkpoint.FormatVersion)+"\n")
+		return true, err
 	case checkpoint.CheckCommand:
 		if e.dialog == "" {
 			return true, json.NewEncoder(output).Encode(workspace.Omissions{})

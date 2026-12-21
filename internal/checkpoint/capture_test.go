@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -110,12 +111,12 @@ func TestAFailedCaptureIsRepeatedOnlyWhenThatCanHelp(t *testing.T) {
 			runs := 0
 			saved, err := checkpoint.Helper{
 				Failed: func(err error) bool { return errors.Is(err, ended(1)) },
-				Run: func(args []string, _ []byte) ([]byte, error) {
+				Run: current(func(args []string, _ []byte) ([]byte, error) {
 					if runs++; runs <= len(test.fails) {
 						return nil, test.fails[runs-1]
 					}
 					return s.Capture(t.Context(), args)
-				},
+				}),
 			}.Capture(visit, limit)
 			if runs != test.runs || (err == nil) != test.saves || errors.Is(err, checkpoint.ErrStateRefused) != test.refuse {
 				t.Errorf("ran %d times: %d bytes, %v", runs, len(saved.Data), err)
@@ -171,7 +172,7 @@ func TestAnEarlierHelper(t *testing.T) {
 			if err != nil || left != nil {
 				t.Errorf("before a stop: %+v, %v", left, err)
 			}
-			old.Run = func([]string, []byte) ([]byte, error) { return nil, errors.New("no space left on device") }
+			old.Run = current(func([]string, []byte) ([]byte, error) { return nil, errors.New("no space left on device") })
 			old.Failed = func(error) bool { return true }
 			if left, err = old.LeavesOut(visit, limit); err == nil || left != nil {
 				t.Errorf("a check that failed: %+v, %v", left, err)
@@ -194,14 +195,14 @@ func TestAStopsTriesShareOneBudget(t *testing.T) {
 	_, err = checkpoint.Helper{
 		Failed:   func(error) bool { return false },
 		Progress: func(text string) { told = append(told, text) },
-		Run: func(args []string, _ []byte) ([]byte, error) {
+		Run: current(func(args []string, _ []byte) ([]byte, error) {
 			timeouts = append(timeouts, args[slices.Index(args, "--timeout")+1])
 			hurried = append(hurried, slices.Contains(args, "--hurried"))
 			if len(timeouts) < 3 {
 				return nil, ended(checkpoint.ExitTryAgain)
 			}
 			return s.Capture(t.Context(), args)
-		},
+		}),
 	}.Capture(visit, limit)
 	if err != nil {
 		t.Fatal(err)
@@ -214,22 +215,90 @@ func TestAStopsTriesShareOneBudget(t *testing.T) {
 		t.Errorf("told %q", told)
 	}
 	late := visit.SavedBy(deadline.At(time.Now().Add(time.Minute)))
-	_, _ = checkpoint.Helper{Failed: func(error) bool { return false }, Run: func(args []string, _ []byte) ([]byte, error) {
+	_, _ = checkpoint.Helper{Failed: func(error) bool { return false }, Run: current(func(args []string, _ []byte) ([]byte, error) {
 		timeouts = append(timeouts[:0], args[slices.Index(args, "--timeout")+1])
 		hurried = append(hurried[:0], slices.Contains(args, "--hurried"))
 		return s.Capture(t.Context(), args)
-	}}.Capture(late, limit)
+	})}.Capture(late, limit)
 	if timeouts[0] != "36s" || !hurried[0] {
 		t.Errorf("before a deadline: %v %v", timeouts, hurried)
 	}
 	// Once the time is spent, tries go on only while they can step down, and the stop
 	// can be repeated.
 	tries := 0
-	_, err = checkpoint.Helper{Failed: func(error) bool { return false }, Run: func([]string, []byte) ([]byte, error) {
+	_, err = checkpoint.Helper{Failed: func(error) bool { return false }, Run: current(func([]string, []byte) ([]byte, error) {
 		tries++
 		return nil, ended(checkpoint.ExitTryAgain)
-	}}.Capture(visit.SavedBy(deadline.At(time.Now().Add(-time.Second))), limit)
+	})}.Capture(visit.SavedBy(deadline.At(time.Now().Add(-time.Second))), limit)
 	if tries != 6 || errors.Is(err, checkpoint.ErrStateRefused) || !strings.Contains(err.Error(), "time ran out") {
 		t.Errorf("after the time: %d tries, %v", tries, err)
+	}
+}
+
+// current answers the question of which release the helper is as this release's
+// helper does, and leaves the rest to run.
+func current(run func([]string, []byte) ([]byte, error)) func([]string, []byte) ([]byte, error) {
+	return func(args []string, input []byte) ([]byte, error) {
+		if args[0] == checkpoint.VersionCommand {
+			return []byte(strconv.Itoa(checkpoint.FormatVersion) + "\n"), nil
+		}
+		return run(args, input)
+	}
+}
+
+// How a try ends never makes the helper an earlier release's: only its answer to the
+// question does, before the first try. A try that ends as such a helper's command
+// would is the stop's failure, to be repeated.
+func TestATryNeverMakesTheHelperAnEarlierOne(t *testing.T) {
+	t.Parallel()
+	s := interrupted.New(t, harness.NativeCodex)
+	visit, err := checkpoint.OfVisit(s.Kind, interrupted.Thread, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran []string
+	_, err = checkpoint.Helper{
+		// As a placement that takes every exit 1 for the helper's own.
+		Failed: func(err error) bool { return errors.Is(err, ended(1)) },
+		Run: current(func(args []string, _ []byte) ([]byte, error) {
+			ran = append(ran, args[0])
+			return nil, ended(1)
+		}),
+	}.Capture(visit, limit)
+	if err == nil || errors.Is(err, checkpoint.ErrOlderHelper) || errors.Is(err, checkpoint.ErrStateRefused) ||
+		!slices.Equal(ran, []string{checkpoint.CaptureCommand}) {
+		t.Errorf("ran %v: %v", ran, err)
+	}
+	// A helper that doesn't answer is no earlier one either.
+	_, err = checkpoint.Helper{Failed: func(err error) bool { return errors.Is(err, ended(1)) }, Run: func([]string, []byte) ([]byte, error) {
+		return nil, ended(137)
+	}}.Capture(visit, limit)
+	if err == nil || errors.Is(err, checkpoint.ErrOlderHelper) || !strings.Contains(err.Error(), "which release") {
+		t.Errorf("without an answer: %v", err)
+	}
+}
+
+// Each run of the helper is bound, so that a call whose output nobody reads can't
+// hold the stop: a try by its own time and the grace, the question of the release by
+// the grace alone, and an earlier release's capture by what is left of the budget.
+func TestEveryCallToTheHelperIsBound(t *testing.T) {
+	t.Parallel()
+	for args, want := range map[string]time.Duration{
+		checkpoint.CaptureCommand + " --harness codex --timeout 4m0s": 4*time.Minute + checkpoint.HelperGrace,
+		checkpoint.VersionCommand:                                     checkpoint.HelperGrace,
+		"capture-stopped --harness codex":                             checkpoint.StopBudget - checkpoint.HelperGrace,
+	} {
+		ctx, cancel := checkpoint.CallContext(t.Context(), strings.Fields(args))
+		at, ok := ctx.Deadline()
+		cancel()
+		if left := time.Until(at); !ok || left > want || left < want-time.Minute {
+			t.Errorf("%s: %v left", args, left)
+		}
+	}
+	// No bound of its own: the guard against a capture that never ends doesn't apply.
+	ctx, cancel := checkpoint.CallContext(t.Context(), []string{checkpoint.PrepareCommand})
+	defer cancel()
+	if _, ok := ctx.Deadline(); ok {
+		t.Error("a restore is bound")
 	}
 }

@@ -703,7 +703,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 			err = p.keep(ctx, &r)
 		}
 		if err != nil {
-			return session.Stopped{}, err
+			return session.Stopped{}, fmt.Errorf("%w: %w", session.ErrSaveFailed, err)
 		}
 	}
 	if err = p.commit(&r, evStopped); err != nil {
@@ -1264,7 +1264,16 @@ func (p *Placement) renewHelper(ctx context.Context, r *placementRecord) (bool, 
 	p.logf("Replaced the ended checkpoint helper of stopped visit %s of execution %s", r.Launch.AllocationID,
 		r.Launch.ExecutionID)
 	r.Helper = nil
-	return true, p.resource(ctx, r, roleHelper, &r.Helper)
+	if err := p.resource(ctx, r, roleHelper, &r.Helper); err != nil {
+		return false, err
+	}
+	// The new helper saves only the restore that the first one acknowledged.
+	err = p.engine.AdoptArtifact(ctx, *r.Helper, p.config.Harness, r.Launch.ThreadID, r.InputDigest)
+	if errors.Is(err, checkpoint.ErrOlderHelper) {
+		// An earlier release's helper can't take it over: as before, the work is lost.
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // helperRenewals is how many times one stop replaces a helper that ends during it.
@@ -1279,8 +1288,8 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	}
 	visit.Newest = r.Open == harness.NativeOpenUnknown
 	until := session.SaveBy(r.Launch.Deadline, r.Launch.Task)
-	if budget := deadline.At(p.now().Add(checkpoint.StopBudget)); !until.Set() || until.Time().After(budget.Time()) {
-		until = budget
+	if limit := deadline.At(p.now().Add(checkpoint.StopBudget)); !until.Set() || until.Time().After(limit.Time()) {
+		until = limit
 	}
 	var saved checkpoint.Saved
 	for renewed := 0; ; renewed++ {

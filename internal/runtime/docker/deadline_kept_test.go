@@ -61,6 +61,9 @@ func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report
 	if err = v.p.Activate(t.Context(), v.l, v.i); err != nil {
 		t.Fatal(err)
 	}
+	// An earlier release's helper refuses to start a session of this one: one that it
+	// saves was started before the image was replaced.
+	v.f.helperSaysRelease = true
 	c := v.f.containers[v.i.ResourceUID]
 	c.State.Running, c.State.Pid, c.State.Status = false, 0, exitedStatus
 	c.logs = []byte(harness.NativeExitReportPrefix + report + "\n")
@@ -76,7 +79,7 @@ func sandboxHelper(t *testing.T, s *interrupted.Sandbox) func(context.Context, [
 	return func(ctx context.Context, args []string) ([]byte, error) {
 		data, err := s.Capture(ctx, args)
 		if errors.Is(err, interrupted.ErrOlder) {
-			return nil, exitCoded(1)
+			return nil, unknownCommand{}
 		}
 		if err != nil {
 			if !errors.Is(err, checkpoint.ErrStateRefused) {

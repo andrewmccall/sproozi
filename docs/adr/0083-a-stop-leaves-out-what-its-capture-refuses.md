@@ -254,7 +254,8 @@ How each placement reads a failed capture:
 | 1 without the helper's failure line: the docker CLI's own failure, such as a daemon it cannot reach | Stop fails | Stop fails |
 | The stop's context ended (its bound, an abort) | Stop fails | Stop fails |
 | A failed write of the kept checkpoint | Stop fails | Stop fails |
-| 1 with the helper's failure line, a helper older than the codes | Falls back, as Docker did before ADR 0062 | Stop fails, as Kubernetes did before ADR 0062 |
+| 1 with the helper's failure line | Stop fails; retry captures | Stop fails; retry captures |
+| No answer to `version` before the first try, the release's helper since 0.4.0 | Earlier helper: `capture-stopped`, inside the budget | Earlier helper: `capture-stopped`, inside the budget |
 
 "Falls back" applies only to an exited harness whose stop would otherwise
 capture (rule 1); a graceful stop fails on every capture failure.
@@ -262,15 +263,20 @@ capture (rule 1); a graceful stop fails on every capture failure.
 Code 1 cannot be told apart, and the helper's image can be older than the
 service or executor that runs it: a local installation keeps its sandbox
 image across CLI upgrades, and a cluster's runtime image is the operator's.
-So for code 1 each placement keeps what it did before ADR 0062, which is
-no worse than before on either: Docker keeps what the visit started from for
-an exited visit, and Kubernetes fails the stop, which a newer image fixes.
-The docker CLI also exits 1 for its own failures, so Docker counts code 1 as
-the helper's only when the error carries the line every helper release writes
-to its standard error before it fails, `Checkpoint operation failed:`
-(`checkpoint.HelperFailurePrefix`); the engine's error includes the command's
-standard error. Kubernetes runs the helper with no shell in between and fails
-the stop for code 1 anyway.
+How a try ended once decided that a helper was an older one, and a try that a
+slow reader of its output cut short was then taken for one, and ran the old
+command with no bound. Since 0.4.0 each stop asks the helper `version` before
+its first try instead. Every helper since 0.4.0 answers it with the format it
+writes, and every earlier one refuses it as it refuses any command it doesn't know:
+code 1, with its failure line `Checkpoint operation failed:`
+(`checkpoint.HelperFailurePrefix`) on Docker, where the docker CLI also exits 1 for
+its own failures. Only that answer makes the helper an older one; any other end of
+the question, such as a call cut short, fails the stop, which can be repeated. Code 1
+from a try is then a failure like any other. Every call to the helper is bound: a
+try by its `--timeout` and 30 seconds more, the question by 30 seconds, and an older
+helper's capture by what is left of the 10-minute budget. A docker client that is
+held, as one stopped by a signal is, is killed at its bound and its streams closed
+5 seconds later.
 
 ### 3. A lost quiesce reply is a graceful stop
 
@@ -599,8 +605,9 @@ For rule 7:
   graceful stop whose checkpoint is over `--max-bytes` (65, which only an
   exited visit falls back from). The stop of such a visit fails on every
   retry. The user sees
-  the session `unknown-stop` at home, or `stopping` on an executor, with the
-  stop's failure each time they run `stop` or `recover`. The only command that
+  the session `stopping`, at home as on an executor, with the stop's failure
+  each time they run `stop` or `recover`: a save that fails after the agent is
+  stopped leaves nothing unknown (`session.ErrSaveFailed`). The only command that
   ends it is `cancel`, which keeps no checkpoint from the visit and leaves the
   session cancelled, so it cannot be resumed, although the checkpoint the
   visit started from is still good. ADR 0060 says no state may have only an

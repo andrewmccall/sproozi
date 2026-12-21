@@ -35,7 +35,9 @@ func TestKubernetesStopReadsTheCaptureHelpersExitCode(t *testing.T) {
 	}{
 		{"state refused", checkpoint.ExitStateRefused, true, 1},
 		{"could not be carried out", checkpoint.ExitCaptureFailed, false, 0},
-		{"older helper", 1, true, 2},
+		// Exit 1 from a try is a failure like any other: the stop fails, and its retry
+		// captures. Only the helper's own answer makes it an earlier one.
+		{"exit 1", 1, false, 0},
 		{"helper killed every time", 137, true, 11},
 	} {
 		t.Run(test.name, func(t *testing.T) {

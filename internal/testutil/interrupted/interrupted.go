@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -207,6 +208,13 @@ var ErrOlder = errors.New("unsupported checkpoint operation")
 func (s *Sandbox) Capture(ctx context.Context, args []string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if args[0] == checkpoint.VersionCommand {
+		// Asked before anything else; an earlier release's helper doesn't know it.
+		if s.Older {
+			return nil, ErrOlder
+		}
+		return []byte(strconv.Itoa(checkpoint.FormatVersion) + "\n"), nil
+	}
 	s.Operations = append(s.Operations, args[0])
 	key := strings.Join(args, "\n")
 	if i := slices.Index(args, "--timeout"); i >= 0 {

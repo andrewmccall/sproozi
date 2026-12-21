@@ -46,7 +46,9 @@ const fixtureThread = "01234567-89ab-cdef-0123-456789abcdef"
 
 type fakeContainer struct {
 	ID, Image, Name string
-	Config          struct {
+	// restored: the helper acknowledged a restore, or took one over.
+	restored bool
+	Config   struct {
 		User            string
 		Cmd, Entrypoint []string
 		Labels          map[string]string
@@ -79,6 +81,10 @@ type fakeDocker struct {
 	remote *harness.RemoteStatus
 	// v032 makes the supervisor refuse what one of v0.3.2 doesn't know.
 	v032 bool
+	// olderHelper makes the checkpoint helper one from before 0.4.0.
+	olderHelper bool
+	// helperSaysRelease lets helper answer which release it is.
+	helperSaysRelease bool
 	// stalled, when set, is told of a request for remote control that the
 	// supervisor then never answers.
 	stalled chan struct{}
@@ -417,14 +423,33 @@ func (f *fakeDocker) helperCommand(ctx context.Context, c *fakeContainer, args [
 		if err != nil {
 			return nil, err
 		}
+		c.restored = true
 		return json.Marshal(checkpoint.Acknowledgement{Harness: harness.NativeKind(args[2]), ThreadID: meta.ThreadID,
 			SHA256: fmt.Sprintf("%x", sha256.Sum256(input))})
+	case checkpoint.VersionCommand:
+		// A helper that the test answers for says itself whether it is an earlier one.
+		if f.helper != nil && f.helperSaysRelease {
+			if _, err := f.helper(ctx, args); errors.As(err, new(unknownCommand)) {
+				return nil, err
+			}
+		}
+		if f.olderHelper {
+			return nil, unknownCommand{}
+		}
+		return []byte(strconv.Itoa(checkpoint.FormatVersion) + "\n"), nil
 	case checkpoint.CheckCommand:
 		if f.dialog == "" {
 			return json.Marshal(workspace.Omissions{})
 		}
 		return json.Marshal(workspace.Omissions{Count: 1, Listed: []workspace.Omission{{Path: ".git", Reason: "an unfinished merge"}}})
+	case checkpoint.AdoptCommand:
+		c.restored = true
+		return nil, nil
 	case checkpoint.CaptureCommand, olderCapture:
+		// A helper saves only a restore that it acknowledged itself, or took over.
+		if !c.restored {
+			return nil, exitCoded(checkpoint.ExitCaptureFailed)
+		}
 		switch {
 		case f.helper != nil:
 			return f.helper(ctx, args)

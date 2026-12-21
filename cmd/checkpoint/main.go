@@ -20,6 +20,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 type selections []string
@@ -66,6 +67,10 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	if len(args) == 1 && args[0] == "finish" {
 		return finish()
 	}
+	if len(args) == 1 && args[0] == checkpoint.VersionCommand {
+		_, err := fmt.Fprintln(output, checkpoint.FormatVersion)
+		return err
+	}
 	if len(args) == 3 && args[0] == "init-login" && args[1] == "--file" {
 		return initLogin(args[2], nativeUID, nativeGID)
 	}
@@ -87,13 +92,7 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	defer cancel()
 	// Ending the command that a placement ran doesn't end this process, so it must end
 	// by itself whatever it hangs in.
-	defer time.AfterFunc(c.timeout+hangGrace, func() {
-		if args[0] == checkpoint.CaptureCommand {
-			c.notes.fail(true, c.Hurried)
-		}
-		_, _ = fmt.Fprintln(os.Stderr, checkpoint.HelperFailurePrefix, "it took too long")
-		os.Exit(exitCode(args, checkpoint.ErrTryAgain))
-	}).Stop()
+	defer time.AfterFunc(c.timeout+hangGrace, func() { os.Exit(c.tooLong(args, os.Stderr)) }).Stop()
 	switch args[0] {
 	case checkpoint.PrepareCommand:
 		return c.prepare(ctx, input, output)
@@ -101,11 +100,24 @@ func run(args []string, input io.Reader, output io.Writer) error {
 		return c.capture(ctx, output)
 	case checkpoint.CheckCommand:
 		return c.check(ctx, output)
+	case checkpoint.AdoptCommand:
+		return c.adopt()
 	case "restore":
 		return c.restore(ctx, input)
 	default:
 		return fmt.Errorf("unsupported checkpoint operation")
 	}
+}
+
+// tooLong ends a command that hangs past its time: it notes the part it was in, gives
+// back the modes of what it opened, says so and returns the exit code.
+func (c command) tooLong(args []string, stderr io.Writer) int {
+	if args[0] == checkpoint.CaptureCommand {
+		c.notes.fail(true, c.Hurried)
+	}
+	workspace.PutBackModes()
+	_, _ = fmt.Fprintln(stderr, checkpoint.HelperFailurePrefix, "it took too long")
+	return exitCode(args, checkpoint.ErrTryAgain)
 }
 
 type command struct {
@@ -177,6 +189,28 @@ func (c command) prepare(ctx context.Context, input io.Reader, output io.Writer)
 	// An acknowledged restore that is repeated reads nothing more itself.
 	_, err = io.Copy(io.Discard, input)
 	return err
+}
+
+// adopt takes over the acknowledged restore of a helper that ended, whose volume this
+// helper has: the placement saw that restore acknowledged, and names it.
+func (c command) adopt() error {
+	if c.captures() || c.target != "" || c.digest == "" || c.Harness.Validate() != nil {
+		return fmt.Errorf("adopt requires only a harness, a digest and the thread")
+	}
+	meta := checkpoint.Acknowledgement{Harness: c.Harness, ThreadID: c.Thread, SHA256: c.digest}
+	r, ok, err := readReceipt()
+	switch {
+	case err != nil:
+		return err
+	case ok && r.Stage == stageRestored && r.Metadata.Harness == meta.Harness && r.Metadata.SHA256 == meta.SHA256:
+		return nil
+	case ok:
+		return errors.New("checkpoint helper restore intent conflicts")
+	}
+	if err = validateRestoredPair(c.Harness); err != nil {
+		return err
+	}
+	return writeReceipt(restoreReceipt{Stage: stageRestored, Metadata: meta})
 }
 
 func (c command) capture(ctx context.Context, output io.Writer) error {

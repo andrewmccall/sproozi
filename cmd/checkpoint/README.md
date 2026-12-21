@@ -32,6 +32,20 @@ agent remains inert:
   --max-bytes 8388608 < checkpoint.json
 ```
 
+A helper that ends before the visit is saved, as when it is killed or the computer
+restarts, is replaced by a new one on the same volume. The new helper has no restore
+receipt of its own, so it refuses to capture until the placement, which saw the
+first helper acknowledge the restore, names it:
+
+```sh
+/usr/local/bin/checkpoint adopt --harness codex --sha256 DIGEST [--thread ID]
+```
+
+`adopt` checks that the restored pair is on the volume and records it as this
+helper's acknowledged restore. A different digest than one already recorded is
+refused. A helper before 0.4.0 doesn't know `adopt`, and that visit's work is then
+lost, as it was before.
+
 `prepare` validates the selected kind and native continuity before publishing
 the pair under `/workspace/session`. It doesn't look at the conversation's
 instructions: the trusted launch supplies the approved ones.
