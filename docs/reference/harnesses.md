@@ -268,8 +268,8 @@ A Claude transcript that records a rate-limit (429) retry is supported once a
 later successful reply follows it. A Bash command that exits non-zero or an MCP
 tool that reports an error ends its call, as a successful call does; a call the
 user interrupts does not. A call of any tool still running, a subagent's
-included, blocks the stop until it ends. A subagent's own transcript isn't kept;
-its report to the main agent is. Background tasks and imported personal settings
+included, blocks the stop until it ends. A subagent's own transcript is kept
+with the chat it belongs to, and so is its report to the main agent. Background tasks and imported personal settings
 are not supported. Each picture or PDF that Claude Code reads is kept in the
 conversation at about 2.8 times its size, every time it is read: a 5 MB PDF takes
 14 MB, and a 12 MB one 34 MB. A session whose conversation and files are over the

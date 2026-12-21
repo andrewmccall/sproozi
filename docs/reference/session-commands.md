@@ -149,7 +149,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `--timeout DURATION` | Limit for `init`; default 30 minutes. |
 | `--check-provider` | Make `doctor` ask each provider to check its key (lists models only). |
 | `--leave-running` | Stop the service even while sessions run; they keep running until their deadline, or until stopped when they have none. |
-| `--anyway` | Make `stop` or `move` begin although the saved session would lack something, such as an unfinished merge, or every chat but the open one when the session runs in an agent image from before 0.4.0. Without it, the command names what would be left out and the session runs on. |
+| `--anyway` | Make `stop` or `move` begin although the saved session would lack something, such as an unfinished merge or a file that can't be saved. A session in an agent image from before 0.4.0 saves only the open chat and its files; the stop says so when it ends and `--anyway` is not needed. Without the flag, the command names what would be left out and the session runs on. |
 | `--yes` | Make `rm` delete without asking. |
 | `--json` | Print JSON instead of text. |
 
