@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -231,7 +232,7 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 			return s, s.withoutFiles(ctx, reasonNoFiles+take.WithoutFiles, maxBytes)
 		}
 		look, cancel := Share(ctx, 4)
-		closed, restore := s.openDirectories(look)
+		closed, modes, restore := s.openDirectories(look)
 		s.closeDirectories = restore
 		cancel()
 		err = s.stoppedGit(ctx, take, maxBytes)
@@ -239,6 +240,12 @@ func Prepare(ctx context.Context, root string, take Selection, maxBytes int64) (
 		for _, name := range closed {
 			if name != gitDir && !strings.HasPrefix(name, gitDir+"/") {
 				_ = omitted.leaveOut(&refusal{name, reasonClosed})
+			}
+		}
+		// Their files are saved; the mode the agent gave them is not.
+		for _, name := range slices.Sorted(maps.Keys(modes)) {
+			if name != gitDir && !strings.HasPrefix(name, gitDir+"/") && !slices.Contains(closed, name) {
+				_ = omitted.leaveOut(&refusal{name, fmt.Sprintf(reasonModeNotKept, modes[name].Perm())})
 			}
 		}
 	} else if err = s.link(ctx); err == nil {

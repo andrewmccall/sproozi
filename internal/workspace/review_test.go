@@ -122,6 +122,16 @@ func TestFilesThatTheAgentClosedAreSaved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The modes of the directories it opened are not kept, and the person is told.
+	named := map[string]string{}
+	for _, o := range s.Omitted().Listed {
+		named[o.Path] = o.Reason
+	}
+	for _, dir := range []string{"tracked", "untracked"} {
+		if !strings.Contains(named[dir], "not its mode, 000") {
+			t.Errorf("%s: %q", dir, named[dir])
+		}
+	}
 	restored := published(t, partsOf(t, s))
 	// A stop that fails after this changes nothing in the session.
 	s.Close()

@@ -49,6 +49,9 @@ const (
 	reasonNoWorkspace = "the workspace is gone"
 	reasonNoFiles     = "the workspace can't be saved: "
 	reasonClosed      = "a directory that can't be listed"
+	// reasonModeNotKept names a directory the agent closed to its own user: its
+	// files are saved, and a resume gives it the owner's 0700.
+	reasonModeNotKept = "its files are saved, but not its mode, %03o: a resume gives it 700"
 	reasonHistory     = "Git's history can't be saved, only the files: "
 )
 

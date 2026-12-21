@@ -118,10 +118,13 @@ func (u untilDone) Read(data []byte) (int, error) {
 // itself passes over such a one without an error. With look it only finds them. restore
 // gives the directories their modes back, so that a stop that fails changes nothing.
 func OpenDirectories(ctx context.Context, root string, look bool) (closed []string, restore func()) {
-	return tree{root: root, fenced: !look}.openDirectories(ctx)
+	closed, _, restore = tree{root: root, fenced: !look}.openDirectories(ctx)
+	return closed, restore
 }
 
-func (t tree) openDirectories(ctx context.Context) (closed []string, restore func()) {
+// openDirectories is OpenDirectories, and also names the directories it opened by
+// their modes, which a restore doesn't give back.
+func (t tree) openDirectories(ctx context.Context) (closed []string, modes map[string]fs.FileMode, restore func()) {
 	opened := map[string]fs.FileMode{}
 	restore = outstanding.add(func() {
 		// The deepest first, so that each is still reached.
@@ -148,6 +151,12 @@ func (t tree) openDirectories(ctx context.Context) (closed []string, restore fun
 			}
 			if os.Chmod(path, OwnMode(info)|0o700) == nil {
 				opened[path] = OwnMode(info)
+				if relative, relErr := filepath.Rel(t.root, path); relErr == nil {
+					if modes == nil {
+						modes = map[string]fs.FileMode{}
+					}
+					modes[filepath.ToSlash(relative)] = OwnMode(info)
+				}
 			}
 		}
 		if err == nil {
@@ -158,7 +167,7 @@ func (t tree) openDirectories(ctx context.Context) (closed []string, restore fun
 		}
 		return fs.SkipDir
 	})
-	return closed, restore
+	return closed, modes, restore
 }
 
 // small reads a regular file of at most limit bytes, or nothing where there is none.
