@@ -392,3 +392,36 @@ func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
 	e.dialog = "an open dialog to be closed"
 	asks("")
 }
+
+// A visit in an agent image before 0.4.0 is asked as on Docker: after /clear in
+// Claude Code its stop is refused, as nothing could save the chat, and before a
+// first turn it waits for one. That image names Copilot's chat only once a stop has
+// gated input, so a Copilot visit is not taken for one without a turn.
+func TestOpenDialogOfAnEarlierImage(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		kind  harness.NativeKind
+		reply harness.NativeReply
+		want  bool
+		err   error
+	}{
+		"Claude Code after /clear": {kind: harness.NativeClaude,
+			reply: harness.NativeReply{Completion: &harness.NativeCompletion{Rejected: "identity_conflict"}}, err: harness.ErrOlderImageChat},
+		"Claude Code before a prompt": {kind: harness.NativeClaude, reply: harness.NativeReply{Completion: &harness.NativeCompletion{}}, want: true},
+		"Codex before a turn":         {kind: harness.NativeCodex, want: true},
+		"Copilot, chat not named":     {kind: harness.NativeCopilot},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, _, e, l, data := setupKind(t, tc.kind)
+			i := activeVisit(t, p, l, data)
+			reply := tc.reply
+			reply.Op, reply.State = harness.NativeStatus, harness.NativeActive
+			e.status = &reply
+			waiting, err := p.OpenDialog(t.Context(), l, i)
+			if !errors.Is(err, tc.err) || (tc.err == nil) != (err == nil) || (waiting != "") != tc.want {
+				t.Fatalf("open dialog: %q, %v", waiting, err)
+			}
+		})
+	}
+}

@@ -289,6 +289,9 @@ type protocolExecutor struct {
 	turnless bool
 	// dialog is what an active supervisor says a stop would wait for.
 	dialog string
+	// status, when set, is the supervisor's whole answer to status, as an earlier
+	// image's gives it.
+	status *harness.NativeReply
 	// pendingQuiesce makes the supervisor answer a quiesce with a turn
 	// still running: input stays gated and the harness keeps running.
 	pendingQuiesce bool
@@ -450,6 +453,9 @@ func (e *protocolExecutor) supervisor(ctx context.Context, namespace, pod string
 		return json.NewEncoder(output).Encode(harness.NativeReply{Op: harness.NativeOp(args[1]), State: e.state,
 			Remote: e.remote})
 	case string(harness.NativeStatus):
+		if e.status != nil {
+			return json.NewEncoder(output).Encode(e.status)
+		}
 		if e.dialog != "" {
 			return json.NewEncoder(output).Encode(harness.NativeReply{Op: harness.NativeStatus, State: e.state,
 				ThreadID: fixtureThread, Waiting: e.dialog})
