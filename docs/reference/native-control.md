@@ -247,14 +247,10 @@ workspace`) to the service's or the executor's log. A stop that fails on
 every repeat, as a Kubernetes stop of a refused state with an older helper
 image does, ends with `cancel`, or with a newer image.
 
-Before a graceful stop asks the agent to quit, the placement runs the helper's
-`check-stopped`, which makes the same capture under the same
-`maxCheckpointBytes` and keeps only the answer. If only a higher limit, up to
-64 MiB, would save the work, the stop waits with the agent running and says which
-setting to raise. It waits too when neither the helper's `/tmp` nor the session's
-volume has room for the capture's copy of Git's objects, and says where to delete
-files. It goes on in every other case, including a check that fails or
-takes over 30 seconds. A task's stop and a deadline never wait for this.
+A graceful stop no longer checks beforehand whether the work can be saved, and no
+limit or lack of room holds it: it asks the agent to quit once the turn has ended,
+and the capture of the fenced state saves what fits and lists what it left out
+([ADR 0103](../adr/0103-a-saved-session-holds-every-chat.md)).
 
 A working-tree entry the capture refuses for its own content does not fail
 the stop: the capture leaves it out, keeps everything else, and the

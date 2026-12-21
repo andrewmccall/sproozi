@@ -369,15 +369,16 @@ kept, and `sproozi resume ID` continues it once the setting is raised. This
 machine's other refusals of a resume, such as a saved file larger than
 `local.maxCheckpointBytes`, read the same way.
 
-When the session's volume has no room to copy the Git history, the stop waits with the
-agent still running and says so:
+A stop waits for the agent only while its turn is under way or its files are still
+changing, and says what for:
 
 | The stop waits for | What to do |
 | --- | --- |
-| `room to copy the Git history: delete files in its workspace with docker exec NAME, then stop again` | The session's volume is full and its Git history is over about 15 MiB. Find large files with `docker exec NAME du -a /workspace/session/workspace`, delete some with `docker exec NAME rm FILE`, then run `sproozi stop ID` again. |
-| `room to copy the Git history: ask the administrator to delete workspace files in Pod NAME, then stop again` | As above, with `kubectl exec NAME -c agent -- rm FILE` in the sessions' namespace. |
 | `a Codex tool call to record its result` | A tool of the last turn may still run. Keep waiting. If nothing runs any more, `sproozi cancel ID` ends the stop and discards the session. |
-| `Codex, whose conversation files have an incomplete line`, `Codex, whose conversation files are damaged` or `Codex, whose home holds more threads than a stop can check` | Run `sproozi stop ID` again: these often show only while the files settle, and the stop then finishes. If it still waits after a minute, Sproozi can't tell which conversation to keep. Copy what you need from the terminal, then `sproozi cancel ID`, which discards the session. |
+| `Codex to start its first turn` or `the current Codex turn to complete` | The turn is still under way. Wait, or press Esc in the terminal first to interrupt it. |
+| `a Codex subagent to finish its turn` or `another Codex conversation to finish its turn`, with the other conversation's title when it has one | Wait: the stop keeps the conversation you used last once the others have ended their turns. |
+| `Codex's session journal to settle` | Codex wrote to its files a moment ago, or a prompt was typed just before the stop. The stop goes on by itself once the files are still. |
+| `Codex, whose conversation files are damaged`, `Codex, whose conversation is larger than a stop can save` or `Codex, whose home holds more threads than a stop can check` | Run `sproozi stop ID` again: these often show only while the files settle, and the stop then finishes. If it still waits after a minute, Sproozi can't tell which conversation to keep. Copy what you need from the terminal, then `sproozi cancel ID`, which discards the session. |
 
 A conversation that no limit saves, or whose files are damaged, doesn't hold the
 stop. The session stops and keeps its files, with the conversation as it was when

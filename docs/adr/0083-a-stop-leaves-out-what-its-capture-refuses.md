@@ -98,6 +98,8 @@ as a failure rather than as work that was kept.
 
 ### 1a. The work is checked before the agent is ended
 
+Removed 2026-12-21: the helper has no `check-stopped` command and the stop no longer waits on a forecast (`harness.NativeCheckWait` is gone). A stop now saves what fits and lists what it left out ([ADR 0103](0103-a-saved-session-holds-every-chat.md)); the stop's bound no longer includes the 30-second check. The text below is kept as the record of what 0.3.x did.
+
 A graceful stop can do better than report a loss. Once the turn has ended, and
 before it asks the agent to quit, the placement runs the helper's
 `check-stopped`. That is the capture's own code under the same
