@@ -161,3 +161,41 @@ func TestStopCompletesWhileTheLoginStoreIsLocked(t *testing.T) {
 	}
 	missedSave(t, s.login)
 }
+
+// A save that stop gave up on writes nothing to the login store once stop has
+// returned: it neither makes the store nor changes it. The sync's own lock is held
+// past the wait, as by a sync stalled on its store, or the store's lock by a peer;
+// either is let go only after stop returned.
+func TestASaveThatStopGaveUpOnWritesNothingAfterIt(t *testing.T) {
+	for name, hold := range map[string]func(*loginSync) func(){
+		"a stalled sync, before there is a store": func(l *loginSync) func() {
+			_ = os.Remove(l.stored)
+			l.mu.Lock()
+			return l.mu.Unlock
+		},
+		"a peer holding the store": func(l *loginSync) func() {
+			f, err := os.OpenFile(l.stored, os.O_RDWR|os.O_CREATE, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+				t.Fatal(err)
+			}
+			return func() { _ = f.Close() }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := running(t)
+			write(t, l.native, refreshedR3)
+			release := hold(l)
+			before, beforeErr := os.ReadFile(l.stored)
+			l.stop()
+			release()
+			l.saving.Wait()
+			after, afterErr := os.ReadFile(l.stored)
+			if (beforeErr == nil) != (afterErr == nil) || !bytes.Equal(before, after) {
+				t.Fatalf("the store was %q (%v) before stop returned, and %q (%v) after", before, beforeErr, after, afterErr)
+			}
+		})
+	}
+}

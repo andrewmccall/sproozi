@@ -490,6 +490,10 @@ func (l *loginSync) mayOpenStore(login []byte, whole, changed bool) (bool, error
 // the harness, under the store's lock. native is the harness's file and
 // login its sign-in. The caller holds l.mu.
 func (l *loginSync) exchange(ctx context.Context, native, login []byte, changed bool) error {
+	// A save that stop gave up on doesn't open, or make, the store once stop has returned.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("the save was given up before opening the login store: %w", err)
+	}
 	store, writable, err := openStore(ctx, l.stored)
 	if err != nil {
 		return err
@@ -716,7 +720,13 @@ func writeStore(ctx context.Context, f storeFile, data []byte) error {
 		func() error { _, err := f.WriteAt(data[:1], 0); return err },
 		f.Sync,
 	}
+	// Each step waits for the one before, so a save given up part way stops at the
+	// next: the marker left in front tells readers the store is unfinished. The one
+	// call in flight when stop returns can still finish after it.
 	for _, step := range steps {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("the save was given up while writing the login store: %w", err)
+		}
 		if err := step(); err != nil {
 			return err
 		}
