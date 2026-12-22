@@ -66,6 +66,9 @@ Run the gates that match the change before declaring it done:
 | Pull, claim or removal of a pulled session (`internal/work/export.go`, `legacy.go`, `remove.go`; `internal/session/home` pull and rm; the CLI's pull and `rm --cluster`) | also `make verify-formal`; follow `.agents/skills/verify-pull-handoff/SKILL.md` |
 | Release candidate | `make verify-release` |
 
+When a change needs more than one of the Docker and Kind proofs above,
+`make verify-proofs` runs them side by side, after the Go gates and with no
+other heavy run on the machine; set `PROOF_LANES` to the ones the change needs.
 Between review rounds, rerun only the gates the fix touches, and run them all
 once on the head you push.
 
