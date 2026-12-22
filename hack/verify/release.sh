@@ -8,10 +8,12 @@ python3 hack/verify/release.py
 make lint-config
 make verify-deps
 make verify-generated
-make test lint
+make lint
 make verify-fast
 make verify-protocol
-make verify-mcp
+# verify-fast has run make verify-mcp's Go tests; take its Python checks, as CI does.
+python3 hack/verify/mcp-live-test.py
+python3 hack/mcp_tools_test.py
 make verify-workflow-fixtures
 make verify-formal
 make test-e2e

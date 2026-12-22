@@ -20,12 +20,14 @@ The `Tests` workflow runs three parallel jobs. `race-1` runs
 `make verify-generated`, `make vet` and `make verify-race RACE_SHARD=1`;
 `race-2` runs `make verify-race RACE_SHARD=2`; and `checks` runs the remaining
 `Tests` rows in table order, taking only the Python checks from `verify-mcp`. The race run proves everything a plain run does,
-so CI does not run `make test`. `Lint` and `E2E` are separate workflows.
+so CI does not run `make test`, and neither does the Go gate in `AGENTS.md`:
+`make verify-generated` checks generation and `make verify-fast` runs every
+package once. `Lint` and `E2E` are separate workflows.
 `make help` prints the same summaries.
 
 | Target | A pass proves | CI | Needs |
 | --- | --- | --- | --- |
-| `make test` | After regenerating code and manifests, every non-e2e Go test passes: unit, rendered manifests, envtest API validation, integration and offline acceptance helpers. | No; CI runs the same packages under race | Go; downloads envtest binaries |
+| `make test` | After regenerating code and manifests, every non-e2e Go test passes: unit, rendered manifests, envtest API validation, integration and offline acceptance helpers. Not a gate: `make verify-generated` and `make verify-fast` prove the same. | No; CI runs the same packages under race | Go; downloads envtest binaries |
 | `make verify-generated` | Regenerating code and manifests and running `go fmt` leaves the working tree unchanged, so generated files match their sources. Works before you commit; on failure the regenerated files are already in place to review. | Tests (`race-1`) | Go, Git |
 | `make verify-fast` | `go vet` is clean and every non-e2e package passes under the race detector with coverage, without regenerating sources. | Tests (`race-1` and `race-2`, as `vet` and `verify-race`) | Go; downloads envtest binaries |
 | `make verify-race` | The race-and-coverage half of `verify-fast`. `RACE_SHARD=1` runs `test/` and `internal/session`, `RACE_SHARD=2` every other package; the two shards together cover every non-e2e package. | Tests (`race-1`, `race-2`) | Go; downloads envtest binaries |
@@ -51,7 +53,7 @@ checks before cluster creation and cleanup after a setup failure, the demo kubec
 | `make verify-dns-stall` | Through Go's own resolver with the gateway Pod's `resolv.conf` (`ndots:5`, three search domains) and a loopback DNS fixture, two concurrent calls of the gateway's model client stall by exactly one resolver timeout per lost query: 5 s with Kubernetes' defaults, 1 s with the install's `timeout:1 attempts:3`. The suite also records that exhausted attempts fail with `no such host` after asking the bare name upstream, that a DNS slower than a second fails lookups with the install's options, that `use-vc` asks over TCP, and that the options change no name asked or answered while a lower `ndots` does. `TestDNSLostDatagramDoesNotStallModelDial` is skipped until the gateway bounds a lookup itself. It needs `-ldflags=-checklinkname=0` and fails on a toolchain other than go1.26. | No | Go 1.26 |
 | `make verify-live` | One real AgentRun on a provisioned cluster opens a scoped PR in `SPROOZI_DEMO_REPO`. Denial probes run inside its sandbox and fail closed, and a second Pod using the run's identity is refused by the gateway. | No | Provisioned cluster and credentials; creates a PR |
 | `make verify-public-tree` | No private local material is tracked. | No | Git |
-| `make verify-release` | Release inputs are pinned, then `lint-config`, `verify-deps`, `verify-generated`, `test`, `lint`, every `Tests` row, `test-e2e`, `verify-kubernetes-release`, `verify-local-onboarding`, `verify-live` and `verify-public-tree` pass and the release image builds. A missing prerequisite fails. No push. | No | Everything above; `RELEASE_BUILD=1`, `SPROOZI_DEMO_REPO` |
+| `make verify-release` | Release inputs are pinned, then `lint-config`, `verify-deps`, `verify-generated`, `lint`, every `Tests` row, `test-e2e`, `verify-kubernetes-release`, `verify-local-onboarding`, `verify-live` and `verify-public-tree` pass and the release image builds. A missing prerequisite fails. No push. | No | Everything above; `RELEASE_BUILD=1`, `SPROOZI_DEMO_REPO` |
 
 `make verify-release` does not run the installed-client targets or
 `verify-mcp-kind`; run those when changing client configuration or configured MCP.

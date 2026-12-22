@@ -296,8 +296,8 @@ to use the tools Sproozi configured; add one only if your example needs a
 different runtime, with its own name. Tool and argument names can only be
 checked against the live server, with `hack/mcp-tools.py --policy`.
 
-GitHub Actions runs the same checks on every pull request. `make test` runs
-the Go tests, without the race detector, but not the Python ones.
+GitHub Actions runs the same checks on every pull request. `make verify-fast`
+runs the Go tests under the race detector, but not the Python ones.
 
 ## Deliver ordinary Codex configuration
 

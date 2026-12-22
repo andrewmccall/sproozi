@@ -54,8 +54,8 @@ Run the gates that match the change before declaring it done:
 
 | Change | Run |
 | --- | --- |
-| `*_types.go` or kubebuilder markers | `make manifests generate`, then `make test` |
-| Any Go code | `make lint-fix`, `make test`, `make verify-fast` |
+| `*_types.go` or kubebuilder markers | `make manifests generate`, then the Go row |
+| Any Go code | `make lint-fix`, `make verify-generated`, `make verify-fast` (every package once, under race, as CI runs them; no plain `make test` pass) |
 | `go.mod`, `go.sum` or the Go toolchain pin | also `make verify-deps` (tidiness and `govulncheck`) |
 | Controller, gateway, network policy or install manifests | also `make test-e2e` (creates and removes its own Kind cluster) |
 | `internal/localsetup`, `hack/release`, `config/install` or `config/certificates` | also `make verify-local-onboarding` (Docker with Buildx) and `make verify-kubernetes-release` (creates and removes its own Kind cluster; needs Docker with Buildx, Kind and kubectl); CI runs neither |
@@ -65,6 +65,9 @@ Run the gates that match the change before declaring it done:
 | Native supervisor stop (`cmd/native-session`), Kubernetes placement `Stop`, coordinator stop phases or the cluster executor's `turn_pending` answer | also `make verify-formal`; follow `.agents/skills/verify-stop-protocol/SKILL.md` |
 | Pull, claim or removal of a pulled session (`internal/work/export.go`, `legacy.go`, `remove.go`; `internal/session/home` pull and rm; the CLI's pull and `rm --cluster`) | also `make verify-formal`; follow `.agents/skills/verify-pull-handoff/SKILL.md` |
 | Release candidate | `make verify-release` |
+
+Between review rounds, rerun only the gates the fix touches, and run them all
+once on the head you push.
 
 `make help` lists every target, and
 [which command proves what](test/acceptance/running.md#which-command-proves-what)
