@@ -176,12 +176,13 @@ func repository(t *testing.T) (fstest.MapFS, error) {
 			return nil, err
 		}
 		for _, args := range [][]string{{"init", "--quiet", "--template=", "-b", "main"}, {"add", "."},
-			{"-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Fixture"}} {
+			{"commit", "--quiet", "-m", "Fixture"}} {
 			c := exec.Command("git", args...)
 			c.Dir = dir
 			c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 				"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@invalid", "GIT_COMMITTER_NAME=Fixture",
 				"GIT_COMMITTER_EMAIL=fixture@invalid"}
+			c.Env = append(c.Env, testutil.GitQuietEnv()...)
 			if out, err := c.CombinedOutput(); err != nil {
 				return nil, fmt.Errorf("git: %w %s", err, out)
 			}
