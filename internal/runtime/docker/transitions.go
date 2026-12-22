@@ -52,6 +52,8 @@ const (
 	evActivated placementEvent = "activated"
 	// evAttach connects a terminal to the active visit; the phase stays.
 	evAttach placementEvent = "attach"
+	// evRemote switches the active visit's remote control; the phase stays.
+	evRemote placementEvent = "remote control"
 	// evStop begins, or resumes, a graceful stop.
 	evStop placementEvent = "stop"
 	// evStopped: the writer is fenced, its usage sealed and its checkpoint kept.
@@ -83,6 +85,7 @@ var placementTransitions = map[placementEvent]placementRule{
 	evActivate:  {refusedAfterDeadline: true, to: map[dockerPhase]dockerPhase{phasePrepared: phaseActivating, phaseActivating: phaseActivating}},
 	evActivated: {to: map[dockerPhase]dockerPhase{phaseActivating: phaseActive}},
 	evAttach:    {refusedAfterDeadline: true, to: map[dockerPhase]dockerPhase{phaseActive: phaseActive}},
+	evRemote:    {to: map[dockerPhase]dockerPhase{phaseActive: phaseActive}},
 	evStop: {to: map[dockerPhase]dockerPhase{
 		phasePrepared: phaseStopping, phaseActivating: phaseStopping, phaseActive: phaseStopping, phaseStopping: phaseStopping}},
 	evStopped: {to: map[dockerPhase]dockerPhase{phaseStopping: phaseStopped}},

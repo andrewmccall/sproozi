@@ -31,12 +31,11 @@ type ConversationState interface {
 	// as FinalTurn does first, and returns that error for a state with
 	// no such turn.
 	FinalText(maxBytes int64) (string, error)
-	// ValidateContinuity compares the state's native evidence of approved
-	// instructions with the trusted launch's digest. A harness whose state
-	// keeps no such evidence returns nil and says why in its method. The
-	// digest's form is checked by checkpoint.ValidateContinuity for every
-	// kind, not here.
-	ValidateContinuity(instructionDigest string, maxBytes int64) error
+	// ValidateContinuity checks what only this kind's continuation needs. It
+	// never asks which instructions the conversation holds: every launch
+	// supplies the approved ones, so no conversation is refused for lacking
+	// them (ADR 0008).
+	ValidateContinuity(maxBytes int64) error
 }
 
 // UnendedTurn is the turn a capture accepts although the conversation's

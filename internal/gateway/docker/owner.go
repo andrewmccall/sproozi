@@ -21,7 +21,9 @@ import (
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/deadline"
+	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/workspace"
@@ -68,6 +70,9 @@ const (
 	evSeal grantEvent = "seal"
 	// evBindNative records a first visit's native UUID; the phase stays.
 	evBindNative grantEvent = "bind native"
+	// evRemote switches the visit's remote control on or off; the phase
+	// stays.
+	evRemote grantEvent = "remote control"
 )
 
 // grantRule is what an event may do.
@@ -88,6 +93,7 @@ var grantTransitions = map[grantEvent]grantRule{
 	evRevoke:      {to: map[grantPhase]grantPhase{initializing: revoked, inactive: revoked, active: revoked}},
 	evSeal:        {to: map[grantPhase]grantPhase{revoked: revoked}},
 	evBindNative:  {to: map[grantPhase]grantPhase{inactive: inactive, active: active, revoked: revoked}},
+	evRemote:      {to: map[grantPhase]grantPhase{active: active}},
 }
 
 // admit checks, before the owner attempts ev's side effect, that ev may
@@ -113,6 +119,10 @@ func (r *record) apply(ev grantEvent) error {
 		return refused(r.Phase, ev)
 	}
 	r.Phase = to
+	if to != active {
+		// Remote control ends with the active grant, whatever ends it.
+		r.Remote = false
+	}
 	return nil
 }
 
@@ -146,6 +156,8 @@ type Config struct {
 	Policy             gateway.PolicySnapshot
 	Template           gateway.TemplateSnapshot
 	NativeCapabilities []api.CapabilityKind
+	// Permissions are those that every session has.
+	Permissions []harness.Permission
 }
 
 // Owner retains one private registry writer and fixed administrator snapshots.
@@ -160,6 +172,7 @@ type Owner struct {
 	profileDigest      string
 	instructionDigest  string
 	nativeCapabilities []api.CapabilityKind
+	permissions        []harness.Permission
 	// now is the clock deadlines are checked against.
 	now func() time.Time
 }
@@ -179,6 +192,9 @@ type record struct {
 	Token   string                         `json:"token"`
 	Phase   grantPhase                     `json:"phase"`
 	Receipt map[string]budget.TrustedUsage `json:"receipt,omitempty"`
+	// Remote reports that a person switched remote control on for this visit
+	// (ADR 0098).
+	Remote bool `json:"remote,omitempty"`
 }
 
 func Open(config Config) (*Owner, error) {
@@ -210,7 +226,7 @@ func Open(config Config) (*Owner, error) {
 		return nil, err
 	}
 	return &Owner{files: files, ledger: config.Ledger, observer: config.Observer, policy: profile.Policy, template: profile.Template,
-		profileDigest: fmt.Sprintf("%x", sha256.Sum256(data)), instructionDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(profile.Template.Spec.Instructions))), nativeCapabilities: slices.Clone(config.NativeCapabilities), now: time.Now}, nil
+		profileDigest: fmt.Sprintf("%x", sha256.Sum256(data)), instructionDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(profile.Template.Spec.Instructions))), nativeCapabilities: slices.Clone(config.NativeCapabilities), permissions: slices.Clone(config.Permissions), now: time.Now}, nil
 }
 
 func (o *Owner) Close() error { o.mu.Lock(); defer o.mu.Unlock(); return o.files.close() }
@@ -318,6 +334,9 @@ func (o *Owner) validate(r record, id string) error {
 	}
 	if !slices.Contains(grantPhases, r.Phase) {
 		return errors.New("docker gateway: invalid retained lifecycle")
+	}
+	if r.Remote && (r.Phase != active || r.Launch.RemoteName == "") {
+		return errors.New("docker gateway: invalid retained remote control")
 	}
 	if r.Receipt != nil {
 		if r.Phase != revoked || len(r.Receipt) != len(r.Launch.Allowances) {
@@ -534,8 +553,55 @@ func (o *Owner) BindNative(_ context.Context, launch session.Launch, instance se
 	return r.Thread, nil
 }
 
+// SetRemote switches remote control on or off for the active visit. A visit
+// launched without it can't be switched on, and one whose grant has ended is
+// off already.
+func (o *Owner) SetRemote(_ context.Context, launch session.Launch, instance session.Incarnation, on bool) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	r, err := o.matched(launch, instance)
+	if err != nil {
+		return err
+	}
+	if r.Remote == on {
+		return nil
+	}
+	if err = r.admit(evRemote, o.now()); err != nil {
+		return err
+	}
+	r.Remote = on
+	return o.commit(&r, evRemote)
+}
+
+// Remote reports what the active visit that holds grant may use of its
+// harness's remote control now.
+func (o *Owner) Remote(_ context.Context, grant *gateway.ExecutionGrant) modelgateway.RemoteAccess {
+	if grant == nil || grant.Execution.Backend != gateway.BackendDocker || !identifier.MatchString(grant.Execution.Name) {
+		return modelgateway.RemoteNone
+	}
+	r, err := o.activeRecord(grant.Execution.Name)
+	switch {
+	case err != nil || r.Launch.RemoteName == "" || r.Incarnation.ResourceUID != grant.Execution.UID:
+		return modelgateway.RemoteNone
+	case r.Remote:
+		return modelgateway.RemoteOn
+	}
+	return modelgateway.RemoteOffered
+}
+
+// Account reports whether the active visit that holds grant has the account
+// permission.
+func (o *Owner) Account(_ context.Context, grant *gateway.ExecutionGrant) bool {
+	if !slices.Contains(o.permissions, harness.PermissionAccount) || grant == nil || grant.Execution.Backend != gateway.BackendDocker ||
+		!identifier.MatchString(grant.Execution.Name) {
+		return false
+	}
+	r, err := o.activeRecord(grant.Execution.Name)
+	return err == nil && r.Incarnation.ResourceUID == grant.Execution.UID
+}
+
 func (o *Owner) grant(r record) *gateway.ExecutionGrant {
-	g := (&gateway.ExecutionGrant{Execution: gateway.Reference{Backend: gateway.BackendDocker, Name: r.Incarnation.ExecutionID, UID: r.Incarnation.ResourceUID}, Policy: o.policy, Template: o.template, Managed: true, Allocations: map[api.CapabilityKind]gateway.Allocation{}}).Clone()
+	g := (&gateway.ExecutionGrant{Execution: gateway.Reference{Backend: gateway.BackendDocker, Name: r.Incarnation.ExecutionID, UID: r.Incarnation.ResourceUID}, Policy: o.policy, Template: o.template, Managed: true, RemoteName: r.Launch.RemoteName, Allocations: map[api.CapabilityKind]gateway.Allocation{}}).Clone()
 	g.Capabilities = make([]api.CapabilityKind, 0, len(r.Launch.Allowances))
 	for name, a := range r.Launch.Allowances {
 		cap := api.CapabilityKind(name)

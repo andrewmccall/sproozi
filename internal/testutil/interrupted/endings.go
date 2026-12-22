@@ -137,7 +137,7 @@ type Ending struct {
 // checks what it kept. It leaves out what nothing can tell apart: that the
 // person moved to another conversation, when the supervisor ended without a
 // report.
-func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
+func CheckEndings(t *testing.T, pasts []time.Duration,
 	stop func(*testing.T, *Sandbox, Ending) session.Stopped) {
 	t.Helper()
 	for _, kind := range harness.ManagedKinds() {
@@ -151,7 +151,7 @@ func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
 				}
 				t.Run(fmt.Sprintf("%s/first=%v/%s/%s", kind, e.First, e.Open, e.State), func(t *testing.T) {
 					t.Parallel()
-					s := New(t, kind, instructions)
+					s := New(t, kind)
 					s.end(t, e)
 					for _, past := range pasts {
 						for _, end := range []struct {

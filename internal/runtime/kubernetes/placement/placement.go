@@ -76,6 +76,11 @@ type Config struct {
 	Allowances         map[string]session.Allowance
 	MaxDuration        time.Duration
 	MaxCheckpointBytes int64
+	// RemoteControl offers remote control to the interactive sessions of a
+	// harness that signs in itself (ADR 0098). Off by default.
+	RemoteControl bool
+	// Permissions are those that each session is registered with.
+	Permissions []harness.Permission
 	// Log, when set, receives a line for each stop that discards what its
 	// visit's harness did (ADR 0083).
 	Log io.Writer
@@ -357,7 +362,11 @@ func (p *Placement) requireProfile(ctx context.Context, l session.Launch) error 
 }
 
 func (p *Placement) registration(l session.Launch, ceilings map[api.CapabilityKind]api.EndpointBudget) registry.Registration {
-	return registry.Registration{Harness: p.config.Harness, Principal: p.config.Principal, SessionID: l.ExecutionID, Epoch: l.Epoch, OperationID: l.OperationID, NativeUUID: l.ThreadID, InstructionDigest: l.InstructionDigest, OriginalDeadline: l.Deadline.UTC(), TemplateName: p.config.TemplateName, Ceilings: ceilings, Task: l.Task, CheckpointDigest: l.CheckpointDigest, IncludeIgnored: append([]string(nil), l.IncludeIgnored...), IntendedRunName: runName(l), ProfileDigest: l.ProfileDigest, Login: l.Login}
+	remoteName := ""
+	if p.config.RemoteControl {
+		remoteName = l.RemoteName
+	}
+	return registry.Registration{RemoteName: remoteName, Permissions: slices.Clone(p.config.Permissions), Harness: p.config.Harness, Principal: p.config.Principal, SessionID: l.ExecutionID, Epoch: l.Epoch, OperationID: l.OperationID, NativeUUID: l.ThreadID, InstructionDigest: l.InstructionDigest, OriginalDeadline: l.Deadline.UTC(), TemplateName: p.config.TemplateName, Ceilings: ceilings, Task: l.Task, CheckpointDigest: l.CheckpointDigest, IncludeIgnored: append([]string(nil), l.IncludeIgnored...), IntendedRunName: runName(l), ProfileDigest: l.ProfileDigest, Login: l.Login}
 }
 
 // Prepare restores the launch's input inertly: the checkpoint it names, or,
@@ -388,7 +397,7 @@ func (p *Placement) Prepare(ctx context.Context, l session.Launch, data []byte) 
 	if err != nil || meta.Harness != l.Harness || meta.ThreadID != l.ThreadID || meta.SHA256 != l.CheckpointDigest {
 		return session.Incarnation{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
-	if err = checkpoint.ValidateContinuity(data, l.Harness, l.InstructionDigest, p.config.MaxCheckpointBytes); err != nil {
+	if err = checkpoint.ValidateContinuity(data, l.Harness, p.config.MaxCheckpointBytes); err != nil {
 		return session.Incarnation{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
 	if err = p.requireProfile(ctx, l); err != nil {

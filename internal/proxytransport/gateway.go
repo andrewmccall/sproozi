@@ -78,6 +78,9 @@ type Config struct {
 	// the harness's own provider credential (ADR 0047). Only there does a
 	// client's Authorization header survive; nil strips it everywhere.
 	ProviderCredential func(authority, path string) bool
+	// Upgrade reports the exact authority and path whose route may serve a
+	// WebSocket (Upgrading). Nil, like every other request, refuses upgrades.
+	Upgrade func(authority, path string) bool
 	// AuditLogger, when set, records authenticated destination denials.
 	AuditLogger audit.Writer
 	// RevocationInterval bounds idle/in-flight sessions after revocation.
@@ -253,11 +256,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = connection.Close() }()
 	// The session ends at its lifetime, or later when a model call extended
 	// with ExtendModelCall still holds it; see sessionLife.
-	ctx, cancel := context.WithCancel(gateway.WithIdentity(r.Context(), identity))
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(gateway.WithIdentity(r.Context(), identity))
+	defer cancel(errSessionClosed)
 	deadline := time.Now().Add(g.config.SessionLifetime)
 	margin := min(ResponseMargin, g.config.SessionLifetime/4)
-	life := &sessionLife{connection: connection, end: cancel, grace: margin}
+	life := &sessionLife{connection: connection, end: func() { cancel(ErrLifetime) }, grace: margin}
 	lifetime := time.AfterFunc(g.config.SessionLifetime, life.expire)
 	defer lifetime.Stop()
 	_ = connection.SetDeadline(minDeadline(deadline, time.Now().Add(10*time.Second)))
@@ -309,14 +312,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					if ctx.Err() == nil {
 						revoked(err)
 					}
-					cancel()
+					cancel(ErrRevoked)
 					_ = listener.Close()
 					return
 				}
 			}
 		}
 	}()
-	defer func() { cancel(); _ = listener.Close(); <-monitorDone }()
+	defer func() { cancel(errSessionClosed); _ = listener.Close(); <-monitorDone }()
 	// Requests end before the connection so a handler can still reply, for
 	// example a 502 for a model call cut short. Short test lifetimes keep a
 	// proportional margin.
@@ -366,7 +369,8 @@ func (g *Gateway) serveInspected(
 		http.Error(w, "revoked gateway identity", http.StatusForbidden)
 		return
 	}
-	if reason := unsupported(request, host, port); reason != "" {
+	upgrade := g.mayUpgrade(request, host, port)
+	if reason := unsupported(request, host, port, upgrade); reason != "" {
 		if g.config.AuditLogger != nil {
 			event := gateway.AuditEvent(request.Context(), request.Method+" "+net.JoinHostPort(host, port))
 			event.DenyReason, event.Outcome = "unsupported inspected request: "+reason, audit.RefusedRequest
@@ -390,6 +394,13 @@ func (g *Gateway) serveInspected(
 	request.Header.Del(proxyAuthorizationHeader)
 	request.Header.Del("Cookie")
 	request.URL.Scheme, request.URL.Host = "https", net.JoinHostPort(host, port)
+	if upgrade {
+		// An upgrade that isn't served ends the connection, so no bytes sent
+		// for the other protocol are read as a request.
+		request.Close = true
+		w.Header().Set("Connection", "close")
+		request = request.WithContext(WithUpgrade(request.Context()))
+	}
 	g.config.Handler.ServeHTTP(w, request)
 }
 
@@ -407,8 +418,9 @@ const (
 // other than a single chunked with 501, and dropped a Content-Length sent with
 // chunked, so a chunked body is accepted. Declared trailers are refused: no
 // client the gateway serves sends them, and handlers forward headers only, so
-// dropping them would surprise the client.
-func unsupported(request *http.Request, host, port string) string {
+// dropping them would surprise the client. upgrade: a route may serve the
+// request's protocol upgrade.
+func unsupported(request *http.Request, host, port string, upgrade bool) string {
 	switch {
 	case request.Host != net.JoinHostPort(host, port) && (port != "443" || request.Host != host):
 		return unsupportedHost
@@ -416,7 +428,7 @@ func unsupported(request *http.Request, host, port string) string {
 		return unsupportedTarget
 	case request.Method == http.MethodConnect:
 		return unsupportedConnect
-	case request.Header.Get("Upgrade") != "":
+	case len(request.Header.Values("Upgrade")) != 0 && !upgrade:
 		return unsupportedUpgrade
 	case len(request.Trailer) != 0:
 		return unsupportedTrailers

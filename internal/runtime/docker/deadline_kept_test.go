@@ -34,25 +34,13 @@ type deadlineVisit struct {
 
 func newDeadlineVisit(t *testing.T, kind harness.NativeKind, first bool, report string) deadlineVisit {
 	t.Helper()
-	return newDeadlineVisitIn(t, interrupted.New(t, kind, fixtureInstructions), first, report)
+	return newDeadlineVisitIn(t, interrupted.New(t, kind), first, report)
 }
 
 func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report string) deadlineVisit {
 	t.Helper()
 	v, kind := deadlineVisit{f: newFakeDocker(), s: s, log: &bytes.Buffer{}}, s.Kind
-	v.f.helper = func(ctx context.Context, args []string) ([]byte, error) {
-		data, err := v.s.Capture(ctx, args)
-		if errors.Is(err, interrupted.ErrOlder) {
-			return nil, exitCoded(1)
-		}
-		if err != nil {
-			if !errors.Is(err, checkpoint.ErrStateRefused) {
-				t.Logf("the capture failed: %v", err)
-			}
-			return nil, exitCoded(checkpoint.CaptureExitCode(err))
-		}
-		return data, nil
-	}
+	v.f.helper = sandboxHelper(t, s)
 	cfg := fixtureConfig()
 	cfg.Harness = kind
 	v.p = openFixtureWith(t, testutil.PrivateDir(t), v.f, &fakeAuthority{engine: v.f}, cfg)
@@ -81,6 +69,23 @@ func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report
 		c.logs, c.State.ExitCode = nil, 137
 	}
 	return v
+}
+
+// sandboxHelper answers a checkpoint helper's captures from s.
+func sandboxHelper(t *testing.T, s *interrupted.Sandbox) func(context.Context, []string) ([]byte, error) {
+	return func(ctx context.Context, args []string) ([]byte, error) {
+		data, err := s.Capture(ctx, args)
+		if errors.Is(err, interrupted.ErrOlder) {
+			return nil, exitCoded(1)
+		}
+		if err != nil {
+			if !errors.Is(err, checkpoint.ErrStateRefused) {
+				t.Logf("the capture failed: %v", err)
+			}
+			return nil, exitCoded(checkpoint.CaptureExitCode(err))
+		}
+		return data, nil
+	}
 }
 
 func (v deadlineVisit) stop(t *testing.T) session.Stopped {
@@ -138,7 +143,7 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 	for _, state := range interrupted.States {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstructions)
+			s := interrupted.New(t, harness.NativeCodex)
 			s.Leave(t, state)
 			v := newDeadlineVisitIn(t, s, false, "")
 			v.f.containers[v.i.ResourceUID].State.ExitCode = 0
@@ -154,7 +159,7 @@ func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 	for _, state := range interrupted.UnpromptedStates {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstructions)
+			s := interrupted.New(t, harness.NativeCodex)
 			s.LeaveUnprompted(t, state)
 			v := newDeadlineVisitIn(t, s, true, "")
 			v.f.containers[v.i.ResourceUID].State.ExitCode = 0
@@ -167,7 +172,7 @@ func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 // with itself, and the session says what it lost.
 func TestEveryEndingIsToldAsItIs(t *testing.T) {
 	t.Parallel()
-	interrupted.CheckEndings(t, fixtureInstructions, []time.Duration{-10 * time.Minute, -10 * time.Second, 0, 10 * time.Second},
+	interrupted.CheckEndings(t, []time.Duration{-10 * time.Minute, -10 * time.Second, 0, 10 * time.Second},
 		func(t *testing.T, s *interrupted.Sandbox, e interrupted.Ending) session.Stopped {
 			v := newDeadlineVisitIn(t, s, e.First, e.Report())
 			v.p.now = func() time.Time { return v.l.Deadline.Add(e.Past) }

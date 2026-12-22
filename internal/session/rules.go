@@ -80,6 +80,9 @@ func validateLaunch(l Launch) error {
 			return err
 		}
 	}
+	if l.RemoteName != "" && !harness.ValidRemoteName(l.RemoteName) {
+		return errors.New("session: invalid remote control name")
+	}
 	return validateAllowance(l.Allowances)
 }
 
@@ -177,10 +180,11 @@ func stoppedThread(s Stopped) string { return cmp.Or(s.ThreadID, s.Launch.Thread
 
 // launchBelongs checks a launch against the execution's fixed identity. Its
 // native thread is not part of that: each stop may keep another one
-// (validateActive).
+// (validateActive). A visit can be without the execution's RemoteName
+// (dropRemoteName).
 func launchBelongs(r Record, l Launch) bool {
 	return l.Harness == r.Harness && l.ExecutionID == r.ID && l.InstructionDigest == r.InstructionDigest && l.Deadline.Equal(r.Deadline) && slices.Equal(l.IncludeIgnored, r.IncludeIgnored) && slices.Equal(l.HarnessArgs, r.HarnessArgs) &&
-		harness.LoginOrDefault(l.Login) == harness.LoginOrDefault(r.Login)
+		harness.LoginOrDefault(l.Login) == harness.LoginOrDefault(r.Login) && (l.RemoteName == "" || l.RemoteName == r.RemoteName)
 }
 
 func (r Record) hasCheckpoint() bool { return r.Checkpoint.Path != "" }

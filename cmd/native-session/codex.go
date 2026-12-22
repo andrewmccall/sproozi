@@ -36,7 +36,7 @@ func (s *server) observeCodexTurn() (string, string, error) {
 		return "", "", err
 	}
 	state.InterruptedTurn = s.interrupted
-	thread, turn, err := endedCodexTurn(state, c.InstructionDigest, c.RolloutMaxBytes, c.Task)
+	thread, turn, err := endedCodexTurn(state, c.RolloutMaxBytes, c.Task)
 	if err != nil && s.endsUnsaved(err, written) {
 		if _, running, _, readErr := harness.CodexLastTurn(codexHome, harness.CodexRollout{Path: state.Path},
 			c.RolloutMaxBytes); readErr == nil && !running {
@@ -130,14 +130,21 @@ func (s *server) codexWaiting() string {
 		if errors.Is(err, harness.ErrStateTooLarge) {
 			return "Codex, whose conversation is larger than a stop can save"
 		}
+		if errors.Is(err, errJournalRowIncomplete) {
+			return "Codex, whose conversation files have an incomplete line"
+		}
 		// Before the first turn there are no files.
 		if errors.Is(err, harness.ErrStateRefused) && !errors.Is(err, fs.ErrNotExist) {
 			return "Codex, whose conversation files are damaged"
 		}
 		if err == nil {
 			state.InterruptedTurn = s.interrupted
-			if _, _, err = harness.EndedCodexTurn(state, c.RolloutMaxBytes); err == nil {
+			// The same check as the stop's, so that the reason is the stop's.
+			if _, _, err = endedCodexTurn(state, c.RolloutMaxBytes, ""); err == nil {
 				return "Codex's session journal to settle"
+			}
+			if errors.Is(err, harness.ErrCodexToolsPending) {
+				return "a Codex tool call to record its result"
 			}
 		}
 	}

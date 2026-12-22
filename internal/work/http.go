@@ -19,6 +19,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/project"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -30,11 +31,14 @@ type reference struct {
 }
 
 // resumption asks for a new execution of an interactive session: its
-// operation, and a deadline choice, empty to keep the submission's.
+// operation, a deadline choice, empty to keep the submission's, and whether
+// to launch it for remote control.
 type resumption struct {
 	ID          string `json:"id"`
 	OperationID string `json:"operationId"`
 	MaxDuration string `json:"maxDuration,omitempty"`
+	// RemoteControl launches the execution for remote control.
+	RemoteControl bool `json:"remoteControl,omitempty"`
 }
 
 // attachment is an attachment's envelope: the session only. The executor
@@ -65,9 +69,10 @@ func (q taskSubmission) submit() Submit {
 }
 
 // homeActions are the owner actions only the home principal may take: the
-// one-way pull, the interactive session's stop, resume and attach, and
-// removing a session.
-var homeActions = []string{"begin", "claim", actionStop, actionResume, actionAttach, actionRemove}
+// one-way pull, the interactive session's stop, resume, attach and remote
+// control, and removing a session.
+var homeActions = []string{"begin", "claim", actionStop, actionResume, actionAttach, actionRemove,
+	profile.ActionRemoteOn, profile.ActionRemoteWait, profile.ActionRemoteOff, profile.ActionRemoteUndo}
 
 // actionAttach streams a terminal attachment rather than answering JSON.
 const actionAttach = "attach"
@@ -294,7 +299,7 @@ func (h *ownerHandler) serveJSON(w http.ResponseWriter, r *http.Request, action 
 		var q resumption
 		e = decodeInput(b, &q)
 		if e == nil {
-			out, e = h.owner.Resume(r.Context(), q.ID, q.OperationID, q.MaxDuration)
+			out, e = h.owner.ResumeRemote(r.Context(), q.ID, q.OperationID, q.MaxDuration, q.RemoteControl)
 		}
 	case actionRemove:
 		var q removal
@@ -313,6 +318,8 @@ func (h *ownerHandler) serveJSON(w http.ResponseWriter, r *http.Request, action 
 				out, e = h.owner.BeginExport(r.Context(), q.ID, q.OperationID)
 			case "claim":
 				out, e = h.owner.Claim(r.Context(), q.ID, q.OperationID, q.Digest)
+			case profile.ActionRemoteOn, profile.ActionRemoteWait, profile.ActionRemoteOff, profile.ActionRemoteUndo:
+				out, e = h.owner.Remote(r.Context(), q.ID, session.RemoteOrder(action), q.OperationID)
 			case "cancel":
 				out, e = h.owner.CancelAs(r.Context(), caller, q.ID, q.OperationID)
 			case actionStop, "recover":
@@ -417,8 +424,15 @@ func (c *Client) Stop(ctx context.Context, id, op string) (v View, e error) {
 	e = c.transport.CallOwner(ctx, "stop", reference{ID: id, OperationID: op}, &v)
 	return
 }
-func (c *Client) Resume(ctx context.Context, id, op, maxDuration string) (v View, e error) {
-	e = c.transport.CallOwner(ctx, "resume", resumption{ID: id, OperationID: op, MaxDuration: maxDuration}, &v)
+func (c *Client) Resume(ctx context.Context, id, op, maxDuration string, remote bool) (v View, e error) {
+	e = c.transport.CallOwner(ctx, "resume", resumption{ID: id, OperationID: op, MaxDuration: maxDuration, RemoteControl: remote}, &v)
+	return
+}
+
+// Remote switches an interactive session's remote control on or off, or asks
+// again whether it is on.
+func (c *Client) Remote(ctx context.Context, id string, order session.RemoteOrder, command string) (v harness.RemoteStatus, e error) {
+	e = c.transport.CallOwner(ctx, string(order), reference{ID: id, OperationID: command}, &v)
 	return
 }
 

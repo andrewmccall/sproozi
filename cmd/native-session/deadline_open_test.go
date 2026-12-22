@@ -34,7 +34,7 @@ func TestEveryAdapterNamesTheOpenConversationAtADeadline(t *testing.T) {
 				t.Errorf("an empty home has interrupted turn %q", turn)
 			}
 
-			sandbox := interrupted.New(t, kind, "Approved")
+			sandbox := interrupted.New(t, kind)
 			path, err := filepath.Rel(sandbox.Home, sandbox.Journal)
 			if err != nil {
 				t.Fatal(err)

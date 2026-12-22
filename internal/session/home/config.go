@@ -46,6 +46,9 @@ type Config struct {
 	// Logins lists each harness's named logins besides harness.DefaultLogin,
 	// for a harness that signs in itself (ADR 0049).
 	Logins map[harness.NativeKind][]string `json:"logins,omitempty"`
+	// Permissions are what the agent of a harness that signs in itself may do
+	// with the person's account beyond the model (ADR 0098).
+	Permissions harness.Permissions `json:"permissions,omitempty"`
 }
 
 // LocalHarness is another native harness beside the primary local placement.

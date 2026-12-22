@@ -206,7 +206,10 @@ func TestClaudeRunningToolIsUnfinished(t *testing.T) {
 func TestClaudeSupportedToolNames(t *testing.T) {
 	for name, want := range map[string]bool{
 		"Bash": true, "mcp__sproozi__diagnose": true, "mcp__my-server__a_tool": true,
-		"mcp__a__b__c": true, "Task": false, "Agent": false, "Skill": true, "BashOutput": false,
+		"mcp__a__b__c": true, "Task": false, "Agent": true, "Skill": true, "BashOutput": false,
+		"Read": true, claudeEdit: true, "Write": true, "NotebookEdit": true, "Glob": true, "Grep": true,
+		"AskUserQuestion": false, "WebFetch": false, "WebSearch": false, "ScheduleWakeup": false, "Monitor": false,
+		"SendUserFile": false, "": false,
 		"mcp__": false, "mcp__a__": false, "mcp____b": false, "mcp__a_b__c": false, "mcp__a b__c": false,
 		"mcp__a__c\n": false,
 	} {

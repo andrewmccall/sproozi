@@ -43,11 +43,27 @@ const (
 	// or at its deadline. An executor older than this action answers 404
 	// invalid_request, and the client then reports no exit (ADR 0083).
 	actionExited = "exited"
+	// ActionRemoteOn and ActionRemoteOff switch an active visit's remote
+	// control (ADR 0098), in this protocol and in the owner's. The owner's has
+	// ActionRemoteWait too, which asks again whether it is on, and
+	// ActionRemoteUndo, which ends a command that failed.
+	ActionRemoteOn   = string(session.RemoteSwitchOn)
+	ActionRemoteWait = string(session.RemoteWait)
+	ActionRemoteOff  = string(session.RemoteSwitchOff)
+	ActionRemoteUndo = string(session.RemoteUndo)
 	// actionDialog asks what only the person could end and a stop begun now
 	// would wait for. An executor older than this action answers 404
 	// invalid_request, and the client then reports nothing (ADR 0099).
 	actionDialog = "dialog"
 )
+
+// RemoteAction is the action that switches remote control on or off.
+func RemoteAction(on bool) string {
+	if on {
+		return ActionRemoteOn
+	}
+	return ActionRemoteOff
+}
 
 // How long the executor and its client take over each placement action (ADR
 // 0036, amendment of 2026-11-16). A stop's graceful handoff lasts at most
@@ -237,6 +253,9 @@ type Description struct {
 	Placement          string             `json:"placement"`
 	Harness            harness.NativeKind `json:"harness"`
 	MaxCheckpointBytes int64              `json:"maxCheckpointBytes"`
+	// RemoteNames: it takes a launch with a RemoteName. One before 0.4.0
+	// refuses every request for such a launch as invalid.
+	RemoteNames bool `json:"remoteNames,omitempty"`
 }
 
 type response struct {
@@ -250,6 +269,8 @@ type response struct {
 	// Exited is an exited answer's report that the visit's harness ended
 	// without a stop, and nothing else.
 	Exited bool `json:"exited,omitempty"`
+	// Remote answers a remote-control action.
+	Remote *harness.RemoteStatus `json:"remote,omitempty"`
 	// Waiting is what a turn_pending stop waits for, or what a dialog answer
 	// says a stop would, and nothing else.
 	Waiting string `json:"waiting,omitempty"`
@@ -296,6 +317,9 @@ func validateLaunch(l session.Launch) error {
 	if l.Harness.Validate() != nil || !validID(l.ExecutionID) || !validID(l.OperationID) || !validID(l.AllocationID) || !validID(l.ThreadID) || l.Epoch == 0 || !validName(l.Placement) || !validDigest(l.InstructionDigest) || !validDigest(l.CheckpointDigest) || len(l.Allowances) == 0 || len(l.Allowances) > 32 ||
 		l.ProfileDigest != "" && !agentprofile.ValidDigest(l.ProfileDigest) {
 		return errors.New("profile: invalid launch")
+	}
+	if l.RemoteName != "" && !harness.ValidRemoteName(l.RemoteName) {
+		return errors.New("profile: invalid remote control name")
 	}
 	if len(l.HarnessArgs) != 0 {
 		// Harness arguments apply to local Docker visits only.

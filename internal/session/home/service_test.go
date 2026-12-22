@@ -46,6 +46,8 @@ type placementFixture struct {
 	rows                                           map[string]session.Observation
 	artifact                                       []byte
 	digest                                         string
+	remoteName                                     string
+	remote                                         bool
 	initials, prepares, activations, stops, aborts int
 	lostStop, lostActivate, unknownUsage           bool
 	// lostPrepare prepares the visit, then loses the reply once.
@@ -378,7 +380,8 @@ func startSetup(t *testing.T, s *Service, id, operationID, repo string) {
 	}
 	first := session.Launch{Harness: local.Harness, ExecutionID: id, OperationID: operationID,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
-		InstructionDigest: local.InstructionDigest, Deadline: until, Allowances: maps.Clone(s.config.Allowances)}
+		InstructionDigest: local.InstructionDigest, Deadline: until, Allowances: maps.Clone(s.config.Allowances),
+		RemoteName: harness.RemoteName(local.Harness, filepath.Base(repo), id, false)}
 	if _, err = s.createExecution(first, "", func() ([]byte, error) { return bytes.Clone(template.captured), nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +396,7 @@ func createWorkspace(t *testing.T, repo string) {
 	if err := testutil.Mkdir(repo, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"init", "--quiet", "--template=", "-b", "main"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "commit", "--quiet", "--allow-empty", "-m", "Fixture"}} {
+	for _, args := range [][]string{{"init", "--quiet", "--template=", "-b", "main"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "-c", "maintenance.auto=false", "commit", "--quiet", "--allow-empty", "-m", "Fixture"}} {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = repo
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
@@ -965,7 +968,7 @@ func TestCancelledSessionPointsToRemove(t *testing.T) {
 // equal, field by field, the launch a direct Start retains. Fields are
 // compared by reflection, so one added to session.Launch later is compared
 // unless it is excluded here. Only what necessarily differs is excluded: the
-// IDs (random) and the
+// IDs (random), the remote-control name that ends with one, and the
 // deadline (taken from the clock, so checked to be near instead).
 func TestStartSetupLaunchMatchesStart(t *testing.T) {
 	t.Parallel()
@@ -986,7 +989,12 @@ func TestStartSetupLaunchMatchesStart(t *testing.T) {
 	if want.Deadline.IsZero() || got.Deadline.Sub(want.Deadline).Abs() > time.Minute {
 		t.Fatalf("deadlines differ: Start %v, startSetup %v", want.Deadline, got.Deadline)
 	}
-	for _, name := range []string{"ExecutionID", "OperationID", "AllocationID", "Deadline"} {
+	// The remote-control name ends with the session's ID.
+	if want.RemoteName != harness.RemoteName(want.Harness, filepath.Base(repo), direct, false) ||
+		got.RemoteName != harness.RemoteName(want.Harness, filepath.Base(repo), viaSetup, false) {
+		t.Fatalf("remote names: Start %q, startSetup %q", want.RemoteName, got.RemoteName)
+	}
+	for _, name := range []string{"ExecutionID", "OperationID", "AllocationID", "Deadline", "RemoteName"} {
 		for _, l := range []*session.Launch{&want, &got} {
 			f := reflect.ValueOf(l).Elem().FieldByName(name)
 			f.Set(reflect.Zero(f.Type()))

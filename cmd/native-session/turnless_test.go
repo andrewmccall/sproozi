@@ -338,6 +338,8 @@ func TestEveryManagedKindHasAnAdapter(t *testing.T) {
 var optionalAdapterFields = map[string]string{
 	"dialog":     "no dialog of the harness's holds a stop that its person could end",
 	"completion": "the harness reports no lifecycle diagnostics in status; only Claude Code's hooks give any",
+	"companion":  "the harness runs as one process; only Codex launched for remote control runs two",
+	"abandoned":  "no companion can still run a turn after the terminal ended",
 	"note":       "the journals alone name the open conversation; only Copilot marks it with its process",
 }
 

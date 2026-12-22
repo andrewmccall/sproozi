@@ -95,6 +95,11 @@ type Launch struct {
 	// Login names the login store a harness that signs in itself uses, the
 	// same at every placement (ADR 0049). Empty is harness.DefaultLogin.
 	Login string `json:"login,omitempty"`
+	// RemoteName lets the visit's remote control be switched on and is the
+	// session's name in the harness vendor's list (ADR 0098), the same on
+	// every visit. Empty for a task. Each placement still decides whether it
+	// offers remote control.
+	RemoteName string `json:"remoteName,omitempty"`
 }
 
 // Incarnation identifies exact resources, rather than a reusable execution name.
@@ -421,6 +426,14 @@ type ExitObserver interface {
 	Exited(context.Context, Launch, Incarnation) (bool, error)
 }
 
+// RemoteController is implemented by placements that can switch an active
+// visit's remote control on and off (ADR 0098). Both are safe to repeat:
+// switching on reports where the connection stands, and switching off makes
+// the gateway refuse the vendor's requests again whatever the harness does.
+type RemoteController interface {
+	Remote(ctx context.Context, l Launch, i Incarnation, on bool) (harness.RemoteStatus, error)
+}
+
 // DialogObserver is implemented by placements that can tell, before a stop
 // begins, that only the person could end what it would wait for: an open
 // dialog, or the agent's question. OpenDialog names that, or is empty.
@@ -443,6 +456,12 @@ type Visit struct {
 	Launch           Launch      `json:"launch"`
 	Incarnation      Incarnation `json:"incarnation"`
 	Receipt          *Receipt    `json:"receipt,omitempty"`
+	// Remote: a person switched remote control on for this active visit
+	// (Coordinator.SwitchRemote).
+	Remote bool `json:"remote,omitempty"`
+	// RemoteCommand is the command that switched it on, until another learns that
+	// it is on.
+	RemoteCommand string `json:"remoteCommand,omitempty"`
 }
 
 // Stage is the next step of an operation. Done stages are terminal.
@@ -496,6 +515,7 @@ type Record struct {
 	HarnessArgs       []string `json:"harnessArgs,omitempty"`
 	// Login is the named login every visit signs in with (ADR 0049).
 	Login            string               `json:"login,omitempty"`
+	RemoteName       string               `json:"remoteName,omitempty"`
 	Deadline         time.Time            `json:"deadline,omitzero"`
 	Ceiling          map[string]Allowance `json:"ceiling"`
 	Remaining        map[string]Allowance `json:"remaining"`

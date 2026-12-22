@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -32,7 +33,8 @@ func stoppedCodex(t *testing.T, thread, rows string) (home, repository string) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	repository, home = testutil.PrivateDir(t), testutil.PrivateDir(t)
 	const gitAdd = "add"
-	steps := [][]string{{"init", "-q", "-b", "main"}, {gitAdd, "README.md"}, {"commit", "-q", "-m", "fixture"}}
+	steps := [][]string{{"init", "-q", "-b", "main"}, {gitAdd, "README.md"},
+		{"-c", "maintenance.auto=false", "commit", "-q", "-m", "fixture"}}
 	for _, args := range steps {
 		if args[0] == gitAdd {
 			if err := os.WriteFile(filepath.Join(repository, "README.md"), []byte("fixture\n"), 0600); err != nil {
@@ -82,6 +84,7 @@ func captureCode(t *testing.T, home, repository, thread string, limit int64) int
 // it refuses is the same on every capture, while a capture it could not
 // carry out may succeed when repeated.
 func TestCaptureStoppedSaysWhyItFailed(t *testing.T) {
+	const toolCall = `{"type":"response_item","payload":{"type":"function_call","call_id":"one"}}` + "\n"
 	completed := sessionMeta + turnStarted + turnComplete
 	for _, test := range []struct {
 		name   string
@@ -93,6 +96,11 @@ func TestCaptureStoppedSaysWhyItFailed(t *testing.T) {
 	}{
 		{"completed turn", resultThread, completed, testLimit, nil, 0},
 		{"turn cut mid-way", resultThread, sessionMeta + turnStarted, testLimit, nil, checkpoint.ExitStateRefused},
+		// Codex can't continue from either.
+		{"tool call without its result", resultThread, sessionMeta + turnStarted + toolCall + turnComplete, testLimit, nil,
+			checkpoint.ExitStateRefused},
+		{"tool call without an ID", resultThread, sessionMeta + turnStarted + strings.Replace(toolCall, "one", "", 1) +
+			turnComplete, testLimit, nil, checkpoint.ExitStateRefused},
 		{"rollout of another thread", otherThread, completed, testLimit, nil, checkpoint.ExitStateRefused},
 		{"state over the checkpoint bound", resultThread, completed, 64, nil, checkpoint.ExitStateRefused},
 		// The agent can remove its own rollout's permissions before it

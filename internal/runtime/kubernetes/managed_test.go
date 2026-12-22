@@ -37,6 +37,19 @@ func managedFixture() (*api.AgentRun, *api.AgentRuntime, *registry.Record) {
 	return run, runtime, binding
 }
 
+// Codex gives its vendor the Pod's host name, so a Codex launched for remote
+// control has one that names its repository.
+func TestManagedPodNamesTheHostOfARemoteControlledCodex(t *testing.T) {
+	for remote, want := range map[string]string{"": "", "My.repository 0a7c5e1e": "my-repository-0a7c5e1e"} {
+		run, runtime, binding := managedFixture()
+		binding.RemoteName = remote
+		pod, err := kubernetes.BuildManagedPodSpec(run, runtime, binding)
+		if err != nil || pod.Spec.Hostname != want {
+			t.Fatalf("%q: host name %q, want %q: %v", remote, pod.Spec.Hostname, want, err)
+		}
+	}
+}
+
 func TestManagedPodKeepsHelperOutsideWorkloadAuthority(t *testing.T) {
 	run, runtime, binding := managedFixture()
 	pod, err := kubernetes.BuildManagedPodSpec(run, runtime, binding)

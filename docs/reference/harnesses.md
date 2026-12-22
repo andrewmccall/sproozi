@@ -190,7 +190,7 @@ don't accept Copilot tasks yet.
 
 | Managed selector | Selected native state | Completed-turn observation |
 | --- | --- | --- |
-| `codex` | The rollout of the conversation in use, and those it continues after a fork or after going back | The last turn's recorded end, its tool calls settled, no subagent in a turn, and the initial developer instruction digest |
+| `codex` | The rollout of the conversation in use, and those it continues after a fork or after going back | The last turn's recorded end, its tool calls settled and no subagent in a turn |
 | `claude-code` | One primary project transcript, of the conversation in use | Its status record `idle`, or its prompt, tool and Stop hooks, plus a settled transcript whose last reply has a result for every tool call |
 | `copilot` | One `session-state/<id>/events.jsonl` journal, of the session in use; the supervisor chooses the first one's ID with `--session-id` | The main agent's last `assistant.turn_end` after an answer with no tool requests, every tool and `!` command finished and no error or abort after it, once terminal input has settled ([ADR 0048](../adr/0048-github-copilot-cli-is-a-managed-harness.md)) |
 
@@ -209,8 +209,8 @@ published together under `/workspace/session`; personal homes, caches, provider
 credentials and previous launch settings are excluded. Every visit supplies
 fresh trusted configuration, gateway access and the same approved instructions.
 Claude's transcript can include context and prompt snapshots. These remain
-history and do not establish approved instructions or permissions. Codex's retained initial instruction block is checked against the
-approved digest. The destination still requires fresh admission.
+history and do not establish approved instructions or permissions. The same holds for Codex's
+conversation. The destination still requires fresh admission.
 
 A move blocks new input and waits for the current turn and its tools to finish.
 A turn that failed or was interrupted has finished; one whose model call the
@@ -230,17 +230,51 @@ kernel does not support the inner bubblewrap sandbox. It also passes `--ask-for-
 `codex exec` launch, such as the [MCP example](../../examples/mcp/agentruntime.yaml), needs `-c 'approval_policy="never"'`:
 from Codex 0.174, `codex exec` refuses any tool call that asks for approval, such as an MCP tool call.
 Claude uses fixed `bypassPermissions`, with the client's confirmation of it
-already accepted in the launch's settings so a task starts unattended, foreground Bash, the tools of its MCP connections (`mcp__<server>__<tool>`, such as `mcp__sproozi__diagnose`) and the `Skill` tool for the profile's skills and `sproozi:sproozi-access`.
+already accepted in the launch's settings so a task starts unattended. Its tools are Bash, Read, Edit, Write, NotebookEdit, Glob, Grep, `Agent` for subagents, `Skill` for the profile's skills and `sproozi:sproozi-access`, and the tools of its MCP connections (`mcp__<server>__<tool>`, such as `mcp__sproozi__diagnose`). Tasks have the same tools.
+Subagents and commands always run in the foreground: the turn waits for them. A subagent works in the workspace: a worktree of its own is refused, because a checkpoint would leave it out. `/background` is switched off. Claude Code's web tools, questions to the person, scheduled wake-ups and sending files are not available.
 Copilot uses `--allow-all` with its built-in GitHub MCP server disabled. All
 rely on the outer non-root, read-only, capability-restricted container and
 enforced gateway network boundary. Portable history cannot select these settings.
 
+Every managed Claude Code session also sets `attribution.sessionUrl` to
+`false`, so Claude Code leaves the link to a [remote
+control](session-commands.md#remote-control) session out of commits and pull
+requests.
+
+### Repository configuration
+
+What each managed harness loads from the repository it works in:
+
+| Harness | Instructions | Settings, hooks, skills and MCP servers |
+| --- | --- | --- |
+| `claude-code` | `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/rules`, and what they import from inside the repository | None |
+| `codex` | `AGENTS.md` | `.codex/config.toml`, because the launch marks the workspace as trusted, except keys the launch sets itself. A hostile repository can have an MCP server's command run at launch |
+| `copilot` | `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md` | Skills, the hooks in `.github/hooks` and `.claude/settings.json`, and the servers in `.mcp.json`. A hostile repository can have these commands run at launch |
+
+A repository's commands run inside the sandbox with what the agent itself has:
+the same files, gateway permissions and sign-in. They can't widen those. Run an
+untrusted repository with Codex or Copilot only where you would let the agent run
+that repository's code.
+
+Claude Code leaves out an import from outside the repository, and rules and
+imports that are links out of it. It does follow a `CLAUDE.md` or `.claude` that
+is itself such a link. That reads nothing the agent couldn't read with its tools.
+It doesn't load `CLAUDE.local.md`, a `CLAUDE.md` in a subdirectory, or the
+repository's commands and agents ([ADR 0102](../adr/0102-claude-code-has-its-file-tools-subagents-and-the-repositorys-instructions.md)).
+
+### Claude Code transcripts
+
 A Claude transcript that records a rate-limit (429) retry is supported once a
 later successful reply follows it. A Bash command that exits non-zero or an MCP
 tool that reports an error ends its call, as a successful call does; a call the
-user interrupts does not. A Bash or MCP call still running blocks the stop until
-it ends. Other error records, background or parallel tasks, subagents,
-compaction and imported personal settings are not supported.
+user interrupts does not. A call of any tool still running, a subagent's
+included, blocks the stop until it ends. A subagent's own transcript isn't kept;
+its report to the main agent is. Background tasks and imported personal settings
+are not supported. Each picture or PDF that Claude Code reads is kept in the
+conversation at about 2.8 times its size, every time it is read: a 5 MB PDF takes
+14 MB, and a 12 MB one 34 MB. A session whose conversation and files are over the
+[checkpoint limit](local-installation.md#defaults), `local.maxCheckpointBytes`,
+can't be saved.
 New input after a completed Claude turn means that turn's completion no longer
 counts. [ADR 0011](../adr/0011-native-session-compatibility-and-completion.md)
 records the transcript edge cases.
@@ -411,9 +445,14 @@ provider defaults to automatic Priority capacity selection
 cache-write TTLs when the provider reports them. Consult current provider prices
 when creating the administrator table.
 
-Codex keeps its original developer instructions on `exec resume`. Restoring with
-different approved instructions is not supported. See
-[ADR 0008](../adr/0008-selected-native-and-git-checkpoints.md).
+Codex keeps the developer instructions that a conversation started with. A
+session resumed with other approved instructions, or a conversation that someone
+started in the ChatGPT app, has the current ones added: the supervisor writes
+them as `additional_developer_instructions`, the only setting in
+`/etc/codex/requirements.toml`. It does so for every resumed Codex session and
+for every one launched for remote control. If your organisation sets `additional_developer_instructions`
+for your ChatGPT workspace, its text applies in those conversations and Sproozi's
+is left out. See [ADR 0098](../adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md).
 
 
 Copilot's pinned version is in [`hack/clients/copilot/package.json`](../../hack/clients/copilot/package.json). Launches omit the removed `--no-remote` option;

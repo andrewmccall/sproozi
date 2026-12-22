@@ -215,7 +215,9 @@ always blaming the current turn.
   without the refusal.
 - A process left running in the background by a turn that ended is not waited
   for and ends with its container, as before. Claude Code's own background tasks
-  stay disabled.
+  stay disabled, so its subagents run within a turn and hold the stop like any
+  tool
+  ([ADR 0102](0102-claude-code-has-its-file-tools-subagents-and-the-repositorys-instructions.md)).
 - A stop of a resumed visit may now wait twice, once for the conversation and
   once for its end, as a first visit's always could. The request timeouts
   already allow for both.

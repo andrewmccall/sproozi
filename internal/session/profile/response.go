@@ -7,7 +7,19 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session"
 )
 
+// validRemote reports that r carries a remote control status exactly when
+// action asks for one, and that it is valid for the harness.
+func validRemote(action string, input request, r response) bool {
+	if action != ActionRemoteOn && action != ActionRemoteOff {
+		return r.Remote == nil
+	}
+	return r.Remote != nil && r.Remote.Validate(input.Launch.Harness) == nil
+}
+
 func validateResponse(action string, input request, r response, max int64) error {
+	if !validRemote(action, input, r) {
+		return errors.New("profile: invalid remote control response")
+	}
 	if r.Version != protocolVersion || r.Error != "" || r.Waiting != "" && action != actionDialog || r.Reason != "" || r.Executor != nil || r.Exited && action != actionExited {
 		return errors.New("profile: invalid success response")
 	}
@@ -16,8 +28,8 @@ func validateResponse(action string, input request, r response, max int64) error
 		if r.Incarnation == nil || !incarnationValid(*r.Incarnation) || r.Stopped != nil || r.Observation != nil || len(r.Checkpoint) > 0 {
 			return errors.New("profile: invalid prepared response")
 		}
-	case actionActivate, actionAbortPreparation, actionExited, actionDialog:
-		// Only an exited or dialog answer may carry its one field, checked above.
+	case actionActivate, actionAbortPreparation, actionExited, actionDialog, ActionRemoteOn, ActionRemoteOff:
+		// The fields exited, dialog and remote control answers carry are checked above.
 		if r.Incarnation != nil || r.Stopped != nil || r.Observation != nil || len(r.Checkpoint) > 0 {
 			return errors.New("profile: invalid " + action + " response")
 		}

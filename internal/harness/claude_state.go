@@ -10,6 +10,7 @@ import (
 	posixpath "path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -31,12 +32,19 @@ var claudeMCPTool = regexp.MustCompile(`^mcp__[A-Za-z0-9-]{1,63}__[A-Za-z0-9_-]{
 // ClaudeBash is Claude Code's foreground shell tool.
 const ClaudeBash = "Bash"
 
+const claudeEdit = "Edit"
+
+// ClaudeTools are the built-in tools of a managed Claude Code session: the
+// ones that work in the workspace and end within the turn that called them.
+// Claude Code offers Glob and Grep only to a launch that names them.
+var ClaudeTools = []string{ClaudeBash, ClaudeSkill, "Read", claudeEdit, "Write", "NotebookEdit", "Glob", "Grep", "Agent"}
+
 // ClaudeSupportedTool reports a tool a managed session offers Claude Code,
-// whose calls its lifecycle hooks pair: foreground Bash, Skill, or a tool of a
-// configured MCP server such as the sproozi control connection's
-// mcp__sproozi__diagnose. The transcript's rules don't depend on it.
+// whose calls its lifecycle hooks pair: one of ClaudeTools, also when a
+// subagent calls it, or a tool of a configured MCP server such as the sproozi
+// control connection's mcp__sproozi__diagnose. The transcript's rules don't depend on it.
 func ClaudeSupportedTool(name string) bool {
-	return name == ClaudeBash || name == ClaudeSkill || claudeMCPTool.MatchString(name)
+	return slices.Contains(ClaudeTools, name) || claudeMCPTool.MatchString(name)
 }
 
 // ClaudeSkill is Claude Code's tool for loading a skill. Managed sessions load
@@ -157,11 +165,9 @@ func (s ClaudeState) Restore(home, workspace string, maxBytes int64) error {
 // FinalText is ClaudeFinalText.
 func (s ClaudeState) FinalText(maxBytes int64) (string, error) { return ClaudeFinalText(s, maxBytes) }
 
-// ValidateContinuity finds no evidence to compare: Claude Code's transcript
-// is no proof of approved instructions, so the trusted launch supplies them
-// fresh and holds them invariant (ADR 0011). checkpoint.ValidateContinuity
-// checks the digest's form.
-func (s ClaudeState) ValidateContinuity(string, int64) error { return nil }
+// ValidateContinuity has nothing more to check: the trusted launch supplies
+// the approved instructions fresh (ADR 0011).
+func (s ClaudeState) ValidateContinuity(int64) error { return nil }
 
 // RestoreClaudeState publishes the same transcript bytes at the destination's
 // exact native project path. Configuration and approved instructions are supplied

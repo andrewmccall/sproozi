@@ -3,6 +3,7 @@ package proxytransport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -20,6 +21,15 @@ const (
 // ErrModelCallDeadline is the cause of a model call context that reached its
 // maximum duration.
 var ErrModelCallDeadline = errors.New("model call reached its maximum duration")
+
+// Why the gateway itself ended an inspected connection: the cause of its
+// requests' contexts. A client that leaves is plain context.Canceled, which
+// each of these is too for code that only asks whether the call was cut short.
+var (
+	ErrRevoked       = fmt.Errorf("the execution's gateway authority was revoked: %w", context.Canceled)
+	ErrLifetime      = fmt.Errorf("the gateway connection reached its lifetime: %w", context.Canceled)
+	errSessionClosed = fmt.Errorf("the gateway connection was closed: %w", context.Canceled)
+)
 
 type modelCallKey struct{}
 

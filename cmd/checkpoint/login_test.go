@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
@@ -30,6 +31,68 @@ func TestPrepareLoginCreatesAnEmptyPrivateFileOnce(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != `{"signedIn":true}` {
 		t.Fatalf("existing sign-in changed: %s", data)
+	}
+}
+
+// The helper prepares what a harness keeps beside its login, also in a store
+// made before it did, and a bad one never fails the preparation.
+func TestInitLoginPreparesTheSignInItems(t *testing.T) {
+	claude, err := harness.Managed(harness.NativeClaude)
+	if err != nil || len(claude.SignInItems) != 1 {
+		t.Fatalf("Claude Code's items: %+v %v", claude.SignInItems, err)
+	}
+	dir := filepath.Join(testutil.PrivateDir(t), "login")
+	if err = os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path, item := filepath.Join(dir, claude.SignInFile), filepath.Join(dir, claude.SignInItems[0].Store)
+	if err = os.WriteFile(path, []byte(`{"signedIn":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func() {
+		t.Helper()
+		prepareItems(path, os.Getuid(), os.Getgid())
+		if info, err := os.Lstat(item); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+			t.Fatalf("the item: %v %v", info, err)
+		}
+	}
+	prepare()
+	if err = os.WriteFile(item, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepare()
+	if data, _ := os.ReadFile(item); string(data) != "kept" {
+		t.Fatalf("the item changed: %q", data)
+	}
+	if err = os.Chmod(item, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prepare()
+	if data, _ := os.ReadFile(path); string(data) != `{"signedIn":true}` {
+		t.Fatalf("the sign-in changed: %s", data)
+	}
+	place := filepath.Join(dir, "place")
+	for range 2 {
+		if err = prepareItemDirectory(place, os.Getuid(), os.Getgid()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if info, err := os.Stat(place); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the directory: %v %v", info, err)
+	}
+}
+
+// Codex's item is a directory for its own supervisor.
+func TestInitLoginPreparesCodexsInstallations(t *testing.T) {
+	codex, err := harness.Managed(harness.NativeCodex)
+	if err != nil || len(codex.SignInItems) != 1 {
+		t.Fatalf("Codex's items: %+v %v", codex.SignInItems, err)
+	}
+	dir := testutil.PrivateDir(t)
+	prepareItems(filepath.Join(dir, codex.SignInFile), os.Getuid(), os.Getgid())
+	info, err := os.Lstat(filepath.Join(dir, codex.SignInItems[0].Store))
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the installations: %v %v", info, err)
 	}
 }
 

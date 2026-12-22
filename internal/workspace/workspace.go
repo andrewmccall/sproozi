@@ -75,8 +75,10 @@ var ErrUnbornRepository = errors.New("workspace: the repository has no commits")
 var ErrNotRepository = errors.New("workspace: ordinary Git directory required")
 
 func (g gitRunner) run(ctx context.Context, root string, args ...string) ([]byte, error) {
-	base := make([]string, 0, 20+len(args))
-	base = append(base, "-c", "core.hooksPath="+os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.attributesFile="+os.DevNull, "-c", "core.autocrlf=false", "-c", "core.fileMode=true", "-c", "core.longpaths=true", "-c", "core.ignoreCase=false", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true")
+	base := make([]string, 0, 24+len(args))
+	// Git must leave nothing running: its maintenance would change files that a
+	// capture is reading.
+	base = append(base, "-c", "maintenance.auto=false", "-c", "core.hooksPath="+os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.attributesFile="+os.DevNull, "-c", "core.autocrlf=false", "-c", "core.fileMode=true", "-c", "core.longpaths=true", "-c", "core.ignoreCase=false", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true")
 	if g.excludes != "" {
 		base = append(base, "-c", "core.excludesFile="+g.excludes)
 	}

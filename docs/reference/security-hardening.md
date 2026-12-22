@@ -304,7 +304,8 @@ Every active run adds load that Sproozi doesn't cap for you:
   256 KiB = 512 MiB of 2Gi). The other three quarters are headroom for model
   bodies, the gateway's own heap and the garbage collector, which runs harder
   as the heap nears the Go memory limit at 90% of `limits.memory`. Model calls
-  use that headroom: each one in flight holds its request body, up to 1 MiB,
+  use that headroom: each one in flight holds its request body, up to 1 MiB
+  for a credential that the gateway holds,
   and the response event it is parsing, usually a few KiB but up to 8 MiB for
   one large event (see **Model request bodies** below), and inspected
   connections carry one HTTP/1.1 request at a time. A call holds this memory
@@ -327,7 +328,8 @@ Every active run adds load that Sproozi doesn't cap for you:
   makes the Go runtime abort at startup, before Sproozi code runs, with
   ``fatal error: malformed GOMEMLIMIT; see `go doc runtime/debug.SetMemoryLimit` ``.
 - **Model request bodies.** Each model call in flight reads its request body,
-  up to 1 MiB, into memory outside the per-connection budget, plus allocation
+  up to 1 MiB under a credential that the gateway holds, into memory outside
+  the per-connection budget, plus allocation
   overhead at peak: the read buffer grows by reallocation, and the check for
   repeated keys remembers the names in each open object. The other checks read
   the body in place, so the shape of a body, such as deep nesting or many tiny
@@ -337,6 +339,16 @@ Every active run adds load that Sproozi doesn't cap for you:
   event repeats the whole output. A response that doesn't stream is kept, up
   to 8 MiB, to read its usage. Many concurrent model calls need more memory
   headroom than the connection count suggests.
+
+  Under the harness's own sign-in a body may have 16 MiB, because photos travel
+  in it. The gateway holds at most 256 MiB of bodies over 1 MiB at once, and 64
+  MiB of one execution's. What a harness uploads for [remote
+  control](#remote-control-lets-others-prompt-the-agent), up to 8 MiB each,
+  counts too, at twice its limit while it is read. A request over that waits up
+  to ten seconds, and then gets a 503 that asks to try again. Their JSON is checked one at a time, which
+  took up to about 100 MiB for a moment. So these bodies, that check and 2048
+  connections need about 870 MiB of the 2Gi limit, and the defaults needn't
+  change. If you lower the limit, leave 360 MiB for large bodies.
 - **API server load.** Each admission check of a queued run lists the queued
   and active AgentRuns live, four requests filtered by phase; finished runs
   that a cluster retains are not read. Each run creates a ServiceAccount, NetworkPolicy, ConfigMap and
@@ -508,8 +520,12 @@ own provider credential, where a gateway-held key never enters the sandbox.
   in the URL, headers or body, including another provider's model routes,
   but only for traffic it inspects. The refusal is `credential_leak_denied`
   and never repeats the credential. Opaque egress destinations, an encoded or
-  split copy, and a copy inside a compressed request body get past it, so
-  keep egress profiles narrow for runs that use a harness sign-in.
+  split copy, and a copy inside a compressed request body get past it. So do a
+  refresh token and an access token that the run hasn't used yet: the gateway
+  learns a value only from the `Authorization` or `X-Api-Key` header of a request
+  that carries the sign-in, and forgets them all when it restarts. With several
+  gateway replicas, each knows only the values that passed through it. Keep egress
+  profiles narrow for runs that use a harness sign-in.
 - A credential belongs to the first provider the run sends it to. If a misled
   agent sends it to another provider first, the run's own model calls with
   it are refused from then on; start a new run.
@@ -517,9 +533,17 @@ own provider credential, where a gateway-held key never enters the sandbox.
   for one run, so a run can't grow gateway memory without limit. A run that
   sends one more, for example after many token refreshes, or a longer one, is
   refused with `this run presented a provider credential the gateway cannot
-  remember: ...; start a new run`. From then on every request of that run
-  fails except model calls that carry values the gateway already holds for
-  that model's provider, until you start a new run.
+  remember: ...; stop and resume the session, or start a new run`. From then
+  on every request of that run fails except model calls that carry values the
+  gateway already holds for that model's provider. A resumed session starts with
+  an empty list.
+- When the list is full, the gateway forgets a token that ended more than an hour
+  ago, if the token itself says when: a JSON Web Token with a plain `exp`. It
+  forgets only that exact value, so a copy with a changed `exp` doesn't make it
+  forget the real one. Codex's ChatGPT tokens are of this kind. An opaque token,
+  such as Claude Code's, doesn't say when it ends and stays on the list. So a
+  session that runs for very long, with a new opaque token each time, can reach
+  the limit; stop and resume it.
 - A stolen sign-in works anywhere until you revoke it with the provider. Prefer
   short-lived or narrowly scoped tokens, and revoke one you suspect.
 - On a forwarding route the workload's own headers choose the provider
@@ -532,6 +556,11 @@ own provider credential, where a gateway-held key never enters the sandbox.
   ([ADR 0084](../adr/0084-each-namespace-has-its-own-sign-ins.md)). Anyone
   who can create Secrets or claims in `sproozi-agents` can still give one to
   any namespace, so keep that right with cluster administrators.
+- The sessions of one login share the login and, for Claude Code, a short
+  record of the account, which holds its email address and IDs. Any of these
+  sessions can write both. The supervisor passes only a record's plain values,
+  without free text, so one session can't give instructions to another this
+  way.
 - The login store is the one writable mount in a managed sandbox with no size
   limit. The workspace, `/tmp` and the home directory are size-limited, and
   the root filesystem is read-only, but the login volume is an ordinary
@@ -551,6 +580,99 @@ own provider credential, where a gateway-held key never enters the sandbox.
   holds the store's lock, which can last the rest of its session. Give agents
   you do not trust a gateway-held credential instead of their own sign-in.
 - Whether a provider's terms allow a mechanism is the administrator's call.
+
+## Remote control lets others prompt the agent
+
+[Remote control](session-commands.md#remote-control) is off until a person
+switches it on for a session, and a cluster [offers
+it](cluster-executors.md#remote-control) only when its administrator says so.
+Use it only with code you trust, as with any code you run. While it is on:
+
+- The conversation, with tool calls and their output, goes to the vendor's
+  remote-control service.
+- Anyone who is signed in to the same vendor account can prompt the agent. The
+  session's policy, network rules and allowance still apply. Protect that
+  account as you protect access to the session.
+- That account needn't be yours. An agent that was misled into using someone
+  else's sign-in can let that person prompt it and read what it sends. The
+  gateway doesn't check whose account it is. Switch remote control off when you
+  are done.
+- The gateway refuses a request for remote control that carries a sign-in value
+  it knows anywhere but in its own header. It knows only access tokens and keys
+  that this session already used in an `Authorization` or `X-Api-Key` header, and
+  a gateway restart empties that list. With several gateway replicas, each knows
+  only the values that passed through it. It doesn't know a refresh token, or an
+  access token that the session hasn't used yet. So an agent that reads its own
+  sign-in file can send the refresh token out in plain text, and whoever gets it
+  can use the account until the token is revoked. An encoded or split copy of any
+  value passes too, and the gateway can check nothing that an agent sends over
+  Codex's connection.
+- The agent can make the same requests itself, because it holds the sign-in.
+  The gateway serves only the recorded methods, paths and query. Where a
+  request could reach further, such as one that makes a remote session, it also
+  sends only the recorded members of the body, so none can name another machine
+  or carry a prompt. It never adds a credential that it holds.
+- The agent can make those requests for another remote session of the same
+  account, if it knows the ID. It could connect in place of the machine that
+  runs that session, receive the prompts meant for it, read its reported state,
+  show false answers in the app, and archive or open it. No served request
+  sends a prompt to another session or lists the sessions.
+- IDs aren't secret. Claude Code can write them into commit messages and pull
+  requests, where an agent can find them. Sproozi turns that off
+  (`attribution.sessionUrl`) in the sessions that it runs, not in others.
+- Codex exchanges everything with a paired phone over one WebSocket. The
+  gateway serves it only to `chatgpt.com`, on one path, and can't read what it
+  carries. The audit log shows that it was opened, not what was done.
+- A phone paired with Codex reaches Codex's whole app server. It can run
+  commands and read and write files, within the sandbox's limits.
+- An agent that uses your own sign-in can already use that account. Codex's
+  remote control gives it one more way to send the sign-in token out: to a phone
+  paired with its device. Whoever has the token can use the account from outside
+  the sandbox, where none of these limits apply.
+- Whoever has a Codex pairing code before it expires can pair a phone.
+- The agent can do with Codex's remote control what Codex itself does, for as
+  long as it is on:
+  - It can add devices to the ChatGPT account's list and make pairing codes for
+    them. The gateway passes on only devices that have the session's own name,
+    and at most eight in each visit. One that OpenAI refuses doesn't count. Each
+    gateway process counts its own, so a restart or a second replica allows more.
+  - It can renew and connect a device whose server ID and installation ID it
+    knows. It would then receive the prompts meant for that device and answer
+    them. No request that the gateway serves lists these IDs.
+  - It can stand in for another session of the same login. Such sessions can
+    read each other's installation IDs, and an agent that enrols with one gets
+    that device's server ID and token from OpenAI. Give work that you don't
+    trust [another login](session-commands.md), or leave remote control off.
+  - It can list the phones paired with a device whose ID it knows. Codex does
+    that to show them.
+  - It can't list, rename or remove other devices, unpair a phone, read other
+    conversations, start cloud tasks, or control another device, such as your
+    own computer. An app uses other requests for that, and the gateway refuses
+    them.
+- The agent can read any file in the account whose ID it knows. Claude Code
+  downloads attachments from the app that way, and the gateway can't tell which
+  files you sent. No served request lists files, uploads one or deletes one.
+
+Sproozi lets an agent that uses your own sign-in read your files, plan usage and
+account settings, so that it works as it does on your machine. To refuse that,
+set the `account` permission to `deny`, for [local
+sessions](local-installation.md#permissions) or [a cluster
+executor](cluster-executors.md#permissions). It then keeps the model, the
+sign-in and remote control: attachments don't arrive, and the agent can't show
+your plan's limits. Whatever the setting, the gateway refuses requests that start
+work on another machine or in the cloud, send prompts to other sessions, change
+the account, its billing or its sharing, or create credentials. Signing out revokes the sign-in and is always served: it
+ends the sign-in for every session that shares the login.
+
+In a session that could have it, the agent can always read the profile and
+roles of its own account, such as the email address and the organisation's
+name. Claude Code needs them when it starts.
+
+`--off`, a stop and the end of the session make the gateway refuse these
+requests, whatever the agent does. An open stream or WebSocket is cut within
+about a second. An agent that doesn't answer can delay this: for about 2 seconds
+after `--off`, and for about 10 seconds after `sproozi stop`, which first asks it
+whether a dialog waits for you. To cut it off fastest, use `--off`.
 
 ## The attached terminal is a path out of the sandbox
 

@@ -238,6 +238,11 @@ so every concurrent run's traffic shares its CPU, memory and connection pool.
     8 MiB.) That memory
     is outside the per-connection budget, so the headroom fits a few hundred
     concurrent model calls rather than one on every connection.
+    Since 2026-12-19 a body under a harness's own sign-in may have 16 MiB
+    ([ADR 0090](0090-inspected-requests-accept-chunked-bodies.md#bounds)).
+    All bodies over 1 MiB hold at most 256 MiB, and checking one took up to
+    about 100 MiB. With 512 MiB for connections that fits the 2Gi limit, which
+    stays.
   - **Revocation and freshness.** A new connection (CONNECT) still uses a live
     TokenReview and live reads. The per-request and one-second checks of open
     inspected connections read AgentRun, AgentTemplate, AgentPolicy and

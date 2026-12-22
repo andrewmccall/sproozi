@@ -11,6 +11,7 @@ terms.
 | I want to… | Guide | Needs |
 | --- | --- | --- |
 | Run Codex, Claude Code or Copilot locally in Docker | [Local sessions](guides/local-sessions.md) | The CLI and Docker |
+| Control a session from a phone or browser | [Remote control](guides/remote-control.md) | An agent with its own sign-in |
 | Understand how an agent gets its provider credential | [How credentials reach an agent](explanations/credentials.md) | Nothing |
 | Install a release on Kubernetes, including Kind | [Install on Kubernetes](guides/install-kubernetes.md) | kubectl and a cluster |
 | Install the command-line tool | [Install the CLI](guides/install.md) | Homebrew or a download |

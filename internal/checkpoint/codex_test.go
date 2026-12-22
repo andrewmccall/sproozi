@@ -51,7 +51,7 @@ func source(t *testing.T) (string, string, []byte) {
 	write(t, filepath.Join(repository, "note"), "committed\n")
 	write(t, filepath.Join(repository, ".gitignore"), "ignored\n")
 	git(t, repository, "add", ".")
-	git(t, repository, "commit", "--quiet", "-m", "Fixture")
+	git(t, repository, "-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Fixture")
 	write(t, filepath.Join(repository, "note"), "staged\n")
 	git(t, repository, "add", "note")
 	write(t, filepath.Join(repository, "note"), "working\n")

@@ -102,7 +102,7 @@ func captureUpload(ctx context.Context, path string, includeIgnored []string, li
 // startedRemote reports a session the cluster started or resumed and, unless
 // --detach, attaches the terminal once it runs.
 func (q *options) startedRemote(ctx context.Context, target remoteTarget, v work.View, verb string) error {
-	attachNow := !q.detach
+	attachNow := !q.detach && !q.remote
 	noTerminal := attachNow && !term.IsTerminal(int(os.Stdin.Fd()))
 	if noTerminal {
 		// The session runs either way; only attaching needs a terminal.
@@ -125,6 +125,12 @@ func (q *options) startedRemote(ctx context.Context, target remoteTarget, v work
 	if noTerminal {
 		_, _ = fmt.Fprintf(plainStderr(), "Standard input is not a terminal, so this command did not attach; "+
 			"run \"%s\" from a terminal\n", q.remoteCommand(cmdAttach, v.ID))
+	}
+	if q.remote {
+		if err := q.waitActive(ctx, target, v.ID); err != nil {
+			return err
+		}
+		return q.controlRemotely(ctx, q.clusterControlled(target, v))
 	}
 	if !attachNow {
 		return nil
@@ -326,7 +332,16 @@ func (q *options) resumeRemote(ctx context.Context, target remoteTarget) error {
 	if q.operation == "" {
 		q.operation = uuid.NewString()
 	}
-	v, err := target.Client.Resume(ctx, q.id, q.operation, q.maxDuration)
+	if q.remote {
+		known, err := target.Client.Info(ctx, q.id)
+		if err != nil {
+			return q.remoteActionError(ctx, target, q.id, cmdResume, err)
+		}
+		if err = q.refuseRemote(known.Harness); err != nil {
+			return err
+		}
+	}
+	v, err := target.Client.Resume(ctx, q.id, q.operation, q.maxDuration, q.remote)
 	if err != nil {
 		return q.remoteActionError(ctx, target, q.id, cmdResume, err)
 	}

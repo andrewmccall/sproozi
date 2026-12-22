@@ -75,6 +75,8 @@ func ownedRequests(t *testing.T, l session.Launch, i session.Incarnation, checkp
 		actionStop:             visit,
 		actionAbort:            visit,
 		actionExited:           visit,
+		ActionRemoteOn:         visit,
+		ActionRemoteOff:        visit,
 		actionDialog:           visit,
 		actionInspect:          launchOnly,
 		actionAbortPreparation: launchOnly,

@@ -162,6 +162,25 @@ func damagedText(id, phase, problem, next string) string {
 	return fmt.Sprintf("Session %s is damaged: %s\nDelete it and what is left of its work with: %s", id, problem, next)
 }
 
+// stoppedText says how a stopped session ended and how to continue it.
+func stoppedText(s home.Status, left string) string {
+	id, short := s.ID, shortID(s.ID)
+	if s.Exit != nil && s.Exit.Deadline {
+		return fmt.Sprintf("Session %s had already stopped at its deadline.%s\n"+
+			"Continue it with: sproozi resume %s", id, left, short)
+	}
+	if s.Exit.Failed() && !s.Exit.Stopped() {
+		return fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s%s\n"+
+			"Continue it with: sproozi resume %s    Delete it with: sproozi rm %s",
+			id, s.Exit.Code, exitOutput(s.Exit), left, short, short)
+	}
+	kept := "; its work is kept"
+	if s.Exit != nil && s.Exit.Lost != "" {
+		kept = ""
+	}
+	return fmt.Sprintf("Stopped session %s%s.%s\nContinue it with: sproozi resume %s", id, kept, left, short)
+}
+
 // statusText is a line about the session and, where there is one, the next
 // command to run.
 func statusText(action string, s home.Status, detached bool) string {
@@ -175,26 +194,12 @@ func statusText(action string, s home.Status, detached bool) string {
 			}
 			return text
 		}
-		return damagedText(id, s.Phase, s.Problem, s.Next)
+		return damagedText(id, s.Phase, s.Problem, s.Next) + remoteUnknownText(short, s.RemoteUnknown)
 	}
 	left := omittedText(s.Omitted)
 	switch action {
 	case cmdStop:
-		left = savedText(s.Exit, s.CheckpointInfo) + left
-		if s.Exit != nil && s.Exit.Deadline {
-			return fmt.Sprintf("Session %s had already stopped at its deadline.%s\n"+
-				"Continue it with: sproozi resume %s", id, left, short)
-		}
-		if s.Exit.Failed() && !s.Exit.Stopped() {
-			return fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s%s\n"+
-				"Continue it with: sproozi resume %s    Delete it with: sproozi rm %s",
-				id, s.Exit.Code, exitOutput(s.Exit), left, short, short)
-		}
-		kept := "; its work is kept"
-		if s.Exit != nil && s.Exit.Lost != "" {
-			kept = ""
-		}
-		return fmt.Sprintf("Stopped session %s%s.%s\nContinue it with: sproozi resume %s", id, kept, left, short)
+		return stoppedText(s, savedText(s.Exit, s.CheckpointInfo)+left)
 	case cmdCancel:
 		return fmt.Sprintf("Cancelled session %s.\nDelete it with: sproozi rm %s", id, short)
 	case cmdRemove:
@@ -215,7 +220,12 @@ func statusText(action string, s home.Status, detached bool) string {
 		return line
 	}
 	text := describe(id, string(s.Harness), s.Phase, s.Placement, s.Deadline) + left + savedText(s.Exit, s.CheckpointInfo)
+	if s.RemoteOn {
+		text += "\n" + remoteLine + "sproozi remote " + short + " --off"
+	}
 	switch {
+	case s.Phase == phaseStopping:
+		text += unfinishedStopText(s)
 	case session.Phase(s.Phase).Starting() && deadline.At(s.Deadline).Passed(time.Now()):
 		// resume ends the start or move and continues the session (ADR 0060).
 		text += "\nOverdue    its deadline passed before it started"
@@ -287,6 +297,37 @@ func omittedText(o *workspace.Omissions) string {
 	return text.String()
 }
 
+// unfinishedStopText says what a session's last stop waited for and how to finish
+// it. Without a reason, the stop may be running, or the service restarted since.
+func unfinishedStopText(s home.Status) string {
+	short := shortID(s.ID)
+	next := strings.Replace(s.Next, s.ID, short, 1)
+	switch {
+	case next == "":
+		return ""
+	case s.Waiting == "":
+		return "\n" + stopContinues + next
+	}
+	return fmt.Sprintf("\nWaiting    for %s\n"+
+		"Finish the stop with: %s    Force-stop and discard it with: sproozi cancel %s",
+		printable(s.Waiting), next, short)
+}
+
+// stopContinues comes before the command that continues a stop, which may still
+// be running.
+const stopContinues = "If the stop takes long, continue it with: "
+
+// stoppingText is unfinishedStopText for a listed session.
+func stoppingText(r catalogueRow) string {
+	short := shortID(r.ID)
+	next := strings.Replace(r.Next, r.ID, short, 1)
+	if r.Waiting == "" {
+		return "Session " + short + " is stopping.\n" + stopContinues + next
+	}
+	return "Session " + short + " is still stopping: " + strings.TrimSuffix(printable(r.Waiting), ".") +
+		".\nFinish the stop with: " + next
+}
+
 // printable replaces each character of untrusted text that a terminal could
 // act on with "?".
 func printable(s string) string {
@@ -310,6 +351,19 @@ func describe(id, kind, phase, placement string, until time.Time) string {
 	return strings.Join(lines, "\n")
 }
 
+// remoteLine starts the line of a session that may be controlled remotely,
+// which ends with the command that switches it off.
+const remoteLine = "Remote     on; switch it off with: "
+
+// remoteUnknownText is the line for a session that can't be used and whose remote
+// control may be on.
+func remoteUnknownText(short string, unknown bool) string {
+	if !unknown {
+		return ""
+	}
+	return "\nIts remote control may still be on. Switch it off with: sproozi remote " + short + " --off"
+}
+
 // printView prints a cluster's session.
 func (q *options) printView(cluster string, v work.View) error {
 	if q.json {
@@ -318,6 +372,9 @@ func (q *options) printView(cluster string, v work.View) error {
 	text := describe(v.ID, string(v.Harness), string(v.Phase), cluster, v.Deadline)
 	if v.Mode == work.ModeInteractive {
 		text += "\nMode       interactive"
+	}
+	if v.RemoteOn {
+		text += "\n" + remoteLine + q.remoteCommand(cmdRemote, v.ID) + " --off"
 	}
 	if v.Problem != "" {
 		text += "\nProblem    " + v.Problem
@@ -361,6 +418,11 @@ func writeCatalogueTable(w io.Writer, c catalogue) error {
 	several := slices.ContainsFunc(c.Sessions, func(r catalogueRow) bool { return r.Executor != c.Sessions[0].Executor })
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	header := []string{"ID", "HARNESS", "LOGIN", "PHASE", "PLACEMENT", "DEADLINE"}
+	// Remote control that is on lets someone prompt the agent from elsewhere.
+	remote := slices.ContainsFunc(c.Sessions, func(r catalogueRow) bool { return r.RemoteOn || r.RemoteUnknown })
+	if remote {
+		header = append(header, "REMOTE")
+	}
 	if several {
 		header = append(header, "LISTED BY")
 	}
@@ -370,6 +432,15 @@ func writeCatalogueTable(w io.Writer, c catalogue) error {
 		// A harness whose credential the gateway holds has no login.
 		row := []string{shortID(r.ID), cmp.Or(string(r.Harness), "-"), cmp.Or(r.Login, "-"), r.Phase,
 			cmp.Or(r.Placement, "-"), ends}
+		if remote {
+			state := "-"
+			if r.RemoteOn {
+				state = "on"
+			} else if r.RemoteUnknown {
+				state = "maybe"
+			}
+			row = append(row, state)
+		}
 		if several {
 			row = append(row, r.Executor)
 		}
@@ -380,7 +451,15 @@ func writeCatalogueTable(w io.Writer, c catalogue) error {
 	}
 	for _, r := range c.Sessions {
 		if r.Problem != "" {
-			if _, err := fmt.Fprintln(w, "\n"+damagedText(r.ID, r.Phase, r.Problem, r.Next)); err != nil {
+			if _, err := fmt.Fprintln(w, "\n"+damagedText(r.ID, r.Phase, r.Problem, r.Next)+
+				remoteUnknownText(shortID(r.ID), r.RemoteUnknown)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, r := range c.Sessions {
+		if r.Phase == phaseStopping && r.Next != "" {
+			if _, err := fmt.Fprintln(w, "\n"+stoppingText(r)); err != nil {
 				return err
 			}
 		}

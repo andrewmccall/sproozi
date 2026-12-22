@@ -117,7 +117,8 @@ func selection(t *testing.T, kind harness.NativeKind, conversation bool) Selecti
 		noise = []byte("small\n")
 	}
 	write(filepath.Join(s.Workspace, "file.bin"), string(noise))
-	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "-qm", "one"}} {
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."},
+		{"-c", "user.name=a", "-c", "user.email=a@example.invalid", "-c", "maintenance.auto=false", "commit", "-qm", "one"}} {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = s.Workspace
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")

@@ -718,6 +718,15 @@ func (p *Placement) quietSource(ctx context.Context, local retained, r registry.
 		}
 		local.Turnless = local.thread(r) == ""
 	default:
+		if r.Remote {
+			// No prompt may arrive from the vendor's app once the stop has
+			// begun. One that already runs finishes as any turn.
+			off, err := p.registry.SetRemote(ctx, r.Reference, false)
+			if err != nil {
+				return local, r, semantic(err)
+			}
+			r = off
+		}
 		bind := func(ctx context.Context, thread string) (err error) {
 			local, r, err = p.bindThread(ctx, local, r, thread)
 			return err
@@ -997,7 +1006,7 @@ func (p *Placement) captureCommand(ctx context.Context, l session.Launch, pod *c
 		return nil, err
 	}
 	options = append(options, "--harness", string(l.Harness), "--home", "/workspace/session/"+directory,
-		"--thread", thread, "--instruction-digest", l.InstructionDigest)
+		"--thread", thread)
 	if unended != "" {
 		options = append(options, "--unended-turn", string(unended))
 	}
@@ -1061,7 +1070,7 @@ func (p *Placement) capture(ctx context.Context, local retained, r registry.Reco
 	if err != nil || meta.Harness != l.Harness || meta.ThreadID != thread {
 		return local, fmt.Errorf("%w: placement: captured checkpoint invalid", session.ErrUncapturable)
 	}
-	if err = checkpoint.ValidateContinuity(data, l.Harness, l.InstructionDigest, p.config.MaxCheckpointBytes); err != nil {
+	if err = checkpoint.ValidateContinuity(data, l.Harness, p.config.MaxCheckpointBytes); err != nil {
 		return local, fmt.Errorf("%w: %w", session.ErrUncapturable, err)
 	}
 	if err = p.atomic(p.artifactPath(l.AllocationID, "output"), data); err != nil {
@@ -1506,6 +1515,62 @@ func cancelledStopped(local retained, r registry.Record) session.Stopped {
 		s.Receipt = &session.Receipt{Launch: l, Incarnation: i, Usage: usage}
 	}
 	return s
+}
+
+// Remote switches the active visit's remote control on or off. The gateway
+// reads the switch from the registration: it serves the vendor's requests
+// before the harness is asked to connect, and refuses them shortly after it was
+// asked to disconnect, whether or not it did. Like an attachment it holds no
+// lock while it waits for the sandbox, so a stop, a cancellation and the
+// deadline go through meanwhile.
+func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	r, reason, err := p.openRemote(ctx, l, i, on)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	gate := func(ctx context.Context, on bool) error {
+		_, err := p.registry.SetRemote(ctx, r.Reference, on)
+		return semantic(err)
+	}
+	if reason != "" {
+		// An administrator who withdrew the offer ended what was on.
+		return harness.RemoteUnoffered(reason), harness.CloseRemote(ctx, gate)
+	}
+	control := func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
+		pod, err := p.activePod(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		return p.native(pod)(ctx, op)
+	}
+	return harness.SwitchRemote(ctx, l.Harness, on, gate, control)
+}
+
+// openRemote finds the active visit and, to switch remote control on, opens
+// the gateway. It does both under the visit's lock, so the gateway never opens
+// for a visit whose stop has begun.
+func (p *Placement) openRemote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (registry.Record, harness.RemoteReason, error) {
+	unlock, err := p.lockOperation(l)
+	if err != nil {
+		return registry.Record{}, "", err
+	}
+	defer unlock()
+	_, r, err := p.retained(ctx, l)
+	if err != nil {
+		return r, "", err
+	}
+	if inc(r) != i || r.Phase != registry.Active {
+		return r, "", &profile.Rejection{Code: profile.CodeConflict}
+	}
+	// The supervisor knows whether its harness signs in itself.
+	reason := harness.UnofferedRemote(l.Harness, true, l.Task, r.RemoteName)
+	if !p.config.RemoteControl && harness.RemoteControlled(l.Harness) != nil {
+		reason = harness.RemoteReasonNotOffered
+	}
+	if on && reason == "" {
+		_, err = p.registry.SetRemote(ctx, r.Reference, true)
+	}
+	return r, reason, semantic(err)
 }
 
 func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Incarnation, input io.Reader, output io.Writer) error {

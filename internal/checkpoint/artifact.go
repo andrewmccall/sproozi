@@ -155,14 +155,11 @@ func Omitted(data []byte, maxBytes int64) (workspace.Omissions, error) {
 	return workspace.Omitted(artifact.Workspace, maxBytes)
 }
 
-// ValidateContinuity checks the explicit selected native adapter, then the
-// state's own evidence of approved instructions: Codex compares the
-// instructions its rollout started with; Claude Code and Copilot keep none, so
-// the trusted launch must independently hold approved instructions invariant
-// and supply them fresh, and this check reports continuity compatibility only.
-// The digest must be well formed either way. This supplies no writer fence or
+// ValidateContinuity checks the explicit selected native adapter, then that
+// the harness can continue the conversation. It doesn't compare instructions:
+// each launch supplies the approved ones. It supplies no writer fence or
 // authority.
-func ValidateContinuity(data []byte, kind harness.NativeKind, instructionDigest string, maxBytes int64) error {
+func ValidateContinuity(data []byte, kind harness.NativeKind, maxBytes int64) error {
 	_, artifact, err := inspect(data, maxBytes)
 	if err != nil {
 		return err
@@ -174,14 +171,18 @@ func ValidateContinuity(data []byte, kind harness.NativeKind, instructionDigest 
 	if err != nil {
 		return err
 	}
-	if err = state.ValidateContinuity(instructionDigest, maxBytes); err != nil {
-		return err
+	return state.ValidateContinuity(maxBytes)
+}
+
+// HoldsInstructions reports whether an executor before 0.4.0 can continue the
+// artifact's conversation: it refuses one of Codex's that didn't begin with the
+// approved instructions, which a later executor supplies.
+func HoldsInstructions(data []byte, instructionDigest string, maxBytes int64) (bool, error) {
+	_, artifact, err := inspect(data, maxBytes)
+	if err != nil {
+		return false, err
 	}
-	digest, err := hex.DecodeString(instructionDigest)
-	if err != nil || len(digest) != sha256.Size {
-		return errors.New("checkpoint: invalid trusted instruction digest")
-	}
-	return nil
+	return artifact.Codex == nil || harness.CodexHoldsInstructions(*artifact.Codex, instructionDigest), nil
 }
 
 // errArtifactTooLarge is a state whose artifact is larger than the limit.

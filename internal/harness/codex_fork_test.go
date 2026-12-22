@@ -2,7 +2,6 @@ package harness
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -72,7 +71,7 @@ func TestCodexForkIsKeptWithWhatItContinues(t *testing.T) {
 		if !slices.Equal(got, bases) {
 			t.Fatalf("%s continues %v, want %v", thread, got, bases)
 		}
-		if err = ValidateCodexContinuity(state, fmt.Sprintf("%x", sha256.Sum256([]byte(codexApproved))), 1<<20); err != nil {
+		if err = ValidateCodexContinuity(state, 1<<20); err != nil {
 			t.Fatalf("%s: %v", thread, err)
 		}
 		if turn, completed, err := EndedCodexTurn(state, 1<<20); err != nil || !completed || turn != "turn-fork" {
@@ -177,7 +176,7 @@ func TestCodexRowsThatDoNotBearOnATurn(t *testing.T) {
 			if text, err := with.FinalText(1 << 20); err != nil || text != want {
 				t.Fatalf("%s at %d: answer %q, %v", row, at, text, err)
 			}
-			if err := ValidateCodexContinuity(with, fmt.Sprintf("%x", sha256.Sum256([]byte(codexApproved))), 1<<20); err != nil {
+			if err := ValidateCodexContinuity(with, 1<<20); err != nil {
 				t.Fatalf("%s at %d: %v", row, at, err)
 			}
 		}

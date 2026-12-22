@@ -176,24 +176,24 @@ func TestZstdBodyCostsItsBytesNotItsWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := httptest.NewRequest(http.MethodPost, "https://api.openai.com/v1/responses", &out)
-		r.Header.Set("Content-Encoding", "zstd")
+		r.Header.Set("Content-Encoding", encodingZstd)
 		return r
 	}
 	small := []byte(`{"model":"m"}`)
 	r := encode(small, zstd.WithWindowSize(maxZstdWindow))
 	var decoded []byte
 	var err error
-	if used := allocated(func() { decoded, err = decodedBody(r) }); err != nil || !bytes.Equal(decoded, small) || used > 4<<20 {
+	if used := allocated(func() { decoded, err = readWhole(r) }); err != nil || !bytes.Equal(decoded, small) || used > 4<<20 {
 		t.Errorf("decoded %q, %v with %d bytes allocated, want at most 4 MiB", decoded, err, used)
 	}
-	if _, err := decodedBody(encode(small, zstd.WithWindowSize(2*maxZstdWindow))); err == nil {
+	if _, err := readWhole(encode(small, zstd.WithWindowSize(2*maxZstdWindow))); err == nil {
 		t.Error("a window over the limit was accepted")
 	}
 	full := bytes.Repeat([]byte("a"), maxModelBodyBytes)
-	if decoded, err := decodedBody(encode(full)); err != nil || len(decoded) != len(full) {
+	if decoded, err := readWhole(encode(full)); err != nil || len(decoded) != len(full) {
 		t.Errorf("a body at the limit: %d bytes, %v", len(decoded), err)
 	}
-	if _, err := decodedBody(encode(append(full, 'a'))); err == nil {
+	if _, err := readWhole(encode(append(full, 'a'))); err == nil {
 		t.Error("a body over the limit was accepted")
 	}
 }

@@ -2,6 +2,7 @@ package home
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/work"
@@ -31,6 +33,8 @@ type damage struct {
 	clusterUnknown bool
 	// stillRunning says that it has a container running on this machine.
 	stillRunning bool
+	// remoteOpen says that the gateway may serve its remote control.
+	remoteOpen bool
 }
 
 // newDamage describes what keeps session id from going on: the file at path gave err.
@@ -41,7 +45,12 @@ func (s *Service) newDamage(id, path string, err error, entry *localSession, exe
 		_, lost := s.coordinator.Inspect(execution)
 		d.clusterUnknown = lost != nil
 	}
-	d.stillRunning = s.runsHere(id, entry)
+	for _, execution := range s.executionsOf(id, entry) {
+		runs := s.runsHere(execution)
+		d.stillRunning = d.stillRunning || runs
+		r, err := s.coordinator.Inspect(execution)
+		d.remoteOpen = d.remoteOpen || r.RemoteOn() || err != nil && runs
+	}
 	return d
 }
 
@@ -51,20 +60,27 @@ type visitRunner interface {
 	Runs(execution string) bool
 }
 
-// runsHere reports whether the session still has a container on this machine.
-func (s *Service) runsHere(id string, entry *localSession) bool {
-	executions := []string{id}
+// executionsOf are the executions that session id is known to have. Without its
+// entry, its journals tell, and id may be an execution's own.
+func (s *Service) executionsOf(id string, entry *localSession) []string {
 	if entry != nil {
-		executions = entry.allExecutions()
-	} else if journals, err := s.coordinator.List(); err == nil {
+		return entry.allExecutions()
+	}
+	executions := []string{id}
+	if journals, err := s.coordinator.List(); err == nil {
 		for _, journal := range journals {
 			if r, err := s.coordinator.Inspect(journal); err == nil && r.Session == id {
 				executions = append(executions, journal)
 			}
 		}
 	}
+	return executions
+}
+
+// runsHere reports whether the execution still has a container on this machine.
+func (s *Service) runsHere(execution string) bool {
 	for _, placement := range s.placementsSnapshot() {
-		if runner, ok := placement.(visitRunner); ok && slices.ContainsFunc(executions, runner.Runs) {
+		if runner, ok := placement.(visitRunner); ok && runner.Runs(execution) {
 			return true
 		}
 	}
@@ -98,6 +114,8 @@ func (d *damage) status() Status {
 	status := Status{ID: d.id, Ownership: ownershipHome, Phase: string(d.phase), InitialStage: string(d.phase),
 		Problem: d.problem, Next: d.next(), ExecutionID: d.execution, ClusterUnknown: d.clusterUnknown,
 		StillRunning: d.stillRunning}
+	// Only its harness, when known, can tell that it never had remote control.
+	status.RemoteUnknown = d.remoteOpen || d.clusterUnknown
 	if r := d.entry; r != nil {
 		status.Association = r.Original.Association
 		status.ExecutionID = cmp.Or(r.Current, r.Committed.Launch.ExecutionID)
@@ -105,6 +123,9 @@ func (d *damage) status() Status {
 		status.Placement, status.Login = r.Committed.Launch.Placement, r.Committed.Launch.Login
 		if !r.Claimed {
 			status.Ownership = ownershipSource
+		}
+		if status.Harness != "" && harness.RemoteControlled(status.Harness) == nil {
+			status.RemoteUnknown = false
 		}
 	}
 	return status
@@ -160,15 +181,85 @@ func (s *Service) entryDamage(dir, id string, err error) *damage {
 }
 
 // damageError returns why q's session is damaged in place of the error that this
-// gave. rm's own error is what keeps a damaged session from being removed.
-func (s *Service) damageError(q Request, err error) error {
-	if q.Action == ActionStart || q.Action == ActionRemove {
+// gave. rm's own error is what keeps a damaged session from being removed, and
+// remote-off's says what to do instead. A cancel that damage prevents still
+// switches remote control off.
+func (s *Service) damageError(ctx context.Context, q Request, err error) error {
+	if q.Action == ActionStart || q.Action == ActionRemove || q.Action == ActionRemoteOff {
 		return err
 	}
-	if d := s.damageOf(q.ID); d != nil {
+	d := s.damageOf(q.ID)
+	if d == nil {
+		return err
+	}
+	if q.Action != ActionCancel || !d.status().RemoteUnknown {
 		return d.refusal()
 	}
-	return err
+	closed := "its remote control is off"
+	if _, failed := s.closeRemote(ctx, q.ID, session.RemoteSwitchOff, ""); failed != nil {
+		closed = "its remote control may still be on: " + strings.TrimPrefix(failed.Error(), "home: ")
+	}
+	return rejectedError(d.refusal().Error() + "; " + closed)
+}
+
+// remoteCloser is implemented by placements that can switch an execution's remote
+// control off from their own records. found reports that it has a visit there.
+type remoteCloser interface {
+	CloseRemote(ctx context.Context, execution string) (found bool, err error)
+}
+
+// closeRemote carries out an order that closes the gateway to session id's remote
+// control, also when a file of the session can't be used.
+func (s *Service) closeRemote(ctx context.Context, id string, order session.RemoteOrder, command string) (harness.RemoteStatus, error) {
+	off := harness.RemoteStatus{State: harness.RemoteOff}
+	var entry *localSession
+	if r, err := s.readCatalog(id); err == nil {
+		entry = &r
+	}
+	var unread error
+	for _, execution := range s.executionsOf(id, entry) {
+		r, err := s.coordinator.Inspect(execution)
+		if err == nil && r.Active != nil {
+			controller, ok := s.placement(r.Active.Launch.Placement).(session.RemoteController)
+			if !ok {
+				return harness.RemoteStatus{}, errors.New("home: remote control is unavailable where the session runs")
+			}
+			return s.coordinator.SwitchRemote(ctx, controller, r.Active.Launch, r.Active.Incarnation, order, command)
+		}
+		if err == nil {
+			continue
+		}
+		if order == session.RemoteUndo {
+			// The lost journal has what was on before the command.
+			return harness.RemoteStatus{}, err
+		}
+		bounded, cancel := order.Bound(ctx)
+		defer cancel()
+		for _, placement := range s.placementsSnapshot() {
+			closer, ok := placement.(remoteCloser)
+			if !ok {
+				continue
+			}
+			found, err := closer.CloseRemote(bounded, execution)
+			if found {
+				return off, err
+			}
+			unread = errors.Join(unread, err)
+		}
+	}
+	if unread != nil {
+		return harness.RemoteStatus{}, unread
+	}
+	if d := s.damageOf(id); d != nil && d.clusterUnknown {
+		return harness.RemoteStatus{}, rejectedError(fmt.Sprintf("home: nothing of session %s runs on this machine, and "+
+			"the file that would tell whether it runs in a cluster can't be used: %s. If you moved it to a cluster, its "+
+			"run is the one that \"kubectl get agentruns -A\" lists with a name that starts with session- and the "+
+			"execution %s; deleting that run ends it", id, d.problem, cmp.Or(d.execution, id)))
+	}
+	if order == session.RemoteUndo {
+		return off, nil
+	}
+	return harness.RemoteStatus{}, cmp.Or(s.attachProblem(ctx, id), errors.New("home: the session is not running"))
 }
 
 func (s *Service) executionDamage(dir, id string) *damage {

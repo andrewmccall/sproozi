@@ -156,6 +156,7 @@ commit's unfinished runs. ADR 0089's gate moved to ADR 0095 otherwise
 unchanged.
 
 ADR 0097 changes a word in ADRs 0036 and 0037: `--cluster` replaces `--remote`.
+ADR 0098 builds the remote control that ADR 0097 reserved the word for.
 Earlier records keep `--remote` and "remote executor" where they were written.
 
 ADR 0099 replaces ADR 0011's strict transcript contract, ADR 0035's rule that
@@ -166,6 +167,9 @@ unfinished work, and keeps the conversation the person is in.
 ADR 0101 changes what ADR 0038 and ADR 0083 keep of a session whose agent ended
 without a graceful stop, at its deadline or by itself: its files and
 conversation, for every managed harness and in the middle of a turn.
+
+ADR 0102 replaces ADR 0011's Bash-only tools for Claude Code, and ADR 0025's
+rule that a repository's `CLAUDE.md` is never loaded.
 
 | Decision | Topic |
 | --- | --- |
@@ -247,9 +251,11 @@ conversation, for every managed harness and in the middle of a turn.
 | [0095](0095-releases-come-from-release-please-and-conventional-pull-request-titles.md) | Replaces ADR 0089, whose release gate it keeps. release-please owns the version, the `v*` tag, `CHANGELOG.md` and the notes, from conventional pull request titles that become merge commit subjects; merging its release pull request drafts the release and dispatches **Releases** on the tag, and no tag push starts it. `release-checks` waits up to 90 minutes for the tagged commit's own runs. GoReleaser only builds; `publish.py` uploads into the draft. Every merge that changes `api/`, `config/` or `examples/` records `BREAKING CHANGE:` or `Breaking-Change: none` in its description, checked on the pull request, on the release pull request and at publish; the draft notes take the record when a merge lacks one. |
 | [0096](0096-renovate-proposes-dependency-updates.md) | Partly replaces ADR 0021, whose pins and code-owner review stand. The Renovate app proposes dependency updates as pull requests, configured in `renovate.json`. Minor and patch updates of Go modules and agent clients merge themselves once seven days old and green, and security fixes skip the wait; a person merges the rest. Titles are conventional: `fix(deps)` for what a release ships (root Go modules, the `hack/clients` pins and the native image's base), `ci(deps)` for actions and `chore(deps)` otherwise. Actions stay pinned by SHA and images by digest. The Go toolchain pin moves by hand. Renovate never touches `api/`, `config/` or `examples/`. npm releases wait seven days. |
 | [0097](0097-cluster-says-where-remote-says-who-controls.md) | Amends ADRs 0036 and 0037. "Cluster" is where a session runs and "remote" is controlling it from a phone or browser: `--cluster` replaces `--remote` with no alias, a remote executor is called a cluster executor, and the label, JSON fields, stored records and Go names are unchanged. |
+| [0098](0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md) | A person switches on a harness's own remote control for one running session with `sproozi remote` or `--remote`; a cluster offers it only when its administrator sets `remoteControl`. The switch is trusted state that the gateway reads on each request, so `--off` and a stop close it whatever the sandbox does. The gateway serves only the recorded requests and forwards only the harness's own sign-in. The supervisor types Claude Code's own command; a Codex session launched with `--remote` runs Codex's app server beside its terminal, and the gateway serves its one WebSocket. A resumed or moved session starts with it off. |
 | [0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md) | A stop waits only for evidence of unfinished work, never for a row it does not know, keeps the conversation the person is in after commands such as `/clear`, and says why when it can't finish. |
 | [0100](0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md) | Amends ADRs 0056 and 0060 for interactive sessions on Kubernetes. The deadline ends the agent and its gateway access; the controller then keeps the sandbox up to 5 minutes, counted from the registration's deadline, so the executor can save the work, repeating a save that fails, and ends it at once if the agent is not proven stopped within 30 seconds or can no longer be captured. The checkpoint helper shares the bound. A session whose sandbox ended unsaved ends `failed`, says so and resumes from its last checkpoint. Tasks are unchanged. |
 | [0101](0101-a-deadline-saves-the-work-as-it-was.md) | Amends ADR 0038 and ADR 0083 for an interactive session whose agent ended without a graceful stop: at its deadline, because the person quit it, or in a crash. On Docker and Kubernetes and for every managed harness, its work is saved once the agent has ended: files as they are on disk, and the open conversation with a cut last turn marked as interrupted. Docker holds the checkpoint helper for the same 5 minutes as ADR 0100. A conversation that cannot be read does not take the files with it, and `status` says what was lost. Also amends ADR 0032: a `stop` before any conversation keeps the files too. Tasks are unchanged. |
+| [0102](0102-claude-code-has-its-file-tools-subagents-and-the-repositorys-instructions.md) | Claude Code has its file and search tools, foreground subagents and the repository's `CLAUDE.md`, but nothing in the background and none of the repository's settings, hooks, skills or MCP servers. |
 
 ## Reserved numbers
 

@@ -69,7 +69,8 @@ per MiB of the gateway's memory limit, so the default 2048 connections take a
 quarter of the 2Gi limit. The rest is headroom for model bodies, the gateway's
 own heap and the garbage collector. Each model request in flight holds up to
 about 2 MiB of request and response body data outside the connection budget,
-plus allocation overhead at peak. Lower the connection limit together with the memory limit; see
+plus allocation overhead at peak. Bodies over 1 MiB, which only a harness's own
+sign-in may send, together hold at most 256 MiB. Lower the connection limit together with the memory limit; see
 [concurrency and gateway capacity](security-hardening.md#concurrency-and-gateway-capacity).
 
 After startup validation passes and the TLS listener on 8443 is bound, the
@@ -132,6 +133,13 @@ it. Each refresh step is bounded at 30 seconds, and no model request waits
 past its own deadline.
 See [ChatGPT sign-in failures](../guides/model-provider-auth.md#chatgpt-sign-in-failures).
 
+Remote control needs no Secret and no gateway setting. A cluster offers it when
+its executor's configuration sets
+[`remoteControl`](cluster-executors.md#remote-control), which is off by
+default, and the harness uses its own sign-in. The same configuration's
+[`permissions`](cluster-executors.md#permissions) say what an agent with a
+person's own sign-in may read of their account.
+
 ## Gateway environment
 
 The gateway has no flags. Every setting is an environment variable, and this
@@ -187,7 +195,7 @@ client's `Connection` header names, are not forwarded
 
 | Route | Request body limit |
 | --- | --- |
-| Model routes | 1 MiB, before and after decoding; a larger body gets 413 |
+| Model routes | 1 MiB, before and after decoding, or 16 MiB when the harness uses its own sign-in; a larger body gets 413 |
 | Sign-in and account relay | 64 KiB; a GET sends none upstream |
 | Named MCP and the control connection | 64 KiB |
 | GitHub pull request create and GraphQL | 1 MiB |
@@ -205,7 +213,9 @@ after its connection opened (see
 The gateway refuses each request form it doesn't serve with 403
 `unsupported inspected request: ...`, naming the Host header that doesn't
 match the CONNECT target, an absolute request target, CONNECT inside an
-inspected connection, a protocol upgrade or declared trailers. The refusal is
+inspected connection, a protocol upgrade or declared trailers. The one upgrade
+it serves is the WebSocket of Codex's
+[remote control](session-commands.md#remote-control), while that is on. The refusal is
 recorded, so `sproozi diagnose` shows it.
 
 ## Gateway name lookups

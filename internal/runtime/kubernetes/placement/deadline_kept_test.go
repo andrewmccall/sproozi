@@ -39,6 +39,13 @@ func stopAt(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration
 // machine's speed.
 func reachDeadline(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration, report string) (p *Placement, e *protocolExecutor, l session.Launch, i session.Incarnation) {
 	t.Helper()
+	return reachEnd(t, s, first, past, report, nil)
+}
+
+// reachEnd is reachDeadline for a visit that, with remote, has that remote
+// control switched on before it ends.
+func reachEnd(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration, report string, remote *harness.RemoteStatus) (p *Placement, e *protocolExecutor, l session.Launch, i session.Incarnation) {
+	t.Helper()
 	var kube *admissionClient
 	setUp := func(ahead time.Duration) (time.Time, error) {
 		p, kube, e, l, _ = setupKind(t, s.Kind)
@@ -53,10 +60,16 @@ func reachDeadline(t *testing.T, s *interrupted.Sandbox, first bool, past time.D
 			l = freshLaunch(t, e, l, s.Start, "")
 			input = e.initial
 		}
+		if remote != nil {
+			p.config.RemoteControl, l.RemoteName, e.remote = true, "repository 0a7c5e1e", remote
+		}
 		if i, err = p.Prepare(t.Context(), l, input); err != nil {
 			return l.Deadline, err
 		}
-		return l.Deadline, p.Activate(t.Context(), l, i)
+		if err = p.Activate(t.Context(), l, i); err == nil && remote != nil {
+			_, err = p.Remote(t.Context(), l, i, true)
+		}
+		return l.Deadline, err
 	}
 	if past >= 0 {
 		passDeadline(t, time.Second, setUp)
@@ -91,7 +104,7 @@ func TestEveryManagedHarnessIsSavedAtItsDeadline(t *testing.T) {
 		for _, first := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/first=%v", kind, first), func(t *testing.T) {
 				t.Parallel()
-				stopped := stopAtDeadline(t, interrupted.New(t, kind, fixtureInstruction), first, deadlineReport)
+				stopped := stopAtDeadline(t, interrupted.New(t, kind), first, deadlineReport)
 				if !stopped.Exit.Deadline || stopped.Exit.Lost != "" || stopped.ThreadID != interrupted.Thread {
 					t.Fatalf("stopped in %q, exit %+v", stopped.ThreadID, stopped.Exit)
 				}
@@ -109,7 +122,7 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 	for _, state := range interrupted.States {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstruction)
+			s := interrupted.New(t, harness.NativeCodex)
 			s.Leave(t, state)
 			p, _, l, i := reachDeadline(t, s, false, -30*time.Minute, "")
 			endNativeContainer(t, p, l)
@@ -129,7 +142,7 @@ func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 	for _, state := range interrupted.UnpromptedStates {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstruction)
+			s := interrupted.New(t, harness.NativeCodex)
 			s.LeaveUnprompted(t, state)
 			p, _, l, i := reachDeadline(t, s, true, -30*time.Minute, "")
 			endNativeContainer(t, p, l)
@@ -148,7 +161,7 @@ func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 // before it.
 func TestEveryEndingIsToldAsItIs(t *testing.T) {
 	t.Parallel()
-	interrupted.CheckEndings(t, fixtureInstruction, []time.Duration{-30 * time.Minute, -50 * time.Second, time.Second},
+	interrupted.CheckEndings(t, []time.Duration{-30 * time.Minute, -50 * time.Second, time.Second},
 		func(t *testing.T, s *interrupted.Sandbox, e interrupted.Ending) session.Stopped {
 			if !e.Crash {
 				return stopAt(t, s, e.First, e.Past, e.Report())
@@ -212,7 +225,7 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeClaude, fixtureInstruction)
+			s := interrupted.New(t, harness.NativeClaude)
 			s.Older = test.older
 			if test.damaged {
 				s.Rewrite(t, "{damaged}\n{}\n")
@@ -236,7 +249,7 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 // nobody to ask: what was open in it never holds its stop.
 func TestAnEndedAgentHasNoOpenDialog(t *testing.T) {
 	t.Parallel()
-	s := interrupted.New(t, harness.NativeClaude, fixtureInstruction)
+	s := interrupted.New(t, harness.NativeClaude)
 	p, e, l, i := reachDeadline(t, s, false, -30*time.Minute, `{"code":0,"cause":"exited","thread":"`+interrupted.Thread+`"}`)
 	e.dialog = "an open dialog to be closed"
 	if waiting, err := p.OpenDialog(t.Context(), l, i); err != nil || waiting != "" {

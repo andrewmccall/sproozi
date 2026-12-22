@@ -25,7 +25,9 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
+	modelgateway "github.com/andrewmccall/sproozi/internal/endpoints/model"
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
 	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -410,13 +412,38 @@ func (a *Authenticator) find(ctx context.Context, reader client.Client, serviceA
 		Template:     gateway.TemplateSnapshot{Name: tmpl.Name, UID: string(tmpl.UID), Generation: tmpl.Generation, Spec: *tmpl.Spec.DeepCopy()},
 	}
 	if record != nil {
-		grant.Managed = true
+		grant.Managed, grant.RemoteName, grant.Harness = true, record.RemoteName, record.Harness
 		grant.Allocations = make(map[sprooziv1alpha1.CapabilityKind]gateway.Allocation, len(record.Ceilings))
 		for capability, ceiling := range record.Ceilings {
 			grant.Allocations[capability] = gateway.Allocation{AccountKey: budget.Account(record.RunUID, string(capability)), Ceiling: ceiling}
 		}
 	}
 	return grant, nil
+}
+
+// Remote reports what the managed session that holds grant may use of its
+// harness's remote control now. Only the remote executor writes the registration,
+// which it reads live, so a switch off takes effect at the next check.
+func (a *Authenticator) Remote(ctx context.Context, grant *gateway.ExecutionGrant) modelgateway.RemoteAccess {
+	if grant == nil || !grant.Managed || grant.Execution.Backend != gateway.BackendKubernetes {
+		return modelgateway.RemoteNone
+	}
+	offered, on := registry.Remote(ctx, a.live, grant.Execution.Namespace, grant.Execution.Name, grant.Execution.UID)
+	switch {
+	case on:
+		return modelgateway.RemoteOn
+	case offered:
+		return modelgateway.RemoteOffered
+	}
+	return modelgateway.RemoteNone
+}
+
+// Account reports whether the managed session that holds grant has the account
+// permission. A run that isn't a
+// managed session has nobody's account to act for.
+func (a *Authenticator) Account(ctx context.Context, grant *gateway.ExecutionGrant) bool {
+	return grant != nil && grant.Managed && grant.Execution.Backend == gateway.BackendKubernetes &&
+		registry.Permitted(ctx, a.live, grant.Execution.Namespace, grant.Execution.Name, grant.Execution.UID, harness.PermissionAccount)
 }
 
 // requireSandboxPod checks that the token's Pod is the run's sandbox Pod and

@@ -311,6 +311,8 @@ type protocolExecutor struct {
 	logs []byte
 	// logsErr makes reading the native container's output fail.
 	logsErr error
+	// remote is the supervisor's answer to a remote-control operation.
+	remote *harness.RemoteStatus
 }
 
 func (e *protocolExecutor) Logs(_ context.Context, _, _, container string) ([]byte, error) {
@@ -461,6 +463,9 @@ func (e *protocolExecutor) supervisor(ctx context.Context, namespace, pod string
 		if e.lostQuiesce {
 			return errors.New("lost completed-turn acknowledgement")
 		}
+	case string(harness.NativeRemoteOn), string(harness.NativeRemoteOff):
+		return json.NewEncoder(output).Encode(harness.NativeReply{Op: harness.NativeOp(args[1]), State: e.state,
+			Remote: e.remote})
 	case string(harness.NativeStatus):
 		if e.dialog != "" {
 			return json.NewEncoder(output).Encode(harness.NativeReply{Op: harness.NativeStatus, State: e.state,
@@ -799,7 +804,7 @@ func cachedFixtureArtifact(t *testing.T, kind harness.NativeKind, note string) (
 func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note, thread string) ([]byte, checkpoint.Metadata) {
 	t.Helper()
 	if kind == harness.NativeCopilot {
-		data := interrupted.New(t, kind, "").Start
+		data := interrupted.New(t, kind).Start
 		meta, err := checkpoint.Inspect(data, fixtureMax)
 		if err != nil {
 			t.Fatal(err)
@@ -821,10 +826,11 @@ func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note, threa
 		t.Fatal(err)
 	}
 	git("add", ".")
-	git("commit", "--quiet", "-m", "Fixture")
+	git("-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Fixture")
 	home := testutil.PrivateDir(t)
+	// Begun from an app, so without the approved instructions.
 	rollout := `{"type":"session_meta","payload":{"id":"` + thread + `","cli_version":"0.161.0","cwd":"/workspace"}}
-{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Approved immutable instructions"}]}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"An app's own instructions."}]}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture"}}
 `

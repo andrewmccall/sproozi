@@ -22,8 +22,8 @@ that writers have stopped and finalizing usage accounting.
 
 ## Control replies
 
-The supervisor accepts `configure`, `activate`, `status`, `gate`, `quiesce` and
-`attach`. It reports the states `unconfigured`, `prepared`, `active`,
+The supervisor accepts `configure`, `activate`, `status`, `gate`, `quiesce`,
+`attach`, `remote-on` and `remote-off`. It reports the states `unconfigured`, `prepared`, `active`,
 `stopping` and `stopped`. These names are defined once in
 `internal/harness/native_control.go`; placement journal phases are separate.
 
@@ -100,6 +100,17 @@ finalize usage as for any stop, but capture no checkpoint; the visit's files
 become the session's workspace
 ([ADR 0032](../adr/0032-stopping-a-visit-with-no-native-conversation.md)). Only
 that reply may end a stop without an ID.
+
+`remote-on` switches on the harness's [remote
+control](session-commands.md#remote-control) and replies at once with `remote`:
+its `state`, and a fixed `reason`, the vendor's `link` or a `pairing` code. A
+code is given out once; the next `remote-on` makes another. The caller repeats it
+until the state settles. `remote-off` asks the harness to disconnect. Gating
+input ends an attempt. The launch's `remoteName`, set by the placement when the
+visit may have remote control, is the name the vendor shows. With it, Codex
+runs as an app server on a private Unix socket and a terminal connected to it.
+The app server is ready before the terminal starts, and a visit ends when
+either exits.
 
 Malformed, oversized or incompatible replies, including trailing data, leave
 native state unconfirmed. A reply that says the client is quiet does not prove

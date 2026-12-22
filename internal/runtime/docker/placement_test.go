@@ -73,6 +73,13 @@ type fakeContainer struct {
 	logs []byte
 }
 type fakeDocker struct {
+	// remote is the supervisor's answer to a remote-control operation.
+	remote *harness.RemoteStatus
+	// v032 makes the supervisor refuse what one of v0.3.2 doesn't know.
+	v032 bool
+	// stalled, when set, is told of a request for remote control that the
+	// supervisor then never answers.
+	stalled chan struct{}
 	// prepareFails is what the helper's restore of a visit's input fails with.
 	prepareFails error
 	// helper, when set, answers the checkpoint helper's captures.
@@ -343,6 +350,36 @@ func (f *fakeDocker) finish(c *fakeContainer) error {
 	return nil
 }
 
+// quiesce ends container c as the supervisor's graceful stop does.
+func (f *fakeDocker) quiesce(ctx context.Context, c *fakeContainer, op string) ([]byte, error) {
+	if f.pendingQuiesce {
+		return json.Marshal(harness.NativeReply{Op: harness.NativeQuiesce, State: c.nativeState, ThreadID: fixtureThread,
+			Waiting: "the native turn to complete"})
+	}
+	if f.turnless {
+		c.State.Running, c.State.Status, c.State.Pid = false, exitedStatus, 0
+		return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, "turnless": true})
+	}
+	if f.quiesceStarted != nil {
+		close(f.quiesceStarted)
+		select {
+		case <-f.completeTurn:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if f.quiesceAcknowledgesOnly {
+		return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: cmp.Or(f.moved, fixtureThread)})
+	}
+	c.State.Running = false
+	c.State.Status = exitedStatus
+	c.State.Pid = 0
+	if f.lostQuiesceAck {
+		return nil, errors.New("lost quiesce acknowledgement")
+	}
+	return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: cmp.Or(f.moved, fixtureThread)})
+}
+
 // fit is the helper's answer for work that needs f.needs bytes under the limits
 // in args.
 func (f *fakeDocker) fit(args []string) checkpoint.Fit {
@@ -416,6 +453,9 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 	}
 	switch op {
 	case "configure":
+		if f.v032 && bytes.Contains(input, []byte(`"remoteName"`)) {
+			return nil, errors.New(`docker fixed operation failed: exit status 1: json: unknown field "remoteName"`)
+		}
 		if c.configured != nil && !strings.EqualFold(string(c.configured), string(input)) {
 			return nil, errors.New("configuration changed")
 		}
@@ -430,6 +470,16 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 			f.failActivationAck = false
 			return nil, errors.New("activation acknowledgement lost")
 		}
+	case string(harness.NativeRemoteOn), string(harness.NativeRemoteOff):
+		if f.v032 {
+			return nil, errors.New("docker fixed operation failed: exit status 1: unknown native session operation")
+		}
+		if f.stalled != nil {
+			f.stalled <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return json.Marshal(harness.NativeReply{Op: harness.NativeOp(op), State: c.nativeState, Remote: f.remote})
 	case "gate":
 		c.nativeState = harness.NativeStopping
 	case "status":
@@ -439,32 +489,7 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		return json.Marshal(map[string]any{"op": op, stateField: c.nativeState, threadField: cmp.Or(f.moved, fixtureThread),
 			"waiting": f.dialog})
 	case string(harness.NativeQuiesce):
-		if f.pendingQuiesce {
-			return json.Marshal(harness.NativeReply{Op: harness.NativeQuiesce, State: c.nativeState, ThreadID: fixtureThread,
-				Waiting: "the native turn to complete"})
-		}
-		if f.turnless {
-			c.State.Running, c.State.Status, c.State.Pid = false, exitedStatus, 0
-			return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, "turnless": true})
-		}
-		if f.quiesceStarted != nil {
-			close(f.quiesceStarted)
-			select {
-			case <-f.completeTurn:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		if f.quiesceAcknowledgesOnly {
-			return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: cmp.Or(f.moved, fixtureThread)})
-		}
-		c.State.Running = false
-		c.State.Status = exitedStatus
-		c.State.Pid = 0
-		if f.lostQuiesceAck {
-			return nil, errors.New("lost quiesce acknowledgement")
-		}
-		return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: cmp.Or(f.moved, fixtureThread)})
+		return f.quiesce(ctx, c, op)
 	}
 	var launch harness.NativeLaunch
 	if err := json.Unmarshal(c.configured, &launch); err != nil {
@@ -479,6 +504,7 @@ type fakeAuthority struct {
 	sealFail               bool
 	init, activate, seals  int
 	activateErr, revokeErr error
+	remote                 bool
 }
 
 func (a *fakeAuthority) InitializeAllocation(context.Context, session.Launch, session.Incarnation) (NativeAccess, error) {
@@ -512,6 +538,13 @@ func (a *fakeAuthority) BindNative(_ context.Context, l session.Launch, _ sessio
 		return errors.New("invalid first binding")
 	}
 	a.bound = true
+	return nil
+}
+func (a *fakeAuthority) SetRemote(_ context.Context, _ session.Launch, _ session.Incarnation, on bool) error {
+	if on && !a.active {
+		return errors.New("remote control of an inactive visit")
+	}
+	a.remote = on
 	return nil
 }
 func (a *fakeAuthority) Seal(_ context.Context, _ session.Launch, i session.Incarnation) (map[string]budget.TrustedUsage, error) {
@@ -571,14 +604,15 @@ func buildFixtureArtifact(t *testing.T, thread string) []byte {
 		t.Fatal(err)
 	}
 	git("add", "fact.txt")
-	git("commit", "-m", "fixture")
+	git("-c", "maintenance.auto=false", "commit", "-m", "fixture")
 	home := filepath.Join(root, "codex")
 	dir := filepath.Join(home, "sessions", "2026", "10", "11")
 	if err := testutil.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	meta, _ := json.Marshal(map[string]any{typeField: "session_meta", "payload": map[string]any{"id": thread, "cli_version": "0.161.0", "cwd": repo}})
-	dev, _ := json.Marshal(map[string]any{typeField: "response_item", "payload": map[string]any{typeField: "message", "role": "developer", "content": []map[string]string{{typeField: "input_text", "text": fixtureInstructions}}}})
+	// Begun from an app, so without the approved instructions.
+	dev, _ := json.Marshal(map[string]any{typeField: "response_item", "payload": map[string]any{typeField: "message", "role": "developer", "content": []map[string]string{{typeField: "input_text", "text": "An app's own instructions."}}}})
 	journal := string(meta) + "\n" + string(dev) + `\n`
 	journal = strings.TrimSuffix(journal, `\n`) + "\n" + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-one"}}` + "\n" + `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-one"}}` + "\n"
 	if err := testutil.WriteFile(filepath.Join(dir, "rollout-2026-10-11T12-00-00-"+thread+".jsonl"), []byte(journal), 0600); err != nil {

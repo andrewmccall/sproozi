@@ -660,7 +660,7 @@ const anthropicHost, openAIHost = "api.anthropic.com", "api.openai.com"
 
 // testModelRoutes are the provider routes main composes for cfg.
 func testModelRoutes(cfg *startupConfig) []modelgateway.ServedRoute {
-	return modelRoutes(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil)
+	return modelRoutes(cfg, audit.NewLogger(io.Discard), http.DefaultClient, nil, nil, nil, nil)
 }
 
 // A gateway-held Anthropic key with no Copilot sign-in must still inspect

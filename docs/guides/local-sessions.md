@@ -139,6 +139,9 @@ in a real terminal, F2 shows the warning.
 [Sproozi integration](../reference/sproozi-integration.md) explains how the
 agent can ask why a request was refused.
 
+To follow and prompt a session from your phone or a browser, see
+[remote control](remote-control.md).
+
 ## Copy a session's work into your repository
 
 The agent works on its own copy, and the gateway lets it push nowhere unless
@@ -289,7 +292,8 @@ outside Sproozi:
   back into the terminal.
 - **Codex:** choose to sign in with ChatGPT using a device code, open the page
   it shows and enter the code. The browser sign-in that returns to
-  `localhost` can't reach the container.
+  `localhost` can't reach the container. If the device code is refused, turn it
+  on in ChatGPT under **Settings**, **Security**.
 - **Copilot:** type `/login` and choose **Sign in with a device code**. The
   browser flow returns to `127.0.0.1` inside the container, which your host
   browser cannot reach. If you selected it, cancel and choose device code.
@@ -297,7 +301,9 @@ outside Sproozi:
 The agent keeps its sign-in in a [login store](../../GLOSSARY.md#login-store),
 a Docker volume named after your installation, the agent and the login. Every
 session of that login shares it: a sign-in or refresh in one session reaches
-the others within about two seconds, and a sign-out within about four.
+the others within about two seconds, and a sign-out within about four. So
+signing out in one session signs all of them out: the agent asks the provider to
+end the sign-in, as it does on your machine.
 Sproozi never copies a sign-in from
 your own machine.
 The gateway forwards the sign-in to the provider, still counts every model

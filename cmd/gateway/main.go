@@ -55,6 +55,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/gateway"
 	gatewaykubernetes "github.com/andrewmccall/sproozi/internal/gateway/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/gateway/upstream"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 	modelauthkube "github.com/andrewmccall/sproozi/internal/modelauth/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/proxytransport"
@@ -661,11 +662,14 @@ func providerModes(cfg *startupConfig) map[string]string {
 // credential, or none when model inference is disabled.
 func modelRoutes(cfg *startupConfig, auditLogger audit.Writer, modelClient *http.Client,
 	drain *modelgateway.Drain, chatGPT modelauth.SessionStore,
+	remote func(context.Context, *gateway.ExecutionGrant) modelgateway.RemoteAccess,
+	account func(context.Context, *gateway.ExecutionGrant) bool,
 ) []modelgateway.ServedRoute {
 	if !cfg.enabled[sprooziv1alpha1.CapabilityModelInference] {
 		return nil
 	}
 	config := modelgateway.RouteConfig{
+		Remote: remote, Account: account,
 		Handler: modelgateway.HandlerConfig{Pricing: cfg.pricing, AuditLogger: auditLogger, HTTPClient: modelClient,
 			Drain: drain},
 		// The administrator's API origins; every other model authority keeps
@@ -682,10 +686,27 @@ func modelRoutes(cfg *startupConfig, auditLogger audit.Writer, modelClient *http
 	var routes []modelgateway.ServedRoute
 	for _, provider := range modelgateway.Providers() {
 		if auth, ok := credentials[provider.Name]; ok {
+			config := config
+			if remote != nil {
+				config.Remote = ownRemote(provider.RemoteHarness, remote)
+			}
 			routes = append(routes, provider.Routes(auth, config)...)
 		}
 	}
 	return routes
+}
+
+// ownRemote serves kind's remote control only to a session registered for kind.
+// This gateway serves every provider, so without it a session with its own
+// remote control on could use another harness's.
+func ownRemote(kind harness.NativeKind, remote func(context.Context, *gateway.ExecutionGrant) modelgateway.RemoteAccess,
+) func(context.Context, *gateway.ExecutionGrant) modelgateway.RemoteAccess {
+	return func(ctx context.Context, grant *gateway.ExecutionGrant) modelgateway.RemoteAccess {
+		if grant == nil || grant.Harness == "" || grant.Harness != kind {
+			return modelgateway.RemoteNone
+		}
+		return remote(ctx, grant)
+	}
 }
 
 // unroutedDestinations explains each egress profile destination that
@@ -756,7 +777,9 @@ func composeDispatcher(
 		if served.Prefix != "" {
 			route.Paths = append(route.Paths, gateway.PathRoute{Prefix: served.Prefix, Route: served.Route})
 		} else {
-			route.Handler, route.ProviderCredential = served.Route.Handler, served.Route.ProviderCredential
+			paths := route.Paths
+			route = served.Route
+			route.Paths = paths
 		}
 		routes[served.Authority] = route
 	}
@@ -788,6 +811,12 @@ type gatewayDeps struct {
 	chatGPT      modelauth.SessionStore
 	// mcp is the named MCP servers' client; nil uses the default transport.
 	mcp *http.Client
+	// remote reports what a session may use of remote control; nil serves
+	// none.
+	remote func(context.Context, *gateway.ExecutionGrant) modelgateway.RemoteAccess
+	// account reports whether a session may use its harness's account beyond
+	// the model; nil allows none of it.
+	account func(context.Context, *gateway.ExecutionGrant) bool
 }
 
 // composeGateway builds every handler, composes the dispatcher, attaches
@@ -799,7 +828,7 @@ func composeGateway(cfg *startupConfig, deps gatewayDeps) (gateway.Dispatcher, e
 		MaxResponseBytes: 8 << 20,
 		AuditLogger:      deps.journal})
 	handlers := map[sprooziv1alpha1.CapabilityKind]http.Handler{sprooziv1alpha1.CapabilityKubernetesRead: kube}
-	models := modelRoutes(cfg, deps.journal, deps.model, deps.drain, deps.chatGPT)
+	models := modelRoutes(cfg, deps.journal, deps.model, deps.drain, deps.chatGPT, deps.remote, deps.account)
 	if cfg.enabled[sprooziv1alpha1.CapabilityGitHubPullRequest] {
 		handlers[sprooziv1alpha1.CapabilityGitHubPullRequest] = &githubgateway.Handler{Config: githubgateway.HandlerConfig{
 			TokenProvider: deps.githubTokens,
@@ -944,7 +973,7 @@ func main() {
 	warnSystemConfigWrites(context.Background(), clientset, os.Stderr)
 	dispatcher, err := composeGateway(cfg, gatewayDeps{journal: auditLogger, budgets: budgets, drain: drain,
 		upstream: httpClient, model: modelClient, kubeURL: kubeURL, kube: kubeClient,
-		githubTokens: tokenProvider, chatGPT: chatGPT})
+		githubTokens: tokenProvider, chatGPT: chatGPT, remote: authenticator.Remote, account: authenticator.Account})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -961,6 +990,7 @@ func main() {
 		Handler:            guard,
 		AllowedAuthority:   guard.Allows,
 		ProviderCredential: guard.ForwardsCredential,
+		Upgrade:            guard.Upgrades,
 		AuditLogger:        auditLogger,
 
 		MaxConnections:          cfg.admission.maxConnections,

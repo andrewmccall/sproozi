@@ -349,6 +349,10 @@ which runs it on a terminal. Follow the steps in order; after each, the
      with `SignInFields` when that file holds more than the sign-in, as
      Copilot's `config.json` does: only the named top-level members, each
      strings in objects and arrays, reach the login store and other sessions;
+     and `SignInItems` when a complete sign-in needs more than that file, as
+     Claude Code's account record does: one JSON member of another file, with
+     a `Clean` that passes only plain values, or a private directory in the
+     store for the harness's own adapter;
    - `SignInChoices`, the answers the setup wizard offers for how it reaches
      its provider, most common first, each with its wording and its
      `SignInAnswer`: a key the gateway holds, a ChatGPT plan the gateway
@@ -371,9 +375,9 @@ which runs it on a terminal. Follow the steps in order; after each, the
      ([`conversation_state.go`](../../internal/harness/conversation_state.go)):
      its `Kind`, the harness conversation ID (`Thread`), its last ended
      turn, its size in native bytes, `Restore` into a staged home,
-     `FinalText`, and `ValidateContinuity`. A harness whose conversation keeps
-     no evidence of the approved instructions returns nil there and says why
-     in its comment. Capture only the selected conversation file, never
+     `FinalText`, and `ValidateContinuity`, which returns nil when nothing
+     more has to hold for the harness to continue. Every launch must supply the
+     approved instructions, also to a conversation that lacks them. Capture only the selected conversation file, never
      configuration or credentials ([ADR 0008](../adr/0008-selected-native-and-git-checkpoints.md)),
      and add tests with captured transcript fixtures beside it.
    - Set the entry's `CaptureState` to a function that returns
@@ -420,6 +424,17 @@ which runs it on a terminal. Follow the steps in order; after each, the
    - Add a case for it to `recordedLaunch` in
      `cmd/native-session/launch_args_record_test.go` that renders its launch
      arguments through its `prepare`.
+   - If its vendor can control a running session from a phone or browser, add
+     all three parts of it ([ADR 0098](../adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)):
+     the entry's `Remote` fact, its provider's `RemoteAuthority` and `Remote`
+     routes in [`internal/endpoints/model/providers.go`](../../internal/endpoints/model/providers.go),
+     recorded from the pinned client, and the adapter's `remote` functions.
+     The fact has either a `Link` form or a `Pairing` form, and `AtLaunch` when
+     the harness must be started for it. A harness that then needs a second
+     process beside its terminal starts it in the adapter's `companion`. A
+     WebSocket it needs is the provider's `RemoteRelay`.
+     `TestEveryRemoteControlledHarnessHasAnAdapterAndRoutes` fails on a
+     missing part.
    If the client reports turns through hooks that run a `native-session`
    command, as Claude Code's `observe-claude` does, that command must report
    once its payload is whole, not wait for the end of its input: the client

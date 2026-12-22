@@ -481,6 +481,7 @@ func TestUnknownSessionRepliesWithoutJournalPath(t *testing.T) {
 		{Action: ActionMove, ID: id, OperationID: uuid.NewString(), Destination: testRemote},
 		{Action: ActionResume, ID: id, OperationID: uuid.NewString()},
 		{Action: ActionAttach, ID: id},
+		{Action: ActionRemoteOn, ID: id},
 	} {
 		r := exchange(t, s, q)
 		if r.Error != want || !r.UnknownSession {

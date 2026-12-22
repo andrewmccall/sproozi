@@ -36,7 +36,7 @@ func TestCopilotModelRoutesFollowItsMechanism(t *testing.T) {
 		config := GatewayConfig{Harness: harness.NativeCopilot, AuditLogger: audit.NewLogger(io.Discard)}
 		model := modelgateway.HandlerConfig{UpstreamURL: "https://api.openai.com", ProviderAuth: tc.auth,
 			HTTPClient: http.DefaultClient}
-		dispatch, err := modelRoutes(config, model, nil)
+		dispatch, err := modelRoutes(&Owner{}, config, model, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -82,7 +82,7 @@ func TestCopilotRegistryRequestTraversesDockerDispatcher(t *testing.T) {
 			}
 			_, _ = io.WriteString(w, policy)
 		}))
-		dispatch, err := modelRoutes(GatewayConfig{Harness: harness.NativeCopilot},
+		dispatch, err := modelRoutes(&Owner{}, GatewayConfig{Harness: harness.NativeCopilot},
 			modelgateway.HandlerConfig{UpstreamURL: "https://api.openai.com", ProviderAuth: auth, HTTPClient: upstream.Client()}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -117,7 +117,7 @@ func TestOtherHarnessesKeepTheirModelRoutes(t *testing.T) {
 			modelgateway.ChatGPTBackendAuthority, modelgateway.OpenAISignInAuthority}},
 		{harness.NativeClaude, modelauth.AnthropicAPIKey{Key: "fixture"}, []string{modelgateway.AnthropicAuthority}},
 	} {
-		dispatch, err := modelRoutes(GatewayConfig{Harness: tc.kind, AuditLogger: audit.NewLogger(io.Discard)},
+		dispatch, err := modelRoutes(&Owner{}, GatewayConfig{Harness: tc.kind, AuditLogger: audit.NewLogger(io.Discard)},
 			modelgateway.HandlerConfig{UpstreamURL: "https://example.invalid", ProviderAuth: tc.auth, HTTPClient: http.DefaultClient}, nil)
 		if err != nil {
 			t.Fatal(err)

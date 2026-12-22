@@ -143,6 +143,9 @@ func (a *authority) BindNative(ctx context.Context, l session.Launch, i session.
 	_, err := a.owner.BindNative(ctx, l, i, id)
 	return err
 }
+func (a *authority) SetRemote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) error {
+	return a.owner.SetRemote(ctx, l, i, on)
+}
 
 // localStack is one native harness's complete local path: its placement,
 // grants owner, gateway listener and provider credential. Stacks share the
@@ -407,7 +410,8 @@ func (s *Service) openStack(c Config, engine *runtimedocker.Engine, ledger *budg
 	if err != nil {
 		return err
 	}
-	stack.owner, err = gatewaydocker.Open(gatewaydocker.Config{Directory: filepath.Join(c.Directory, stackDirectory("grants", index, stack.config.Name)), Ledger: ledger, Observer: engine, Policy: gateway.PolicySnapshot{Name: "home-policy", Spec: policy}, Template: gateway.TemplateSnapshot{Name: "home-template", Spec: api.AgentTemplateSpec{Instructions: c.Local.Instructions}}, NativeCapabilities: configuredNative(c)})
+	stack.owner, err = gatewaydocker.Open(gatewaydocker.Config{Directory: filepath.Join(c.Directory, stackDirectory("grants", index, stack.config.Name)), Ledger: ledger, Observer: engine, Policy: gateway.PolicySnapshot{Name: "home-policy", Spec: policy}, Template: gateway.TemplateSnapshot{Name: "home-template", Spec: api.AgentTemplateSpec{Instructions: c.Local.Instructions}}, NativeCapabilities: configuredNative(c),
+		Permissions: c.Permissions.Allowed()})
 	if err != nil {
 		return err
 	}

@@ -54,7 +54,7 @@ func (c *Coordinator) Create(first Launch, input []byte, session string) (Record
 	r := Record{Version: JournalVersion, ID: first.ExecutionID, Session: session, Harness: first.Harness,
 		ThreadID: first.ThreadID, InstructionDigest: first.InstructionDigest,
 		IncludeIgnored: append([]string(nil), first.IncludeIgnored...), HarnessArgs: append([]string(nil), first.HarnessArgs...),
-		Login: first.Login, Deadline: first.Deadline,
+		Login: first.Login, RemoteName: first.RemoteName, Deadline: first.Deadline,
 		Ceiling: cloneAllowances(first.Allowances), Remaining: cloneAllowances(first.Allowances),
 		PendingOperation: first.OperationID,
 		Operations:       []Operation{{ID: first.OperationID, Destination: first.Placement, Launch: &first, Stage: stagePrepare}}}
@@ -400,6 +400,15 @@ func unproven(missing string, cause error) error {
 	}
 	return fmt.Errorf("%w: %s: %w", ErrEndUnproven, missing, cause)
 }
+
+// Waiting is what the last attempt to stop an execution waited for, or "" when
+// none did since this coordinator started. It is the supervisor's plain text.
+func (c *Coordinator) Waiting(id string) string {
+	waiting, _ := c.waiting.Load(id)
+	text, _ := waiting.(string)
+	return text
+}
+
 func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Record, error) {
 	op := &r.Operations[index]
 	if op.Stage == stageStop {
@@ -412,6 +421,11 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 			return r, errors.New("session: source placement unavailable")
 		}
 		stopped, err := p.Stop(ctx, source.Launch, source.Incarnation)
+		if pending, ok := errors.AsType[*harness.NativeTurnPending](err); ok {
+			c.waiting.Store(r.ID, pending.Waiting)
+		} else {
+			c.waiting.Delete(r.ID)
+		}
 		if errors.Is(err, harness.ErrNativeTurnPending) {
 			// The writer still runs with input gated; the stop stays pending
 			// and repeating it waits again.
@@ -484,7 +498,25 @@ func (c *Coordinator) commitStopped(r Record, s Stopped) (string, Checkpoint, er
 
 // nextLaunch is the launch of move op's destination visit, continuing r.
 func nextLaunch(r Record, op Operation) Launch {
-	return Launch{Harness: r.Harness, ExecutionID: r.ID, OperationID: op.ID, AllocationID: uuid.NewString(), Epoch: r.Epoch + 1, Placement: op.Destination, ThreadID: r.ThreadID, InstructionDigest: r.InstructionDigest, IncludeIgnored: append([]string(nil), r.IncludeIgnored...), HarnessArgs: append([]string(nil), r.HarnessArgs...), Login: r.Login, Deadline: r.Deadline, Allowances: cloneAllowances(r.Remaining), CheckpointDigest: r.Checkpoint.Metadata.SHA256}
+	return Launch{Harness: r.Harness, ExecutionID: r.ID, OperationID: op.ID, AllocationID: uuid.NewString(), Epoch: r.Epoch + 1, Placement: op.Destination, ThreadID: r.ThreadID, InstructionDigest: r.InstructionDigest, IncludeIgnored: append([]string(nil), r.IncludeIgnored...), HarnessArgs: append([]string(nil), r.HarnessArgs...), Login: r.Login, RemoteName: r.RemoteName, Deadline: r.Deadline, Allowances: cloneAllowances(r.Remaining), CheckpointDigest: r.Checkpoint.Metadata.SHA256}
+}
+
+// dropRemoteName launches a visit without remote control at an executor from
+// before 0.4.0, which refuses a launch that names it. The session keeps its
+// name, so its next visit elsewhere can have remote control again.
+func (c *Coordinator) dropRemoteName(ctx context.Context, l *Launch) error {
+	p, _ := c.placement(l.Placement)
+	executor, ok := p.(interface {
+		TakesRemoteNames(ctx context.Context) (bool, error)
+	})
+	if !ok || l.RemoteName == "" {
+		return nil
+	}
+	takes, err := executor.TakesRemoteNames(ctx)
+	if err == nil && !takes {
+		l.RemoteName = ""
+	}
+	return err
 }
 
 func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index int) (Record, error) {
@@ -511,6 +543,9 @@ func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index in
 			// Without a kept conversation the visit starts again from the
 			// retained workspace, with no thread or checkpoint.
 			launch := nextLaunch(r, *op)
+			if err := c.dropRemoteName(ctx, &launch); err != nil {
+				return r, err
+			}
 			digest, err := c.retainProfile(r.ID)
 			if err != nil {
 				return r, fmt.Errorf("session: profile: %w", err)

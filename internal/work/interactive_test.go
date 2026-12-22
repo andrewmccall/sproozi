@@ -974,7 +974,7 @@ type olderView struct {
 func TestAnswersAreReadableToOlderClients(t *testing.T) {
 	t.Parallel()
 	c, p := fixture(t)
-	s := interrupted.New(t, harness.NativeCodex, testInstructions)
+	s := interrupted.New(t, harness.NativeCodex)
 	data, err := s.Capture(t.Context(), []string{"capture-interrupted", "--thread", interrupted.Thread, "--unended-turn", "*"})
 	if err != nil {
 		t.Fatal(err)

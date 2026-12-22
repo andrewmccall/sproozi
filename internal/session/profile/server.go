@@ -197,7 +197,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // describe names a launch, and is refused for an execution Config.Owned
 // reports.
 var actions = []string{actionPrepare, actionActivate, actionStop, actionInspect, actionAbort,
-	actionAbortPreparation, actionExited, actionDialog, actionAttach, actionDescribe}
+	actionAbortPreparation, actionExited, actionDialog, actionAttach, actionDescribe, ActionRemoteOn, ActionRemoteOff}
 
 func (h *handler) requestAction(r *http.Request) (string, int, Code) {
 	if r.TLS == nil || r.TLS.Version < tls.VersionTLS13 {
@@ -243,7 +243,11 @@ func (h *handler) describe(w http.ResponseWriter, r *http.Request) {
 	}
 	encoded, err := json.Marshal(response{Version: protocolVersion, Executor: &Description{
 		Placement: h.config.Placement, Harness: h.config.Harness, MaxCheckpointBytes: h.config.MaxCheckpointBytes,
+		RemoteNames: true,
 	}})
+	if err == nil {
+		encoded, err = ForClient(r, encoded)
+	}
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, CodeUnavailable)
 		return
@@ -358,6 +362,18 @@ func (h *handler) perform(r *http.Request, action string, input request) (respon
 			return output, err
 		}
 		output.Exited = exited
+	case ActionRemoteOn, ActionRemoteOff:
+		controller, ok := p.(session.RemoteController)
+		if !ok {
+			return output, &Rejection{Code: CodeUnsupported}
+		}
+		ctx, cancel := session.RemoteOrder(action).Bound(r.Context())
+		defer cancel()
+		status, err := controller.Remote(ctx, input.Launch, *input.Incarnation, action == ActionRemoteOn)
+		if err != nil {
+			return output, err
+		}
+		output.Remote = &status
 	case actionDialog:
 		observer, ok := p.(session.DialogObserver)
 		if !ok {

@@ -43,6 +43,11 @@ refresh or sign-out in one session reaches the others' login files within
 about a second. Whether a running agent rereads its file at once is up to the
 agent and isn't yet tested, so a session may still ask you to sign in again.
 
+Claude Code also keeps a short record of the signed-in account, with its email
+address and IDs, in its preferences file. The store holds that record too, so
+that a new session is signed in completely. Nothing else from the agent's home
+passes between sessions.
+
 A login has a name, `default` unless you choose one, so an agent can use
 several accounts, such as work and personal. Set one up with
 `sproozi init --harness NAME --sign-in --login work` and start a session on it

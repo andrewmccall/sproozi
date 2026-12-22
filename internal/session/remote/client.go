@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 )
@@ -177,6 +178,17 @@ func (c *Client) CheckpointLimit(ctx context.Context) (int64, error) {
 	return d.MaxCheckpointBytes, c.settle(client, err)
 }
 
+// TakesRemoteNames asks the executor whether it takes a launch that can have
+// remote control. One before 0.4.0 doesn't.
+func (c *Client) TakesRemoteNames(ctx context.Context) (bool, error) {
+	client, err := c.client(ctx)
+	if err != nil {
+		return false, err
+	}
+	d, err := client.Describe(ctx)
+	return d.RemoteNames, c.settle(client, err)
+}
+
 func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (session.Incarnation, error) {
 	p, err := c.client(ctx)
 	if err != nil {
@@ -246,6 +258,16 @@ func (c *Client) Exited(ctx context.Context, l session.Launch, i session.Incarna
 	return exited, c.settle(p, err)
 }
 
+// Remote switches an active visit's remote control on the executor on or off.
+func (c *Client) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	p, err := c.client(ctx)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	status, err := p.Remote(ctx, l, i, on)
+	return status, c.settle(p, err)
+}
+
 // OpenDialog reports what only the person could end and a stop of the visit
 // would wait for, as profile.Client.OpenDialog describes.
 func (c *Client) OpenDialog(ctx context.Context, l session.Launch, i session.Incarnation) (string, error) {
@@ -282,6 +304,7 @@ var (
 	_ session.TerminalPlacement  = (*Client)(nil)
 	_ session.PreparationAborter = (*Client)(nil)
 	_ session.ExitObserver       = (*Client)(nil)
+	_ session.RemoteController   = (*Client)(nil)
 	_ session.DialogObserver     = (*Client)(nil)
 )
 

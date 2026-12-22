@@ -364,6 +364,7 @@ func validateExistingSandbox(existing, wanted *corev1.Pod) error {
 		"volumes":                      apiequality.Semantic.DeepEqual(e.Volumes, w.Volumes),
 		"dns":                          e.DNSPolicy == w.DNSPolicy && reflect.DeepEqual(e.DNSConfig, w.DNSConfig),
 		"hostAliases":                  reflect.DeepEqual(e.HostAliases, w.HostAliases),
+		"hostname":                     e.Hostname == w.Hostname,
 		"hostUsers":                    reflect.DeepEqual(e.HostUsers, w.HostUsers),
 	} {
 		if !same {

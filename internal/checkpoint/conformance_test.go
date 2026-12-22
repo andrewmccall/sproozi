@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -22,8 +21,7 @@ type conversationContract struct {
 	text string
 	// evidence: the harness records approved instructions in its
 	// conversation, so the fixture holds fixtureInstructions where the
-	// harness writes them, and ValidateContinuity refuses a digest they do
-	// not match.
+	// harness writes them.
 	evidence bool
 	// noEvidence is why a harness without evidence keeps none; required when
 	// evidence is false.
@@ -111,7 +109,7 @@ func TestEveryManagedKindConformsToTheCheckpointFormat(t *testing.T) {
 				t.Fatalf("FinalText %q (truncated %v), want %q: %v", text, truncated, contract.text, err)
 			}
 
-			checkContinuity(t, data, kind, contract.evidence)
+			checkContinuity(t, data, kind)
 		})
 	}
 }
@@ -138,22 +136,14 @@ func checkJournal(t *testing.T, data []byte, evidence bool, states ...harness.Co
 	}
 }
 
-// checkContinuity checks ValidateContinuity of a kind's artifact: the
-// approved digest passes, an unapproved one fails only where the state keeps
-// evidence, and a malformed digest or another kind's launch fails.
-func checkContinuity(t *testing.T, data []byte, kind harness.NativeKind, evidence bool) {
+// checkContinuity checks ValidateContinuity of a kind's artifact: its own
+// launch passes and another kind's fails.
+func checkContinuity(t *testing.T, data []byte, kind harness.NativeKind) {
 	t.Helper()
-	if err := ValidateContinuity(data, kind, fixtureDigest, checkpointLimit); err != nil {
-		t.Fatalf("ValidateContinuity refused the approved instructions: %v", err)
+	if err := ValidateContinuity(data, kind, checkpointLimit); err != nil {
+		t.Fatalf("ValidateContinuity refused the conversation: %v", err)
 	}
-	err := ValidateContinuity(data, kind, strings.Repeat("0", 64), checkpointLimit)
-	if evidence != (err != nil) {
-		t.Fatalf("ValidateContinuity of an unapproved digest: %v; the contract says evidence=%v", err, evidence)
-	}
-	if ValidateContinuity(data, kind, "not-a-digest", checkpointLimit) == nil {
-		t.Fatal("ValidateContinuity accepted a malformed digest")
-	}
-	if ValidateContinuity(data, "not-registered", fixtureDigest, checkpointLimit) == nil {
+	if ValidateContinuity(data, "not-registered", checkpointLimit) == nil {
 		t.Fatal("ValidateContinuity accepted another kind's launch")
 	}
 }

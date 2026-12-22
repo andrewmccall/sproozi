@@ -73,6 +73,7 @@ func addManagedNativeContract(ctx context.Context, kube client.Client, run *api.
 	if signIn {
 		launch.SignInDirectory = api.SignInDirectory
 	}
+	launch.OfferRemote(binding.RemoteName)
 	if err = launch.Validate(time.Now()); err != nil {
 		return err
 	}
@@ -196,6 +197,7 @@ func BuildManagedPodSpec(run *api.AgentRun, rt *api.AgentRuntime, binding *regis
 	}
 	pod := BuildPodSpec(run, rt, run.Status.Identity.ServiceAccountName)
 	useSessionLogin(pod, rt, binding)
+	pod.Spec.Hostname = harness.RemoteHostname(binding.Harness, binding.RemoteName)
 	pod.Finalizers = append(pod.Finalizers, ManagedWriterFenceFinalizer)
 	pod.Annotations = map[string]string{
 		"sessions.sproozi.com/registry-uid": binding.Reference.UID,

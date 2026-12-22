@@ -206,6 +206,13 @@ func (o *Owner) setProblem(id, problem string) {
 // replay, also after a restart, returns it and never starts another. A
 // session that is running, cancelled, being pulled or pulled is refused.
 func (o *Owner) Resume(ctx context.Context, id, operation, maxDuration string) (View, error) {
+	return o.ResumeRemote(ctx, id, operation, maxDuration, false)
+}
+
+// ResumeRemote is Resume, which with remote launches the harness for remote
+// control, where that needs a launch of its own (harness.LaunchesRemote). It
+// holds for this execution only.
+func (o *Owner) ResumeRemote(ctx context.Context, id, operation, maxDuration string, remote bool) (View, error) {
 	if !CanonicalID(operation) {
 		return View{}, &profile.Rejection{Code: profile.CodeInvalid}
 	}
@@ -245,7 +252,7 @@ func (o *Owner) Resume(ctx context.Context, id, operation, maxDuration string) (
 	if len(r.Operations) >= maxOperations {
 		return View{}, &profile.Rejection{Code: profile.CodeOperationsFull}
 	}
-	execution, err := o.resumedExecution(r, *rec, operation, cmp.Or(maxDuration, r.DeadlineChoice))
+	execution, err := o.resumedExecution(r, *rec, operation, cmp.Or(maxDuration, r.DeadlineChoice), remote)
 	if err != nil {
 		return View{}, err
 	}
@@ -266,7 +273,7 @@ func (o *Owner) Resume(ctx context.Context, id, operation, maxDuration string) (
 // resumedExecution gives the coordinator the new execution of resume
 // operation. Its ID is derived from the session and operation, so a resume
 // interrupted after Create adopts the execution it created.
-func (o *Owner) resumedExecution(r record, last session.Record, operation, choice string) (session.Record, error) {
+func (o *Owner) resumedExecution(r record, last session.Record, operation, choice string, remote bool) (session.Record, error) {
 	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(r.ID+"/resume/"+operation)).String()
 	if existing, err := o.config.Coordinator.Inspect(id); err == nil {
 		if existing.Session != r.ID || existing.Operations[0].ID != operation {
@@ -295,13 +302,13 @@ func (o *Owner) resumedExecution(r record, last session.Record, operation, choic
 	first := session.Launch{Harness: r.First.Harness, ExecutionID: id, OperationID: operation,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: o.config.Placement,
 		InstructionDigest: o.config.InstructionDigest, Login: r.First.Login, Deadline: until.Time().UTC(),
-		Allowances: allowances, ProfileDigest: r.First.ProfileDigest}
+		Allowances: allowances, ProfileDigest: r.First.ProfileDigest, RemoteName: r.remoteName(remote)}
 	var input []byte
 	if last.Checkpoint.Path != "" {
 		if input, err = o.config.Coordinator.Checkpoint(last.ID); err != nil {
 			return session.Record{}, err
 		}
-		if err = checkpoint.ValidateContinuity(input, first.Harness, first.InstructionDigest, o.config.MaxCheckpointBytes); err != nil {
+		if err = checkpoint.ValidateContinuity(input, first.Harness, o.config.MaxCheckpointBytes); err != nil {
 			return session.Record{}, &profile.Rejection{Code: profile.CodeUnsupported}
 		}
 		first.ThreadID, first.CheckpointDigest = last.ThreadID, last.Checkpoint.Metadata.SHA256
@@ -376,6 +383,52 @@ func (a *Attachment) Run(ctx context.Context, input io.Reader, output io.Writer)
 // thread yet can be attached to. A session whose harness has exited is
 // stopped, as the exit sweep would, and refused.
 func (o *Owner) Attach(ctx context.Context, id string) (*Attachment, error) {
+	active, err := o.activeVisit(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &Attachment{terminal: o.config.Terminal, launch: active.Launch, incarnation: active.Incarnation}, nil
+}
+
+// Remote switches an interactive session's remote control on or off, or asks
+// again whether it is on, on the visit an attachment would reach. Switching it
+// off reaches any visit that runs.
+func (o *Owner) Remote(ctx context.Context, id string, order session.RemoteOrder, command string) (harness.RemoteStatus, error) {
+	active, err := o.remoteVisit(ctx, id, order)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	if active == nil {
+		return harness.RemoteStatus{State: harness.RemoteOff}, nil
+	}
+	return o.config.Coordinator.SwitchRemote(ctx, o.config.Terminal, active.Launch, active.Incarnation, order, command)
+}
+
+// remoteVisit is the visit that order is for, or nil when there is none left to
+// undo something on.
+func (o *Owner) remoteVisit(ctx context.Context, id string, order session.RemoteOrder) (*session.Visit, error) {
+	if !order.Closes() {
+		return o.activeVisit(ctx, id)
+	}
+	r, err := o.interactive(id)
+	if err != nil {
+		return nil, err
+	}
+	rec, err := o.execution(r)
+	if err != nil {
+		return nil, err
+	}
+	if rec != nil && rec.Active != nil {
+		return rec.Active, nil
+	}
+	if order == session.RemoteUndo {
+		return nil, nil
+	}
+	return nil, &profile.Rejection{Code: profile.CodeConflict}
+}
+
+// activeVisit is the active visit of an interactive session that takes input.
+func (o *Owner) activeVisit(ctx context.Context, id string) (*session.Visit, error) {
 	r, err := o.interactive(id)
 	if err != nil {
 		return nil, err
@@ -399,7 +452,7 @@ func (o *Owner) Attach(ctx context.Context, id string) (*Attachment, error) {
 	if rec == nil || rec.Phase != session.PhaseActive || rec.Active == nil {
 		return nil, &profile.Rejection{Code: profile.CodeConflict}
 	}
-	return &Attachment{terminal: o.config.Terminal, launch: rec.Active.Launch, incarnation: rec.Active.Incarnation}, nil
+	return rec.Active, nil
 }
 
 // watchExits stops, through the ordinary stop, every active interactive

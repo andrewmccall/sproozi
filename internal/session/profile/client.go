@@ -149,6 +149,9 @@ func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (se
 	if err := validateCheckpoint(data, l, l.CheckpointDigest, c.maxCheckpoint); err != nil {
 		return session.Incarnation{}, err
 	}
+	if err := c.takesConversation(ctx, l, data); err != nil {
+		return session.Incarnation{}, err
+	}
 	input := request{Launch: l, Checkpoint: data}
 	if l.ProfileDigest != "" {
 		if c.profiles == nil {
@@ -169,6 +172,26 @@ func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (se
 	}
 	return *r.Incarnation, nil
 }
+
+// takesConversation refuses for good a conversation that an executor before
+// 0.4.0 refuses at every attempt, with an answer that doesn't say why: one that
+// didn't begin with the approved instructions, as when an app started it. A
+// running session's conversation can't be read before its stop, so this is the
+// first moment that shows it. The session then stays stopped with its work at
+// the home.
+func (c *Client) takesConversation(ctx context.Context, l session.Launch, data []byte) error {
+	holds, err := checkpoint.HoldsInstructions(data, l.InstructionDigest, c.maxCheckpoint)
+	if err != nil || holds {
+		return err
+	}
+	d, err := c.Describe(ctx)
+	if err != nil || d.RemoteNames {
+		return err
+	}
+	return &session.StartRefused{Reason: "its conversation was started from an app or under other instructions, and the " +
+		"cluster's executor is older than 0.4.0, which can't continue it"}
+}
+
 func (c *Client) Activate(ctx context.Context, l session.Launch, i session.Incarnation) error {
 	_, err := c.call(ctx, actionActivate, request{Launch: l, Incarnation: &i})
 	return err
@@ -234,6 +257,22 @@ func (c *Client) Exited(ctx context.Context, l session.Launch, i session.Incarna
 		return false, err
 	}
 	return r.Exited, nil
+}
+
+// Remote switches an active visit's remote control on or off.
+func (c *Client) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	r, err := c.call(ctx, RemoteAction(on), request{Launch: l, Incarnation: &i})
+	if actionUnsupported(err) {
+		// An executor before 0.4.0 has no remote control to switch on or off.
+		if on {
+			return harness.RemoteUnoffered(harness.RemoteReasonNotOffered), nil
+		}
+		return harness.RemoteStatus{State: harness.RemoteOff}, nil
+	}
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	return *r.Remote, nil
 }
 
 // OpenDialog reports what only the person could end and a stop of the visit
@@ -384,6 +423,7 @@ func (c *Client) Describe(ctx context.Context) (Description, error) {
 	}
 	req.Header.Set(headerAuthorization, bearerPrefix+c.token)
 	req.Header.Set(headerContentType, jsonMedia)
+	req.Header.Set(knownFieldsHeader, strings.Join(laterFields, ","))
 	r, err := c.http.Do(req)
 	if err != nil {
 		return Description{}, &RemoteError{Code: CodeUnavailable, Transport: err}
@@ -404,7 +444,7 @@ func (c *Client) Describe(ctx context.Context) (Description, error) {
 		return Description{}, &RemoteError{Code: output.Error, Status: r.StatusCode}
 	}
 	d := output.Executor
-	if output.Error != "" || d == nil || output.Incarnation != nil || output.Observation != nil || output.Stopped != nil || len(output.Checkpoint) > 0 || output.Exited ||
+	if output.Error != "" || d == nil || output.Incarnation != nil || output.Observation != nil || output.Stopped != nil || len(output.Checkpoint) > 0 || output.Exited || output.Remote != nil ||
 		!validName(d.Placement) || d.Harness.Validate() != nil {
 		return Description{}, errors.New("profile: invalid description")
 	}
@@ -415,7 +455,7 @@ func (c *Client) Describe(ctx context.Context) (Description, error) {
 }
 
 func errorResponse(r response, status int) bool {
-	if r.Executor != nil || r.Incarnation != nil || r.Observation != nil || r.Stopped != nil || len(r.Checkpoint) > 0 || r.Exited {
+	if r.Executor != nil || r.Incarnation != nil || r.Observation != nil || r.Stopped != nil || len(r.Checkpoint) > 0 || r.Exited || r.Remote != nil {
 		return false
 	}
 	if (r.Error == CodeTurnPending) != (r.Waiting != "") || r.Waiting != "" && harness.NativeWaiting(r.Waiting) != r.Waiting {

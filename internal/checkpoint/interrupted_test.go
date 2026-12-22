@@ -21,7 +21,7 @@ func TestEveryManagedKindKeepsAnInterruptedTurn(t *testing.T) {
 	const limit = 8 << 20
 	for _, kind := range harness.ManagedKinds() {
 		t.Run(string(kind), func(t *testing.T) {
-			s := interrupted.New(t, kind, "Approved")
+			s := interrupted.New(t, kind)
 			take := func(home, workspace string, unended harness.UnendedTurn) ([]byte, checkpoint.Metadata, error) {
 				return checkpoint.CaptureInterrupted(t.Context(), kind, home, workspace, interrupted.Thread, unended, nil, limit)
 			}
@@ -72,7 +72,7 @@ func TestEveryManagedKindKeepsAnInterruptedTurn(t *testing.T) {
 // A conversation that cannot be read leaves the files, with the conversation
 // as last saved.
 func TestFilesReplaceTheWorkspaceOfACheckpoint(t *testing.T) {
-	s := interrupted.New(t, harness.NativeClaude, "Approved")
+	s := interrupted.New(t, harness.NativeClaude)
 	files, err := checkpoint.CaptureFiles(t.Context(), s.Workspace, nil, 8<<20)
 	if err != nil {
 		t.Fatal(err)

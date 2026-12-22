@@ -52,6 +52,12 @@ func TestManagedFactProblemsNamesEachBrokenRule(t *testing.T) {
 			h.SignInChoices = append(h.SignInChoices, SignInChoice{Label: h.SignInChoices[0].Label, Answer: AnswerToken})
 		}, "repeats an earlier choice"},
 		{"ChatGPT on an Anthropic harness", func(h *Harness) { h.Protocol = ProtocolAnthropic }, "ChatGPT plan"},
+		{"an item under the login file's name", func(h *Harness) {
+			h.SignInItems = []SignInItem{{Store: h.SignInFile}}
+		}, "needs a Store name of its own"},
+		{"an item copied without Clean", func(h *Harness) {
+			h.SignInItems = []SignInItem{{Store: "x.json", File: "x.json", Member: "x"}}
+		}, "needs File, Member and Clean together"},
 		{"its own sign-in without a sign-in file", func(h *Harness) { h.SignInFile = "" }, "needs its SignInFile"},
 	} {
 		h := complete()

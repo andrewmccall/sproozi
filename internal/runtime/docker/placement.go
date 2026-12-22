@@ -52,6 +52,52 @@ type NativeAccess struct {
 	ClientConfig   *harness.NativeClientConfig
 }
 
+// Remote switches the active visit's remote control on or off. The gateway
+// serves the vendor's requests before the harness is asked to connect, and
+// refuses them shortly after it was asked to disconnect, whether or not it did.
+// Like an attachment it holds no lock while it waits for the sandbox, so a
+// stop, a cancellation and the deadline go through meanwhile.
+func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	gate := func(ctx context.Context, on bool) error { return p.authority.SetRemote(ctx, l, i, on) }
+	r, reason, err := p.openRemote(ctx, l, i, on)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	if reason != "" {
+		return harness.RemoteUnoffered(reason), harness.CloseRemote(ctx, gate)
+	}
+	control := func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
+		if err := p.verify(ctx, r); err != nil {
+			return nil, err
+		}
+		return p.engine.NativeOperation(ctx, *r.Agent, op, nil)
+	}
+	return harness.SwitchRemote(ctx, l.Harness, on, gate, control)
+}
+
+// openRemote finds the active visit and, to switch remote control on, opens
+// the gateway. It does both under the visit's lock, so the gateway never opens
+// for a visit whose stop has begun.
+func (p *Placement) openRemote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (placementRecord, harness.RemoteReason, error) {
+	unlock, err := p.lockOperation(l)
+	if err != nil {
+		return placementRecord{}, "", err
+	}
+	defer unlock()
+	r, err := p.bound(l, i)
+	if err != nil {
+		return r, "", err
+	}
+	if err = r.admit(evRemote, p.now()); err != nil {
+		return r, "", fmt.Errorf("docker remote control is not active: %w", err)
+	}
+	reason := harness.UnofferedRemote(l.Harness, p.login(r.Launch) != nil, l.Task, l.RemoteName)
+	if on && reason == "" {
+		err = p.authority.SetRemote(ctx, l, i, true)
+	}
+	return r, reason, err
+}
+
 // ErrGrantMissing is what an Authority returns when the visit has no grant:
 // its preparation stopped before InitializeAllocation recorded one.
 var ErrGrantMissing = errors.New("docker gateway: allocation record missing")
@@ -65,6 +111,9 @@ type Authority interface {
 	Revoke(context.Context, session.Launch, session.Incarnation) error
 	Seal(context.Context, session.Launch, session.Incarnation) (map[string]budget.TrustedUsage, error)
 	BindNative(context.Context, session.Launch, session.Incarnation, string) error
+	// SetRemote makes the gateway serve, or refuse again, the vendor's
+	// remote-control requests for the active visit (ADR 0098).
+	SetRemote(context.Context, session.Launch, session.Incarnation, bool) error
 }
 type ResourceLimits struct{ MemoryBytes, CPUMilli, PIDs int64 }
 type PlacementConfig struct {
@@ -233,7 +282,9 @@ func (p *Placement) spec(r placementRecord, role string) ManagedSpec {
 	spec := ManagedSpec{Name: r.name(role), Execution: r.Launch.AllocationID, Role: role, ImageID: image, NetworkMode: network, MemoryBytes: limits.MemoryBytes, CPUMilli: limits.CPUMilli, PIDs: limits.PIDs, Deadline: deadline.At(r.Launch.Deadline).String(), SaveBy: session.SaveBy(r.Launch.Deadline, r.Launch.Task).String(), GatewayIPv4: p.config.GatewayIPv4, GatewayPort: p.config.GatewayPort}
 	encoded, _ := json.Marshal(r.Launch)
 	spec.IntentDigest = fmt.Sprintf("%x", sha256.Sum256(append(encoded, []byte(r.ConfigDigest+r.InputDigest)...)))
-	if role != roleAnchor {
+	if role == roleAnchor {
+		spec.Hostname = harness.RemoteHostname(p.config.Harness, r.Launch.RemoteName)
+	} else {
 		spec.Volume = r.Volume
 	}
 	if role == roleAgent {
@@ -330,14 +381,11 @@ func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data [
 		signIn = api.SignInDirectory
 	}
 	contract := harness.NativeLaunch{SignInDirectory: signIn, Harness: p.config.Harness, Deadline: r.Launch.Deadline, ThreadID: r.Launch.ThreadID, Task: r.Launch.Task, Instructions: p.config.Instructions, InstructionDigest: p.config.InstructionDigest, Env: access.Env, Model: access.Model, Options: access.Options, Args: r.Launch.HarnessArgs, ClientConfig: access.ClientConfig, TrustBundlePEM: access.TrustBundlePEM, RolloutMaxBytes: harness.NativeRolloutMaxBytes, ProfileArchive: profile}
+	contract.OfferRemote(r.Launch.RemoteName)
 	if err := contract.Validate(p.now()); err != nil {
 		return err
 	}
-	input, err := json.Marshal(contract)
-	if err != nil {
-		return err
-	}
-	output, err := p.engine.NativeOperation(ctx, *r.Agent, harness.NativeConfigure, input)
+	output, err := p.configure(ctx, *r.Agent, contract)
 	if err != nil {
 		return err
 	}
@@ -346,6 +394,24 @@ func (p *Placement) drivePrepare(ctx context.Context, r *placementRecord, data [
 	}
 	return p.commit(r, evPrepared)
 }
+
+// configure sends the agent its launch. An image from before remote control
+// refuses a launch that has a name for it, before it does anything, so the
+// launch then goes without: the session runs, and Remote says which image it
+// needs (RemoteReasonImage).
+func (p *Placement) configure(ctx context.Context, agent Instance, contract harness.NativeLaunch) ([]byte, error) {
+	input, err := json.Marshal(contract)
+	if err != nil {
+		return nil, err
+	}
+	output, err := p.engine.NativeOperation(ctx, agent, harness.NativeConfigure, input)
+	if err == nil || contract.RemoteName == "" || !strings.Contains(err.Error(), `unknown field "remoteName"`) {
+		return output, err
+	}
+	contract.RemoteName = ""
+	return p.configure(ctx, agent, contract)
+}
+
 func (p *Placement) incarnation(r placementRecord) (session.Incarnation, error) {
 	return r.incarnation()
 }
@@ -560,6 +626,11 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		return session.Stopped{}, err
 	}
 	if err = p.commit(&r, evStop); err != nil {
+		return session.Stopped{}, err
+	}
+	// No prompt may arrive from the vendor's app once the stop has begun.
+	// One that already runs finishes as any turn.
+	if err = p.authority.SetRemote(ctx, r.Launch, i, false); err != nil {
 		return session.Stopped{}, err
 	}
 	// Preserve admitted capability work while input is gated and the native turn
@@ -998,7 +1069,7 @@ func (r placementRecord) noRoom() string {
 func (p *Placement) checkFits(ctx context.Context, r placementRecord, thread string) error {
 	return session.HoldUntilItSaves(ctx, r.Launch, session.Remedies{Limit: overLimit, Room: r.noRoom()}, func(ctx context.Context) (checkpoint.Fit, error) {
 		fit, err := p.engine.CheckCheckpoint(ctx, *r.Helper, p.config.Harness, thread, r.Launch.UnendedTurn(), r.Launch.IncludeIgnored,
-			p.config.InstructionDigest, p.config.MaxCheckpointBytes, session.MaxRaisedCheckpointBytes)
+			p.config.MaxCheckpointBytes, session.MaxRaisedCheckpointBytes)
 		if err != nil || fit != checkpoint.FitSaves {
 			p.logf("Checked whether visit %s of execution %s can be saved: %s %v", r.Launch.AllocationID, r.Launch.ExecutionID, fit, err)
 		}
@@ -1235,7 +1306,7 @@ func (p *Placement) capture(ctx context.Context, r *placementRecord) error {
 	}
 	// What came back is the fenced state's checkpoint: a failure of these
 	// checks is the state's, and capturing again finds the same.
-	if err = checkpoint.ValidateContinuity(data, p.config.Harness, p.config.InstructionDigest, p.config.MaxCheckpointBytes); err != nil {
+	if err = checkpoint.ValidateContinuity(data, p.config.Harness, p.config.MaxCheckpointBytes); err != nil {
 		return fmt.Errorf("%w: %w", session.ErrUncapturable, err)
 	}
 	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)

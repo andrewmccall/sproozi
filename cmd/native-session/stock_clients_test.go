@@ -221,10 +221,10 @@ func TestStockClaudeLoadsTheSprooziIntegration(t *testing.T) {
 	c := config{Instructions: instructions, ClientConfig: &harness.NativeClientConfig{MCPGateway: controlServer(t).URL}}
 	launch := fixedPath(fixedPath(fixedPath(claudeArguments(c, testProfile, true),
 		claudeSettings, settings), claudePlugin, plugin), profilePlugin, profile)
+	launch = fixedPath(launch, workspace, repository)
 	args := append([]string{"-p", "fixture prompt", "--max-turns", "1"}, launch...)
-	env := []string{"HOME=" + root, "CLAUDE_CONFIG_DIR=" + filepath.Join(root, "claude"),
-		"ANTHROPIC_BASE_URL=FIXTURE_PROVIDER_URL", "ANTHROPIC_API_KEY=fixture",
-		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"}
+	env := append([]string{"HOME=" + root, "CLAUDE_CONFIG_DIR=" + filepath.Join(root, "claude"),
+		"ANTHROPIC_BASE_URL=FIXTURE_PROVIDER_URL", "ANTHROPIC_API_KEY=fixture"}, claudeEnvironment(c)...)
 	body := firstModelRequest(t, binary, args, env, repository)
 	assertIntegration(t, "claude", body, []string{
 		strings.Split(instructions, "\n")[0],
@@ -234,9 +234,10 @@ func TestStockClaudeLoadsTheSprooziIntegration(t *testing.T) {
 		profileMarker,
 		claudeMarker,
 		`"name":"mcp__sproozi__diagnose"`,
+		"HOSTILE_REPOSITORY_INSTRUCTION",
 	})
-	if strings.Contains(body, "HOSTILE_REPOSITORY_INSTRUCTION") || strings.Contains(body, codexMarker) {
-		t.Fatal("repository CLAUDE.md loaded with every setting source disabled")
+	if strings.Contains(body, codexMarker) {
+		t.Fatal("Claude Code received Codex's profile instructions")
 	}
 }
 

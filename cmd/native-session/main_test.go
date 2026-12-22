@@ -52,26 +52,25 @@ func writeJournal(t *testing.T, data string) string {
 }
 func TestCompletedTurnObserver(t *testing.T) {
 	home := writeJournal(t, journal(""))
-	id, turn, err := observeTaskTurn(home, selected, digest(), 8192, "")
+	id, turn, err := observeTaskTurn(home, selected, 8192, "")
 	if err != nil || id != selected || turn != firstFixtureTurn {
 		t.Fatalf("selected completed turn: id=%s turn=%s error=%v", id, turn, err)
 	}
-	id, turn, err = observeTaskTurn(home, "", digest(), 8192, "")
+	id, turn, err = observeTaskTurn(home, "", 8192, "")
 	if err != nil || id != selected || turn != firstFixtureTurn {
 		t.Fatalf("new native selection: %s %s %v", id, turn, err)
 	}
-	for _, tc := range []struct{ name, data, hash string }{
+	for _, tc := range []struct{ name, data string }{
 		{"pending tool", journal(`{"type":"response_item","payload":{"type":"function_call","call_id":"tool-one"}}
-`), digest()},
+`)},
 		{"pending exec", journal(`{"type":"event_msg","payload":{"type":"exec_command_begin","call_id":"exec-one"}}
-`), digest()},
+`)},
 		{"new turn", journal("") + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-two"}}
-`, digest()},
-		{"different instructions", journal(""), strings.Repeat("0", 64)},
-		{"partial row", strings.TrimSuffix(journal(""), "\n"), digest()},
+`},
+		{"partial row", strings.TrimSuffix(journal(""), "\n")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, err := observeTaskTurn(writeJournal(t, tc.data), selected, tc.hash, 8192, ""); err == nil {
+			if _, _, err := observeTaskTurn(writeJournal(t, tc.data), selected, 8192, ""); err == nil {
 				t.Fatal("unsafe native observation accepted")
 			}
 		})
@@ -84,10 +83,10 @@ func TestCompletedTurnObserver(t *testing.T) {
 {"type":"response_item","payload":{"type":"new_tool_call","call_id":"unknown"}}
 {"type":"a_later_release","payload":["of another shape"]}
 `)
-	if _, _, err := observeTaskTurn(writeJournal(t, resolved), selected, digest(), 8192, ""); err != nil {
+	if _, _, err := observeTaskTurn(writeJournal(t, resolved), selected, 8192, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := observeTaskTurn(home, selected, digest(), 32, ""); err == nil {
+	if _, _, err := observeTaskTurn(home, selected, 32, ""); err == nil {
 		t.Fatal("oversized journal accepted")
 	}
 }

@@ -27,12 +27,12 @@ var errJournalRowIncomplete = errors.New("native journal row is incomplete")
 // a task the turn must have completed and must carry the task's prompt. A
 // task launch never resumes a conversation (NativeLaunch.Validate), so the
 // turn is the task's own.
-func observeTaskTurn(home, selected, instructionDigest string, maxBytes int64, task string) (string, string, error) {
+func observeTaskTurn(home, selected string, maxBytes int64, task string) (string, string, error) {
 	state, _, err := readCodexJournal(home, selected, maxBytes, time.Time{})
 	if err != nil {
 		return "", "", err
 	}
-	return endedCodexTurn(state, instructionDigest, maxBytes, task)
+	return endedCodexTurn(state, maxBytes, task)
 }
 
 // errCodexSubagent reports a thread Codex started itself that still runs a
@@ -210,13 +210,12 @@ func withRunning(err error, kept string, running map[string]error) error {
 	return err
 }
 
-func endedCodexTurn(state harness.CodexState, instructionDigest string, maxBytes int64,
-	task string) (string, string, error) {
+func endedCodexTurn(state harness.CodexState, maxBytes int64, task string) (string, string, error) {
 	turn, completed, err := harness.EndedCodexTurn(state, maxBytes)
 	if err != nil {
 		return "", "", err
 	}
-	if err = harness.ValidateCodexContinuity(state, instructionDigest, maxBytes); err != nil {
+	if err = harness.ValidateCodexContinuity(state, maxBytes); err != nil {
 		return "", "", err
 	}
 	if task != "" && (!completed || !taskInTurn(state.Rollout, turn, task)) {
@@ -246,7 +245,7 @@ func taskInTurn(rollout []byte, turn, task string) bool {
 		if json.Unmarshal(line, &row) != nil {
 			continue
 		}
-		if row.Type == "event_msg" && row.Payload.Type == "task_started" {
+		if row.Type == codexEventRow && row.Payload.Type == "task_started" {
 			active, matched = row.Payload.TurnID, false
 		}
 		if active == turn && row.Type == "response_item" && row.Payload.Type == "message" && row.Payload.Role == "user" {

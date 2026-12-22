@@ -27,6 +27,10 @@ const (
 	NativeGate      NativeOp = "gate"
 	NativeQuiesce   NativeOp = "quiesce"
 	NativeAttach    NativeOp = "attach"
+	// NativeRemoteOn and NativeRemoteOff switch the running session's remote
+	// control (ADR 0098).
+	NativeRemoteOn  NativeOp = "remote-on"
+	NativeRemoteOff NativeOp = "remote-off"
 )
 
 // NativeState is the supervisor's own lifecycle state. It is a workload
@@ -67,6 +71,8 @@ type NativeReply struct {
 	// carries it when a stop begun now would wait for the person, whose input
 	// the stop itself pauses: an open dialog, or the agent's question.
 	Waiting string `json:"waiting,omitempty"`
+	// Remote answers a remote-control operation.
+	Remote *RemoteStatus `json:"remote,omitempty"`
 }
 
 // NativeQuiesceWait bounds each graceful wait for a native turn to end:
@@ -388,10 +394,13 @@ const NativeExitOutputMax = 2048
 
 var terminalControl = regexp.MustCompile(`\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
 
+// StripTerminalControl removes terminal control sequences from text.
+func StripTerminalControl(text string) string { return terminalControl.ReplaceAllString(text, "") }
+
 // NativeExitOutput turns raw terminal output into at most lines plain lines
 // for a person: control sequences and other control characters are removed.
 func NativeExitOutput(raw []byte, lines int) string {
-	text := terminalControl.ReplaceAllString(string(raw), "")
+	text := StripTerminalControl(string(raw))
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	var kept []string
 	for line := range strings.SplitSeq(text, "\n") {

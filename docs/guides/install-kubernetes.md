@@ -189,7 +189,9 @@ version, delete finished AgentRuns and stop running ones while the old
 controller still runs, and save your runtimes, policies and templates (see
 [the alpha API](../contributing/releases.md#the-alpha-api)). Then apply the
 new release's CRDs and overlay as in [Install](#install), and reapply
-`cli-access/` if you use it.
+`cli-access/` if you use it. If the cluster has an
+[executor](../reference/cluster-executors.md), update it after the gateway and
+the controller.
 
 `kubectl apply` does not delete objects a new release no longer ships. The
 release notes' "Breaking changes" name any you must delete and how.

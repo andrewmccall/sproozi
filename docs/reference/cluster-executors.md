@@ -287,6 +287,7 @@ of a [full executor](#retention).
 | `stop` | `id`, `operationId` | The session after a graceful stop that waits for the current turn: `retained`, or `failed` when the agent exited with a failure. `stopping`, with a `problem` that says what it waits for, while it still waits; repeat the request with the same operation, or `cancel`. |
 | `resume` | `id`, `operationId`, optional `maxDuration` | The session with a new execution (`executionId`) that continues from the last checkpoint, or from the starting workspace when it stopped before any conversation. |
 | `attach` | One line `{"id":"..."}`, then terminal frames | A stream of terminal frames (below). |
+| `remote-on`, `remote-wait`, `remote-off` | `id` | `state`, and `reason`, `link` or `pairing`: where the session's [remote control](#remote-control) stands. While it is `connecting`, ask again with `remote-wait`, which never switches on what was switched off since. |
 | `remove` | `id`, optional `pullFinished` | `{"id":"..."}` once the executor keeps nothing of the session ([removing sessions](#removing-sessions)). Tasks too. |
 | `cancel`, `recover`, `info`, `list` | as for tasks | as for tasks |
 
@@ -366,6 +367,67 @@ before either. Ending an attachment never stops the session.
 
 `attach` answers `conflict` before streaming when the session is not
 `active`, and `unsupported` when the server cannot stream both ways.
+
+### Remote control
+
+An executor doesn't offer [remote
+control](session-commands.md#remote-control) unless its configuration says so:
+
+```json
+"remoteControl": true
+```
+
+Then the people who may use the executor can switch it on for an interactive
+session that they run there, with `sproozi remote ID --cluster`. Before you set
+it, read [what it
+allows](security-hardening.md#remote-control-lets-others-prompt-the-agent), and
+update these parts to 0.4.0 or later, in this order:
+
+1. The gateway and the controller, with the release's [install
+   overlay](../guides/install-kubernetes.md#upgrade). Until then sessions run as
+   before, but without remote control and the
+   [`account` permission](#permissions).
+2. The agent image. An older one refuses to start a session that could have
+   remote control.
+3. The executor.
+
+- It needs a harness that supports it and its own sign-in: an AgentRuntime with
+  [`clientConfig.signIn`](agentruntime.md#harness-sign-in), and the gateway in
+  [workload mode](../guides/model-provider-auth.md).
+- Restart the executor to apply the change. Sessions that already run keep the
+  setting they started with; stop and resume them to change it. A Codex
+  session also needs `--remote` when it starts or resumes.
+- The gateway serves the harness's remote-control requests only while the
+  session's registration says that it is on. It reads the registration on each
+  request. Taking the setting away and restarting the executor doesn't switch
+  off a session that has it on; `sproozi remote ID --cluster --off`, or a stop,
+  does.
+- The gateway's audit log has one record for each such request, with service
+  `remote-control` and the method, path and status. A pairing code isn't in
+  it.
+- A Codex session that was launched with `--remote` has a Pod host name made
+  from its repository and session ID, because Codex gives its vendor that name.
+
+### Permissions
+
+`permissions` says what a harness that uses a person's own sign-in may do with
+that account beyond the model. Each permission is `allow` or `deny`:
+
+| Permission | Omitted | What it allows |
+| --- | --- | --- |
+| `account` | `allow` | The agent can read the person's files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, other sessions, or anything that sends or changes something. |
+
+To limit the agent to the model, its sign-in and remote control, set:
+
+```json
+"permissions": {"account": "deny"}
+```
+
+- The executor refuses a name or a value that it doesn't know.
+- Restart the executor to apply the change. Sessions that already run keep the
+  setting they started with; stop and resume them to change it.
+- Signing out is part of the sign-in, so `deny` doesn't block it.
+- It has no effect on a harness whose key or token the gateway holds.
 
 ### Retention
 
@@ -551,6 +613,17 @@ there. An executor before 0.4.0 doesn't say how large a session is, so `pull`
 from one with a higher limit than this machine's is refused whatever the size.
 `move --local` stops a larger session with its work kept on this machine. Raise
 `local.maxCheckpointBytes`, then pull or resume it.
+
+A session moved to an executor before 0.4.0 runs there without remote control.
+It can have it again once it moves on.
+
+Such an executor also can't continue a Codex conversation that began without the
+executor's `instructions`: one started from an app, or under instructions that
+have changed since. The move stops the session first, because only then can its
+conversation be read. It is then refused and the session stays on this machine,
+stopped with its work kept: `its conversation was started from an app or under
+other instructions, and the cluster's executor is older than 0.4.0, which can't
+continue it`. Resume it there, or update the executor and move it again.
 
 ## The CLI's ServiceAccount
 

@@ -92,15 +92,12 @@ guard.
    interface (`internal/harness/conversation_state.go`): `Kind`, `Thread`
    (the harness conversation ID), `CompletedTurn`, `Size`,
    `Restore(home, workspace, maxBytes)`, `FinalText` and
-   `ValidateContinuity(instructionDigest, maxBytes)`. `CodexState`,
-   `ClaudeState` and `CopilotState` implement it. `ValidateContinuity` is
-   required, so a harness whose conversation holds no evidence of the
-   approved instructions says so in its own method: Claude Code's
-   transcript is no proof of them
-   ([ADR 0011](0011-native-session-compatibility-and-completion.md)), and
-   Copilot's state returns nil (see open questions).
-   `checkpoint.ValidateContinuity` then checks the digest's form for every
-   kind. `internal/checkpoint` keeps one JSON field per kind, so an
+   `ValidateContinuity(maxBytes)`. `CodexState`,
+   `ClaudeState` and `CopilotState` implement it. `ValidateContinuity` checks
+   what only that kind's continuation needs, and has nothing to check for
+   Claude Code and Copilot. Corrected 2026-12-20: it no longer takes the
+   approved instructions' digest, because every launch supplies them
+   ([ADR 0008](0008-selected-native-and-git-checkpoints.md)). `internal/checkpoint` keeps one JSON field per kind, so an
    artifact's bytes do not change: `setState` stores a state by its type,
    and `state` returns the artifact's one state, refusing none, two, or one
    whose `Kind` is not the artifact's harness. `CaptureStopped`, `Inspect`,

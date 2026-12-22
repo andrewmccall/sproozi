@@ -92,13 +92,10 @@ func (s CopilotState) Restore(home, _ string, maxBytes int64) error {
 	return RestoreCopilotState(home, s, maxBytes)
 }
 
-// ValidateContinuity compares no evidence: the supervisor writes
-// copilot-instructions.md afresh at each launch. Copilot adds that file to
-// its system prompt (ADR 0048), and its journal records the first turn's
-// system.message; whether the instructions appear there has not been
-// checked, and nothing reads them. checkpoint.ValidateContinuity checks the
-// digest's form.
-func (s CopilotState) ValidateContinuity(string, int64) error { return nil }
+// ValidateContinuity has nothing more to check: the supervisor writes
+// copilot-instructions.md afresh at each launch, and Copilot adds that file to
+// its system prompt (ADR 0048).
+func (s CopilotState) ValidateContinuity(int64) error { return nil }
 
 // FinalText is the answer of the last completed turn: the main agent's
 // message that requested no tools. A turn that failed gave none.

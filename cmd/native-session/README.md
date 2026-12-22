@@ -35,9 +35,12 @@ from portable state; Codex receives `CODEX_HOME` and Claude receives
 `CLAUDE_CONFIG_DIR` pointing to its selected native home.
 The runtime restores the workspace/native pair while inert and generates fresh
 native configuration before activation. The command passes the approved
-instructions explicitly to the selected client. Codex resume retains its original
-developer instruction block, which destination admission checks against the
-approved digest. Claude receives the same approved instructions through fresh
+instructions explicitly to the selected client. Codex keeps the instructions that
+a conversation started with, so for a resumed conversation that lacks the
+approved ones, and for every launch for remote control, the supervisor also writes
+them to `/tmp/sproozi-native/codex-requirements.toml`. The image links
+`/etc/codex/requirements.toml` to it, and Codex adds the text to every
+conversation. Claude receives the same approved instructions through fresh
 `--append-system-prompt`; its transcript cannot prove which instructions were
 approved. Neither native history nor this command selects placement authority.
 
@@ -49,7 +52,7 @@ rejected. Normalized top-level `developer_instructions` and
 `check_for_update_on_startup` remain reserved even when quoted or escaped.
 Sproozi validates this restricted key boundary; the selected client interprets the
 administrator-selected TOML values.
-Claude rejects these options and receives fixed foreground Bash tools, the
+Claude rejects these options and receives a fixed list of foreground tools, the
 launch's MCP connections under `--strict-mcp-config`, explicit fresh completion
 hooks and `bypassPermissions`. User and
 project settings sources are excluded. Fresh onboarding/preferences and hook
@@ -125,16 +128,15 @@ The caller implements authenticated transport, terminal probe handling and
 backpressure. A stalled attachment cannot block PTY output draining.
 
 `quiesce` blocks new input immediately. For Codex, it polls the selected native
-journal for a final turn that ended, matching initial approved instructions and
+journal for a final turn that ended and
 resolved function/custom-tool and native exec/MCP/patch activity. Partial rows,
-unknown tool calls, unresolved calls, incompatible metadata or instruction
-mismatch fail closed. `task_complete`, with or without an `error`, and a
+unknown tool calls, unresolved calls or incompatible metadata fail closed. `task_complete`, with or without an `error`, and a
 `turn_aborted` that names the turn end it; a task's turn must have completed.
 The journal and the terminal input must then have been quiet for three seconds,
 because Codex starts a queued prompt just after a turn ends. The first new session requires exactly one native journal.
-For Claude, it requires a matching native `Stop`, no pending foreground Bash,
-MCP (`mcp__<server>__<tool>`) or `Skill` calls (a `Skill` call loads a profile
-skill or `sproozi:sproozi-access`), and a settled selected primary transcript.
+For Claude, it requires a matching native `Stop`, no pending call of
+a built-in tool (`harness.ClaudeTools`) or MCP tool (`mcp__<server>__<tool>`),
+and a settled selected primary transcript.
 `PostToolUse` or, for a failed call, `PostToolUseFailure` ends a call; an
 interrupted call stays pending. A task launch passes its task as the one
 positional prompt and counts only a `Stop` after the `UserPromptSubmit` whose
@@ -154,8 +156,8 @@ unreadable or ambiguous record ends nothing, and a task needs its `Stop`. The
 parser checks the exact UUID, primary
 chain and supported tool pairs. The observed bounded recovered 429 record clears
 the previous assistant leaf and needs a later successful assistant response.
-Other native error shapes, subagents, compaction and background/parallel work are
-unsupported. A displayed answer or provider response alone does not satisfy the
+A hook that names a subagent is ignored: the call that started the subagent
+holds the turn. Other native error shapes and background work are unsupported. A displayed answer or provider response alone does not satisfy the
 gate.
 For Copilot, the journal's `assistant.turn_end` after an answer without tool
 requests completes the turn, and a `session.error` or `abort` after it ends one

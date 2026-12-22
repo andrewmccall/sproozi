@@ -192,7 +192,8 @@ Where a harness's own sign-in lives, outside every session: a Docker volume on
 your machine, or a PersistentVolumeClaim on Kubernetes. Each
 [named login](#named-login) has one, and on Kubernetes each namespace has its
 own. The supervisor keeps it and the harness's login file the same while the
-harness runs, so every session of the login shares it. It never enters a checkpoint. See
+harness runs, so every session of the login shares it. For Claude Code it also
+holds a short record of the signed-in account. It never enters a checkpoint. See
 [how credentials reach an agent](docs/explanations/credentials.md).
 
 ### Named login
@@ -662,9 +663,23 @@ this machine. Also seen as: remote.
 ### Remote
 
 Controlling a session from a phone or a browser, as agent vendors use the word.
-It doesn't say where the session runs; that is [cluster](#cluster). Sproozi has
-no such control of its own yet
+It doesn't say where the session runs; that is [cluster](#cluster)
 ([ADR 0097](docs/adr/0097-cluster-says-where-remote-says-who-controls.md)).
+
+### Remote control
+
+A harness's own connection to its vendor, through which a person follows and
+prompts a running session from the vendor's phone or web app. The person
+switches it on for one session with `sproozi remote` or `--remote`, and the
+gateway then serves the harness's requests for it, for that visit only. Codex
+also needs a [pairing code](#pairing-code) once for each phone
+([ADR 0098](docs/adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)).
+
+### Pairing code
+
+A short-lived code from a harness's vendor that lets one phone control a
+login's sessions. `sproozi remote` and `--remote` make and print a new one for
+Codex. It is a secret until it expires, and Sproozi doesn't store it.
 
 ### Visit
 

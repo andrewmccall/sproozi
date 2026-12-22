@@ -50,7 +50,7 @@ func TestSubmittedTaskNeedsItsOwnCompletedNativeTurn(t *testing.T) {
 		{"old prompt followed by unrelated completed turn", old + startNext + finishNext, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := observeTaskTurn(writeJournal(t, tc.data), selected, digest(), 8192, task)
+			_, _, err := observeTaskTurn(writeJournal(t, tc.data), selected, 8192, task)
 			if (err == nil) != tc.accept {
 				t.Fatalf("accept=%v error=%v", tc.accept, err)
 			}
@@ -121,7 +121,7 @@ func claudeTaskServer(task string) (*server, func(event, prompt string) response
 	path, _ := harness.ClaudeProjectPath(workspace, id)
 	inactive := false
 	return s, func(event, prompt string) response {
-		h := &claudeHook{SessionID: id, TranscriptPath: claudeHome + "/" + path, Cwd: workspace,
+		h := &claudeHook{SessionID: id, TranscriptPath: claudeHome + "/" + path,
 			Event: event, Prompt: prompt}
 		if event == claudeStop {
 			h.StopActive = &inactive

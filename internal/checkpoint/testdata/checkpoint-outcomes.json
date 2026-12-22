@@ -20,26 +20,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -97,26 +81,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -174,26 +142,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -251,26 +203,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -328,26 +264,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -405,26 +325,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "codex": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "copilot": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "not-registered": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              }
+              "claude-code": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "codex": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "copilot": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "not-registered": "checkpoint: invalid artifact: json: unknown field \"harness\""
             },
             "finalText": {
               "error": "checkpoint: invalid artifact: json: unknown field \"harness\"",
@@ -482,26 +386,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "codex": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "copilot": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              }
+              "claude-code": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "codex": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "copilot": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "not-registered": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
             },
             "finalText": {
               "error": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
@@ -560,26 +448,10 @@
         },
         "read": {
           "continuity": {
-            "claude-code": {
-              "malformed": "checkpoint: invalid trusted instruction digest",
-              "right": "",
-              "wrong": ""
-            },
-            "codex": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "copilot": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "not-registered": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            }
+            "claude-code": "",
+            "codex": "checkpoint: native harness conflicts with trusted launch",
+            "copilot": "checkpoint: native harness conflicts with trusted launch",
+            "not-registered": "checkpoint: native harness conflicts with trusted launch"
           },
           "finalText": {
             "error": "",
@@ -663,26 +535,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -740,26 +596,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -817,26 +657,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -894,26 +718,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -971,26 +779,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -1048,26 +840,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "codex": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "copilot": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "not-registered": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              }
+              "claude-code": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "codex": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "copilot": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "not-registered": "checkpoint: invalid artifact: json: unknown field \"harness\""
             },
             "finalText": {
               "error": "checkpoint: invalid artifact: json: unknown field \"harness\"",
@@ -1125,26 +901,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "codex": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "copilot": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              }
+              "claude-code": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "codex": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "copilot": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "not-registered": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
             },
             "finalText": {
               "error": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
@@ -1203,26 +963,10 @@
         },
         "read": {
           "continuity": {
-            "claude-code": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "codex": {
-              "malformed": "native initial instructions do not match trusted launch",
-              "right": "native initial instructions do not match trusted launch",
-              "wrong": "native initial instructions do not match trusted launch"
-            },
-            "copilot": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "not-registered": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            }
+            "claude-code": "checkpoint: native harness conflicts with trusted launch",
+            "codex": "",
+            "copilot": "checkpoint: native harness conflicts with trusted launch",
+            "not-registered": "checkpoint: native harness conflicts with trusted launch"
           },
           "finalText": {
             "error": "",
@@ -1294,26 +1038,10 @@
         },
         "read": {
           "continuity": {
-            "claude-code": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "codex": {
-              "malformed": "native initial instructions do not match trusted launch",
-              "right": "native initial instructions do not match trusted launch",
-              "wrong": "native initial instructions do not match trusted launch"
-            },
-            "copilot": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "not-registered": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            }
+            "claude-code": "checkpoint: native harness conflicts with trusted launch",
+            "codex": "",
+            "copilot": "checkpoint: native harness conflicts with trusted launch",
+            "not-registered": "checkpoint: native harness conflicts with trusted launch"
           },
           "finalText": {
             "error": "",
@@ -1399,26 +1127,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -1476,26 +1188,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -1553,26 +1249,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -1630,26 +1310,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -1707,26 +1371,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -1784,26 +1432,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "codex": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "copilot": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "not-registered": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              }
+              "claude-code": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "codex": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "copilot": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "not-registered": "checkpoint: invalid artifact: json: unknown field \"harness\""
             },
             "finalText": {
               "error": "checkpoint: invalid artifact: json: unknown field \"harness\"",
@@ -1861,26 +1493,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "codex": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "copilot": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              }
+              "claude-code": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "codex": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "copilot": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "not-registered": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
             },
             "finalText": {
               "error": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
@@ -1939,26 +1555,10 @@
         },
         "read": {
           "continuity": {
-            "claude-code": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "codex": {
-              "malformed": "native initial instructions do not match trusted launch",
-              "right": "",
-              "wrong": "native initial instructions do not match trusted launch"
-            },
-            "copilot": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "not-registered": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            }
+            "claude-code": "checkpoint: native harness conflicts with trusted launch",
+            "codex": "",
+            "copilot": "checkpoint: native harness conflicts with trusted launch",
+            "not-registered": "checkpoint: native harness conflicts with trusted launch"
           },
           "finalText": {
             "error": "",
@@ -2030,26 +1630,10 @@
         },
         "read": {
           "continuity": {
-            "claude-code": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "codex": {
-              "malformed": "native initial instructions do not match trusted launch",
-              "right": "",
-              "wrong": "native initial instructions do not match trusted launch"
-            },
-            "copilot": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "not-registered": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            }
+            "claude-code": "checkpoint: native harness conflicts with trusted launch",
+            "codex": "",
+            "copilot": "checkpoint: native harness conflicts with trusted launch",
+            "not-registered": "checkpoint: native harness conflicts with trusted launch"
           },
           "finalText": {
             "error": "",
@@ -2135,26 +1719,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -2212,26 +1780,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -2289,26 +1841,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -2366,26 +1902,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -2443,26 +1963,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "codex": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "copilot": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: inconsistent native harness state",
-                "right": "checkpoint: inconsistent native harness state",
-                "wrong": "checkpoint: inconsistent native harness state"
-              }
+              "claude-code": "checkpoint: inconsistent native harness state",
+              "codex": "checkpoint: inconsistent native harness state",
+              "copilot": "checkpoint: inconsistent native harness state",
+              "not-registered": "checkpoint: inconsistent native harness state"
             },
             "finalText": {
               "error": "checkpoint: inconsistent native harness state",
@@ -2520,26 +2024,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "codex": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "copilot": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              },
-              "not-registered": {
-                "malformed": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "right": "checkpoint: invalid artifact: json: unknown field \"harness\"",
-                "wrong": "checkpoint: invalid artifact: json: unknown field \"harness\""
-              }
+              "claude-code": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "codex": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "copilot": "checkpoint: invalid artifact: json: unknown field \"harness\"",
+              "not-registered": "checkpoint: invalid artifact: json: unknown field \"harness\""
             },
             "finalText": {
               "error": "checkpoint: invalid artifact: json: unknown field \"harness\"",
@@ -2597,26 +2085,10 @@
           },
           "read": {
             "continuity": {
-              "claude-code": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "codex": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "copilot": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              },
-              "not-registered": {
-                "malformed": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "right": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
-                "wrong": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
-              }
+              "claude-code": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "codex": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "copilot": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
+              "not-registered": "checkpoint: invalid artifact: checkpoint: unsupported artifact version"
             },
             "finalText": {
               "error": "checkpoint: invalid artifact: checkpoint: unsupported artifact version",
@@ -2675,26 +2147,10 @@
         },
         "read": {
           "continuity": {
-            "claude-code": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "codex": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            },
-            "copilot": {
-              "malformed": "checkpoint: invalid trusted instruction digest",
-              "right": "",
-              "wrong": ""
-            },
-            "not-registered": {
-              "malformed": "checkpoint: native harness conflicts with trusted launch",
-              "right": "checkpoint: native harness conflicts with trusted launch",
-              "wrong": "checkpoint: native harness conflicts with trusted launch"
-            }
+            "claude-code": "checkpoint: native harness conflicts with trusted launch",
+            "codex": "checkpoint: native harness conflicts with trusted launch",
+            "copilot": "",
+            "not-registered": "checkpoint: native harness conflicts with trusted launch"
           },
           "finalText": {
             "error": "",

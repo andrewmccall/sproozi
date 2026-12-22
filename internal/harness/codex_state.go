@@ -497,10 +497,9 @@ func (s CodexState) Restore(home, _ string, maxBytes int64) error {
 	return RestoreCodexState(home, s, maxBytes)
 }
 
-// ValidateContinuity is ValidateCodexContinuity: Codex keeps the approved
-// instructions it started with in its rollout.
-func (s CodexState) ValidateContinuity(instructionDigest string, maxBytes int64) error {
-	return ValidateCodexContinuity(s, instructionDigest, maxBytes)
+// ValidateContinuity is ValidateCodexContinuity.
+func (s CodexState) ValidateContinuity(maxBytes int64) error {
+	return ValidateCodexContinuity(s, maxBytes)
 }
 
 // codexEvent is the rollout row type of Codex's events, and the others are the

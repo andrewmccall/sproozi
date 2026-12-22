@@ -11,6 +11,7 @@ import (
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/deadline"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
 	"github.com/andrewmccall/sproozi/internal/session"
 	corev1 "k8s.io/api/core/v1"
@@ -156,4 +157,30 @@ func RequireActive(ctx context.Context, kube client.Client, run *api.AgentRun, r
 		return fmt.Errorf("session native container is not running")
 	}
 	return nil
+}
+
+// Remote reports whether the run's active registration can have remote
+// control, and whether it is switched on (ADR 0098). It fails closed.
+func Remote(ctx context.Context, kube client.Client, namespace, runName, runUID string) (offered, on bool) {
+	record, active := activeRun(ctx, kube, namespace, runName, runUID)
+	offered = active && record.RemoteName != ""
+	return offered, offered && record.Remote
+}
+
+// Permitted reports whether the run's active registration has permission. It
+// fails closed.
+func Permitted(ctx context.Context, kube client.Client, namespace, runName, runUID string, permission harness.Permission) bool {
+	record, active := activeRun(ctx, kube, namespace, runName, runUID)
+	return active && slices.Contains(record.Permissions, permission)
+}
+
+// activeRun reads the run's registration, if that is active.
+func activeRun(ctx context.Context, kube client.Client, namespace, runName, runUID string) (Record, bool) {
+	var cm corev1.ConfigMap
+	if err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: NameForRun(runName)}, &cm); err != nil {
+		return Record{}, false
+	}
+	record, err := read(&cm)
+	return record, err == nil && record.Phase == Active && record.IntendedRunName == runName &&
+		record.RunUID == runUID && !deadline.At(record.OriginalDeadline).Passed(time.Now())
 }

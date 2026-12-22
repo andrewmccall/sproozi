@@ -313,6 +313,9 @@ func TestStopWaitingForTurnStaysStopping(t *testing.T) {
 	if r, err = c.Inspect(start.Source.ExecutionID); err != nil || r.Phase != PhaseStopping {
 		t.Fatalf("retained pending stop: %+v %v", r.Phase, err)
 	}
+	if waiting := c.Waiting(r.ID); waiting != "the current turn" {
+		t.Fatalf("the stop waits for %q", waiting)
+	}
 	// Another stop request, with its own operation, continues the same stop.
 	if _, err = c.Finalize(t.Context(), start.Source.ExecutionID, uuid.NewString()); !errors.Is(err, harness.ErrNativeTurnPending) {
 		t.Fatalf("second stop did not continue the pending one: %v", err)
@@ -320,6 +323,9 @@ func TestStopWaitingForTurnStaysStopping(t *testing.T) {
 	local.pendingTurn = false
 	if r, err = c.Finalize(t.Context(), start.Source.ExecutionID, uuid.NewString()); err != nil || r.Phase != PhaseIdle {
 		t.Fatalf("repeated stop: %+v %v", r.Phase, err)
+	}
+	if waiting := c.Waiting(r.ID); waiting != "" {
+		t.Fatalf("the finished stop waits for %q", waiting)
 	}
 	if r.Operations[len(r.Operations)-1].ID != op {
 		t.Fatal("repeated stop added an operation instead of finishing the pending one")
@@ -542,7 +548,7 @@ func (p *fakePlacement) Stop(_ context.Context, l Launch, i Incarnation) (Stoppe
 		return Stopped{}, errors.New("unreachable placement")
 	}
 	if p.pendingTurn {
-		return Stopped{}, fmt.Errorf("%w for the current turn", harness.ErrNativeTurnPending)
+		return Stopped{}, fmt.Errorf("fixture: %w", &harness.NativeTurnPending{Waiting: "the current turn"})
 	}
 	o, ok := p.records[l.AllocationID]
 	if !ok || o.Incarnation != i || !SameLaunch(o.Launch, l) {
@@ -633,7 +639,7 @@ func buildArtifact(t *testing.T, thread string) ([]byte, string) {
 		t.Fatal(err)
 	}
 	run("add", ".")
-	run("commit", "--quiet", "-m", "Fixture")
+	run("-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Fixture")
 	state := harness.CodexState{ThreadID: thread, Path: "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + thread + ".jsonl", Rollout: []byte(`{"type":"session_meta","payload":{"id":"` + thread + `","cli_version":"0.161.0","cwd":"/workspace"}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture-turn"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture-turn"}}

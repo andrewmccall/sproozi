@@ -228,13 +228,12 @@ func outcome(t *testing.T, kind outcomeKind, clock outcomeClock, state *stored, 
 	ref := Reference{Name: name, UID: "seeded-record", Epoch: reg.Epoch}
 	seeded := ""
 	if state != nil {
-		document, err := encode(*state)
-		if err != nil {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: fixtureNamespace, UID: types.UID(ref.UID),
+			Labels: map[string]string{registryLabel: enabledValue}}}
+		if _, err := write(cm, *state); err != nil {
 			t.Fatal(err)
 		}
-		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: fixtureNamespace, UID: types.UID(ref.UID),
-			Labels: map[string]string{registryLabel: enabledValue}}, Data: map[string]string{dataKey: document}}
-		if err = kube.Create(ctx, cm); err != nil {
+		if err := kube.Create(ctx, cm); err != nil {
 			t.Fatal(err)
 		}
 		seeded = cm.ResourceVersion

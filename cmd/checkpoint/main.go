@@ -147,7 +147,8 @@ func parseCommand(operation string, args []string) (command, error) {
 	home := flags.String("home", "", "source Codex home after writer fencing")
 	repository := flags.String("workspace", "", "source Git workspace after writer fencing")
 	thread := flags.String("thread", "", "exact native UUID")
-	instructions := flags.String("instruction-digest", "", "trusted approved instruction digest for managed admission")
+	// A placement still names the digest to prepare, for a helper that compares it.
+	instructions := flags.String("instruction-digest", "", "approved instruction digest; accepted and not compared")
 	target := flags.String("destination", "", "absent inert destination directory")
 	unended := flags.String("unended-turn", "", "final turn that may lack its end: an ID, or * for any")
 	limit := flags.Int64("max-bytes", 64<<20, "maximum encoded checkpoint bytes")
@@ -173,14 +174,14 @@ func (c command) read(input io.Reader) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(input, c.limit+1))
 }
 func (c command) prepare(ctx context.Context, input io.Reader, output io.Writer) error {
-	if !c.fixedDestination() || c.instructions == "" || c.kind.Validate() != nil {
-		return fmt.Errorf("prepare requires only limits and independently trusted instruction digest")
+	if !c.fixedDestination() || c.kind.Validate() != nil {
+		return fmt.Errorf("prepare requires only a harness and limits")
 	}
 	data, err := c.read(input)
 	if err != nil {
 		return err
 	}
-	if err = checkpoint.ValidateContinuity(data, c.kind, c.instructions, c.limit); err != nil {
+	if err = checkpoint.ValidateContinuity(data, c.kind, c.limit); err != nil {
 		return err
 	}
 	return prepare(ctx, data, c.limit, output)
@@ -207,10 +208,8 @@ func (c command) capture(ctx context.Context, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if c.instructions != "" {
-		if err = checkpoint.ValidateContinuity(data, c.kind, c.instructions, c.limit); err != nil {
-			return checkpoint.RefuseState(err)
-		}
+	if err = checkpoint.ValidateContinuity(data, c.kind, c.limit); err != nil {
+		return checkpoint.RefuseState(err)
 	}
 	_, err = io.Copy(output, bytes.NewReader(data))
 	return err
@@ -239,7 +238,7 @@ func (c command) check(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	fit, err := checkpoint.Check(ctx, checkpoint.Selection{Harness: c.kind, Home: c.home, Workspace: c.repository,
-		Thread: c.thread, Unended: c.unended, IncludeIgnored: c.ignored, InstructionDigest: c.instructions,
+		Thread: c.thread, Unended: c.unended, IncludeIgnored: c.ignored,
 		Scratch: scratch}, c.limit, c.most)
 	if err != nil {
 		return err

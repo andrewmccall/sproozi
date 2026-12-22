@@ -86,6 +86,8 @@ func TestClaudeKeepsAConversationHoweverItsLastTurnEnded(t *testing.T) {
 		// of its own.
 		"remote-control-first":      {last: claudeAssistant, completed: true, text: "LAB_REPLY_OK"},
 		"remote-control-after-turn": {last: claudeAssistant, completed: true, text: "LAB_REPLY_OK"},
+		// /reload-skills before it, whose rows look like a person's prompt.
+		"commands-looked-up-again": {last: claudeAssistant, completed: true, text: "STOCK_ANSWER"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := claudeEndedFixture(t, name)

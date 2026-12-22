@@ -175,6 +175,9 @@ type ManagedSpec struct {
 	SaveBy      string
 	GatewayIPv4 string
 	GatewayPort uint16
+	// Hostname, when set, names the network anchor, whose host name the agent
+	// shares.
+	Hostname string
 }
 
 // deadlineFlag passes a container its execution deadline, or "none".
@@ -230,6 +233,9 @@ func (e *Engine) EnsureManaged(ctx context.Context, s ManagedSpec) (Instance, er
 			"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16777216,uid=1000,gid=1000,mode=700"}
 		if s.Role == roleAnchor {
 			args = append(args, "--user", "0:0", "--cap-add", "NET_ADMIN")
+			if s.Hostname != "" {
+				args = append(args, "--hostname", s.Hostname)
+			}
 		} else {
 			args = append(args, "--user", nativeUser)
 		}
@@ -327,7 +333,8 @@ func (e *Engine) VerifyManaged(ctx context.Context, i Instance, s ManagedSpec) e
 }
 func (e *Engine) NativeOperation(ctx context.Context, i Instance, op harness.NativeOp, input []byte) ([]byte, error) {
 	switch op {
-	case harness.NativeActivate, harness.NativeStatus, harness.NativeQuiesce, harness.NativeGate:
+	case harness.NativeActivate, harness.NativeStatus, harness.NativeQuiesce, harness.NativeGate,
+		harness.NativeRemoteOn, harness.NativeRemoteOff:
 		if len(input) != 0 {
 			return nil, errors.New("unexpected native operation input")
 		}
@@ -350,8 +357,8 @@ func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, kind harness
 
 // CheckCheckpoint says whether a capture with those limits could save the
 // visit as it is now; most is the highest limit a person can set.
-func (e *Engine) CheckCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, instructionDigest string, maxBytes, most int64) (checkpoint.Fit, error) {
-	data, err := e.captureCommand(ctx, i, []string{"check-stopped", "--instruction-digest", instructionDigest, "--most-bytes",
+func (e *Engine) CheckCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, maxBytes, most int64) (checkpoint.Fit, error) {
+	data, err := e.captureCommand(ctx, i, []string{"check-stopped", "--most-bytes",
 		strconv.FormatInt(most, 10)}, kind, thread, unended, includeIgnored, maxBytes, 1<<10)
 	if err != nil {
 		return "", err
