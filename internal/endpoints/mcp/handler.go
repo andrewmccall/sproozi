@@ -257,14 +257,14 @@ func (h *Handler) prepare(ctx context.Context, remote *sdk.ClientSession,
 			}
 			server.AddTool(&sdk.Tool{Name: name, Description: description, InputSchema: schema},
 				func(callCtx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-					if !call.begin() {
+					workCtx, cancel := context.WithCancel(ctx)
+					defer cancel()
+					if !call.begin(workCtx) {
 						return nil, fmt.Errorf("MCP request has ended")
 					}
 					defer call.end()
-					workCtx, cancel := context.WithCancel(ctx)
 					stop := context.AfterFunc(callCtx, cancel)
 					defer stop()
-					defer cancel()
 					callEvent := event
 					callEvent.Operation, callEvent.Resource = toolsCallOperation, name
 					defer func() {
@@ -424,7 +424,8 @@ func (t credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	if t.registration.token != "" {
 		r.Header.Set("Authorization", "Bearer "+t.registration.token)
 	}
-	if isCancelNotice(r) {
+	method := messageMethod(r)
+	if method == cancelledMethod {
 		defer t.call.cancelNoticeSent()
 	}
 	response, err := t.base.RoundTrip(r)
@@ -432,6 +433,10 @@ func (t credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 		return nil, fmt.Errorf("MCP upstream transport failed")
 	}
 	response.Body = boundedio.NewReader(response.Body, maxResponseBytes)
+	if method == toolsCallMethod && response.StatusCode/100 == 2 {
+		// The SDK reads any other response before it can send the notice.
+		response.Body = callBody{ReadCloser: response.Body, call: t.call}
+	}
 	return response, nil
 }
 

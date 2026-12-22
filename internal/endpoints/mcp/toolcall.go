@@ -1,7 +1,9 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -19,6 +21,7 @@ const cancelNoticeTimeout = 5 * time.Second
 type toolCall struct {
 	mu                sync.Mutex
 	started, finished bool
+	cancelled         <-chan struct{}
 	ended             chan struct{}
 
 	noticeOnce sync.Once
@@ -29,15 +32,15 @@ func newToolCall() *toolCall {
 	return &toolCall{ended: make(chan struct{}), noticeSent: make(chan struct{})}
 }
 
-// begin claims the call. It reports false when the request has already
-// finished or made its call; otherwise the caller must call end.
-func (c *toolCall) begin() bool {
+// begin claims the call, which ctx cancels. It reports false when the request
+// has already finished or made its call; otherwise the caller must call end.
+func (c *toolCall) begin(ctx context.Context) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.started || c.finished {
 		return false
 	}
-	c.started = true
+	c.started, c.cancelled = true, ctx.Done()
 	return true
 }
 
@@ -71,19 +74,45 @@ func (c *toolCall) cancelNoticeSent() {
 	c.noticeOnce.Do(func() { close(c.noticeSent) })
 }
 
-// isCancelNotice reports whether r carries a cancellation notice. It reads a
-// copy of the body, which the SDK always sends from memory.
-func isCancelNotice(r *http.Request) bool {
+// callBody is the body of an accepted tools/call response. Cancelling the call
+// also ends its response: the read fails, or the upstream server answers the
+// closed connection with an empty body. For a JSON response the SDK treats
+// either as a broken session and then sends no cancellation notice, so a
+// cancelled call's response does not end until the call has, which is after
+// its notice.
+type callBody struct {
+	io.ReadCloser
+	call *toolCall
+}
+
+func (b callBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		select {
+		case <-b.call.cancelled:
+			<-b.call.ended
+		default:
+		}
+	}
+	return n, err
+}
+
+// messageMethod returns the JSON-RPC method r carries, or "" if it carries
+// none. It reads a copy of the body, which the SDK always sends from memory.
+func messageMethod(r *http.Request) string {
 	if r.Method != http.MethodPost || r.GetBody == nil {
-		return false
+		return ""
 	}
 	body, err := r.GetBody()
 	if err != nil {
-		return false
+		return ""
 	}
 	defer func() { _ = body.Close() }()
 	var message struct {
 		Method string `json:"method"`
 	}
-	return json.NewDecoder(body).Decode(&message) == nil && message.Method == cancelledMethod
+	if json.NewDecoder(body).Decode(&message) != nil {
+		return ""
+	}
+	return message.Method
 }

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -346,14 +347,10 @@ func TestNamedMCPOutcomesAreRecorded(t *testing.T) {
 		routes.ServeHTTP(response, req.WithContext(gateway.WithIdentity(req.Context(), grant(tc.change))))
 		lines = append(lines, outcomeLine(t, tc.name, response, before+" -> "+ledgerReading(tracker, ledgerKey), events.taken()))
 	}
-	lines = append(lines, abandonedToolCall(t), abandonedDuringConnection(t))
+	lines = append(lines, abandonedToolCall(t, false), abandonedDuringConnection(t))
 	compareRecorded(t, filepath.Join("testdata", "outcomes.txt"), lines)
 }
 
-// abandonedToolCall records a tool call the workload leaves while the
-// upstream tool runs. It waits for the tool to see the cancellation and for
-// every record the call writes, which are sorted, since the handler's own and
-// any the dispatcher writes for it may land in either order.
 // abandonedDuringConnection records a tool call the workload leaves while
 // the gateway is still connecting to the upstream server: the upstream
 // answers its initialize only after the workload has gone, so the order is
@@ -406,7 +403,20 @@ func abandonedDuringConnection(t *testing.T) string {
 	return outcomeLine(t, "tools/call the workload abandons while the gateway connects", response, "-", events.taken())
 }
 
-func abandonedToolCall(t *testing.T) string {
+// TestToolCallAbandonedAsItIsAnsweredIsCancelledUpstream covers a workload
+// that leaves as its tool call is answered. An upstream server that sees the
+// gateway close the connection can answer with an empty body while its tool
+// keeps running; the cancellation notice must still reach it.
+func TestToolCallAbandonedAsItIsAnsweredIsCancelledUpstream(t *testing.T) {
+	abandonedToolCall(t, true)
+}
+
+// abandonedToolCall records a tool call the workload leaves while the
+// upstream tool runs or, with answered, as the gateway reads an empty answer
+// to it. It waits for the tool to see the cancellation and for every record
+// the call writes, which are sorted, since the handler's own and any the
+// dispatcher writes for it may land in either order.
+func abandonedToolCall(t *testing.T, answered bool) string {
 	t.Helper()
 	const name, tool = "slowdocs", "slow"
 	const capability = api.CapabilityKind("mcp." + name)
@@ -454,12 +464,20 @@ func abandonedToolCall(t *testing.T) string {
 		strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"`+tool+`","arguments":{}}}`)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	leave := func() {
+		<-started
+		sent.note("the workload left")
+		cancel()
+	}
+	if answered {
+		sent.answering = leave
+	}
 	response := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() { routes.ServeHTTP(response, req); close(done) }()
-	<-started
-	sent.note("the workload left")
-	cancel()
+	if !answered {
+		leave()
+	}
 	select {
 	case <-stopped:
 	case <-time.After(30 * time.Second):
@@ -468,6 +486,9 @@ func abandonedToolCall(t *testing.T) string {
 		t.Fatalf("the abandoned tool was never cancelled; the gateway sent:\n%s", sent)
 	}
 	<-done
+	if sent.endedEarly.Load() {
+		t.Errorf("the abandoned call's answer ended before its cancellation was sent, which can lose it; the gateway sent:\n%s", sent)
+	}
 	var recorded []audit.Event
 	testutil.Eventually(10*time.Second, func() bool {
 		recorded = append(recorded, events.taken()...)
@@ -486,6 +507,26 @@ type sentRequests struct {
 	start time.Time
 	mu    sync.Mutex
 	lines []string
+
+	// answering, when set, runs as the gateway reads the answer to a tool
+	// call, which is then empty although the tool still runs.
+	answering func()
+	// notified reports that a cancellation was sent, and endedEarly that the
+	// empty answer was read to its end before one was.
+	notified, endedEarly atomic.Bool
+}
+
+// emptyAnswer is the body of an empty answer to a tool call.
+type emptyAnswer struct{ sent *sentRequests }
+
+func (a emptyAnswer) Read([]byte) (int, error) {
+	a.sent.answering()
+	return 0, io.EOF
+}
+
+func (a emptyAnswer) Close() error {
+	a.sent.endedEarly.Store(!a.sent.notified.Load())
+	return nil
 }
 
 func (s *sentRequests) note(line string) {
@@ -502,16 +543,30 @@ func (s *sentRequests) String() string {
 
 func (s *sentRequests) RoundTrip(r *http.Request) (*http.Response, error) {
 	request := r.Method
+	var message struct {
+		Method string `json:"method"`
+	}
 	if r.GetBody != nil {
-		var message struct {
-			Method string `json:"method"`
-		}
 		if body, err := r.GetBody(); err == nil {
 			_ = json.NewDecoder(body).Decode(&message)
 			request += " " + message.Method
 		}
 	}
 	s.note(request + " started")
+	if message.Method == "notifications/cancelled" {
+		s.notified.Store(true)
+	}
+	if message.Method == "tools/call" && s.answering != nil {
+		// The upstream server holds this request until its tool ends.
+		go func() {
+			if response, err := s.base.RoundTrip(r); err == nil {
+				_ = response.Body.Close()
+			}
+		}()
+		s.note(request + " answered with an empty body")
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: emptyAnswer{sent: s}, Request: r}, nil
+	}
 	response, err := s.base.RoundTrip(r)
 	if err != nil {
 		s.note(request + " failed: " + err.Error())
