@@ -85,7 +85,7 @@ refuses mid-turn is untested.
    [`api/v1alpha1/agentruntime_types.go`](../../api/v1alpha1/agentruntime_types.go)
    and run `make manifests`.
 3. Run `go test ./internal/harness/ ./cmd/native-session/ ./internal/checkpoint/ ./cmd/sproozi/ ./internal/runtime/kubernetes/` while
-   you iterate; `make test` runs everything. The guard tests fail, naming the
+   you iterate; `make verify-fast` runs everything. The guard tests fail, naming the
    file to change, until the CRD enum, the registry, the rendered `sproozi`
    control connection, the declared loader, the example and the reference row
    agree. A harness whose client needs a bridge also runs through the bridge
@@ -454,7 +454,7 @@ which runs it on a terminal. Follow the steps in order; after each, the
 
 ## Gates
 
-Run `make lint-fix`, `make test`, `make verify-generated` and
+Run `make lint-fix`, `make verify-generated`, `make verify-fast` and
 `make verify-docs`, plus the verifiers above for the tier you added.
 `make verify-generated` regenerates code and manifests and fails if that
 changes your working tree, so it works before you commit; when it fails, the

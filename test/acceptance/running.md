@@ -20,12 +20,22 @@ The `Tests` workflow runs three parallel jobs. `race-1` runs
 `make verify-generated`, `make vet` and `make verify-race RACE_SHARD=1`;
 `race-2` runs `make verify-race RACE_SHARD=2`; and `checks` runs the remaining
 `Tests` rows in table order, taking only the Python checks from `verify-mcp`. The race run proves everything a plain run does,
-so CI does not run `make test`. `Lint` and `E2E` are separate workflows.
+so CI does not run `make test`, and neither does the Go gate in `AGENTS.md`:
+`make verify-generated` checks generation and `make verify-fast` runs every
+package once. `Lint` and `E2E` are separate workflows.
 `make help` prints the same summaries.
+
+On macOS, `/usr/bin/git` is a launcher that finds and starts the real Git on
+every call, and the Go tests call Git thousands of times. Put a real Git first
+on `PATH`, for example Homebrew's (`brew install git`; `/opt/homebrew/bin`
+comes before `/usr/bin`), so that `command -v git` does not print
+`/usr/bin/git`. On a 10-core Mac, `make verify-fast` took 256 s that way and
+641 s with the launcher, where `internal/runtime/kubernetes/placement` hit its
+10-minute limit.
 
 | Target | A pass proves | CI | Needs |
 | --- | --- | --- | --- |
-| `make test` | After regenerating code and manifests, every non-e2e Go test passes: unit, rendered manifests, envtest API validation, integration and offline acceptance helpers. | No; CI runs the same packages under race | Go; downloads envtest binaries |
+| `make test` | After regenerating code and manifests, every non-e2e Go test passes: unit, rendered manifests, envtest API validation, integration and offline acceptance helpers. Not a gate: `make verify-generated` and `make verify-fast` prove the same. | No; CI runs the same packages under race | Go; downloads envtest binaries |
 | `make verify-generated` | Regenerating code and manifests and running `go fmt` leaves the working tree unchanged, so generated files match their sources. Works before you commit; on failure the regenerated files are already in place to review. | Tests (`race-1`) | Go, Git |
 | `make verify-fast` | `go vet` is clean and every non-e2e package passes under the race detector with coverage, without regenerating sources. | Tests (`race-1` and `race-2`, as `vet` and `verify-race`) | Go; downloads envtest binaries |
 | `make verify-race` | The race-and-coverage half of `verify-fast`. `RACE_SHARD=1` runs `test/` and `internal/session`, `RACE_SHARD=2` every other package; the two shards together cover every non-e2e package. | Tests (`race-1`, `race-2`) | Go; downloads envtest binaries |
@@ -44,15 +54,16 @@ checks before cluster creation and cleanup after a setup failure, the demo kubec
 | `make verify-native-session` | Installed stock Codex resumes through production checkpoint capture and restore against a local provider. | No | Codex CLI |
 | `make verify-harness-process` | Installed Claude Code, OpenCode and Copilot (in bring-your-own-key mode and signed in to GitHub) complete model and tool loops through the inspected-TLS gateway with local providers, and call `sproozi` `diagnose` to explain a refused request. A separate authenticated probe verifies Copilot's registry-policy URL; the fixture individual account can skip registry discovery. No live organization policy is claimed. With `go run ./hack/verify/harness-process --harness copilot-github --login-store`, Copilot instead signs in from a `config.json` holding only the members its login store carries, with no token in its environment and no usable `gh`. | Copilot GitHub case, and its `--login-store` run, only, using the lockfile client | Claude Code, OpenCode, Copilot |
 | `make verify-mcp-kind` | Configured MCP providers work with stock Codex in an owned Kind cluster, including denials, budgets and revocation. Real model requests. | No | See [Configured MCP in Kind](#configured-mcp-in-kind) |
-| `make verify-local-onboarding` | On this computer's Docker engine, `init` provisions Codex and adds Claude Code and Copilot, `doctor` passes, one stock terminal turn per harness completes through `attach`, every stop binds its native UUID, each harness's profile instructions reach its provider, a renewed certificate reaches the running gateway, and a configured kubeconfig receives no calls. Every model request carries the gateway's key; with `SIGN_IN=1` Codex and Claude Code sign in themselves from fixture sign-ins seeded in their default login stores and every request carries those instead (Copilot's own sign-in is covered by `verify-harness-process`). Deterministic local providers. See [Local onboarding](#local-onboarding). | No | Docker with Buildx, Go, Python 3, OpenSSL |
+| `make verify-local-onboarding` | On this computer's Docker engine, `init` provisions Codex and adds Claude Code and Copilot, `doctor` passes, one stock terminal turn per harness completes through `attach`, every stop binds its native UUID, each harness's profile instructions reach its provider, a renewed certificate reaches the running gateway, and a configured kubeconfig receives no calls. Every model request carries the gateway's key; with `SIGN_IN=1` Codex and Claude Code sign in themselves from fixture sign-ins seeded in their default login stores and every request carries those instead (Copilot's own sign-in is covered by `verify-harness-process`). Deterministic local providers. See [Local onboarding](#local-onboarding). | No | Docker with Buildx, Go, Python 3 with PyYAML, OpenSSL |
 | `make verify-session-chats` | On this computer's Docker engine, a stock Codex, Claude Code and Copilot session keeps a first chat, another one, its fork and the first one again through two stops and resumes: the first opens, the client's own list shows the others, and each goes on with its own messages. Without a prompt, a merge stopped at a conflict, names that differ only in case and commits on another branch are saved; a plain `stop` names the merge first. With every container killed or removed, the session says what is lost and resumes from its last save. Deterministic local provider. See [Session chats](#session-chats). | No | Docker with Buildx, Go, Python 3, OpenSSL |
 | `make verify-session-deadline` | On this computer's Docker engine, stock Codex, Claude Code and Copilot sessions reach real deadlines through the CLI, service, gateway and containers. Others are quit with the client's own command while a tool runs, and keep their files and conversation too. Sessions that nobody prompted keep their files at a deadline, when quit and after `sproozi stop`. At a deadline, idle or in the middle of a turn, the agent stops, no model call follows, the session is `retained`, a cut turn is marked unfinished, and `resume` continues its files and conversation. The same when the first save fails, and with the service down at the deadline and back within 5 minutes; down for longer, the session says its work is lost and still resumes. Deterministic local provider. See [Session deadlines](#session-deadlines). | No | Docker with Buildx, Go, Python 3, OpenSSL |
 | `make verify-kubernetes-release` | In an owned Kind cluster with enforcing CNI, the rendered release assets install as documented; the provider-free first check passes with permitted, denied and blocked paths; renewal reaches the running gateway; a CA rotation passes through new immutable trust objects; and the certificate controller lacks other rights. See [Kubernetes release assets](#kubernetes-release-assets). | No | Docker with Buildx, Kind, kubectl, Python 3 |
+| `make verify-proofs` | Every proof in `PROOF_LANES` passes. By default two lanes run at once: `verify-local-onboarding` then `verify-session-deadline`, beside `test-e2e` then `verify-kubernetes-release`. See [Docker and Kind proofs side by side](#docker-and-kind-proofs-side-by-side). | No | What each proof needs |
 | `make verify-claude-remote-kind` | In an owned Kind cluster with enforcing CNI, the [Claude Code executor example](../../examples/portable-workflows/kubernetes/claude/kustomization.yaml) runs stock Claude Code through the public CLI and `sproozi-cli` context: a session from the approved repository and one from an uploaded `PATH` reach the prompt with no dialog; a turn, `stop` and `resume` keep one conversation in a retained Claude checkpoint; `/exit` before a turn, after one and in a resumed visit is retained without `unknown-stop`; a `--task` completes with Claude's final reply; and a turn calls `diagnose` and loads a profile skill. The first session's sandbox has a refreshable gateway token directory. With `SPROOZI_TOKEN_REFRESH=1`, only a session that takes a turn, through a tunnel admitted with a refreshed token, once every tunnel its sandbox's first gateway token could open has closed. A deterministic in-cluster Anthropic fixture; the runtime's sign-in claim holds a fixture sign-in. The `refresh` scenario passed on 2026-11-17; the other scenarios run in CI. See [Claude Code on the cluster](#claude-code-on-the-cluster). | E2E (`Claude Code on the cluster`, without `refresh`) | Docker with Buildx, Kind, kubectl, Go, Python 3 with PyYAML, OpenSSL |
 | `make verify-dns-stall` | Through Go's own resolver with the gateway Pod's `resolv.conf` (`ndots:5`, three search domains) and a loopback DNS fixture, two concurrent calls of the gateway's model client stall by exactly one resolver timeout per lost query: 5 s with Kubernetes' defaults, 1 s with the install's `timeout:1 attempts:3`. The suite also records that exhausted attempts fail with `no such host` after asking the bare name upstream, that a DNS slower than a second fails lookups with the install's options, that `use-vc` asks over TCP, and that the options change no name asked or answered while a lower `ndots` does. `TestDNSLostDatagramDoesNotStallModelDial` is skipped until the gateway bounds a lookup itself. It needs `-ldflags=-checklinkname=0` and fails on a toolchain other than go1.26. | No | Go 1.26 |
 | `make verify-live` | One real AgentRun on a provisioned cluster opens a scoped PR in `SPROOZI_DEMO_REPO`. Denial probes run inside its sandbox and fail closed, and a second Pod using the run's identity is refused by the gateway. | No | Provisioned cluster and credentials; creates a PR |
 | `make verify-public-tree` | No private local material is tracked. | No | Git |
-| `make verify-release` | Release inputs are pinned, then `lint-config`, `verify-deps`, `verify-generated`, `test`, `lint`, every `Tests` row, `test-e2e`, `verify-kubernetes-release`, `verify-local-onboarding`, `verify-live` and `verify-public-tree` pass and the release image builds. A missing prerequisite fails. No push. | No | Everything above; `RELEASE_BUILD=1`, `SPROOZI_DEMO_REPO` |
+| `make verify-release` | Release inputs are pinned, then `lint-config`, `verify-deps`, `verify-generated`, `lint`, every `Tests` row, `test-e2e`, `verify-kubernetes-release` and `verify-local-onboarding` (side by side, through `verify-proofs`), `verify-live` and `verify-public-tree` pass and the release image builds. A missing prerequisite fails. No push. | No | Everything above; `RELEASE_BUILD=1`, `SPROOZI_DEMO_REPO` |
 
 `make verify-release` does not run the installed-client targets or
 `verify-mcp-kind`; run those when changing client configuration or configured MCP.
@@ -237,6 +248,33 @@ Evidence and image provenance remain in
 inference. This tests native protocols, deployment and policy behavior; it does
 not measure model quality, real billing or external bot delivery. No provider
 credentials or existing bot configuration are loaded.
+
+## Docker and Kind proofs side by side
+
+`make verify-proofs` runs the lanes in `PROOF_LANES` at the same time. A lane
+is one or more make targets joined by `+`, run one after another; a lane stops
+at its first failure, and the others go on. Each target writes
+`.local/verification/proofs/<target>.log`, and the summary lists every target
+with its result and seconds. It fails if any target failed or was skipped.
+It fetches the pinned Calico manifest for `test-e2e` unless
+`SPROOZI_CNI_MANIFEST` is set. To run only the proofs a change needs, name
+them, for example
+`make verify-proofs PROOF_LANES="verify-local-onboarding verify-kubernetes-release"`.
+
+The Docker session proofs share a lane because they bake the same image tag
+and choose gateway ports from 18443 up. Each Kind proof creates its own
+uniquely named cluster and kubeconfig and binds no fixed host port, but they
+share a lane too, for disk: on a Mac, `test-e2e` takes about 14 GB of the
+host's disk while it runs and `verify-kubernetes-release` about 9 GB. Give
+each Kind proof its own lane only with room for both. With the default lanes
+on a 10-core Mac with an 8 GB Docker VM, the four proofs took 23 minutes
+instead of 41 one after another, with at least 3 GB of the VM's memory and
+10 GB of disk free throughout. The Docker lane is the longer one, so a lane
+for each Kind proof would not shorten it.
+
+Run it after the Go gates, with no other heavy run on the machine: Go test
+packages slow each other down several times over when they share it, and
+`verify-session-deadline` waits on real deadlines.
 
 ## Kubernetes MCP
 

@@ -184,6 +184,16 @@ verify-kubernetes-release: ## Install the release Kubernetes assets in an owned 
 verify-claude-remote-kind: ## Prove Claude Code sessions and tasks on the Claude Code executor example in an owned Kind cluster with a deterministic provider.
 	KIND_NODE_IMAGE='$(KIND_NODE_IMAGE)' bash hack/verify/claude-remote-kind/run.sh
 
+# Lanes run side by side; the targets of one lane, joined by +, run one after
+# another. The Docker session proofs share an image tag and gateway ports, so
+# they share a lane. The Kind proofs share one too: each owns a uniquely named
+# cluster, but test-e2e takes about 14 GB of disk and verify-kubernetes-release
+# about 9 GB (test/acceptance/running.md).
+PROOF_LANES ?= verify-local-onboarding+verify-session-deadline test-e2e+verify-kubernetes-release
+.PHONY: verify-proofs
+verify-proofs: ## Run the Docker and Kind proofs in PROOF_LANES side by side, a log each in .local/verification/proofs; fail if any fails.
+	bash hack/verify/proofs.sh $(PROOF_LANES)
+
 .PHONY: verify-workflow-fixtures
 verify-workflow-fixtures: ## Run offline Python and shell regressions for fixtures, quickstart, Kind and demo scripts. CI.
 	python3 -m unittest discover -s hack/verify/session-mobility -p '*_test.py'
