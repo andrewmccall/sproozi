@@ -122,20 +122,42 @@ service with `sproozi service stop` and `sproozi service start`.
 | --- | --- |
 | Execution deadline (`maxDuration`) | None: a session runs until you stop it. Set a Go duration such as `"8h"` for a default deadline on every run and resume; `run` and `resume` override it with `--max-duration`. There is no upper limit. Installations set up before this change keep the `"30m"` they were given. |
 | Worker CPU, memory, processes | 1 CPU, 1 GiB, 256 |
-| Checkpoint helper | 0.5 CPU, 512 MiB, 128 processes |
+| Checkpoint helper | 0.5 CPU, 128 processes, and 512 MiB of memory or the volume and 256 MiB, whichever is more: a resume's files are in the volume's memory, which counts as the helper's |
 | Network anchor | 0.1 CPU, 64 MiB, 32 processes |
-| Managed workspace volume | 512 MiB |
-| Maximum checkpoint (`local.maxCheckpointBytes`) | 64 MiB, the highest value home accepts; 32 MiB before 0.4.0. It also bounds the workspace's expanded Git objects at `run`. It saves about three quarters of its size as conversation and files ([what to do when a session is larger](session-commands.md#stopping-removing-and-recovering)). |
+| Managed workspace volume (`local.volumeBytes`) | 512 MiB, at most 4 GiB, in memory. A checkpoint holds at most this much, and a resume refuses one that holds more, naming the setting. The service takes a new value only while no session has containers: stop the running ones first. |
+| Maximum checkpoint (`local.maxCheckpointBytes`) | 64 MiB, the highest value home accepts; 32 MiB before 0.4.0. It bounds the saved file after compression: conversation text packs to a fraction of its size, images and Git's history hardly at all. A stop leaves out what doesn't fit and names it ([the two limits](session-commands.md#stopping-removing-and-recovering)). It bounds the packed workspace at `run` the same way, while `local.volumeBytes` bounds what that workspace holds. |
 | Retained checkpoint storage (`local.retainedBytes`) | 512 MiB; at least twice the maximum checkpoint |
 | Model | None: each harness uses its own default model unless `--model` names one |
+| Permissions (`permissions`) | `{"account": "allow"}`. See [permissions](#permissions) |
 | Model allowance | No limit; usage is still counted. Set `allowances.model.inference.units` to `{"bounded": true, "value": N}` for one. A bound must be positive; leave an allowance out to forbid its capability |
 | Monetary allowance | Unbounded; a bound needs administrator pricing |
 | External services | Model inference only |
 | First gateway port | 18443; each further harness uses the next free port |
 | Approved instructions | A short product default, or `--instructions-file` on the first run |
 
+### Permissions
+
+`permissions` says what an agent that uses your own sign-in may do with your
+account beyond the model. Each permission is `allow` or `deny`, and applies to
+every agent:
+
+| Permission | Omitted | What it allows |
+| --- | --- | --- |
+| `account` | `allow` | The agent can read your files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, your other sessions, or anything that sends or changes something. |
+
+```json
+"permissions": {"account": "deny"}
+```
+
+`deny` leaves the agent its model, its sign-in and
+[remote control](session-commands.md#remote-control). The service refuses a name
+or a value that it doesn't know. Restart the service to apply a change. Signing
+out is part of the sign-in, so `deny` doesn't block it.
+
+### Existing installations
+
 Setup never rewrites these values in an existing `config.json`, so an
-existing installation keeps its checkpoint and retained limits until you
+existing installation keeps its volume, checkpoint and retained limits until you
 raise them. You can raise `local.maxCheckpointBytes` and change
 `local.retainedBytes` while sessions exist, with `sproozi service stop
 --leave-running` and `sproozi service start`. One exception: a model allowance still at the earlier default of
@@ -161,11 +183,18 @@ The change is refused while a session needs the current image:
 
 | Session | Keeps the image | Command that frees it |
 | --- | --- | --- |
-| Stopped or failed on this machine | Yes: the agent in that image wrote its conversation | `sproozi rm ID`, which deletes its saved work |
-| Active, or with an unfinished operation, on this machine | Yes | `sproozi cancel ID` |
-| Active in a cluster | Yes: it may move back | `sproozi stop ID`, which keeps its work |
-| Stopped in a cluster, or pulled from one and not resumed here | No: a resume here uses the new image | |
+| Active, on this machine or in a cluster | Yes | `sproozi stop ID`, which keeps its work |
+| With an unfinished operation | Yes | `sproozi cancel ID` |
+| Damaged: its record can't be read | Yes | `sproozi rm ID` |
+| Stopped or failed, wherever it ran | No: a resume uses the new image | |
 | Cancelled, or an unfinished pull | No | |
+
+The agent in the new image opens the conversations that an earlier one wrote. If you
+choose an image with an older agent, check that it can read them.
+
+A session starts only in an image from 0.4.0 or later. `sproozi run` and
+`sproozi resume` refuse an earlier one, with nothing created or lost, and name this
+command.
 
 The refusal names each session and its command. It also waits for the service
 to finish removing the containers and workspaces of sessions that ended.

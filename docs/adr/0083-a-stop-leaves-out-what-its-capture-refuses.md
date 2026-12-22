@@ -98,6 +98,8 @@ as a failure rather than as work that was kept.
 
 ### 1a. The work is checked before the agent is ended
 
+Removed 2026-12-21: the helper has no `check-stopped` command, and the fenced stop no longer waits on a check before the agent is ended (`harness.NativeCheckWait` is gone); the stop's bound no longer includes the 30-second check. A person's `stop` or `move` is still forecast before it begins: if the checkpoint would lack something, such as an unfinished merge, a file that can't be saved or is too large for the room, or Git's history when there is no room for it, the command names it and does not begin unless `--anyway` is given ([session commands](../reference/session-commands.md)). A stop that begins saves what fits and lists what it left out ([ADR 0103](0103-a-saved-session-holds-every-chat.md)). The text below is kept as the record of what 0.3.x did.
+
 A graceful stop can do better than report a loss. Once the turn has ended, and
 before it asks the agent to quit, the placement runs the helper's
 `check-stopped`. That is the capture's own code under the same
@@ -141,9 +143,56 @@ Work whose conversation and working files alone are over the highest limit is
 `too_large` even when there is no room either: deleting files for Git's copy would
 not save it.
 
-A helper that the kernel kills during a capture, as when it runs out of memory,
-is tried once more. If it is killed again the state counts as refused, because a
-third try would end the same way.
+Work is dropped only on proof that it can't be saved (2026-12-20). The helper keeps
+one notes file in its private directory, `/tmp/sproozi-checkpoint/notes`, with a line
+per part of the save that is running (`runs`), that failed (`failed`) or that ran out
+of time (`slow`), and per file it couldn't read (`unread`). The parts are the open
+chat, the workspace and the other chats. A try that the stop itself ends (SIGTERM, a
+service restart, a later capture taking over) notes nothing; a part whose `runs`
+line is left behind was killed, as when memory runs out, and counts as failed. Git
+killed by a signal is the failure of the workspace part, never an answer from Git.
+After a failed try the helper exits 75 and the same stop captures again. A part
+that failed twice is given up one step at a time, the smallest loss first: the
+workspace's Git history, then its files; the other chats, then all but the open one;
+the open chat last, which starts a new chat. All tries of one stop share one budget,
+`checkpoint.StopBudget`, 10 minutes on Docker and Kubernetes alike (the executor's
+settle bound is two minutes longer). Each try has at most 4 minutes and three fifths
+of what is left; one with less than 4 minutes is hurried, and a part that runs out of
+time in it is left out at once, its reason saying that time was the reason. So a stop
+saves what it can by the end of its budget, as at a deadline, and the person's
+`status` says which try it is on. A try that ran out of time while it waited for
+whoever reads its output, more than half of its time, counts against no part. What
+fails the same way on every try, such as a sparse index, the reserved reference
+`refs/sproozi-checkpoint/index` or more untracked files than Git can list, is left
+out on the first, with that reason. When room is short, the history goes first, then
+the other chats, then the files and the open chat: the workspace is measured with
+room kept for the chats. One plan decides this once, from every candidate's size: the
+open chat is given room only if it fits at all, the largest files are left out only for
+the open chat or the rest of the files, and the history goes only when the files need
+its room or when that lets one more of the other chats in, counted in the order they
+are saved, each while it fits. Nothing is given room that the plan leaves out, so a chat
+that fits either way, or never, costs the files and the history nothing. The chats part
+then chooses by the same rule; a chat that continues another needs that one too, which
+the plan doesn't count. On a cluster the stop's request has no way
+to report progress, so `stop --cluster` says at once that saving can take up to about
+10 minutes; a channel for progress was not added for this. After 10 failed tries, or 20 in all, the state counts as
+refused. Once the budget is spent, tries go on only while each can step down once
+more, six at most, and the stop then fails with the last try's reason and can be
+repeated; its notes carry on. This replaces a helper killed twice counting as refused, the separate files
+`parts` and `skipped.json`, and errors judged by their text.
+
+A save leaves the session's volume as it found it: the helper runs as the agent's
+user, who owns the files, and opens a file or folder closed to that user only while
+it reads it, then gives back its mode, with setuid, setgid and sticky. A helper that
+is killed while a folder is open leaves it open to its owner; nothing is lost by that. The alternative, a capability that reads past
+modes (CAP_DAC_READ_SEARCH), would give the helper rights that the agent's own user
+lacks.
+
+Git's history is saved with the differences between versions that Git stores, unless
+one of them, or what it is a difference from, is over 2 MiB: then the pack holds those
+whole, as a restore would need both whole in memory. A save that is accepted can
+then be restored in the helper's memory. Checking each pack by restoring it during the
+save was the other choice; it costs about as long again as the restore, every stop.
 
 A stop that fails is retried and captures again. "What it started from" is
 the checkpoint a resumed visit started from, or, for a first visit, no
@@ -183,7 +232,8 @@ return `session.ErrUncapturable` in two cases:
   | --- | --- | --- |
   | 0 | | The checkpoint is on standard output. |
   | 65 | `ExitStateRefused` (sysexits `EX_DATAERR`) | The fenced state does not make a checkpoint: no completed turn, as when the harness left its turn unfinished; another conversation; a failed continuity check; a state over the checkpoint bound; a conversation file that is absent, not a plain file or unreadable because of its own permissions; a native directory that fails the safety checks. The harness capture functions mark these with `harness.ErrStateRefused`. |
-  | 74 | `ExitCaptureFailed` (sysexits `EX_IOERR`) | The capture could not be carried out: an I/O error from the volume, a Git failure, anything environmental. Repeating it may succeed. |
+  | 74 | `ExitCaptureFailed` (sysexits `EX_IOERR`) | The capture could not be carried out: an I/O error from the volume or the output, anything environmental. Repeating it may succeed. |
+  | 75 | `ExitTryAgain` (sysexits `EX_TEMPFAIL`) | A part of the save failed and is noted: the next capture repeats it, or leaves out what has failed twice, as described in rule 1a. |
   | 1 | | Every failure of a helper older than the codes, and every failure of the helper's other commands. |
 
   The codes differ from 1, from a shell's 126 and 127, and from a signal's
@@ -200,12 +250,14 @@ How each placement reads a failed capture:
 | 65, state refused | Falls back | Falls back |
 | The placement's own checks of the returned bytes fail | Falls back | Falls back |
 | 74, could not be carried out | Stop fails; retry captures | Stop fails; retry captures |
-| Any other code, a signal or a killed helper (such as 137 or -1) | Stop fails | Stop fails |
+| 75, try again; 137, killed | The same stop captures again (`checkpoint.Helper.Capture`) | The same stop captures again |
+| Any other code or signal, or an exec the stop ended (-1) | Stop fails | Stop fails |
 | Exec, Docker or transport error with no exit code | Stop fails | Stop fails |
 | 1 without the helper's failure line: the docker CLI's own failure, such as a daemon it cannot reach | Stop fails | Stop fails |
 | The stop's context ended (its bound, an abort) | Stop fails | Stop fails |
 | A failed write of the kept checkpoint | Stop fails | Stop fails |
-| 1 with the helper's failure line, a helper older than the codes | Falls back, as Docker did before ADR 0062 | Stop fails, as Kubernetes did before ADR 0062 |
+| 1 with the helper's failure line | Stop fails; retry captures | Stop fails; retry captures |
+| No answer to `version` before the first try, the release's helper since 0.4.0 | Earlier helper: `capture-stopped`, inside the budget | Earlier helper: `capture-stopped`, inside the budget |
 
 "Falls back" applies only to an exited harness whose stop would otherwise
 capture (rule 1); a graceful stop fails on every capture failure.
@@ -213,15 +265,20 @@ capture (rule 1); a graceful stop fails on every capture failure.
 Code 1 cannot be told apart, and the helper's image can be older than the
 service or executor that runs it: a local installation keeps its sandbox
 image across CLI upgrades, and a cluster's runtime image is the operator's.
-So for code 1 each placement keeps what it did before ADR 0062, which is
-no worse than before on either: Docker keeps what the visit started from for
-an exited visit, and Kubernetes fails the stop, which a newer image fixes.
-The docker CLI also exits 1 for its own failures, so Docker counts code 1 as
-the helper's only when the error carries the line every helper release writes
-to its standard error before it fails, `Checkpoint operation failed:`
-(`checkpoint.HelperFailurePrefix`); the engine's error includes the command's
-standard error. Kubernetes runs the helper with no shell in between and fails
-the stop for code 1 anyway.
+How a try ended once decided that a helper was an older one, and a try that a
+slow reader of its output cut short was then taken for one, and ran the old
+command with no bound. Since 0.4.0 each stop asks the helper `version` before
+its first try instead. Every helper since 0.4.0 answers it with the format it
+writes, and every earlier one refuses it as it refuses any command it doesn't know:
+code 1, with its failure line `Checkpoint operation failed:`
+(`checkpoint.HelperFailurePrefix`) on Docker, where the docker CLI also exits 1 for
+its own failures. Only that answer makes the helper an older one; any other end of
+the question, such as a call cut short, fails the stop, which can be repeated. Code 1
+from a try is then a failure like any other. Every call to the helper is bound: a
+try by its `--timeout` and 30 seconds more, the question by 30 seconds, and an older
+helper's capture by what is left of the 10-minute budget. A docker client that is
+held, as one stopped by a signal is, is killed at its bound and its streams closed
+5 seconds later.
 
 ### 3. A lost quiesce reply is a graceful stop
 
@@ -550,8 +607,9 @@ For rule 7:
   graceful stop whose checkpoint is over `--max-bytes` (65, which only an
   exited visit falls back from). The stop of such a visit fails on every
   retry. The user sees
-  the session `unknown-stop` at home, or `stopping` on an executor, with the
-  stop's failure each time they run `stop` or `recover`. The only command that
+  the session `stopping`, at home as on an executor, with the stop's failure
+  each time they run `stop` or `recover`: a save that fails after the agent is
+  stopped leaves nothing unknown (`session.ErrSaveFailed`). The only command that
   ends it is `cancel`, which keeps no checkpoint from the visit and leaves the
   session cancelled, so it cannot be resumed, although the checkpoint the
   visit started from is still good. ADR 0060 says no state may have only an
@@ -610,11 +668,10 @@ For rule 7:
   [exit watcher](../../internal/session/home/exits.go),
   [left-out entries](../../internal/workspace/omitted.go),
   [workspace capture](../../internal/workspace/workspace.go),
-  [checkpoint capture](../../internal/checkpoint/artifact.go),
+  [checkpoint capture](../../internal/checkpoint/archive.go),
   [session output](../../cmd/sproozi/output.go)
 - Tests: `internal/session/kept_test.go`, `internal/runtime/docker/kept_test.go`,
-  `cmd/checkpoint/capture_result_test.go`,
-  `cmd/checkpoint/capture_omitted_test.go`,
+  `internal/checkpoint/capture_test.go`,
   `internal/workspace/omitted_unix_test.go`,
   `internal/session/home/omitted_test.go`,
   `cmd/sproozi/omitted_test.go`,

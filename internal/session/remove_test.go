@@ -22,7 +22,7 @@ func TestRemoveKeepsExistingContentAnOperationNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := s.Stopped.CheckpointDigest
-	if _, err = c.commitCheckpoint(other, s.Input, harness.NativeCodex, testThread, digest); err != nil {
+	if _, err = c.commitCheckpoint(other, s.Input, harness.NativeCodex, digest); err != nil {
 		unlock()
 		t.Fatal(err)
 	}

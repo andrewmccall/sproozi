@@ -66,9 +66,11 @@ type options struct {
 	leaveRunning     bool
 	checkProvider    bool
 	yes              bool
+	anyway           bool
 	// confirmed is the verdict on a damaged session that the person confirmed rm for.
 	confirmed          string
 	detach, cluster    bool
+	remote, off        bool
 	allowClipboard     bool
 	local              bool
 	context, namespace string
@@ -148,7 +150,8 @@ func parse(args []string) (options, error) {
 	q.signIn, q.token, q.chatgpt = boolean("sign-in"), boolean("token"), boolean("chatgpt")
 	q.noService, q.json, q.leaveRunning = boolean("no-service"), boolean("json"), boolean("leave-running")
 	q.checkProvider, q.detach = boolean("check-provider"), boolean("detach")
-	q.allowClipboard, q.yes = boolean("allow-clipboard"), boolean(yesFlag)
+	q.remote, q.off = boolean("remote"), boolean("off")
+	q.allowClipboard, q.yes, q.anyway = boolean("allow-clipboard"), boolean(yesFlag), boolean(anywayFlag)
 	q.cluster = boolean("cluster") || q.context != "" || q.namespace != ""
 	if err = q.takePositionals(positionals); err != nil {
 		return options{}, err
@@ -242,7 +245,7 @@ func (q *options) takePositionals(positionals []string) error {
 	if len(positionals) > 0 {
 		return usagef("%s: unexpected argument %q; usage: %s", c.name, positionals[0], c.usageLine())
 	}
-	if c.session && q.id == "" {
+	if c.session && q.id == "" && !c.optionalID {
 		return usagef("%s needs a session ID; usage: %s (\"%s\" lists them)", c.name, c.usageLine(), q.listCommand())
 	}
 	return nil
@@ -318,6 +321,10 @@ func (q *options) validateSessionChoices() error {
 	if q.allowClipboard && q.detach {
 		return usagef("--allow-clipboard applies to the terminal this command attaches; leave out --detach")
 	}
+	if q.remote && q.json {
+		return usagef("--remote shows a person how to connect; leave out --json, then run " +
+			"\"sproozi remote ID --json\"")
+	}
 	if q.loginGiven {
 		if err := harness.ValidateLogin(q.login); err != nil {
 			return usagef("--login: %v", err)
@@ -347,6 +354,17 @@ func (q *options) validatePlace(str func(string) string) error {
 		}
 	}
 	return nil
+}
+
+// interactiveOnly refuses a flag that a task can't use.
+func (q *options) interactiveOnly() error {
+	switch {
+	case q.allowClipboard:
+		return usagef("--allow-clipboard applies to an interactive session's terminal; a task runs without one")
+	case q.remote:
+		return usagef("--remote applies to an interactive --cluster run; a task runs unattended")
+	}
+	return usagef("--detach applies to an interactive --cluster run; a task runs without a terminal")
 }
 
 // validateRun checks that a run is either on this machine or in a cluster, not a mix.
@@ -380,10 +398,8 @@ func (q *options) validateRun(str func(string) string) error {
 	case !interactive && q.path != "":
 		return usagef("a --cluster task works in the cluster's approved repository; leave out PATH, or leave out " +
 			"--task to start an interactive session from PATH")
-	case !interactive && q.allowClipboard:
-		return usagef("--allow-clipboard applies to an interactive session's terminal; a task runs without one")
-	case !interactive && q.detach:
-		return usagef("--detach applies to an interactive --cluster run; a task runs without a terminal")
+	case !interactive && (q.allowClipboard || q.remote || q.detach):
+		return q.interactiveOnly()
 	case len(q.includeIgnored) > 0 && q.path == "":
 		return usagef("--include-ignored applies only to a PATH this command uploads; give the repository's PATH")
 	case q.path != "" && source != "":

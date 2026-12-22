@@ -43,7 +43,7 @@ func inspectionCertificate(t *testing.T) tls.Certificate {
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{modelHostname, controlHost, anthropicHostname, "platform.claude.com", "github.com", "api.github.com", "kubernetes.default.svc"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour)}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{modelHostname, relayHost, controlHost, anthropicHostname, "platform.claude.com", "github.com", "api.github.com", "kubernetes.default.svc"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)

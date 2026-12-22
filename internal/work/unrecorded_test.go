@@ -42,7 +42,7 @@ func TestRemoveReleasesExecutionsTheSessionNeverRecorded(t *testing.T) {
 			}
 			// The first write of a resume: the coordinator retains the
 			// execution, and the executor stops before saving the record.
-			lost, err := o.resumedExecution(r, last, uuid.NewString(), r.DeadlineChoice)
+			lost, err := o.resumedExecution(r, last, uuid.NewString(), r.DeadlineChoice, false)
 			if err != nil {
 				t.Fatal(err)
 			}

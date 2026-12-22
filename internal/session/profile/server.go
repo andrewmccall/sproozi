@@ -197,7 +197,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // describe names a launch, and is refused for an execution Config.Owned
 // reports.
 var actions = []string{actionPrepare, actionActivate, actionStop, actionInspect, actionAbort,
-	actionAbortPreparation, actionExited, actionDialog, actionAttach, actionDescribe}
+	actionAbortPreparation, actionExited, actionDialog, actionLeavesOut, actionAttach, actionDescribe, ActionRemoteOn, ActionRemoteOff}
 
 func (h *handler) requestAction(r *http.Request) (string, int, Code) {
 	if r.TLS == nil || r.TLS.Version < tls.VersionTLS13 {
@@ -243,7 +243,11 @@ func (h *handler) describe(w http.ResponseWriter, r *http.Request) {
 	}
 	encoded, err := json.Marshal(response{Version: protocolVersion, Executor: &Description{
 		Placement: h.config.Placement, Harness: h.config.Harness, MaxCheckpointBytes: h.config.MaxCheckpointBytes,
+		SavedSessions: checkpoint.FormatVersion,
 	}})
+	if err == nil {
+		encoded, err = ForClient(r, encoded)
+	}
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, CodeUnavailable)
 		return
@@ -267,7 +271,7 @@ func (h *handler) validatePayload(action string, input request) error {
 		if named != (len(input.Profile) > 0) || named && agentprofile.Verify(input.Launch.ProfileDigest, input.Profile) != nil {
 			return &Rejection{Code: CodeInvalid}
 		}
-		meta, err := checkpoint.Inspect(input.Checkpoint, h.config.MaxCheckpointBytes)
+		meta, err := checkpoint.Inspect(input.Checkpoint, checkpoint.MaxRoom)
 		if err != nil || meta.Harness != input.Launch.Harness || meta.ThreadID != input.Launch.ThreadID || meta.SHA256 != input.Launch.CheckpointDigest {
 			return &Rejection{Code: CodeInvalid}
 		}
@@ -312,6 +316,28 @@ func (h *handler) validateAdmission(action string, l session.Launch) error {
 	}
 	return nil
 }
+
+// askBeforeStop asks a running visit what a stop would wait for, or what its save
+// would leave out.
+func askBeforeStop(ctx context.Context, p session.Placement, action string, input request) (response, error) {
+	output := response{Version: protocolVersion}
+	dialogs, shows := p.(session.DialogObserver)
+	omissions, lists := p.(session.OmissionObserver)
+	var err error
+	switch {
+	case action == actionDialog && shows:
+		var waiting string
+		if waiting, err = dialogs.OpenDialog(ctx, input.Launch, *input.Incarnation); waiting != "" {
+			output.Waiting = harness.NativeWaiting(waiting)
+		}
+	case action == actionLeavesOut && lists:
+		output.LeavesOut, err = omissions.LeavesOut(ctx, input.Launch, *input.Incarnation)
+	default:
+		err = &Rejection{Code: CodeUnsupported}
+	}
+	return output, err
+}
+
 func (h *handler) perform(r *http.Request, action string, input request) (response, error) {
 	output := response{Version: protocolVersion}
 	p := h.config.Backend
@@ -358,18 +384,20 @@ func (h *handler) perform(r *http.Request, action string, input request) (respon
 			return output, err
 		}
 		output.Exited = exited
-	case actionDialog:
-		observer, ok := p.(session.DialogObserver)
+	case ActionRemoteOn, ActionRemoteOff:
+		controller, ok := p.(session.RemoteController)
 		if !ok {
 			return output, &Rejection{Code: CodeUnsupported}
 		}
-		waiting, err := observer.OpenDialog(r.Context(), input.Launch, *input.Incarnation)
+		ctx, cancel := session.RemoteOrder(action).Bound(r.Context())
+		defer cancel()
+		status, err := controller.Remote(ctx, input.Launch, *input.Incarnation, action == ActionRemoteOn)
 		if err != nil {
 			return output, err
 		}
-		if waiting != "" {
-			output.Waiting = harness.NativeWaiting(waiting)
-		}
+		output.Remote = &status
+	case actionDialog, actionLeavesOut:
+		return askBeforeStop(r.Context(), p, action, input)
 	case actionStop:
 		// The stop goes on to its outcome if home goes away or gives up, so
 		// a quiesce in flight is never abandoned; its retry joins it, and an

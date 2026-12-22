@@ -806,7 +806,8 @@ take a quarter of the limit. The other three quarters are headroom for model
 bodies, the gateway's own heap and the garbage collector; the gateway sets its
 Go memory limit to 90% of `limits.memory`. Each model request in flight holds
 up to about 2 MiB of request and response body data outside the connection
-budget, plus allocation overhead at peak, so lower the connection limit further
+budget, plus allocation overhead at peak. Larger bodies, which only a harness's
+own sign-in may send, together hold at most 256 MiB. So lower the connection limit further
 if most connections carry model calls at once.
 
 This example halves the gateway. The 1Gi limit allows 1024 connections, whose

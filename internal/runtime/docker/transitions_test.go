@@ -268,7 +268,7 @@ func TestAbortPreparationOfCreatingRecordAfterDeadline(t *testing.T) {
 	}
 	l := fixtureLaunch(t, fixtureArtifact(t))
 	l.ThreadID, l.CheckpointDigest = "", ""
-	if _, err := p.Prepare(t.Context(), l, []byte("workspace-continuity")); err == nil {
+	if _, err := p.Prepare(t.Context(), l, freshWorkspace(t)); err == nil {
 		t.Fatal("expected failed preparation")
 	}
 	if r, err := p.load(l); err != nil || r.Phase != phaseCreating {

@@ -30,11 +30,11 @@ type retained struct {
 	Launch          session.Launch     `json:"launch"`
 	Reference       registry.Reference `json:"reference"`
 	OutputDigest    string             `json:"outputDigest,omitempty"`
-	// FilesDigest names the workspace a first visit with no conversation to
-	// keep left.
+	// FilesDigest is what builds after v0.3.2 and before 0.4.0 wrote for a first visit
+	// with no chat to keep. It is read so that such a record stays usable, and unused.
 	FilesDigest string `json:"filesDigest,omitempty"`
 	NativeQuiet bool   `json:"nativeQuiet,omitempty"`
-	// Turnless records that the supervisor quiesced a first visit with no
+	// Turnless records that the supervisor quiesced a visit with no
 	// native conversation (ADR 0032): its stop captures nothing.
 	Turnless     bool `json:"turnless,omitempty"`
 	WriterFenced bool `json:"writerFenced,omitempty"`
@@ -136,7 +136,7 @@ func (p *Placement) load(l session.Launch) (retained, error) {
 // needs the facts before it. The record holds its registration's reference
 // once the registration exists. A stop that reached the active source then
 // records it quiet (nativeQuiet) and, while quieting it, a harness that had
-// exited (exited) and a first visit with no conversation (turnless). Once
+// exited (exited) and a visit with no conversation (turnless). Once
 // the registration records a stop or a cancellation and the native
 // container is seen ended, the writer is fenced (writerFenced). Only then is
 // what the stop keeps retained (outputDigest). The tombstone of an aborted
@@ -195,16 +195,11 @@ var retainedRules = []struct {
 			return r.OutputDigest != "" && (!r.NativeQuiet || !r.WriterFenced)
 		},
 		func(r *retained, _ *registry.Record) { r.OutputDigest = "" }},
-	{"keeps files that are not a fenced first visit's",
-		func(r retained, _ *registry.Record) bool {
-			return r.FilesDigest != "" && (!r.fresh() || !r.NativeQuiet || !r.WriterFenced || r.OutputDigest != "")
-		},
-		func(r *retained, _ *registry.Record) { r.FilesDigest = "" }},
 	{"names a conversation that is not a native UUID, or a first visit's, which its registration names",
 		func(r retained, _ *registry.Record) bool { return r.Thread != "" && (r.fresh() || !idValid(r.Thread)) },
 		func(r *retained, _ *registry.Record) { r.Thread = "" }},
-	{"is turnless, but the launch resumes a checkpoint",
-		func(r retained, _ *registry.Record) bool { return r.Turnless && !r.fresh() },
+	{"is turnless, but the launch resumes a conversation",
+		func(r retained, _ *registry.Record) bool { return r.Turnless && r.Launch.ThreadID != "" },
 		func(r *retained, _ *registry.Record) { r.Turnless = false }},
 	{"is turnless before the source was quiet",
 		func(r retained, _ *registry.Record) bool { return r.Turnless && !r.NativeQuiet },
@@ -226,11 +221,11 @@ func stoppedReceipt(registration *registry.Record) *registry.StopReceipt {
 
 // stopRecorded reports any fact a stop records.
 func (r retained) stopRecorded() bool {
-	return r.NativeQuiet || r.Turnless || r.Exited != nil || r.WriterFenced || r.OutputDigest != "" || r.FilesDigest != "" || r.Thread != ""
+	return r.NativeQuiet || r.Turnless || r.Exited != nil || r.WriterFenced || r.OutputDigest != "" || r.Thread != ""
 }
 
 func forgetStop(r *retained, _ *registry.Record) {
-	r.NativeQuiet, r.Turnless, r.Exited, r.Open, r.Kept, r.WriterFenced, r.OutputDigest, r.FilesDigest, r.Thread = false, false, nil, "", 0, false, "", "", ""
+	r.NativeQuiet, r.Turnless, r.Exited, r.Open, r.Kept, r.WriterFenced, r.OutputDigest, r.Thread = false, false, nil, "", 0, false, "", ""
 }
 
 // contradiction is a retained record whose facts contradict each other or

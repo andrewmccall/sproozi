@@ -18,7 +18,8 @@ import (
 // remote work catalogue. It cannot select a different origin or arbitrary path.
 func (c *Client) CallOwner(ctx context.Context, action string, input, output any) error {
 	switch action {
-	case "run", "info", "list", "begin", "claim", "cancel", "recover", "stop", "resume", "remove":
+	case "run", "info", "list", "begin", "claim", "cancel", "recover", "stop", "resume", "remove",
+		ActionRemoteOn, ActionRemoteWait, ActionRemoteOff, ActionRemoteUndo:
 	default:
 		return errors.New("profile: unsupported owner action")
 	}
@@ -186,7 +187,7 @@ func OwnerOutcomeMessage(code Code) string {
 			"to this machine with \"sproozi pull ID\" once it is stopped"
 	case CodeDialogOpen:
 		return "The stop was not started: the agent shows a dialog or a question, which only you can end, and a stop " +
-			"pauses your input. The session runs on as it was: attach, close the dialog or answer the question, and stop again. " +
+			"pauses your input. The session runs on as it was: attach, close the dialog, answer the question or finish the turn, and stop again. " +
 			"If you can't, cancel ends the session and discards its work"
 	default:
 		return "Work owner unavailable; restore connectivity or owner storage, then inspect status and retry with the same operation UUID"

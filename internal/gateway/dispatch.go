@@ -46,6 +46,9 @@ type Route struct {
 	// such as "copilot"; it is empty on a route that forwards none. LeakGuard
 	// refuses that credential on every route but that provider's.
 	ProviderCredential string
+	// UpgradePath is the one exact path on which Handler may serve a
+	// WebSocket; it is empty on a route that serves none.
+	UpgradePath string
 	// Paths serve path prefixes of the authority with their own capability
 	// and handler, such as Copilot's account requests on api.github.com,
 	// which the GitHub capability otherwise serves.

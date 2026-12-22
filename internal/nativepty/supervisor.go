@@ -88,6 +88,8 @@ type Supervisor struct {
 	readerDone chan struct{}
 	active     *Attachment
 	gated      bool
+	// composing: a Typist has the terminal to itself.
+	composing bool
 	// forced is why the supervisor killed the group, recorded only while
 	// the leader was still running; reaped records that it no longer was.
 	forced  StopReason
@@ -248,6 +250,10 @@ func (a *Attachment) Write(data []byte) (int, error) {
 	if s.gated {
 		s.mu.Unlock()
 		return 0, ErrGated
+	}
+	if s.composing {
+		s.mu.Unlock()
+		return 0, ErrInputBusy
 	}
 	s.mu.Unlock()
 	return writeInput(s.master, data)

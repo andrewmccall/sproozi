@@ -15,6 +15,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 )
 
 const stockThirdPrompt = "STOCK_THIRD remember amber-heron-415."
@@ -37,7 +38,7 @@ var stockCommands = map[string][]stockCommand{
 		{typed: []string{"/effort low"}}, {typed: []string{"/memory"}},
 		{typed: []string{"/export x.txt"}}, {typed: []string{"/rewind"}}, {typed: []string{"!echo hi"}},
 		{typed: []string{"/compact"}, forgets: true}, {typed: []string{"/branch"}}, {typed: []string{"/clear"}, moves: true},
-		{typed: []string{"/clear", "/resume", "\r"}}},
+		{typed: []string{"/clear", "/resume", "\r"}}, {typed: []string{"/background"}}},
 	"copilot": {{typed: []string{"/model gpt-6.1-sol"}}, {typed: []string{"/rename probe"}}, {typed: []string{"/session"}},
 		{typed: []string{"/rewind"}}, {typed: []string{"!echo hi"}}, {typed: []string{"/compact"}, forgets: true},
 		{typed: []string{"/fork"}}, {typed: []string{"/clear"}, moves: true}, {typed: []string{"/new"}, moves: true}},
@@ -60,6 +61,10 @@ type stockSession struct {
 	asked func() bool
 	// journals is the glob, under a home, of its conversations' journals.
 	journals string
+	// over is what the client writes to its terminal once its screen shows that
+	// the turn ended, or empty. Its journal can say so earlier, and a key pressed
+	// in between still belongs to the turn.
+	over string
 }
 
 func stockEnded(s *server) error {
@@ -100,6 +105,7 @@ func stockSessionOf(t *testing.T, name, binary string, second respond) stockSess
 	t.Cleanup(func() { codexHome = previous })
 	p := newStockProvider(t, func(w http.ResponseWriter, r *http.Request) { answerCodex(w, r, second) })
 	return stockSession{kind: harness.NativeCodex, journals: "sessions/*/*/*/*.jsonl", ended: stockEnded,
+		over:  "\x1b]7501;state=done",
 		asked: func() bool { return len(p.second) != 0 },
 		visit: func(t *testing.T, home, thread string) stockVisit {
 			codexHome = home
@@ -131,6 +137,7 @@ func (c stockSession) wrote(v stockVisit, text string) bool {
 func (c stockSession) turnOver(t *testing.T, v stockVisit, prompt string) {
 	t.Helper()
 	written := func() bool { return c.wrote(v, prompt) }
+	from := v.s.native.Offset()
 	for try := 0; !written(); try++ {
 		if try == 3 {
 			t.Fatalf("%q reached no journal", prompt)
@@ -139,7 +146,7 @@ func (c stockSession) turnOver(t *testing.T, v stockVisit, prompt string) {
 		testutil.Eventually(20*time.Second, written)
 	}
 	if !testutil.Eventually(60*time.Second, func() bool {
-		return c.ended(v.s) == nil
+		return c.ended(v.s) == nil && bytes.Contains(v.s.native.Since(from), []byte(c.over))
 	}) {
 		t.Fatalf("the turn of %q did not end", prompt)
 	}
@@ -240,7 +247,7 @@ func stopAfterCommand(t *testing.T, c stockSession, command stockCommand, prompt
 	if text, err := state.FinalText(8 << 20); err != nil || text != "STOCK_ANSWER" {
 		t.Fatalf("captured answer %q, %v", text, err)
 	}
-	if err = state.Restore(next, workspace, 8<<20); err != nil {
+	if err = savedsession.WriteConversation(next, state); err != nil {
 		t.Fatal(err)
 	}
 
@@ -405,7 +412,8 @@ func TestStockClientsKeepTheSessionPromptedLast(t *testing.T) {
 				}
 				ended := func() bool {
 					state, err := harness.ReadCopilotState(copilotHome, left, 8<<20)
-					return err == nil && harness.CopilotIdle(state, 8<<20) && !sleeping("12") &&
+					idle, _ := harness.CopilotIdle(state, 8<<20)
+					return err == nil && idle && !sleeping("12") &&
 						(run != byAutopilot || bytes.Contains(state.Events, []byte(`"isAutopilotContinuation":true`)))
 				}
 				if !testutil.Eventually(40*time.Second, ended) {
@@ -507,7 +515,8 @@ func stockCopilotSleeping(t *testing.T, home, seconds string, run copilotRun) (s
 	if !testutil.Eventually(20*time.Second, func() bool {
 		// Copilot records it a moment after it starts.
 		state, err := harness.ReadCopilotState(copilotHome, v.s.copilotSession(), 8<<20)
-		return err == nil && !harness.CopilotIdle(state, 8<<20) && sleeping(seconds)
+		idle, _ := harness.CopilotIdle(state, 8<<20)
+		return err == nil && !idle && sleeping(seconds)
 	}) {
 		t.Fatal("the command did not start")
 	}

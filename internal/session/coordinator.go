@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/google/uuid"
 )
@@ -54,7 +55,7 @@ func (c *Coordinator) Create(first Launch, input []byte, session string) (Record
 	r := Record{Version: JournalVersion, ID: first.ExecutionID, Session: session, Harness: first.Harness,
 		ThreadID: first.ThreadID, InstructionDigest: first.InstructionDigest,
 		IncludeIgnored: append([]string(nil), first.IncludeIgnored...), HarnessArgs: append([]string(nil), first.HarnessArgs...),
-		Login: first.Login, Deadline: first.Deadline,
+		Login: first.Login, RemoteName: first.RemoteName, Deadline: first.Deadline,
 		Ceiling: cloneAllowances(first.Allowances), Remaining: cloneAllowances(first.Allowances),
 		PendingOperation: first.OperationID,
 		Operations:       []Operation{{ID: first.OperationID, Destination: first.Placement, Launch: &first, Stage: stagePrepare}}}
@@ -67,7 +68,10 @@ func (c *Coordinator) Create(first Launch, input []byte, session string) (Record
 	if first.CheckpointDigest == "" {
 		r.Workspace, err = c.retainWorkspace(first.ExecutionID, input)
 	} else {
-		r.Checkpoint, err = c.commitCheckpoint(first.ExecutionID, input, first.Harness, first.ThreadID, first.CheckpointDigest)
+		r.Checkpoint, err = c.commitCheckpoint(first.ExecutionID, input, first.Harness, first.CheckpointDigest)
+		if err == nil && r.Checkpoint.Metadata.ThreadID != first.ThreadID {
+			err = errors.New("session: the launch names another conversation than its checkpoint")
+		}
 	}
 	if err != nil {
 		return Record{}, err
@@ -91,6 +95,15 @@ func (c *Coordinator) Inspect(id string) (Record, error) {
 // Move owns all stages and retries. Unknown stop/usage keeps the source allocation
 // encumbered and blocks even destination preparation.
 func (c *Coordinator) Move(ctx context.Context, id, operationID, destination string) (Record, error) {
+	return c.move(ctx, id, operationID, destination, false)
+}
+
+// MoveWhole is Move for a person who can still act, as FinalizeWhole is Finalize.
+func (c *Coordinator) MoveWhole(ctx context.Context, id, operationID, destination string) (Record, error) {
+	return c.move(ctx, id, operationID, destination, true)
+}
+
+func (c *Coordinator) move(ctx context.Context, id, operationID, destination string, whole bool) (Record, error) {
 	unlock, err := c.lockSession(id)
 	if err != nil {
 		return Record{}, err
@@ -171,8 +184,19 @@ func (c *Coordinator) Move(ctx context.Context, id, operationID, destination str
 	if roomToStart(planned) != nil {
 		return r, errMoveRoom
 	}
+	if err = c.admitStart(ctx, destination); err != nil {
+		return r, err
+	}
+	if err = c.refuseUnstoppable(ctx, r); err != nil {
+		return r, err
+	}
 	if err = c.refuseDialog(ctx, r); err != nil {
 		return r, err
+	}
+	if whole {
+		if err = c.refuseOmissions(ctx, r); err != nil {
+			return r, err
+		}
 	}
 	r.Operations = append(r.Operations, op)
 	r.PendingOperation = operationID
@@ -400,6 +424,15 @@ func unproven(missing string, cause error) error {
 	}
 	return fmt.Errorf("%w: %s: %w", ErrEndUnproven, missing, cause)
 }
+
+// Waiting is what the last attempt to stop an execution waited for, or "" when
+// none did since this coordinator started. It is the supervisor's plain text.
+func (c *Coordinator) Waiting(id string) string {
+	waiting, _ := c.waiting.Load(id)
+	text, _ := waiting.(string)
+	return text
+}
+
 func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Record, error) {
 	op := &r.Operations[index]
 	if op.Stage == stageStop {
@@ -411,7 +444,14 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 		if !ok {
 			return r, errors.New("session: source placement unavailable")
 		}
-		stopped, err := p.Stop(ctx, source.Launch, source.Incarnation)
+		// What its save does while it tries again shows where the stop waits.
+		progress := checkpoint.WithProgress(ctx, func(text string) { c.waiting.Store(r.ID, text) })
+		stopped, err := p.Stop(progress, source.Launch, source.Incarnation)
+		if pending, ok := errors.AsType[*harness.NativeTurnPending](err); ok {
+			c.waiting.Store(r.ID, pending.Waiting)
+		} else {
+			c.waiting.Delete(r.ID)
+		}
 		if errors.Is(err, harness.ErrNativeTurnPending) {
 			// The writer still runs with input gated; the stop stays pending
 			// and repeating it waits again.
@@ -419,6 +459,21 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 				return r, err
 			}
 			return r, errors.Join(err, c.commit(&r, evTurnPending))
+		}
+		if _, refused := errors.AsType[*CannotStop](err); refused {
+			// The placement found it could not stop the visit before it changed anything:
+			// the session stays stopping, which is known, and stopping again goes on.
+			c.waiting.Store(r.ID, "the last try could not begin: "+err.Error())
+			return r, err
+		}
+		if errors.Is(err, ErrSaveFailed) {
+			// The writer is stopped and what it wrote is kept: a failed save is
+			// repeated by the next stop, and leaves nothing unknown.
+			c.waiting.Store(r.ID, checkpoint.Saving+": the last try failed, and stopping again goes on")
+			if r.Phase == PhaseStopping {
+				return r, err
+			}
+			return r, errors.Join(err, c.commit(&r, evSaveFailed))
 		}
 		fenced := fencedBy(source.Launch, source.Incarnation, stopped)
 		if err != nil && (!errors.Is(err, ErrUsageUnsealed) || !fenced) {
@@ -436,13 +491,13 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 		}
 		// A harness that exited on its own may leave no new checkpoint; the
 		// previous one, or the retained workspace, stays the session's state.
-		if len(stopped.Checkpoint) == 0 && stopped.Exit == nil && (r.hasCheckpoint() || stoppedThread(stopped) != "") {
+		if len(stopped.Checkpoint) == 0 && stopped.Exit == nil && (r.hasCheckpoint() || stopped.ThreadID != "") {
 			return r, errors.New("session: graceful stop returned no checkpoint")
 		}
 		if stopped.Exit != nil && len(stopped.Exit.Output) > ExitOutputMax {
 			return r, errors.New("session: harness exit report exceeds its bound")
 		}
-		thread, cp, err := c.commitStopped(r, stopped)
+		cp, err := c.commitStopped(r, stopped)
 		if err != nil {
 			return r, err
 		}
@@ -452,12 +507,7 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 		}
 		r.Visits = append(r.Visits, Visit{Launch: source.Launch, Incarnation: source.Incarnation, Receipt: stopped.Receipt, ActualStopped: true, CheckpointDigest: cp.Metadata.SHA256, Exit: stopped.Exit})
 		r.Remaining = remaining
-		r.ThreadID, r.Checkpoint = thread, cp
-		if len(stopped.Workspace) != 0 && !r.hasCheckpoint() {
-			if r.Workspace, err = c.retainWorkspace(r.ID, stopped.Workspace); err != nil {
-				return r, err
-			}
-		}
+		r.ThreadID, r.Checkpoint = cp.Metadata.ThreadID, cp
 		r.Active = nil
 		op.Stage = stagePrepare
 		if err = c.commit(&r, evStopped); err != nil {
@@ -467,24 +517,32 @@ func (c *Coordinator) stopSource(ctx context.Context, r Record, index int) (Reco
 	return r, nil
 }
 
-// commitStopped commits a stop's checkpoint and the native thread it holds,
-// which the next visit resumes. The checkpoint must be of the thread the stop
-// reported. A stop without a checkpoint keeps the previous one.
-func (c *Coordinator) commitStopped(r Record, s Stopped) (string, Checkpoint, error) {
+// commitStopped commits a stop's checkpoint, which names the conversation that the
+// next visit opens, if any. A stop without a checkpoint keeps the previous one.
+func (c *Coordinator) commitStopped(r Record, s Stopped) (Checkpoint, error) {
 	if len(s.Checkpoint) == 0 {
-		return r.ThreadID, r.Checkpoint, nil
+		return r.Checkpoint, nil
 	}
-	thread := stoppedThread(s)
-	if !validUUID(thread) {
-		return "", Checkpoint{}, errors.New("session: stopped visit names no native thread")
+	cp, err := c.commitCheckpoint(r.ID, s.Checkpoint, r.Harness, s.CheckpointDigest)
+	if err == nil && s.ThreadID != "" && cp.Metadata.ThreadID != s.ThreadID {
+		err = errors.New("session: the stopped visit names another conversation than its checkpoint")
 	}
-	cp, err := c.commitCheckpoint(r.ID, s.Checkpoint, r.Harness, thread, s.CheckpointDigest)
-	return thread, cp, err
+	return cp, err
 }
 
 // nextLaunch is the launch of move op's destination visit, continuing r.
 func nextLaunch(r Record, op Operation) Launch {
-	return Launch{Harness: r.Harness, ExecutionID: r.ID, OperationID: op.ID, AllocationID: uuid.NewString(), Epoch: r.Epoch + 1, Placement: op.Destination, ThreadID: r.ThreadID, InstructionDigest: r.InstructionDigest, IncludeIgnored: append([]string(nil), r.IncludeIgnored...), HarnessArgs: append([]string(nil), r.HarnessArgs...), Login: r.Login, Deadline: r.Deadline, Allowances: cloneAllowances(r.Remaining), CheckpointDigest: r.Checkpoint.Metadata.SHA256}
+	return Launch{Harness: r.Harness, ExecutionID: r.ID, OperationID: op.ID, AllocationID: uuid.NewString(), Epoch: r.Epoch + 1, Placement: op.Destination, ThreadID: r.ThreadID, InstructionDigest: r.InstructionDigest, IncludeIgnored: append([]string(nil), r.IncludeIgnored...), HarnessArgs: append([]string(nil), r.HarnessArgs...), Login: r.Login, RemoteName: r.RemoteName, Deadline: r.Deadline, Allowances: cloneAllowances(r.Remaining), CheckpointDigest: r.Checkpoint.Metadata.SHA256}
+}
+
+// admitStart has a placement refuse a start that it can never prepare, before
+// anything is stopped or recorded for it.
+func (c *Coordinator) admitStart(ctx context.Context, placement string) error {
+	p, _ := c.placement(placement)
+	if a, ok := p.(StartAdmitter); ok {
+		return a.AdmitStart(ctx)
+	}
+	return nil
 }
 
 func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index int) (Record, error) {
@@ -511,6 +569,9 @@ func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index in
 			// Without a kept conversation the visit starts again from the
 			// retained workspace, with no thread or checkpoint.
 			launch := nextLaunch(r, *op)
+			if err := c.admitStart(ctx, op.Destination); err != nil {
+				return r, err
+			}
 			digest, err := c.retainProfile(r.ID)
 			if err != nil {
 				return r, fmt.Errorf("session: profile: %w", err)

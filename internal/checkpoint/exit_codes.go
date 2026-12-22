@@ -15,17 +15,24 @@ import (
 // returns and every other command still returns, from a shell's 126 and 127,
 // and from a signal's 128+n; they follow sysexits(3).
 const (
-	// ExitStateRefused (EX_DATAERR): the stopped state does not make a
-	// checkpoint, a property of the fenced bytes that capturing again finds
-	// the same: no completed turn, another conversation, a conversation file
-	// the agent deleted, made unreadable or replaced, a native directory that
-	// fails the safety checks, a failed continuity check, or a state over the
-	// checkpoint bound (harness.ErrStateRefused).
+	// ExitStateRefused (EX_DATAERR): the stopped state can't be saved, a property
+	// of the fenced bytes that capturing again finds the same: a workspace over
+	// the bound, or a task's conversation that proves no result
+	// (harness.ErrStateRefused).
 	ExitStateRefused = 65
-	// ExitCaptureFailed (EX_IOERR): the capture could not be carried out,
-	// such as an I/O error from the volume or a Git failure. Repeating it may
-	// succeed.
+	// ExitTryAgain (EX_TEMPFAIL): a part of the save failed, and the helper noted it.
+	// The next capture repeats it, or leaves out a part that failed twice.
+	ExitTryAgain = 75
+	// ExitCaptureFailed (EX_IOERR): the capture could not be carried out, such as
+	// when its output could not be written. Repeating it may succeed.
 	ExitCaptureFailed = 74
+	// ExitPrepareFailed (EX_CANTCREAT): the saved session could not be restored. An
+	// older helper, which can't read this release's, ends with 1.
+	ExitPrepareFailed = 73
+	// ExitNothingToTakeOver (EX_NOINPUT): a helper that replaced one which ended
+	// found no restored pair on the volume. A Docker volume is memory, which ends
+	// with the last container that mounts it, so its work is gone.
+	ExitNothingToTakeOver = 66
 )
 
 // HelperFailurePrefix starts the line every release of the helper writes to
@@ -38,6 +45,9 @@ const HelperFailurePrefix = "Checkpoint operation failed:"
 // ErrStateRefused marks a refusal of the stopped state (ExitStateRefused).
 var ErrStateRefused = harness.ErrStateRefused
 
+// ErrTryAgain marks a failure that the helper noted for the next capture.
+var ErrTryAgain = errors.New("checkpoint: to be captured again")
+
 // RefuseState marks err as a refusal of the stopped state; nil stays nil.
 func RefuseState(err error) error {
 	if err == nil || errors.Is(err, ErrStateRefused) {
@@ -47,13 +57,15 @@ func RefuseState(err error) error {
 }
 
 // CaptureExitCode is the code a capture command ends with for err: 0, or which
-// of the two failures it is.
+// of the failures it is.
 func CaptureExitCode(err error) int {
 	switch {
 	case err == nil:
 		return 0
 	case errors.Is(err, ErrStateRefused):
 		return ExitStateRefused
+	case errors.Is(err, ErrTryAgain):
+		return ExitTryAgain
 	}
 	return ExitCaptureFailed
 }
@@ -61,21 +73,6 @@ func CaptureExitCode(err error) int {
 // exitKilled is the code of a command that SIGKILL ended, as the kernel does
 // when the helper's container runs out of memory.
 const exitKilled = 137
-
-// CaptureTwice runs a capture, and once more if the helper was killed. It
-// refuses the state when that was killed too: the same capture would be killed
-// on every retry, so the stop would never end.
-func CaptureTwice(capture func() ([]byte, error)) ([]byte, error) {
-	var data []byte
-	var err error
-	for range 2 {
-		data, err = capture()
-		if code, exited := HelperExitCode(err); !exited || code != exitKilled {
-			return data, err
-		}
-	}
-	return nil, RefuseState(fmt.Errorf("checkpoint: the helper was killed twice, as when it runs out of memory: %w", err))
-}
 
 // HelperExitCode is the exit code of a helper command that failed with err, as
 // the exec reports it, and false when err carries none: a transport or exec

@@ -27,6 +27,10 @@ const (
 	NativeGate      NativeOp = "gate"
 	NativeQuiesce   NativeOp = "quiesce"
 	NativeAttach    NativeOp = "attach"
+	// NativeRemoteOn and NativeRemoteOff switch the running session's remote
+	// control (ADR 0098).
+	NativeRemoteOn  NativeOp = "remote-on"
+	NativeRemoteOff NativeOp = "remote-off"
 )
 
 // NativeState is the supervisor's own lifecycle state. It is a workload
@@ -59,7 +63,9 @@ type NativeReply struct {
 	// Turnless reports, once input is gated and has settled, that a first
 	// visit has no native conversation to keep: no turn ever started, or
 	// its only turn ended without completing. Quiesce then stops the
-	// harness without one.
+	// harness without one. In an active status reply it says that the visit has no
+	// conversation yet, and that a stop can save the session without one. A
+	// supervisor before 0.4.0 can't, and leaves it out there.
 	Turnless bool `json:"turnless,omitempty"`
 	// Waiting says, while a graceful stop waits for the native turn, what it
 	// waits for. A quiesce reply with it stopped waiting without stopping the
@@ -67,17 +73,14 @@ type NativeReply struct {
 	// carries it when a stop begun now would wait for the person, whose input
 	// the stop itself pauses: an open dialog, or the agent's question.
 	Waiting string `json:"waiting,omitempty"`
+	// Remote answers a remote-control operation.
+	Remote *RemoteStatus `json:"remote,omitempty"`
 }
 
 // NativeQuiesceWait bounds each graceful wait for a native turn to end:
 // observing the first visit's thread, and the supervisor's quiesce. When it
 // passes the stop reports what it waits for instead of waiting silently.
 const NativeQuiesceWait = 2 * time.Minute
-
-// NativeCheckWait bounds the check, before a stop ends the harness, that its
-// work can be saved. The sandbox controls what is checked, so a check that
-// takes longer is left out.
-const NativeCheckWait = 30 * time.Second
 
 // The supervisor's other bounds on a graceful stop, which a placement's own
 // bounds must cover (ADR 0035): the wait for the harness to exit after its
@@ -128,6 +131,21 @@ const nativeWaitingMax = 160
 // bounded text.
 const genericNativeWaiting = "the native turn to complete"
 
+// nativeFirstTurn is what a stop waits for in an agent image before 0.4.0.
+// In Claude Code after /clear, no turn ends the wait.
+const nativeFirstTurn = "a first turn, as the session's agent image is from before 0.4.0. " +
+	"If that can't end the wait, copy its files out before you cancel (docs/guides/install.md)"
+
+// ErrOlderImageChat refuses a stop that an earlier release's image can never finish:
+// after /clear in Claude Code, its supervisor no longer follows the chat that is
+// open, so no turn ends the wait and its helper has no chat to save, nor the files.
+var ErrOlderImageChat = errors.New("the stop was not started: this session's agent image is from before 0.4.0, " +
+	"and after /clear in Claude Code it can't save the chat that is open, nor its files")
+
+// olderImageCleared is what a supervisor before 0.4.0 reports of Claude's hooks for a
+// chat that /clear opened.
+const olderImageCleared = "identity_conflict"
+
 // NativeWaiting is s when it is plain printable text within nativeWaitingMax
 // bytes, and a generic description otherwise. s comes from a socket the
 // harness can serve, and a person reads it.
@@ -145,7 +163,8 @@ type NativeExit struct {
 	Reason string
 }
 
-// NativeCompletion contains bounded Claude observer diagnostics only.
+// NativeCompletion contains bounded observer diagnostics only, which are Claude
+// Code's but for NativeSavesAlways.
 type NativeCompletion struct {
 	Started          bool   `json:"started"`
 	Completed        bool   `json:"completed"`
@@ -156,6 +175,11 @@ type NativeCompletion struct {
 	Rejected         string `json:"rejected,omitempty"`
 	Observation      string `json:"observation"`
 }
+
+// NativeSavesAlways is the observation of a supervisor whose visit keeps its work
+// however it ends, also before its first turn ended. Supervisors before 0.4.0
+// don't give it, and their executors don't read it.
+const NativeSavesAlways = "every end saves this visit"
 
 func DecodeNativeReply(data []byte, op NativeOp, state NativeState, thread string) (NativeReply, error) {
 	reply, err := decodeNativeReply(data, op, state)
@@ -212,16 +236,39 @@ type NativeControl func(context.Context, NativeOp) ([]byte, error)
 // of the stopped writer can resolve it, and Claude never accepts that shortcut.
 var ErrQuiesceUnacknowledged = errors.New("native quiesce reply unavailable")
 
-// NativeDialog asks the supervisor of a running visit what only its person can
-// end and a stop begun now would wait for. It is empty when there is nothing,
-// and for a supervisor that doesn't say.
-func NativeDialog(ctx context.Context, control NativeControl) (string, error) {
+// NativeDialog asks the supervisor of a running kind visit what only its person
+// can end and a stop begun now would wait for. It is empty when there is nothing,
+// and for a supervisor that doesn't say. An interactive visit under a supervisor
+// before 0.4.0 also waits for a conversation, without which its stop saves nothing.
+func NativeDialog(ctx context.Context, control NativeControl, interactive bool, kind NativeKind) (string, error) {
 	output, err := control(ctx, NativeStatus)
 	if err != nil {
 		return "", err
 	}
 	status, err := decodeNativeReply(output, NativeStatus, NativeActive)
+	if err == nil && interactive && status.ThreadID == "" && (status.Completion == nil || status.Completion.Observation != NativeSavesAlways) {
+		if status.Completion != nil && status.Completion.Rejected == olderImageCleared {
+			return "", ErrOlderImageChat
+		}
+		if olderImageAwaitsFirstTurn(status, kind) {
+			return nativeFirstTurn, nil
+		}
+	}
 	return status.Waiting, err
+}
+
+// olderImageAwaitsFirstTurn reports that an active kind visit under a supervisor
+// before 0.4.0, which names no conversation, has had no turn. That supervisor
+// names Copilot's conversation only once a stop has gated input that followed it,
+// and Claude Code's only while no input followed it: an unnamed one may have had
+// turns, and its stop then saves them. Its Codex names a conversation from its
+// first turn (OlderImageNamesThread).
+func olderImageAwaitsFirstTurn(status NativeReply, kind NativeKind) bool {
+	if status.Completion != nil {
+		return !status.Completion.Started && status.Completion.PromptGeneration == 0
+	}
+	h, err := Managed(kind)
+	return err == nil && h.OlderImageNamesThread
 }
 
 // QuiesceNative is the shared graceful handoff: gate new input, wait for the
@@ -233,9 +280,6 @@ func NativeDialog(ctx context.Context, control NativeControl) (string, error) {
 // a conversation in the visit's own home, and grants nothing. The returned
 // thread is the bound native UUID.
 //
-// ready, which may be nil, hears that conversation once it is bound, while the
-// harness still runs. Its error leaves the harness running and is returned.
-//
 // A first visit whose supervisor reports it turnless has no conversation to
 // bind or keep: quiesce stops its harness and QuiesceNative returns an empty
 // thread with no error. Only that outcome returns an empty thread.
@@ -243,7 +287,7 @@ func NativeDialog(ctx context.Context, control NativeControl) (string, error) {
 // Gateway access stays open throughout so the admitted turn and its tools can
 // finish. Revocation, physical fencing and accounting remain backend steps.
 func QuiesceNative(ctx context.Context, control NativeControl, thread string, executionDeadline time.Time,
-	bind, ready func(context.Context, string) error) (string, error) {
+	bind func(context.Context, string) error) (string, error) {
 	output, err := control(ctx, NativeGate)
 	if err != nil {
 		return "", err
@@ -265,11 +309,6 @@ func QuiesceNative(ctx context.Context, control NativeControl, thread string, ex
 		}
 	}
 	thread = observed
-	if ready != nil && thread != "" {
-		if err = ready(ctx, thread); err != nil {
-			return thread, err
-		}
-	}
 	output, err = control(ctx, NativeQuiesce)
 	if err != nil {
 		return thread, fmt.Errorf("%w: %w", ErrQuiesceUnacknowledged, err)
@@ -388,10 +427,13 @@ const NativeExitOutputMax = 2048
 
 var terminalControl = regexp.MustCompile(`\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
 
+// StripTerminalControl removes terminal control sequences from text.
+func StripTerminalControl(text string) string { return terminalControl.ReplaceAllString(text, "") }
+
 // NativeExitOutput turns raw terminal output into at most lines plain lines
 // for a person: control sequences and other control characters are removed.
 func NativeExitOutput(raw []byte, lines int) string {
-	text := terminalControl.ReplaceAllString(string(raw), "")
+	text := StripTerminalControl(string(raw))
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	var kept []string
 	for line := range strings.SplitSeq(text, "\n") {

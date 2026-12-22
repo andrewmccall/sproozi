@@ -145,7 +145,7 @@ func TestRetainedSessionsOutliveAChangedExecutorBinding(t *testing.T) {
 }
 
 // The check of a source that new work starts from is the source's own: its
-// export must hold for the launch it stopped under, so a source cannot pass
+// launch must be the one its receipt was sealed for, so a source cannot pass
 // as one made under the executor's new instructions.
 func TestASourceOfTheOldInstructionsIsCheckedAgainstThem(t *testing.T) {
 	t.Parallel()
@@ -169,10 +169,7 @@ func TestASourceOfTheOldInstructionsIsCheckedAgainstThem(t *testing.T) {
 	if err = ValidateExport(e, c.MaxCheckpointBytes); err != nil {
 		t.Fatalf("the source as it stopped: %v", err)
 	}
-	other := hash([]byte("new approved instructions"))
-	receipt := *e.Stopped.Receipt
-	e.Stopped.Launch.InstructionDigest, receipt.Launch.InstructionDigest = other, other
-	e.Stopped.Receipt = &receipt
+	e.Stopped.Launch.InstructionDigest = hash([]byte("new approved instructions"))
 	if err = ValidateExport(e, c.MaxCheckpointBytes); err == nil {
 		t.Fatal("a source of the old instructions passed as one of the new")
 	}

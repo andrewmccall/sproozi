@@ -48,7 +48,9 @@ func TestCoordinatorRunsFirstKubernetesVisitFromWorkspace(t *testing.T) {
 				t.Fatalf("recover: %+v %v", r, err)
 			}
 
-			e.turnless = test.turnless
+			if e.turnless = test.turnless; test.turnless {
+				e.savesNoChat(t, test.kind)
+			}
 			finalize := uuid.NewString()
 			r, err = coordinator.Finalize(t.Context(), l.ExecutionID, finalize)
 			if err != nil || r.Phase != session.PhaseIdle || r.Active != nil || len(r.Visits) != 1 {
@@ -59,7 +61,7 @@ func TestCoordinatorRunsFirstKubernetesVisitFromWorkspace(t *testing.T) {
 				t.Fatalf("finalized visit: %+v", visit)
 			}
 			if test.turnless {
-				if r.ThreadID != "" || visit.CheckpointDigest != "" || r.Checkpoint.Metadata.SHA256 != "" || r.Workspace == "" {
+				if r.ThreadID != "" || visit.CheckpointDigest != e.meta.SHA256 || r.Checkpoint.Metadata.SHA256 != e.meta.SHA256 {
 					t.Fatalf("turnless visit kept a conversation: %+v", r)
 				}
 			} else if r.ThreadID != fixtureThread || visit.CheckpointDigest != e.meta.SHA256 || r.Checkpoint.Metadata.SHA256 != e.meta.SHA256 {

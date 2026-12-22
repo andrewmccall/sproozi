@@ -17,6 +17,9 @@ import (
 // yesFlag is rm's flag that skips its question, and the answer to it.
 const yesFlag = "yes"
 
+// anywayFlag is the flag of stop and move to save a session without what can't be saved.
+const anywayFlag = "anyway"
+
 // copyOutDoc shows how to copy a session's commits and files into the user's
 // own repository.
 var copyOutDoc = docURL("docs/guides/local-sessions.md") + "#copy-a-sessions-work-into-your-repository"

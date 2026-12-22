@@ -189,12 +189,12 @@ func (c *Coordinator) retainStopped(r Record, launch Launch, incarnation Incarna
 	if err != nil {
 		return r, err
 	}
-	thread, cp, err := c.commitStopped(r, stopped)
+	cp, err := c.commitStopped(r, stopped)
 	if err != nil {
 		return r, err
 	}
 	r.Visits = append(r.Visits, Visit{Launch: launch, Incarnation: incarnation, ActualStopped: true, Receipt: stopped.Receipt, CheckpointDigest: cp.Metadata.SHA256})
 	r.Remaining = remaining
-	r.ThreadID, r.Checkpoint = thread, cp
+	r.ThreadID, r.Checkpoint = cp.Metadata.ThreadID, cp
 	return r, nil
 }

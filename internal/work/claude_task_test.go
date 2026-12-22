@@ -11,6 +11,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/google/uuid"
 )
 
@@ -55,10 +56,10 @@ func claudeTaskCheckpoint(t *testing.T, repository, prompt string) ([]byte, chec
 		claudeTaskRow("assistant", third, second, "msg_two", claudeTaskText("Tests pass."))
 	home := testutil.PrivateDir(t)
 	state := harness.ClaudeState{ThreadID: claudeTaskThread, Workspace: repository, Path: path, Transcript: []byte(transcript)}
-	if err = harness.RestoreClaudeState(home, repository, state, testLimit); err != nil {
+	if err = testutil.WriteUnder(home, state.Path, state.Transcript); err != nil {
 		return nil, checkpoint.Metadata{}, err
 	}
-	return checkpoint.CaptureStopped(t.Context(), harness.NativeClaude, home, repository, claudeTaskThread, nil, testLimit)
+	return savedsession.Capture(t.Context(), harness.NativeClaude, home, repository, claudeTaskThread, nil, testLimit)
 }
 
 // claudeExecutor is an owner for a Claude Code executor whose placement stops

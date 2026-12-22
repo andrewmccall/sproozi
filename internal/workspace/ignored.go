@@ -1,6 +1,9 @@
 package workspace
 
-import "fmt"
+import (
+	"fmt"
+	"unicode/utf8"
+)
 
 // ValidateIgnoredPaths checks the bounded explicit file selection independently
 // of a filesystem. Capture also checks each selected file and its ancestry.
@@ -13,6 +16,8 @@ func ValidateIgnoredPaths(paths []string) error {
 	seen := make(map[string]bool, len(paths))
 	for _, name := range paths {
 		switch {
+		case !utf8.ValidString(name):
+			return fmt.Errorf("workspace: ignored file %q: its name is not valid UTF-8, so it can't be selected", name)
 		case seen[name]:
 			return fmt.Errorf("workspace: ignored file %q is selected twice", name)
 		case len(name) > 512 || !validPath(name):

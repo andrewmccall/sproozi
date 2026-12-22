@@ -58,6 +58,8 @@ type Harness struct {
 	// store and come back from it; the rest of the file stays in its
 	// session. Empty means the whole file is the sign-in.
 	SignInFields []string
+	// SignInItems are what else a complete sign-in needs, beside SignInFile.
+	SignInItems []SignInItem
 	// SignInProvider is the model provider a gateway-held sign-in token or
 	// the harness's own sign-in reaches, when it isn't Protocol's: Copilot
 	// calls OpenAI with an API key but GitHub's Copilot service when signed
@@ -68,6 +70,11 @@ type Harness struct {
 	// so a stopped or exited process is enough evidence. Without it, as for
 	// Claude Code, a stop needs the supervisor's acknowledgement.
 	StateProvesCompletion bool
+	// OlderImageNamesThread: a supervisor before 0.4.0 names the visit's
+	// conversation while it runs from its first turn on, as Codex's does, so
+	// naming none means it had no turn. Copilot's names one only once a stop
+	// has gated input.
+	OlderImageNamesThread bool
 
 	// The facts below are required for every managed harness (a Native kind);
 	// the guard tests fail on an entry that leaves one out, so a new managed
@@ -117,6 +124,8 @@ type Harness struct {
 	// its end; the state then names it as Interrupted. Every client resumes
 	// such a journal as it is, and tells the model what was cut short.
 	CaptureState func(home, workspace, threadID string, unended UnendedTurn, maxBytes int64) (ConversationState, error)
+	// Chats are the files that hold the kind's conversations.
+	Chats Chats
 
 	// TakesTask: the supervisor submits a task as the launch's prompt and
 	// binds completion to that prompt's turn: Codex by the task text in its
@@ -135,6 +144,12 @@ type Harness struct {
 	// so a launch that signs in itself gets no GH_TOKEN placeholder in its
 	// environment (its supervisor gives it to the agent's shell only).
 	SignInYieldsGitHubToken bool
+	// Remote is how the vendor's phone or web app controls a running session
+	// (ADR 0098), or nil when Sproozi supports none for this harness. Its
+	// gateway routes are the provider's RemoteControl set
+	// (internal/endpoints/model), and its supervisor adapter's remote part
+	// switches it on and off.
+	Remote *RemoteControl
 	// KeyOptions and SignInOptions are the native options a local installation
 	// gives the harness: when the gateway holds its credential, and when it
 	// signs in itself. Both may be empty.
@@ -251,12 +266,18 @@ const mcpServersField = "mcpServers"
 
 var registry = []Harness{
 	{Selector: string(NativeCodex), Native: NativeCodex, NativeDirectory: string(NativeCodex), Protocol: ProtocolOpenAI,
-		SignInFile: "auth.json", StateProvesCompletion: true,
+		SignInFile: "auth.json", StateProvesCompletion: true, OlderImageNamesThread: true,
+		// The installation IDs of the login's sessions (cmd/native-session).
+		SignInItems: []SignInItem{{Store: "installations"}},
 		DisplayName: "Codex", Product: "OpenAI Codex CLI", Executable: "/usr/local/bin/codex", InstructionsFile: "AGENTS.md",
 		KeyEnv: nativeOpenAIKey, RunKeyEnv: nativeOpenAIKey, RefusedFlags: codexControlled, ReservedEnv: []string{"CODEX_HOME"},
 		ModelFlag: codexModelFlag, ConfigOverride: codexConfigOverride,
 		RemoteExecutor: true, TakesTask: true, Default: true, KeyOptions: codexKeyOptions, SignInOptions: []string{codexTrust},
+		Remote: &RemoteControl{App: "the ChatGPT app", SignIn: "choose \"Sign in with Device Code\" and follow its steps",
+			AtLaunch: true, Pairing: &RemotePairingForm{Code: codexPairingCode, Scan: codexPairingScan,
+				Address: codexPairingAddress, Steps: "in the ChatGPT app, open Codex, then Settings, then Pair new device"}},
 		CaptureState: captureCodex,
+		Chats:        codexChats,
 		SignInChoices: []SignInChoice{
 			{Label: "An OpenAI API key, held by the gateway", Answer: AnswerKey},
 			{Label: "A ChatGPT plan, signed in now in your browser and held by the gateway",
@@ -265,18 +286,24 @@ var registry = []Harness{
 		},
 		MCP: MCPFormat{File: "codex-mcp.toml"}, Loader: NativeMCP},
 	{Selector: string(NativeClaude), Native: NativeClaude, NativeDirectory: "claude", Protocol: ProtocolAnthropic,
-		SignInFile:  ".credentials.json",
+		SignInFile: ".credentials.json",
+		SignInItems: []SignInItem{{Store: "account.json", File: ".claude.json", Member: "oauthAccount",
+			Clean: cleanClaudeAccount}},
 		DisplayName: "Claude Code", Product: "Anthropic Claude Code", Executable: "/usr/local/bin/claude", InstructionsFile: "CLAUDE.md",
 		KeyEnv: nativeAnthropicKey, RefusedFlags: claudeControlled, RemoteExecutor: true, TakesTask: true,
 		ModelFlag: modelFlag,
 		ReservedEnv: []string{"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER",
-			"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"},
+			"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "DISABLE_TELEMETRY",
+			"DISABLE_ERROR_REPORTING", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL",
+			"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "CLAUDE_CODE_DISABLE_AGENT_VIEW"},
+		Remote: &RemoteControl{App: "the Claude app or claude.ai/code", SignIn: "type /login and follow its steps", Link: claudeRemoteLink},
 		SignInChoices: []SignInChoice{
 			{Label: "An Anthropic API key, held by the gateway", Answer: AnswerKey},
 			{Label: `A sign-in token from "claude setup-token", held by the gateway`, Answer: AnswerToken},
 			{Label: "Claude Code signs in itself with /login in its first session", Answer: AnswerSignIn},
 		},
 		CaptureState: captureClaude,
+		Chats:        claudeChats,
 		RequestFiles: true, Loader: NativeMCP, LaunchFiles: launchFilesNamed("claude-launch.py"),
 		MCP: MCPFormat{File: "claude-mcp.json", Field: mcpServersField, Entry: func(name, address string) (string, any) {
 			return name, map[string]any{connectionType: httpTransport, connectionURL: address}
@@ -303,6 +330,7 @@ var registry = []Harness{
 		// established here.
 		SignInFields: []string{"authTokens", "copilotTokens", "lastLoggedInUser", "loggedInUsers"},
 		CaptureState: captureCopilot,
+		Chats:        copilotChats,
 		ModelFlag:    modelFlag,
 		RequestFiles: true, Loader: NativeMCP,
 		MCP: MCPFormat{File: "copilot-mcp.json", Field: mcpServersField, Entry: func(name, address string) (string, any) {

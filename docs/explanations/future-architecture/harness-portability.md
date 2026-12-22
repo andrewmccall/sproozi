@@ -36,7 +36,7 @@ authority through checkpointing. Keep isolated sandbox homes and a strict state
 allowlist for each separately proved native resume path.
 
 The two implemented adapters deliberately use different completion evidence.
-Codex has a checked final completed-turn event and retained instruction digest.
+Codex has a checked final completed-turn event.
 Claude has no reliable completed-turn marker or approved instructions in its
 transcript. The trusted launch retains the instruction contract separately, while
 the supervisor checks foreground lifecycle hooks and the selected settled leaf.

@@ -54,7 +54,7 @@ func TestDescribeOverACallerSuppliedRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Placement != "remote" || d.Harness != harness.NativeCodex || d.MaxCheckpointBytes != testMax {
+	if d.Placement != "remote" || d.Harness != harness.NativeCodex || d.MaxCheckpointBytes != testMax || d.AdmitStart() != nil {
 		t.Fatalf("description %+v", d)
 	}
 }

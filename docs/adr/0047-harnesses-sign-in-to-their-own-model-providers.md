@@ -109,6 +109,20 @@ would have to be repeated for each new harness.
   compressed request body is checked as sent, before the gateway decodes it,
   so a value inside one is not recognized; encoded or split values and
   uninspected traffic get past it as before.
+
+  Extended 2026-12-20: a long session of a client that renews its token often
+  could reach the 64 values and lose its other requests. A full list now first
+  forgets a token that ended more than an hour ago by its own `exp`, which
+  allows for clocks that differ and a provider that accepts a token a little
+  longer. Only a JSON Web Token whose `exp` is a plain whole number counts. The
+  signature isn't checked, so a sandbox can write any `exp`, but each value is
+  remembered whole: a changed copy is another value, and the real one stays. An
+  opaque token stays too. The refusal now says to stop and resume the session,
+  because each visit starts with an empty list. The guard also checks requests
+  for remote control that carry the provider's own sign-in: a value in their
+  body or another header is refused, because what they create at the provider
+  may belong to another account ([ADR
+  0098](0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)).
 - **Budgets keep counting tokens.** Reservations, settlement and the optional
   pricing table are unchanged for every mechanism.
 - **MCP, GitHub and destination credentials stay on the gateway.**

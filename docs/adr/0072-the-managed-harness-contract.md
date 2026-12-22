@@ -90,24 +90,15 @@ guard.
 
 2. **The conversation state contract** is the `harness.ConversationState`
    interface (`internal/harness/conversation_state.go`): `Kind`, `Thread`
-   (the harness conversation ID), `CompletedTurn`, `Size`,
-   `Restore(home, workspace, maxBytes)`, `FinalText` and
-   `ValidateContinuity(instructionDigest, maxBytes)`. `CodexState`,
-   `ClaudeState` and `CopilotState` implement it. `ValidateContinuity` is
-   required, so a harness whose conversation holds no evidence of the
-   approved instructions says so in its own method: Claude Code's
-   transcript is no proof of them
-   ([ADR 0011](0011-native-session-compatibility-and-completion.md)), and
-   Copilot's state returns nil (see open questions).
-   `checkpoint.ValidateContinuity` then checks the digest's form for every
-   kind. `internal/checkpoint` keeps one JSON field per kind, so an
-   artifact's bytes do not change: `setState` stores a state by its type,
-   and `state` returns the artifact's one state, refusing none, two, or one
-   whose `Kind` is not the artifact's harness. `CaptureStopped`, `Inspect`,
-   `Restore`, `FinalText` and `ValidateContinuity` go through the interface.
-   This keeps ADR 0008's rules for the conversation state (one selected file, an explicit
-   kind, exactly one matching state, a version 1 decoder for Codex, no
-   configuration copied).
+   (the harness conversation ID), `FinalTurn`, `Interrupted`, `FinalText` and
+   `ValidateContinuity(maxBytes)`. `CodexState`, `ClaudeState` and
+   `CopilotState` implement it. `ValidateContinuity` checks what only that
+   kind's continuation needs, and has nothing to check for Claude Code and
+   Copilot. Corrected 2026-12-20: a checkpoint holds each chat's files as
+   they are on disk (ADR 0103), so `Chats` in the registry entry says which
+   files those are, and no code per harness encodes or restores a
+   conversation. The state is read only to say how the open chat ended and, for
+   a task, what it answered.
 
 3. **The supervisor adapter contract** is `nativeAdapter`
    (`cmd/native-session/launch.go`), a struct of function values with a
@@ -163,12 +154,12 @@ The eight fall-throughs are each closed or named:
 | --- | --- | --- |
 | 1 | `waiting` is a required adapter function | `TestEveryAdapterSetsEveryRequiredFunction` |
 | 2 | `NativeLaunch.Validate` refuses a task launch that resumes a conversation, for every kind ([ADR 0057](0057-the-remote-executor-owns-its-sessions-through-the-coordinator.md)), so no baseline is taken | `TestATaskLaunchResumesNoConversation` |
-| 3 | `FinalText` is a required method; the fixture needs a final text | compilation; `TestEveryManagedKindConformsToTheCheckpointFormat` |
+| 3 | `FinalText` is a required method; the fixture needs a final text | compilation; `TestEveryHarnessSavesAConversationHoweverItWasLeft` |
 | 4 | `ValidateContinuity` is a required method; the fixture's evidence flag is tested, or a reason for none is required | compilation; the conformance test |
 | 5 | `ModelFlag` is a required fact | `TestManagedKindsSupplyEveryFact` |
 | 6 | `ConfigOverride` or an exemption with a reason | `TestManagedKindsSupplyEveryFact` |
 | 7 | every adapter function is required unless named optional | `TestEveryAdapterSetsEveryRequiredFunction` |
-| 8 | `Restore`, `CompletedTurn` and `Size` are required methods; a field without its `setState` case or `state` line fails the round trip | compilation; the conformance test |
+| 8 | `Chats` is a required fact: the files that a checkpoint holds, which no code per harness encodes or restores (0.4.0, ADR 0103) | `TestManagedKindsSupplyEveryFact`; the capture test |
 
 For a new managed harness, what is missing fails here:
 
@@ -177,15 +168,14 @@ For a new managed harness, what is missing fails here:
 | A registry entry, or its CRD enum value | `TestRegistryMatchesTheCRDEnum` |
 | A fact, including `ModelFlag`, `ConfigOverride` and `CaptureState` | `TestManagedKindsSupplyEveryFact` |
 | A state type's method | compilation, at its `CaptureState` (`capturedState[S ConversationState]`) |
-| The artifact field, a fixture, or a state that does not round-trip | `TestEveryManagedKindConformsToTheCheckpointFormat` |
+| The chat files, or a chat that is not saved as it was left | `TestEveryHarnessSavesAConversationHoweverItWasLeft` |
 | An adapter, or a required function | `TestEveryManagedKindHasAnAdapter`, `TestEveryAdapterSetsEveryRequiredFunction`, and the entry in `nativeAdapters` (`TestEveryBehaviourSiteNamesEveryManagedKind`) |
 | The options check | `TestManagedKindsAreWired` |
 
 Its rows then appear in the records, each regenerated only in its own
 commit: `internal/harness/testdata/registry-outcomes.json`,
 `cmd/sproozi/testdata/wizard-outcomes.json`,
-`internal/checkpoint/testdata/checkpoint-outcomes.json` (with the artifacts
-in `checkpoint-artifacts/`), and in `cmd/native-session/testdata`
+and in `cmd/native-session/testdata`
 `waiting-outcomes.json`, `launch-arguments.json` and
 `supervisor-lifecycle.txt`. A fake fourth kind added by the contributor
 checklist, in a scratch copy of the tree, met each of these guards in turn
@@ -293,14 +283,13 @@ These are recorded, not decided:
   `internal/harness/native_args.go`
 - Conversation state: `internal/harness/conversation_state.go`,
   `internal/harness/codex_state.go`, `claude_state.go`, `copilot_state.go`,
-  `internal/checkpoint/artifact.go`, `internal/checkpoint/result.go`
+  `internal/checkpoint/archive.go`, `internal/harness/chats.go`
 - Supervisor adapter: `cmd/native-session/launch.go`,
   `cmd/native-session/codex.go`, `claude.go`, `copilot.go`,
   `cmd/native-session/homes.go`
 - Guards: `internal/harness/registry_test.go`,
   `internal/harness/facts_test.go`, `internal/harness/sites_test.go`,
-  `internal/checkpoint/conformance_test.go`,
-  `internal/checkpoint/registry_test.go`,
+  `internal/checkpoint/capture_test.go`,
   `cmd/native-session/turnless_test.go`
 - Checklist: [add a harness](../contributing/add-a-harness.md)
 - Related: [ADR 0008](0008-selected-native-and-git-checkpoints.md),

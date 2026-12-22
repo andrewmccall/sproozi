@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
@@ -43,17 +44,35 @@ const (
 	// or at its deadline. An executor older than this action answers 404
 	// invalid_request, and the client then reports no exit (ADR 0083).
 	actionExited = "exited"
+	// ActionRemoteOn and ActionRemoteOff switch an active visit's remote
+	// control (ADR 0098), in this protocol and in the owner's. The owner's has
+	// ActionRemoteWait too, which asks again whether it is on, and
+	// ActionRemoteUndo, which ends a command that failed.
+	ActionRemoteOn   = string(session.RemoteSwitchOn)
+	ActionRemoteWait = string(session.RemoteWait)
+	ActionRemoteOff  = string(session.RemoteSwitchOff)
+	ActionRemoteUndo = string(session.RemoteUndo)
 	// actionDialog asks what only the person could end and a stop begun now
 	// would wait for. An executor older than this action answers 404
 	// invalid_request, and the client then reports nothing (ADR 0099).
 	actionDialog = "dialog"
+	// actionLeavesOut asks what a save of the visit would leave out of its workspace. An
+	// executor older than this action is answered for as for a dialog.
+	actionLeavesOut = "leaves-out"
 )
+
+// RemoteAction is the action that switches remote control on or off.
+func RemoteAction(on bool) string {
+	if on {
+		return ActionRemoteOn
+	}
+	return ActionRemoteOff
+}
 
 // How long the executor and its client take over each placement action (ADR
 // 0036, amendment of 2026-11-16). A stop's graceful handoff lasts at most
 // stopHandoffBound: it waits up to harness.NativeQuiesceWait for the
-// conversation to keep and as long again for its turn (ADR 0035), checks within
-// harness.NativeCheckWait that it can be saved, then the
+// conversation to keep and as long again for its turn (ADR 0035), then the
 // supervisor waits harness.NativeQuitWait for the harness to exit after its
 // quit, harness.NativeForcedStopWait after killing it, and
 // harness.NativeQuiesceReplyGrace for its reply to be read.
@@ -63,9 +82,9 @@ const (
 // answerMargin longer than an executor may take, so even an answer at the
 // bound arrives.
 const (
-	stopHandoffBound = 2*harness.NativeQuiesceWait + harness.NativeCheckWait + harness.NativeQuitWait +
+	stopHandoffBound = 2*harness.NativeQuiesceWait + harness.NativeQuitWait +
 		harness.NativeForcedStopWait + harness.NativeQuiesceReplyGrace
-	stopSettleBound = 5 * time.Minute
+	stopSettleBound = checkpoint.StopBudget + 2*time.Minute
 	// StopBound is how long an executor carries one stop on, whether or not
 	// its request is still there to read the answer.
 	StopBound    = stopHandoffBound + stopSettleBound
@@ -237,6 +256,19 @@ type Description struct {
 	Placement          string             `json:"placement"`
 	Harness            harness.NativeKind `json:"harness"`
 	MaxCheckpointBytes int64              `json:"maxCheckpointBytes"`
+	// SavedSessions is the newest form of a saved session that it can start from
+	// (checkpoint.FormatVersion). One before 0.4.0 states none.
+	SavedSessions int `json:"savedSessions,omitempty"`
+}
+
+// AdmitStart refuses an executor that can't start a session of this release. It can
+// still stop one that runs there, and hand one over.
+func (d Description) AdmitStart() error {
+	if d.SavedSessions >= checkpoint.FormatVersion {
+		return nil
+	}
+	return &session.StartRefused{Reason: "the cluster's executor is older than 0.4.0 and can't start a session of this " +
+		"release; have its administrator update it, then try again"}
 }
 
 type response struct {
@@ -250,9 +282,13 @@ type response struct {
 	// Exited is an exited answer's report that the visit's harness ended
 	// without a stop, and nothing else.
 	Exited bool `json:"exited,omitempty"`
+	// Remote answers a remote-control action.
+	Remote *harness.RemoteStatus `json:"remote,omitempty"`
 	// Waiting is what a turn_pending stop waits for, or what a dialog answer
 	// says a stop would, and nothing else.
 	Waiting string `json:"waiting,omitempty"`
+	// LeavesOut is a leaves-out answer, and nothing else.
+	LeavesOut *workspace.Omissions `json:"leavesOut,omitempty"`
 	// Reason is why a refused preparation can never be made, and nothing
 	// else.
 	Reason string `json:"reason,omitempty"`
@@ -293,9 +329,12 @@ func validateLaunch(l session.Launch) error {
 	if err := workspace.ValidateIgnoredPaths(l.IncludeIgnored); err != nil {
 		return err
 	}
-	if l.Harness.Validate() != nil || !validID(l.ExecutionID) || !validID(l.OperationID) || !validID(l.AllocationID) || !validID(l.ThreadID) || l.Epoch == 0 || !validName(l.Placement) || !validDigest(l.InstructionDigest) || !validDigest(l.CheckpointDigest) || len(l.Allowances) == 0 || len(l.Allowances) > 32 ||
+	if l.Harness.Validate() != nil || !validID(l.ExecutionID) || !validID(l.OperationID) || !validID(l.AllocationID) || l.ThreadID != "" && !validID(l.ThreadID) || l.Epoch == 0 || !validName(l.Placement) || !validDigest(l.InstructionDigest) || !validDigest(l.CheckpointDigest) || len(l.Allowances) == 0 || len(l.Allowances) > 32 ||
 		l.ProfileDigest != "" && !agentprofile.ValidDigest(l.ProfileDigest) {
 		return errors.New("profile: invalid launch")
+	}
+	if l.RemoteName != "" && !harness.ValidRemoteName(l.RemoteName) {
+		return errors.New("profile: invalid remote control name")
 	}
 	if len(l.HarnessArgs) != 0 {
 		// Harness arguments apply to local Docker visits only.

@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 )
@@ -31,7 +32,11 @@ func main() {
 		fail(err)
 	}
 	if *destination != "" {
-		if err := harness.RestoreCodexState(*destination, state, *maxBytes); err != nil {
+		name := filepath.Join(*destination, filepath.FromSlash(state.Path))
+		if err = os.MkdirAll(filepath.Dir(name), 0o700); err == nil {
+			err = os.WriteFile(name, state.Rollout, 0o600)
+		}
+		if err != nil {
 			fail(err)
 		}
 	}

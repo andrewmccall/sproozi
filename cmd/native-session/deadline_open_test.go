@@ -17,7 +17,7 @@ import (
 
 // At its deadline every managed harness's supervisor names the open
 // conversation, though its last turn has no end, and names none when nothing
-// was written. A visit that resumes such a conversation knows its cut turn.
+// was written.
 func TestEveryAdapterNamesTheOpenConversationAtADeadline(t *testing.T) {
 	for _, kind := range harness.ManagedKinds() {
 		t.Run(string(kind), func(t *testing.T) {
@@ -30,11 +30,8 @@ func TestEveryAdapterNamesTheOpenConversationAtADeadline(t *testing.T) {
 			if got, known := adapter.open(s); got != "" || !known {
 				t.Errorf("a visit with no turn names %q, known %v", got, known)
 			}
-			if turn := interruptedTurn(adapter, c, interrupted.Thread); turn != "" {
-				t.Errorf("an empty home has interrupted turn %q", turn)
-			}
 
-			sandbox := interrupted.New(t, kind, "Approved")
+			sandbox := interrupted.New(t, kind)
 			path, err := filepath.Rel(sandbox.Home, sandbox.Journal)
 			if err != nil {
 				t.Fatal(err)
@@ -60,9 +57,6 @@ func TestEveryAdapterNamesTheOpenConversationAtADeadline(t *testing.T) {
 			if got, _ := adapter.open(s); got != interrupted.Thread {
 				t.Errorf("names %q", got)
 			}
-			if interruptedTurn(adapter, c, interrupted.Thread) == "" {
-				t.Error("the resumed visit does not know its interrupted turn")
-			}
 		})
 	}
 }
@@ -80,7 +74,8 @@ func TestAnUnreadableHomeIsNotNoConversation(t *testing.T) {
 		harness.NativeClaude: func(home string) error {
 			path, err := harness.ClaudeProjectPath(workspace, interrupted.Thread)
 			path = filepath.Join(home, path)
-			return errors.Join(err, os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte("{damaged}\n{}\n"), 0o600))
+			return errors.Join(err, os.MkdirAll(filepath.Dir(path), 0o700),
+				os.WriteFile(path, []byte("[\"damaged\"]\n{}\n"), 0o600))
 		},
 		harness.NativeCopilot: func(home string) error {
 			sessions := filepath.Join(home, "session-state")

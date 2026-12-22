@@ -61,10 +61,11 @@ func TestForClientLeavesOutOnlyTheFieldsAClientDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	const answer = `[{"id":"a","lost":1.50,"exit":{"code":3,"lost":"all"}},{"exit":{"code":0},"output":"\u003clost"}]`
 	for name, tc := range map[string]struct{ known, answer, want string }{
-		"older":          {"", answer, `[{"exit":{"code":3},"id":"a","lost":1.50},{"exit":{"code":0},"output":"\u003clost"}]`},
-		"current":        {strings.Join(laterFields, ","), answer, answer},
-		"newer":          {"x.y," + strings.Join(laterFields, ","), answer, answer},
-		"older, nothing": {"", `[ {"z":1, "a":2} ]`, `[ {"z":1, "a":2} ]`},
+		"older":                 {"", answer, `[{"exit":{"code":3},"id":"a","lost":1.50},{"exit":{"code":0},"output":"\u003clost"}]`},
+		"current":               {strings.Join(laterFields, ","), answer, answer},
+		"newer":                 {"x.y," + strings.Join(laterFields, ","), answer, answer},
+		"older, remote control": {"", `[{"id":"a","remoteOn":true}]`, `[{"id":"a"}]`},
+		"older, nothing":        {"", `[ {"z":1, "a":2} ]`, `[ {"z":1, "a":2} ]`},
 	} {
 		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://executor.test/work/list", nil)
 		if err != nil {

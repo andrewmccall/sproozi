@@ -1,8 +1,7 @@
 package harness
 
 import (
-	"crypto/sha256"
-	"fmt"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -60,7 +59,7 @@ func codexJournal(rows ...string) CodexState {
 }
 
 // captureAndRestore takes state through what a stop and a resume do with it:
-// capture from the stopped home, the instruction check, and a restore.
+// capture from the stopped home, the continuity check, and a restore.
 func captureAndRestore(t *testing.T, state CodexState) error {
 	t.Helper()
 	home := writeJournal(t, state.Path, state.Rollout)
@@ -68,12 +67,11 @@ func captureAndRestore(t *testing.T, state CodexState) error {
 	if err != nil {
 		return err
 	}
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(codexApproved)))
-	if err = ValidateCodexContinuity(captured, digest, 1<<20); err != nil {
+	if err = ValidateCodexContinuity(captured, 1<<20); err != nil {
 		return err
 	}
 	destination := testutil.PrivateDir(t)
-	if err = RestoreCodexState(destination, captured, 1<<20); err != nil {
+	if err = testutil.WriteUnder(destination, captured.Path, captured.Rollout); err != nil {
 		return err
 	}
 	again, err := CaptureCodexState(destination, nativeThread, 1<<20)
@@ -133,16 +131,54 @@ func TestCodexTurnWithoutAnEndIsNotKept(t *testing.T) {
 		"cut-off end":               codexJournal(codexCompleted, codexSecondStarted, strings.TrimSuffix(codexErrored, "}\n")),
 		"tool with no result":       codexJournal(codexCompleted, codexSecondStarted, codexToolCall, codexErrored),
 		"no turn":                   codexJournal(),
-		"other instructions":        codexJournal(strings.ReplaceAll(codexCompleted, codexApproved, "Other instructions.")),
-		"no instructions":           codexJournal(strings.ReplaceAll(codexCompleted, codexContext, "")),
-		"shell, then a turn with other instructions": codexJournal(codexShell,
-			strings.ReplaceAll(codexCompleted, codexApproved, "Other instructions.")),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := captureAndRestore(t, state); err == nil {
 				t.Fatal("kept a conversation that cannot be a stop boundary")
 			}
 		})
+	}
+}
+
+// A conversation that an app started holds the app's instructions. It is kept
+// like any other, and the launch that resumes it supplies the approved ones.
+func TestCodexConversationWithoutTheApprovedInstructions(t *testing.T) {
+	other := strings.ReplaceAll(codexCompleted, codexApproved, "The app's instructions.")
+	for name, state := range map[string]CodexState{
+		"approved":                codexJournal(codexCompleted),
+		"commands alone":          codexJournal(codexShell),
+		"commands, then a turn":   codexJournal(codexShell, codexCompleted),
+		"an app's":                codexJournal(other),
+		"commands, then an app's": codexJournal(codexShell, other),
+		"none":                    codexJournal(strings.ReplaceAll(codexCompleted, codexContext, "")),
+		"approved too late":       codexJournal(other, strings.SplitAfter(codexContext, "\n")[0]),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := captureAndRestore(t, state); err != nil {
+				t.Fatalf("not kept: %v", err)
+			}
+		})
+	}
+}
+
+// A call without an ID can never be matched with a result, so a stop doesn't wait
+// for one.
+func TestCodexCallWithoutAnIDIsRefusedForGood(t *testing.T) {
+	const event = `{"type":"event_msg","payload":{"type":"exec_command_begin"}}` + "\n"
+	for name, row := range map[string]string{
+		"call": strings.Replace(codexToolCall, `"call_id":"call-one",`, "", 1), "activity": event} {
+		state := codexJournal(codexSecondStarted, row, codexErrored)
+		if err := ValidateCodexContinuity(state, 1<<20); !errors.Is(err, ErrStateRefused) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestCodexRequirementsSetTheInstructionsAlone(t *testing.T) {
+	got := string(CodexRequirements("Say \"hi\".\nC:\\x\x7f é"))
+	want := `additional_developer_instructions = "Say \"hi\".\nC:\\x\u007f é"` + "\n"
+	if got != want {
+		t.Fatalf("got %s want %s", got, want)
 	}
 }
 

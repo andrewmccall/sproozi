@@ -127,13 +127,24 @@ type Status struct {
 	// Login is the named login a harness that signs in itself uses; empty
 	// when the gateway holds its credential.
 	Login string `json:"login,omitempty"`
+	// RemoteName is what the harness's vendor lists the session as while it is
+	// controlled remotely.
+	RemoteName string `json:"remoteName,omitempty"`
+	// RemoteOn: a person switched remote control on, and it is still allowed.
+	RemoteOn bool `json:"remoteOn,omitempty"`
+	// RemoteUnknown says that remote control of a session that can't be used may
+	// still be on.
+	RemoteUnknown bool `json:"remoteUnknown,omitempty"`
 	// Exit describes a harness that exited on its own and stopped the session.
 	Exit    *session.Exit   `json:"exit,omitempty"`
 	Session *session.Record `json:"session,omitempty"`
 	// Problem says why a session can't be used, and Next is what gets out of it,
-	// if that is known.
+	// if that is known, or what finishes an unfinished stop.
 	Problem string `json:"problem,omitempty"`
 	Next    string `json:"next,omitempty"`
+	// Waiting is what an unfinished stop last waited for, while the session is
+	// stopping and that is known.
+	Waiting string `json:"waiting,omitempty"`
 	// ClusterUnknown says that a damaged session may still run in a cluster:
 	// what would tell is lost.
 	ClusterUnknown bool `json:"clusterUnknown,omitempty"`
@@ -171,6 +182,7 @@ func executionStatus(r session.Record) Status {
 		launch, incarnation = r.Operations[0].Launch, r.Operations[0].Incarnation
 	}
 	out.Placement, out.AllocationID, out.Login = launch.Placement, launch.AllocationID, launch.Login
+	out.RemoteName, out.RemoteOn = launch.RemoteName, r.RemoteOn()
 	if incarnation != nil {
 		i := *incarnation
 		out.Incarnation = &i
@@ -200,7 +212,7 @@ func atomicWrite(directory, name string, data []byte) error {
 // createExecution retains a new execution within the configured retention
 // bounds. input supplies the first visit's restored bytes and runs only once
 // the bounds admit another execution.
-func (s *Service) createExecution(first session.Launch, owner string, input func() ([]byte, error)) (session.Record, error) {
+func (s *Service) createExecution(ctx context.Context, first session.Launch, owner string, input func() ([]byte, error)) (session.Record, error) {
 	s.retentionMu.Lock()
 	defer s.retentionMu.Unlock()
 	s.reclaim()
@@ -218,12 +230,19 @@ func (s *Service) createExecution(first session.Launch, owner string, input func
 	if problem != "" {
 		return session.Record{}, rejectedError(problem + s.heldNote())
 	}
+	var refused *session.StartRefused
+	if p, ok := s.placement(first.Placement).(session.StartAdmitter); ok {
+		if err = p.AdmitStart(ctx); errors.As(err, &refused) {
+			return session.Record{}, rejectedError("home: " + refused.Reason)
+		} else if err != nil {
+			return session.Record{}, err
+		}
+	}
 	data, err := input()
 	if err != nil {
 		return session.Record{}, err
 	}
 	if p, ok := s.placement(first.Placement).(roomKeeper); ok {
-		var refused *session.StartRefused
 		if err = p.RoomFor(int64(len(data))); errors.As(err, &refused) {
 			return session.Record{}, rejectedError("home: " + refused.Reason + s.heldNote())
 		} else if err != nil {
@@ -251,7 +270,7 @@ func (s *Service) Start(ctx context.Context, id, operationID, path string, kind 
 // itself; empty uses harness.DefaultLogin (ADR 0049).
 func (s *Service) StartWithLogin(ctx context.Context, id, operationID, path string, kind harness.NativeKind,
 	includeIgnored, harnessArgs []string, login string) (Status, error) {
-	return s.StartWithMaxDuration(ctx, id, operationID, path, kind, includeIgnored, harnessArgs, login, "")
+	return s.StartWithMaxDuration(ctx, id, operationID, path, kind, includeIgnored, harnessArgs, login, "", false)
 }
 
 // executionDeadline is the deadline of an execution starting now. choice is
@@ -271,9 +290,10 @@ func (s *Service) executionDeadline(choice string) (time.Time, error) {
 // StartWithMaxDuration is StartWithLogin with the session's choice of
 // deadline (ADR 0056): "none" for no deadline, a positive Go duration, or
 // empty for the home's maxDuration. The session keeps the choice for later
-// resumes.
+// resumes. controlled launches the harness for remote control, where that needs a
+// launch of its own (harness.LaunchesRemote).
 func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, path string, kind harness.NativeKind,
-	includeIgnored, harnessArgs []string, login, maxDuration string) (Status, error) {
+	includeIgnored, harnessArgs []string, login, maxDuration string, controlled bool) (Status, error) {
 	until, err := s.executionDeadline(maxDuration)
 	if err != nil {
 		return Status{}, err
@@ -308,7 +328,8 @@ func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, pat
 	}
 	r, err := s.coordinator.Inspect(id)
 	if os.IsNotExist(err) {
-		r, err = s.createWorkspaceExecution(ctx, id, operationID, path, local, includeIgnored, harnessArgs, login, until)
+		r, err = s.createWorkspaceExecution(ctx, id, operationID, path, local, includeIgnored, harnessArgs, login,
+			harness.RemoteName(local.Harness, filepath.Base(path), id, controlled), until)
 	}
 	if err != nil {
 		return Status{}, err
@@ -331,7 +352,7 @@ func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, pat
 	}
 	// Catalogue the session before its first visit starts, so stop, cancel
 	// and resume address it like any other home session.
-	if err = s.catalogStarted(r, maxDuration); err != nil {
+	if err = s.catalogStarted(r, maxDuration, filepath.Base(path)); err != nil {
 		return Status{}, err
 	}
 	status, err := s.startFirstVisit(ctx, r)
@@ -353,18 +374,19 @@ func (s *Service) StartWithMaxDuration(ctx context.Context, id, operationID, pat
 // once. Its first execution shares the session UUID. A started execution that
 // is already idle (catalogued late, after an interruption, or ended by its
 // deadline before it started) is recorded as stopped, ready to resume.
-func (s *Service) catalogStarted(r session.Record, maxDuration string) error {
+func (s *Service) catalogStarted(r session.Record, maxDuration, repository string) error {
 	unlock, err := s.lockSession(r.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return s.catalogStartedLocked(r, maxDuration)
+	return s.catalogStartedLocked(r, maxDuration, repository)
 }
 
 // catalogStartedLocked is catalogStarted for a caller holding the session lock.
-// maxDuration is the session's own choice of deadline, kept for resumes.
-func (s *Service) catalogStartedLocked(r session.Record, maxDuration string) error {
+// maxDuration is the session's own choice of deadline, kept for resumes, and
+// repository the name of its repository's directory, when known.
+func (s *Service) catalogStartedLocked(r session.Record, maxDuration, repository string) error {
 	existing, err := s.readCatalog(r.ID)
 	if err == nil {
 		if existing.Source != ReservedHome {
@@ -378,7 +400,8 @@ func (s *Service) catalogStartedLocked(r session.Record, maxDuration string) err
 	first := r.Operations[0].Launch
 	c := localSession{Version: 1, ID: r.ID, Source: ReservedHome, Operation: first.OperationID, Claimed: true,
 		Original: work.Export{ID: r.ID, Harness: r.Harness, OperationID: first.OperationID, Claimed: true},
-		Current:  r.ID, Executions: []string{r.ID}, MaxDuration: maxDuration}
+		Current:  r.ID, Executions: []string{r.ID}, MaxDuration: maxDuration,
+		Repository: repository}
 	if derive(nil, &r, s.coordinator.PastDeadline).stopped() {
 		if c.Committed, err = s.settledStop(c, r); err != nil {
 			return err
@@ -388,18 +411,17 @@ func (s *Service) catalogStartedLocked(r session.Record, maxDuration string) err
 	return s.saveStopped(c, c.Committed.Checkpoint, c.Committed.CheckpointDigest)
 }
 
-func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID, path string, local runtimedocker.PlacementConfig, includeIgnored, harnessArgs []string, login string, until time.Time) (session.Record, error) {
+func (s *Service) createWorkspaceExecution(ctx context.Context, id, operationID, path string, local runtimedocker.PlacementConfig, includeIgnored, harnessArgs []string, login, remoteName string, until time.Time) (session.Record, error) {
 	first := session.Launch{Harness: local.Harness, ExecutionID: id, OperationID: operationID,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
 		InstructionDigest: local.InstructionDigest, IncludeIgnored: slices.Clone(includeIgnored),
 		HarnessArgs: slices.Clone(harnessArgs), Login: login,
-		Deadline: until, Allowances: maps.Clone(s.config.Allowances)}
-	return s.createExecution(first, "", func() ([]byte, error) {
-		limit := s.config.Local.MaxCheckpointBytes
-		data, err := workspace.CaptureLocal(ctx, path, includeIgnored, limit)
+		RemoteName: remoteName, Deadline: until, Allowances: maps.Clone(s.config.Allowances)}
+	return s.createExecution(ctx, first, "", func() ([]byte, error) {
+		data, err := checkpoint.CaptureLocal(ctx, path, includeIgnored, startRoom(local), local.MaxCheckpointBytes)
 		if err != nil && ctx.Err() == nil {
 			// Nothing is recorded yet, so repeating the request cannot help.
-			return nil, rejectedError(workspaceProblem(path, err, limit))
+			return nil, rejectedError(workspaceProblem(path, err, local))
 		}
 		return data, err
 	})
@@ -416,15 +438,25 @@ func repositoryAbove(path string) string {
 }
 
 // WorkspaceProblem explains why a workspace at path cannot be captured and
-// what would let it, as a local run does. A byte limit other than
-// local.maxCheckpointBytes needs its own explanation of workspace.ErrByteLimit.
-func WorkspaceProblem(path string, err error, limit int64) string {
-	return workspaceProblem(path, err, limit)
+// what would let it, as a local run does. Its sizes are explained by the caller:
+// they are bounded by another machine's settings.
+func WorkspaceProblem(path string, err error) string {
+	return workspaceProblem(path, err, runtimedocker.PlacementConfig{})
+}
+
+// startRoom is what a run's starting workspace may hold: the volume it is restored to,
+// or, for a placement that names none, its file bound.
+func startRoom(local runtimedocker.PlacementConfig) int64 {
+	if local.VolumeBytes > 0 {
+		return local.VolumeBytes
+	}
+	return local.MaxCheckpointBytes
 }
 
 // workspaceProblem explains why start cannot capture a workspace and what
-// would let it.
-func workspaceProblem(path string, err error, limit int64) string {
+// would let it. Its sizes are bounded as a save's are: what it holds by
+// local.volumeBytes, its packed file by local.maxCheckpointBytes.
+func workspaceProblem(path string, err error, local runtimedocker.PlacementConfig) string {
 	if _, statErr := os.Lstat(path); os.IsNotExist(statErr) {
 		return fmt.Sprintf("workspace: %s does not exist; run it on the top-level directory of a Git repository", path)
 	}
@@ -437,10 +469,19 @@ func workspaceProblem(path string, err error, limit int64) string {
 			"(linked worktrees and submodules are unsupported)", err, path)
 	case errors.Is(err, workspace.ErrUnbornRepository):
 		return fmt.Sprintf("%v; make a first commit in %s, then run again", err, path)
+	case errors.Is(err, workspace.ErrByteLimit) && local.VolumeBytes > 0 && local.VolumeBytes < maxVolume:
+		return fmt.Sprintf("%v; local.volumeBytes is %.1f MiB: while no session runs, raise it in home's config.json, "+
+			"up to 4 GiB, then run sproozi service stop and sproozi service start", err, float64(local.VolumeBytes)/(1<<20))
 	case errors.Is(err, workspace.ErrByteLimit):
-		return fmt.Sprintf("%v; local.maxCheckpointBytes is %.1f MiB: raise it in home's config.json, up to %d MiB, "+
-			"keeping local.retainedBytes at least twice it, then restart the service", err, float64(limit)/(1<<20),
-			MaxCheckpointBytes>>20)
+		return fmt.Sprintf("%v; that is more than a session's workspace can hold: leave large files out of the "+
+			"repository, or out of --include-ignored", err)
+	case errors.Is(err, checkpoint.ErrPackedTooLarge) && local.MaxCheckpointBytes < MaxCheckpointBytes:
+		return fmt.Sprintf("the workspace packs to more than a saved session's file may be; local.maxCheckpointBytes "+
+			"is %.1f MiB: raise it in home's config.json, up to %d MiB, keeping local.retainedBytes at least twice "+
+			"it, then restart the service", float64(local.MaxCheckpointBytes)/(1<<20), MaxCheckpointBytes>>20)
+	case errors.Is(err, checkpoint.ErrPackedTooLarge):
+		return fmt.Sprintf("the workspace packs to more than %d MiB, the most a saved session's file can be: leave "+
+			"large files that don't compress, such as archives or builds, out of the repository", MaxCheckpointBytes>>20)
 	}
 	return err.Error()
 }
@@ -475,7 +516,7 @@ func (s *Service) moveDestinationProblem(destination string) error {
 		"(add --context for another cluster)", destination))
 }
 
-func (s *Service) moveExecution(ctx context.Context, id, operationID, destination string) (Status, error) {
+func (s *Service) moveExecution(ctx context.Context, id, operationID, destination string, with mover) (Status, error) {
 	if !work.CanonicalID(operationID) {
 		return Status{}, fmt.Errorf("home: move operation %q is not a canonical UUID", operationID)
 	}
@@ -493,7 +534,7 @@ func (s *Service) moveExecution(ctx context.Context, id, operationID, destinatio
 	if err = s.executionProjectApproval(r); err != nil {
 		return Status{}, err
 	}
-	r, err = s.coordinator.Move(ctx, id, operationID, destination)
+	r, err = with(ctx, id, operationID, destination)
 	return executionStatus(r), err
 }
 
@@ -565,6 +606,33 @@ func (s *Service) attachExecution(ctx context.Context, id string, input io.Reade
 		return errors.New("home: native attachment is unavailable")
 	}
 	return terminal.Attach(ctx, r.Active.Launch, r.Active.Incarnation, input, output)
+}
+
+// Remote switches a running session's remote control on or off, or asks again
+// whether it is on, wherever its visit runs.
+func (s *Service) Remote(ctx context.Context, id string, order session.RemoteOrder, command string) (harness.RemoteStatus, error) {
+	if order.Closes() {
+		return s.closeRemote(ctx, id, order, command)
+	}
+	if err := s.attachProblem(ctx, id); err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	execution, _, err := s.resolveSession(id, ActionAttach)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	r, err := s.coordinator.Inspect(execution)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	if r.Active == nil || r.Phase != session.PhaseActive {
+		return harness.RemoteStatus{}, errors.New("home: the session is not running")
+	}
+	controller, ok := s.placement(r.Active.Launch.Placement).(session.RemoteController)
+	if !ok {
+		return harness.RemoteStatus{}, errors.New("home: remote control is unavailable where the session runs")
+	}
+	return s.coordinator.SwitchRemote(ctx, controller, r.Active.Launch, r.Active.Incarnation, order, command)
 }
 
 // modelDrainTimeout bounds how long Close waits for model calls to settle.

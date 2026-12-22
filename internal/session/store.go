@@ -48,6 +48,7 @@ type Coordinator struct {
 	lock          *os.File
 	mu            sync.RWMutex
 	journals      JournalLocks
+	remote        remoteSwitches
 	// content orders writing retained content against its clean-up. An
 	// operation holds it shared only while it writes content and records
 	// it in fresh, and while it forgets what it recorded; Remove's clean-up
@@ -63,7 +64,11 @@ type Coordinator struct {
 	// content guards it.
 	checked  map[string]int64
 	graceful lifecycle.Control
-	closed   bool
+	// waiting is what each execution's last attempt to stop waited for. Only
+	// memory holds it: an older coordinator refuses a journal with a field it
+	// doesn't know.
+	waiting sync.Map
+	closed  bool
 	// now reads the clock for original-deadline checks.
 	now func() time.Time
 	// profile archives the user's current profile for a new visit; an empty
@@ -294,12 +299,15 @@ func ParseJournal(id string, data []byte) (Record, error) {
 	}
 	return r, nil
 }
-func (c *Coordinator) commitCheckpoint(execution string, data []byte, kind harness.NativeKind, thread, digest string) (Checkpoint, error) {
-	meta, err := checkpoint.Inspect(data, c.maxCheckpoint)
+
+// commitCheckpoint retains a saved session. The conversation that it opens is the
+// one its own summary names, which may be none.
+func (c *Coordinator) commitCheckpoint(execution string, data []byte, kind harness.NativeKind, digest string) (Checkpoint, error) {
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		return Checkpoint{}, err
 	}
-	if meta.Harness != kind || meta.ThreadID != thread || meta.SHA256 != digest {
+	if meta.Harness != kind || meta.SHA256 != digest {
 		return Checkpoint{}, errors.New("session: checkpoint identity/digest mismatch")
 	}
 	path := checkpointPath(meta.SHA256)
@@ -354,11 +362,11 @@ func (c *Coordinator) checkpointBytes(r Record) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	meta, err := checkpoint.Inspect(data, c.maxCheckpoint)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		return nil, err
 	}
-	if meta != r.Checkpoint.Metadata {
+	if meta.SHA256 != r.Checkpoint.Metadata.SHA256 {
 		return nil, errors.New("session: committed checkpoint changed")
 	}
 	return data, nil

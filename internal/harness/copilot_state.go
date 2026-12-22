@@ -51,9 +51,8 @@ func captureCopilotState(home, threadID string, unended UnendedTurn, maxBytes in
 		return CopilotState{}, err
 	}
 	state := CopilotState{ThreadID: threadID, Events: stoppedJournal(data)}
-	o, err := readCopilotJournal(state, maxBytes)
-	if err == nil && !o.ended() && unended.accepts(o.begun) {
-		state.InterruptedTurn = o.begun
+	if turn := state.Unended(maxBytes); unended.accepts(turn) {
+		state.InterruptedTurn = turn
 	}
 	if _, _, err = EndedCopilotTurn(state, maxBytes); err != nil {
 		return CopilotState{}, refusedState(err)
@@ -70,14 +69,20 @@ func captureCopilot(home, _, threadID string, unended UnendedTurn, maxBytes int6
 // Interrupted is the turn a deadline stopped before Copilot recorded its end.
 func (s CopilotState) Interrupted() string { return s.InterruptedTurn }
 
+// Unended is the event that began the final turn when the journal doesn't show
+// its end.
+func (s CopilotState) Unended(maxBytes int64) string {
+	if o, err := readCopilotJournal(s, maxBytes); err == nil && !o.ended() {
+		return o.begun
+	}
+	return ""
+}
+
 // Kind is NativeCopilot.
 func (s CopilotState) Kind() NativeKind { return NativeCopilot }
 
 // Thread is the harness conversation ID (`threadId`).
 func (s CopilotState) Thread() string { return s.ThreadID }
-
-// Size is the journal's length.
-func (s CopilotState) Size() int { return len(s.Events) }
 
 // FinalTurn is EndedCopilotTurn's turn, completed or not: Copilot resumes
 // both.
@@ -86,19 +91,10 @@ func (s CopilotState) FinalTurn(maxBytes int64) (string, error) {
 	return turn, err
 }
 
-// Restore is RestoreCopilotState; the journal's path does not depend on the
-// workspace.
-func (s CopilotState) Restore(home, _ string, maxBytes int64) error {
-	return RestoreCopilotState(home, s, maxBytes)
-}
-
-// ValidateContinuity compares no evidence: the supervisor writes
-// copilot-instructions.md afresh at each launch. Copilot adds that file to
-// its system prompt (ADR 0048), and its journal records the first turn's
-// system.message; whether the instructions appear there has not been
-// checked, and nothing reads them. checkpoint.ValidateContinuity checks the
-// digest's form.
-func (s CopilotState) ValidateContinuity(string, int64) error { return nil }
+// ValidateContinuity has nothing more to check: the supervisor writes
+// copilot-instructions.md afresh at each launch, and Copilot adds that file to
+// its system prompt (ADR 0048).
+func (s CopilotState) ValidateContinuity(int64) error { return nil }
 
 // FinalText is the answer of the last completed turn: the main agent's
 // message that requested no tools. A turn that failed gave none.
@@ -125,7 +121,7 @@ func readCopilotEvents(home, threadID string, maxBytes int64) ([]byte, error) {
 	if err != nil || maxBytes <= 0 {
 		return nil, errors.New("invalid Copilot checkpoint selection")
 	}
-	if err = stateDirectories(home, filepath.Dir(relative), false, copilotUnsafeDirectory); err != nil {
+	if err = stateDirectories(home, filepath.Dir(relative), copilotUnsafeDirectory); err != nil {
 		return nil, err
 	}
 	name := filepath.Join(home, filepath.FromSlash(relative))
@@ -139,7 +135,7 @@ func readCopilotEvents(home, threadID string, maxBytes int64) ([]byte, error) {
 	if info.Size() > maxBytes {
 		return nil, refusedState(ErrStateTooLarge)
 	}
-	f, err := os.Open(name)
+	f, err := openOwn(name)
 	if err != nil {
 		return nil, stateFileError(err)
 	}
@@ -152,22 +148,6 @@ func readCopilotEvents(home, threadID string, maxBytes int64) ([]byte, error) {
 		return nil, refusedState(ErrStateTooLarge)
 	}
 	return data, nil
-}
-
-// RestoreCopilotState publishes the same journal bytes at the destination's
-// session path. An existing journal is never overwritten.
-func RestoreCopilotState(home string, state CopilotState, maxBytes int64) error {
-	if _, _, err := EndedCopilotTurn(state, maxBytes); err != nil {
-		return err
-	}
-	relative, err := CopilotEventsPath(state.ThreadID)
-	if err != nil {
-		return err
-	}
-	if err = stateDirectories(home, filepath.Dir(relative), true, copilotUnsafeDirectory); err != nil {
-		return err
-	}
-	return writeStateFile(filepath.Join(home, filepath.FromSlash(relative)), state.Events)
 }
 
 // copilotUnsafeDirectory refuses a link or non-directory on the journal's
@@ -221,8 +201,11 @@ func (s CopilotState) interrupts(o *copilotObserver) bool {
 // readCopilotJournal validates the journal's events and follows its turns.
 func readCopilotJournal(state CopilotState, maxBytes int64) (*copilotObserver, error) {
 	if !copilotSessionID.MatchString(state.ThreadID) || maxBytes <= 0 || len(state.Events) == 0 ||
-		int64(len(state.Events)) > maxBytes || !bytes.HasSuffix(state.Events, []byte{'\n'}) {
+		int64(len(state.Events)) > maxBytes {
 		return nil, errors.New("invalid or oversized Copilot checkpoint")
+	}
+	if cutRow(state.Events) {
+		return nil, ErrRowCut
 	}
 	o := newCopilotObserver()
 	for line := range bytes.SplitSeq(state.Events, []byte{'\n'}) {
@@ -239,9 +222,9 @@ func readCopilotJournal(state CopilotState, maxBytes int64) (*copilotObserver, e
 
 // CopilotIdle reports that nothing runs in a session: no turn, tool or "!"
 // command. It may have no prompt yet.
-func CopilotIdle(state CopilotState, maxBytes int64) bool {
+func CopilotIdle(state CopilotState, maxBytes int64) (bool, error) {
 	o, err := readCopilotJournal(state, maxBytes)
-	return err == nil && o.idle()
+	return err == nil && o.idle(), err
 }
 
 // CopilotTailIdle is CopilotIdle for a journal that can't be read whole, as it
@@ -251,7 +234,7 @@ func CopilotTailIdle(home, threadID string, maxBytes int64) bool {
 	if err != nil {
 		return false
 	}
-	file, err := os.Open(filepath.Join(home, filepath.FromSlash(relative)))
+	file, err := openOwn(filepath.Join(home, filepath.FromSlash(relative)))
 	if err != nil {
 		return false
 	}
@@ -303,7 +286,7 @@ func copilotPersonPrompt(data journalRow) bool {
 		return false
 	}
 	source := data.text("source")
-	return source == "" || source == "user" ||
+	return source == "" || source == personRole ||
 		// A command the person gave, whose objective Autopilot then pursues.
 		strings.HasPrefix(source, "command-") || source == "autopilot-objective"
 }
@@ -335,9 +318,10 @@ func followCopilotJournal(state CopilotState, maxBytes int64) (o *copilotObserve
 // The journal events that end a main turn. The last two follow the first when
 // the turn did not complete.
 const (
-	copilotTurnEnd = "assistant.turn_end"
-	copilotError   = "session.error"
-	copilotAbort   = "abort"
+	copilotUserMessage = "user.message"
+	copilotTurnEnd     = "assistant.turn_end"
+	copilotError       = "session.error"
+	copilotAbort       = "abort"
 )
 
 // The journal events of a tool call that started running: the model's, and a
@@ -414,7 +398,11 @@ func (o *copilotObserver) cutShort(id string) {
 func (o *copilotObserver) accept(line []byte, threadID string) error {
 	var row journalRow
 	if err := json.Unmarshal(line, &row); err != nil {
-		return refusedState(errors.New("malformed Copilot session journal"))
+		if json.Valid(line) {
+			return refusedState(errors.New("malformed Copilot session journal"))
+		}
+		// Copilot skips a row that is no JSON, as Claude Code does.
+		return nil
 	}
 	kind, data := row.text("type"), row.object("data")
 	if !o.started {
@@ -451,7 +439,7 @@ func (o *copilotObserver) accept(line []byte, threadID string) error {
 		return nil
 	}
 	switch kind {
-	case "user.message":
+	case copilotUserMessage:
 		o.prompted, o.answered, o.completed, o.failed = true, false, "", ""
 		o.begun = row.text("id")
 		if !o.copying && copilotPersonPrompt(data) {

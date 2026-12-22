@@ -30,6 +30,15 @@ func TestADamagedSessionSaysWhatToDo(t *testing.T) {
 	if text := statusText(cmdRemove, s, false); strings.Contains(text, "cluster") {
 		t.Fatal(text)
 	}
+	s.RemoteUnknown = true
+	table.Reset()
+	err = writeCatalogueTable(&table, catalogue{Sessions: []catalogueRow{
+		{ID: id, Phase: s.Phase, Problem: problem, RemoteUnknown: true}}})
+	if text := statusText(cmdStatus, s, false); err != nil || !strings.Contains(text, "may still be on") ||
+		!strings.Contains(table.String(), "maybe") || !strings.Contains(table.String(), "sproozi remote 6f1c9a52 --off") {
+		t.Fatalf("%v: %s\n%s", err, text, table.String())
+	}
+	s.RemoteUnknown = false
 	s.ClusterUnknown = true
 	for _, want := range []string{"can't tell", "keeps running there", "sproozi ls --cluster", "kubectl get agentruns"} {
 		if text := statusText(cmdRemove, s, false); !strings.Contains(text, want) {

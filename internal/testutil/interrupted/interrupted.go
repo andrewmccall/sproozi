@@ -4,6 +4,7 @@
 package interrupted
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,7 +22,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/testutil"
-	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 const (
@@ -35,19 +36,20 @@ const (
 )
 
 // journals holds each managed kind's conversation: the rows of a completed
-// turn, and those of one with a running tool.
-var journals = map[harness.NativeKind]func(dir, instructions string) (path, first, second string){
-	harness.NativeCodex: func(_, instructions string) (string, string, string) {
+// turn, and those of one with a running tool. Codex's began from an app, so it
+// lacks the approved instructions.
+var journals = map[harness.NativeKind]func(dir string) (path, first, second string){
+	harness.NativeCodex: func(_ string) (string, string, string) {
 		return "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + Thread + ".jsonl",
 			`{"type":"session_meta","payload":{"id":"` + Thread + `","cli_version":"0.178.0","cwd":"/workspace/session/workspace"}}
-{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"` + instructions + `"}]}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"An app's own instructions."}]}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"first"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"first","last_agent_message":"` + Answer + `"}}
 `, `{"type":"event_msg","payload":{"type":"task_started","turn_id":"second"}}
 {"type":"response_item","payload":{"type":"function_call","call_id":"running"}}
 `
 	},
-	harness.NativeClaude: func(dir, _ string) (string, string, string) {
+	harness.NativeClaude: func(dir string) (string, string, string) {
 		path, err := harness.ClaudeProjectPath(dir, Thread)
 		if err != nil {
 			panic(err)
@@ -62,7 +64,7 @@ var journals = map[harness.NativeKind]func(dir, instructions string) (path, firs
 			row("00000003", "user", `"second"`) +
 				row("00000004", "assistant", `[{"type":"tool_use","id":"running"}]`)
 	},
-	harness.NativeCopilot: func(string, string) (string, string, string) {
+	harness.NativeCopilot: func(string) (string, string, string) {
 		return "session-state/" + Thread + "/events.jsonl",
 			`{"type":"session.start","id":"1","data":{"sessionId":"` + Thread + `"}}
 {"type":"user.message","id":"2","data":{"content":"first"}}
@@ -93,10 +95,9 @@ type Sandbox struct {
 	// repeated one finds the same.
 	mu       sync.Mutex
 	captures map[string]captured
-	// Older: the helper predates the interrupted and files-only captures.
+	// Older: the helper is an earlier release's, which saves only a conversation
+	// whose last turn ended.
 	Older bool
-	// NoSpace: no capture has room for its copy of Git's objects.
-	NoSpace bool
 	// Operations are the captures asked for.
 	Operations []string
 }
@@ -106,8 +107,8 @@ type captured struct {
 	err  error
 }
 
-// New builds the sandbox of kind, whose instructions were approved.
-func New(t *testing.T, kind harness.NativeKind, instructions string) *Sandbox {
+// New builds the sandbox of kind.
+func New(t *testing.T, kind harness.NativeKind) *Sandbox {
 	t.Helper()
 	build, ok := journals[kind]
 	if !ok {
@@ -123,16 +124,15 @@ func New(t *testing.T, kind harness.NativeKind, instructions string) *Sandbox {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, first, second := build(s.Workspace, instructions)
+	path, first, second := build(s.Workspace)
 	s.Journal = filepath.Join(s.Home, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(s.Journal), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	s.path, s.completed, s.cut = path, first, second
 	s.Rewrite(t, first)
-	start, _ := starts.LoadOrStore(string(kind)+"\n"+instructions, sync.OnceValues(func() ([]byte, error) {
-		data, _, err := checkpoint.CaptureStopped(t.Context(), kind, s.Home, s.Workspace, Thread, nil, maxBytes)
-		return data, err
+	start, _ := starts.LoadOrStore(kind, sync.OnceValues(func() ([]byte, error) {
+		return s.save(t.Context(), checkpoint.Selection{Thread: Thread, Proven: true})
 	}))
 	data, err := start.(func() ([]byte, error))()
 	if err != nil {
@@ -162,7 +162,7 @@ func (s *Sandbox) Write(t *testing.T, text string) {
 	}
 }
 
-// starts holds the checkpoint of the first turn by harness and instructions,
+// starts holds the checkpoint of the first turn by harness,
 // repositories the workspace before it. Every sandbox begins with the same ones,
 // so each is made once for a test binary: they take most of a test's Git commands.
 var starts, repositories sync.Map
@@ -182,6 +182,7 @@ func repository(t *testing.T) (fstest.MapFS, error) {
 			c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 				"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@invalid", "GIT_COMMITTER_NAME=Fixture",
 				"GIT_COMMITTER_EMAIL=fixture@invalid"}
+			c.Env = append(c.Env, testutil.GitQuietEnv()...)
 			if out, err := c.CombinedOutput(); err != nil {
 				return nil, fmt.Errorf("git: %w %s", err, out)
 			}
@@ -208,8 +209,19 @@ var ErrOlder = errors.New("unsupported checkpoint operation")
 func (s *Sandbox) Capture(ctx context.Context, args []string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if args[0] == checkpoint.VersionCommand {
+		// Asked before anything else; an earlier release's helper doesn't know it.
+		if s.Older {
+			return nil, ErrOlder
+		}
+		return []byte(strconv.Itoa(checkpoint.FormatVersion) + "\n"), nil
+	}
 	s.Operations = append(s.Operations, args[0])
 	key := strings.Join(args, "\n")
+	if i := slices.Index(args, "--timeout"); i >= 0 {
+		// How long it may take changes nothing of what it finds.
+		key = strings.Join(slices.Delete(slices.Clone(args), i, i+2), "\n")
+	}
 	found, ok := s.captures[key]
 	if !ok {
 		found.data, found.err = s.capture(ctx, args)
@@ -229,44 +241,44 @@ func (s *Sandbox) capture(ctx context.Context, args []string) ([]byte, error) {
 		}
 		return ""
 	}
-	switch {
-	case s.NoSpace:
-		return nil, checkpoint.RefuseState(workspace.ErrNoRoom)
-	case args[0] == "capture-stopped":
-	case s.Older:
-		return nil, ErrOlder
-	case args[0] == "capture-files":
-		return checkpoint.CaptureFiles(ctx, s.Workspace, nil, maxBytes)
-	case flag("--unended-turn") == "":
-		return nil, errors.New("no unended turn named")
+	switch args[0] {
+	case checkpoint.CaptureCommand:
+		if s.Older {
+			return nil, ErrOlder
+		}
+		return s.save(ctx, checkpoint.Selection{Thread: flag("--thread"), Proven: slices.Contains(args, "--proven"), Newest: slices.Contains(args, "--newest")})
+	case "capture-stopped":
+		if !s.Older {
+			return nil, errors.New("a current helper has no such command")
+		}
+		return s.save(ctx, checkpoint.Selection{Thread: flag("--thread"), Proven: true})
 	}
-	data, _, err := checkpoint.CaptureInterrupted(ctx, s.Kind, s.Home, s.Workspace, flag("--thread"),
-		harness.UnendedTurn(flag("--unended-turn")), nil, maxBytes)
-	return data, err
+	return nil, fmt.Errorf("unexpected capture command %q", args[0])
 }
 
-// CheckFile checks that a captured workspace holds want in File.
-func CheckFile(t *testing.T, files []byte, want string) {
+// save captures the sandbox as it is.
+func (s *Sandbox) save(ctx context.Context, take checkpoint.Selection) ([]byte, error) {
+	take.Harness, take.Home, take.Workspace = s.Kind, s.Home, s.Workspace
+	var out bytes.Buffer
+	_, err := checkpoint.Capture(ctx, &out, take, maxBytes)
+	return out.Bytes(), err
+}
+
+// CheckFile checks that a saved session holds want in File.
+func CheckFile(t *testing.T, data []byte, want string) {
 	t.Helper()
-	if got := text(t, files); got != want {
+	if got := text(t, data); got != want {
 		t.Fatalf("%s = %q, want %q", File, got, want)
 	}
 }
 
-// CheckCheckpoint checks a checkpoint's changed file, its last completed
-// answer and whether it records an interrupted turn.
+// CheckCheckpoint checks a checkpoint's conversation, its changed file and whether
+// it records an interrupted turn.
 func CheckCheckpoint(t *testing.T, data []byte, file string, unfinished bool) {
 	t.Helper()
 	meta, err := checkpoint.Inspect(data, maxBytes)
 	if err != nil || meta.ThreadID != Thread || meta.Interrupted != unfinished {
 		t.Fatalf("checkpoint %+v, want thread %s, interrupted %v: %v", meta, Thread, unfinished, err)
 	}
-	if text, _, err := checkpoint.FinalText(data, maxBytes); err != nil || text != Answer {
-		t.Fatalf("final text %q, want the completed turn's %q: %v", text, Answer, err)
-	}
-	files, _, err := checkpoint.Workspace(data, maxBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	CheckFile(t, files, file)
+	CheckFile(t, data, file)
 }

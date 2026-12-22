@@ -7,6 +7,7 @@
 package work
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,6 +31,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/project"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -111,6 +114,7 @@ type Config struct {
 type Terminal interface {
 	Attach(context.Context, session.Launch, session.Incarnation, io.Reader, io.Writer) error
 	Exited(context.Context, session.Launch, session.Incarnation) (bool, error)
+	session.RemoteController
 }
 
 // Mode is what a submission starts: a task the executor drives to its
@@ -153,6 +157,9 @@ type Submit struct {
 	// does; "none" asks for no deadline, which a cap denies; otherwise a
 	// positive Go duration within that cap.
 	MaxDuration string `json:"maxDuration,omitempty"`
+	// RemoteControl launches an interactive session's harness for remote
+	// control, where that needs a launch of its own (ADR 0098).
+	RemoteControl bool `json:"remoteControl,omitempty"`
 	// Profile is the caller's profile archive. The owner replaces it with
 	// ProfileDigest before retaining or comparing the submission; callers never
 	// set ProfileDigest themselves.
@@ -194,6 +201,10 @@ type View struct {
 	// Exit is how the current execution's last visit ended when its
 	// harness exited on its own.
 	Exit *session.Exit `json:"exit,omitempty"`
+	// RemoteOn: a person switched remote control on, and it is still allowed.
+	RemoteOn bool `json:"remoteOn,omitempty"`
+	// LeavesOut answers a stop that was not started: what the save would leave out.
+	LeavesOut *workspace.Omissions `json:"leavesOut,omitempty"`
 }
 
 // Export is transferred over authenticated owner transport. Its source receipt
@@ -419,11 +430,20 @@ func (o *Owner) SubmitAs(ctx context.Context, caller Caller, q Submit) (View, er
 		First: session.Launch{Harness: q.Harness, ExecutionID: id, OperationID: q.RequestID,
 			AllocationID: uuid.NewString(), Epoch: 1, Placement: q.Executor, InstructionDigest: o.config.InstructionDigest,
 			Deadline: until.Time().UTC(), Allowances: allowances, Task: task, ProfileDigest: q.ProfileDigest}}
+	if interactive {
+		r.First.RemoteName = r.remoteName(q.RemoteControl)
+	}
 	if err = o.save(r); err != nil {
 		return View{}, err
 	}
 	o.dispatch(id)
 	return o.view(r, nil), nil
+}
+
+// remoteName is the name an execution of the session has in its vendor's list
+// (harness.RemoteName). asked: the person asked for remote control.
+func (r record) remoteName(asked bool) string {
+	return harness.RemoteName(r.Intent.Harness, path.Base(cmp.Or(r.Intent.Repository, string(r.Intent.Project))), r.ID, asked)
 }
 
 // checkMode checks a submission's mode, task and upload for caller. It
@@ -439,6 +459,9 @@ func (o *Owner) checkMode(caller Caller, q *Submit) ([]byte, error) {
 	}
 	if interactive && caller != CallerHome {
 		return nil, &profile.Rejection{Code: profile.CodeDenied}
+	}
+	if !interactive && q.RemoteControl {
+		return nil, &profile.Rejection{Code: profile.CodeInvalid}
 	}
 	if interactive && q.Task != "" || !interactive && (strings.TrimSpace(q.Task) == "" || len(q.Task) > 16<<10 ||
 		!utf8.ValidString(q.Task) || strings.ContainsRune(q.Task, '\x00')) {
@@ -663,8 +686,15 @@ func (c Config) validateLimits() error {
 	return nil
 }
 
+// maxWorkCheckpoint is the highest maxCheckpointBytes of an executor that runs remote work.
+const maxWorkCheckpoint = 64 << 20
+
 func (c Config) validate() error {
-	if !filepath.IsAbs(c.Directory) || c.Principal == "" || !harness.RemoteExecutorKind(c.Harness) || c.Placement == "" || len(c.InstructionDigest) != 64 || c.MaxDuration < 0 || c.MaxCheckpointBytes <= 0 || c.MaxCheckpointBytes > 64<<20 || c.Coordinator == nil || c.Profiles == nil || len(c.Repositories)+len(c.Projects) == 0 || len(c.Allowances) == 0 {
+	if c.MaxCheckpointBytes > maxWorkCheckpoint {
+		return fmt.Errorf("work: maxCheckpointBytes is %.1f MiB, but an executor with repositories or projects "+
+			"takes at most %d MiB", float64(c.MaxCheckpointBytes)/(1<<20), maxWorkCheckpoint>>20)
+	}
+	if !filepath.IsAbs(c.Directory) || c.Principal == "" || !harness.RemoteExecutorKind(c.Harness) || c.Placement == "" || len(c.InstructionDigest) != 64 || c.MaxDuration < 0 || c.MaxCheckpointBytes <= 0 || c.Coordinator == nil || c.Profiles == nil || len(c.Repositories)+len(c.Projects) == 0 || len(c.Allowances) == 0 {
 		return errors.New("work: fixed owner configuration required")
 	}
 	if err := c.validateLimits(); err != nil {

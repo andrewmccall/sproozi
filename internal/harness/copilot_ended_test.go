@@ -86,7 +86,11 @@ func TestCopilotKeepsAConversationHoweverItsLastTurnEnded(t *testing.T) {
 				t.Fatalf("turnless %v", turnless)
 			}
 			home := testutil.PrivateDir(t)
-			if err = RestoreCopilotState(home, state, 1<<20); err != nil {
+			name, err := CopilotEventsPath(state.ThreadID)
+			if err == nil {
+				err = testutil.WriteUnder(home, name, state.Events)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			captured, err := CaptureCopilotState(home, state.ThreadID, 1<<20)

@@ -44,7 +44,7 @@ ends the run immediately.
 During the hold the run counts against its concurrency caps and its Pod against
 quota. Both are released at the bound at the latest.
 
-**An unsaved session ends honestly.** A visit whose helper ended before
+**An uncheckpoint ends honestly.** A visit whose helper ended before
 anything was captured finishes its stop. It keeps what it started from, so
 `resume` continues from the last checkpoint, and it is `failed`, with a message
 that the work since then is lost. The Pod's writer fence still proves the agent

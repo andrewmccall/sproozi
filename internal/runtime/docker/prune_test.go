@@ -259,8 +259,8 @@ func TestPruneAfterEveryEnding(t *testing.T) {
 		"quit":                          {report: quit, kept: ".checkpoint"},
 		"quit, the service died":        {report: quit, kept: ".checkpoint", crash: true},
 		"crashed":                       {report: `{"code":1,"cause":"exited","thread":"` + interrupted.Thread + `"}`, kept: ".checkpoint"},
-		"files only":                    {first: true, report: `{"code":0,"cause":"exited","open":"none"}`, kept: ".workspace"},
-		"files only, the service died":  {first: true, report: `{"code":0,"cause":"exited","open":"none"}`, kept: ".workspace", crash: true},
+		"files only":                    {first: true, report: `{"code":0,"cause":"exited","open":"none"}`, kept: ".checkpoint"},
+		"files only, the service died":  {first: true, report: `{"code":0,"cause":"exited","open":"none"}`, kept: ".checkpoint", crash: true},
 		"nothing kept":                  {report: deadlineReport, older: true},
 		"nothing kept of a first visit": {first: true, report: deadlineReport, older: true},
 	} {
@@ -320,7 +320,7 @@ func TestEndVisitsNeedsNoJournal(t *testing.T) {
 		if !p.Runs(l.ExecutionID) || p.Runs(uuid.NewString()) {
 			t.Fatal("what runs isn't told by its execution")
 		}
-		if err = p.EndVisits(t.Context(), uuid.NewString()); err != nil || len(f.containers) != 3 {
+		if err = p.EndVisits(t.Context(), uuid.NewString()); err != nil || len(f.containers) != 4 {
 			t.Fatalf("another execution's end left %d containers: %v", len(f.containers), err)
 		}
 		for range 2 {

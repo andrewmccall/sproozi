@@ -604,7 +604,8 @@ func freePort(start uint16, inst Installation) (uint16, error) {
 // Default local limits, from the onboarding proposal's starter values. The
 // checkpoint limit is the highest one: a checkpoint holds about three quarters
 // of it as conversation and files, and a few images fill much of that (ADR
-// 0029). A capture that large needs about 400 MiB of the helper's memory.
+// 0029). The placement gives the helper at least the volume and 256 MiB, as a
+// restore's files count as its memory.
 var (
 	agentLimits  = runtimedocker.ResourceLimits{MemoryBytes: 1 << 30, CPUMilli: 1000, PIDs: 256}
 	helperLimits = runtimedocker.ResourceLimits{MemoryBytes: 512 << 20, CPUMilli: 500, PIDs: 128}
@@ -626,7 +627,7 @@ func renderConfig(l Layout, inst Installation, instructions string) home.Config 
 			NetworkName: inst.Network.Name, GatewayIPv4: inst.Endpoint.GatewayIPv4, GatewayPort: primary.Port,
 			Instructions: instructions, InstructionDigest: digest,
 			AgentLimits: agentLimits, HelperLimits: helperLimits, AnchorLimits: anchorLimits,
-			VolumeBytes: 512 << 20, MaxCheckpointBytes: session.MaxRaisedCheckpointBytes, RetainedBytes: 512 << 20},
+			VolumeBytes: 512 << 20, MaxCheckpointBytes: home.MaxCheckpointBytes, RetainedBytes: 512 << 20},
 		Allowances: map[string]session.Allowance{string(api.CapabilityModelInference): {}},
 		Model:      primary.Model, NativeOptions: nativeOptions(primary.Harness, primary.Credential == ""),
 		Gateway: home.GatewayConfig{Listen: fmt.Sprintf("%s:%d", inst.Endpoint.ListenHost, primary.Port), PKIDirectory: l.PKI(),

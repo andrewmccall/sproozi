@@ -22,8 +22,8 @@ that writers have stopped and finalizing usage accounting.
 
 ## Control replies
 
-The supervisor accepts `configure`, `activate`, `status`, `gate`, `quiesce` and
-`attach`. It reports the states `unconfigured`, `prepared`, `active`,
+The supervisor accepts `configure`, `activate`, `status`, `gate`, `quiesce`,
+`attach`, `remote-on` and `remote-off`. It reports the states `unconfigured`, `prepared`, `active`,
 `stopping` and `stopped`. These names are defined once in
 `internal/harness/native_control.go`; placement journal phases are separate.
 
@@ -100,6 +100,17 @@ finalize usage as for any stop, but capture no checkpoint; the visit's files
 become the session's workspace
 ([ADR 0032](../adr/0032-stopping-a-visit-with-no-native-conversation.md)). Only
 that reply may end a stop without an ID.
+
+`remote-on` switches on the harness's [remote
+control](session-commands.md#remote-control) and replies at once with `remote`:
+its `state`, and a fixed `reason`, the vendor's `link` or a `pairing` code. A
+code is given out once; the next `remote-on` makes another. The caller repeats it
+until the state settles. `remote-off` asks the harness to disconnect. Gating
+input ends an attempt. The launch's `remoteName`, set by the placement when the
+visit may have remote control, is the name the vendor shows. With it, Codex
+runs as an app server on a private Unix socket and a terminal connected to it.
+The app server is ready before the terminal starts, and a visit ends when
+either exits.
 
 Malformed, oversized or incompatible replies, including trailing data, leave
 native state unconfirmed. A reply that says the client is quiet does not prove
@@ -182,7 +193,11 @@ volume, that is always so: nothing since the last save can be kept.
 The rows of an interactive session hold for every managed harness. The
 placement asks the helper for `capture-interrupted` or `capture-files` instead of `capture-stopped`
 ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). An
-older helper that does not know them keeps what it kept before.
+older helper, one that doesn't answer `version`, keeps what it kept before, inside
+the same 10-minute budget. A conversation file of the open chat that the agent made
+unreadable is read as the helper's owner can read it, with its mode put back after;
+one that still can't be read is left out and named, the rest is saved, and the
+session opens a new chat on resume and says so.
 
 The stopped state is refused when the checkpoint helper's capture command
 exits 65, or when what it returned does not validate in the placement's own
@@ -193,13 +208,38 @@ way. The helper's exit codes
 | Code | Meaning | Docker | Kubernetes |
 | --- | --- | --- | --- |
 | 65 | The stopped state was refused: no completed turn, or for Codex no ended one, as when the agent left its turn unfinished; another conversation; a conversation file the agent deleted, made unreadable or replaced, or a native directory that fails the safety checks; a failed continuity check; a state over the checkpoint bound. | Refused | Refused |
-| 74 | The capture could not be carried out, such as a file it could not read. | The stop fails | The stop fails |
-| 1 | Any failure of a helper image older than these codes. Docker counts it only when the failure carries the helper's line `Checkpoint operation failed:`; the docker CLI's own code 1 fails the stop. | Refused after an exit, as before them; a graceful stop fails | The stop fails, as before them |
+| 74 | The capture could not be carried out: the volume or the output failed. | The stop fails | The stop fails |
+| 75 | A part of the save failed and is noted, such as Git killed for lack of memory. | Captures again | Captures again |
+| 1 | Any other failure of the helper. It never makes the helper an older one: before its first try the stop asks the helper `version`, and only a helper that doesn't know that command, as one before 0.4.0, is an older one. | The stop fails, and is repeated | The stop fails, and is repeated |
 
 Everything else fails the stop too, and repeating it captures again: the
-stop's bound or an abort cutting the capture off, any other exit code, an exec or
+stop's bound or an abort cutting the capture off, a helper that doesn't answer which
+release it is, any other exit code, an exec or
 Docker failure, a failed write. A capture whose helper is killed (code 137), as
-when it runs out of memory, is tried once more, and then counts as refused. A stop that kept
+when it runs out of memory, or that exits 75 is repeated by the same stop. A part of
+the save that failed twice (the open chat, the workspace or the other chats) is left
+out one step at a time, the smallest loss first: Git's history before the workspace's
+files, the other chats before all but the open one, and the open chat last, which
+then opens as a new chat. A stop that the person or a restart ends counts as no
+failure. Without a deadline, a part that runs out of time is tried again with more
+time; with one, the reason given is time. All tries of one stop share a budget of 10
+minutes, on both placements: each try has less of what is left, and once that is under
+4 minutes a part that runs out of time is left out at once. `status` shows the try
+under `Waiting`; `stop --cluster` says at once that saving can take up to about 10
+minutes. When the budget is spent, at most six more tries step down what fails, then
+the stop fails with the reason and can be repeated. Each call to the helper is bound
+by its own `--timeout` and 30 seconds more, the question of its release by 30 seconds
+and an older helper's capture by the rest of the budget, so a helper whose output
+nobody reads can't hold the stop past the budget either. A helper that ends because
+it hangs past its own time gives the folders it opened their modes back first. A save that fails once the agent is
+stopped leaves the session `stopping`, never `unknown-stop`: `status` says the last
+try failed, and repeating the stop saves again. Under `Waiting`, the local `stop`
+prints the same try as `status` each time it changes, and names `cancel` only when
+nothing is being saved. When room is short, Git's history
+is left out before the other chats, but only when the files need its room or that lets
+one more chat in, and the other chats before the workspace's files and the open chat.
+No room is kept for a chat that is left out anyway. A save that fails puts back
+the modes of what it opened. After 10 failed tries the state counts as refused. A stop that kept
 its files or what the visit started from still reports the visit's `exit`, and the
 placement logs `Discarded the captured state of stopped visit ALLOCATION of
 execution EXECUTION and kept the checkpoint it started from: ...` (or `the
@@ -207,14 +247,15 @@ workspace`) to the service's or the executor's log. A stop that fails on
 every repeat, as a Kubernetes stop of a refused state with an older helper
 image does, ends with `cancel`, or with a newer image.
 
-Before a graceful stop asks the agent to quit, the placement runs the helper's
-`check-stopped`, which makes the same capture under the same
-`maxCheckpointBytes` and keeps only the answer. If only a higher limit, up to
-64 MiB, would save the work, the stop waits with the agent running and says which
-setting to raise. It waits too when neither the helper's `/tmp` nor the session's
-volume has room for the capture's copy of Git's objects, and says where to delete
-files. It goes on in every other case, including a check that fails or
-takes over 30 seconds. A task's stop and a deadline never wait for this.
+Before a person's `stop` or `move` begins, the placement forecasts what the
+checkpoint would lack, such as an unfinished merge, a file that can't be saved, a
+file too large for the room, or Git's history when there is no room for it. If the
+forecast leaves anything out, the command names it and does not begin, and the
+session runs on; `--anyway` begins it all the same
+([session commands](session-commands.md)). A stop that begins asks the agent to
+quit once the turn has ended, and the capture of the fenced state saves what fits
+and lists what it left out
+([ADR 0103](../adr/0103-a-saved-session-holds-every-chat.md)).
 
 A working-tree entry the capture refuses for its own content does not fail
 the stop: the capture leaves it out, keeps everything else, and the
@@ -231,11 +272,20 @@ which Git shows as deleted; a nested repository is left out whole, its
 `.git` directory too. The checkpoint counts every entry left out and lists
 the first 20 by path, each path cut to 200 bytes; `stop`, `status` and
 `resume` print them
-([session commands](session-commands.md#stopping-removing-and-recovering)).
-The rest still fails the stop as above: a file the capture cannot read, a
-checkpoint over its byte or entry limits, and Git's history and index, such
-as a link or nested repository the agent staged with `git add`, or a
-conflicted merge
+([session commands](session-commands.md#stopping-removing-and-recovering)). A
+file or directory the capture can't read is left out and named too; one its own
+user closed to themselves is opened and saved. Such a directory's mode is not
+kept: a resume gives it 700, and it is named under "Left out" with the mode it
+had. When Git's history can't be saved,
+`.git` is the first entry listed. The files Git tracked are kept all the same,
+also those `.gitignore` matches, and a resume adds them to the index as intent
+to add (`git add -N`), so they stay tracked and the next stop keeps them. Names are saved as bytes, so a name that isn't
+UTF-8 comes back unchanged on Linux; where the restoring disk can't hold it, as on
+macOS, its invalid bytes are written as `%XX`. A name that differs only in case
+from one already restored on such a disk goes under its first part with `.case2`,
+`.case3` and on, up to `.case100`, after which the restore fails. Only a failure
+of the volume or of writing the save, or a checkpoint over its byte or entry
+limits, still fails the stop
 ([ADR 0083](../adr/0083-a-stop-leaves-out-what-its-capture-refuses.md)).
 
 ## Terminal attachment

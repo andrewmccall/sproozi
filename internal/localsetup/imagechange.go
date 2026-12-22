@@ -41,9 +41,9 @@ func (e *ImageInUseError) Error() string {
 // costs.
 func (e *ImageInUseError) Next() string {
 	commands := make([]string, 0, shownUses)
-	costs := map[string]string{"rm": "rm deletes a stopped session and its saved work",
+	costs := map[string]string{"rm": "rm deletes a damaged session and what it saved",
 		"cancel": "cancel ends an unfinished session and discards its work since its last stop",
-		"stop":   "stop ends a session in a cluster and keeps its work"}
+		"stop":   "stop ends a session and keeps its work"}
 	var explained []string
 	unusable := 0
 	for index, use := range e.Uses {
@@ -101,10 +101,8 @@ func ReleaseImageChange(inst Installation) string {
 	return release
 }
 
-// EarlierImageLoses is what an installation risks while it keeps the agent image
-// of an earlier release, and how to change it.
-const EarlierImageLoses = "in the earlier one, a session can lose its work since the last save when you quit the agent or " +
-	"it crashes, at its deadline, or when it is too large to save. To change it: sproozi images prepare"
+// ChangeImage is how an installation gets the agent image of this release.
+const ChangeImage = "to change to it: sproozi images prepare"
 
 // placedConfig is the configuration sessions in the state directory run
 // under: the saved one, or, when its file is missing, what setup would write.
@@ -132,7 +130,7 @@ func checkImageFree(ctx context.Context, l Layout, inst Installation) error {
 		return err
 	}
 	if status.Running {
-		return inUse(c, home.ImageUses(c, status.sessions))
+		return inUse(c, home.ImageUses(status.sessions))
 	}
 	return whileFree(ctx, l, c, func() error { return nil })
 }
@@ -201,7 +199,7 @@ func changeImage(ctx context.Context, l Layout, inst *Installation, image Image,
 		return false, err
 	}
 	if status.Running {
-		if err = inUse(c, home.ImageUses(c, status.sessions)); err != nil {
+		if err = inUse(c, home.ImageUses(status.sessions)); err != nil {
 			return false, err
 		}
 		if _, err = StopService(ctx, l, c, false, stopTimeout); err != nil {

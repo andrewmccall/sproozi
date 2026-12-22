@@ -55,6 +55,8 @@ const (
 	evActivate registrationEvent = "activate"
 	// evBindNative records the native UUID a first visit's harness started.
 	evBindNative registrationEvent = "bind-native"
+	// evRemote switches the visit's remote control on or off (ADR 0098).
+	evRemote registrationEvent = "remote"
 	// evStop begins a graceful stop.
 	evStop registrationEvent = "stop"
 	// evCompleteStop: the native container ended and its checkpoint and
@@ -89,6 +91,7 @@ var registrationTransitions = map[registrationEvent]registrationRule{
 	evPrepared:     {to: map[Phase]Phase{Bound: Prepared}},
 	evActivate:     {refusedAfterDeadline: true, to: map[Phase]Phase{Prepared: Active}},
 	evBindNative:   {to: map[Phase]Phase{Active: Active}},
+	evRemote:       {to: map[Phase]Phase{Active: Active}},
 	evStop:         {to: map[Phase]Phase{Active: Stopping}},
 	evCompleteStop: {to: map[Phase]Phase{Stopping: Stopped}},
 	evCancel: {to: map[Phase]Phase{
@@ -114,12 +117,16 @@ func (r stored) admit(ev registrationEvent, now time.Time) error {
 // apply records ev: it moves r to the phase registrationTransitions declares,
 // or refuses an undeclared transition and leaves r unchanged. It is the only
 // place a registration's phase changes; encode then validates the record.
+// Remote control ends with the active phase, whatever ends it.
 func (r *stored) apply(ev registrationEvent) error {
 	to, ok := registrationTransitions[ev].to[r.Phase]
 	if !ok {
 		return refused(r.Phase, ev)
 	}
 	r.Phase = to
+	if to != Active {
+		r.Remote = false
+	}
 	return nil
 }
 

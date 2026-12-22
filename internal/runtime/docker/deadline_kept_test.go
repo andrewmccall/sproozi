@@ -34,25 +34,13 @@ type deadlineVisit struct {
 
 func newDeadlineVisit(t *testing.T, kind harness.NativeKind, first bool, report string) deadlineVisit {
 	t.Helper()
-	return newDeadlineVisitIn(t, interrupted.New(t, kind, fixtureInstructions), first, report)
+	return newDeadlineVisitIn(t, interrupted.New(t, kind), first, report)
 }
 
 func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report string) deadlineVisit {
 	t.Helper()
 	v, kind := deadlineVisit{f: newFakeDocker(), s: s, log: &bytes.Buffer{}}, s.Kind
-	v.f.helper = func(ctx context.Context, args []string) ([]byte, error) {
-		data, err := v.s.Capture(ctx, args)
-		if errors.Is(err, interrupted.ErrOlder) {
-			return nil, exitCoded(1)
-		}
-		if err != nil {
-			if !errors.Is(err, checkpoint.ErrStateRefused) {
-				t.Logf("the capture failed: %v", err)
-			}
-			return nil, exitCoded(checkpoint.CaptureExitCode(err))
-		}
-		return data, nil
-	}
+	v.f.helper = sandboxHelper(t, s)
 	cfg := fixtureConfig()
 	cfg.Harness = kind
 	v.p = openFixtureWith(t, testutil.PrivateDir(t), v.f, &fakeAuthority{engine: v.f}, cfg)
@@ -61,7 +49,7 @@ func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report
 	v.l.Harness, v.l.InstructionDigest = kind, cfg.InstructionDigest
 	input := v.s.Start
 	if first {
-		v.l.ThreadID, v.l.CheckpointDigest, input = "", "", []byte("workspace-continuity")
+		v.l.ThreadID, v.l.CheckpointDigest, input = "", "", freshWorkspace(t)
 	} else {
 		v.l.ThreadID, v.l.CheckpointDigest = interrupted.Thread, sha(string(input))
 	}
@@ -73,6 +61,9 @@ func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report
 	if err = v.p.Activate(t.Context(), v.l, v.i); err != nil {
 		t.Fatal(err)
 	}
+	// An earlier release's helper refuses to start a session of this one: one that it
+	// saves was started before the image was replaced.
+	v.f.helperSaysRelease = true
 	c := v.f.containers[v.i.ResourceUID]
 	c.State.Running, c.State.Pid, c.State.Status = false, 0, exitedStatus
 	c.logs = []byte(harness.NativeExitReportPrefix + report + "\n")
@@ -81,6 +72,23 @@ func newDeadlineVisitIn(t *testing.T, s *interrupted.Sandbox, first bool, report
 		c.logs, c.State.ExitCode = nil, 137
 	}
 	return v
+}
+
+// sandboxHelper answers a checkpoint helper's captures from s.
+func sandboxHelper(t *testing.T, s *interrupted.Sandbox) func(context.Context, []string) ([]byte, error) {
+	return func(ctx context.Context, args []string) ([]byte, error) {
+		data, err := s.Capture(ctx, args)
+		if errors.Is(err, interrupted.ErrOlder) {
+			return nil, unknownCommand{}
+		}
+		if err != nil {
+			if !errors.Is(err, checkpoint.ErrStateRefused) {
+				t.Logf("the capture failed: %v", err)
+			}
+			return nil, exitCoded(checkpoint.CaptureExitCode(err))
+		}
+		return data, nil
+	}
 }
 
 func (v deadlineVisit) stop(t *testing.T) session.Stopped {
@@ -100,7 +108,7 @@ func (v deadlineVisit) stopGracefully(t *testing.T) session.Stopped {
 		t.Fatal(err)
 	}
 	again, err := v.p.Stop(t.Context(), v.l, v.i)
-	if err != nil || again.CheckpointDigest != stopped.CheckpointDigest || !bytes.Equal(again.Workspace, stopped.Workspace) {
+	if err != nil || again.CheckpointDigest != stopped.CheckpointDigest || !bytes.Equal(again.Checkpoint, stopped.Checkpoint) {
 		t.Fatalf("the stop's replay differs: %v", err)
 	}
 	return stopped
@@ -138,7 +146,7 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 	for _, state := range interrupted.States {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstructions)
+			s := interrupted.New(t, harness.NativeCodex)
 			s.Leave(t, state)
 			v := newDeadlineVisitIn(t, s, false, "")
 			v.f.containers[v.i.ResourceUID].State.ExitCode = 0
@@ -151,27 +159,21 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 // keeps the files that were changed in it.
 func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 	t.Parallel()
-	for _, state := range interrupted.UnpromptedStates {
-		t.Run(string(state), func(t *testing.T) {
-			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstructions)
-			s.LeaveUnprompted(t, state)
-			v := newDeadlineVisitIn(t, s, true, "")
-			v.f.containers[v.i.ResourceUID].State.ExitCode = 0
-			s.CheckUnprompted(t, state, v.stopGracefully(t))
-		})
-	}
+	s := interrupted.New(t, harness.NativeCodex)
+	s.LeaveUnprompted(t)
+	v := newDeadlineVisitIn(t, s, true, "")
+	v.f.containers[v.i.ResourceUID].State.ExitCode = 0
+	s.CheckUnprompted(t, v.stopGracefully(t))
 }
 
 // However an interactive visit ended, its stop finishes, what it kept agrees
 // with itself, and the session says what it lost.
 func TestEveryEndingIsToldAsItIs(t *testing.T) {
 	t.Parallel()
-	interrupted.CheckEndings(t, fixtureInstructions, []time.Duration{-10 * time.Minute, -10 * time.Second, 0, 10 * time.Second},
+	interrupted.CheckEndings(t, []time.Duration{-10 * time.Minute, -10 * time.Second, 0, 10 * time.Second},
 		func(t *testing.T, s *interrupted.Sandbox, e interrupted.Ending) session.Stopped {
 			v := newDeadlineVisitIn(t, s, e.First, e.Report())
 			v.p.now = func() time.Time { return v.l.Deadline.Add(e.Past) }
-			v.f.noRoom = s.NoSpace // a check would hold the stop
 			v.fill(t)
 			if e.Crash {
 				v.crash(t)
@@ -228,16 +230,14 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 		report string
 		change func(*testing.T, *interrupted.Sandbox)
 		lost   session.Lost
-		// files: kept without a conversation; text: the file they hold, or
-		// empty when nothing of the visit is kept.
-		files bool
-		text  string
+		// file is what the checkpoint holds, empty for none.
+		file string
 	}{
-		{"damaged conversation", false, deadlineReport, damaged, session.LostConversation, false, "after"},
-		{"damaged conversation of a first visit", true, deadlineReport, damaged, session.LostConversation, true, "after"},
-		{"first visit that never had a turn", true, noThread, nil, "", true, "after"},
-		{"older helper", false, deadlineReport, older, session.LostAll, false, ""},
-		{"older helper, first visit", true, deadlineReport, older, session.LostAll, false, ""},
+		{"damaged conversation", false, deadlineReport, damaged, session.LostConversation, "after"},
+		{"damaged conversation of a first visit", true, deadlineReport, damaged, session.LostConversation, "after"},
+		{"first visit that never had a turn", true, noThread, nil, "", "after"},
+		{"older helper", false, deadlineReport, older, session.LostAll, ""},
+		{"older helper, first visit", true, deadlineReport, older, session.LostAll, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -247,14 +247,11 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 			}
 			v.past()
 			stopped := v.stop(t)
-			if !stopped.Exit.Deadline || stopped.Exit.Lost != test.lost ||
-				(len(stopped.Workspace) != 0) != test.files || (stopped.CheckpointDigest != "") != (test.text != "" && !test.files) {
+			if !stopped.Exit.Deadline || stopped.Exit.Lost != test.lost || (stopped.CheckpointDigest != "") != (test.file != "") {
 				t.Fatalf("stopped %+v, exit %+v, log %q", stopped.CheckpointDigest, stopped.Exit, v.log)
 			}
-			if test.files {
-				interrupted.CheckFile(t, stopped.Workspace, test.text)
-			} else if test.text != "" {
-				interrupted.CheckCheckpoint(t, stopped.Checkpoint, test.text, false)
+			if test.file != "" {
+				interrupted.CheckFile(t, stopped.Checkpoint, test.file)
 			}
 		})
 	}
@@ -274,8 +271,9 @@ func (v deadlineVisit) helper(t *testing.T) *fakeContainer {
 
 // The helper has ended by the time the service stops the visit: as the service
 // was down for the whole of session.SaveGrace, or a v0.3.2 service made the
-// helper to end at the deadline itself. The stop finishes, says work is lost
-// and leaves what the visit started from, whatever the harness.
+// helper to end at the deadline itself. The agent and the holder had ended too, so
+// no container held the volume, which is memory: the stop finishes, says work is lost and
+// leaves what the visit started from, whatever the harness.
 func TestAVisitWhoseHelperEndedUnsavedEndsHonestly(t *testing.T) {
 	t.Parallel()
 	for _, kind := range harness.ManagedKinds() {
@@ -290,9 +288,11 @@ func TestAVisitWhoseHelperEndedUnsavedEndsHonestly(t *testing.T) {
 					} else {
 						v.p.now = func() time.Time { return v.l.Deadline.Add(session.SaveGrace) }
 					}
+					// Its holder ended at the same time, or a v0.3.2 service started none.
+					endHolders(v.f)
 					stopped := v.stop(t)
 					if !stopped.Exit.Failed() || stopped.Exit.Output != (*session.Exit)(nil).Unsaved().Output ||
-						stopped.CheckpointDigest != "" || len(stopped.Workspace) != 0 || len(v.s.Operations) != 0 {
+						stopped.CheckpointDigest != "" || len(v.s.Operations) != 0 {
 						t.Fatalf("stopped %+v, exit %+v, captures %v", stopped, stopped.Exit, v.s.Operations)
 					}
 				})
@@ -309,7 +309,7 @@ func TestAnUnpromptedSessionWithoutItsHelperSaysItsFilesAreLost(t *testing.T) {
 	v.f.containers[v.i.ResourceUID].State.ExitCode = 0
 	v.p.now = func() time.Time { return v.l.Deadline.Add(session.SaveGrace) }
 	stopped := v.stopGracefully(t)
-	if stopped.Exit == nil || stopped.Exit.Lost != session.LostAll || len(stopped.Workspace) != 0 {
+	if stopped.Exit == nil || stopped.Exit.Lost != session.LostAll || len(stopped.Checkpoint) != 0 {
 		t.Fatalf("stopped %+v, exit %+v", stopped, stopped.Exit)
 	}
 }
@@ -365,7 +365,7 @@ func TestAGracefulStopWaitsForARunningTurn(t *testing.T) {
 		t.Fatal("the stop ended the agent")
 	}
 	for _, call := range f.calls {
-		if strings.Contains(call, "checkpoint capture-") {
+		if strings.Contains(call, "checkpoint capture") {
 			t.Fatalf("the stop captured a running turn: %s", call)
 		}
 	}

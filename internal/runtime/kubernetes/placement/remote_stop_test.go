@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	runtimekube "github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/registry"
@@ -65,7 +66,7 @@ type stageExecutor struct {
 
 func (e *stageExecutor) Execute(ctx context.Context, namespace, pod, container string, args []string, input io.Reader, output, errout io.Writer) error {
 	command := args[1]
-	if container == runtimekube.CaptureContainer && (command == helperCapture || command == helperCaptureInterrupted) {
+	if container == runtimekube.CaptureContainer && command == checkpoint.CaptureCommand {
 		e.mu.Lock()
 		e.captures++
 		e.mu.Unlock()

@@ -20,23 +20,19 @@ type ConversationState interface {
 	// Interrupted is the final turn when the execution's deadline stopped it
 	// before it ended, and empty otherwise. Such a turn is never completed.
 	Interrupted() string
-	// Size is the number of native bytes the state carries.
-	Size() int
-	// Restore publishes the state in an owned, prepared native home, for a
-	// destination workspace at workspace. It never replaces an existing
-	// conversation file.
-	Restore(home, workspace string, maxBytes int64) error
+	// Unended is the final turn when no row records its end, and empty when
+	// one does or there was none.
+	Unended(maxBytes int64) string
 	// FinalText is the conversation's last answer, untrusted workload
 	// output; empty when the harness recorded none. It validates the state
 	// as FinalTurn does first, and returns that error for a state with
 	// no such turn.
 	FinalText(maxBytes int64) (string, error)
-	// ValidateContinuity compares the state's native evidence of approved
-	// instructions with the trusted launch's digest. A harness whose state
-	// keeps no such evidence returns nil and says why in its method. The
-	// digest's form is checked by checkpoint.ValidateContinuity for every
-	// kind, not here.
-	ValidateContinuity(instructionDigest string, maxBytes int64) error
+	// ValidateContinuity checks what only this kind's continuation needs. It
+	// never asks which instructions the conversation holds: every launch
+	// supplies the approved ones, so no conversation is refused for lacking
+	// them (ADR 0008).
+	ValidateContinuity(maxBytes int64) error
 }
 
 // UnendedTurn is the turn a capture accepts although the conversation's

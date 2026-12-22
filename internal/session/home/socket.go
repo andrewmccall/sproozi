@@ -39,8 +39,15 @@ const (
 	ActionStop     = "stop"
 	ActionSessions = "sessions"
 	ActionRemove   = "remove"
-	controlLimit   = 32 << 10
-	responseLimit  = 2 << 20
+	// ActionRemoteOn and ActionRemoteOff switch a running session's remote
+	// control (ADR 0098), ActionRemoteWait asks again whether it is on, and
+	// ActionRemoteUndo ends a command that failed.
+	ActionRemoteOn   = string(session.RemoteSwitchOn)
+	ActionRemoteWait = string(session.RemoteWait)
+	ActionRemoteOff  = string(session.RemoteSwitchOff)
+	ActionRemoteUndo = string(session.RemoteUndo)
+	controlLimit     = 32 << 10
+	responseLimit    = 2 << 20
 )
 
 type Request struct {
@@ -65,9 +72,14 @@ type Request struct {
 	// positive Go duration. Empty keeps the session's choice, or the home's
 	// maxDuration. An older service refuses the field (ADR 0056).
 	MaxDuration string `json:"maxDuration,omitempty"`
+	// RemoteControl launches a start's or resume's harness for remote
+	// control, where that needs a launch of its own (ADR 0098).
+	RemoteControl bool `json:"remoteControl,omitempty"`
 	// Confirmed is the Verdict that a person confirmed a remove for. Empty means
 	// that nobody was asked about one.
 	Confirmed string `json:"confirmed,omitempty"`
+	// Anyway lets a stop or move begin although the save would leave something out.
+	Anyway bool `json:"anyway,omitempty"`
 	// Remote selects a remote executor through a kubeconfig context for move
 	// or pull. The service reaches it from its own environment and records it.
 	Remote *remote.Selection `json:"remote,omitempty"`
@@ -76,6 +88,8 @@ type Response struct {
 	Status   *Status  `json:"status,omitempty"`
 	Error    string   `json:"error,omitempty"`
 	Sessions []Status `json:"sessions,omitempty"`
+	// RemoteControl answers a remote-control action.
+	RemoteControl *harness.RemoteStatus `json:"remoteControl,omitempty"`
 	// Proxy describes the gateway's outgoing proxy, by scheme, host and
 	// port only, on a session listing. The service takes it from the
 	// environment of the command that started it, which the asking command's
@@ -93,6 +107,9 @@ type Response struct {
 	// Rejected says Error reports a request home refused before recording
 	// anything, so repeating it unchanged cannot help.
 	Rejected bool `json:"rejected,omitempty"`
+	// SaveFailed says Error reports a stop whose agent stopped and whose save failed:
+	// the session is known to be stopping, and stopping again goes on.
+	SaveFailed bool `json:"saveFailed,omitempty"`
 }
 
 // ErrRejected matches a reply to a request home refused before recording it.
@@ -106,6 +123,11 @@ func (e rejectedError) Is(target error) bool { return target == ErrRejected }
 // ErrUnknownSession matches a reply that home retains no session with the
 // requested UUID, so the client knows a retry cannot help.
 var ErrUnknownSession = errors.New("no such session on this machine")
+
+type saveFailedError string
+
+func (e saveFailedError) Error() string        { return string(e) }
+func (e saveFailedError) Is(target error) bool { return target == session.ErrSaveFailed }
 
 type unknownSessionError string
 
@@ -121,6 +143,8 @@ func replyError(r Response) error {
 		return unknownSessionError(r.Error)
 	case r.Rejected:
 		return rejectedError(r.Error)
+	case r.SaveFailed:
+		return saveFailedError(r.Error)
 	}
 	return errors.New(r.Error)
 }
@@ -313,6 +337,27 @@ func readLine(reader *bufio.Reader, max int) ([]byte, error) {
 		}
 	}
 }
+
+// handleAttach answers an attach request, then carries the terminal over conn.
+func (s *Service) handleAttach(ctx context.Context, q Request, encoder *json.Encoder, reader io.Reader, conn net.Conn) {
+	if unknown, ok := s.unknownSession(q, nil); ok {
+		_ = encoder.Encode(unknown)
+		return
+	}
+	if problem := s.attachProblem(ctx, q.ID); problem != nil {
+		_ = encoder.Encode(Response{Error: problem.Error(), Rejected: errors.Is(problem, ErrRejected)})
+		return
+	}
+	if err := encoder.Encode(Response{}); err != nil {
+		return
+	}
+	if err := s.Attach(ctx, q.ID, reader, conn); err != nil {
+		_ = encoder.Encode(struct {
+			Error string `json:"error"`
+		}{Error: "home: native attachment unavailable: " + err.Error()})
+	}
+}
+
 func (s *Service) handle(ctx context.Context, conn net.Conn) {
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	reader := bufio.NewReader(conn)
@@ -331,22 +376,7 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 		return
 	}
 	if q.Action == ActionAttach {
-		if unknown, ok := s.unknownSession(q, nil); ok {
-			_ = encoder.Encode(unknown)
-			return
-		}
-		if problem := s.attachProblem(ctx, q.ID); problem != nil {
-			_ = encoder.Encode(Response{Error: problem.Error(), Rejected: errors.Is(problem, ErrRejected)})
-			return
-		}
-		if err = encoder.Encode(Response{}); err != nil {
-			return
-		}
-		if err = s.Attach(ctx, q.ID, reader, conn); err != nil {
-			_ = encoder.Encode(struct {
-				Error string `json:"error"`
-			}{Error: "home: native attachment unavailable: " + err.Error()})
-		}
+		s.handleAttach(ctx, q, encoder, reader, conn)
 		return
 	}
 	// Named before the command runs, which may retire the execution it names.
@@ -356,16 +386,22 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 	}
 	var status Status
 	var sessions []Status
+	var remoteControl *harness.RemoteStatus
 	switch q.Action {
 	case ActionStart:
-		status, err = s.StartWithMaxDuration(ctx, q.ID, q.OperationID, q.Workspace, q.Harness, q.IncludeIgnored, q.HarnessArgs, q.Login, q.MaxDuration)
+		status, err = s.StartWithMaxDuration(ctx, q.ID, q.OperationID, q.Workspace, q.Harness, q.IncludeIgnored, q.HarnessArgs, q.Login, q.MaxDuration,
+			q.RemoteControl)
 	case ActionMove:
 		destination := q.Destination
 		if q.Remote != nil {
 			destination, err = s.reachExecutor(ctx, *q.Remote)
 		}
 		if err == nil {
-			status, err = s.Move(ctx, q.ID, q.OperationID, destination)
+			move := s.MoveWhole
+			if q.Anyway {
+				move = s.Move
+			}
+			status, err = move(ctx, q.ID, q.OperationID, destination)
 		}
 	case ActionStatus:
 		status, err = s.Status(q.ID)
@@ -387,15 +423,24 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 			status, err = s.Pull(ctx, q.ID, q.OperationID, source)
 		}
 	case ActionResume:
-		status, err = s.ResumeWithMaxDuration(ctx, q.ID, q.OperationID, q.HarnessArgs, q.MaxDuration)
+		status, err = s.ResumeWithMaxDuration(ctx, q.ID, q.OperationID, q.HarnessArgs, q.MaxDuration, q.RemoteControl)
 	case ActionStop:
-		status, err = s.Stop(ctx, q.ID, q.OperationID)
+		stop := s.StopWhole
+		if q.Anyway {
+			stop = s.Stop
+		}
+		status, err = stop(ctx, q.ID, q.OperationID)
 	case ActionSessions:
 		sessions, err = s.Sessions(work.SessionQuery{Project: q.Project})
 	case ActionRemove:
 		status, err = s.RemoveConfirmed(ctx, q.ID, q.Confirmed)
+	case ActionRemoteOn, ActionRemoteWait, ActionRemoteOff, ActionRemoteUndo:
+		var state harness.RemoteStatus
+		if state, err = s.Remote(ctx, q.ID, session.RemoteOrder(q.Action), q.OperationID); err == nil {
+			remoteControl = &state
+		}
 	}
-	response := Response{Sessions: sessions}
+	response := Response{Sessions: sessions, RemoteControl: remoteControl}
 	if q.Action == ActionSessions {
 		response.OutgoingProxy, response.PID, response.CleanupHeld = s.proxy, os.Getpid(), s.held()
 	}
@@ -403,9 +448,10 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 		response.Status = &status
 	}
 	if err != nil {
-		err = needsRecovery(s.damageError(q, err), subject, s.continueCommand(q))
+		err = needsRecovery(s.damageError(ctx, q, err), subject, s.continueCommand(q))
 		response.Error = err.Error()
 		response.Rejected = errors.Is(err, ErrRejected)
+		response.SaveFailed = errors.Is(err, session.ErrSaveFailed)
 		if unknown, ok := s.unknownSession(q, err); ok {
 			response = unknown
 		}
@@ -418,10 +464,26 @@ func (s *Service) handle(ctx context.Context, conn net.Conn) {
 // operation is unfinished or cancelled. Repeating the refused request cannot
 // help, so the reply is a rejection without a retry hint.
 func needsRecovery(err error, id, continueWith string) error {
+	if _, ok := errors.AsType[*session.CannotStop](err); ok {
+		// Its outcome is known: nothing changed, or the stop stays pending. Only putting
+		// its cause right helps.
+		return rejectedError(fmt.Sprintf("session %s: %v", id, err))
+	}
+	if _, ok := errors.AsType[*session.LeavesOut](err); ok {
+		again := fmt.Sprintf("stop again, or save it without this: \"sproozi stop %s --anyway\"", id)
+		if continueWith != ActionStop {
+			again = "move it again, or move it without this: repeat the command with --anyway"
+		}
+		return rejectedError(fmt.Sprintf("%v\nThe session runs on as it was. Put this right in it (\"sproozi attach %s\") and %s", err, id, again))
+	}
 	switch {
+	case errors.Is(err, harness.ErrOlderImageChat):
+		return rejectedError(fmt.Sprintf("%v. The session runs on as it was. Copy its files out as the upgrade guide "+
+			"says (https://github.com/andrewmccall/sproozi/blob/main/docs/guides/install.md#upgrade), then end it with \"sproozi cancel %s\", which discards everything "+
+			"you didn't copy", err, id))
 	case errors.Is(err, harness.ErrNativeDialogOpen):
 		return rejectedError(fmt.Sprintf("%v. The session runs on as it was: attach with \"sproozi attach %s\", "+
-			"close the dialog or answer the question, and try again. If you can't, \"sproozi cancel %s\" ends the "+
+			"close the dialog, answer the question or finish the turn, and try again. If you can't, \"sproozi cancel %s\" ends the "+
 			"session and discards its work", err, id, id))
 	case errors.Is(err, harness.ErrNativeTurnPending):
 		return rejectedError(fmt.Sprintf("%v; the session keeps running with its terminal input paused: run "+
@@ -485,6 +547,10 @@ func refusalReason(err error) string {
 // the session stopped with its work kept, and names the one command that
 // continues it (ADR 0067).
 func refusedProblem(id string, err error) error {
+	if refused, ok := errors.AsType[*session.StartRefused](err); ok && refused.Here {
+		return rejectedError(fmt.Sprintf("session %s can't start on this machine: %s. Its work is kept; once that is "+
+			"done, continue it with \"sproozi resume %s\"", id, refusalReason(err), id))
+	}
 	return rejectedError(fmt.Sprintf("session %s can never start at its destination: %s, so it is stopped with its "+
 		"work kept; continue it on this machine with \"sproozi resume %s\"", id, refusalReason(err), id))
 }
@@ -570,12 +636,23 @@ func validateRequest(q Request) error {
 		if !work.CanonicalID(q.OperationID) || q.Workspace != "" || q.Destination != "" {
 			return errors.New("home: invalid execution intent")
 		}
+	case ActionRemoteOn, ActionRemoteWait, ActionRemoteOff, ActionRemoteUndo:
+		return validateRemote(q)
 	case ActionAttach, ActionStatus, ActionRecover, ActionRemove:
 		if q.OperationID != "" || q.Workspace != "" || q.Destination != "" {
 			return errors.New("home: unexpected control fields")
 		}
 	default:
 		return errors.New("home: unsupported control action")
+	}
+	return nil
+}
+
+// validateRemote checks a remote-control request. Its operation is the person's
+// command, the same in each of its requests.
+func validateRemote(q Request) error {
+	if q.OperationID != "" && !work.CanonicalID(q.OperationID) || q.Workspace != "" || q.Destination != "" {
+		return errors.New("home: unexpected control fields")
 	}
 	return nil
 }
@@ -662,6 +739,9 @@ func validateCommonRequest(q Request) error {
 	}
 	if q.Login != "" && q.Action != ActionStart {
 		return errors.New("home: only start takes a login; a session keeps the one it started with")
+	}
+	if q.RemoteControl && q.Action != ActionStart && q.Action != ActionResume {
+		return errors.New("home: only start and resume launch for remote control")
 	}
 	if q.MaxDuration != "" {
 		if q.Action != ActionStart && q.Action != ActionResume {

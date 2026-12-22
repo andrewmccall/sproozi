@@ -145,7 +145,8 @@ call. The gateway's own maximum applies when it is lower or when this field is
 unset: 1200 seconds unless the administrator sets
 `SPROOZI_GATEWAY_MAX_MODEL_CALL_SECONDS` on the shared gateway or
 `gateway.maxModelCallSeconds` on the home gateway. The field can never raise
-that maximum.
+that maximum. It also bounds each connection of [remote
+control](session-commands.md#remote-control), which the agent then opens again.
 
 At the deadline the stream ends without an error event, and the call is
 charged an estimate; see

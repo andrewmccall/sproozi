@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
@@ -425,5 +426,19 @@ func TestTerminalFailureNamesReasonAndNextStep(t *testing.T) {
 		" --cluster\" to see the session's phase"
 	if err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+// A stop that an earlier release's image can never finish says why, how to copy the
+// files out, and only then that cancel discards the rest. Attaching can't help.
+func TestAnEarlierImageAfterClearNamesTheCopyBeforeCancel(t *testing.T) {
+	t.Parallel()
+	id := "5f0c2a1e-9d3b-4c7a-8e21-6b4f0d9a3c71"
+	err := needsRecovery(harness.ErrOlderImageChat, id, ActionStop)
+	text := err.Error()
+	copyAt, cancelAt := strings.Index(text, "https://github.com/andrewmccall/sproozi/blob/main/docs/guides/install.md#upgrade"), strings.Index(text, "sproozi cancel "+id)
+	if !errors.Is(err, ErrRejected) || !strings.Contains(text, "before 0.4.0") || copyAt < 0 || cancelAt < copyAt ||
+		strings.Contains(text, "attach") {
+		t.Errorf("%q", text)
 	}
 }

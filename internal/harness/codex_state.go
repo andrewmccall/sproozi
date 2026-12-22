@@ -85,12 +85,10 @@ func captureCodexState(home, threadID string, unended UnendedTurn, maxBytes int6
 		return CodexState{}, err
 	}
 	state.Rollout = stoppedJournal(state.Rollout)
-	var turn string
-	state.Workspace, turn, _, err = inspectCodexState(state, maxBytes)
-	if errors.Is(err, errCodexUnended) && unended.accepts(turn) {
+	if turn := state.Unended(maxBytes); unended.accepts(turn) {
 		state.InterruptedTurn = turn
-		state.Workspace, _, _, err = inspectCodexState(state, maxBytes)
 	}
+	state.Workspace, _, _, err = inspectCodexState(state, maxBytes)
 	if err != nil {
 		return CodexState{}, refusedState(err)
 	}
@@ -196,7 +194,7 @@ func readCodexRollout(home string, rollout CodexRollout, maxBytes int64) ([]byte
 	if info.Size() > maxBytes {
 		return nil, refusedState(ErrStateTooLarge)
 	}
-	file, err := os.Open(name)
+	file, err := openOwn(name)
 	if err != nil {
 		return nil, stateFileError(err)
 	}
@@ -262,7 +260,7 @@ func (m codexThreadMeta) kind() CodexThreadKind {
 	switch {
 	case len(m.Source) != 0 && json.Unmarshal(m.Source, &source) != nil, m.ThreadSource == "subagent":
 		return CodexSubagent
-	case (source == "" || source == "cli" || source == "vscode") && (m.ThreadSource == "" || m.ThreadSource == "user"):
+	case (source == "" || source == "cli" || source == "vscode") && (m.ThreadSource == "" || m.ThreadSource == personRole):
 		return CodexPerson
 	}
 	return CodexOther
@@ -291,9 +289,13 @@ var ErrCodexThreads = errors.New("codex home holds more threads than can be chec
 var codexMaxRollouts = 20000
 
 // CodexRollouts lists the rollouts of a Codex home by their names, the one
-// written last first, without reading them. It leaves out any other file.
+// written last first, without reading them. It leaves out any other file, and a
+// link or special file, which it refuses only when there is nothing else.
 func CodexRollouts(home string) ([]CodexRollout, error) {
 	var rollouts []CodexRollout
+	// skipped is a link or special file, which Codex doesn't write and the helper
+	// names: it holds back only a home that shows nothing else.
+	var skipped error
 	files := 0
 	err := filepath.WalkDir(filepath.Join(home, "sessions"), func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -303,7 +305,8 @@ func CodexRollouts(home string) ([]CodexRollout, error) {
 			return refusedState(ErrCodexThreads)
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			return refusedState(fmt.Errorf("native session symlinks are unsupported"))
+			skipped = cmp.Or(skipped, refusedState(fmt.Errorf("native session symlinks are unsupported")))
+			return nil
 		}
 		relative, err := filepath.Rel(home, name)
 		if err != nil {
@@ -315,7 +318,8 @@ func CodexRollouts(home string) ([]CodexRollout, error) {
 			return nil
 		}
 		if !entry.Type().IsRegular() {
-			return refusedState(fmt.Errorf("native session is not a regular file"))
+			skipped = cmp.Or(skipped, refusedState(fmt.Errorf("native session is not a regular file")))
+			return nil
 		}
 		info, err := entry.Info()
 		if err != nil {
@@ -334,6 +338,9 @@ func CodexRollouts(home string) ([]CodexRollout, error) {
 		rollouts[i].Superseded = newest[rollout.ThreadID].after(rollout)
 	}
 	slices.SortStableFunc(rollouts, func(a, b CodexRollout) int { return b.Written.Compare(a.Written) })
+	if err == nil && len(rollouts) == 0 {
+		err = skipped
+	}
 	return rollouts, err
 }
 
@@ -350,7 +357,7 @@ const codexMetaMaxBytes = 1 << 20
 // ReadCodexThreadKind reads who started a rollout's thread from its first row,
 // and how many bytes that took. known is false while that row is incomplete.
 func ReadCodexThreadKind(home string, rollout CodexRollout) (kind CodexThreadKind, known bool, read int, err error) {
-	file, err := os.Open(filepath.Join(home, filepath.FromSlash(rollout.Path)))
+	file, err := openOwn(filepath.Join(home, filepath.FromSlash(rollout.Path)))
 	if err != nil {
 		return 0, false, 0, stateFileError(err)
 	}
@@ -373,51 +380,69 @@ func ReadCodexThreadKind(home string, rollout CodexRollout) (kind CodexThreadKin
 // the row that ends a turn is the last or close to it.
 const codexTailBytes = 64 << 10
 
-// CodexLastTurn reports when a thread's last turn began, zero if it had none,
-// and whether it still runs, which is so unless the rollout shows its end. A
-// turn with no date began when the rollout was last written. long is how much
-// it read when that turn is longer than the end of a rollout it reads first.
-func CodexLastTurn(home string, rollout CodexRollout, maxBytes int64) (began time.Time, running bool, long int64, err error) {
-	file, err := os.Open(filepath.Join(home, filepath.FromSlash(rollout.Path)))
+// CodexTurn is a thread's last turn, as far as its rollout shows it.
+type CodexTurn struct {
+	// Began is zero for a thread that had no turn. A turn with no date began when
+	// the rollout was last written.
+	Began time.Time
+	// Running: the rollout doesn't show its end.
+	Running bool
+	// Cut: the rollout's last row has no newline, so the end may be missing.
+	Cut bool
+	// Start is where its first row begins. When that is too far back to be read,
+	// it is where the reading began.
+	Start int64
+	// Read is how much was read of a turn longer than the end of a rollout that is
+	// read first.
+	Read int64
+}
+
+// CodexLastTurn reads a thread's last turn.
+func CodexLastTurn(home string, rollout CodexRollout, maxBytes int64) (turn CodexTurn, err error) {
+	file, err := openOwn(filepath.Join(home, filepath.FromSlash(rollout.Path)))
 	if err != nil {
-		return time.Time{}, false, long, stateFileError(err)
+		return turn, stateFileError(err)
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
-		return time.Time{}, false, long, stateFileError(err)
+		return turn, stateFileError(err)
 	}
-	ended := false
 	for _, size := range []int64{codexTailBytes, maxBytes} {
 		from := max(0, info.Size()-size)
 		data, err := io.ReadAll(io.NewSectionReader(file, from, size))
 		if err != nil {
-			return time.Time{}, false, long, stateFileError(err)
+			return turn, stateFileError(err)
 		}
+		turn.Cut = cutRow(data)
 		if from > 0 {
-			_, data, _ = bytes.Cut(data, []byte{'\n'})
+			row, rest, _ := bytes.Cut(data, []byte{'\n'})
+			from, data = from+int64(len(row))+1, rest
 		}
 		if size > codexTailBytes {
-			long = int64(len(data))
+			turn.Read = int64(len(data))
 		}
-		started, date, running := codexTailTurn(data)
-		ended = !running
-		if started && date.IsZero() {
-			date = rollout.Written
+		started := turn.read(data, from)
+		if started && turn.Began.IsZero() {
+			turn.Began = rollout.Written
 		}
 		if started || from == 0 {
-			return date, started && running, long, nil
+			turn.Running = started && turn.Running
+			return turn, nil
 		}
 	}
-	return rollout.Written, !ended, long, nil
+	turn.Began = rollout.Written
+	return turn, nil
 }
 
-// codexTailTurn reads the end of a rollout: whether a turn starts in it, when
-// the last one did, and whether it still runs, which is so when neither its
-// start nor its end shows.
-func codexTailTurn(rows []byte) (started bool, date time.Time, running bool) {
-	unknown := true
-	for line := range bytes.SplitSeq(rows, []byte{'\n'}) {
+// read follows the end of a rollout, which begins at from, and reports whether a
+// turn starts in it. One with neither the start of a turn nor its end is in a turn.
+func (t *CodexTurn) read(rows []byte, from int64) (started bool) {
+	t.Began, t.Running, t.Start = time.Time{}, true, from
+	for len(rows) != 0 {
+		line, rest, _ := bytes.Cut(rows, []byte{'\n'})
+		at := from
+		from, rows = from+int64(len(rows)-len(rest)), rest
 		var row struct {
 			Timestamp string `json:"timestamp"`
 			Type      string `json:"type"`
@@ -430,13 +455,13 @@ func codexTailTurn(rows []byte) (started bool, date time.Time, running bool) {
 		}
 		switch row.Payload.Type {
 		case codexTurnStarted:
-			started, running, unknown = true, true, false
-			date, _ = time.Parse(time.RFC3339, row.Timestamp)
+			started, t.Running, t.Start = true, true, at
+			t.Began, _ = time.Parse(time.RFC3339, row.Timestamp)
 		case codexTurnComplete, codexTurnAborted:
-			running, unknown = false, false
+			t.Running = false
 		}
 	}
-	return started, date, running || unknown
+	return started
 }
 
 // captureCodex is Codex's Harness.CaptureState; Codex finds its rollout by
@@ -448,14 +473,23 @@ func captureCodex(home, _, threadID string, unended UnendedTurn, maxBytes int64)
 // Interrupted is the turn a deadline stopped before Codex recorded its end.
 func (s CodexState) Interrupted() string { return s.InterruptedTurn }
 
+// Unended is the final turn when the rollout doesn't show its end.
+func (s CodexState) Unended(maxBytes int64) string {
+	s.InterruptedTurn = ""
+	if _, turn, _, err := inspectCodexState(s, maxBytes); errors.Is(err, errCodexUnended) {
+		return turn
+	}
+	return ""
+}
+
 // Kind is NativeCodex.
 func (s CodexState) Kind() NativeKind { return NativeCodex }
 
 // Thread is the harness conversation ID (`threadId`).
 func (s CodexState) Thread() string { return s.ThreadID }
 
-// Size is the length of the rollout and of those it was forked from.
-func (s CodexState) Size() int {
+// size is the length of the rollout and of those it was forked from.
+func (s CodexState) size() int {
 	size := len(s.Rollout)
 	for _, base := range s.Bases {
 		size += len(base.Rollout)
@@ -491,16 +525,9 @@ func (s CodexState) FinalTurn(maxBytes int64) (string, error) {
 	return turn, err
 }
 
-// Restore is RestoreCodexState; the rollout's path does not depend on the
-// workspace.
-func (s CodexState) Restore(home, _ string, maxBytes int64) error {
-	return RestoreCodexState(home, s, maxBytes)
-}
-
-// ValidateContinuity is ValidateCodexContinuity: Codex keeps the approved
-// instructions it started with in its rollout.
-func (s CodexState) ValidateContinuity(instructionDigest string, maxBytes int64) error {
-	return ValidateCodexContinuity(s, instructionDigest, maxBytes)
+// ValidateContinuity is ValidateCodexContinuity.
+func (s CodexState) ValidateContinuity(maxBytes int64) error {
+	return ValidateCodexContinuity(s, maxBytes)
 }
 
 // codexEvent is the rollout row type of Codex's events, and the others are the
@@ -562,34 +589,6 @@ func EndedCodexTurn(state CodexState, maxBytes int64) (turn string, completed bo
 	return turn, completed, nil
 }
 
-// RestoreCodexState installs only conversation data into a prepared native home.
-// The caller owns that home exclusively until activation and supplies fresh
-// trusted configuration separately. Existing conversation files are never replaced.
-func RestoreCodexState(home string, state CodexState, maxBytes int64) error {
-	if _, _, _, err := inspectCodexState(state, maxBytes); err != nil {
-		return err
-	}
-	info, err := os.Lstat(home)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("native home must be an owned directory")
-	}
-	files := []CodexBase{{Path: state.Path, Rollout: state.Rollout}}
-	files = append(files, state.Bases...)
-	for _, file := range slices.Backward(files) {
-		// The conversation itself is written last.
-		if err = stateDirectories(home, path.Dir(file.Path), true, "unsafe native restore directory"); err != nil {
-			return err
-		}
-		if err = writeStateFile(filepath.Join(home, filepath.FromSlash(file.Path)), file.Rollout); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // errCodexUnended reports a rollout with no end of its final turn.
 var errCodexUnended = errors.New("native state has no ended final turn")
 
@@ -616,7 +615,12 @@ func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string
 		}
 		var event map[string]json.RawMessage
 		if err := json.Unmarshal(line, &event); err != nil {
-			return "", "", false, refusedState(fmt.Errorf("malformed native rollout: %w", err))
+			if json.Valid(line) || len(line) == len(history)-bytes.LastIndexByte(history, '\n')-1 {
+				// The last row may still be being written.
+				return "", "", false, refusedState(fmt.Errorf("malformed native rollout: %w", err))
+			}
+			// Codex skips a row that is no JSON, as Claude Code does.
+			continue
 		}
 		var kind string
 		var value struct {
@@ -651,7 +655,7 @@ func inspectCodexState(state CodexState, maxBytes int64) (workspace, turn string
 }
 
 func validateCodexSelection(state CodexState, maxBytes int64) error {
-	if maxBytes <= 0 || int64(state.Size()) > maxBytes || len(state.Bases) > codexMaxBases {
+	if maxBytes <= 0 || int64(state.size()) > maxBytes || len(state.Bases) > codexMaxBases {
 		return fmt.Errorf("invalid or oversized native checkpoint")
 	}
 	_, thread, id, ok := codexRolloutNames(state.Path)

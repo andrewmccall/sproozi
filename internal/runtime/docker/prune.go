@@ -1,7 +1,6 @@
 package docker
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,7 +19,7 @@ import (
 // inputFile and keptFile match what a visit started from and what its stop kept.
 var (
 	inputFile = regexp.MustCompile(`^([0-9a-f]{64})\.input$`)
-	keptFile  = regexp.MustCompile(`^out-[0-9a-f]{64}\.(checkpoint|workspace)$`)
+	keptFile  = regexp.MustCompile(`^out-[0-9a-f]{64}\.checkpoint$`)
 )
 
 // visitFiles is the directory's visit records by operation key: those that can
@@ -84,15 +83,16 @@ func (r placementRecord) kept() string {
 // one whose stop runs and may have found it already there, but not have recorded
 // it yet, or one whose record can't be used but names it.
 func (v visitFiles) shared(ended placementRecord) bool {
+	if ended.CheckpointDigest == "" {
+		return false
+	}
 	for _, r := range v.records {
-		if r.Phase == phaseStopping && (ended.FilesDigest != "" && r.fresh() ||
-			ended.CheckpointDigest != "" && r.thread() == ended.thread()) {
+		if r.Phase == phaseStopping && (ended.thread() == "" || r.thread() == ended.thread()) {
 			return true
 		}
 	}
-	digest := cmp.Or(ended.CheckpointDigest, ended.FilesDigest)
 	for _, text := range v.texts {
-		if digest != "" && strings.Contains(text, digest) {
+		if strings.Contains(text, ended.CheckpointDigest) {
 			return true
 		}
 	}
@@ -255,4 +255,30 @@ func (p *Placement) Runs(execution string) bool {
 		}
 	}
 	return false
+}
+
+// CloseRemote makes the gateway refuse an execution's remote control, going by
+// this placement's own records. found reports that the execution has, or may
+// have, a visit here that isn't known to have stopped.
+func (p *Placement) CloseRemote(ctx context.Context, execution string) (found bool, err error) {
+	v, err := p.visitFiles()
+	if err != nil {
+		return false, err
+	}
+	for _, r := range v.records {
+		if r.Launch.ExecutionID != execution || r.ActualStopped || r.Removed {
+			continue
+		}
+		i, err := p.incarnation(r)
+		if err == nil {
+			_, err = p.Remote(ctx, r.Launch, i, false)
+		}
+		return true, err
+	}
+	for key, text := range v.texts {
+		if strings.Contains(text, execution) {
+			return true, v.damaged[key]
+		}
+	}
+	return false, nil
 }

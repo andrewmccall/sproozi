@@ -213,7 +213,7 @@ func TestFirstSyncReplacesAHalfWrittenLogin(t *testing.T) {
 			if err := l.begin(); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(l.stop)
+			t.Cleanup(l.end)
 			want := stored
 			if want == "" {
 				want = missing

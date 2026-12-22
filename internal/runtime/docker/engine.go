@@ -8,7 +8,7 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
-	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -80,6 +80,24 @@ func (e *Engine) ImageID(ctx context.Context, reference string) (string, error) 
 		return "", errors.New("docker returned an invalid immutable image identity")
 	}
 	return id, nil
+}
+
+// savedSessionLabel is the agent image's statement of checkpoint.FormatVersion, which
+// its helper reads and writes. The image of a release before 0.4.0 has none.
+const savedSessionLabel = "com.sproozi.saved-sessions"
+
+// SavedSessions is the newest form of a saved session that the image's helper knows,
+// or 0.
+func (e *Engine) SavedSessions(ctx context.Context, image string) (int, error) {
+	data, err := e.command(ctx, "image", "inspect", "--format", `{{index .Config.Labels "`+savedSessionLabel+`"}}`, image)
+	if err != nil {
+		return 0, err
+	}
+	version, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		return 0, nil
+	}
+	return version, nil
 }
 
 // NetworkExists reports whether the engine has a network with exactly this name.
@@ -197,14 +215,8 @@ func (e *Engine) RemoveVolume(ctx context.Context, v Volume) error {
 	if !resourceName.MatchString(v.Name) {
 		return errors.New("invalid Docker tmpfs volume")
 	}
-	data, err := e.command(ctx, volumeCommand, "ls", "--quiet", "--filter", "name="+v.Name)
-	if err != nil {
-		return err
-	}
-	if !slices.Contains(strings.Fields(string(data)), v.Name) {
-		return nil
-	}
-	if _, err = e.volume(ctx, v); err != nil {
+	found, err := e.hasVolume(ctx, v)
+	if err != nil || !found {
 		return err
 	}
 	_, err = e.command(ctx, volumeCommand, "rm", v.Name)

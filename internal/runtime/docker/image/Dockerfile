@@ -29,10 +29,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends iptables && \
     codex --version && \
     claude --version && copilot --version && git --version && \
     mkdir -p /workspace /home/agent && chown 1000:1000 /workspace /home/agent
+# Codex reads an administrator's settings here. The supervisor writes the file
+# for the launches that need it.
+RUN mkdir -p /etc/codex && ln -s /tmp/sproozi-native/codex-requirements.toml /etc/codex/requirements.toml
 COPY --from=builder /native-session /usr/local/bin/native-session
 COPY --from=builder /checkpoint /usr/local/bin/checkpoint
 COPY --from=builder /sproozi-network /usr/local/bin/sproozi-network
 COPY --from=builder /session-profile /usr/local/bin/session-profile
+# The form of a saved session that the checkpoint helper reads and writes
+# (checkpoint.FormatVersion).
+LABEL com.sproozi.saved-sessions=3
 USER 1000:1000
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/native-session"]

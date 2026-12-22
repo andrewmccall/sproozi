@@ -54,7 +54,11 @@ type loginSync struct {
 	// fields are the members of the harness's login file that hold its
 	// sign-in, the registry's SignInFields; nil when the whole file does.
 	fields []string
-	mu     sync.Mutex
+	// items are what else makes the sign-in complete, shared once sharing is
+	// set: the launch writes the harness's files first.
+	items   []*sharedItem
+	sharing bool
+	mu      sync.Mutex
 	// agreed is the content both sides last held, once known.
 	agreed []byte
 	known  bool
@@ -65,6 +69,8 @@ type loginSync struct {
 	// quit ends run, which closes stopped; once makes stop idempotent.
 	quit, stopped chan struct{}
 	once          sync.Once
+	// saving is the last save that stop began, which outlives a stop that gave up on it.
+	saving sync.WaitGroup
 	// started starts run once, from settled, or marks it never started
 	// from stop.
 	started sync.Once
@@ -72,6 +78,9 @@ type loginSync struct {
 	diagnostics io.Writer
 	// wait replaces loginSaveWait when set.
 	wait time.Duration
+	// opened, when set, is called once a sync has opened the login store: tests
+	// hold a sync there.
+	opened func()
 	// nativeOut and storeOut count consecutive syncs that saw the harness's
 	// file, or the store, newly signed out.
 	nativeOut, storeOut int
@@ -254,7 +263,7 @@ func startLoginSync(c config) (*loginSync, error) {
 		return nil, nil
 	}
 	h, _ := harness.Managed(c.Harness)
-	l := &loginSync{stored: stored, native: native, fields: h.SignInFields,
+	l := &loginSync{stored: stored, native: native, fields: h.SignInFields, items: sharedItems(c, h),
 		quit: make(chan struct{}), stopped: make(chan struct{})}
 	if err := l.begin(); err != nil {
 		return nil, err
@@ -272,7 +281,8 @@ func startLoginSync(c config) (*loginSync, error) {
 // sign-in, still replaces the store. With a whole or empty store at the
 // start nothing changes: the start-up write is shared as before. settled
 // then starts the periodic sync, so no periodic sync runs before it, however
-// long the start-up writes take. A nil sync does nothing.
+// long the start-up writes take. Before that it gives the harness the items
+// its store holds. A nil sync does nothing.
 func (l *loginSync) settled() {
 	if l == nil {
 		return
@@ -285,7 +295,12 @@ func (l *loginSync) settled() {
 			}
 		}
 	}
+	l.sharing = true
 	l.mu.Unlock()
+	if len(l.items) != 0 {
+		// The periodic sync repeats and reports one that fails.
+		_ = l.sync()
+	}
 	l.started.Do(func() { go l.run() })
 }
 
@@ -379,10 +394,10 @@ func (l *loginSync) stop() {
 		ctx, cancel := context.WithTimeout(context.Background(), l.saveWait())
 		defer cancel()
 		saved := make(chan error, 1)
-		go func() {
+		l.saving.Go(func() {
 			<-l.stopped
 			saved <- l.syncWithin(ctx)
-		}()
+		})
 		select {
 		case err := <-saved:
 			if err != nil {
@@ -478,12 +493,19 @@ func (l *loginSync) mayOpenStore(login []byte, whole, changed bool) (bool, error
 // the harness, under the store's lock. native is the harness's file and
 // login its sign-in. The caller holds l.mu.
 func (l *loginSync) exchange(ctx context.Context, native, login []byte, changed bool) error {
+	// A save that stop gave up on doesn't open, or make, the store once stop has returned.
+	if err := givenUp(ctx, "opening the login store"); err != nil {
+		return err
+	}
 	store, writable, err := openStore(ctx, l.stored)
 	if err != nil {
 		return err
 	}
 	if store != nil {
 		defer func() { _ = store.Close() }()
+	}
+	if l.opened != nil {
+		l.opened()
 	}
 	data, err := readStore(store)
 	if err != nil {
@@ -493,7 +515,7 @@ func (l *loginSync) exchange(ctx context.Context, native, login []byte, changed 
 	// than the sign-in gives up only the sign-in; the next write drops the
 	// rest.
 	stored, whole := l.signIn(data)
-	unfinished := !whole
+	unfinished, replaced := !whole, false
 	if !changed && l.known && whole && stored == nil && l.agreed != nil {
 		l.storeOut++
 	} else {
@@ -523,12 +545,19 @@ func (l *loginSync) exchange(ctx context.Context, native, login []byte, changed 
 		if err != nil {
 			return err
 		}
+		if err = givenUp(ctx, "writing the harness's login"); err != nil {
+			return err
+		}
 		if err = writeLogin(l.native, file); err != nil {
 			return err
 		}
+		replaced = l.known
 		l.agreed = stored
 	}
 	l.known = true
+	if store != nil {
+		l.shareItems(ctx, replaced)
+	}
 	return nil
 }
 
@@ -571,7 +600,9 @@ func openStore(ctx context.Context, name string) (*os.File, bool, error) {
 	case !info.Mode().IsRegular():
 		err = fmt.Errorf("%w: sign-in file %s", errStoreUnbounded, name)
 	case info.Size() > maxSignInBytes:
-		err = reclaimStore(f, writable, name, info.Size())
+		if err = givenUp(ctx, "reclaiming the login store"); err == nil {
+			err = reclaimStore(f, writable, name, info.Size())
+		}
 	default:
 		return f, writable, nil
 	}
@@ -700,10 +731,26 @@ func writeStore(ctx context.Context, f storeFile, data []byte) error {
 		func() error { _, err := f.WriteAt(data[:1], 0); return err },
 		f.Sync,
 	}
+	// Each step waits for the one before, so a save given up part way stops at the
+	// next: the marker left in front tells readers the store is unfinished. The one
+	// call in flight when stop returns can still finish after it.
 	for _, step := range steps {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("the save was given up while writing the login store: %w", err)
+		}
 		if err := step(); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// givenUp is the error for a save that stop gave up on, before it does what: a
+// save that ctx has ended writes nothing more. Only the one call in flight when stop
+// returned can still finish after it.
+func givenUp(ctx context.Context, what string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("the save was given up before %s: %w", what, err)
 	}
 	return nil
 }

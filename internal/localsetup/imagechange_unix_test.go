@@ -21,8 +21,8 @@ import (
 
 const (
 	otherImage = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	// retainedID is the session retain leaves in an installation.
-	retainedID = "5f0f3c52-0c0e-4b6e-9a53-0f2b6f1f7a10"
+	// savedID is the session that retain and damage leave in an installation.
+	savedID = "5f0f3c52-0c0e-4b6e-9a53-0f2b6f1f7a10"
 )
 
 func override(id string) Image {
@@ -64,12 +64,24 @@ func retain(t *testing.T, l Layout) {
 	t.Helper()
 	entry := strings.ReplaceAll(`{"version":1,"id":"ID","source":"home","operation":"a3c1c0de-5b7e-4d0c-8a51-6d2f5f7f0c11","claimed":true,
  "original":{"id":"ID","operationId":"a3c1c0de-5b7e-4d0c-8a51-6d2f5f7f0c11","harness":"codex","claimed":true},
- "committed":{"launch":{"placement":"local","harness":"codex"}}}`, "ID", retainedID)
+ "committed":{"launch":{"placement":"local","harness":"codex"}}}`, "ID", savedID)
 	dir := filepath.Join(l.State(), "sessions")
 	if err := privatefs.EnsureDir(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := privatefs.Replace(dir, retainedID+".json", []byte(entry)); err != nil {
+	if err := privatefs.Replace(dir, savedID+".json", []byte(entry)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// damage adds a session whose record can't be read.
+func damage(t *testing.T, l Layout) {
+	t.Helper()
+	dir := filepath.Join(l.State(), "sessions")
+	if err := privatefs.EnsureDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefs.Replace(dir, savedID+".json", []byte("{")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -100,15 +112,25 @@ func TestImageChangesOnceNoSessionIsLeft(t *testing.T) {
 	wantImages(t, l, otherImage, otherImage)
 }
 
-// A session that stopped here keeps the image, and the refusal names it and
-// the command that removes it.
-func TestRetainedSessionKeepsTheImage(t *testing.T) {
+// A session that stopped here resumes in the new image, so it doesn't hold the
+// earlier one, which may be unable to open what this release saved.
+func TestStoppedSessionLeavesTheImageFree(t *testing.T) {
 	l, inst := usedInstallation(t)
 	retain(t, l)
+	if err := adoptImage(t.Context(), l, inst.ID, override(otherImage), ""); err != nil {
+		t.Fatal(err)
+	}
+	wantImages(t, l, otherImage, otherImage)
+}
+
+// A session that needs the image is named with the command that ends that.
+func TestDamagedSessionKeepsTheImage(t *testing.T) {
+	l, inst := usedInstallation(t)
+	damage(t, l)
 	err := adoptImage(t.Context(), l, inst.ID, override(otherImage), "")
 	used, ok := errors.AsType[*ImageInUseError](err)
-	if !ok || len(used.Uses) != 1 || !strings.Contains(err.Error(), retainedID+" (retained)") ||
-		!strings.Contains(err.Error(), `"sproozi rm `+retainedID+`"`) {
+	if !ok || len(used.Uses) != 1 || !strings.Contains(err.Error(), savedID+" (") ||
+		!strings.Contains(err.Error(), `"sproozi rm `+savedID+`"`) {
 		t.Fatalf("refusal: %v", err)
 	}
 	wantImages(t, l, testImage, testImage)
@@ -119,23 +141,23 @@ func TestRetainedSessionKeepsTheImage(t *testing.T) {
 // change finishes it; while a session still needs the configured image, the
 // journal goes back to naming that one.
 func TestHalfSavedImageChangeIsRepaired(t *testing.T) {
-	for _, retained := range []bool{false, true} {
+	for _, needed := range []bool{false, true} {
 		l, inst := usedInstallation(t)
 		image := override(otherImage)
 		inst.Image = &image
 		if err := l.save(inst); err != nil {
 			t.Fatal(err)
 		}
-		if !retained {
+		if !needed {
 			if err := adoptImage(t.Context(), l, inst.ID, image, ""); err != nil {
 				t.Fatal(err)
 			}
 			wantImages(t, l, otherImage, otherImage)
 			continue
 		}
-		retain(t, l)
+		damage(t, l)
 		if _, ok := errors.AsType[*ImageInUseError](adoptImage(t.Context(), l, inst.ID, image, "")); !ok {
-			t.Fatal("the image changed under a retained session")
+			t.Fatal("the image changed under a session that needs it")
 		}
 		wantImages(t, l, testImage, testImage)
 	}
@@ -185,16 +207,16 @@ func TestImageChangeWaitsForEndedVisitsToBeRemoved(t *testing.T) {
 // A setup that started over and stopped before its image step leaves a
 // journal without an image beside the earlier configuration. A session still
 // keeps that configuration's image, and the refusal writes nothing.
-func TestRetainedSessionKeepsTheImageOfAJournalWithoutOne(t *testing.T) {
+func TestSessionKeepsTheImageOfAJournalWithoutOne(t *testing.T) {
 	l, inst := usedInstallation(t)
-	retain(t, l)
+	damage(t, l)
 	inst.Image = nil
 	if err := l.save(inst); err != nil {
 		t.Fatal(err)
 	}
 	before := savedFiles(t, l)
 	if _, ok := errors.AsType[*ImageInUseError](adoptImage(t.Context(), l, inst.ID, override(otherImage), "")); !ok {
-		t.Fatal("the image changed under a retained session")
+		t.Fatal("the image changed under a session that needs it")
 	}
 	if savedFiles(t, l) != before {
 		t.Fatal("the refused change wrote a file")
@@ -312,7 +334,7 @@ func TestInitSettlesTheImage(t *testing.T) {
 	for name, tc := range map[string]struct {
 		recorded  Image
 		request   ImageRequest
-		retained  bool
+		needed    bool
 		missing   bool
 		recordAs  string // when set, the journal alone names this image
 		want      string
@@ -320,13 +342,13 @@ func TestInitSettlesTheImage(t *testing.T) {
 		wantFinal string // the source afterwards
 	}{
 		"plain, upgraded release":            {recorded: Image{Reference: earlier, ID: testImage, Source: SourceRelease}, want: otherImage, wantFinal: SourceRelease},
-		"plain, upgraded release, session":   {recorded: Image{Reference: earlier, ID: testImage, Source: SourceRelease}, retained: true, want: testImage, wantFinal: SourceRelease},
-		"plain, upgraded, session, pruned":   {recorded: Image{Reference: earlier, ID: testImage, Source: SourceRelease}, retained: true, missing: true, want: testImage, wantFinal: SourceRelease},
+		"plain, upgraded release, session":   {recorded: Image{Reference: earlier, ID: testImage, Source: SourceRelease}, needed: true, want: testImage, wantFinal: SourceRelease},
+		"plain, upgraded, session, pruned":   {recorded: Image{Reference: earlier, ID: testImage, Source: SourceRelease}, needed: true, missing: true, want: testImage, wantFinal: SourceRelease},
 		"plain, chosen image":                {recorded: override(testImage), want: testImage, wantFinal: SourceOverride},
 		"plain, half-saved":                  {recorded: override(testImage), recordAs: otherImage, want: otherImage, wantFinal: SourceOverride},
-		"plain, half-saved, session":         {recorded: override(testImage), recordAs: otherImage, retained: true, want: testImage, wantFinal: SourceOverride},
+		"plain, half-saved, session":         {recorded: override(testImage), recordAs: otherImage, needed: true, want: testImage, wantFinal: SourceOverride},
 		"asked":                              {recorded: override(testImage), request: ImageRequest{Reference: otherImage}, want: otherImage, wantFinal: SourceOverride},
-		"asked, session":                     {recorded: override(testImage), request: ImageRequest{Reference: otherImage}, retained: true, refused: true, want: testImage, wantFinal: SourceOverride},
+		"asked, session":                     {recorded: override(testImage), request: ImageRequest{Reference: otherImage}, needed: true, refused: true, want: testImage, wantFinal: SourceOverride},
 		"asked again, half-saved":            {recorded: override(testImage), request: ImageRequest{Reference: otherImage}, recordAs: otherImage, want: otherImage, wantFinal: SourceOverride},
 		"asked for the same release's image": {recorded: Image{Reference: release, ID: otherImage, Source: SourceRelease}, request: ImageRequest{Reference: release}, want: otherImage, wantFinal: SourceRelease},
 	} {
@@ -344,8 +366,8 @@ func TestInitSettlesTheImage(t *testing.T) {
 			if err := l.save(inst); err != nil {
 				t.Fatal(err)
 			}
-			if tc.retained {
-				retain(t, l)
+			if tc.needed {
+				damage(t, l)
 			}
 			if tc.missing {
 				if err := os.WriteFile(filepath.Join(gone, tc.recorded.ID), nil, 0o600); err != nil {

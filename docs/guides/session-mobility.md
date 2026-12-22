@@ -557,7 +557,7 @@ The start retry must repeat every original ignored-file flag. A changed operatio
 or destination cannot supersede an unfinished move. Requests to the executor
 wait as long as the executor may take over them
 ([timeouts](../reference/cluster-executors.md#request-timeouts-and-dropped-connections)):
-a stop up to 11 minutes 13 seconds, and the executor finishes a stop even when
+a stop up to 17 minutes 43 seconds, and the executor finishes a stop even when
 the connection drops. Repeat the exact intent or recover after the backend can
 establish its retained state. Attachment disconnects do not cancel the native
 turn.
@@ -601,7 +601,7 @@ Once it is cancelled, `sproozi rm ID` deletes it.
 
 The checkpoint must match the selected harness and a real harness conversation ID
 (`threadId`).
-Codex needs its approved initial instructions and a final turn that ended, completed or not, with its
+Codex needs a final turn that ended, completed or not, with its
 tools settled. Claude Code needs a compatible primary transcript and the placement's
 saved acknowledgement that the turn finished; a final assistant reply alone is
 not enough. Selected

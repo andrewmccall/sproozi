@@ -192,8 +192,9 @@ func TestClaudeLaunchCarriesTheSprooziIntegrationBesideApprovedInstructions(t *t
 	if value("--plugin-dir") != claudePlugin || slices.Contains(args, profilePlugin) || value("--setting-sources") != "" {
 		t.Fatalf("plugin or setting sources=%q", args)
 	}
-	if value("--tools") != "Bash,Skill" || value("--allowedTools") != "Bash,Skill" {
-		t.Fatalf("tools=%q", args)
+	tools := "Bash,Skill,Read,Edit,Write,NotebookEdit,Glob,Grep,Agent"
+	if value("--tools") != tools || value("--allowedTools") != tools || value("--add-dir") != workspace {
+		t.Fatalf("tools or repository=%q", args)
 	}
 }
 
@@ -217,4 +218,30 @@ func mustJSON(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// Telemetry and error reports are off in every launch. Only a person's own
+// sign-in in an interactive session gets the separate switches, with which
+// /usage works.
+func TestClaudeTrafficSwitches(t *testing.T) {
+	const one = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
+	separate := []string{"DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1"}
+	for name, tc := range map[string]struct {
+		config config
+		all    bool
+	}{
+		"gateway key":     {config{}, true},
+		"own sign-in":     {config{SignInDirectory: "/signin"}, false},
+		"task on sign-in": {config{SignInDirectory: "/signin", Task: "work"}, true},
+	} {
+		env := claudeEnvironment(tc.config)
+		if slices.Contains(env, one) != tc.all {
+			t.Errorf("%s: %q", name, env)
+		}
+		for _, entry := range separate {
+			if slices.Contains(env, entry) == tc.all {
+				t.Errorf("%s: %q", name, env)
+			}
+		}
+	}
 }

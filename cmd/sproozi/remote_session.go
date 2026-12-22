@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
@@ -85,24 +86,29 @@ func captureUpload(ctx context.Context, path string, includeIgnored []string, li
 		return nil, errors.New("the cluster executor did not report its checkpoint limit, so nothing " +
 			"was uploaded; update the executor, or leave out PATH to start from the approved repository")
 	}
-	data, err := workspace.CaptureLocal(ctx, path, includeIgnored, limit)
+	// What an upload holds is bounded by the cluster's workspace, which refuses one
+	// larger than it, and its file by the executor's maxCheckpointBytes.
+	data, err := checkpoint.CaptureLocal(ctx, path, includeIgnored, checkpoint.MaxRoom, limit)
 	switch {
 	case err == nil:
 		return data, nil
 	case ctx.Err() != nil:
 		return nil, err
+	case errors.Is(err, checkpoint.ErrPackedTooLarge):
+		return nil, fmt.Errorf("the workspace packs to more than the %.1f MiB the cluster accepts (its "+
+			"maxCheckpointBytes): ask its administrator to raise it, or leave out PATH to start from the "+
+			"approved repository", float64(limit)/(1<<20))
 	case errors.Is(err, workspace.ErrByteLimit):
-		return nil, fmt.Errorf("%w; the cluster accepts uploads of at most %.1f MiB (its maxCheckpointBytes): "+
-			"ask its administrator to raise it, or leave out PATH to start from the approved repository", err,
-			float64(limit)/(1<<20))
+		return nil, fmt.Errorf("%w; that is more than any session's workspace can hold: leave large files out "+
+			"of the repository, or leave out PATH to start from the approved repository", err)
 	}
-	return nil, errors.New(home.WorkspaceProblem(path, err, limit))
+	return nil, errors.New(home.WorkspaceProblem(path, err))
 }
 
 // startedRemote reports a session the cluster started or resumed and, unless
 // --detach, attaches the terminal once it runs.
 func (q *options) startedRemote(ctx context.Context, target remoteTarget, v work.View, verb string) error {
-	attachNow := !q.detach
+	attachNow := !q.detach && !q.remote
 	noTerminal := attachNow && !term.IsTerminal(int(os.Stdin.Fd()))
 	if noTerminal {
 		// The session runs either way; only attaching needs a terminal.
@@ -125,6 +131,12 @@ func (q *options) startedRemote(ctx context.Context, target remoteTarget, v work
 	if noTerminal {
 		_, _ = fmt.Fprintf(plainStderr(), "Standard input is not a terminal, so this command did not attach; "+
 			"run \"%s\" from a terminal\n", q.remoteCommand(cmdAttach, v.ID))
+	}
+	if q.remote {
+		if err := q.waitActive(ctx, target, v.ID); err != nil {
+			return err
+		}
+		return q.controlRemotely(ctx, q.clusterControlled(target, v))
 	}
 	if !attachNow {
 		return nil
@@ -223,9 +235,12 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 	notify, finish := n.notify, n.finish
 	timer := time.AfterFunc(stopNoticeAfter, notify)
 	defer timer.Stop()
+	// The executor says nothing until the save ends, so say at once how long it can take.
+	_, _ = fmt.Fprintf(n.out, "Stopping session %s; saving its work can take up to about %d minutes.\n",
+		shortID(q.id), int(checkpoint.StopBudget/time.Minute))
 	dropped, reason := 0, ""
 	for {
-		v, err := target.Client.Stop(ctx, q.id, q.operation)
+		v, err := target.Client.Stop(ctx, q.id, q.operation, q.anyway)
 		// A dropped connection, such as a broken port-forward, leaves the
 		// stop running on the executor; the next request reconnects. Only a
 		// few in a row are taken for drops rather than an unreachable cluster.
@@ -239,6 +254,12 @@ func (q *options) stopRemote(ctx context.Context, target remoteTarget) error {
 		if err != nil && !waiting {
 			finish()
 			return q.remoteActionError(ctx, target, q.id, cmdStop, err)
+		}
+		if !waiting && v.LeavesOut != nil {
+			finish()
+			return fmt.Errorf("%w\nThe session runs on as it was. Put this right in it (\"%s\") and stop again, "+
+				"or save it without this: \"%s --anyway\"",
+				&session.LeavesOut{Omitted: *v.LeavesOut}, q.remoteCommand(cmdAttach, q.id), q.remoteCommand(cmdStop, q.id))
 		}
 		if !waiting {
 			finish()
@@ -314,6 +335,7 @@ func (q *options) printStopped(cluster string, v work.View) error {
 		text = fmt.Sprintf("Session %s had already stopped: its agent exited with code %d.%s", v.ID, v.Exit.Code,
 			exitOutput(v.Exit))
 	}
+	text += savedText(v.Exit, v.CheckpointInfo) + chatsText(v.CheckpointInfo)
 	text += fmt.Sprintf("\nContinue it in cluster %s with: %s    Bring it here with: %s", cluster,
 		q.remoteCommand(cmdResume, v.ID), q.pullCommand(v.ID))
 	_, err := fmt.Fprintln(q.plain(), text)
@@ -326,7 +348,19 @@ func (q *options) resumeRemote(ctx context.Context, target remoteTarget) error {
 	if q.operation == "" {
 		q.operation = uuid.NewString()
 	}
-	v, err := target.Client.Resume(ctx, q.id, q.operation, q.maxDuration)
+	if q.remote {
+		known, err := target.Client.Info(ctx, q.id)
+		if err != nil {
+			return q.remoteActionError(ctx, target, q.id, cmdResume, err)
+		}
+		if err = q.refuseRemote(known.Harness); err != nil {
+			return err
+		}
+	}
+	if target.Admits != nil {
+		return target.Admits
+	}
+	v, err := target.Client.Resume(ctx, q.id, q.operation, q.maxDuration, q.remote)
 	if err != nil {
 		return q.remoteActionError(ctx, target, q.id, cmdResume, err)
 	}

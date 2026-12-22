@@ -1,85 +1,76 @@
 package workspace
 
 import (
-	"errors"
-	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"strings"
+	"cmp"
+	"slices"
 )
 
-// ErrNoRoom matches a capture whose copy of Git's objects fits none of its
-// scratch directories.
-var ErrNoRoom = errors.New("workspace: no room for a copy of the Git history")
-
-// Scratch space is counted in whole blocks, and scratchMargin is left for what
-// Git writes beside the copy.
-const (
-	scratchBlock  = 4 << 10
-	scratchMargin = 1 << 20
-)
-
-// ScratchFor returns the first of dirs with room for the copy of Git's objects
-// that a capture of root makes, or ErrNoRoom. A copy larger than maxBytes is
-// ErrByteLimit instead, as in the capture. A check and the capture it forecasts
-// both choose with this, so they can't disagree about the room there is.
-func ScratchFor(root string, maxBytes int64, dirs []string) (string, error) {
-	return scratchFor(root, maxBytes, dirs, freeBytes)
+// room is what a stop's save may hold, and every candidate for it with the bytes it
+// takes, in the order they are kept: the open chat, then the working files, then the
+// other chats, then Git's history.
+type room struct {
+	// limit is all a save may hold, and floor what the workspace takes without its
+	// files and its history.
+	limit, floor int64
+	// open is the open chat, and history Git's history; 0 when there is none.
+	open, history int64
+	// files are the working files, largest first.
+	files []int64
+	// others are the other chats in the order they are saved.
+	others []int64
 }
 
-func scratchFor(root string, maxBytes int64, dirs []string, freeBytes func(string) (int64, error)) (string, error) {
-	need, size := int64(scratchMargin), int64(0)
-	for _, name := range gitMetadata {
-		err := filepath.WalkDir(filepath.Join(root, ".git", name), func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			need += scratchBlock
-			if d.IsDir() {
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil {
-				return err
-			}
-			size += info.Size()
-			need += info.Size()
-			if size > maxBytes {
-				return ErrByteLimit
-			}
-			return nil
-		})
-		// A name that isn't there needs no room, and the capture judges the rest.
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "", err
+// roomPlan is what a save keeps. Nothing is given room that the plan leaves out.
+type roomPlan struct {
+	open, history bool
+	// leftOut is how many of the largest files are left out.
+	leftOut int
+}
+
+// plan decides once what is kept. An item is left out only for one before it that
+// would not fit otherwise: the open chat only when it doesn't fit at all, the
+// largest files only for the open chat or for the rest of the files, and the history
+// for the files, or when that lets one more of the other chats in.
+func (r room) plan() roomPlan {
+	var p roomPlan
+	left := r.limit - r.floor
+	if r.open > 0 && r.open <= left {
+		p.open, left = true, left-r.open
+	}
+	files := int64(0)
+	for _, size := range r.files {
+		files += size
+	}
+	for files > left && p.leftOut < len(r.files) {
+		files -= r.files[p.leftOut]
+		p.leftOut++
+	}
+	left -= files
+	p.history = r.history <= left && fitting(r.others, left-r.history) == fitting(r.others, left)
+	return p
+}
+
+// fitting is how many of the chats are saved in room, each in turn while it fits, as
+// the chats are chosen.
+func fitting(chats []int64, room int64) int {
+	n := 0
+	for _, size := range chats {
+		if size <= room {
+			room, n = room-size, n+1
 		}
 	}
-	for _, dir := range dirs {
-		if free, err := freeBytes(dir); err != nil {
-			return "", fmt.Errorf("workspace: %w", err)
-		} else if free >= need {
-			return dir, nil
-		}
-	}
-	return "", fmt.Errorf("%w: it needs %.1f MiB", ErrNoRoom, float64(need)/(1<<20))
+	return n
 }
 
-// outOfRoom reports a capture that filled its scratch directory after all.
-func outOfRoom(err error) bool {
-	return err != nil && (isFull(err) || strings.Contains(err.Error(), "No space left on device"))
+// largestFirst is the working files by the room they take, largest first.
+func largestFirst(files []workingFile) []workingFile {
+	bySize := slices.Clone(files)
+	slices.SortStableFunc(bySize, func(a, b workingFile) int { return cmp.Compare(fileRoom(b), fileRoom(a)) })
+	return bySize
 }
 
-// scratchPrefix names a capture's and a measurement's scratch directories.
-const scratchPrefix = "sproozi-workspace-"
+// fileRoom is what a working file takes on restore, with its row in Git's index.
+func fileRoom(f workingFile) int64 { return f.Size + fileIndexRow + int64(len(f.Path)) + trackedRow }
 
-// RemoveScratch removes what a capture or measurement that was killed, or that
-// nobody waits for any more, left in dirs.
-func RemoveScratch(dirs []string) {
-	for _, dir := range dirs {
-		left, _ := filepath.Glob(filepath.Join(dir, scratchPrefix+"*"))
-		for _, path := range left {
-			_ = os.RemoveAll(path)
-		}
-	}
-}
+// emptyHistory is room for the one empty commit that replaces a history left out.
+const emptyHistory = 64 << 10

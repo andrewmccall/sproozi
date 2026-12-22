@@ -221,55 +221,19 @@ func TestClaudeActualCapturedTranscriptLeaf(t *testing.T) {
 	}
 }
 
-func TestClaudeExactTranscriptCaptureAndFreshProjectRestore(t *testing.T) {
-	source, destination := testutil.PrivateDir(t), testutil.PrivateDir(t)
-	state := claudeProofState(t)
-	if err := RestoreClaudeState(source, state.Workspace, state, 8192); err != nil {
+// Another conversation of the same project is not taken for the selected one.
+func TestClaudeExactTranscriptCapture(t *testing.T) {
+	source, state := testutil.PrivateDir(t), claudeProofState(t)
+	if err := testutil.WriteUnder(source, state.Path, state.Transcript); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(source, ".credentials.json"), []byte("not-portable"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(source, "settings.json"), []byte("not-portable"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	// A different native ID in the same project must not be adopted.
-	other := filepath.Join(source, filepath.Dir(state.Path), "00000000-0000-0000-0000-000000000000.jsonl")
-	if err := os.WriteFile(other, []byte("other-thread"), 0600); err != nil {
+	other := filepath.Dir(state.Path) + "/00000000-0000-0000-0000-000000000000.jsonl"
+	if err := testutil.WriteUnder(source, other, []byte("other-thread")); err != nil {
 		t.Fatal(err)
 	}
 	captured, err := CaptureClaudeState(source, state.Workspace, state.ThreadID, 8192)
 	if err != nil || !bytes.Equal(captured.Transcript, state.Transcript) {
 		t.Fatalf("exact capture failed: %v", err)
-	}
-	const destinationWorkspace = "/workspace/session/workspace"
-	if err = RestoreClaudeState(destination, destinationWorkspace, captured, 8192); err != nil {
-		t.Fatal(err)
-	}
-	expected := "projects/-workspace-session-workspace/" + claudeProofID + ".jsonl"
-	got, err := os.ReadFile(filepath.Join(destination, expected))
-	if err != nil || !bytes.Equal(got, state.Transcript) {
-		t.Fatalf("opaque history changed: %v", err)
-	}
-	for _, excluded := range []string{".credentials.json", "settings.json", filepath.Base(other)} {
-		if _, err = os.Stat(filepath.Join(destination, excluded)); !os.IsNotExist(err) {
-			t.Fatalf("non-selected file transferred: %s, %v", excluded, err)
-		}
-	}
-	files := 0
-	if err = filepath.WalkDir(destination, func(_ string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() {
-			files++
-		}
-		return nil
-	}); err != nil || files != 1 {
-		t.Fatalf("restore copied extra files: %d, %v", files, err)
-	}
-	if err = RestoreClaudeState(destination, destinationWorkspace, captured, 8192); err == nil {
-		t.Fatal("existing transcript overwritten")
 	}
 }
 
@@ -302,13 +266,8 @@ func TestClaudeIncompleteOrForeignStateRejected(t *testing.T) {
 				state.Workspace == claudeProofWorkspace && state.ThreadID == claudeProofID {
 				t.Fatal("negative control did not change the fixture")
 			}
-			home := testutil.PrivateDir(t)
-			if err := RestoreClaudeState(home, "/workspace", state, 8192); err == nil {
-				t.Fatal("unfinished or foreign transcript restored")
-			}
-			files, err := os.ReadDir(home)
-			if err != nil || len(files) != 0 {
-				t.Fatalf("invalid restore modified home: %v, %v", files, err)
+			if _, err := state.FinalTurn(8192); err == nil {
+				t.Fatal("unfinished or foreign transcript accepted")
 			}
 		})
 	}
@@ -343,28 +302,14 @@ func TestClaudeRowDetailsDoNotHoldAnEndedConversation(t *testing.T) {
 	}
 }
 
-func TestClaudeCaptureAndRestoreRejectSymlinks(t *testing.T) {
+func TestClaudeCaptureRejectsSymlinks(t *testing.T) {
 	state := claudeProofState(t)
-	for _, operation := range []string{"capture", "restore"} {
-		t.Run(operation, func(t *testing.T) {
-			home, outside := testutil.PrivateDir(t), testutil.PrivateDir(t)
-			if err := os.Symlink(outside, filepath.Join(home, "projects")); err != nil {
-				t.Fatal(err)
-			}
-			var err error
-			if operation == "capture" {
-				_, err = CaptureClaudeState(home, state.Workspace, state.ThreadID, 8192)
-			} else {
-				err = RestoreClaudeState(home, state.Workspace, state, 8192)
-			}
-			if err == nil {
-				t.Fatal("symlink directory accepted")
-			}
-			files, err := os.ReadDir(outside)
-			if err != nil || len(files) != 0 {
-				t.Fatalf("outside directory changed: %v, %v", files, err)
-			}
-		})
+	linked := testutil.PrivateDir(t)
+	if err := os.Symlink(testutil.PrivateDir(t), filepath.Join(linked, "projects")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CaptureClaudeState(linked, state.Workspace, state.ThreadID, 8192); err == nil {
+		t.Fatal("symlink directory accepted")
 	}
 	home := testutil.PrivateDir(t)
 	if err := os.MkdirAll(filepath.Join(home, filepath.Dir(state.Path)), 0700); err != nil {
@@ -414,30 +359,18 @@ func claudeTUIState(t *testing.T) ClaudeState {
 	return ClaudeState{ThreadID: id, Workspace: workspace, Path: path, Transcript: []byte(claudeTUITranscript)}
 }
 
-func TestClaudeActualTUITranscriptCaptureAndFreshRestore(t *testing.T) {
+func TestClaudeActualTUITranscriptCapture(t *testing.T) {
 	state := claudeTUIState(t)
 	leaf, err := claudeLeaf(state, 32768)
 	if err != nil || leaf != "615526d8-792c-4c8b-bd53-e74739c5f541" {
 		t.Fatalf("actual TUI chain rejected: leaf=%q error=%v", leaf, err)
 	}
-	source, destination := testutil.PrivateDir(t), testutil.PrivateDir(t)
-	if err = RestoreClaudeState(source, state.Workspace, state, 32768); err != nil {
+	source := testutil.PrivateDir(t)
+	if err = testutil.WriteUnder(source, state.Path, state.Transcript); err != nil {
 		t.Fatal(err)
 	}
-	captured, err := CaptureClaudeState(source, state.Workspace, state.ThreadID, 32768)
-	if err != nil {
+	if _, err = CaptureClaudeState(source, state.Workspace, state.ThreadID, 32768); err != nil {
 		t.Fatal(err)
-	}
-	if err = RestoreClaudeState(destination, "/workspace/session/workspace", captured, 32768); err != nil {
-		t.Fatal(err)
-	}
-	path, err := ClaudeProjectPath("/workspace/session/workspace", state.ThreadID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(filepath.Join(destination, path))
-	if err != nil || !bytes.Equal(got, state.Transcript) {
-		t.Fatalf("native bytes changed: %v", err)
 	}
 }
 
@@ -621,10 +554,6 @@ func TestClaudeConversationCanSpanClientVersions(t *testing.T) {
 	state := claudeProofState(t)
 	state.Transcript = bytes.Replace(state.Transcript, []byte(`"version":"2.1.27"`), []byte(`"version":"upstream-default"`), 1)
 	if _, err := claudeLeaf(state, 8192); err != nil {
-		t.Fatal(err)
-	}
-	destination := testutil.PrivateDir(t)
-	if err := RestoreClaudeState(destination, claudeProofWorkspace, state, 8192); err != nil {
 		t.Fatal(err)
 	}
 }

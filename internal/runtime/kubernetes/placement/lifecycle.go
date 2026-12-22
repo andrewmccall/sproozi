@@ -3,13 +3,11 @@ package placement
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"slices"
-	"strconv"
 	"time"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
@@ -23,6 +21,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/runtime/kubernetes/sandboxpod"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -469,11 +468,7 @@ func (p *Placement) Activate(ctx context.Context, l session.Launch, i session.In
 	if err != nil {
 		return err
 	}
-	if local.fresh() {
-		_, err = harness.DecodeInitialNativeReply(output, harness.NativeActivate, harness.NativeActive, r.NativeUUID)
-		return err
-	}
-	_, err = harness.DecodeNativeReply(output, harness.NativeActivate, harness.NativeActive, local.Launch.ThreadID)
+	_, err = harness.DecodeInitialNativeReply(output, harness.NativeActivate, harness.NativeActive, r.NativeUUID)
 	return err
 }
 func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Observation, error) {
@@ -553,10 +548,7 @@ func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Obse
 		if err != nil {
 			return o, err
 		}
-		_, activeErr := harness.DecodeNativeReply(data, harness.NativeStatus, harness.NativeActive, l.ThreadID)
-		if local.fresh() {
-			_, activeErr = harness.DecodeInitialNativeReply(data, harness.NativeStatus, harness.NativeActive, r.NativeUUID)
-		}
+		_, activeErr := harness.DecodeInitialNativeReply(data, harness.NativeStatus, harness.NativeActive, r.NativeUUID)
 		if activeErr == nil {
 			o.State = session.PlacementActive
 		} else if _, err := harness.DecodeNativeReply(data, harness.NativeStatus, harness.NativePrepared, l.ThreadID); err == nil {
@@ -665,7 +657,7 @@ func (p *Placement) Stop(ctx context.Context, l session.Launch, i session.Incarn
 		local, err = p.keep(ctx, local, r, pod)
 	}
 	if err != nil {
-		return session.Stopped{}, err
+		return session.Stopped{}, fmt.Errorf("%w: %w", session.ErrSaveFailed, err)
 	}
 	r, err = p.registry.CompleteStop(ctx, r.Reference, local.OutputDigest, seals)
 	if err != nil {
@@ -718,16 +710,24 @@ func (p *Placement) quietSource(ctx context.Context, local retained, r registry.
 		}
 		local.Turnless = local.thread(r) == ""
 	default:
+		if r.Remote {
+			// No prompt may arrive from the vendor's app once the stop has
+			// begun. One that already runs finishes as any turn.
+			off, err := p.registry.SetRemote(ctx, r.Reference, false)
+			if err != nil {
+				return local, r, semantic(err)
+			}
+			r = off
+		}
 		bind := func(ctx context.Context, thread string) (err error) {
 			local, r, err = p.bindThread(ctx, local, r, thread)
 			return err
 		}
-		thread, err := harness.QuiesceNative(ctx, p.native(pod), local.thread(r), local.Launch.Deadline, bind,
-			func(ctx context.Context, thread string) error { return p.checkFits(ctx, local, pod, thread) })
+		thread, err := harness.QuiesceNative(ctx, p.native(pod), local.thread(r), local.Launch.Deadline, bind)
 		switch {
 		case err == nil:
-			// Only a turnless first visit quiesces without a bound thread;
-			// it has no conversation to capture (ADR 0032).
+			// Only a visit with no conversation quiesces without a bound thread
+			// (ADR 0032).
 			local.Turnless = thread == ""
 		case errors.Is(err, harness.ErrQuiesceUnacknowledged) && harness.ProvesCompletion(r.Harness) && ctx.Err() == nil:
 			// The reply is usually lost because the container ended first,
@@ -756,7 +756,7 @@ func (p *Placement) quietSource(ctx context.Context, local retained, r registry.
 // (recordExit). A Claude Code container never proves its turn, so a lost
 // reply there is an exit, as on Docker (ADR 0011).
 //
-// A first visit that ended before any turn has no conversation to capture (ADR
+// A visit that ended before any turn has no conversation to capture (ADR
 // 0032).
 func (p *Placement) ended(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) (retained, registry.Record, error) {
 	if local.Exited == nil {
@@ -817,7 +817,7 @@ func (p *Placement) endsWithin(ctx context.Context, r registry.Record, wait time
 // checkpoint that conversation (ADR 0101). A task's binds one only when its
 // harness's state proves completion.
 func (p *Placement) recordExit(ctx context.Context, local retained, r registry.Record, code int32, logs []byte, logErr error) (retained, registry.Record, error) {
-	report := harness.NativeExitReport{Code: int(code)}
+	report := harness.NativeExitReport{Code: int(code), Open: harness.NativeOpenUnknown}
 	if logErr == nil {
 		if reported, ok := harness.ParseNativeExitReport(logs); ok {
 			report = reported
@@ -883,7 +883,29 @@ func (p *Placement) OpenDialog(ctx context.Context, l session.Launch, i session.
 	if pod == nil || agentEnded(pod) {
 		return "", err
 	}
-	return harness.NativeDialog(ctx, p.native(pod))
+	return harness.NativeDialog(ctx, p.native(pod), l.Task == "", l.Harness)
+}
+
+// LeavesOut asks the active visit's helper what a save would leave out of its workspace.
+func (p *Placement) LeavesOut(ctx context.Context, l session.Launch, i session.Incarnation) (*workspace.Omissions, error) {
+	pod, _, err := p.unstoppedPod(ctx, l, i)
+	if pod == nil || agentEnded(pod) {
+		return nil, err
+	}
+	visit, err := checkpoint.OfVisit(l.Harness, "", l.Task, l.IncludeIgnored)
+	if err != nil {
+		return nil, err
+	}
+	return p.helper(ctx, pod, 64<<10).LeavesOut(visit, p.room(pod))
+}
+
+// room is how much a save of pod's visit may hold: its workspace volume's size, up to
+// the most a save can hold. A Pod that names none gets the file's bound.
+func (p *Placement) room(pod *corev1.Pod) int64 {
+	if room := runtimekube.WorkspaceRoom(pod); room > 0 {
+		return min(room, checkpoint.MaxRoom)
+	}
+	return p.config.MaxCheckpointBytes
 }
 
 // unstoppedPod is the Pod of an active visit no stop has quieted, or nil when the
@@ -919,15 +941,15 @@ func (p *Placement) native(pod *corev1.Pod) harness.NativeControl {
 	}
 }
 
-// captureArgs is one capture command of the checkpoint helper over the visit's
-// workspace.
-func (p *Placement) captureArgs(l session.Launch, operation string, more ...string) []string {
-	args := append([]string{helperPath, operation, "--workspace", "/workspace/session/workspace",
-		"--max-bytes", strconv.FormatInt(p.config.MaxCheckpointBytes, 10)}, more...)
-	for _, name := range l.IncludeIgnored {
-		args = append(args, "--include-ignored", name)
-	}
-	return args
+// helper runs the checkpoint helper in the visit's Pod, whose answers maxOutput
+// bounds.
+func (p *Placement) helper(ctx context.Context, pod *corev1.Pod, maxOutput int64) checkpoint.Helper {
+	return checkpoint.Helper{Failed: olderHelper, Progress: checkpoint.ProgressOf(ctx), Run: func(args []string, input []byte) ([]byte, error) {
+		// Output that nobody reads never holds the stop past what the call may take.
+		return checkpoint.BoundCall(ctx, args, func(call context.Context) ([]byte, error) {
+			return p.control(call, pod, runtimekube.CaptureContainer, append([]string{helperPath}, args...), input, maxOutput)
+		})
+	}}
 }
 
 // olderHelper reports a command that failed as every command of a helper
@@ -937,162 +959,44 @@ func olderHelper(err error) bool {
 	return errors.As(err, &failed) && failed.exited && failed.code == 1
 }
 
-// captureFiles retains the workspace the stopped visit left, with the
-// conversation it started from, if any. A helper too old to do so keeps
-// nothing of the visit, as before there was such a command.
-func (p *Placement) captureFiles(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) (retained, error) {
-	if local.OutputDigest != "" || local.FilesDigest != "" {
-		return local, nil
-	}
-	l := local.Launch
-	files, err := checkpoint.CaptureTwice(func() ([]byte, error) {
-		return p.control(ctx, pod, runtimekube.CaptureContainer, p.captureArgs(l, helperCaptureFiles), nil, p.config.MaxCheckpointBytes)
-	})
-	if olderHelper(err) {
-		return local, fmt.Errorf("%w: the capture helper cannot save files alone", session.ErrUncapturable)
-	}
-	if err != nil {
-		return local, captureFailure(err)
-	}
-	if local.fresh() {
-		if err = p.atomic(p.artifactPath(l.AllocationID, "files"), files); err != nil {
+// retain records what the stop kept, and is the only place that does: the
+// checkpoint and what was lost are saved together, so they always agree, and no
+// repeat of the stop decides again. Only a capture holds the conversation the visit
+// ended in; anything else has the one it started from.
+func (p *Placement) retain(local retained, r registry.Record, k session.Kept, saved checkpoint.Saved) (retained, error) {
+	if len(saved.Data) != 0 {
+		if err := p.atomic(p.artifactPath(local.Launch.AllocationID, "output"), saved.Data); err != nil {
 			return local, err
 		}
-		local.FilesDigest = fmt.Sprintf("%x", sha256.Sum256(files))
-		return p.retain(local, r, session.KeptFiles, "")
 	}
-	input, err := p.readArtifact(l.AllocationID, "input")
-	if err != nil {
-		return local, err
-	}
-	data, meta, err := checkpoint.WithFiles(input, files, p.config.MaxCheckpointBytes)
-	if err != nil {
-		return local, fmt.Errorf("%w: %w", session.ErrUncapturable, err)
-	}
-	if err = p.atomic(p.artifactPath(l.AllocationID, "output"), data); err != nil {
-		return local, err
-	}
-	return p.retain(local, r, session.KeptFiles, meta.SHA256)
-}
-
-// retain records what the stop kept, and is the only place that does: the
-// checkpoint, the conversation it holds and what was lost are saved together, so
-// they always agree, and no repeat of the stop decides again. Only a capture holds the conversation the visit ended in;
-// anything else has the one it started from.
-func (p *Placement) retain(local retained, r registry.Record, k session.Kept, digest string) (retained, error) {
-	local.Exited.Kept(local.Launch, k, local.Open)
+	local.Exited = local.Exited.Kept(local.Launch, k, local.Open, saved)
 	if k != session.KeptCapture {
 		local.Thread = ""
 	}
-	local.OutputDigest, local.Kept = digest, k
+	local.OutputDigest, local.Kept = saved.SHA256, k
 	return local, p.save(local, &r)
-}
-
-// captureCommand runs the helper's capture, or its check, of the visit's work:
-// its workspace and its conversation, whose turn unended may lack its end.
-func (p *Placement) captureCommand(ctx context.Context, l session.Launch, pod *corev1.Pod, thread string, unended harness.UnendedTurn,
-	maxOutput int64, command string, options ...string) ([]byte, error) {
-	directory, err := harness.NativeDirectory(l.Harness)
-	if err != nil {
-		return nil, err
-	}
-	options = append(options, "--harness", string(l.Harness), "--home", "/workspace/session/"+directory,
-		"--thread", thread, "--instruction-digest", l.InstructionDigest)
-	if unended != "" {
-		options = append(options, "--unended-turn", string(unended))
-	}
-	return p.control(ctx, pod, runtimekube.CaptureContainer, p.captureArgs(l, command, options...), nil, maxOutput)
-}
-
-// overLimit is what a stop waits for when only a higher limit saves the work.
-const overLimit = "a higher maxCheckpointBytes in the cluster executor's configuration: ask the administrator to " +
-	"raise it and restart the executor, then stop again"
-
-// noRoom is what a stop waits for when the session's volume is too full for the
-// copy of Git's objects that a capture makes.
-func noRoom(pod *corev1.Pod) string {
-	return "room to copy the Git history: ask the administrator to delete workspace files in Pod " + pod.Name +
-		", then stop again"
-}
-
-// checkFits holds the stop of a harness that still runs when a higher limit, or
-// more room, would save the work, as the Docker placement does.
-func (p *Placement) checkFits(ctx context.Context, local retained, pod *corev1.Pod, thread string) error {
-	return session.HoldUntilItSaves(ctx, local.Launch, session.Remedies{Limit: overLimit, Room: noRoom(pod)}, func(ctx context.Context) (checkpoint.Fit, error) {
-		data, err := p.captureCommand(ctx, local.Launch, pod, thread, local.Launch.UnendedTurn(), 1<<10, helperCheck,
-			"--most-bytes", strconv.FormatInt(session.MaxRaisedCheckpointBytes, 10))
-		var fit checkpoint.Fit
-		if err == nil {
-			fit, err = checkpoint.ParseFit(data)
-		}
-		if err != nil || fit != checkpoint.FitSaves {
-			p.logf("Checked whether visit %s of execution %s can be saved: %s %v", local.Launch.AllocationID, local.Launch.ExecutionID, fit, err)
-		}
-		return fit, err
-	})
 }
 
 // capture retains the stopped visit's checkpoint.
 func (p *Placement) capture(ctx context.Context, local retained, r registry.Record, pod *corev1.Pod) (retained, error) {
-	if local.OutputDigest != "" {
-		return local, nil
-	}
-	l, thread := local.Launch, local.thread(r)
-	take := func(command string, unended harness.UnendedTurn) ([]byte, error) {
-		return checkpoint.CaptureTwice(func() ([]byte, error) {
-			return p.captureCommand(ctx, l, pod, thread, unended, p.config.MaxCheckpointBytes, command)
-		})
-	}
-	unended := l.UnendedTurn()
-	var data []byte
-	var err error
-	if unended != "" {
-		data, err = take(helperCaptureInterrupted, unended)
-	}
-	if unended == "" || olderHelper(err) {
-		data, err = take(helperCapture, "")
-	}
+	l := local.Launch
+	visit, err := checkpoint.OfVisit(l.Harness, local.thread(r), l.Task, l.IncludeIgnored)
 	if err != nil {
-		return local, captureFailure(err)
-	}
-	// What came back is the fenced state's checkpoint: a failure of these
-	// checks is the state's, and capturing again finds the same.
-	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
-	if err != nil || meta.Harness != l.Harness || meta.ThreadID != thread {
-		return local, fmt.Errorf("%w: placement: captured checkpoint invalid", session.ErrUncapturable)
-	}
-	if err = checkpoint.ValidateContinuity(data, l.Harness, l.InstructionDigest, p.config.MaxCheckpointBytes); err != nil {
-		return local, fmt.Errorf("%w: %w", session.ErrUncapturable, err)
-	}
-	if err = p.atomic(p.artifactPath(l.AllocationID, "output"), data); err != nil {
 		return local, err
 	}
-	return p.retain(local, r, session.KeptCapture, meta.SHA256)
-}
-
-// captureFailure maps a failed capture command onto the shared rule
-// (session.FallsBack, ADR 0083). The helper's checkpoint.ExitStateRefused is
-// a refusal of the fenced state, session.ErrUncapturable. Its
-// ExitCaptureFailed, an exec or stream failure, a killed helper and any other
-// code fail the stop, and its retry captures again. Code 1 is what a helper
-// image older than the codes returns for every failure, which cannot be told
-// apart: this placement fails the stop for it, as it did before the codes,
-// and a newer image says which it is. The legacy mapping goes once images
-// older than the codes are no longer supported.
-func captureFailure(err error) error {
-	var failed *commandFailed
-	if errors.Is(err, checkpoint.ErrStateRefused) ||
-		errors.As(err, &failed) && failed.exited && failed.code == checkpoint.ExitStateRefused {
-		return fmt.Errorf("%w: the capture helper refused the stopped state", session.ErrUncapturable)
+	visit.Newest = local.Open == harness.NativeOpenUnknown
+	// What the save holds has the volume's room, and its file the checkpoint limit.
+	visit.Packed = p.config.MaxCheckpointBytes
+	saved, err := p.helper(ctx, pod, p.config.MaxCheckpointBytes).Capture(visit.SavedBy(session.SaveBy(r.OriginalDeadline, r.Task)), p.room(pod))
+	if err != nil {
+		return local, err
 	}
-	return err
+	return p.retain(local, r, session.KeptCapture, saved)
 }
 
 // keep retains what the fenced visit keeps, by the rule every placement
-// shares (session.StopKeeps, ADR 0083). An interactive first visit with no
-// conversation keeps its files as the session's workspace. An exited
-// harness whose captured state does not validate keeps less instead of
-// failing the stop on every retry (session.FallsBack), and the discard is
+// shares (session.StopKeeps, ADR 0083). A captured state that is refused keeps less
+// instead of failing the stop on every retry (session.FallsBack), and the discard is
 // logged; every other capture failure fails the stop, and its retry captures
 // again. A resumed visit's fallback is retained before the receipt is
 // recorded: only a failure of the fenced state reaches it, which a retry
@@ -1101,28 +1005,18 @@ func (p *Placement) keep(ctx context.Context, local retained, r registry.Record,
 	end := session.VisitEnd{First: local.fresh(), Turnless: local.Turnless, Exited: local.Exited != nil,
 		ProvesCompletion: harness.ProvesCompletion(r.Harness), Conversation: local.thread(r) != "",
 		Interactive: local.Launch.Task == ""}
-	kept, err := session.Keep(ctx, end, func(k session.Kept) (err error) {
-		if k == session.KeptFiles {
-			local, err = p.captureFiles(ctx, local, r, pod)
-		} else {
-			local, err = p.capture(ctx, local, r, pod)
-		}
+	kept, err := session.Keep(ctx, end, func() (err error) {
+		local, err = p.capture(ctx, local, r, pod)
 		return err
 	}, func(next session.Kept, err error) {
 		p.logf("Discarded the captured state of stopped visit %s of execution %s and kept the %s: %v",
 			local.Launch.AllocationID, local.Launch.ExecutionID, next, err)
 		local.Exited = local.Exited.CouldNotSave()
 	})
-	if err != nil {
+	if err != nil || kept == session.KeptCapture {
 		return local, err
 	}
-	switch kept {
-	case session.KeptInput:
-		return p.keepInput(local, r)
-	case session.KeptWorkspace:
-		return p.retain(local, r, kept, "")
-	}
-	return local, nil
+	return p.keepStart(local, r)
 }
 
 // keepWithoutHelper retains what a fenced visit keeps once its checkpoint
@@ -1133,31 +1027,24 @@ func (p *Placement) keepWithoutHelper(local retained, r registry.Record) (retain
 		return local, nil
 	}
 	local.Exited = local.Exited.Unsaved()
-	if local.fresh() {
-		return p.retain(local, r, session.KeptWorkspace, "")
-	}
-	return p.keepInput(local, r)
+	return p.keepStart(local, r)
 }
 
-// keepInput makes the checkpoint a resumed visit started from its output:
-// nothing the visit did is kept.
-func (p *Placement) keepInput(local retained, r registry.Record) (retained, error) {
-	if local.OutputDigest != "" {
-		return local, nil
+// keepStart keeps only what the visit started from: a resumed visit's checkpoint
+// becomes its output, and a first visit's workspace stays the execution's.
+func (p *Placement) keepStart(local retained, r registry.Record) (retained, error) {
+	if local.fresh() {
+		return p.retain(local, r, session.KeptWorkspace, checkpoint.Saved{})
 	}
-	l := local.Launch
-	data, err := p.readArtifact(l.AllocationID, "input")
+	data, err := p.readArtifact(local.Launch.AllocationID, "input")
 	if err != nil {
 		return local, err
 	}
-	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
-	if err != nil || meta.SHA256 != l.CheckpointDigest || meta.Harness != l.Harness || meta.ThreadID != l.ThreadID {
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
+	if err != nil || !local.Launch.StartsFrom(meta) {
 		return local, errors.New("placement: retained input checkpoint invalid")
 	}
-	if err = p.atomic(p.artifactPath(l.AllocationID, "output"), data); err != nil {
-		return local, err
-	}
-	return p.retain(local, r, session.KeptInput, meta.SHA256)
+	return p.retain(local, r, session.KeptInput, checkpoint.Saved{Data: data, Metadata: meta})
 }
 
 func (p *Placement) stopped(local retained, r registry.Record) (session.Stopped, error) {
@@ -1170,33 +1057,26 @@ func (p *Placement) stopped(local retained, r registry.Record) (session.Stopped,
 	}
 	i := inc(r)
 	s := session.Stopped{Launch: local.Launch, Incarnation: i, ActualStopped: true, ThreadID: local.thread(r), Receipt: &session.Receipt{Launch: local.Launch, Incarnation: i, Usage: usage}, Exit: local.Exited}
-	// The registry keeps a receipt with no checkpoint only for a first visit:
-	// a turnless one, with no thread, or one whose harness exited without
-	// proving its conversation, which reports that thread with its exit, as
-	// the Docker placement does. Neither has anything to return.
+	// The registry keeps a receipt with no checkpoint only for a first visit, whose
+	// work is then the workspace it started from. A harness that exited may still
+	// have named its conversation, as on the Docker placement.
 	if r.Receipt.CheckpointDigest == "" {
 		if s.ThreadID != "" && local.Exited == nil {
 			return session.Stopped{}, errors.New("placement: stop without a checkpoint names a native thread")
 		}
-		if local.FilesDigest == "" {
-			return s, nil
-		}
-		files, err := p.readArtifact(local.Launch.AllocationID, "files")
-		if err == nil && fmt.Sprintf("%x", sha256.Sum256(files)) != local.FilesDigest {
-			err = errors.New("placement: retained files changed")
-		}
-		s.Workspace = files
-		return s, err
+		return s, nil
 	}
 	data, err := p.readArtifact(local.Launch.AllocationID, "output")
 	if err != nil {
 		return session.Stopped{}, err
 	}
-	meta, err := checkpoint.Inspect(data, p.config.MaxCheckpointBytes)
-	if err != nil || meta.SHA256 != local.OutputDigest || meta.Harness != local.Launch.Harness || meta.ThreadID != local.thread(r) {
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
+	if err != nil || meta.SHA256 != local.OutputDigest || meta.Harness != local.Launch.Harness {
 		return session.Stopped{}, errors.New("placement: retained checkpoint invalid")
 	}
-	s.Checkpoint, s.CheckpointDigest = data, local.OutputDigest
+	// The conversation that a resume opens, which is none when the one that was open
+	// can't be.
+	s.Checkpoint, s.CheckpointDigest, s.ThreadID = data, local.OutputDigest, meta.ThreadID
 	return s, nil
 }
 func (p *Placement) physicalFence(ctx context.Context, local *retained, r registry.Record) (bool, error) {
@@ -1506,6 +1386,62 @@ func cancelledStopped(local retained, r registry.Record) session.Stopped {
 		s.Receipt = &session.Receipt{Launch: l, Incarnation: i, Usage: usage}
 	}
 	return s
+}
+
+// Remote switches the active visit's remote control on or off. The gateway
+// reads the switch from the registration: it serves the vendor's requests
+// before the harness is asked to connect, and refuses them shortly after it was
+// asked to disconnect, whether or not it did. Like an attachment it holds no
+// lock while it waits for the sandbox, so a stop, a cancellation and the
+// deadline go through meanwhile.
+func (p *Placement) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	r, reason, err := p.openRemote(ctx, l, i, on)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	gate := func(ctx context.Context, on bool) error {
+		_, err := p.registry.SetRemote(ctx, r.Reference, on)
+		return semantic(err)
+	}
+	if reason != "" {
+		// An administrator who withdrew the offer ended what was on.
+		return harness.RemoteUnoffered(reason), harness.CloseRemote(ctx, gate)
+	}
+	control := func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
+		pod, err := p.activePod(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		return p.native(pod)(ctx, op)
+	}
+	return harness.SwitchRemote(ctx, l.Harness, on, gate, control)
+}
+
+// openRemote finds the active visit and, to switch remote control on, opens
+// the gateway. It does both under the visit's lock, so the gateway never opens
+// for a visit whose stop has begun.
+func (p *Placement) openRemote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (registry.Record, harness.RemoteReason, error) {
+	unlock, err := p.lockOperation(l)
+	if err != nil {
+		return registry.Record{}, "", err
+	}
+	defer unlock()
+	_, r, err := p.retained(ctx, l)
+	if err != nil {
+		return r, "", err
+	}
+	if inc(r) != i || r.Phase != registry.Active {
+		return r, "", &profile.Rejection{Code: profile.CodeConflict}
+	}
+	// The supervisor knows whether its harness signs in itself.
+	reason := harness.UnofferedRemote(l.Harness, true, l.Task, r.RemoteName)
+	if !p.config.RemoteControl && harness.RemoteControlled(l.Harness) != nil {
+		reason = harness.RemoteReasonNotOffered
+	}
+	if on && reason == "" {
+		_, err = p.registry.SetRemote(ctx, r.Reference, true)
+	}
+	return r, reason, semantic(err)
 }
 
 func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Incarnation, input io.Reader, output io.Writer) error {

@@ -13,6 +13,16 @@ import (
 // Stop commits selected native/workspace continuity without preparing another
 // writer. Durable sessions retain it independently of the finished execution.
 func (s *Service) Stop(ctx context.Context, id, operation string) (Status, error) {
+	return s.stop(ctx, id, operation, s.coordinator.Finalize)
+}
+
+// StopWhole is Stop for a person who can still act (session.Coordinator.FinalizeWhole).
+func (s *Service) StopWhole(ctx context.Context, id, operation string) (Status, error) {
+	return s.stop(ctx, id, operation, s.coordinator.FinalizeWhole)
+}
+
+func (s *Service) stop(ctx context.Context, id, operation string,
+	finalize func(context.Context, string, string) (session.Record, error)) (Status, error) {
 	if !work.CanonicalID(operation) {
 		return Status{}, errors.New("home: stop operation UUID required")
 	}
@@ -24,7 +34,7 @@ func (s *Service) Stop(ctx context.Context, id, operation string) (Status, error
 	}
 	r, err := s.readCatalog(id)
 	if os.IsNotExist(err) {
-		execution, finalizeErr := s.coordinator.Finalize(ctx, id, operation)
+		execution, finalizeErr := finalize(ctx, id, operation)
 		if finalizeErr != nil {
 			return Status{}, finalizeErr
 		}
@@ -72,7 +82,7 @@ func (s *Service) Stop(ctx context.Context, id, operation string) (Status, error
 	if err = s.bindCatalogOperation(&r, operation, catalogOperation{Action: ActionStop, Execution: r.Current}); err != nil {
 		return Status{}, err
 	}
-	execution, err := s.coordinator.Finalize(ctx, r.Current, operation)
+	execution, err := finalize(ctx, r.Current, operation)
 	if err != nil {
 		return Status{}, s.unbindRefused(r.ID, operation, err)
 	}

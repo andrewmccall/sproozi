@@ -6,6 +6,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -95,6 +97,11 @@ type Launch struct {
 	// Login names the login store a harness that signs in itself uses, the
 	// same at every placement (ADR 0049). Empty is harness.DefaultLogin.
 	Login string `json:"login,omitempty"`
+	// RemoteName lets the visit's remote control be switched on and is the
+	// session's name in the harness vendor's list (ADR 0098), the same on
+	// every visit. Empty for a task. Each placement still decides whether it
+	// offers remote control.
+	RemoteName string `json:"remoteName,omitempty"`
 }
 
 // Incarnation identifies exact resources, rather than a reusable execution name.
@@ -132,19 +139,14 @@ type Stopped struct {
 	Receipt          *Receipt    `json:"receipt,omitempty"`
 	Checkpoint       []byte      `json:"-"`
 	CheckpointDigest string      `json:"checkpointDigest"`
-	// Workspace is what a first visit with no conversation to keep left on
-	// disk, however it ended; the session then starts again from it. Only a
-	// visit that resumed a conversation runs on another machine's placement,
-	// so it never crosses the profile protocol.
-	Workspace []byte `json:"-"`
 }
 
 // Lost is what an exit could not save.
 type Lost string
 
 const (
-	// LostConversation: the visit's conversation did not validate. Its files
-	// were saved, with the conversation as last saved before the visit.
+	// LostConversation: the conversation that was open can't be opened again, or
+	// isn't known. The visit's files and every conversation's are saved.
 	LostConversation Lost = "conversation"
 	// LostAll: nothing the visit did was saved.
 	LostAll Lost = "all"
@@ -204,6 +206,11 @@ type Observation struct {
 // could not seal its usage. The allocation stays encumbered; retrying Stop
 // repeats only the seal and capture, never the native handoff.
 var ErrUsageUnsealed = errors.New("session: writer stopped but usage is not sealed")
+
+// ErrSaveFailed reports that a placement proved the exact writer stopped and sealed
+// its usage, but could not save its work yet. Nothing is unknown: the session stays
+// stopping, and repeating the stop saves again.
+var ErrSaveFailed = errors.New("session: the agent is stopped, but its work is not saved yet; stop again to go on")
 
 // ErrRecordContradicted matches a placement refusing to start or extend
 // work because what it retains about the visit contradicts itself or the
@@ -300,7 +307,10 @@ const reasonMax = 512
 // it then ended the start, which ErrStartEnded also matches.
 type StartRefused struct {
 	Reason string
-	Ended  bool
+	// Here marks this machine's own refusal: continuing on this machine is what
+	// it refused, so its reply names putting the reason right and resume instead.
+	Here  bool
+	Ended bool
 	// spent marks the coordinator's refusal, not a placement's.
 	spent bool
 }
@@ -421,11 +431,45 @@ type ExitObserver interface {
 	Exited(context.Context, Launch, Incarnation) (bool, error)
 }
 
+// RemoteController is implemented by placements that can switch an active
+// visit's remote control on and off (ADR 0098). Both are safe to repeat:
+// switching on reports where the connection stands, and switching off makes
+// the gateway refuse the vendor's requests again whatever the harness does.
+type RemoteController interface {
+	Remote(ctx context.Context, l Launch, i Incarnation, on bool) (harness.RemoteStatus, error)
+}
+
 // DialogObserver is implemented by placements that can tell, before a stop
 // begins, that only the person could end what it would wait for: an open
 // dialog, or the agent's question. OpenDialog names that, or is empty.
 type DialogObserver interface {
 	OpenDialog(context.Context, Launch, Incarnation) (string, error)
+}
+
+// StopChecker is implemented by placements that can tell, before a stop begins, that
+// they could not carry it out, as when what the visit runs on isn't what they made.
+// CannotStop is then a *CannotStop; it is nil when the stop can begin or the visit
+// can't be asked.
+type StopChecker interface {
+	CannotStop(context.Context, Launch, Incarnation) error
+}
+
+// CannotStop is a stop or move its placement could not carry out, found before it
+// stopped or changed anything: the agent runs on as it was, with the session's last
+// save. Repeating it unchanged cannot help.
+type CannotStop struct{ Cause error }
+
+func (e *CannotStop) Error() string {
+	return fmt.Sprintf("nothing was stopped or changed, and the session runs on with its last save: %v", e.Cause)
+}
+
+func (e *CannotStop) Unwrap() error { return e.Cause }
+
+// OmissionObserver is implemented by placements that can tell, while a visit's agent
+// still runs, what of its workspace a save would leave out. LeavesOut is nil when that
+// is nothing, or when the visit can't be asked.
+type OmissionObserver interface {
+	LeavesOut(context.Context, Launch, Incarnation) (*workspace.Omissions, error)
 }
 
 // Checkpoint identifies a committed private file within the coordinator directory.
@@ -443,6 +487,12 @@ type Visit struct {
 	Launch           Launch      `json:"launch"`
 	Incarnation      Incarnation `json:"incarnation"`
 	Receipt          *Receipt    `json:"receipt,omitempty"`
+	// Remote: a person switched remote control on for this active visit
+	// (Coordinator.SwitchRemote).
+	Remote bool `json:"remote,omitempty"`
+	// RemoteCommand is the command that switched it on, until another learns that
+	// it is on.
+	RemoteCommand string `json:"remoteCommand,omitempty"`
 }
 
 // Stage is the next step of an operation. Done stages are terminal.
@@ -496,6 +546,7 @@ type Record struct {
 	HarnessArgs       []string `json:"harnessArgs,omitempty"`
 	// Login is the named login every visit signs in with (ADR 0049).
 	Login            string               `json:"login,omitempty"`
+	RemoteName       string               `json:"remoteName,omitempty"`
 	Deadline         time.Time            `json:"deadline,omitzero"`
 	Ceiling          map[string]Allowance `json:"ceiling"`
 	Remaining        map[string]Allowance `json:"remaining"`
@@ -507,4 +558,11 @@ type Record struct {
 	Operations       []Operation          `json:"operations"`
 	PendingOperation string               `json:"pendingOperation,omitempty"`
 	CancelOperation  string               `json:"cancelOperation,omitempty"`
+}
+
+// StartAdmitter is a placement that can tell before anything is created or stopped
+// for a start that it could never prepare one, as when what it runs is from an
+// earlier release. The error is then a StartRefused whose reason names the fix.
+type StartAdmitter interface {
+	AdmitStart(ctx context.Context) error
 }

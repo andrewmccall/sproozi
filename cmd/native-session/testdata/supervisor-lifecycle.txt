@@ -1043,7 +1043,7 @@ configured > activate > gate
   then state stopping, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > status
-  reply {"op":"status","state":"active","pid":1}
+  reply {"op":"status","state":"active","pid":1,"completion":{"started":false,"completed":false,"pendingTools":0,"promptGeneration":0,"inputGeneration":0,"observation":"every end saves this visit"}}
   then state active, no cause, harness running, input open, login running, store unchanged
 
 configured > activate > input
@@ -1619,7 +1619,7 @@ configured > activate > gate
   then state stopping, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > status
-  reply {"op":"status","state":"active","pid":1}
+  reply {"op":"status","state":"active","pid":1,"completion":{"started":false,"completed":false,"pendingTools":0,"promptGeneration":0,"inputGeneration":0,"observation":"every end saves this visit"}}
   then state active, no cause, harness running, input open, login running, store unchanged
 
 configured > activate > input
@@ -2850,7 +2850,7 @@ configured > activate > gate
   then state stopping, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > status
-  reply {"op":"status","state":"active","pid":1,"completion":{"started":false,"completed":false,"pendingTools":0,"promptGeneration":0,"inputGeneration":0,"observation":"identity_unavailable"}}
+  reply {"op":"status","state":"active","pid":1,"completion":{"started":false,"completed":false,"pendingTools":0,"promptGeneration":0,"inputGeneration":0,"observation":"every end saves this visit"}}
   then state active, no cause, harness running, input open, login running, store unchanged
 
 configured > activate > input
@@ -4083,7 +4083,7 @@ configured > activate > gate
   then state stopping, no cause, gated, harness running, input gated, login stopping, store unchanged
 
 configured > activate > status
-  reply {"op":"status","state":"active","pid":1}
+  reply {"op":"status","state":"active","pid":1,"completion":{"started":false,"completed":false,"pendingTools":0,"promptGeneration":0,"inputGeneration":0,"observation":"every end saves this visit"}}
   then state active, no cause, harness running, input open, login running, store unchanged
 
 configured > activate > input

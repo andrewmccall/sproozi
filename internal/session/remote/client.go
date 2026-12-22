@@ -9,8 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 // Client is home's handle on a recorded executor: a session placement, a
@@ -177,6 +179,19 @@ func (c *Client) CheckpointLimit(ctx context.Context) (int64, error) {
 	return d.MaxCheckpointBytes, c.settle(client, err)
 }
 
+// AdmitStart refuses a start on an executor of an earlier release.
+func (c *Client) AdmitStart(ctx context.Context) error {
+	client, err := c.client(ctx)
+	if err != nil {
+		return err
+	}
+	d, err := client.Describe(ctx)
+	if err = c.settle(client, err); err != nil {
+		return err
+	}
+	return d.AdmitStart()
+}
+
 func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (session.Incarnation, error) {
 	p, err := c.client(ctx)
 	if err != nil {
@@ -246,6 +261,16 @@ func (c *Client) Exited(ctx context.Context, l session.Launch, i session.Incarna
 	return exited, c.settle(p, err)
 }
 
+// Remote switches an active visit's remote control on the executor on or off.
+func (c *Client) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	p, err := c.client(ctx)
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	status, err := p.Remote(ctx, l, i, on)
+	return status, c.settle(p, err)
+}
+
 // OpenDialog reports what only the person could end and a stop of the visit
 // would wait for, as profile.Client.OpenDialog describes.
 func (c *Client) OpenDialog(ctx context.Context, l session.Launch, i session.Incarnation) (string, error) {
@@ -255,6 +280,16 @@ func (c *Client) OpenDialog(ctx context.Context, l session.Launch, i session.Inc
 	}
 	waiting, err := p.OpenDialog(ctx, l, i)
 	return waiting, c.settle(p, err)
+}
+
+// LeavesOut reports what a save of the visit would leave out of its workspace.
+func (c *Client) LeavesOut(ctx context.Context, l session.Launch, i session.Incarnation) (*workspace.Omissions, error) {
+	p, err := c.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	omitted, err := p.LeavesOut(ctx, l, i)
+	return omitted, c.settle(p, err)
 }
 
 func (c *Client) Attach(ctx context.Context, l session.Launch, i session.Incarnation, input io.Reader, output io.Writer) error {
@@ -282,7 +317,9 @@ var (
 	_ session.TerminalPlacement  = (*Client)(nil)
 	_ session.PreparationAborter = (*Client)(nil)
 	_ session.ExitObserver       = (*Client)(nil)
+	_ session.RemoteController   = (*Client)(nil)
 	_ session.DialogObserver     = (*Client)(nil)
+	_ session.OmissionObserver   = (*Client)(nil)
 )
 
 // OpenOwnerAttachment attaches to an interactive session the executor owns;

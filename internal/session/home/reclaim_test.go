@@ -2,9 +2,7 @@ package home
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +14,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 )
 
 // prunedPlacement is a placement that bounds and prunes what it keeps.
@@ -673,29 +672,38 @@ func TestAPullBesideCleanUpKeepsItsCheckpoint(t *testing.T) {
 }
 
 // However each visit ended, the clean-up leaves what the next one starts from and
-// nothing else: the conversation a quit agent saved, files only, or, when a visit
+// nothing else: what a quit agent saved, files without a conversation, or, when a visit
 // kept nothing, what it had started from itself.
 func TestCleanUpKeepsWhatEachEndingLeft(t *testing.T) {
 	t.Parallel()
 	s, local, _, repo := testService(t)
 	id := uuid.NewString()
 	startSetup(t, s, id, uuid.NewString(), repo)
-	files, conversation := "", ""
+	last := ""
 	for i, ending := range []string{"nothing", "files", "nothing", "files", "quit", "nothing", "quit", "nothing"} {
-		if ending == "quit" {
+		if ending != "nothing" {
 			local.artifact, local.digest = largeArtifact(t, 1)
-			conversation = local.digest
+			last = local.digest
+		}
+		if ending == "files" {
+			work, err := savedsession.Restore(t.Context(), local.artifact, filepath.Join(testutil.PrivateDir(t), "session"), homeLimit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, meta, err := savedsession.Capture(t.Context(), harness.NativeCodex, "", work, "", nil, homeLimit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			local.artifact, local.digest, last = data, meta.SHA256, meta.SHA256
 		}
 		local.ended = func(stopped *session.Stopped) {
 			stopped.Exit = &session.Exit{Cause: harness.NativeExitSelf}
-			if ending == "quit" {
-				return
-			}
-			stopped.ThreadID, stopped.Checkpoint, stopped.CheckpointDigest = stopped.Launch.ThreadID, nil, ""
-			stopped.Exit.Lost = session.LostAll
-			if ending == "files" {
-				stopped.Exit.Lost, stopped.Workspace = "", fmt.Appendf(nil, "files %d", i)
-				files = fmt.Sprintf("%x", sha256.Sum256(stopped.Workspace))
+			switch ending {
+			case "nothing":
+				stopped.ThreadID, stopped.Checkpoint, stopped.CheckpointDigest = stopped.Launch.ThreadID, nil, ""
+				stopped.Exit.Lost = session.LostAll
+			case "files":
+				stopped.ThreadID = ""
 			}
 		}
 		if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
@@ -704,7 +712,7 @@ func TestCleanUpKeepsWhatEachEndingLeft(t *testing.T) {
 		s.reclaim()
 		// The first visit's files are what start captured of the repository.
 		want, kept := 1, keptContent(t, s)
-		if conversation != "" {
+		if last != "" {
 			want = 2
 		}
 		if len(kept) != want || s.held() != "" {
@@ -714,11 +722,8 @@ func TestCleanUpKeepsWhatEachEndingLeft(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%d, %s: resume: %v", i, ending, err)
 		}
-		active := status.Session.Active.Launch
-		if active.CheckpointDigest != conversation ||
-			conversation == "" && files != "" && status.Session.Workspace != files {
-			t.Fatalf("%d, %s: the next visit starts from checkpoint %q, files %q; want %q, %q", i, ending,
-				active.CheckpointDigest, status.Session.Workspace, conversation, files)
+		if active := status.Session.Active.Launch; active.CheckpointDigest != last {
+			t.Fatalf("%d, %s: the next visit starts from %q, want %q", i, ending, active.CheckpointDigest, last)
 		}
 	}
 }

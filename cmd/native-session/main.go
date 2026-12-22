@@ -33,6 +33,7 @@ var socketPath = "/tmp/sproozi-native/control.sock"
 
 const (
 	configPath    = "/etc/sproozi/native/config.json"
+	configFlag    = "--config"
 	workspace     = harness.NativeSessionRoot + "/workspace"
 	agentHome     = "/home/agent"
 	inactiveError = "native execution is not active"
@@ -70,15 +71,13 @@ type server struct {
 	mu             sync.Mutex
 	action         sync.Mutex
 	native         *nativepty.Supervisor
+	// companion is the harness's second process, if its launch has one.
+	companion *companion
 	// life is the supervisor's lifecycle; only apply changes it.
 	life lifecycle
 	// threadID is the conversation the visit resumed, and once a graceful
 	// stop ended the harness, the one it kept.
 	threadID string
-	// interrupted is the final turn of the resumed conversation when an earlier
-	// visit's deadline cut it short. Its journal records no end of it, and
-	// nothing can be running it.
-	interrupted string
 	// named is the conversation a status reply named for a gated stop. The
 	// placement binds it, so the stop keeps that one or none is kept at all.
 	named string
@@ -99,8 +98,12 @@ type server struct {
 	inputGeneration uint64
 	// lastInputAt is when the last terminal write was accepted.
 	lastInputAt time.Time
-	// launchedAt is when the harness was started.
-	launchedAt time.Time
+	// remote is the execution's remote control (remote.go); remoteAction
+	// serialises switching it.
+	remote       remoteControl
+	remoteAction sync.Mutex
+	// launched is when the harness was started, and what it found.
+	launched launch
 }
 
 // quiesceReplyGrace bounds how long a stopped quiesce waits for its client
@@ -153,7 +156,7 @@ func main() {
 	}
 }
 func run(args []string) error {
-	if len(args) == 3 && args[0] == serveCommand && args[1] == "--config" && args[2] == configPath {
+	if len(args) == 3 && args[0] == serveCommand && args[1] == configFlag && args[2] == configPath {
 		c, err := loadConfig(configPath)
 		if err != nil {
 			return err
@@ -172,7 +175,7 @@ func run(args []string) error {
 	}
 	switch op := harness.NativeOp(args[0]); op {
 	case harness.NativeActivate, harness.NativeStatus, harness.NativeAttach, harness.NativeQuiesce,
-		harness.NativeConfigure, harness.NativeGate, opClaudeHook:
+		harness.NativeConfigure, harness.NativeGate, harness.NativeRemoteOn, harness.NativeRemoteOff, opClaudeHook:
 		return control(op)
 	default:
 		return errors.New("unknown native session operation")
@@ -315,7 +318,7 @@ func (s *server) conclude() {
 // is already decided.
 func (s *server) stop(e event) {
 	s.mu.Lock()
-	n, login := s.native, s.login
+	n, c := s.native, s.companion
 	s.apply(change{event: e})
 	s.mu.Unlock()
 	var exit nativepty.Exit
@@ -323,8 +326,9 @@ func (s *server) stop(e event) {
 	if n != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), stopWait)
 		defer cancel()
+		c.kill()
 		exit, err = n.Stop(ctx)
-		login.stop()
+		s.endLogin()
 	}
 	s.mu.Lock()
 	s.apply(change{event: evExited, exit: exit, err: err})
@@ -462,7 +466,6 @@ func (s *server) activate() response {
 		thread = uuid.NewString()
 		s.launchID = thread
 	}
-	s.interrupted = interruptedTurn(adapter, s.config, s.threadID)
 	args, env, err := prepareLaunch(adapter, s.config, thread, env, login)
 	if err != nil {
 		login.stop()
@@ -476,9 +479,17 @@ func (s *server) activate() response {
 		r.Error = launchPastDeadline
 		return r
 	}
-	s.launchedAt = time.Now()
+	if adapter.companion != nil {
+		if s.companion, err = adapter.companion(s.config, args, env, login); err != nil {
+			login.stop()
+			r.Error = err.Error()
+			return r
+		}
+	}
+	s.launched = newLaunch(*adapter.home, s.config.Harness)
 	n, err := startTerminal(terminalLaunch(adapter.executable, args, env, login))
 	if err != nil {
+		s.companion.stop()
 		login.stop()
 		r.Error = err.Error()
 		return r
@@ -487,8 +498,12 @@ func (s *server) activate() response {
 	s.apply(change{event: evActivate})
 	r.PID, r.State = n.PID(), s.life.phase.wire()
 	launched = true
+	go s.watchCompanion(s.companion)
 	go s.watch(n, func() {
-		login.stop()
+		if abandon := adapter.abandoned; abandon != nil && s.companion != nil && !s.companion.expected() {
+			abandon(s)
+		}
+		s.endLogin()
 		closeForwarder(forwarder)
 	})
 	return r
@@ -506,20 +521,6 @@ func prepareLaunch(adapter nativeAdapter, c config, thread string, env []string,
 	}
 	login.settled()
 	return args, env, nil
-}
-
-// interruptedTurn is the final turn of the restored conversation thread when it
-// has no end. It is read before the harness starts, so no turn can be running.
-func interruptedTurn(adapter nativeAdapter, c config, thread string) string {
-	h, err := harness.Managed(c.Harness)
-	if err != nil || thread == "" {
-		return ""
-	}
-	state, err := h.CaptureState(*adapter.home, workspace, thread, harness.AnyTurn, c.RolloutMaxBytes)
-	if err != nil {
-		return ""
-	}
-	return state.Interrupted()
 }
 
 // terminalLaunch is the harness's terminal. Every kill its supervisor sends
@@ -608,6 +609,10 @@ func (s *server) status() response {
 	adapter, err := adapterFor(kind)
 	if err == nil && adapter.completion != nil {
 		r.Completion = adapter.completion(s)
+	}
+	if id == "" && p == phaseActive {
+		r.Completion = cmp.Or(r.Completion, &harness.NativeCompletion{})
+		r.Completion.Observation = harness.NativeSavesAlways
 	}
 	if err == nil && adapter.dialog != nil && p == phaseActive && !s.forTask() {
 		r.Waiting = adapter.dialog(s)
@@ -707,7 +712,7 @@ func (s *server) quiesce() response {
 		// The harness state must still show the turn the stop observed.
 		again, turnAgain, observeErr := s.observeNativeTurn()
 		switch {
-		case errors.Is(observeErr, errJournalRowIncomplete):
+		case errors.Is(observeErr, harness.ErrRowCut):
 			// Capture, after the placement fences the container, leaves
 			// the unfinished row out (ADR 0061).
 			err = errors.New("the forced stop left a native journal row unfinished; " +
@@ -716,11 +721,8 @@ func (s *server) quiesce() response {
 			err = errors.New("native turn changed before the forced stop")
 		}
 	}
-	s.mu.Lock()
-	login := s.login
-	s.mu.Unlock()
 	// Save the harness's last sign-in change before the supervisor exits.
-	login.stop()
+	s.endLogin()
 	if err != nil {
 		if s.expireIfPassed() {
 			return response{Op: harness.NativeQuiesce, State: harness.NativeStopping,
@@ -879,6 +881,9 @@ func (s *server) gateInput() bool {
 		return false
 	}
 	s.login.stopping()
+	if s.life.phase == phaseActive {
+		s.endRemote()
+	}
 	return s.apply(change{event: evGate, at: time.Now()})
 }
 
@@ -922,10 +927,7 @@ func (s *server) stopTurnless(n *nativepty.Supervisor) response {
 		}
 		return response{Op: harness.NativeQuiesce, State: harness.NativeStopping, Error: err.Error()}
 	}
-	s.mu.Lock()
-	login := s.login
-	s.mu.Unlock()
-	login.stop()
+	s.endLogin()
 	if overtaken := s.endGracefully(exit, 0, ""); overtaken != "" {
 		return response{Op: harness.NativeQuiesce, State: harness.NativeStopping, Error: overtaken}
 	}
@@ -955,7 +957,13 @@ func (s *server) handle(conn net.Conn) {
 	case harness.NativeGate:
 		_ = encoder.Encode(s.gate())
 	case harness.NativeActivate:
+		_ = conn.SetDeadline(time.Now().Add(companionStart + 10*time.Second))
 		_ = encoder.Encode(s.activate())
+	case harness.NativeRemoteOn:
+		_ = encoder.Encode(s.remoteOn())
+	case harness.NativeRemoteOff:
+		_ = conn.SetDeadline(time.Now().Add(2 * remoteOffWait))
+		_ = encoder.Encode(s.remoteOff())
 	case harness.NativeStatus:
 		_ = encoder.Encode(s.status())
 	case harness.NativeQuiesce:

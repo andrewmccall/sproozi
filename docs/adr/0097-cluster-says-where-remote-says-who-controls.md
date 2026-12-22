@@ -26,7 +26,9 @@ The owner decided on 2026-12-19:
 - **Remote** is controlling a session from a phone or a browser. The word is
   reserved for that: a command `sproozi remote [ID]` with `--off`, and a
   `--remote` switch at start, as in `run --cluster --remote`. Neither exists
-  yet.
+  yet. Corrected 2026-12-19: both exist, defined by
+  [ADR 0098](0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md),
+  and `--remote` stays an unknown flag on the other commands.
 - **No compatibility period.** `--remote` is an unknown flag, with no alias
   and no special message. The command fails while its flags are parsed, before
   it reads, starts or sends anything.
@@ -69,8 +71,6 @@ or "remote executor", read `--cluster` and "cluster executor".
 
 ## Revisit conditions
 
-- Remote control is built: a record for it then defines the `remote` command
-  and switch.
 - The executor's manifests change incompatibly for another reason: the label
   and its sibling names could change with them.
 

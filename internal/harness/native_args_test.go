@@ -22,7 +22,7 @@ func TestNativeArgsRefuseOnlyFlagsSprooziControls(t *testing.T) {
 		},
 		NativeClaude: {
 			{nativeModelFlag, "sonnet"}, {"--effort", "high"}, {addDirFlag, "/tmp"}, {"-d"}, {"--verbose"},
-			{"--disallowedTools", "Edit"},
+			{"--disallowedTools", claudeEdit},
 		},
 		NativeCopilot: {
 			{nativeModelFlag, fixtureModel}, {"--reasoning-effort", "high"}, {addDirFlag, "/tmp"},
@@ -47,7 +47,7 @@ func TestNativeArgsRefuseOnlyFlagsSprooziControls(t *testing.T) {
 			{"-c", `mcp_servers."sproozi".url=x`}, {"-c", "approval_policy=on-request"}, {"--", "fix it"},
 		},
 		NativeClaude: {
-			{"--permission-mode", "default"}, {"--dangerously-skip-permissions"}, {"--tools", "Edit"},
+			{"--permission-mode", "default"}, {"--dangerously-skip-permissions"}, {"--tools", claudeEdit},
 			{"--allowedTools=Edit"}, {"--mcp-config", "x.json"}, {"--settings", "{}"}, {"--bare"},
 			{"--system-prompt", "x"}, {"--append-system-prompt=x"}, {"-r", "id"}, {"--continue"}, {"-c"},
 			{"--session-id", "x"}, {"-p"}, {"--print"}, {"-w", "tree"}, {"--no-session-persistence"},

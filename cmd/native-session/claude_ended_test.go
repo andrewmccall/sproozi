@@ -378,7 +378,7 @@ func TestClaudeStopKeepsTheOpenConversation(t *testing.T) {
 		"answered":                 {cleared + prompt + answer, claudeStatusIdle, false, false},
 		"turn running":             {cleared + prompt, claudeStatusBusy, true, true},
 		"tool without a result":    {cleared + prompt + running, claudeStatusIdle, false, true},
-		"half-written last answer": {cleared + prompt + answer[:len(answer)-1], claudeStatusIdle, false, true},
+		"half-written last answer": {cleared + prompt + answer[:len(answer)-1], claudeStatusIdle, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bound := 10 * time.Second

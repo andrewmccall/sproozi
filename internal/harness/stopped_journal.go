@@ -1,6 +1,9 @@
 package harness
 
-import "bytes"
+import (
+	"bytes"
+	"errors"
+)
 
 // stoppedJournal returns the rows of a native journal its writer finished,
 // for capture only. Every supported journal (Codex's rollout, Claude Code's
@@ -15,3 +18,10 @@ import "bytes"
 func stoppedJournal(data []byte) []byte {
 	return data[:bytes.LastIndexByte(data, '\n')+1]
 }
+
+// ErrRowCut reports a journal whose last row has no newline: its writer is
+// appending it, or was cut short.
+var ErrRowCut = errors.New("the last row of the native journal is incomplete")
+
+// cutRow reports a journal that ends in a row without its newline.
+func cutRow(data []byte) bool { return len(data) != 0 && data[len(data)-1] != '\n' }

@@ -18,6 +18,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"golang.org/x/sys/unix"
 )
 
@@ -184,7 +185,7 @@ func waitQuiet(t *testing.T, native *nativepty.Supervisor) {
 
 // turnEnds are the rows that ended a turn in the journal of home, in order.
 func turnEnds(home string) (ends []string) {
-	state, _, err := readCodexJournal(home, "", 8<<20, time.Time{})
+	state, _, err := readCodexJournal(home, "", 64<<20, launch{})
 	if err != nil {
 		return nil
 	}
@@ -316,10 +317,10 @@ func TestStockCodexStopsAndResumesAfterATurnThatDidNotComplete(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = harness.ValidateCodexContinuity(state, digest(), 8<<20); err != nil {
+			if err = harness.ValidateCodexContinuity(state, 8<<20); err != nil {
 				t.Fatal(err)
 			}
-			if err = harness.RestoreCodexState(next, state, 8<<20); err != nil {
+			if err = savedsession.WriteConversation(next, state); err != nil {
 				t.Fatal(err)
 			}
 			codexHome = next

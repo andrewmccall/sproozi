@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,11 +10,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/localsetup"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
@@ -70,7 +74,7 @@ func (q *options) session(ctx context.Context) error {
 	if done || err != nil {
 		return err
 	}
-	stopNotice := waitNotice(q)
+	stopNotice := waitNotice(ctx, q)
 	response, err := home.Call(ctx, q.socket, request)
 	stopNotice()
 	if err != nil {
@@ -79,7 +83,7 @@ func (q *options) session(ctx context.Context) error {
 	if response.Status == nil {
 		return errors.New("the service sent no session status")
 	}
-	attachNow := (q.action() == cmdRun || q.action() == cmdResume) && !q.detach
+	attachNow := (q.action() == cmdRun || q.action() == cmdResume) && !q.detach && !q.remote
 	noTerminal := attachNow && !term.IsTerminal(int(os.Stdin.Fd()))
 	if noTerminal {
 		// The session runs either way; only attaching needs a terminal.
@@ -91,6 +95,9 @@ func (q *options) session(ctx context.Context) error {
 	if noTerminal {
 		_, _ = fmt.Fprintf(plainStderr(), "Standard input is not a terminal, so this command did not attach; "+
 			"run \"sproozi attach %s\" from a terminal\n", shortID(q.id))
+	}
+	if q.remote {
+		return q.controlRemotely(ctx, q.localControlled(*response.Status))
 	}
 	if attachNow {
 		return q.homeError(attach(ctx, q.socket, q.id, q.allowClipboard))
@@ -105,15 +112,19 @@ func (q *options) callError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		err = errors.New("interrupted before the service replied")
 	}
-	if q.action() == cmdPull && q.operation == "" && errors.Is(err, home.ErrRejected) &&
-		strings.Contains(err.Error(), "invalid control request") {
+	if q.action() == cmdPull && q.operation == "" && refusesRequest(err) {
 		// A service up to v0.3.1 requires the operation, so nothing was pulled.
 		return fmt.Errorf("the running Sproozi service is older than this command, so nothing was pulled; run "+
 			"\"sproozi service stop\" and %q to update it, then pull again", startServiceCommand)
 	}
+	if q.remote && refusesRequest(err) {
+		return fmt.Errorf("%w; nothing was started", errServiceWithoutRemote)
+	}
 	repeatable := q.operation != "" || q.action() == cmdPull
+	// A failed save has a known outcome: the session is stopping, and stopping again
+	// goes on.
 	if repeatable && !errors.Is(err, home.ErrUnknownSession) && !errors.Is(err, home.ErrRejected) &&
-		!errors.Is(err, home.ErrControlUnavailable) {
+		!errors.Is(err, home.ErrControlUnavailable) && !errors.Is(err, session.ErrSaveFailed) {
 		return &retryError{err: q.homeError(err), id: q.id, operation: q.operation, newSession: q.action() == cmdRun}
 	}
 	return q.homeError(err)
@@ -124,12 +135,29 @@ func (q *options) callError(ctx context.Context, err error) error {
 func (q *options) request(ctx context.Context) (home.Request, bool, error) {
 	request := home.Request{Action: homeActions[q.action()], ID: q.id, OperationID: q.operation,
 		IncludeIgnored: q.includeIgnored, Harness: harness.NativeKind(q.harness), HarnessArgs: q.harnessArgs, Login: q.login,
-		MaxDuration: q.maxDuration, Confirmed: q.confirmed}
+		MaxDuration: q.maxDuration, RemoteControl: q.remote, Confirmed: q.confirmed, Anyway: q.anyway}
 	switch q.action() {
 	case cmdRun:
 		request.Workspace = q.path
+	case cmdResume:
+		if !q.remote {
+			break
+		}
+		// A service that can't say leaves the refusal to the resume itself.
+		if status, err := home.Call(ctx, q.socket, home.Request{Action: home.ActionStatus, ID: q.id}); err == nil &&
+			status.Status != nil {
+			return request, false, q.refuseRemote(status.Status.Harness)
+		}
 	case cmdAttach:
 		return request, true, q.homeError(attach(ctx, q.socket, q.id, q.allowClipboard))
+	case cmdRemote:
+		ctx, cancel := q.remoteContext(ctx)
+		defer cancel()
+		status, err := home.Call(ctx, q.socket, home.Request{Action: home.ActionStatus, ID: q.id})
+		if err != nil || status.Status == nil {
+			return request, true, q.homeError(errors.Join(err))
+		}
+		return request, true, q.controlRemotely(ctx, q.localControlled(*status.Status))
 	case cmdMove:
 		if q.local {
 			request.Destination = home.LocalAlias
@@ -173,6 +201,11 @@ func (q *options) prepareRun() error {
 		q.id = uuid.NewString()
 	} else if !work.CanonicalID(q.id) {
 		return usagef("--id must be a full session UUID")
+	}
+	if q.harness != "" || q.fixed.Directory != "" {
+		if err := q.refuseRemote(cmp.Or(harness.NativeKind(q.harness), q.fixed.Local.Harness)); err != nil {
+			return err
+		}
 	}
 	if q.harness == "" || q.fixed.Directory == "" {
 		return nil
@@ -236,13 +269,17 @@ func (q *options) resolveLocalID(ctx context.Context) error {
 }
 
 // resolveID completes a session ID prefix: from the cluster as well for pull,
-// from this machine otherwise. run creates its ID.
+// from this machine otherwise. run creates its ID, and remote may go without one.
 func (q *options) resolveID(ctx context.Context) error {
 	switch q.action() {
 	case cmdRun:
 		return nil
 	case cmdPull:
 		return q.resolvePullID(ctx)
+	case cmdRemote:
+		if err := q.chooseLocal(ctx); err != nil {
+			return err
+		}
 	}
 	return q.resolveLocalID(ctx)
 }
@@ -338,16 +375,68 @@ func stopNoticeText(id, cancel string) string {
 		"another terminal to stop it now instead, which discards the session.\n", id, cancel)
 }
 
-// waitNotice prints stopNoticeText once stop or move has waited a while. The
-// returned function cancels the notice.
-func waitNotice(q *options) func() {
+// stopPoll is how often a waiting stop or move looks at what it waits for.
+var stopPoll = 2 * time.Second
+
+// waitNotice says, once stop or move has waited a while, what it waits for: while
+// the save tries again, the same progress as status, and otherwise
+// stopNoticeText. The returned function ends it; nothing is printed after that.
+func waitNotice(ctx context.Context, q *options) func() {
 	if q.action() != cmdStop && q.action() != cmdMove {
 		return func() {}
 	}
-	timer := time.AfterFunc(stopNoticeAfter, func() {
-		_, _ = io.WriteString(plainStderr(), stopNoticeText(shortID(q.id), "sproozi cancel "+shortID(q.id)))
-	})
-	return func() { timer.Stop() }
+	look := func() string {
+		response, err := home.Call(ctx, q.socket, home.Request{Action: home.ActionStatus, ID: q.id})
+		if err != nil || response.Status == nil {
+			return ""
+		}
+		return response.Status.Waiting
+	}
+	return noticeWhile(plainStderr(), shortID(q.id), look)
+}
+
+// noticeWhile prints to out what the stop of session id waits for, as look reports
+// it, from stopNoticeAfter on, until the returned function is called.
+func noticeWhile(out io.Writer, id string, look func() string) func() {
+	var mu sync.Mutex
+	ended, done := false, make(chan struct{})
+	say := func(text string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !ended {
+			_, _ = io.WriteString(out, text)
+		}
+	}
+	first, every := stopNoticeAfter, stopPoll
+	go func() {
+		said, turn := "", false
+		for wait := first; ; wait = every {
+			select {
+			case <-done:
+				return
+			case <-time.After(wait):
+			}
+			switch waiting := look(); {
+			case strings.HasPrefix(waiting, checkpoint.Saving):
+				// A save that makes progress is never a reason to cancel.
+				if waiting != said {
+					said = waiting
+					say(fmt.Sprintf("Session %s is still stopping: %s\n", id, printable(waiting)))
+				}
+			case !turn:
+				turn = true
+				say(stopNoticeText(id, "sproozi cancel "+id))
+			}
+		}
+	}()
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !ended {
+			ended = true
+			close(done)
+		}
+	}
 }
 
 // remoteSession runs a session command on a cluster's session: status,
@@ -355,7 +444,7 @@ func waitNotice(q *options) func() {
 // interactive one.
 func (q *options) remoteSession(ctx context.Context) error {
 	switch q.action() {
-	case cmdStatus, cmdCancel, cmdRecover, cmdStop, cmdResume, cmdRemove:
+	case cmdStatus, cmdCancel, cmdRecover, cmdStop, cmdResume, cmdRemove, cmdRemote:
 	case cmdAttach:
 		// Attaching needs a terminal; find out before reaching the cluster.
 		if !term.IsTerminal(int(os.Stdin.Fd())) {
@@ -377,6 +466,11 @@ func (q *options) remoteSession(ctx context.Context) error {
 		views, err := client.List(ctx, work.SessionQuery{})
 		if err != nil {
 			return err
+		}
+		if q.id == "" {
+			if err = q.chooseRunning(ctx, "in cluster "+target.Name, runningIn(views)); err != nil {
+				return err
+			}
 		}
 		ids := make([]string, 0, len(views))
 		for _, v := range views {
@@ -410,6 +504,15 @@ func (q *options) remoteSession(ctx context.Context) error {
 		}
 	case cmdAttach:
 		return q.attachRemote(ctx, target, q.id)
+	case cmdRemote:
+		ctx, cancel := q.remoteContext(ctx)
+		defer cancel()
+		if view, err = client.Info(ctx, q.id); err == nil {
+			if err = q.waitActive(ctx, target, q.id); err == nil {
+				err = q.controlRemotely(ctx, q.clusterControlled(target, view))
+			}
+		}
+		return err
 	case cmdStop:
 		return q.stopRemote(ctx, target)
 	case cmdResume:
@@ -447,6 +550,9 @@ func (q *options) submitRemote(ctx context.Context) error {
 	}
 	client := target.Client
 	defer func() { _ = client.Close() }()
+	if target.Admits != nil {
+		return target.Admits
+	}
 	if q.operation == "" {
 		q.operation = uuid.NewString()
 	}
@@ -457,9 +563,12 @@ func (q *options) submitRemote(ctx context.Context) error {
 	if kind == "" {
 		kind = harness.Default()
 	}
+	if err = q.refuseRemote(kind); err != nil {
+		return err
+	}
 	submission := work.Submit{RequestID: q.operation, Repository: q.repository, Harness: kind,
 		Executor: target.Name, Task: q.task, Project: q.project, WorkspaceFrom: q.workspaceFrom,
-		MaxDuration: q.maxDuration}
+		MaxDuration: q.maxDuration, RemoteControl: q.remote}
 	interactive := q.task == ""
 	if interactive {
 		submission.Mode = work.ModeInteractive

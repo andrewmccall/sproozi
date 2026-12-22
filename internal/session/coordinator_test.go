@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,11 +20,13 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/google/uuid"
 )
 
@@ -75,11 +78,14 @@ func TestStopOutcomeSeparatesUnsealedUsageFromUnknownStop(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		unsealed   bool
+		saveFails  bool
 		wantPhase  Phase
 		wantFenced bool
 	}{
 		{name: "fenced writer, unsealed usage", unsealed: true, wantPhase: PhaseUnknownUsage, wantFenced: true},
 		{name: "unreachable placement", wantPhase: PhaseUnknownStop},
+		// A failed save leaves nothing unknown: the stop is repeated.
+		{name: "fenced writer, failed save", saveFails: true, wantPhase: PhaseStopping},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _, local, remote, start := setup(t)
@@ -87,7 +93,7 @@ func TestStopOutcomeSeparatesUnsealedUsageFromUnknownStop(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			remote.unsealed, remote.unknownStop = tc.unsealed, !tc.unsealed
+			remote.unsealed, remote.saveFails, remote.unknownStop = tc.unsealed, tc.saveFails, !tc.unsealed && !tc.saveFails
 			r, err = c.Move(t.Context(), r.ID, uuid.NewString(), testLocal)
 			if err == nil {
 				t.Fatal("move succeeded without sealed source usage")
@@ -114,8 +120,8 @@ func TestFirstVisitFromWorkspaceBindsGenuineThreadAtFirstStop(t *testing.T) {
 	first := start.Source
 	first.ExecutionID, first.OperationID, first.AllocationID = uuid.NewString(), uuid.NewString(), uuid.NewString()
 	first.ThreadID, first.CheckpointDigest = "", ""
-	workspace := []byte("captured git workspace")
-	r, err := c.Create(first, workspace, "")
+	files := []byte("captured git workspace")
+	r, err := c.Create(first, files, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,22 +276,37 @@ func TestAVisitWithoutAConversationRestartsFromTheFilesItLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := r.Workspace
 	if _, err = c.Recover(t.Context(), first.ExecutionID); err != nil {
 		t.Fatal(err)
 	}
-	local.turnless, local.files = true, []byte("files at the deadline")
+	// The checkpoint of a sandbox whose agent had no conversation.
+	root := filepath.Join(testutil.PrivateDir(t), "session")
+	repo, err := savedsession.Restore(t.Context(), local.data, root, testMaxCheckpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, meta, err := savedsession.Capture(t.Context(), harness.NativeCodex, "", repo, "", nil, testMaxCheckpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local.turnless, local.files, local.filesDigest = true, data, meta.SHA256
 	if r, err = c.Finalize(t.Context(), first.ExecutionID, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
-	if r.Phase != PhaseIdle || r.hasCheckpoint() || r.Workspace == before {
+	if r.Phase != PhaseIdle || !r.hasCheckpoint() || r.ThreadID != "" {
 		t.Fatalf("stop = %+v", r)
 	}
 	if r, err = c.Move(t.Context(), first.ExecutionID, uuid.NewString(), testLocal); err != nil || r.Phase != PhaseActive {
 		t.Fatalf("restart = %+v %v", r, err)
 	}
-	if got := local.restored; !bytes.Equal(got, local.files) {
-		t.Fatalf("restarted from %q", got)
+	if got := local.restored; !bytes.Equal(got, local.files) || r.Active.Launch.ThreadID != "" ||
+		r.Active.Launch.CheckpointDigest != meta.SHA256 {
+		t.Fatalf("restarted from %d bytes as %+v", len(got), r.Active.Launch)
+	}
+	// Its next stop binds the conversation that the person began there.
+	local.turnless = false
+	if r, err = c.Finalize(t.Context(), first.ExecutionID, uuid.NewString()); err != nil || r.ThreadID != testThread {
+		t.Fatalf("stop with a conversation = %+v %v", r, err)
 	}
 }
 
@@ -313,6 +334,9 @@ func TestStopWaitingForTurnStaysStopping(t *testing.T) {
 	if r, err = c.Inspect(start.Source.ExecutionID); err != nil || r.Phase != PhaseStopping {
 		t.Fatalf("retained pending stop: %+v %v", r.Phase, err)
 	}
+	if waiting := c.Waiting(r.ID); waiting != "the current turn" {
+		t.Fatalf("the stop waits for %q", waiting)
+	}
 	// Another stop request, with its own operation, continues the same stop.
 	if _, err = c.Finalize(t.Context(), start.Source.ExecutionID, uuid.NewString()); !errors.Is(err, harness.ErrNativeTurnPending) {
 		t.Fatalf("second stop did not continue the pending one: %v", err)
@@ -320,6 +344,9 @@ func TestStopWaitingForTurnStaysStopping(t *testing.T) {
 	local.pendingTurn = false
 	if r, err = c.Finalize(t.Context(), start.Source.ExecutionID, uuid.NewString()); err != nil || r.Phase != PhaseIdle {
 		t.Fatalf("repeated stop: %+v %v", r.Phase, err)
+	}
+	if waiting := c.Waiting(r.ID); waiting != "" {
+		t.Fatalf("the finished stop waits for %q", waiting)
 	}
 	if r.Operations[len(r.Operations)-1].ID != op {
 		t.Fatal("repeated stop added an operation instead of finishing the pending one")
@@ -348,9 +375,67 @@ func TestAnOpenDialogRefusesAStopBeforeItBegins(t *testing.T) {
 	if after, err := c.Inspect(id); err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("the refused stop changed the session: %+v %v", after, err)
 	}
+	// An earlier release's image after /clear: nothing goes on, --anyway included.
+	remote.dialog, remote.dialogErr = "", harness.ErrOlderImageChat
+	for _, stop := range []func(context.Context, string, string) (Record, error){c.Finalize, c.FinalizeWhole} {
+		if _, err := stop(t.Context(), id, op); !errors.Is(err, harness.ErrOlderImageChat) {
+			t.Fatalf("stop of an earlier image after /clear: %v", err)
+		}
+	}
 	remote.dialogErr = errors.New("no answer")
 	if r, err := c.Finalize(t.Context(), id, op); err != nil || r.Phase != PhaseIdle {
 		t.Fatalf("stop of a session that can't say: %+v %v", r.Phase, err)
+	}
+}
+
+// A person's stop that would leave out part of the workspace is refused before anything
+// is recorded, unless they take it or it can't be told. Every other end goes on.
+func TestAStopThatWouldLeaveSomethingOutIsRefusedBeforeItBegins(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(*Coordinator, *fakePlacement, context.Context, string, string) (Record, error){
+		"repaired": func(c *Coordinator, p *fakePlacement, ctx context.Context, id, op string) (Record, error) {
+			p.leavesOut = nil
+			return c.FinalizeWhole(ctx, id, op)
+		},
+		"can't be told": func(c *Coordinator, p *fakePlacement, ctx context.Context, id, op string) (Record, error) {
+			p.dialogErr = errors.New("no answer")
+			return c.FinalizeWhole(ctx, id, op)
+		},
+		"anyway": func(c *Coordinator, _ *fakePlacement, ctx context.Context, id, op string) (Record, error) {
+			return c.Finalize(ctx, id, op)
+		},
+		"moved anyway": func(c *Coordinator, _ *fakePlacement, ctx context.Context, id, op string) (Record, error) {
+			return c.Move(ctx, id, op, testLocal)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, _, _, remote, start := setup(t)
+			id, op := start.Source.ExecutionID, uuid.NewString()
+			before, err := c.Move(t.Context(), id, uuid.NewString(), testRemote)
+			if err != nil || before.Phase != PhaseActive {
+				t.Fatalf("active execution: %+v %v", before.Phase, err)
+			}
+			remote.leavesOut = &workspace.Omissions{Count: 12, Listed: []workspace.Omission{{Path: ".git", Reason: "an unfinished merge"}}}
+			_, err = c.FinalizeWhole(t.Context(), id, op)
+			if left, ok := errors.AsType[*LeavesOut](err); !ok || left.Omitted.Count != 12 || !errors.Is(err, harness.ErrNativeDialogOpen) ||
+				!strings.Contains(err.Error(), `".git": an unfinished merge`) || !strings.Contains(err.Error(), "and 11 more") {
+				t.Fatalf("stop that would leave something out: %v", err)
+			}
+			if _, moveErr := c.MoveWhole(t.Context(), id, op, testLocal); moveErr == nil || moveErr.Error() != err.Error() {
+				t.Fatalf("move that would leave something out: %v", moveErr)
+			}
+			if after, err := c.Inspect(id); err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("the refused stop changed the session: %+v %v", after, err)
+			}
+			want := PhaseIdle
+			if name == "moved anyway" {
+				want = PhaseActive
+			}
+			if r, err := end(c, remote, t.Context(), id, op); err != nil || r.Phase != want {
+				t.Fatalf("stop: %+v %v", r.Phase, err)
+			}
+		})
 	}
 }
 
@@ -409,9 +494,14 @@ func TestAnOpenDialogNeverRefusesACancel(t *testing.T) {
 }
 
 type fakePlacement struct {
+	// cannotStop is what CannotStop reports; stopRefused makes Stop report it instead.
+	cannotStop  error
+	stopRefused bool
 	// dialog is what OpenDialog reports, unless dialogErr fails it.
 	dialog    string
 	dialogErr error
+	// leavesOut is what LeavesOut reports, which fails as dialogErr does.
+	leavesOut *workspace.Omissions
 	// asked, when set, runs when OpenDialog is asked.
 	asked  func()
 	data   []byte
@@ -430,13 +520,16 @@ type fakePlacement struct {
 	// inspections counts Inspect calls.
 	prepareCalls, inspections int
 	unknownStop               bool
-	missingUsage              bool
-	unsealed                  bool
+	// saveFails proves the writer stopped and its usage sealed, but its save failed.
+	saveFails    bool
+	missingUsage bool
+	unsealed     bool
 	// turnless stops a visit from the retained workspace with no native
 	// conversation: no thread and no checkpoint.
 	turnless bool
 	// files is what such a visit left on disk at its deadline.
-	files []byte
+	files       []byte
+	filesDigest string
 	// restored is what the last new visit started from.
 	restored    []byte
 	pendingTurn bool
@@ -469,7 +562,7 @@ func (p *fakePlacement) Prepare(_ context.Context, l Launch, data []byte) (Incar
 	if p.refuse != nil {
 		return Incarnation{}, p.refuse
 	}
-	if l.CheckpointDigest == "" && len(data) == 0 || l.CheckpointDigest != "" && (l.CheckpointDigest != p.digest || string(data) != string(p.data)) {
+	if l.CheckpointDigest == "" && len(data) == 0 || l.CheckpointDigest != "" && l.CheckpointDigest != fmt.Sprintf("%x", sha256.Sum256(data)) {
 		return Incarnation{}, errors.New("wrong checkpoint")
 	}
 	if o, ok := p.records[l.AllocationID]; ok {
@@ -527,6 +620,9 @@ func (p *fakePlacement) OpenDialog(context.Context, Launch, Incarnation) (string
 	}
 	return p.dialog, p.dialogErr
 }
+func (p *fakePlacement) LeavesOut(context.Context, Launch, Incarnation) (*workspace.Omissions, error) {
+	return p.leavesOut, p.dialogErr
+}
 func (p *fakePlacement) Inspect(_ context.Context, l Launch) (Observation, error) {
 	p.inspections++
 	if p.inspectErr != nil {
@@ -537,12 +633,25 @@ func (p *fakePlacement) Inspect(_ context.Context, l Launch) (Observation, error
 	}
 	return Observation{Launch: l, State: PlacementAbsent}, nil
 }
+func (p *fakePlacement) CannotStop(context.Context, Launch, Incarnation) error {
+	if p.stopRefused {
+		return nil
+	}
+	return p.cannotStop
+}
+
 func (p *fakePlacement) Stop(_ context.Context, l Launch, i Incarnation) (Stopped, error) {
+	if p.stopRefused {
+		return Stopped{}, p.cannotStop
+	}
 	if p.unknownStop {
 		return Stopped{}, errors.New("unreachable placement")
 	}
 	if p.pendingTurn {
-		return Stopped{}, fmt.Errorf("%w for the current turn", harness.ErrNativeTurnPending)
+		return Stopped{}, fmt.Errorf("fixture: %w", &harness.NativeTurnPending{Waiting: "the current turn"})
+	}
+	if p.saveFails {
+		return Stopped{}, fmt.Errorf("%w: fixture: the helper did not say which release it is", ErrSaveFailed)
 	}
 	o, ok := p.records[l.AllocationID]
 	if !ok || o.Incarnation != i || !SameLaunch(o.Launch, l) {
@@ -564,8 +673,7 @@ func (p *fakePlacement) Stop(_ context.Context, l Launch, i Incarnation) (Stoppe
 	}
 	stopped := Stopped{Launch: l, Incarnation: i, ActualStopped: true, ThreadID: cmp.Or(p.moved, l.ThreadID, testThread), Receipt: r, Checkpoint: p.data, CheckpointDigest: p.digest}
 	if p.turnless && l.ThreadID == "" {
-		stopped.ThreadID, stopped.Checkpoint, stopped.CheckpointDigest = "", nil, ""
-		stopped.Workspace = p.files
+		stopped.ThreadID, stopped.Checkpoint, stopped.CheckpointDigest = "", p.files, p.filesDigest
 	}
 	o.State = PlacementStopped
 	o.Stopped = &stopped
@@ -633,15 +741,15 @@ func buildArtifact(t *testing.T, thread string) ([]byte, string) {
 		t.Fatal(err)
 	}
 	run("add", ".")
-	run("commit", "--quiet", "-m", "Fixture")
+	run("-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Fixture")
 	state := harness.CodexState{ThreadID: thread, Path: "sessions/2026/10/10/rollout-2026-10-10T18-41-51-" + thread + ".jsonl", Rollout: []byte(`{"type":"session_meta","payload":{"id":"` + thread + `","cli_version":"0.161.0","cwd":"/workspace"}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture-turn"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture-turn"}}
 `)}
-	if err := harness.RestoreCodexState(home, state, testMaxCheckpoint); err != nil {
+	if err := testutil.WriteUnder(home, state.Path, state.Rollout); err != nil {
 		t.Fatal(err)
 	}
-	data, meta, err := checkpoint.CaptureStopped(context.Background(), harness.NativeCodex, home, repo, thread, nil, testMaxCheckpoint)
+	data, meta, err := savedsession.Capture(context.Background(), harness.NativeCodex, home, repo, thread, nil, testMaxCheckpoint)
 	if err != nil {
 		t.Fatal(err)
 	}

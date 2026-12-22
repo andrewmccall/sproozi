@@ -51,10 +51,17 @@ type catalogueRow struct {
 	Deadline     time.Time            `json:"deadline,omitzero"`
 	// Login is the named login of a harness that signs in itself.
 	Login string `json:"login,omitempty"`
+	// RemoteOn: a person switched remote control on, and it is still allowed.
+	RemoteOn bool `json:"remoteOn,omitempty"`
+	// RemoteUnknown says that remote control of a damaged session may still be on.
+	RemoteUnknown bool `json:"remoteUnknown,omitempty"`
 	// Problem says why a damaged session can't be used, and Next is the command
-	// that gets out of it.
+	// that gets out of it, or that finishes an unfinished stop.
 	Problem string `json:"problem,omitempty"`
 	Next    string `json:"next,omitempty"`
+	// Waiting is what an unfinished stop last waited for, or a cluster's own
+	// account of it.
+	Waiting string `json:"waiting,omitempty"`
 	// ClusterUnknown says that a damaged session may still run in a cluster.
 	ClusterUnknown bool `json:"clusterUnknown,omitempty"`
 }
@@ -184,10 +191,23 @@ func (q *options) discoverLocal(ctx context.Context) discovered {
 			Phase: status.Phase, Harness: status.Harness, ExecutionID: status.ExecutionID,
 			AllocationID: status.AllocationID, Incarnation: status.Incarnation, Placement: status.Placement,
 			ThreadID: status.ThreadID, Deadline: status.Deadline, Login: status.Login,
+			RemoteOn: status.RemoteOn, RemoteUnknown: status.RemoteUnknown,
 			Problem: status.Problem, Next: status.Next, ClusterUnknown: status.ClusterUnknown,
+			Waiting: localWaiting(status.Waiting),
 		})
 	}
 	return v
+}
+
+// stopWaitsFor starts a cluster's own account of a stop that gave up waiting.
+const stopWaitsFor = "the stop waits for "
+
+// localWaiting words a local stop's reason as a cluster words its own.
+func localWaiting(waiting string) string {
+	if waiting == "" {
+		return ""
+	}
+	return stopWaitsFor + waiting
 }
 
 func (q *options) discoverRemote(ctx context.Context, target remoteTarget) discovered {
@@ -207,6 +227,15 @@ func (q *options) discoverRemote(ctx context.Context, target remoteTarget) disco
 	v.err = err
 	for _, view := range views {
 		ownership, phase := ownershipCluster, string(view.Phase)
+		waiting, next := "", ""
+		// A task is stopping while its answer is recorded, and can't be stopped.
+		if phase == phaseStopping && view.Mode == work.ModeInteractive {
+			on := options{context: target.Context, cluster: true}
+			next = on.remoteCommand(cmdStop, view.ID)
+			if strings.HasPrefix(view.Problem, stopWaitsFor) {
+				waiting = view.Problem
+			}
+		}
 		if view.Phase == work.PhasePulled {
 			// The cluster keeps a record of a session pulled to a machine.
 			ownership = ownershipLocal
@@ -215,7 +244,7 @@ func (q *options) discoverRemote(ctx context.Context, target remoteTarget) disco
 			Association: view.Association, ID: view.ID, Executor: target.Name, Ownership: ownership, Phase: phase,
 			Harness: view.Harness, ExecutionID: view.ExecutionID, AllocationID: view.AllocationID,
 			Incarnation: view.Incarnation, Placement: view.Placement, ThreadID: view.ThreadID, Deadline: view.Deadline,
-			Login: view.Login,
+			Login: view.Login, RemoteOn: view.RemoteOn, Waiting: waiting, Next: next,
 		})
 	}
 	return v

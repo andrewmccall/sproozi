@@ -543,7 +543,7 @@ func (q *options) releaseImageNotice() {
 	}
 	l := localsetup.Layout{Root: filepath.Dir(q.configPath)}
 	if inst, err := localsetup.LoadInstallation(l); err == nil && localsetup.ReleaseImageChange(inst) != "" {
-		_, _ = fmt.Fprintln(plainStderr(), "This release of sproozi has another agent image; "+localsetup.EarlierImageLoses)
+		_, _ = fmt.Fprintln(plainStderr(), "This release of sproozi has another agent image; "+localsetup.ChangeImage)
 	}
 }
 

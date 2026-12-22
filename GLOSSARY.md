@@ -113,13 +113,22 @@ Guard tests require each one; see
 
 ### Conversation state
 
-A managed harness's conversation as a [checkpoint](#checkpoint) carries it:
-the selected native file, such as Codex's rollout, Claude Code's transcript or
-Copilot's events journal, never configuration or credentials. Each kind's
-state type implements `harness.ConversationState` (its thread, final turn,
-size, restore, final text and continuity check), and its registry entry
-captures it (`CaptureState`). Also seen as: native state (in older records;
+What a stop reads of the [chat](#chat) that was open: its thread, final turn
+and whether that turn ended, and a task's final text. The
+[checkpoint](#checkpoint) saves the chat files themselves. Each kind's state
+type implements `harness.ConversationState`, and its registry entry reads it
+(`CaptureState`). Also seen as: native state (in older records;
 `NativeState` in code is the supervisor's lifecycle state).
+
+### Chat
+
+One conversation of a managed harness, as its client keeps it in files below
+the agent's home: Codex's rollouts, Claude Code's transcript with its
+subagents and tool results, Copilot's session folder. A session holds every
+chat its agent wrote, and the one that was open is the one a resume opens.
+Each registry entry names its chat files (`Chats`). See
+[ADR 0103](docs/adr/0103-a-saved-session-holds-every-chat.md). Also seen as:
+thread (the client's own word, and `threadId` for the open one).
 
 ### Supervisor adapter
 
@@ -192,7 +201,8 @@ Where a harness's own sign-in lives, outside every session: a Docker volume on
 your machine, or a PersistentVolumeClaim on Kubernetes. Each
 [named login](#named-login) has one, and on Kubernetes each namespace has its
 own. The supervisor keeps it and the harness's login file the same while the
-harness runs, so every session of the login shares it. It never enters a checkpoint. See
+harness runs, so every session of the login shares it. For Claude Code it also
+holds a short record of the signed-in account. It never enters a checkpoint. See
 [how credentials reach an agent](docs/explanations/credentials.md).
 
 ### Named login
@@ -547,10 +557,10 @@ runs, global cap.
 
 ### Session
 
-A Sproozi record that tracks one harness conversation and its Git workspace
-across executions. Its `id` is stable. The harness's own conversation ID
-(`threadId`) is separate, and can change at a stop when the person opened
-another one, as with `/clear`. Also seen as: Sproozi session. When "native
+A Sproozi record that tracks one harness's [chats](#chat) and its Git workspace
+across executions. Its `id` is stable. The open chat's own ID (`threadId`) is
+separate, and can change at a stop when the person opened another one, as with
+`/clear`. Also seen as: Sproozi session. When "native
 session" means the harness's own conversation, write "harness conversation".
 
 ### Managed session
@@ -662,9 +672,23 @@ this machine. Also seen as: remote.
 ### Remote
 
 Controlling a session from a phone or a browser, as agent vendors use the word.
-It doesn't say where the session runs; that is [cluster](#cluster). Sproozi has
-no such control of its own yet
+It doesn't say where the session runs; that is [cluster](#cluster)
 ([ADR 0097](docs/adr/0097-cluster-says-where-remote-says-who-controls.md)).
+
+### Remote control
+
+A harness's own connection to its vendor, through which a person follows and
+prompts a running session from the vendor's phone or web app. The person
+switches it on for one session with `sproozi remote` or `--remote`, and the
+gateway then serves the harness's requests for it, for that visit only. Codex
+also needs a [pairing code](#pairing-code) once for each phone
+([ADR 0098](docs/adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)).
+
+### Pairing code
+
+A short-lived code from a harness's vendor that lets one phone control a
+login's sessions. `sproozi remote` and `--remote` make and print a new one for
+Codex. It is a secret until it expires, and Sproozi doesn't store it.
 
 ### Visit
 
@@ -750,10 +774,12 @@ has stopped. Status reports the exact writer as `incarnation`.
 
 ### Checkpoint
 
-The saved conversation state and Git workspace of a stopped harness. It carries
-work, never permissions or credentials. See
-[ADR 0008](docs/adr/0008-selected-native-and-git-checkpoints.md).
-Also seen as: Sproozi checkpoint.
+The saved Git workspace and every [chat](#chat) of a stopped harness, as one
+compressed file. It carries work, never permissions, settings or credentials.
+What it holds is bounded by the session's volume, and its file by
+`maxCheckpointBytes`; what doesn't fit is left out and named. See
+[ADR 0103](docs/adr/0103-a-saved-session-holds-every-chat.md).
+Also seen as: Sproozi checkpoint, saved session.
 
 ### Left-out entry
 

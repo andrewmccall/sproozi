@@ -238,6 +238,16 @@ left as it is. The harness can write the store directly, so the bound does
 not limit the storage it uses while its session runs (see
 [security hardening](security-hardening.md#harness-sign-in-exposes-the-credential-to-the-agent)).
 
+For Claude Code the store also holds `account.json`: the record of the
+signed-in account, the `oauthAccount` member of its `.claude.json`. No other
+member of that file leaves its session. The record passes only as numbers,
+booleans, nulls and texts without spaces, and only with the login it was
+learned with; a sign-out empties it. A store without it, as from an earlier
+release, works, and gets it from the next session that has it. A Secret holds
+one key, so each of its sessions learns its own record. A record that can't be
+shared is logged once as `Skipped sharing account.json with the login's other
+sessions: REASON` and doesn't stop the session.
+
 A store that stops updating shows in the supervisor's standard error, which
 is the agent container's output (`docker logs`, or `kubectl logs -c agent`):
 `Stopped syncing the harness's sign-in with its login store: REASON` appears
@@ -421,9 +431,10 @@ stop, usage and restore.
 
 The managed template carries `sessions.sproozi.com/managed: "true"`. Each visit
 gets fresh admission and gateway access. Trusted launch configuration supplies
-the approved instructions on every visit. Sproozi checks the initial developer
-instructions saved in the Codex conversation against the approved digest. Claude Code receives fresh
-instructions, foreground Bash, its MCP connections, fixed completion hooks, permission mode and
+the approved instructions on every visit. Codex keeps the instructions that a
+conversation started with, so in a resumed session Sproozi has it add the
+approved ones. Claude Code receives fresh
+instructions, its tools and MCP connections, fixed completion hooks, permission mode and
 settings; its transcript cannot grant any of them. Both harnesses rely on the
 container and the enforced gateway network for isolation.
 

@@ -2,6 +2,7 @@ package gateway_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -173,6 +174,20 @@ func TestLeakGuardScopesACredentialToItsPathRoute(t *testing.T) {
 		strings.NewReader(`{"body":"`+leakedCredential+`"}`)))
 	if strings.Contains(received.String(), leakedCredential) {
 		t.Fatal("the path route's credential reached the host's other route")
+	}
+}
+
+// A WebSocket may be served on the one exact path that a route names.
+func TestLeakGuardServesAnUpgradeOnOneExactPath(t *testing.T) {
+	guard := gateway.NewLeakGuard(gateway.Dispatcher{
+		providerAuthority: {Admission: gateway.AdmitSelected, Handler: http.NotFoundHandler(), UpgradePath: "/relay"},
+		otherAuthority:    {Admission: gateway.AdmitSelected, Handler: http.NotFoundHandler()}}, nil)
+	for target, want := range map[[2]string]bool{{providerAuthority, "/relay"}: true, {providerAuthority, "/relay/"}: false,
+		{providerAuthority, "/relay/more"}: false, {providerAuthority, "/v1/messages"}: false, {providerAuthority, ""}: false,
+		{otherAuthority, "/relay"}: false, {otherAuthority, ""}: false, {"unknown.test:443", "/relay"}: false} {
+		if guard.Upgrades(target[0], target[1]) != want {
+			t.Errorf("%s%s: want %t", target[0], target[1], want)
+		}
 	}
 }
 
@@ -498,5 +513,56 @@ func assertLeakRefusalRecorded(t *testing.T, events *recordedEvents) {
 	}
 	if refusals != 1 {
 		t.Fatalf("%d refusals recorded, want 1", refusals)
+	}
+}
+
+// fixtureJWT is a token with these claims and a signature that names it.
+func fixtureJWT(claims, name string) string {
+	encode := base64.RawURLEncoding.EncodeToString
+	return encode([]byte(`{"alg":"none"}`)) + "." + encode([]byte(claims)) + "." + name
+}
+
+// A long session gets a new token every hour or so. One whose own exp has
+// passed works nowhere, so it makes room. Any other stays, and what stays is
+// still refused elsewhere.
+func TestLeakGuardMakesRoomOnlyFromTokensThatHaveEnded(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	clock := now
+	guard := gateway.NewLeakGuard(capRoutes(&recordedEvents{}), func() time.Time { return clock })
+	for i := range 10 * gateway.MaxWatchedCredentials {
+		claims := fmt.Sprintf(`{"exp":%d}`, clock.Add(time.Hour).Unix())
+		if code := presentCredential(guard, fixtureJWT(claims, fmt.Sprintf("hourly%08d", i))).Code; code != http.StatusNoContent {
+			t.Fatalf("token %d: status %d", i, code)
+		}
+		clock = clock.Add(50 * time.Minute)
+	}
+	if code := sendOther(guard, "").Code; code != http.StatusNoContent {
+		t.Fatalf("an ordinary request: status %d", code)
+	}
+
+	seconds := now.Unix()
+	past := seconds - 3601
+	for name, value := range map[string]string{
+		"opaque":            leakedCredential,
+		"not ended":         fixtureJWT(fmt.Sprintf(`{"exp":%d}`, seconds+60), "signature"),
+		"within the margin": fixtureJWT(fmt.Sprintf(`{"exp":%d}`, seconds-3599), "signature"),
+		"no exp":            fixtureJWT(`{"sub":"fixture"}`, "signature"),
+		"a text exp":        fixtureJWT(fmt.Sprintf(`{"exp":"%d"}`, past), "signature"),
+		"a fraction":        fixtureJWT(fmt.Sprintf(`{"exp":%d.5}`, past), "signature"),
+		"a null exp":        fixtureJWT(`{"exp":null}`, "signature"),
+		"zero":              fixtureJWT(`{"exp":0}`, "signature"),
+		"cut short":         fixtureJWT(fmt.Sprintf(`{"exp":%d`, past), "signature"),
+		"no signature":      fixtureJWT(fmt.Sprintf(`{"exp":%d}`, past), ""),
+		"a fourth part":     fixtureJWT(fmt.Sprintf(`{"exp":%d}`, past), "signature.more"),
+	} {
+		guard = gateway.NewLeakGuard(capRoutes(&recordedEvents{}), func() time.Time { return now })
+		presentCredential(guard, value)
+		// Copies that claim to have ended don't end the real one.
+		for i := range 2 * gateway.MaxWatchedCredentials {
+			if code := presentCredential(guard, fixtureJWT(fmt.Sprintf(`{"exp":%d}`, past-int64(i)), "signature")).Code; code != http.StatusNoContent {
+				t.Fatalf("%s: token %d: status %d", name, i, code)
+			}
+		}
+		assertDenial(t, sendOther(guard, value), http.StatusForbidden, "permission_error", "credential_leak_denied")
 	}
 }

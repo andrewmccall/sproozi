@@ -342,6 +342,7 @@ func managedFactProblems(h Harness) []string {
 		{"Product", h.Product == "", ""},
 		{"Executable", !strings.HasPrefix(h.Executable, "/"), ""},
 		{"CaptureState", h.CaptureState == nil, ""},
+		{"Chats", !h.Chats.declared(), ""},
 		{"InstructionsFile", h.InstructionsFile == "", ""},
 		{"KeyEnv", h.KeyEnv == "", ""},
 		{"ModelFlag", !h.ModelFlag.declared() || !h.ModelFlag.value, ""},
@@ -446,6 +447,16 @@ func signInChoiceProblems(h Harness) []string {
 				"needs its SignInFile", i))
 		}
 		labels[c.Label], answers[c.Answer] = true, true
+	}
+	stores := map[string]bool{"": true, h.SignInFile: true}
+	for i, item := range h.SignInItems {
+		if stores[item.Store] || strings.Contains(item.Store, "/") {
+			problems = append(problems, fmt.Sprintf("SignInItems[%d] needs a Store name of its own", i))
+		}
+		if mirrored := item.File != ""; mirrored != (item.Member != "") || mirrored != (item.Clean != nil) {
+			problems = append(problems, fmt.Sprintf("SignInItems[%d] needs File, Member and Clean together", i))
+		}
+		stores[item.Store] = true
 	}
 	return problems
 }

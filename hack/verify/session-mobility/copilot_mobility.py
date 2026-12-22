@@ -8,7 +8,6 @@ provider reply is not Copilot's completed turn or a writer fence: only the
 production stop supplies those, from Copilot's journal and the placement.
 """
 import argparse
-import base64
 import contextlib
 import hashlib
 import importlib.util
@@ -349,13 +348,17 @@ class Proof(BASE.Proof):
                    "Committed artifact escapes journal or exceeds bound")
         artifact = path.read_bytes()
         BASE.check(BASE.digest(artifact) == checkpoint["metadata"]["sha256"], "Trusted checkpoint digest differs")
-        body = json.loads(artifact)
-        BASE.check(body["version"] == 2 and body["harness"] == "copilot" and "codex" not in body and "claude" not in body,
-                   "Portable checkpoint is not exclusively the Copilot adapter")
-        native = body["copilot"]
-        BASE.check(set(native) == {"ThreadID", "Events"} and native["ThreadID"] == record["threadId"],
-                   "Portable native state is more than the selected journal")
-        events = [json.loads(line) for line in base64.b64decode(native["Events"], validate=True).splitlines() if line]
+        BASE.check(checkpoint["metadata"]["harness"] == "copilot", "Checkpoint changed harness")
+        restored = self.out / ("restored-turn-%d" % count)
+        BASE.restore(self.run, self.checkpoint_binary, artifact, "copilot", restored, self.config["local"]["VolumeBytes"])
+        BASE.check(self.workspace(restored / "workspace") == expected, "Git workspace or bash effect changed on restore")
+        # Every chat's folder is saved, and nothing else of the home: no sign-in, settings or database.
+        files = [p.relative_to(restored / "copilot").as_posix() for p in (restored / "copilot").rglob("*") if p.is_file()]
+        BASE.check(files and all(f.startswith("session-state/") and not f.endswith((".db", ".lock")) for f in files),
+                   "Native restore included sign-in, settings or other state than chats")
+        journal = restored / "copilot" / "session-state" / record["threadId"] / "events.jsonl"
+        BASE.check(journal.is_file(), "Portable native state lacks the selected journal")
+        events = [json.loads(line) for line in journal.read_bytes().splitlines() if line]
         ends = [e["id"] for e in events if e["type"] == "assistant.turn_end" and not e.get("data", {}).get("parentToolCallId")]
         BASE.check(ends and ends[-1] == checkpoint["metadata"]["turnId"], "Checkpoint doesn't bind the journal's last turn")
         BASE.check(events[0]["type"] == "session.start" and events[0]["data"]["sessionId"] == record["threadId"],
@@ -363,16 +366,9 @@ class Proof(BASE.Proof):
         messages = [e["data"].get("content", "") for e in events if e["type"] == "assistant.message"]
         for answer in ANSWERS[:count]:
             BASE.check(answer in messages, "The journal lacks a prior answer")
-        restored = self.out / ("restored-turn-%d" % count)
-        self.run([str(self.checkpoint_binary.resolve()), "restore", "--destination", str(restored), "--max-bytes",
-                  str(self.config["local"]["MaxCheckpointBytes"])], "restore-final", data=artifact)
-        BASE.check(self.workspace(restored / "workspace") == expected, "Git workspace or bash effect changed on restore")
-        files = [p.relative_to(restored / "copilot").as_posix() for p in (restored / "copilot").rglob("*") if p.is_file()]
-        BASE.check(files == ["session-state/%s/events.jsonl" % record["threadId"]],
-                   "Native restore included sign-in, settings or other session state")
         return {"sha256": BASE.digest(artifact), "bytes": len(artifact), "turnId": ends[-1], "journalEvents": len(events),
                 "copilotVersion": events[0]["data"].get("copilotVersion"), "gitWorkspaceMatches": True,
-                "portableNativeStateIsJournalOnly": True}
+                "portableNativeStateIsChatsOnly": True}
 
     def execute(self):
         BASE.check(not self.provider(), "Use a fresh fixture provider")

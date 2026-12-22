@@ -8,17 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
 
-// Work that only a higher limit saves holds its stop while the agent still
-// runs. The placement opens with that limit although the visit is recorded under
-// the earlier one, the next stop saves the work, and a new visit starts from it.
-func TestStopOverTheLimitSavesOnceTheLimitIsRaised(t *testing.T) {
+// A placement opens with a higher limit although a visit is recorded under the
+// earlier one, its stop saves the work, and a new visit starts from it.
+func TestAVisitStopsUnderARaisedLimit(t *testing.T) {
 	t.Parallel()
 	data, dir := fixtureArtifact(t), testutil.PrivateDir(t)
 	f := newFakeDocker()
@@ -32,15 +29,6 @@ func TestStopOverTheLimitSavesOnceTheLimitIsRaised(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatal(err)
-	}
-	f.needs = 3 << 20
-	_, err = p.Stop(t.Context(), l, i)
-	pending, held := errors.AsType[*harness.NativeTurnPending](err)
-	if !held || pending.Waiting != overLimit || harness.NativeWaiting(overLimit) != overLimit {
-		t.Fatalf("stop over the limit: %v", err)
-	}
-	if c := f.containers[i.ResourceUID]; !c.State.Running || c.nativeState == harness.NativeStopped {
-		t.Fatalf("the held stop ended the agent: %+v", c.State)
 	}
 	if err = p.Close(); err != nil {
 		t.Fatal(err)
@@ -81,65 +69,6 @@ func TestStopOverTheLimitSavesOnceTheLimitIsRaised(t *testing.T) {
 	openFixtureWith(t, dir, f, a, raised)
 }
 
-// Work that no limit saves ends the session: the stop says that the
-// conversation is lost, and a repeated stop says the same.
-func TestStopOfWorkThatNoLimitSavesEndsWithTheLossReported(t *testing.T) {
-	t.Parallel()
-	data := fixtureArtifact(t)
-	f := newFakeDocker()
-	f.capture = data
-	p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
-	l := fixtureLaunch(t, data)
-	l.Deadline = time.Now().UTC().Add(time.Hour)
-	i, err := p.Prepare(t.Context(), l, data)
-	if err == nil {
-		err = p.Activate(t.Context(), l, i)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.needs = session.MaxRaisedCheckpointBytes + 1
-	for range 2 {
-		stopped, err := p.Stop(t.Context(), l, i)
-		if err != nil || stopped.CheckpointDigest != "" || !stopped.Exit.Stopped() || !stopped.Exit.Failed() ||
-			stopped.Exit.Lost != session.LostAll {
-			t.Fatalf("stop: digest %q exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
-		}
-	}
-}
-
-// A stop whose capture would have no room says so before it ends the agent, and
-// the next stop saves the work once there is room.
-func TestStopWithoutRoomSavesOnceThereIs(t *testing.T) {
-	t.Parallel()
-	data, dir := fixtureArtifact(t), testutil.PrivateDir(t)
-	f := newFakeDocker()
-	f.capture, f.noRoom = data, true
-	a := &fakeAuthority{engine: f}
-	p := openFixture(t, dir, f, a)
-	l := fixtureLaunch(t, data)
-	i, err := p.Prepare(t.Context(), l, data)
-	if err == nil {
-		err = p.Activate(t.Context(), l, i)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = p.Stop(t.Context(), l, i)
-	pending, held := errors.AsType[*harness.NativeTurnPending](err)
-	if !held || !strings.Contains(pending.Waiting, "docker exec spz-") ||
-		harness.NativeWaiting(pending.Waiting) != pending.Waiting {
-		t.Fatalf("stop without room: %v", err)
-	}
-	if c := f.containers[i.ResourceUID]; !c.State.Running || c.nativeState == harness.NativeStopped {
-		t.Fatalf("the held stop ended the agent: %+v", c.State)
-	}
-	f.noRoom = false
-	if stopped, err := p.Stop(t.Context(), l, i); err != nil || !bytes.Equal(stopped.Checkpoint, data) || stopped.Exit != nil {
-		t.Fatalf("stop with room: digest %q exit %+v: %v", stopped.CheckpointDigest, stopped.Exit, err)
-	}
-}
-
 // A session that grew in a cluster with a higher limit is refused here for good,
 // naming the setting, so its move ends with the work kept.
 func TestPrepareRefusesACheckpointOverTheLimitByName(t *testing.T) {
@@ -150,8 +79,37 @@ func TestPrepareRefusesACheckpointOverTheLimitByName(t *testing.T) {
 	f := newFakeDocker()
 	p := openFixtureWith(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f}, small)
 	_, err := p.Prepare(t.Context(), fixtureLaunch(t, data), data)
-	if !errors.Is(err, session.ErrStartRefused) || !strings.Contains(err.Error(), "local.maxCheckpointBytes") {
+	if refused, ok := errors.AsType[*session.StartRefused](err); !ok || !refused.Here ||
+		!strings.Contains(err.Error(), "local.maxCheckpointBytes") || !strings.Contains(err.Error(), "up to 64 MiB") {
 		t.Fatalf("prepare: %v", err)
+	}
+	// At the highest limit, nothing here can be raised.
+	small.MaxCheckpointBytes = 64 << 20
+	if reason := checkpointRefusal(65<<20, small.MaxCheckpointBytes).Reason; strings.Contains(reason, "raise") ||
+		!strings.Contains(reason, "the most this machine can take") {
+		t.Fatalf("refusal at the highest limit: %s", reason)
+	}
+}
+
+// A session that holds more than this machine's volume is refused before anything is
+// made for it, naming the setting, although its file is within the checkpoint limit.
+func TestPrepareRefusesASessionLargerThanTheVolumeByName(t *testing.T) {
+	t.Parallel()
+	small := fixtureConfig()
+	data := paddedArtifact(t, fixtureThread, int(small.VolumeBytes), 2*small.VolumeBytes)
+	if int64(len(data)) > small.MaxCheckpointBytes {
+		t.Fatalf("the fixture packs to %d bytes", len(data))
+	}
+	f := newFakeDocker()
+	p := openFixtureWith(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f}, small)
+	_, err := p.Prepare(t.Context(), fixtureLaunch(t, data), data)
+	refused, ok := errors.AsType[*session.StartRefused](err)
+	if !ok || !refused.Here || !strings.Contains(err.Error(), "more than the 64.0 MiB that local.volumeBytes gives") ||
+		!strings.Contains(err.Error(), "MiB of room once restored") || !strings.Contains(err.Error(), "up to 4 GiB") {
+		t.Fatalf("prepare: %v", err)
+	}
+	if len(f.containers) != 0 || len(f.volumes) != 0 {
+		t.Fatalf("made %d containers and %d volumes", len(f.containers), len(f.volumes))
 	}
 }
 
@@ -209,4 +167,19 @@ func TestADamagedStorageLimitsFileIsNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	openFixtureWith(t, dir, f, a, raised)
+}
+
+// A restore's files are in the volume's memory, which counts as the helper's: it has
+// room for a volume of them beside its own work. The holder only holds the volume.
+func TestTheHelperHasMemoryForAVolumeOfFiles(t *testing.T) {
+	t.Parallel()
+	f := newFakeDocker()
+	p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
+	r := placementRecord{Execution: "spz-" + strings.Repeat("a", 32), Launch: fixtureLaunch(t, fixtureArtifact(t))}
+	if got, want := p.spec(r, roleHelper).MemoryBytes, fixtureConfig().VolumeBytes+helperMemory; got != want {
+		t.Errorf("the helper has %d bytes of memory, not %d", got, want)
+	}
+	if got, want := p.spec(r, roleHolder).MemoryBytes, fixtureConfig().HelperLimits.MemoryBytes; got != want {
+		t.Errorf("the holder has %d bytes of memory, not %d", got, want)
+	}
 }

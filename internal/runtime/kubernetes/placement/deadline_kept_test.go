@@ -29,7 +29,7 @@ func stopAt(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration
 		t.Fatalf("stop: exit %+v: %v", stopped.Exit, err)
 	}
 	again, err := p.Stop(t.Context(), l, i)
-	if err != nil || again.CheckpointDigest != stopped.CheckpointDigest || len(again.Workspace) != len(stopped.Workspace) {
+	if err != nil || again.CheckpointDigest != stopped.CheckpointDigest || len(again.Checkpoint) != len(stopped.Checkpoint) {
 		t.Fatalf("the stop's replay differs: %v", err)
 	}
 	return stopped
@@ -38,6 +38,13 @@ func stopAt(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration
 // reachDeadline is the visit stopAt stops. Past its deadline, how far is the
 // machine's speed.
 func reachDeadline(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration, report string) (p *Placement, e *protocolExecutor, l session.Launch, i session.Incarnation) {
+	t.Helper()
+	return reachEnd(t, s, first, past, report, nil)
+}
+
+// reachEnd is reachDeadline for a visit that, with remote, has that remote
+// control switched on before it ends.
+func reachEnd(t *testing.T, s *interrupted.Sandbox, first bool, past time.Duration, report string, remote *harness.RemoteStatus) (p *Placement, e *protocolExecutor, l session.Launch, i session.Incarnation) {
 	t.Helper()
 	var kube *admissionClient
 	setUp := func(ahead time.Duration) (time.Time, error) {
@@ -53,10 +60,16 @@ func reachDeadline(t *testing.T, s *interrupted.Sandbox, first bool, past time.D
 			l = freshLaunch(t, e, l, s.Start, "")
 			input = e.initial
 		}
+		if remote != nil {
+			p.config.RemoteControl, l.RemoteName, e.remote = true, "repository 0a7c5e1e", remote
+		}
 		if i, err = p.Prepare(t.Context(), l, input); err != nil {
 			return l.Deadline, err
 		}
-		return l.Deadline, p.Activate(t.Context(), l, i)
+		if err = p.Activate(t.Context(), l, i); err == nil && remote != nil {
+			_, err = p.Remote(t.Context(), l, i, true)
+		}
+		return l.Deadline, err
 	}
 	if past >= 0 {
 		passDeadline(t, time.Second, setUp)
@@ -73,7 +86,6 @@ func reachDeadline(t *testing.T, s *interrupted.Sandbox, first bool, past time.D
 		}
 		return data, nil
 	}
-	e.noRoom = s.NoSpace // a check would hold the stop
 	endNative(t, p, kube, l, 137)
 	if report != "" {
 		e.logs = []byte(harness.NativeExitReportPrefix + report + "\n")
@@ -91,7 +103,7 @@ func TestEveryManagedHarnessIsSavedAtItsDeadline(t *testing.T) {
 		for _, first := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/first=%v", kind, first), func(t *testing.T) {
 				t.Parallel()
-				stopped := stopAtDeadline(t, interrupted.New(t, kind, fixtureInstruction), first, deadlineReport)
+				stopped := stopAtDeadline(t, interrupted.New(t, kind), first, deadlineReport)
 				if !stopped.Exit.Deadline || stopped.Exit.Lost != "" || stopped.ThreadID != interrupted.Thread {
 					t.Fatalf("stopped in %q, exit %+v", stopped.ThreadID, stopped.Exit)
 				}
@@ -109,7 +121,7 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 	for _, state := range interrupted.States {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstruction)
+			s := interrupted.New(t, harness.NativeCodex)
 			s.Leave(t, state)
 			p, _, l, i := reachDeadline(t, s, false, -30*time.Minute, "")
 			endNativeContainer(t, p, l)
@@ -126,20 +138,15 @@ func TestAGracefulStopKeepsWhatItCan(t *testing.T) {
 // keeps the files that were changed in it, as on Docker.
 func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 	t.Parallel()
-	for _, state := range interrupted.UnpromptedStates {
-		t.Run(string(state), func(t *testing.T) {
-			t.Parallel()
-			s := interrupted.New(t, harness.NativeCodex, fixtureInstruction)
-			s.LeaveUnprompted(t, state)
-			p, _, l, i := reachDeadline(t, s, true, -30*time.Minute, "")
-			endNativeContainer(t, p, l)
-			stopped, err := p.Stop(t.Context(), l, i)
-			if err != nil {
-				t.Fatal(err)
-			}
-			s.CheckUnprompted(t, state, stopped)
-		})
+	s := interrupted.New(t, harness.NativeCodex)
+	s.LeaveUnprompted(t)
+	p, _, l, i := reachDeadline(t, s, true, -30*time.Minute, "")
+	endNativeContainer(t, p, l)
+	stopped, err := p.Stop(t.Context(), l, i)
+	if err != nil {
+		t.Fatal(err)
 	}
+	s.CheckUnprompted(t, stopped)
 }
 
 // However an interactive visit ended, its stop finishes, what it kept agrees
@@ -148,7 +155,7 @@ func TestAStopOfAnUnpromptedSessionKeepsItsFiles(t *testing.T) {
 // before it.
 func TestEveryEndingIsToldAsItIs(t *testing.T) {
 	t.Parallel()
-	interrupted.CheckEndings(t, fixtureInstruction, []time.Duration{-30 * time.Minute, -50 * time.Second, time.Second},
+	interrupted.CheckEndings(t, []time.Duration{-30 * time.Minute, -50 * time.Second, time.Second},
 		func(t *testing.T, s *interrupted.Sandbox, e interrupted.Ending) session.Stopped {
 			if !e.Crash {
 				return stopAt(t, s, e.First, e.Past, e.Report())
@@ -201,32 +208,28 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 		report         string
 		damaged, older bool
 		lost           session.Lost
-		// files and checkpoint are the file each holds, empty for none.
-		files, checkpoint string
+		// file is what the checkpoint holds, empty for none.
+		file string
 	}{
-		{"damaged conversation", false, deadlineReport, true, false, session.LostConversation, "", "after"},
-		{"damaged conversation of a first visit", true, deadlineReport, true, false, session.LostConversation, "after", ""},
-		{"first visit that never had a turn", true, noThread, false, false, "", "after", ""},
-		{"older helper", false, deadlineReport, false, true, session.LostAll, "", "before"},
-		{"older helper, first visit", true, deadlineReport, false, true, session.LostAll, "", ""},
+		{"damaged conversation", false, deadlineReport, true, false, session.LostConversation, "after"},
+		{"damaged conversation of a first visit", true, deadlineReport, true, false, session.LostConversation, "after"},
+		{"first visit that never had a turn", true, noThread, false, false, "", "after"},
+		{"older helper", false, deadlineReport, false, true, session.LostAll, "before"},
+		{"older helper, first visit", true, deadlineReport, false, true, session.LostAll, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			s := interrupted.New(t, harness.NativeClaude, fixtureInstruction)
+			s := interrupted.New(t, harness.NativeClaude)
 			s.Older = test.older
 			if test.damaged {
 				s.Rewrite(t, "{damaged}\n{}\n")
 			}
 			stopped := stopAtDeadline(t, s, test.first, test.report)
-			if !stopped.Exit.Deadline || stopped.Exit.Lost != test.lost ||
-				(len(stopped.Workspace) != 0) != (test.files != "") || (len(stopped.Checkpoint) != 0) != (test.checkpoint != "") {
-				t.Fatalf("digest %q, %d files bytes, exit %+v", stopped.CheckpointDigest, len(stopped.Workspace), stopped.Exit)
+			if !stopped.Exit.Deadline || stopped.Exit.Lost != test.lost || (len(stopped.Checkpoint) != 0) != (test.file != "") {
+				t.Fatalf("digest %q, exit %+v", stopped.CheckpointDigest, stopped.Exit)
 			}
-			if test.files != "" {
-				interrupted.CheckFile(t, stopped.Workspace, test.files)
-			}
-			if test.checkpoint != "" {
-				interrupted.CheckCheckpoint(t, stopped.Checkpoint, test.checkpoint, false)
+			if test.file != "" {
+				interrupted.CheckFile(t, stopped.Checkpoint, test.file)
 			}
 		})
 	}
@@ -236,7 +239,7 @@ func TestADeadlineKeepsWhatItCan(t *testing.T) {
 // nobody to ask: what was open in it never holds its stop.
 func TestAnEndedAgentHasNoOpenDialog(t *testing.T) {
 	t.Parallel()
-	s := interrupted.New(t, harness.NativeClaude, fixtureInstruction)
+	s := interrupted.New(t, harness.NativeClaude)
 	p, e, l, i := reachDeadline(t, s, false, -30*time.Minute, `{"code":0,"cause":"exited","thread":"`+interrupted.Thread+`"}`)
 	e.dialog = "an open dialog to be closed"
 	if waiting, err := p.OpenDialog(t.Context(), l, i); err != nil || waiting != "" {

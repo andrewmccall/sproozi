@@ -87,6 +87,40 @@ whether a provider's terms allow a mechanism stays the person's choice.
   to the owner. A size-limited volume is not viable on Docker Desktop: a tmpfs
   volume loses the sign-in whenever Docker restarts, and the local driver has
   no size option on the virtual machine's ext4 disk.
+  Corrected 2026-12-19: the login file alone is not a complete sign-in for
+  Claude Code. It keeps the record of the signed-in account in its
+  preferences, `oauthAccount` in `.claude.json`. Without that record it asks
+  for the account's profile when it starts, and while the answer is missing it
+  doesn't know its own `/remote-control` command
+  ([ADR 0098](0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)).
+  So the registry's `SignInItems` name what else a login store holds, beside
+  the login file, which stays where it is:
+  - Claude Code's record is a file of its own, `account.json`. Nothing else in
+    `.claude.json` leaves its session. Only the record's flat members pass,
+    either way: numbers, booleans, nulls and texts without spaces, at most 64
+    of them, and only with a valid account ID.
+  - The supervisor writes it under the login file's lock, with the digest of
+    the login that it belongs to. A record with another digest is ignored. So
+    a sign-in with another account, or by a session that doesn't know the
+    record, never gets the old account's. A sign-out empties it.
+  - A new session takes the record before its harness starts. A running one
+    takes it only when it has none, or when another session replaced its login.
+  - A bad or missing record is logged and left out. It never stops a login
+    from being shared or a session from starting. A login stored by an
+    earlier release works, and its record is added once a session has it. A
+    read-only store only gives its record. On Docker the helper creates the
+    file, because the store's directory is root's; with an older helper image
+    the record stays in its session.
+  - An item can also be a private directory in the store, which only its
+    harness's adapter uses. Codex's `installations` holds its installation IDs
+    ([ADR 0098](0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)).
+
+  Two other options were set aside. One file for both would change the layout
+  that earlier supervisors read. Sharing the whole home is still rejected, for
+  the reason given in the alternatives below.
+  Added 2026-12-19: the gateway serves Codex's request that revokes its sign-in,
+  as `/logout` sends it. A sign-out therefore ends the login for every session
+  that shares it, also where a session hasn't read the emptied store yet.
 - **Logins have names.** `--login NAME` names one of a harness's logins;
   `default` is used when none is named. Names are per harness, at most 24
   lowercase letters, digits and hyphens, since they become volume and claim
@@ -149,6 +183,15 @@ corrections below.
   file is written in place; an empty file reads as "Not logged in"; and every
   refresh returns a new refresh token. (Moved 2026-11-24 from ADR 0047's
   Evidence, unchanged.)
+- Claude Code 2.1.348, 2026-12-19: a sign-in clears the old record, writes
+  the login, and writes the new record about 3 ms later, so the supervisor
+  reads the login first and checks it again after the record. With a stored
+  login and record, and a profile request that is never answered, remote
+  control connects; with the login alone it doesn't
+  (`TestStockClaudeRemoteControlWithAStoredLogin`).
+- `cmd/native-session/signin_items_test.go`: the record across sessions, a
+  refresh, another account, a sign-out, an older supervisor, a read-only store
+  and records that a session spoiled.
 - Not yet verified: that stock Codex, Claude Code and Copilot re-read their
   login file when another process changes it, rather than keeping the token
   they loaded. A client that keeps its own copy can still fail a refresh after
@@ -196,6 +239,7 @@ several gateway-held keys per harness.
 ## Implementation
 
 [sync](../../cmd/native-session/signin.go),
+[account record](../../cmd/native-session/signin_items.go),
 [login names](../../internal/harness/login.go),
 [Docker volume](../../internal/runtime/docker/placement.go),
 [Docker login volume and helper](../../internal/runtime/docker/managed_engine.go),

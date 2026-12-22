@@ -45,29 +45,20 @@ func TestFinalTextRefusesAStateWithNoFinalTurn(t *testing.T) {
 }
 
 // The directory walk checks the native home itself: a home that is a link,
-// even to a real directory, is refused on capture and on restore.
+// even to a real directory, is refused.
 func TestNativeStateRefusesALinkedHome(t *testing.T) {
 	real := testutil.PrivateDir(t)
 	home := filepath.Join(testutil.PrivateDir(t), "home")
 	if err := os.Symlink(real, home); err != nil {
 		t.Fatal(err)
 	}
-	if err := stateDirectories(home, "a/b", true, "unsafe fixture directory"); !errors.Is(err, ErrStateRefused) ||
+	if err := stateDirectories(home, "a/b", "unsafe fixture directory"); !errors.Is(err, ErrStateRefused) ||
 		!strings.Contains(err.Error(), "unsafe fixture directory") {
 		t.Fatalf("stateDirectories through a linked home: %v", err)
-	}
-	if entries, _ := os.ReadDir(real); len(entries) != 0 {
-		t.Fatalf("stateDirectories created %v through a linked home", entries)
-	}
-	copilot := copilotFixture(t, "turn.jsonl", copilotFixtureSession)
-	if err := RestoreCopilotState(home, copilot, 1<<20); !errors.Is(err, ErrStateRefused) {
-		t.Fatalf("Copilot restore into a linked home: %v", err)
 	}
 	if _, err := CaptureCopilotState(home, copilotFixtureSession, 1<<20); !errors.Is(err, ErrStateRefused) {
 		t.Fatalf("Copilot capture from a linked home: %v", err)
 	}
-	// Claude Code's restore validates the transcript before it walks, and
-	// shares the walk with its capture.
 	const thread = "26386254-894d-4504-9bac-23ab929077cd"
 	if _, err := CaptureClaudeState(home, "/workspace/session/workspace", thread, 1<<20); !errors.Is(err, ErrStateRefused) {
 		t.Fatalf("Claude Code capture from a linked home: %v", err)

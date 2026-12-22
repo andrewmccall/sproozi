@@ -216,6 +216,10 @@ type request struct {
 	capability         api.CapabilityKind
 }
 
+// chatGPTCall is the model call of a Codex signed in with ChatGPT.
+var chatGPTCall = request{method: http.MethodPost, path: "/backend-api/codex/responses",
+	body: `{"model":"gpt-fixture","stream":true,"store":false}`}
+
 // servedRequest is the request that a route's handler serves, by handler type
 // and authority. A new handler type must be added here, which decides how it
 // is served and checks that it spends.
@@ -233,7 +237,11 @@ func servedRequest(authority string, route gateway.Route) (request, bool) {
 		return request{method: http.MethodGet, path: "/simple/demo-tool/"}, true
 	case "*destination.Handler":
 		return request{method: http.MethodGet, path: "/package"}, true
-	case "*model.Handler":
+	// Everything but its own requests reaches the model handler behind it.
+	case "*model.Handler", "*model.RemoteControl":
+		if authority == modelgateway.ChatGPTBackendAuthority {
+			return chatGPTCall, true
+		}
 		if authority == modelgateway.AnthropicAuthority {
 			// An image by URL leaves the call unsizable, so it reserves what
 			// remains of a one-unit budget instead of its size.
@@ -248,8 +256,7 @@ func servedRequest(authority string, route gateway.Route) (request, bool) {
 		return request{method: http.MethodPost, path: "/chat/completions",
 			body: `{"model":"gpt-fixture","messages":[{"role":"user","content":"hi"}]}`}, true
 	case "*model.chatGPTBackend":
-		return request{method: http.MethodPost, path: "/backend-api/codex/responses",
-			body: `{"model":"gpt-fixture","stream":true,"store":false}`}, true
+		return chatGPTCall, true
 	case "http.HandlerFunc":
 		if route.Admission == gateway.AdmitSelected {
 			return request{method: http.MethodPost, path: "/mcp/" + MCPServer, capability: mcpCapability,

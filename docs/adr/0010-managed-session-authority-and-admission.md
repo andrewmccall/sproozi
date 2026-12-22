@@ -67,7 +67,11 @@ the actual fixed executable version; checkpoint validation separately checks the
 native UUID/version, completed final turn, supported resolved tools and actual
 initial developer instruction digest. Native resume retained its original
 developer instructions when a new launch override was attempted. Consequently,
-placements must approve the same initial instruction digest. Administrators can
+placements must approve the same initial instruction digest. (Corrected
+2026-12-20: placements still must, by their own records, but the conversation is
+no longer checked. Each launch supplies the approved instructions to Codex
+conversations that lack them; see
+[ADR 0008](0008-selected-native-and-git-checkpoints.md).) Administrators can
 supply fresh model/native options, proxy configuration and public trust separately
 from portable state. Those settings are launch configuration, not continuity
 authority. They must not replace Sproozi-owned instructions or the update gate.

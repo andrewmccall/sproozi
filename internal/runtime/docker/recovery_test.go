@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
@@ -163,13 +164,14 @@ func TestClaudeStopWithoutAcknowledgementKeepsNoCheckpoint(t *testing.T) {
 			t.Cleanup(func() { _ = p.Close() })
 			l := fixtureLaunch(t, fixtureArtifact(t))
 			l.Harness, l.ThreadID, l.CheckpointDigest = harness.NativeClaude, "", ""
-			i, err := p.Prepare(t.Context(), l, []byte("workspace-continuity"))
+			i, err := p.Prepare(t.Context(), l, freshWorkspace(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err = p.Activate(t.Context(), l, i); err != nil {
 				t.Fatal(err)
 			}
+			f.captureExit = checkpoint.ExitStateRefused
 			if lostReply {
 				f.lostQuiesceAck = true
 			} else {
@@ -192,7 +194,7 @@ func TestClaudeStopWithoutAcknowledgementKeepsNoCheckpoint(t *testing.T) {
 				t.Fatalf("exited Claude visit: %+v %v", stopped, err)
 			}
 			for _, call := range f.calls {
-				if strings.Contains(call, "capture-stopped") {
+				if strings.Contains(call, olderCapture) {
 					t.Fatal("physical stop substituted for Claude completion")
 				}
 			}
@@ -217,7 +219,7 @@ func TestClaudeDurableAcknowledgementSurvivesCaptureFailure(t *testing.T) {
 	t.Cleanup(func() { _ = p.Close() })
 	l := fixtureLaunch(t, fixtureArtifact(t))
 	l.Harness, l.ThreadID, l.CheckpointDigest = harness.NativeClaude, "", ""
-	i, err := p.Prepare(t.Context(), l, []byte("workspace-continuity"))
+	i, err := p.Prepare(t.Context(), l, freshWorkspace(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +249,7 @@ func TestClaudeDurableAcknowledgementSurvivesCaptureFailure(t *testing.T) {
 		if strings.Contains(call, "native-session quiesce") {
 			t.Fatal("persisted acknowledgement required new native quiescence")
 		}
-		if strings.Contains(call, "checkpoint capture-interrupted") {
+		if strings.Contains(call, "checkpoint capture ") {
 			captured = true
 		}
 	}
@@ -276,7 +278,7 @@ func TestPartialInitialCancellationOnlyObservesAndFencesExistingResources(t *tes
 			}
 			l := fixtureLaunch(t, fixtureArtifact(t))
 			l.ThreadID, l.CheckpointDigest = "", ""
-			if _, err := p.Prepare(t.Context(), l, []byte("workspace-continuity")); err == nil {
+			if _, err := p.Prepare(t.Context(), l, freshWorkspace(t)); err == nil {
 				t.Fatal("partial preparation unexpectedly succeeded")
 			}
 			calls := len(f.calls)
@@ -306,7 +308,7 @@ func TestPartialInitialCancellationOnlyObservesAndFencesExistingResources(t *tes
 			if err = p.AbortPreparation(t.Context(), l); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = p.Prepare(t.Context(), l, []byte("workspace-continuity")); err == nil {
+			if _, err = p.Prepare(t.Context(), l, freshWorkspace(t)); err == nil {
 				t.Fatal("cancelled preparation reopened")
 			}
 			if f.next != created {
@@ -329,7 +331,7 @@ func TestPartialInitialCancellationRejectsReplacementOrUnavailableEngine(t *test
 		}
 		return original(ctx, input, max, args)
 	}
-	if _, err := p.Prepare(t.Context(), l, []byte("workspace-continuity")); err == nil {
+	if _, err := p.Prepare(t.Context(), l, freshWorkspace(t)); err == nil {
 		t.Fatal("expected failed preparation")
 	}
 	r, err := p.load(l)
@@ -406,7 +408,7 @@ func TestCoordinatorRecoversExactDockerActivationAfterLostReply(t *testing.T) {
 	}
 	move := pending.Operations[len(pending.Operations)-1]
 	want := *move.Incarnation
-	if !f.containers[want.ResourceUID].State.Running || f.next != 3 {
+	if !f.containers[want.ResourceUID].State.Running || f.next != 4 {
 		t.Fatal("native activation did not occur on the original incarnation")
 	}
 	if err = c.Close(); err != nil {
@@ -429,13 +431,13 @@ func TestCoordinatorRecoversExactDockerActivationAfterLostReply(t *testing.T) {
 	if _, err = c.Recover(ctx, launch.ExecutionID); err == nil {
 		t.Fatal("recovery bypassed fresh authority admission")
 	}
-	if f.next != 3 {
+	if f.next != 4 {
 		t.Fatal("failed recovery created a replacement")
 	}
 	a.activateErr = nil
 	recovered, err := c.Recover(ctx, launch.ExecutionID)
 	if err != nil || recovered.Active == nil || recovered.Active.Incarnation != want ||
-		recovered.Phase != session.PhaseActive || recovered.PendingOperation != "" || f.next != 3 {
+		recovered.Phase != session.PhaseActive || recovered.PendingOperation != "" || f.next != 4 {
 		t.Fatalf("same-incarnation recovery: record=%+v error=%v", recovered, err)
 	}
 	if recovered.Active.Launch.AllocationID != move.Launch.AllocationID {

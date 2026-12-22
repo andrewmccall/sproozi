@@ -66,6 +66,16 @@ CLI path until an explicit native reconfiguration mechanism is proved. Claude's
 approved instruction digest is retained in trusted launch intent and the same
 instructions are supplied fresh on every visit, independently of transcript bytes.
 
+Corrected 2026-12-20: whether a conversation is saved or restored no longer
+depends on the instructions it holds. A conversation that someone starts in the
+ChatGPT app holds the app's instructions, and the comparison refused it at every
+end: a stop waited for ever, and any other end lost the conversation. The
+comparison was never a security boundary, because the agent can write the file
+that it read. It only showed that Codex would go on with the approved text.
+Codex 0.178 has a mechanism that makes that certain, so the launch uses it
+instead ([ADR 0098](0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)).
+The digests in Sproozi's own records are compared as before.
+
 Native history can contain developer-role records and remembered permissions.
 It remains sensitive, agent-writable data. Resume does not semantically downgrade
 those records to user text. Runtime containment and the destination's live gateway
@@ -102,6 +112,7 @@ symlinks. Ignored paths outside the selection do not become checkpoint contents.
 - Rewriting native instructions in the rollout might appear to fix the override,
   but edits an opaque internal format and can change conversation semantics.
   Reject incompatible instruction templates until native support is proved.
+  (Since 2026-12-20 the launch supplies them through Codex's own requirements.)
 
 ## Accepted costs and limits
 
@@ -124,9 +135,9 @@ remain move-coordinator and runtime obligations.
 
 Implementation: [native Codex state](../../internal/harness/codex_state.go),
 [native Claude state](../../internal/harness/claude_state.go),
-[aggregate checkpoints](../../internal/checkpoint/artifact.go),
+[aggregate checkpoints](../../internal/checkpoint/archive.go),
 [workspace capture](../../internal/workspace/workspace.go) and
-[workspace restore](../../internal/workspace/restore.go). Pair restoration uses
+[workspace restore](../../internal/workspace/publish.go). Pair restoration uses
 private staging and publishes neither component after a failed restore. Native
 adapter tests cover identity/version/path, supported records and incomplete state.
 `make verify-native-session` exercises actual

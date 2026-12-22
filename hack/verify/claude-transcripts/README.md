@@ -42,7 +42,8 @@ session ID.
 
 The client runs in its interactive terminal with the arguments, plugins,
 settings and preferences that `cmd/native-session` gives a managed session: the
-`Bash,Skill` tools, `--strict-mcp-config`, the sproozi plugin with the
+`Bash,Skill` tools (a managed session has more since ADR 0102; the capture keeps
+these two), `--strict-mcp-config`, the sproozi plugin with the
 `sproozi-access` skill that `internal/harness` renders, a profile plugin with
 one fixture skill, every setting source disabled, the `--settings` file that
 `internal/harness` renders (the lifecycle hooks and the accepted

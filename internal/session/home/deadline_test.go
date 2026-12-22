@@ -24,7 +24,7 @@ func TestSessionKeepsItsChoiceOfDeadline(t *testing.T) {
 	t.Parallel()
 	s, _, _, repo := testService(t)
 	id := uuid.NewString()
-	started, err := s.StartWithMaxDuration(t.Context(), id, uuid.NewString(), repo, "", nil, nil, "", "none")
+	started, err := s.StartWithMaxDuration(t.Context(), id, uuid.NewString(), repo, "", nil, nil, "", "none", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestSessionKeepsItsChoiceOfDeadline(t *testing.T) {
 	if _, err = s.Stop(t.Context(), id, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
-	resumed, err = s.ResumeWithMaxDuration(t.Context(), id, uuid.NewString(), nil, "2h")
+	resumed, err = s.ResumeWithMaxDuration(t.Context(), id, uuid.NewString(), nil, "2h", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,5 +97,20 @@ func TestConfigMaxDurationIsOptional(t *testing.T) {
 	}
 	if d, err := defaultDuration(""); err != nil || d != 0 {
 		t.Fatalf("omitted maxDuration = %v, %v", d, err)
+	}
+}
+
+func TestConfigPermissions(t *testing.T) {
+	t.Parallel()
+	for value, allowed := range map[string]int{"": 1, `,"permissions":{}`: 1, `,"permissions":{"account":"allow"}`: 1,
+		`,"permissions":{"account":"deny"}`: 0} {
+		if c, err := readTestConfig(t, value); err != nil || len(c.Permissions.Allowed()) != allowed {
+			t.Errorf("%q: %v, %v", value, c.Permissions, err)
+		}
+	}
+	for value, want := range map[string]string{`{"account":"no"}`: "permissions.account", `{"files":"deny"}`: `"files"`} {
+		if _, err := readTestConfig(t, `,"permissions":`+value); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", value, err)
+		}
 	}
 }

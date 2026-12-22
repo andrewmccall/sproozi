@@ -47,7 +47,7 @@ func TestClientWaitsCoverTheExecutorsBounds(t *testing.T) {
 	}
 	// A first visit's two graceful waits, the quit and kill waits after
 	// them, and the supervisor's wait for its reply to be read.
-	handoff := 2*harness.NativeQuiesceWait + harness.NativeCheckWait + 30*time.Second + 3*time.Second + 10*time.Second
+	handoff := 2*harness.NativeQuiesceWait + 30*time.Second + 3*time.Second + 10*time.Second
 	if stopHandoffBound < handoff {
 		t.Fatalf("stop handoff bound %s is shorter than the supervisor's %s", stopHandoffBound, handoff)
 	}

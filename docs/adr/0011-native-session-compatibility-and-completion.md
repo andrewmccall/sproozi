@@ -64,6 +64,18 @@ and supplies the same instructions through `--append-system-prompt` on every
 visit. Provider observations in the native fixture establish that those fresh
 instructions reach resumed requests.
 
+Corrected 2026-12-20: admission no longer checks the Codex conversation's initial
+instructions, which refused a conversation started from the ChatGPT app. The
+launch supplies the approved instructions to every harness, for Codex through its
+requirements file where a conversation can lack them
+([ADR 0008](0008-selected-native-and-git-checkpoints.md)). The approved digest
+in the trusted launch stays invariant within an execution.
+
+[ADR 0102](0102-claude-code-has-its-file-tools-subagents-and-the-repositorys-instructions.md)
+(2026-12-19) replaces Bash as the only tool below: Claude Code also has its
+file and search tools and foreground subagents, and reads the repository's
+`CLAUDE.md`. Background tasks stay disabled.
+
 Claude receives fixed foreground Bash tools, an empty MCP configuration and
 fresh explicit hook settings. User/project/local settings sources are excluded.
 Fresh onboarding preferences approve only the workload's placeholder API key and
@@ -200,7 +212,7 @@ and reliable completion under the managed terminal protocol.
 
 Implementation lives in [native kind selection](../../internal/harness/native_kind.go),
 [trusted launch](../../internal/harness/native_launch.go),
-[checkpoint transfer](../../internal/checkpoint/artifact.go),
+[checkpoint transfer](../../internal/checkpoint/archive.go),
 [Claude state validation](../../internal/harness/claude_state.go),
 [native supervisor](../../cmd/native-session/main.go),
 [Claude lifecycle observation](../../cmd/native-session/claude.go) and

@@ -55,6 +55,47 @@ func TestMoveRefusedByTheDestinationStopsTheSessionWithItsWork(t *testing.T) {
 	wantStoppedAndResumable(t, s, id, local.digest, testNativeUUID)
 }
 
+// A placement that can't start a session of this release refuses before anything is
+// created or stopped: nothing is left of a run, a stopped session stays stopped, and
+// one to be moved runs on.
+func TestAStartThatIsNotAdmittedChangesNothing(t *testing.T) {
+	t.Parallel()
+	s, local, remote, repo := testService(t)
+	id := startedOn(t, s, repo, testLocal)
+	refuse := &session.StartRefused{Reason: "its image is too old"}
+	wantRefused := func(q Request, phase string) {
+		t.Helper()
+		if r := exchange(t, s, q); !r.Rejected || !strings.Contains(r.Error, refuse.Reason) {
+			t.Fatalf("%s: %+v", q.Action, r)
+		}
+		if got, err := s.Status(q.ID); err != nil || got.Phase != phase {
+			t.Fatalf("after the refused %s: %+v %v", q.Action, got, err)
+		}
+	}
+	remote.admit = refuse
+	wantRefused(Request{Action: ActionMove, ID: id, OperationID: uuid.NewString(), Destination: testRemote}, string(session.PhaseActive))
+	if local.stops != 0 {
+		t.Fatal("a move that can't start there stopped the session here")
+	}
+	if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	local.admit = refuse
+	prepares := local.prepares
+	wantRefused(Request{Action: ActionResume, ID: id, OperationID: uuid.NewString()}, string(PhaseRetained))
+	another := uuid.NewString()
+	if _, err := s.Start(t.Context(), another, uuid.NewString(), repo, "", nil, nil); err == nil || !strings.Contains(err.Error(), refuse.Reason) {
+		t.Fatalf("run: %v", err)
+	}
+	if _, err := s.Status(another); err == nil || local.prepares != prepares {
+		t.Fatalf("the refused run left a session: %v, %d prepared", err, local.prepares-prepares)
+	}
+	local.admit = nil
+	if r := exchange(t, s, Request{Action: ActionResume, ID: id, OperationID: uuid.NewString()}); r.Error != "" {
+		t.Fatalf("resume after the fix: %+v", r)
+	}
+}
+
 // A session whose move was refused is stopped with its work kept, so cancel
 // refuses it, naming resume, as for any stopped session; rm removes it.
 func TestASessionWhoseMoveWasRefusedIsKeptUntilRemoved(t *testing.T) {
@@ -95,5 +136,34 @@ func TestUnprovenRefusedMoveNamesRetryAndCancel(t *testing.T) {
 	}
 	if status, err := s.Status(id); err != nil || status.Phase != string(session.PhasePreparing) {
 		t.Fatalf("unproven refused move was recorded: %+v %v", status, err)
+	}
+}
+
+// This machine's own refusal of a resume, as for a session larger than its volume,
+// says plainly that it can't start here and why, that its work is kept, and that
+// resume continues it once that is put right; never to continue it on this machine.
+func TestAResumeThisMachineRefusesSaysWhyAndKeepsTheWork(t *testing.T) {
+	t.Parallel()
+	pulled, local, source := importedFixture(t)
+	status, err := pulled.Pull(t.Context(), source.export.ID, source.export.OperationID, testRemote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := "it needs 600.0 MiB of room once restored, more than the 512.0 MiB that local.volumeBytes gives a session"
+	local.refuse = &session.StartRefused{Reason: reason, Here: true}
+	r := exchange(t, pulled, Request{Action: ActionResume, ID: status.ID, OperationID: uuid.NewString()})
+	for _, want := range []string{"session " + status.ID + " can't start on this machine: " + reason,
+		"Its work is kept", `"sproozi resume ` + status.ID + `"`} {
+		if !r.Rejected || !strings.Contains(r.Error, want) {
+			t.Fatalf("refused resume lacks %q: %+v", want, r)
+		}
+	}
+	for _, not := range []string{"can never", "continue it on this machine"} {
+		if strings.Contains(r.Error, not) {
+			t.Fatalf("refused resume says %q: %s", not, r.Error)
+		}
+	}
+	if status, err = pulled.Status(status.ID); err != nil || status.Phase != string(PhaseRetained) {
+		t.Fatalf("refused resume: %+v %v", status.Phase, err)
 	}
 }

@@ -138,25 +138,26 @@ func TestCopilotJournalOfAnotherOrBrokenSessionRejected(t *testing.T) {
 	}
 }
 
-func TestCopilotCaptureAndFreshHomeRestore(t *testing.T) {
+func TestCopilotCapture(t *testing.T) {
 	source := copilotFixture(t, "resumed-tool.jsonl", copilotFixtureSession)
 	home := testutil.PrivateDir(t)
-	if err := RestoreCopilotState(home, source, 1<<20); err != nil {
+	name, err := CopilotEventsPath(source.ThreadID)
+	if err == nil {
+		err = testutil.WriteUnder(home, name, source.Events)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	captured, err := CaptureCopilotState(home, copilotFixtureSession, 1<<20)
 	if err != nil || !bytes.Equal(captured.Events, source.Events) {
 		t.Fatalf("capture: %v", err)
 	}
-	if err = RestoreCopilotState(home, source, 1<<20); err == nil {
-		t.Fatal("restore overwrote an existing journal")
-	}
 	if _, err = CaptureCopilotState(home, copilotErrorSession, 1<<20); err == nil {
 		t.Fatal("captured a session that isn't there")
 	}
 	running := copilotEndedFixture(t, "running-tool")
-	if err = RestoreCopilotState(testutil.PrivateDir(t), running, 1<<20); !errors.Is(err, ErrCopilotTurnIncomplete) {
-		t.Fatalf("restored a journal with a running turn: %v", err)
+	if _, err = running.FinalTurn(1 << 20); !errors.Is(err, ErrCopilotTurnIncomplete) {
+		t.Fatalf("accepted a journal with a running turn: %v", err)
 	}
 }
 
@@ -166,11 +167,7 @@ func TestCopilotStateRefusesLinkedDirectories(t *testing.T) {
 	if err := os.Symlink(elsewhere, filepath.Join(home, "session-state")); err != nil {
 		t.Fatal(err)
 	}
-	state := copilotFixture(t, "turn.jsonl", copilotFixtureSession)
-	if err := RestoreCopilotState(home, state, 1<<20); err == nil || !strings.Contains(err.Error(), "unsafe") {
-		t.Fatalf("restore through a link: %v", err)
-	}
-	if _, err := CaptureCopilotState(home, copilotFixtureSession, 1<<20); err == nil {
-		t.Fatal("capture through a link")
+	if _, err := CaptureCopilotState(home, copilotFixtureSession, 1<<20); err == nil || !strings.Contains(err.Error(), "unsafe") {
+		t.Fatalf("capture through a link: %v", err)
 	}
 }

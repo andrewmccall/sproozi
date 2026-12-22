@@ -70,6 +70,8 @@ type Executor struct {
 	Name               string             `json:"name"`
 	Harness            harness.NativeKind `json:"harness"`
 	MaxCheckpointBytes int64              `json:"maxCheckpointBytes"`
+	// Admits is what refuses a start there, when the executor was just reached.
+	Admits error `json:"-"`
 }
 
 // Discover finds the executor that sel selects, authenticates to it and asks it
@@ -120,7 +122,7 @@ func (c *cluster) discover(ctx context.Context) (Executor, error) {
 	if err != nil {
 		return Executor{}, c.describeProblem(err)
 	}
-	return Executor{Selection: c.sel, Name: d.Placement, Harness: d.Harness, MaxCheckpointBytes: d.MaxCheckpointBytes}, nil
+	return Executor{Selection: c.sel, Name: d.Placement, Harness: d.Harness, MaxCheckpointBytes: d.MaxCheckpointBytes, Admits: d.AdmitStart()}, nil
 }
 
 // connection finds the executor and its access material and returns a route

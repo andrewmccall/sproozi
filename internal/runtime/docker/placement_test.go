@@ -21,6 +21,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/andrewmccall/sproozi/internal/testutil/interrupted"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 
 	"github.com/andrewmccall/sproozi/internal/deadline"
 	"github.com/andrewmccall/sproozi/internal/harness"
@@ -28,6 +29,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/google/uuid"
 )
 
@@ -44,7 +46,9 @@ const fixtureThread = "01234567-89ab-cdef-0123-456789abcdef"
 
 type fakeContainer struct {
 	ID, Image, Name string
-	Config          struct {
+	// restored: the helper acknowledged a restore, or took one over.
+	restored bool
+	Config   struct {
 		User            string
 		Cmd, Entrypoint []string
 		Labels          map[string]string
@@ -73,14 +77,35 @@ type fakeContainer struct {
 	logs []byte
 }
 type fakeDocker struct {
+	// remote is the supervisor's answer to a remote-control operation.
+	remote *harness.RemoteStatus
+	// v032 makes the supervisor refuse what one of v0.3.2 doesn't know.
+	v032 bool
+	// olderHelper makes the checkpoint helper one from before 0.4.0.
+	olderHelper bool
+	// volumeEmptied: the volume is memory that ended with its containers, so a new
+	// helper finds nothing to take over.
+	volumeEmptied bool
+	// held and emptied model a volume as memory, as Docker's tmpfs is: one that a
+	// running container mounted is emptied once none does.
+	held, emptied map[string]bool
+	// adoptFails is how many of the next adopts fail as a passing failure would.
+	adoptFails int
+	// helperSaysRelease lets helper answer which release it is.
+	helperSaysRelease bool
+	// stalled, when set, is told of a request for remote control that the
+	// supervisor then never answers.
+	stalled chan struct{}
 	// prepareFails is what the helper's restore of a visit's input fails with.
 	prepareFails error
 	// helper, when set, answers the checkpoint helper's captures.
 	helper     func(ctx context.Context, args []string) ([]byte, error)
 	containers map[string]*fakeContainer
 	volumes    map[string]map[string]any
-	next       int
-	capture    []byte
+	// started counts each container's starts.
+	started map[string]int
+	next    int
+	capture []byte
 	// moved is the conversation the supervisor reports instead of the
 	// launch's, as after /clear.
 	moved                                    string
@@ -90,13 +115,8 @@ type fakeDocker struct {
 	now func() time.Time
 	// captureExit makes the capture helper end with that code.
 	captureExit int
-	// needs is how large a checkpoint of the visit's work is, 0 for one that
-	// any limit saves.
-	needs int64
 	// pendingQuiesce says that a turn still runs when the stop asks.
 	pendingQuiesce bool
-	// noRoom says that the session's volume is full.
-	noRoom bool
 	// cliFails makes the docker CLI itself fail the capture with code 1.
 	cliFails bool
 	// failLogs makes reading a container\'s output fail.
@@ -116,10 +136,14 @@ type fakeDocker struct {
 	quiesceStarted chan struct{}
 	completeTurn   <-chan struct{}
 	calls          []string
+	// savedSessions is the label of the agent image; empty for one before 0.4.0.
+	savedSessions string
+	// daemon is the identity of this Docker.
+	daemon string
 }
 
 func newFakeDocker() *fakeDocker {
-	return &fakeDocker{containers: map[string]*fakeContainer{}, volumes: map[string]map[string]any{}}
+	return &fakeDocker{daemon: "this-docker", savedSessions: strconv.Itoa(checkpoint.FormatVersion), containers: map[string]*fakeContainer{}, volumes: map[string]map[string]any{}}
 }
 
 // running reports a present, running container. A removed container is not
@@ -131,6 +155,7 @@ func (f *fakeDocker) running(id string) bool {
 func (f *fakeDocker) run(ctx context.Context, input []byte, _ int, args []string) ([]byte, error) {
 	f.calls = append(f.calls, strings.Join(args, " "))
 	f.endHelpers()
+	f.settleVolumes()
 	switch args[0] {
 	case volumeCommand:
 		return f.volumeCommand(args)
@@ -142,8 +167,32 @@ func (f *fakeDocker) run(ctx context.Context, input []byte, _ int, args []string
 		return f.execCommand(ctx, args, input)
 	case "run":
 		return nil, nil
+	case "info":
+		return []byte(f.daemon + "\n"), nil
+	case "image":
+		return []byte(f.savedSessions + "\n"), nil
 	}
 	return nil, errors.New("unexpected Docker command")
+}
+
+// settleVolumes empties each volume that a running container held and none holds now.
+func (f *fakeDocker) settleVolumes() {
+	if f.held == nil {
+		f.held, f.emptied = map[string]bool{}, map[string]bool{}
+	}
+	mounted := map[string]bool{}
+	for _, c := range f.containers {
+		for _, m := range c.Mounts {
+			mounted[m.Name] = mounted[m.Name] || c.State.Running
+		}
+	}
+	for name := range f.volumes {
+		if mounted[name] {
+			f.held[name] = true
+		} else if f.held[name] {
+			f.emptied[name] = true
+		}
+	}
 }
 
 // endHelpers ends each checkpoint helper whose own deadline has passed.
@@ -261,6 +310,7 @@ func (f *fakeDocker) createCommand(args []string) ([]byte, error) {
 			c.HostConfig.Tmpfs[k] = value
 		case "--mount":
 			var name, target string
+			rw := true
 			for field := range strings.SplitSeq(v, ",") {
 				if source, ok := strings.CutPrefix(field, "source="); ok {
 					name = source
@@ -268,17 +318,21 @@ func (f *fakeDocker) createCommand(args []string) ([]byte, error) {
 				if destination, ok := strings.CutPrefix(field, "target="); ok {
 					target = destination
 				}
+				rw = rw && field != "readonly"
 			}
 			c.Mounts = append(c.Mounts, struct {
 				Type, Name, Destination string
 				RW                      bool
-			}{volumeCommand, name, target, true})
+			}{volumeCommand, name, target, rw})
 		}
 	}
 	f.containers[c.ID] = c
 	return []byte(c.ID), nil
 }
 func (f *fakeDocker) containerCommand(args []string) ([]byte, error) {
+	if args[1] == "ls" && !strings.HasPrefix(args[5], "name=") {
+		return []byte(strings.Join(f.matching(args[5]), "\n")), nil
+	}
 	if args[1] == "ls" {
 		filter := strings.TrimSuffix(strings.TrimPrefix(args[5], "name=^/"), "$")
 		for _, c := range f.containers {
@@ -301,6 +355,10 @@ func (f *fakeDocker) containerCommand(args []string) ([]byte, error) {
 		}
 		return c.logs, nil
 	case "start":
+		if f.started == nil {
+			f.started = map[string]int{}
+		}
+		f.started[c.ID]++
 		c.State.Running = true
 		c.State.Status = "running"
 		c.State.Pid = f.next + 10
@@ -331,6 +389,24 @@ func (f *fakeDocker) containerCommand(args []string) ([]byte, error) {
 	return nil, errors.New("unexpected fixture operation")
 }
 
+// matching are the containers with an ID, a label, or a volume mounted.
+func (f *fakeDocker) matching(filter string) []string {
+	var ids []string
+	label, value, _ := strings.Cut(strings.TrimPrefix(filter, "label="), "=")
+	for id, c := range f.containers {
+		mounted := slices.ContainsFunc(c.Mounts, func(m struct {
+			Type, Name, Destination string
+			RW                      bool
+		}) bool {
+			return "volume="+m.Name == filter
+		})
+		if mounted || filter == "id="+id || c.Config.Labels[label] == value && value != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // finish ends the helper container c, as the helper does on finish, and
 // reports what the exec does.
 func (f *fakeDocker) finish(c *fakeContainer) error {
@@ -343,64 +419,105 @@ func (f *fakeDocker) finish(c *fakeContainer) error {
 	return nil
 }
 
-// fit is the helper's answer for work that needs f.needs bytes under the limits
-// in args.
-func (f *fakeDocker) fit(args []string) checkpoint.Fit {
-	limit := func(flag string) int64 {
-		at := slices.Index(args, flag)
-		if at < 0 {
-			return 0
+// quiesce ends container c as the supervisor's graceful stop does.
+func (f *fakeDocker) quiesce(ctx context.Context, c *fakeContainer, op string) ([]byte, error) {
+	if f.pendingQuiesce {
+		return json.Marshal(harness.NativeReply{Op: harness.NativeQuiesce, State: c.nativeState, ThreadID: fixtureThread,
+			Waiting: "the native turn to complete"})
+	}
+	if f.turnless {
+		c.State.Running, c.State.Status, c.State.Pid = false, exitedStatus, 0
+		return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, "turnless": true})
+	}
+	if f.quiesceStarted != nil {
+		close(f.quiesceStarted)
+		select {
+		case <-f.completeTurn:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		n, _ := strconv.ParseInt(args[at+1], 10, 64)
-		return n
 	}
-	switch {
-	case f.noRoom:
-		return checkpoint.FitNoRoom
-	case f.needs <= limit("--max-bytes"):
-		return checkpoint.FitSaves
-	case f.needs <= limit("--most-bytes"):
-		return checkpoint.FitOverLimit
+	if f.quiesceAcknowledgesOnly {
+		return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: cmp.Or(f.moved, fixtureThread)})
 	}
-	return checkpoint.FitTooLarge
+	c.State.Running = false
+	c.State.Status = exitedStatus
+	c.State.Pid = 0
+	if f.lostQuiesceAck {
+		return nil, errors.New("lost quiesce acknowledgement")
+	}
+	return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: cmp.Or(f.moved, fixtureThread)})
 }
 
 // helperCommand answers a checkpoint helper's command.
 func (f *fakeDocker) helperCommand(ctx context.Context, c *fakeContainer, args []string, input []byte) ([]byte, error) {
-	capture := strings.HasPrefix(args[0], "capture-")
-	if capture && args[0] != captureFilesCommand && f.fit(args) != checkpoint.FitSaves {
-		return nil, exitCoded(checkpoint.ExitStateRefused)
-	}
-	if capture && f.helper != nil {
-		return f.helper(ctx, args)
-	}
 	switch args[0] {
-	case prepareCommand, "prepare-workspace":
+	case checkpoint.PrepareCommand:
 		if f.prepareFails != nil {
 			return nil, f.prepareFails
 		}
-		return json.Marshal(map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256(input)), "bytes": len(input)})
-	case "check-stopped":
-		return json.Marshal(f.fit(args))
-	case "capture-stopped", "capture-interrupted":
-		if f.failCapture {
+		meta, err := checkpoint.Inspect(input, 1<<20)
+		if err != nil {
+			return nil, err
+		}
+		c.restored = true
+		return json.Marshal(checkpoint.Acknowledgement{Harness: harness.NativeKind(args[2]), ThreadID: meta.ThreadID,
+			SHA256: fmt.Sprintf("%x", sha256.Sum256(input))})
+	case checkpoint.VersionCommand:
+		// A helper that the test answers for says itself whether it is an earlier one.
+		if f.helper != nil && f.helperSaysRelease {
+			if _, err := f.helper(ctx, args); errors.As(err, new(unknownCommand)) {
+				return nil, err
+			}
+		}
+		if f.olderHelper {
+			return nil, unknownCommand{}
+		}
+		return []byte(strconv.Itoa(checkpoint.FormatVersion) + "\n"), nil
+	case checkpoint.CheckCommand:
+		if f.dialog == "" {
+			return json.Marshal(workspace.Omissions{})
+		}
+		return json.Marshal(workspace.Omissions{Count: 1, Listed: []workspace.Omission{{Path: ".git", Reason: "an unfinished merge"}}})
+	case checkpoint.AdoptCommand:
+		if f.adoptFails > 0 {
+			f.adoptFails--
+			return nil, exitCoded(1)
+		}
+		if f.volumeEmptied || slices.ContainsFunc(c.Mounts, func(m struct {
+			Type, Name, Destination string
+			RW                      bool
+		}) bool {
+			return f.emptied[m.Name]
+		}) {
+			return nil, exitCoded(checkpoint.ExitNothingToTakeOver)
+		}
+		c.restored = true
+		return nil, nil
+	case checkpoint.CaptureCommand, olderCapture:
+		// A helper saves only a restore that it acknowledged itself, or took over.
+		if !c.restored {
+			return nil, exitCoded(checkpoint.ExitCaptureFailed)
+		}
+		switch {
+		case f.helper != nil:
+			return f.helper(ctx, args)
+		case f.failCapture:
 			return nil, errors.New("capture failed")
-		}
-		if f.cliFails {
+		case f.cliFails:
 			return nil, cliFailure{}
-		}
-		if f.captureExit != 0 {
+		case f.captureExit != 0:
 			return nil, exitCoded(f.captureExit)
 		}
 		return f.capture, nil
-	case captureFilesCommand:
-		// This fake has no files; helper answers with real ones.
-		return nil, exitCoded(checkpoint.ExitStateRefused)
 	case "finish":
 		return nil, f.finish(c)
 	}
 	return nil, errors.New("unexpected helper command")
 }
+
+// olderCapture is how a helper before 0.4.0 saved a visit.
+const olderCapture = "capture-stopped"
 
 func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byte) ([]byte, error) {
 	c := f.containers[args[2]]
@@ -416,6 +533,9 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 	}
 	switch op {
 	case "configure":
+		if f.v032 && bytes.Contains(input, []byte(`"remoteName"`)) {
+			return nil, errors.New(`docker fixed operation failed: exit status 1: json: unknown field "remoteName"`)
+		}
 		if c.configured != nil && !strings.EqualFold(string(c.configured), string(input)) {
 			return nil, errors.New("configuration changed")
 		}
@@ -430,6 +550,16 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 			f.failActivationAck = false
 			return nil, errors.New("activation acknowledgement lost")
 		}
+	case string(harness.NativeRemoteOn), string(harness.NativeRemoteOff):
+		if f.v032 {
+			return nil, errors.New("docker fixed operation failed: exit status 1: unknown native session operation")
+		}
+		if f.stalled != nil {
+			f.stalled <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return json.Marshal(harness.NativeReply{Op: harness.NativeOp(op), State: c.nativeState, Remote: f.remote})
 	case "gate":
 		c.nativeState = harness.NativeStopping
 	case "status":
@@ -439,32 +569,7 @@ func (f *fakeDocker) execCommand(ctx context.Context, args []string, input []byt
 		return json.Marshal(map[string]any{"op": op, stateField: c.nativeState, threadField: cmp.Or(f.moved, fixtureThread),
 			"waiting": f.dialog})
 	case string(harness.NativeQuiesce):
-		if f.pendingQuiesce {
-			return json.Marshal(harness.NativeReply{Op: harness.NativeQuiesce, State: c.nativeState, ThreadID: fixtureThread,
-				Waiting: "the native turn to complete"})
-		}
-		if f.turnless {
-			c.State.Running, c.State.Status, c.State.Pid = false, exitedStatus, 0
-			return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, "turnless": true})
-		}
-		if f.quiesceStarted != nil {
-			close(f.quiesceStarted)
-			select {
-			case <-f.completeTurn:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		if f.quiesceAcknowledgesOnly {
-			return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: cmp.Or(f.moved, fixtureThread)})
-		}
-		c.State.Running = false
-		c.State.Status = exitedStatus
-		c.State.Pid = 0
-		if f.lostQuiesceAck {
-			return nil, errors.New("lost quiesce acknowledgement")
-		}
-		return json.Marshal(map[string]any{"op": op, stateField: harness.NativeStopped, threadField: cmp.Or(f.moved, fixtureThread)})
+		return f.quiesce(ctx, c, op)
 	}
 	var launch harness.NativeLaunch
 	if err := json.Unmarshal(c.configured, &launch); err != nil {
@@ -479,6 +584,7 @@ type fakeAuthority struct {
 	sealFail               bool
 	init, activate, seals  int
 	activateErr, revokeErr error
+	remote                 bool
 }
 
 func (a *fakeAuthority) InitializeAllocation(context.Context, session.Launch, session.Incarnation) (NativeAccess, error) {
@@ -514,9 +620,17 @@ func (a *fakeAuthority) BindNative(_ context.Context, l session.Launch, _ sessio
 	a.bound = true
 	return nil
 }
+func (a *fakeAuthority) SetRemote(_ context.Context, _ session.Launch, _ session.Incarnation, on bool) error {
+	if on && !a.active {
+		return errors.New("remote control of an inactive visit")
+	}
+	a.remote = on
+	return nil
+}
 func (a *fakeAuthority) Seal(_ context.Context, _ session.Launch, i session.Incarnation) (map[string]budget.TrustedUsage, error) {
 	a.seals++
-	if a.engine.containers[i.ResourceUID].State.Running {
+	// A container that is gone runs nothing.
+	if c := a.engine.containers[i.ResourceUID]; c != nil && c.State.Running {
 		return nil, errors.New("sealed before actual stop")
 	}
 	if a.sealFail {
@@ -552,6 +666,13 @@ func fixtureArtifact(t *testing.T) []byte {
 
 func buildFixtureArtifact(t *testing.T, thread string) []byte {
 	t.Helper()
+	return paddedArtifact(t, thread, 0, 1<<20)
+}
+
+// paddedArtifact is buildFixtureArtifact's session with a working file of padding
+// bytes beside it, saved with room.
+func paddedArtifact(t *testing.T, thread string, padding int, room int64) []byte {
+	t.Helper()
 	root := testutil.PrivateDir(t)
 	repo := filepath.Join(root, "repository")
 	if err := testutil.Mkdir(repo, 0700); err != nil {
@@ -571,32 +692,71 @@ func buildFixtureArtifact(t *testing.T, thread string) []byte {
 		t.Fatal(err)
 	}
 	git("add", "fact.txt")
-	git("commit", "-m", "fixture")
+	git("-c", "maintenance.auto=false", "commit", "-m", "fixture")
 	home := filepath.Join(root, "codex")
 	dir := filepath.Join(home, "sessions", "2026", "10", "11")
 	if err := testutil.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	meta, _ := json.Marshal(map[string]any{typeField: "session_meta", "payload": map[string]any{"id": thread, "cli_version": "0.161.0", "cwd": repo}})
-	dev, _ := json.Marshal(map[string]any{typeField: "response_item", "payload": map[string]any{typeField: "message", "role": "developer", "content": []map[string]string{{typeField: "input_text", "text": fixtureInstructions}}}})
+	// Begun from an app, so without the approved instructions.
+	dev, _ := json.Marshal(map[string]any{typeField: "response_item", "payload": map[string]any{typeField: "message", "role": "developer", "content": []map[string]string{{typeField: "input_text", "text": "An app's own instructions."}}}})
 	journal := string(meta) + "\n" + string(dev) + `\n`
-	journal = strings.TrimSuffix(journal, `\n`) + "\n" + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-one"}}` + "\n" + `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-one"}}` + "\n"
+	journal = strings.TrimSuffix(journal, `\n`) + "\n" + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-one"}}` + "\n"
+	journal += `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-one"}}` + "\n"
 	if err := testutil.WriteFile(filepath.Join(dir, "rollout-2026-10-11T12-00-00-"+thread+".jsonl"), []byte(journal), 0600); err != nil {
 		t.Fatal(err)
 	}
-	data, _, err := checkpoint.CaptureStopped(context.Background(), harness.NativeCodex, home, repo, thread, nil, 1<<20)
+	// Zeros, which pack to almost nothing: the save is large only once restored.
+	if padding > 0 {
+		if err := testutil.WriteFile(filepath.Join(repo, "padding"), make([]byte, padding), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, _, err := savedsession.Capture(context.Background(), harness.NativeCodex, home, repo, thread, nil, room)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return data
 }
+
+// freshWorkspace is what a first visit starts from.
+// Its restore and capture run Git dozens of times, so it too is built once per test
+// binary.
+func freshWorkspace(t *testing.T) []byte {
+	t.Helper()
+	builtWorkspace.once.Do(func() {
+		repo, err := savedsession.Restore(t.Context(), fixtureArtifact(t), filepath.Join(testutil.PrivateDir(t), "session"), 1<<20)
+		if err == nil {
+			builtWorkspace.data, err = checkpoint.CaptureLocal(t.Context(), repo, nil, 1<<20, 1<<20)
+		}
+		builtWorkspace.built = err == nil
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	if !builtWorkspace.built {
+		t.Fatal("the fresh workspace failed to build in another test")
+	}
+	return bytes.Clone(builtWorkspace.data)
+}
+
+var builtWorkspace struct {
+	once  sync.Once
+	built bool
+	data  []byte
+}
+
+// fixtureLaunch is a visit whose deadline is an hour away: tests set the placement's
+// clock from it, but a helper's tries are timed by the real one, which a slow run must
+// not see run out.
 func fixtureLaunch(t *testing.T, data []byte) session.Launch {
 	t.Helper()
-	meta, err := checkpoint.Inspect(data, 1<<20)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return session.Launch{Harness: harness.NativeCodex, ExecutionID: uuid.NewString(), OperationID: uuid.NewString(), AllocationID: uuid.NewString(), Epoch: 1, Placement: localVolumeDriver, ThreadID: fixtureThread, InstructionDigest: fixtureConfig().InstructionDigest, Deadline: time.Now().UTC().Add(time.Minute), Allowances: map[string]session.Allowance{modelFixtureCapability: {Units: session.Limit{Bounded: true, Value: 100}, CostMicros: session.Limit{Bounded: true, Value: 1000}}}, CheckpointDigest: meta.SHA256}
+	return session.Launch{Harness: harness.NativeCodex, ExecutionID: uuid.NewString(), OperationID: uuid.NewString(), AllocationID: uuid.NewString(), Epoch: 1, Placement: localVolumeDriver, ThreadID: fixtureThread, InstructionDigest: fixtureConfig().InstructionDigest, Deadline: time.Now().UTC().Add(time.Hour), Allowances: map[string]session.Allowance{modelFixtureCapability: {Units: session.Limit{Bounded: true, Value: 100}, CostMicros: session.Limit{Bounded: true, Value: 1000}}}, CheckpointDigest: meta.SHA256}
 }
 func openFixture(t *testing.T, dir string, f *fakeDocker, a *fakeAuthority) *Placement {
 	t.Helper()
@@ -643,7 +803,7 @@ func TestIgnoredSelectionBindsDockerVisitAndFixedCapture(t *testing.T) {
 	}
 	capture := ""
 	for _, call := range f.calls {
-		if strings.Contains(call, "/usr/local/bin/checkpoint capture-interrupted ") {
+		if strings.Contains(call, "/usr/local/bin/checkpoint capture ") {
 			capture = call
 		}
 	}
@@ -705,7 +865,7 @@ func TestPlacementDurablePrepareActivateStop(t *testing.T) {
 		t.Fatal("preparation activated gateway")
 	}
 	again, err := p.Prepare(context.Background(), l, data)
-	if err != nil || again != inc || f.next != 3 {
+	if err != nil || again != inc || f.next != 4 {
 		t.Fatalf("prepare replay: %+v %v", again, err)
 	}
 	changed := l
@@ -724,7 +884,7 @@ func TestPlacementDurablePrepareActivateStop(t *testing.T) {
 	if err = p.Activate(context.Background(), l, inc); err != nil {
 		t.Fatal(err)
 	}
-	if f.next != 3 || !a.active {
+	if f.next != 4 || !a.active {
 		t.Fatal("activation replay created replacement")
 	}
 	stopped, err := p.Stop(context.Background(), l, inc)
@@ -879,7 +1039,7 @@ func TestInitialNativeGateRejectionCanAbortWithoutActivationOrCheckpoint(t *test
 	f.rejectNativeActivation, f.failCapture = true, true
 	a := &fakeAuthority{engine: f}
 	p := openFixture(t, testutil.PrivateDir(t), f, a)
-	inc, err := p.Prepare(t.Context(), l, []byte("workspace-continuity"))
+	inc, err := p.Prepare(t.Context(), l, freshWorkspace(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -918,7 +1078,7 @@ func TestFirstLocalSessionBindsGeneratedNativeUUID(t *testing.T) {
 	f.capture = data
 	a := &fakeAuthority{engine: f}
 	p := openFixture(t, testutil.PrivateDir(t), f, a)
-	inc, err := p.Prepare(context.Background(), l, []byte("workspace-continuity"))
+	inc, err := p.Prepare(context.Background(), l, freshWorkspace(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1007,6 +1167,9 @@ func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
 		if waiting, err := p.OpenDialog(t.Context(), l, inc); err != nil || waiting != want {
 			t.Fatalf("open dialog: %q %v, want %q", waiting, err, want)
 		}
+		if omitted, err := p.LeavesOut(t.Context(), l, inc); err != nil || (omitted != nil) != (want != "") {
+			t.Fatalf("leaves out %+v, %v", omitted, err)
+		}
 	}
 	asks("")
 	f.dialog = "an open dialog to be closed"
@@ -1020,8 +1183,8 @@ func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
 }
 
 // A first visit whose supervisor reports it turnless stops promptly: usage is
-// sealed without a bound thread and only its files are captured. This fake's
-// files can't be, so the visit says that they are lost.
+// sealed without a bound thread and only its files are captured. These can't
+// be, so the visit says that they are lost.
 func TestTurnlessFirstVisitStopsWithoutThreadOrCheckpoint(t *testing.T) {
 	t.Parallel()
 	data := fixtureArtifact(t)
@@ -1029,10 +1192,10 @@ func TestTurnlessFirstVisitStopsWithoutThreadOrCheckpoint(t *testing.T) {
 	l.ThreadID, l.CheckpointDigest = "", ""
 	l.HarnessArgs = []string{"--search"}
 	f := newFakeDocker()
-	f.turnless, f.failCapture = true, true
+	f.turnless, f.captureExit = true, checkpoint.ExitStateRefused
 	a := &fakeAuthority{engine: f}
 	p := openFixture(t, testutil.PrivateDir(t), f, a)
-	inc, err := p.Prepare(t.Context(), l, []byte("workspace-continuity"))
+	inc, err := p.Prepare(t.Context(), l, freshWorkspace(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1060,7 +1223,7 @@ func TestTurnlessFirstVisitStopsWithoutThreadOrCheckpoint(t *testing.T) {
 		t.Fatalf("turnless stop says %+v of the files it could not save", stopped.Exit)
 	}
 	for _, call := range f.calls {
-		if strings.Contains(call, " capture-") && !strings.Contains(call, " "+captureFilesCommand) {
+		if strings.Contains(call, "/checkpoint capture ") && strings.Contains(call, "--thread") {
 			t.Fatalf("turnless stop captured a conversation: %s", call)
 		}
 	}
@@ -1141,7 +1304,7 @@ func TestPreparedNativeLaunchCarriesTaskAndIndependentRolloutLimit(t *testing.T)
 	launch := fixtureLaunch(t, data)
 	launch.ThreadID, launch.CheckpointDigest = "", ""
 	launch.Task = "Inspect the workspace and report the result."
-	if _, err := p.Prepare(context.Background(), launch, []byte("workspace-continuity")); err != nil {
+	if _, err := p.Prepare(context.Background(), launch, freshWorkspace(t)); err != nil {
 		t.Fatal(err)
 	}
 	var configured harness.NativeLaunch

@@ -52,6 +52,19 @@ type NativeLaunch struct {
 	// supervisor restores the file into the native home before launch and,
 	// when the directory is writable, saves it after the harness exits.
 	SignInDirectory string `json:"signInDirectory,omitempty"`
+	// RemoteName, when set, launches the harness so that remote control can
+	// be switched on while it runs, and is the session's name in the
+	// vendor's list (RemoteName, ADR 0098). Only an interactive launch of a
+	// harness that signs in itself has one.
+	RemoteName string `json:"remoteName,omitempty"`
+}
+
+// OfferRemote sets the launch's RemoteName where remote control is possible,
+// and leaves it empty otherwise.
+func (c *NativeLaunch) OfferRemote(name string) {
+	if UnofferedRemote(c.Harness, c.SignInDirectory != "", c.Task, name) == "" {
+		c.RemoteName = name
+	}
 }
 
 // NativeUserInstructionsFile is the native user-level instruction file name
@@ -188,6 +201,18 @@ func installNativeTrust(data []byte) error {
 	return errors.Join(err, f.Close())
 }
 
+// validTask reports that the launch has no task, or one its harness takes.
+func (c NativeLaunch) validTask() bool {
+	return c.Task == "" || utf8.RuneCountInString(c.Task) <= agentcontract.MaxTaskRunes &&
+		!strings.ContainsRune(c.Task, 0) && strings.TrimSpace(c.Task) != "" && c.Harness.TakesTask()
+}
+
+// validRemote reports that the launch has no remote control, or may have it.
+func (c NativeLaunch) validRemote() bool {
+	return c.RemoteName == "" || ValidRemoteName(c.RemoteName) &&
+		UnofferedRemote(c.Harness, c.SignInDirectory != "", c.Task, c.RemoteName) == ""
+}
+
 // Validate checks the trusted launch at the native process boundary.
 func (c NativeLaunch) Validate(now time.Time) error {
 	if err := c.Harness.Validate(); err != nil {
@@ -201,9 +226,11 @@ func (c NativeLaunch) Validate(now time.Time) error {
 	if c.SignInDirectory != "" && c.SignInDirectory != api.SignInDirectory {
 		return errors.New("native sign-in must come from the controller's sign-in directory")
 	}
-	if utf8.RuneCountInString(c.Task) > agentcontract.MaxTaskRunes || strings.ContainsRune(c.Task, 0) ||
-		c.Task != "" && (strings.TrimSpace(c.Task) == "" || !c.Harness.TakesTask()) {
+	if !c.validTask() {
 		return fmt.Errorf("native task requires bounded nonempty %s input", TaskKindList())
+	}
+	if !c.validRemote() {
+		return errors.New("remote control requires an interactive launch of a harness that signs in itself")
 	}
 	if c.Task != "" && c.ThreadID != "" {
 		// A task is a session's first launch, which starts a new

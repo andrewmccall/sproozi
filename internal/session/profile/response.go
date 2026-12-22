@@ -1,14 +1,36 @@
 package profile
 
 import (
-	"cmp"
 	"errors"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/session"
 )
 
+// validRemote reports that r carries a remote control status exactly when
+// action asks for one, and that it is valid for the harness.
+func validRemote(action string, input request, r response) bool {
+	if action != ActionRemoteOn && action != ActionRemoteOff {
+		return r.Remote == nil
+	}
+	return r.Remote != nil && r.Remote.Validate(input.Launch.Harness) == nil
+}
+
+// validSuccess reports that r has no field that only a refusal, or another action's
+// answer, carries.
+func validSuccess(action string, r response) bool {
+	return r.Version == protocolVersion && r.Error == "" && r.Reason == "" && r.Executor == nil &&
+		(r.Waiting == "" || action == actionDialog) && (!r.Exited || action == actionExited)
+}
+
 func validateResponse(action string, input request, r response, max int64) error {
-	if r.Version != protocolVersion || r.Error != "" || r.Waiting != "" && action != actionDialog || r.Reason != "" || r.Executor != nil || r.Exited && action != actionExited {
+	if !validRemote(action, input, r) {
+		return errors.New("profile: invalid remote control response")
+	}
+	if r.LeavesOut != nil && (action != actionLeavesOut || !r.LeavesOut.Valid()) {
+		return errors.New("profile: invalid leaves-out response")
+	}
+	if !validSuccess(action, r) {
 		return errors.New("profile: invalid success response")
 	}
 	switch action {
@@ -16,8 +38,8 @@ func validateResponse(action string, input request, r response, max int64) error
 		if r.Incarnation == nil || !incarnationValid(*r.Incarnation) || r.Stopped != nil || r.Observation != nil || len(r.Checkpoint) > 0 {
 			return errors.New("profile: invalid prepared response")
 		}
-	case actionActivate, actionAbortPreparation, actionExited, actionDialog:
-		// Only an exited or dialog answer may carry its one field, checked above.
+	case actionActivate, actionAbortPreparation, actionExited, actionDialog, actionLeavesOut, ActionRemoteOn, ActionRemoteOff:
+		// The fields exited, dialog and remote control answers carry are checked above.
 		if r.Incarnation != nil || r.Stopped != nil || r.Observation != nil || len(r.Checkpoint) > 0 {
 			return errors.New("profile: invalid " + action + " response")
 		}
@@ -76,12 +98,15 @@ func validateStopped(l session.Launch, i session.Incarnation, s *session.Stopped
 	if !sameLaunch(l, s.Launch) || s.Incarnation != i {
 		return errors.New("profile: stopped intent mismatch")
 	}
+	if int64(len(data)) > max {
+		return errors.New("profile: checkpoint larger than its limit")
+	}
 	if len(data) > 0 {
 		// The visit may have ended in another conversation than it started.
-		kept := l
-		kept.ThreadID = cmp.Or(s.ThreadID, l.ThreadID)
-		if err := validateCheckpoint(data, kept, s.CheckpointDigest, max); err != nil {
-			return err
+		meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
+		if err != nil || meta.Harness != l.Harness || meta.SHA256 != s.CheckpointDigest ||
+			s.ThreadID != "" && meta.ThreadID != s.ThreadID {
+			return errors.New("profile: checkpoint identity/digest mismatch")
 		}
 	} else if s.CheckpointDigest != "" && !validDigest(s.CheckpointDigest) {
 		return errors.New("profile: invalid checkpoint digest")

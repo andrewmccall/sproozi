@@ -54,10 +54,11 @@ others:
 | `mcp_servers`, `mcp_servers.sproozi.*` | Codex native options | Administrator `nativeSession.options` |
 | `sproozi-access` | Skill | Reserved for the user and project skills planned in M2 |
 
-Repository files cannot replace the integration. Managed Claude Code sessions
-load no `CLAUDE.md` at all. Codex sends repository `AGENTS.md` after the Sproozi
-instructions, so a hostile repository can contradict them but cannot remove
-them.
+Repository files cannot replace the integration. Every managed harness sends the
+repository's instruction file, `CLAUDE.md` for Claude Code and `AGENTS.md` for
+Codex, after the Sproozi instructions, so a hostile repository can contradict
+them but cannot remove them. What else each harness loads from a repository is in
+[Repository configuration](harnesses.md#repository-configuration).
 
 ## diagnose
 

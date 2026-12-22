@@ -103,11 +103,15 @@ func TestAbortRemovesVisitResourcesAndReplaysRetainedResult(t *testing.T) {
 	}
 }
 
+// Without proof that this is the Docker that ran it, a container that is gone may still
+// run elsewhere (TestAVisitWhoseContainersWereRemoved has the proof).
 func TestMissingContainerWithoutRemovalRecordIsNotStopped(t *testing.T) {
 	t.Parallel()
 	t.Run("active", func(t *testing.T) {
 		p, f, a, l, i := activeFixture(t, testutil.PrivateDir(t))
 		delete(f.containers, i.ResourceUID)
+		clear(f.volumes)
+		f.daemon = "another-docker"
 		if o, err := p.Inspect(t.Context(), l); err == nil || o.State == session.PlacementStopped {
 			t.Fatalf("missing writer inspected as stopped: %+v %v", o, err)
 		}
@@ -131,6 +135,8 @@ func TestMissingContainerWithoutRemovalRecordIsNotStopped(t *testing.T) {
 			t.Fatal("containers removed before usage was sealed")
 		}
 		delete(f.containers, i.ResourceUID)
+		clear(f.volumes)
+		f.daemon = "another-docker"
 		a.sealFail = false
 		if _, err = p.Abort(t.Context(), l, i); err == nil {
 			t.Fatal("externally removed writer accepted as stopped")
@@ -152,7 +158,7 @@ func TestRemovalConvergesAfterEngineFailure(t *testing.T) {
 			t.Fatalf("removal failure changed the durable stop: %v", err)
 		}
 		r, err := p.load(l)
-		if err != nil || !r.Removing || r.Removed || len(f.containers) != 3 {
+		if err != nil || !r.Removing || r.Removed || len(f.containers) != 4 {
 			t.Fatalf("removal intent was not recorded first: %+v %v", r, err)
 		}
 		// A restart between recording and removal keeps the stop answerable.
@@ -184,7 +190,7 @@ func TestRemovalConvergesAfterEngineFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f.containers[i.ResourceUID] != nil || len(f.containers) != 2 {
+		if f.containers[i.ResourceUID] != nil || len(f.containers) != 3 {
 			t.Fatal("expected only the agent to be removed")
 		}
 		p.engine.execute = original
@@ -211,7 +217,7 @@ func TestCancelledPreparationRemovesCreatedResources(t *testing.T) {
 	}
 	l := fixtureLaunch(t, fixtureArtifact(t))
 	l.ThreadID, l.CheckpointDigest = "", ""
-	if _, err := p.Prepare(t.Context(), l, []byte("workspace-continuity")); err == nil {
+	if _, err := p.Prepare(t.Context(), l, freshWorkspace(t)); err == nil {
 		t.Fatal("expected failed preparation")
 	}
 	if err := p.AbortPreparation(t.Context(), l); err != nil {
@@ -222,7 +228,7 @@ func TestCancelledPreparationRemovesCreatedResources(t *testing.T) {
 	if err := p.AbortPreparation(t.Context(), l); err != nil || len(f.calls) != calls {
 		t.Fatalf("cancellation replay after removal: %v", err)
 	}
-	if _, err := p.Prepare(t.Context(), l, []byte("workspace-continuity")); err == nil {
+	if _, err := p.Prepare(t.Context(), l, freshWorkspace(t)); err == nil {
 		t.Fatal("cancelled preparation reopened")
 	}
 }
@@ -355,7 +361,7 @@ func TestCancelledPreparationRemovesVolumeMissingFromRecord(t *testing.T) {
 	}
 	l := fixtureLaunch(t, fixtureArtifact(t))
 	l.ThreadID, l.CheckpointDigest = "", ""
-	if _, err := p.Prepare(t.Context(), l, []byte("workspace-continuity")); err == nil {
+	if _, err := p.Prepare(t.Context(), l, freshWorkspace(t)); err == nil {
 		t.Fatal("expected failed preparation")
 	}
 	r, err := p.load(l)

@@ -1,8 +1,6 @@
 package work
 
 import (
-	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 
@@ -16,7 +14,7 @@ import (
 // launch and receipt name the native thread to resume. The placement reports a
 // first visit's genuine thread separately because its launch never changes.
 func exportedStop(s session.Stopped) session.Stopped {
-	thread := cmp.Or(s.ThreadID, s.Launch.ThreadID)
+	thread := s.ThreadID
 	s.Launch.ThreadID, s.ThreadID = thread, ""
 	if s.Receipt != nil {
 		receipt := *s.Receipt
@@ -43,7 +41,11 @@ func ValidateExport(e Export, max int64) error {
 	if string(a) != string(b) {
 		return &profile.Rejection{Code: profile.CodeUnavailable}
 	}
-	meta, err := checkpoint.Inspect(e.Checkpoint, max)
+	// max bounds the saved file; what it holds is checked against a volume where it is restored.
+	if int64(len(e.Checkpoint)) > max {
+		return &profile.Rejection{Code: profile.CodeUnsupported}
+	}
+	meta, err := checkpoint.Inspect(e.Checkpoint, checkpoint.MaxRoom)
 	if err != nil {
 		return &profile.Rejection{Code: profile.CodeUnsupported}
 	}
@@ -57,14 +59,12 @@ func ValidateExport(e Export, max int64) error {
 		return &profile.Rejection{Code: profile.CodeUnsupported}
 	}
 	if e.CheckpointInfo != nil {
-		a, _ := json.Marshal(e.CheckpointInfo)
-		b, _ := json.Marshal(meta)
-		if !bytes.Equal(a, b) {
+		// An executor before 0.4.0 doesn't say how much it holds unpacked.
+		info := *e.CheckpointInfo
+		info.Unpacked = meta.Unpacked
+		if !info.Equal(meta) {
 			return &profile.Rejection{Code: profile.CodeUnsupported}
 		}
-	}
-	if checkpoint.ValidateContinuity(e.Checkpoint, e.Harness, s.Launch.InstructionDigest, max) != nil {
-		return &profile.Rejection{Code: profile.CodeUnsupported}
 	}
 	return nil
 }
@@ -139,7 +139,7 @@ func (o *Owner) export(ctx context.Context, id, operation, digest string, claim 
 	if err != nil {
 		return Export{}, err
 	}
-	info, err := checkpoint.Inspect(data, o.config.MaxCheckpointBytes)
+	info, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		return Export{}, err
 	}

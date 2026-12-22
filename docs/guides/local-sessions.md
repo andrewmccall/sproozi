@@ -139,6 +139,9 @@ in a real terminal, F2 shows the warning.
 [Sproozi integration](../reference/sproozi-integration.md) explains how the
 agent can ask why a request was refused.
 
+To follow and prompt a session from your phone or a browser, see
+[remote control](remote-control.md).
+
 ## Copy a session's work into your repository
 
 The agent works on its own copy, and the gateway lets it push nowhere unless
@@ -289,7 +292,8 @@ outside Sproozi:
   back into the terminal.
 - **Codex:** choose to sign in with ChatGPT using a device code, open the page
   it shows and enter the code. The browser sign-in that returns to
-  `localhost` can't reach the container.
+  `localhost` can't reach the container. If the device code is refused, turn it
+  on in ChatGPT under **Settings**, **Security**.
 - **Copilot:** type `/login` and choose **Sign in with a device code**. The
   browser flow returns to `127.0.0.1` inside the container, which your host
   browser cannot reach. If you selected it, cancel and choose device code.
@@ -297,7 +301,9 @@ outside Sproozi:
 The agent keeps its sign-in in a [login store](../../GLOSSARY.md#login-store),
 a Docker volume named after your installation, the agent and the login. Every
 session of that login shares it: a sign-in or refresh in one session reaches
-the others within about two seconds, and a sign-out within about four.
+the others within about two seconds, and a sign-out within about four. So
+signing out in one session signs all of them out: the agent asks the provider to
+end the sign-in, as it does on your machine.
 Sproozi never copies a sign-in from
 your own machine.
 The gateway forwards the sign-in to the provider, still counts every model
@@ -382,7 +388,7 @@ has the details.
 | `Not logged in · Please run /login` in Claude Code | Type `/login` in the session; see [The agent's own sign-in](#the-agents-own-sign-in). |
 | `the harness sent no provider credential; sign the harness in to its model provider` | The agent has no sign-in yet. Sign in inside the session. |
 | `workspace: the repository has no commits` | Make a first commit, then `sproozi run` again. |
-| `workspace: byte limit exceeded` | The repository's history is larger than one checkpoint. The message gives the size and how to raise `local.maxCheckpointBytes`, up to 64 MiB. |
+| `workspace: byte limit exceeded` or `the workspace packs to more than ...` | The repository is bounded as a save is: what it holds by `local.volumeBytes`, its packed file by `local.maxCheckpointBytes`. The message names whichever it passed and how to raise it, or, at its highest value, what to leave out. |
 | `the Sproozi service is not running, so this machine's sessions can't be listed` | Run `sproozi service start`, or any session command. |
 | `doctor` shows `restart pending` | You added an agent or key while sessions ran. Stop them, then `sproozi service stop` and `sproozi service start`. |
 | `setup at … is incomplete` | `init` stopped part-way, for example with no terminal to ask for the key. Run `sproozi init` again. |

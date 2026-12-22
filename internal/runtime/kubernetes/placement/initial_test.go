@@ -18,7 +18,8 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
-	"github.com/andrewmccall/sproozi/internal/workspace"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -29,24 +30,20 @@ const (
 	fixtureRemote      = "remote"
 )
 
-// initialWorkspaces holds the workspace of each checkpoint, by the digest of the
-// workspace in it: many visits start from the same one, so it is made once.
+// initialWorkspaces holds the workspace of each checkpoint, by its digest: many
+// visits start from the same one, so it is made once.
 var initialWorkspaces sync.Map
 
 func initialWorkspace(t *testing.T, data []byte) []byte {
 	t.Helper()
-	held, _, err := checkpoint.Workspace(data, fixtureMax)
-	if err != nil {
-		t.Fatal(err)
-	}
 	build := sync.OnceValues(func() ([]byte, error) {
-		pair := filepath.Join(testutil.PrivateDir(t), "pair")
-		if _, err := checkpoint.Restore(t.Context(), data, pair, fixtureMax); err != nil {
+		repo, err := savedsession.Restore(t.Context(), data, filepath.Join(testutil.PrivateDir(t), "session"), fixtureMax)
+		if err != nil {
 			return nil, err
 		}
-		return workspace.Capture(t.Context(), filepath.Join(pair, "workspace"), nil, fixtureMax)
+		return checkpoint.CaptureLocal(t.Context(), repo, nil, fixtureMax, fixtureMax)
 	})
-	found, _ := initialWorkspaces.LoadOrStore(sha256.Sum256(held), build)
+	found, _ := initialWorkspaces.LoadOrStore(sha256.Sum256(data), build)
 	artifact, err := found.(func() ([]byte, error))()
 	if err != nil {
 		t.Fatal(err)
@@ -190,6 +187,18 @@ func freshLaunch(t *testing.T, e *protocolExecutor, l session.Launch, checkpoint
 	return l
 }
 
+// savesNoChat makes the helper save a visit of kind in which no chat began.
+func (e *protocolExecutor) savesNoChat(t *testing.T, kind harness.NativeKind) {
+	t.Helper()
+	repo, err := savedsession.Restore(t.Context(), e.initial, filepath.Join(testutil.PrivateDir(t), "session"), fixtureMax)
+	if err == nil {
+		e.data, e.meta, err = savedsession.Capture(t.Context(), kind, testutil.PrivateDir(t), repo, "", nil, fixtureMax)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Prepare of a fresh launch registers the workspace, replays the same
 // incarnation without a second Run, and refuses a different workspace for
 // the same launch.
@@ -219,7 +228,46 @@ func validIncarnation(i session.Incarnation) bool {
 	return idValid(i.ExecutionID) && i.ResourceUID != ""
 }
 
-func TestTurnlessFirstVisitStopsWithoutCheckpoint(t *testing.T) {
+// Two visits that nobody prompts: the second starts from the first one's saved session,
+// which has no conversation, and stops as the first did.
+func TestAResumedVisitWithoutAPromptStops(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []harness.NativeKind{harness.NativeCodex, harness.NativeClaude} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			p, _, e, l, data := setupKind(t, kind)
+			l = freshLaunch(t, e, l, data, "")
+			l.Epoch = 1
+			c, err := session.Open(filepath.Join(testutil.PrivateDir(t), "sessions"), map[string]session.Placement{l.Placement: p}, fixtureMax)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			_, err = c.Create(l, e.initial, "")
+			if err == nil {
+				_, err = c.Recover(t.Context(), l.ExecutionID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.turnless = true
+			e.savesNoChat(t, kind)
+			if _, err = c.Finalize(t.Context(), l.ExecutionID, uuid.NewString()); err != nil {
+				t.Fatal(err)
+			}
+			e.state = harness.NativePrepared
+			if _, err = c.Move(t.Context(), l.ExecutionID, uuid.NewString(), l.Placement); err != nil {
+				t.Fatal(err)
+			}
+			if r, err := c.Finalize(t.Context(), l.ExecutionID, uuid.NewString()); err != nil {
+				t.Errorf("the second stop: %s, %v", r.Phase, err)
+			}
+		})
+	}
+}
+
+// Its files are saved without a conversation.
+func TestTurnlessFirstVisitStopsWithoutConversation(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []harness.NativeKind{harness.NativeCodex, harness.NativeClaude} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -234,6 +282,7 @@ func TestTurnlessFirstVisitStopsWithoutCheckpoint(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.turnless = true
+			e.savesNoChat(t, kind)
 			stopped, err := p.Stop(t.Context(), l, i)
 			if err != nil {
 				t.Fatal(err)
@@ -242,10 +291,10 @@ func TestTurnlessFirstVisitStopsWithoutCheckpoint(t *testing.T) {
 				t.Fatalf("turnless stop has no sealed receipt: %+v", stopped)
 			}
 			usage, ok := stopped.Receipt.Usage[string(api.CapabilityModelInference)]
-			if !stopped.ActualStopped || !ok || stopped.ThreadID != "" || stopped.Checkpoint != nil || stopped.CheckpointDigest != "" || stopped.Incarnation != i {
+			if !stopped.ActualStopped || !ok || stopped.ThreadID != "" || stopped.CheckpointDigest != e.meta.SHA256 || stopped.Incarnation != i {
 				t.Fatalf("turnless stop: %+v", stopped)
 			}
-			if usage.Units != 0 || e.captureArgs != nil || e.finishes != 1 {
+			if usage.Units != 0 || slices.Contains(e.captureArgs, "--thread") || e.finishes != 1 {
 				t.Fatalf("turnless stop usage %+v, capture %v, finishes %d", usage, e.captureArgs, e.finishes)
 			}
 			var pod corev1.Pod

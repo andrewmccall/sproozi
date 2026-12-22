@@ -35,16 +35,24 @@ type placementRecord struct {
 	// Thread is the native thread the visit's own stop or exit reported,
 	// when Launch.ThreadID doesn't name it: a first visit's, or the one the
 	// person moved to with a command such as /clear.
-	Thread                string      `json:"thread,omitempty"`
-	InputDigest           string      `json:"inputDigest"`
-	Execution             string      `json:"execution"`
-	Phase                 dockerPhase `json:"phase"`
-	Volume                *Volume     `json:"volume,omitempty"`
+	Thread      string      `json:"thread,omitempty"`
+	InputDigest string      `json:"inputDigest"`
+	Execution   string      `json:"execution"`
+	Phase       dockerPhase `json:"phase"`
+	// Daemon is the identity of the Docker that runs the visit, from before its
+	// first container. Records before 0.4.0 have none.
+	Daemon                string  `json:"daemon,omitempty"`
+	Volume                *Volume `json:"volume,omitempty"`
 	Agent, Helper, Anchor *Instance
-	ActualStopped         bool `json:"actualStopped"`
-	NativeQuiet           bool `json:"nativeQuiet,omitempty"`
-	// Turnless records that the supervisor stopped a first visit with no
-	// native conversation to keep; its stop captures no checkpoint.
+	// Holder holds the volume while the agent is stopped and the helper saves.
+	Holder *Instance `json:"holder,omitempty"`
+	// Adopting records a helper that replaced one which ended and has not yet taken
+	// over the restore: every stop names it again until it has.
+	Adopting      bool `json:"adopting,omitempty"`
+	ActualStopped bool `json:"actualStopped"`
+	NativeQuiet   bool `json:"nativeQuiet,omitempty"`
+	// Turnless records that the supervisor stopped a visit with no
+	// native conversation to keep.
 	Turnless bool `json:"turnless,omitempty"`
 	// Exited records a harness that exited on its own before the stop.
 	Exited *session.Exit `json:"exited,omitempty"`
@@ -55,13 +63,14 @@ type placementRecord struct {
 	Kept             session.Kept     `json:"kept,omitempty"`
 	Receipt          *session.Receipt `json:"receipt,omitempty"`
 	CheckpointDigest string           `json:"checkpointDigest,omitempty"`
-	// FilesDigest names the workspace a first visit with no conversation to
-	// keep left.
-	FilesDigest string `json:"filesDigest,omitempty"`
 	// Removing is saved after the placement confirmed every recorded container
 	// stopped and before it removes any of them. From then on an absent
 	// container is one this placement removed, not missing writer evidence.
 	Removing bool `json:"removing,omitempty"`
+	// FilesDigest is what builds after v0.3.2 and before 0.4.0 wrote for a first visit
+	// with no chat to keep: the out-*.workspace file it left. It is read so that such a
+	// record stays usable, and its file is kept while the record is.
+	FilesDigest string `json:"filesDigest,omitempty"`
 	// Removed records that the containers and workspace volume are gone.
 	Removed bool `json:"removed,omitempty"`
 }
@@ -445,13 +454,13 @@ func (p *Placement) room(size int64) error {
 		}
 	}
 	if total > p.config.RetainedBytes {
-		return &session.StartRefused{Reason: fmt.Sprintf("the sessions kept on this machine would take %.1f MiB, but "+
+		return &session.StartRefused{Here: true, Reason: fmt.Sprintf("the sessions kept on this machine would take %.1f MiB, but "+
 			"local.retainedBytes is %.1f MiB; remove sessions you no longer need with \"sproozi rm\", or raise it in "+
 			"config.json, then run sproozi service stop --leave-running and sproozi service start",
 			float64(total)/(1<<20), float64(p.config.RetainedBytes)/(1<<20))}
 	}
 	if records > 1000 {
-		return &session.StartRefused{Reason: "this machine keeps as many visits as it can; remove sessions you no " +
+		return &session.StartRefused{Here: true, Reason: "this machine keeps as many visits as it can; remove sessions you no " +
 			"longer need with \"sproozi rm\""}
 	}
 	return nil

@@ -10,11 +10,12 @@ import (
 	posixpath "path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 const (
-	claudeUser      = "user"
+	claudeUser      = personRole
 	claudeAssistant = "assistant"
 	claudeSystem    = "system"
 	claudeText      = "text"
@@ -31,12 +32,19 @@ var claudeMCPTool = regexp.MustCompile(`^mcp__[A-Za-z0-9-]{1,63}__[A-Za-z0-9_-]{
 // ClaudeBash is Claude Code's foreground shell tool.
 const ClaudeBash = "Bash"
 
+const claudeEdit = "Edit"
+
+// ClaudeTools are the built-in tools of a managed Claude Code session: the
+// ones that work in the workspace and end within the turn that called them.
+// Claude Code offers Glob and Grep only to a launch that names them.
+var ClaudeTools = []string{ClaudeBash, ClaudeSkill, "Read", claudeEdit, "Write", "NotebookEdit", "Glob", "Grep", "Agent"}
+
 // ClaudeSupportedTool reports a tool a managed session offers Claude Code,
-// whose calls its lifecycle hooks pair: foreground Bash, Skill, or a tool of a
-// configured MCP server such as the sproozi control connection's
-// mcp__sproozi__diagnose. The transcript's rules don't depend on it.
+// whose calls its lifecycle hooks pair: one of ClaudeTools, also when a
+// subagent calls it, or a tool of a configured MCP server such as the sproozi
+// control connection's mcp__sproozi__diagnose. The transcript's rules don't depend on it.
 func ClaudeSupportedTool(name string) bool {
-	return name == ClaudeBash || name == ClaudeSkill || claudeMCPTool.MatchString(name)
+	return slices.Contains(ClaudeTools, name) || claudeMCPTool.MatchString(name)
 }
 
 // ClaudeSkill is Claude Code's tool for loading a skill. Managed sessions load
@@ -86,7 +94,7 @@ func captureClaudeState(home, workspace, threadID string, unended UnendedTurn, m
 	if err != nil || maxBytes <= 0 {
 		return ClaudeState{}, errors.New("invalid Claude checkpoint selection")
 	}
-	if err = stateDirectories(home, filepath.Dir(path), false, claudeUnsafeDirectory); err != nil {
+	if err = stateDirectories(home, filepath.Dir(path), claudeUnsafeDirectory); err != nil {
 		return ClaudeState{}, err
 	}
 	name := filepath.Join(home, filepath.FromSlash(path))
@@ -100,7 +108,7 @@ func captureClaudeState(home, workspace, threadID string, unended UnendedTurn, m
 	if info.Size() > maxBytes {
 		return ClaudeState{}, refusedState(ErrStateTooLarge)
 	}
-	file, err := os.Open(name)
+	file, err := openOwn(name)
 	if err != nil {
 		return ClaudeState{}, stateFileError(err)
 	}
@@ -112,8 +120,8 @@ func captureClaudeState(home, workspace, threadID string, unended UnendedTurn, m
 	state := ClaudeState{ThreadID: threadID, Workspace: workspace, Path: path, Transcript: stoppedJournal(data)}
 	// Claude Code doesn't record every end, so a turn that only looks
 	// unfinished is marked when a deadline stopped it but never refused.
-	if rows, err := scanClaudeRows(state, maxBytes); err == nil && rows.unfinished() && unended.accepts(rows.last) {
-		state.InterruptedTurn = rows.last
+	if turn := state.Unended(maxBytes); unended.accepts(turn) {
+		state.InterruptedTurn = turn
 	}
 	if _, _, err = EndedClaudeTurn(state, maxBytes); err != nil {
 		return ClaudeState{}, refusedState(err)
@@ -131,14 +139,19 @@ func captureClaude(home, workspace, threadID string, unended UnendedTurn, maxByt
 // ended.
 func (s ClaudeState) Interrupted() string { return s.InterruptedTurn }
 
+// Unended is the last message row when nothing shows that its turn ended.
+func (s ClaudeState) Unended(maxBytes int64) string {
+	if rows, err := scanClaudeRows(s, maxBytes); err == nil && rows.unfinished() {
+		return rows.last
+	}
+	return ""
+}
+
 // Kind is NativeClaude.
 func (s ClaudeState) Kind() NativeKind { return NativeClaude }
 
 // Thread is the harness conversation ID (`threadId`).
 func (s ClaudeState) Thread() string { return s.ThreadID }
-
-// Size is the transcript's length.
-func (s ClaudeState) Size() int { return len(s.Transcript) }
 
 // FinalTurn is EndedClaudeTurn's row, whether or not its turn completed:
 // Claude Code resumes both. Claude Code writes no row for every end, so only
@@ -148,37 +161,12 @@ func (s ClaudeState) FinalTurn(maxBytes int64) (string, error) {
 	return row, err
 }
 
-// Restore is RestoreClaudeState, at the destination workspace's project
-// path.
-func (s ClaudeState) Restore(home, workspace string, maxBytes int64) error {
-	return RestoreClaudeState(home, workspace, s, maxBytes)
-}
-
 // FinalText is ClaudeFinalText.
 func (s ClaudeState) FinalText(maxBytes int64) (string, error) { return ClaudeFinalText(s, maxBytes) }
 
-// ValidateContinuity finds no evidence to compare: Claude Code's transcript
-// is no proof of approved instructions, so the trusted launch supplies them
-// fresh and holds them invariant (ADR 0011). checkpoint.ValidateContinuity
-// checks the digest's form.
-func (s ClaudeState) ValidateContinuity(string, int64) error { return nil }
-
-// RestoreClaudeState publishes the same transcript bytes at the destination's
-// exact native project path. Configuration and approved instructions are supplied
-// independently by the destination. Existing transcripts are never overwritten.
-func RestoreClaudeState(home, workspace string, state ClaudeState, maxBytes int64) error {
-	if _, _, err := EndedClaudeTurn(state, maxBytes); err != nil {
-		return err
-	}
-	path, err := ClaudeProjectPath(workspace, state.ThreadID)
-	if err != nil {
-		return err
-	}
-	if err = stateDirectories(home, filepath.Dir(path), true, claudeUnsafeDirectory); err != nil {
-		return err
-	}
-	return writeStateFile(filepath.Join(home, filepath.FromSlash(path)), state.Transcript)
-}
+// ValidateContinuity has nothing more to check: the trusted launch supplies
+// the approved instructions fresh (ADR 0011).
+func (s ClaudeState) ValidateContinuity(int64) error { return nil }
 
 // claudeUnsafeDirectory refuses a link or non-directory on the transcript's
 // path.
@@ -343,8 +331,11 @@ func readClaudeRows(state ClaudeState, maxBytes int64) (*claudeRows, error) {
 func scanClaudeRows(state ClaudeState, maxBytes int64) (*claudeRows, error) {
 	path, err := ClaudeProjectPath(state.Workspace, state.ThreadID)
 	if err != nil || path != state.Path || maxBytes <= 0 || len(state.Transcript) == 0 ||
-		int64(len(state.Transcript)) > maxBytes || !bytes.HasSuffix(state.Transcript, []byte{'\n'}) {
+		int64(len(state.Transcript)) > maxBytes {
 		return nil, errors.New("invalid or oversized Claude checkpoint")
+	}
+	if cutRow(state.Transcript) {
+		return nil, ErrRowCut
 	}
 	rows := &claudeRows{pending: map[string]bool{}}
 	for line := range bytes.SplitSeq(state.Transcript, []byte{'\n'}) {
@@ -377,7 +368,12 @@ func claudeBlocks(row journalRow) []claudeBlock {
 func (c *claudeRows) accept(line []byte, id string) error {
 	var row journalRow
 	if err := json.Unmarshal(line, &row); err != nil {
-		return refusedState(errors.New("malformed Claude transcript"))
+		if json.Valid(line) {
+			return refusedState(errors.New("malformed Claude transcript"))
+		}
+		// Claude Code skips a row that is no JSON, as when it wrote one after a row that a
+		// failed write cut short.
+		return nil
 	}
 	// A subagent's messages are not the conversation's.
 	if row.flag("isSidechain") {

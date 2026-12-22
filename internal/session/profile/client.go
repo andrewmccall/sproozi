@@ -22,6 +22,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 // fixedOrigin accepts an HTTPS scheme, host and optional port, and nothing else.
@@ -146,8 +147,8 @@ func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (se
 		return session.Incarnation{}, &session.StartRefused{Reason: fmt.Sprintf("the session holds %.1f MiB, but the cluster "+
 			"executor accepts at most %.1f MiB (its maxCheckpointBytes)", float64(size)/(1<<20), float64(c.maxCheckpoint)/(1<<20))}
 	}
-	if err := validateCheckpoint(data, l, l.CheckpointDigest, c.maxCheckpoint); err != nil {
-		return session.Incarnation{}, err
+	if meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom); err != nil || !l.StartsFrom(meta) {
+		return session.Incarnation{}, errors.New("profile: checkpoint identity/digest mismatch")
 	}
 	input := request{Launch: l, Checkpoint: data}
 	if l.ProfileDigest != "" {
@@ -169,6 +170,7 @@ func (c *Client) Prepare(ctx context.Context, l session.Launch, data []byte) (se
 	}
 	return *r.Incarnation, nil
 }
+
 func (c *Client) Activate(ctx context.Context, l session.Launch, i session.Incarnation) error {
 	_, err := c.call(ctx, actionActivate, request{Launch: l, Incarnation: &i})
 	return err
@@ -236,6 +238,22 @@ func (c *Client) Exited(ctx context.Context, l session.Launch, i session.Incarna
 	return r.Exited, nil
 }
 
+// Remote switches an active visit's remote control on or off.
+func (c *Client) Remote(ctx context.Context, l session.Launch, i session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	r, err := c.call(ctx, RemoteAction(on), request{Launch: l, Incarnation: &i})
+	if actionUnsupported(err) {
+		// An executor before 0.4.0 has no remote control to switch on or off.
+		if on {
+			return harness.RemoteUnoffered(harness.RemoteReasonNotOffered), nil
+		}
+		return harness.RemoteStatus{State: harness.RemoteOff}, nil
+	}
+	if err != nil {
+		return harness.RemoteStatus{}, err
+	}
+	return *r.Remote, nil
+}
+
 // OpenDialog reports what only the person could end and a stop of the visit
 // would wait for. An executor older than the action, or one whose placement
 // can't tell, reports nothing, and its stop waits as it always did.
@@ -245,6 +263,16 @@ func (c *Client) OpenDialog(ctx context.Context, l session.Launch, i session.Inc
 		return "", nil
 	}
 	return r.Waiting, err
+}
+
+// LeavesOut reports what a save of the visit would leave out of its workspace. An
+// executor that can't tell reports nothing.
+func (c *Client) LeavesOut(ctx context.Context, l session.Launch, i session.Incarnation) (*workspace.Omissions, error) {
+	r, err := c.call(ctx, actionLeavesOut, request{Launch: l, Incarnation: &i})
+	if actionUnsupported(err) {
+		return nil, nil
+	}
+	return r.LeavesOut, err
 }
 
 // preparationAbortUnsupported reports an executor that does not know the
@@ -384,6 +412,7 @@ func (c *Client) Describe(ctx context.Context) (Description, error) {
 	}
 	req.Header.Set(headerAuthorization, bearerPrefix+c.token)
 	req.Header.Set(headerContentType, jsonMedia)
+	req.Header.Set(knownFieldsHeader, strings.Join(laterFields, ","))
 	r, err := c.http.Do(req)
 	if err != nil {
 		return Description{}, &RemoteError{Code: CodeUnavailable, Transport: err}
@@ -404,7 +433,7 @@ func (c *Client) Describe(ctx context.Context) (Description, error) {
 		return Description{}, &RemoteError{Code: output.Error, Status: r.StatusCode}
 	}
 	d := output.Executor
-	if output.Error != "" || d == nil || output.Incarnation != nil || output.Observation != nil || output.Stopped != nil || len(output.Checkpoint) > 0 || output.Exited ||
+	if output.Error != "" || d == nil || output.Incarnation != nil || output.Observation != nil || output.Stopped != nil || len(output.Checkpoint) > 0 || output.Exited || output.Remote != nil ||
 		!validName(d.Placement) || d.Harness.Validate() != nil {
 		return Description{}, errors.New("profile: invalid description")
 	}
@@ -415,7 +444,7 @@ func (c *Client) Describe(ctx context.Context) (Description, error) {
 }
 
 func errorResponse(r response, status int) bool {
-	if r.Executor != nil || r.Incarnation != nil || r.Observation != nil || r.Stopped != nil || len(r.Checkpoint) > 0 || r.Exited {
+	if r.Executor != nil || r.Incarnation != nil || r.Observation != nil || r.Stopped != nil || len(r.Checkpoint) > 0 || r.Exited || r.Remote != nil {
 		return false
 	}
 	if (r.Error == CodeTurnPending) != (r.Waiting != "") || r.Waiting != "" && harness.NativeWaiting(r.Waiting) != r.Waiting {
@@ -441,17 +470,10 @@ func errorResponse(r response, status int) bool {
 	return false
 }
 
-func validateCheckpoint(data []byte, l session.Launch, digest string, max int64) error {
-	meta, err := checkpoint.Inspect(data, max)
-	if err != nil || meta.Harness != l.Harness || meta.ThreadID != l.ThreadID || meta.SHA256 != digest {
-		return errors.New("profile: checkpoint identity/digest mismatch")
-	}
-	return nil
-}
-
 var (
 	_ session.Placement          = (*Client)(nil)
 	_ session.PreparationAborter = (*Client)(nil)
 	_ session.ExitObserver       = (*Client)(nil)
 	_ session.DialogObserver     = (*Client)(nil)
+	_ session.OmissionObserver   = (*Client)(nil)
 )

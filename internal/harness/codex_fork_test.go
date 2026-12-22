@@ -2,7 +2,6 @@ package harness
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -72,7 +71,7 @@ func TestCodexForkIsKeptWithWhatItContinues(t *testing.T) {
 		if !slices.Equal(got, bases) {
 			t.Fatalf("%s continues %v, want %v", thread, got, bases)
 		}
-		if err = ValidateCodexContinuity(state, fmt.Sprintf("%x", sha256.Sum256([]byte(codexApproved))), 1<<20); err != nil {
+		if err = ValidateCodexContinuity(state, 1<<20); err != nil {
 			t.Fatalf("%s: %v", thread, err)
 		}
 		if turn, completed, err := EndedCodexTurn(state, 1<<20); err != nil || !completed || turn != "turn-fork" {
@@ -82,21 +81,30 @@ func TestCodexForkIsKeptWithWhatItContinues(t *testing.T) {
 			t.Fatalf("%s answered %q, %v", thread, text, err)
 		}
 		next := testutil.PrivateDir(t)
-		if err = RestoreCodexState(next, state, 1<<20); err != nil {
+		if err = writeCodexState(next, state); err != nil {
 			t.Fatal(err)
 		}
 		again, err := CaptureCodexState(next, thread, 1<<20)
 		if err != nil || !bytes.Equal(again.Rollout, state.Rollout) || len(again.Bases) != len(state.Bases) {
 			t.Fatalf("restored %s: %+v, %v", thread, again, err)
 		}
-		if _, err = CaptureCodexState(home, thread, int64(state.Size())-1); err == nil {
+		if _, err = CaptureCodexState(home, thread, int64(state.size())-1); err == nil {
 			t.Fatalf("%s exceeds the limit with its bases", thread)
 		}
 	}
 }
 
-// Restoring a fork installs each base under the same rules as the conversation
-// itself, and only a base its rollout continues.
+// writeCodexState puts a conversation and its bases into a native home.
+func writeCodexState(home string, state CodexState) error {
+	err := testutil.WriteUnder(home, state.Path, state.Rollout)
+	for _, base := range state.Bases {
+		err = errors.Join(err, testutil.WriteUnder(home, base.Path, base.Rollout))
+	}
+	return err
+}
+
+// A fork's bases follow the same rules as the conversation itself, and must be the
+// ones that its rollout continues.
 func TestCodexForkRefusesAnotherBase(t *testing.T) {
 	good, err := CaptureCodexState(codexForkedHome(t), codexForkTwice, 1<<20)
 	if err != nil {
@@ -121,14 +129,11 @@ func TestCodexForkRefusesAnotherBase(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			state, home := good, testutil.PrivateDir(t)
+			state := good
 			state.Bases = slices.Clone(good.Bases)
 			change(&state)
-			if err := RestoreCodexState(home, state, 1<<20); err == nil {
-				t.Fatal("restored")
-			}
-			if files, err := os.ReadDir(home); err != nil || len(files) != 0 {
-				t.Fatalf("a refused restore wrote %v, %v", files, err)
+			if _, err := state.FinalTurn(1 << 20); err == nil {
+				t.Fatal("accepted")
 			}
 		})
 	}
@@ -177,7 +182,7 @@ func TestCodexRowsThatDoNotBearOnATurn(t *testing.T) {
 			if text, err := with.FinalText(1 << 20); err != nil || text != want {
 				t.Fatalf("%s at %d: answer %q, %v", row, at, text, err)
 			}
-			if err := ValidateCodexContinuity(with, fmt.Sprintf("%x", sha256.Sum256([]byte(codexApproved))), 1<<20); err != nil {
+			if err := ValidateCodexContinuity(with, 1<<20); err != nil {
 				t.Fatalf("%s at %d: %v", row, at, err)
 			}
 		}
@@ -249,9 +254,9 @@ func TestCodexLastTurn(t *testing.T) {
 	} {
 		home := testutil.PrivateDir(t)
 		writeRollout(t, home, codexForkPath(codexForkThread), codexForkOf(codexForkThread, nativeThread, 1, tc.rows))
-		_, running, _, err := CodexLastTurn(home, CodexRollout{Path: codexForkPath(codexForkThread)}, 1<<20)
-		if err != nil || running != tc.running {
-			t.Errorf("%s: %v, %v", name, running, err)
+		turn, err := CodexLastTurn(home, CodexRollout{Path: codexForkPath(codexForkThread)}, 1<<20)
+		if err != nil || turn.Running != tc.running {
+			t.Errorf("%s: %+v, %v", name, turn, err)
 		}
 	}
 }
@@ -335,7 +340,7 @@ func TestCodexConversationAfterGoingBack(t *testing.T) {
 				t.Fatalf("ends with %s, continues %v, %v", ended, continues, err)
 			}
 			next := testutil.PrivateDir(t)
-			if err = RestoreCodexState(next, state, 1<<20); err != nil {
+			if err = writeCodexState(next, state); err != nil {
 				t.Fatal(err)
 			}
 			again, err := CaptureCodexState(next, nativeThread, 1<<20)
@@ -368,11 +373,8 @@ func TestCodexRolloutNamesAreIDs(t *testing.T) {
 		state := good
 		state.Path = path
 		home := testutil.PrivateDir(t)
-		if err := RestoreCodexState(home, state, 1<<20); err == nil {
-			t.Errorf("%s: restored", name)
-		}
-		if files, err := os.ReadDir(home); err != nil || len(files) != 0 {
-			t.Errorf("%s: a refused restore wrote %v, %v", name, files, err)
+		if _, err := state.FinalTurn(1 << 20); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
 		if strings.Contains(name, "outside") || strings.Contains(name, "dots") {
 			continue
@@ -413,7 +415,7 @@ func TestCodexKeepsALongChainOfRollouts(t *testing.T) {
 	if err != nil || len(state.Bases) != 300 {
 		t.Fatalf("captured %d rollouts, %v", len(state.Bases), err)
 	}
-	if err = RestoreCodexState(next, state, size); err != nil {
+	if err = writeCodexState(next, state); err != nil {
 		t.Fatal(err)
 	}
 	if again, err := CaptureCodexState(next, nativeThread, size); err != nil || len(again.Bases) != 300 {
@@ -430,8 +432,8 @@ func TestCodexKeepsALongChainOfRollouts(t *testing.T) {
 			!errors.Is(err, ErrStateRefused) {
 			t.Fatalf("over %+v: %v", limit, err)
 		}
-		if err = RestoreCodexState(testutil.PrivateDir(t), state, limit.bytes); err == nil {
-			t.Fatalf("restored over %+v", limit)
+		if _, err = state.FinalTurn(limit.bytes); err == nil {
+			t.Fatalf("accepted over %+v", limit)
 		}
 	}
 }

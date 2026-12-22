@@ -107,13 +107,13 @@ func TestCodexStopWaitsForARunningTurn(t *testing.T) {
 		"after a completed turn": journal("") + secondTurnStarted,
 		"after an errored turn":  journal("") + secondTurnStarted + secondTurnErrored + thirdTurnStarted,
 		"after an aborted turn":  journal("") + secondTurnStarted + secondTurnAborted + thirdTurnStarted,
-		"half-written end":       journal("") + secondTurnStarted + strings.TrimSuffix(secondTurnErrored, "\n"),
 		"unknown row": journal("") + secondTurnStarted +
 			`{"type":"event_msg","payload":{"type":"turn_paused"}}` + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := codexVisit(t, rows, time.Minute)
-			if r := s.quiesce(); r.State != harness.NativeStopping || r.Waiting != "the current Codex turn to complete" {
+			want := "the current Codex turn to complete"
+			if r := s.quiesce(); r.State != harness.NativeStopping || r.Waiting != want {
 				t.Fatalf("stop during a running turn: %+v", r)
 			}
 			select {
@@ -182,7 +182,7 @@ func TestCodexTaskNeedsACompletedTurn(t *testing.T) {
 		"completed": {secondTurnComplete, true}} {
 		t.Run(name, func(t *testing.T) {
 			home := writeJournal(t, journal("")+secondTurnStarted+prompt+tc.end)
-			if _, _, err := observeTaskTurn(home, selected, digest(), 1<<20, task); (err == nil) != tc.done {
+			if _, _, err := observeTaskTurn(home, selected, 1<<20, task); (err == nil) != tc.done {
 				t.Fatalf("task completion %v, want done %v", err, tc.done)
 			}
 		})

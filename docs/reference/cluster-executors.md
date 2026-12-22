@@ -191,7 +191,7 @@ the answer to arrive
 
 | Request | The executor takes at most | The client waits |
 | --- | --- | --- |
-| Placement `stop`; owner `stop` and `recover` | 10 minutes 13 seconds: two 2-minute waits, for the conversation to name and then its turn to end, up to 30 seconds to check that it can be saved, the supervisor's 30-second wait for the agent to quit, 3 seconds after killing one that did not, and 10 seconds for its reply to be read ([native control](native-control.md)), then 5 minutes to end the container (at most 1 minute), seal usage and capture the checkpoint | 11 minutes 13 seconds |
+| Placement `stop`; owner `stop` and `recover` | 16 minutes 43 seconds: two 2-minute waits, for the chat to name and then its turn to end, the supervisor's 30-second wait for the agent to quit, 3 seconds after killing one that did not, and 10 seconds for its reply to be read ([native control](native-control.md)), then 12 minutes to end the container (at most 1 minute), seal usage and capture the checkpoint, whose tries share 10 minutes | 17 minutes 43 seconds |
 | Placement `prepare` | 2 minutes for an interactive visit's Pod to run, plus sending and restoring the checkpoint | 8 minutes |
 | Placement `abort`; owner `cancel` | The Pod's termination grace period, 30 seconds by default, and sealing usage. A wait for a deleted Pod's agent container to be seen to stop ends after 90 seconds, as on a lost node; the cancellation is then `unknown-stop`, and `recover` waits again ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)) | 2 minutes |
 | Placement `abort-preparation` | 30 seconds once no other operation on the same visit holds it ([cancelling a preparation](#cancelling-a-preparation)) | 2 minutes |
@@ -217,11 +217,11 @@ same way: the stop still finishes on the executor.
 
 On `SIGTERM` the executor stops accepting requests, gives those in flight 10
 seconds and closes their connections, attachments included. It then waits up
-to 10 minutes 13 seconds for the stops it carries on and refuses new ones,
+to 16 minutes 43 seconds for the stops it carries on and refuses new ones,
 interrupts any still running, waits up to 15 seconds for them to return, and
 exits. For a stop in flight at a rollout to finish, set the executor Pod's
-`terminationGracePeriodSeconds` above 638 seconds; the
-[examples](../../examples/portable-workflows/kubernetes/owner.yaml) set 660.
+`terminationGracePeriodSeconds` above 1028 seconds; the
+[examples](../../examples/portable-workflows/kubernetes/owner.yaml) set 1080.
 With less, the kubelet kills the executor at the grace period. That is
 safe, since nothing half-written is kept, but like an interrupted stop it
 loses the reply of an agent's stop in flight: the retry then saves a Claude Code
@@ -287,6 +287,7 @@ of a [full executor](#retention).
 | `stop` | `id`, `operationId` | The session after a graceful stop that waits for the current turn: `retained`, or `failed` when the agent exited with a failure. `stopping`, with a `problem` that says what it waits for, while it still waits; repeat the request with the same operation, or `cancel`. |
 | `resume` | `id`, `operationId`, optional `maxDuration` | The session with a new execution (`executionId`) that continues from the last checkpoint, or from the starting workspace when it stopped before any conversation. |
 | `attach` | One line `{"id":"..."}`, then terminal frames | A stream of terminal frames (below). |
+| `remote-on`, `remote-wait`, `remote-off` | `id` | `state`, and `reason`, `link` or `pairing`: where the session's [remote control](#remote-control) stands. While it is `connecting`, ask again with `remote-wait`, which never switches on what was switched off since. |
 | `remove` | `id`, optional `pullFinished` | `{"id":"..."}` once the executor keeps nothing of the session ([removing sessions](#removing-sessions)). Tasks too. |
 | `cancel`, `recover`, `info`, `list` | as for tasks | as for tasks |
 
@@ -366,6 +367,73 @@ before either. Ending an attachment never stops the session.
 
 `attach` answers `conflict` before streaming when the session is not
 `active`, and `unsupported` when the server cannot stream both ways.
+
+### Remote control
+
+An executor doesn't offer [remote
+control](session-commands.md#remote-control) unless its configuration says so:
+
+```json
+"remoteControl": true
+```
+
+Then the people who may use the executor can switch it on for an interactive
+session that they run there, with `sproozi remote ID --cluster`. Before you set
+it, read [what it
+allows](security-hardening.md#remote-control-lets-others-prompt-the-agent), and
+update these parts to 0.4.0 or later, in this order:
+
+1. The gateway and the controller, with the release's [install
+   overlay](../guides/install-kubernetes.md#upgrade). Until then sessions run as
+   before, but without remote control and the
+   [`account` permission](#permissions).
+2. The executor. Do this before the agent image: an executor before 0.4.0
+   stops a session with a helper command (`capture-stopped`) that a 0.4.0 image
+   no longer has, so every stop it makes in an updated image fails. A 0.4.0
+   executor stops a session in an older image with that image's own command,
+   and keeps only the open chat; it refuses to start or resume a session there
+   until the image is updated.
+3. The agent image, the AgentRuntime's `image` (the release's native image or
+   your own build of it). An older one refuses to start a session that could
+   have remote control.
+
+- It needs a harness that supports it and its own sign-in: an AgentRuntime with
+  [`clientConfig.signIn`](agentruntime.md#harness-sign-in), and the gateway in
+  [workload mode](../guides/model-provider-auth.md).
+- Restart the executor to apply the change. Sessions that already run keep the
+  setting they started with; stop and resume them to change it. A Codex
+  session also needs `--remote` when it starts or resumes.
+- The gateway serves the harness's remote-control requests only while the
+  session's registration says that it is on. It reads the registration on each
+  request. Taking the setting away and restarting the executor doesn't switch
+  off a session that has it on; `sproozi remote ID --cluster --off`, or a stop,
+  does.
+- The gateway's audit log has one record for each such request, with service
+  `remote-control` and the method, path and status. A pairing code isn't in
+  it.
+- A Codex session that was launched with `--remote` has a Pod host name made
+  from its repository and session ID, because Codex gives its vendor that name.
+
+### Permissions
+
+`permissions` says what a harness that uses a person's own sign-in may do with
+that account beyond the model. Each permission is `allow` or `deny`:
+
+| Permission | Omitted | What it allows |
+| --- | --- | --- |
+| `account` | `allow` | The agent can read the person's files, plan usage and account settings, as it can outside Sproozi. It doesn't cover connectors, other sessions, or anything that sends or changes something. |
+
+To limit the agent to the model, its sign-in and remote control, set:
+
+```json
+"permissions": {"account": "deny"}
+```
+
+- The executor refuses a name or a value that it doesn't know.
+- Restart the executor to apply the change. Sessions that already run keep the
+  setting they started with; stop and resume them to change it.
+- Signing out is part of the sign-in, so `deny` doesn't block it.
+- It has no effect on a harness whose key or token the gateway holds.
 
 ### Retention
 
@@ -551,6 +619,29 @@ there. An executor before 0.4.0 doesn't say how large a session is, so `pull`
 from one with a higher limit than this machine's is refused whatever the size.
 `move --local` stops a larger session with its work kept on this machine. Raise
 `local.maxCheckpointBytes`, then pull or resume it.
+
+`maxCheckpointBytes` bounds the saved file, after compression. An executor
+accepts up to 256 MiB, but one that also runs [remote
+work](../guides/retained-work-kubernetes.md) (its configuration names
+repositories or projects, with a work token) accepts at most 64 MiB, and
+refuses to start with more. What a save holds,
+unpacked, is at most the AgentRuntime's workspace `sizeLimit`, or 4 GiB when that is larger, which a restore
+fills: a stop leaves out what doesn't fit either bound and names it. A session
+that holds more than a cluster's volume can't be resumed or moved there: the
+executor refuses it with `it needs N MiB of room once restored, more than the M
+MiB of the cluster's sandbox workspace`, naming `ephemeralWorkspace.sizeLimit`, and
+it stays stopped with its save, which `sproozi resume ID` continues on this machine.
+
+A session moved to an executor before 0.4.0 runs there without remote control.
+It can have it again once it moves on.
+
+Such an executor also can't continue a Codex chat that began without the
+executor's `instructions`: one started from an app, or under instructions that
+have changed since. The move stops the session first, because only then can its
+chat be read. It is then refused and the session stays on this machine,
+stopped with its work kept: `its conversation was started from an app or under
+other instructions, and the cluster's executor is older than 0.4.0, which can't
+continue it`. Resume it there, or update the executor and move it again.
 
 ## The CLI's ServiceAccount
 

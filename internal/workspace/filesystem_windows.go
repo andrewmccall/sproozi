@@ -48,8 +48,8 @@ func inspectFilesystemPath(path string, _ os.FileInfo) (uint64, bool, error) {
 	return uint64(details.VolumeSerialNumber), details.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0, nil
 }
 
-func capturedFileMode(_ os.FileInfo, indexMode int64, tracked bool) int64 {
-	if tracked && indexMode == 0100755 {
+func capturedFileMode(_ os.FileInfo, executable bool) int64 {
+	if executable {
 		return 0755
 	}
 	return 0644
@@ -63,21 +63,4 @@ func gitPlatformEnvironment() []string {
 		}
 	}
 	return env
-}
-
-// freeBytes is the room that this account has in dir.
-func freeBytes(dir string) (int64, error) {
-	name, err := windows.UTF16PtrFromString(dir)
-	if err != nil {
-		return 0, err
-	}
-	var free uint64
-	if err = windows.GetDiskFreeSpaceEx(name, &free, nil, nil); err != nil {
-		return 0, err
-	}
-	return int64(min(free, 1<<62)), nil
-}
-
-func isFull(err error) bool {
-	return errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL)
 }

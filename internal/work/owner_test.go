@@ -20,6 +20,7 @@ import (
 
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -27,6 +28,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/privatefs/privatefstest"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/google/uuid"
 )
 
@@ -61,6 +63,8 @@ type fixturePlacement struct {
 	lostStop               bool
 	missingSeal            bool
 	missingFence           bool
+	remote                 bool
+	remoteName             string
 	lostInitial            bool
 	refusePrepare          error
 	heldStop               <-chan struct{}
@@ -83,6 +87,8 @@ type fixturePlacement struct {
 	// their stop reports.
 	exited map[string]bool
 	exit   *session.Exit
+	// leavesOut is what LeavesOut reports.
+	leavesOut *workspace.Omissions
 	// dialog is what OpenDialog reports.
 	dialog string
 	// exitChecks counts the exit sweep's calls of Exited.
@@ -102,6 +108,11 @@ func (p *fixturePlacement) Exited(_ context.Context, l session.Launch, i session
 	return ok && v.state == session.PlacementActive && v.incarnation == i && p.exited[l.AllocationID], nil
 }
 
+func (p *fixturePlacement) LeavesOut(context.Context, session.Launch, session.Incarnation) (*workspace.Omissions, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.leavesOut, nil
+}
 func (p *fixturePlacement) OpenDialog(context.Context, session.Launch, session.Incarnation) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -319,7 +330,7 @@ func buildTemplate() error {
 			return err
 		}
 	}
-	for _, args := range [][]string{{"init", quietArg, "--template=", repo}, {"-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "commit", quietArg, "--allow-empty", "-m", "Fixture"}} {
+	for _, args := range [][]string{{"init", quietArg, "--template=", repo}, {"-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "-c", "maintenance.auto=false", "commit", quietArg, "--allow-empty", "-m", "Fixture"}} {
 		cmd := exec.Command("git", args...)
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		if out, e := cmd.CombinedOutput(); e != nil {
@@ -331,10 +342,10 @@ func buildTemplate() error {
 		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"task-turn"}}` + "\n" +
 		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"task-turn","last_agent_message":"` + testResult + `"}}` + "\n"
 	state := harness.CodexState{ThreadID: testThread, Path: "sessions/2026/10/12/rollout-2026-10-12T12-00-00-" + testThread + ".jsonl", Rollout: []byte(rollout)}
-	if err = harness.RestoreCodexState(home, state, testLimit); err != nil {
+	if err = testutil.WriteUnder(home, state.Path, state.Rollout); err != nil {
 		return err
 	}
-	template.data, template.meta, err = checkpoint.CaptureStopped(context.Background(), harness.NativeCodex, home, repo, testThread, nil, testLimit)
+	template.data, template.meta, err = savedsession.Capture(context.Background(), harness.NativeCodex, home, repo, testThread, nil, testLimit)
 	template.repo = repo
 	return err
 }
@@ -788,4 +799,13 @@ func TestSubmissionRespectsRetainedBytes(t *testing.T) {
 	if err = c.validate(); err == nil {
 		t.Fatal("retainedBytes below twice the checkpoint limit accepted")
 	}
+}
+
+// Remote answers as a harness that connected, and records the switch.
+func (p *fixturePlacement) Remote(_ context.Context, l session.Launch, _ session.Incarnation, on bool) (harness.RemoteStatus, error) {
+	p.remoteName, p.remote = l.RemoteName, on
+	if !on {
+		return harness.RemoteStatus{State: harness.RemoteOff}, nil
+	}
+	return harness.RemoteStatus{State: harness.RemoteOn, Link: "https://claude.ai/code/session_Fixture"}, nil
 }

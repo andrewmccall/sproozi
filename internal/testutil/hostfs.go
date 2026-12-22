@@ -56,3 +56,13 @@ func WriteFile(path string, data []byte, mode fs.FileMode) error {
 	}
 	return os.WriteFile(path, data, mode)
 }
+
+// WriteUnder writes a file at a slash-separated path below root, with the
+// directories that it needs.
+func WriteUnder(root, path string, data []byte) error {
+	name := filepath.Join(root, filepath.FromSlash(path))
+	if err := MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		return err
+	}
+	return WriteFile(name, data, 0o600)
+}

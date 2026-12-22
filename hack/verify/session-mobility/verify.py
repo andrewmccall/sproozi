@@ -8,7 +8,6 @@ report.json contains only fixture facts, hashes and verified accounting metadata
 This controlled text fixture does not prove tool effects or malicious Git packs.
 """
 import argparse
-import base64
 import hashlib
 import importlib.util
 import json
@@ -26,6 +25,14 @@ ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("mobility_host", Path(__file__).with_name("host.py"))
 HOST = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(HOST)
+
+
+def restore(run, binary, artifact, harness, destination, room):
+    """Restores a saved session with the production helper: its workspace, and every
+    chat below the harness's directory, at its path in the agent's home."""
+    run([str(Path(binary).resolve()), "restore", "--harness", harness, "--destination", str(destination),
+         "--max-bytes", str(room)], "restore-" + destination.name, data=artifact)
+    return destination
 
 
 def check(condition, message):
@@ -270,10 +277,17 @@ class Proof:
         check(path.stat().st_size <= self.config["local"]["MaxCheckpointBytes"], "Checkpoint exceeds configured bound")
         artifact = path.read_bytes()
         check(digest(artifact) == checkpoint["metadata"]["sha256"], "Committed checkpoint digest differs")
-        body = json.loads(artifact)
-        native = body["native"] if body["version"] == 1 else body["codex"]
-        check(native["ThreadID"] == record["threadId"], "Checkpoint does not contain selected actual native UUID")
-        history = base64.b64decode(native["Rollout"], validate=True)
+        binary = self.checkpoint_binary
+        if binary is None:
+            binary = self.out / "checkpoint"
+            self.run(["go", "build", "-o", str(binary), "./cmd/checkpoint"], "build-checkpoint")
+            self.checkpoint_binary = binary
+        restored = self.out / ("restored-turn-%d" % count)
+        restore(self.run, binary, artifact, "codex", restored, self.config["local"]["VolumeBytes"])
+        # A saved session holds every chat; this one's rollouts are the selected thread's.
+        rollouts = sorted((restored / "codex").rglob("rollout-*-%s.jsonl" % record["threadId"]))
+        check(rollouts, "Checkpoint does not contain selected actual native UUID")
+        history = b"".join(rollout.read_bytes() for rollout in rollouts)
         events = [json.loads(line) for line in history.splitlines() if line]
         complete = [e["payload"]["turn_id"] for e in events if e.get("type") == "event_msg" and
                     e.get("payload", {}).get("type") == "task_complete"]
@@ -285,14 +299,6 @@ class Proof:
         metas = [e["payload"] for e in events if e.get("type") == "session_meta"]
         check(metas and all(m["id"] == record["threadId"] and bool(m.get("cli_version")) for m in metas),
               "Checkpoint is not the genuine selected native session")
-        binary = self.checkpoint_binary
-        if binary is None:
-            binary = self.out / "checkpoint"
-            self.run(["go", "build", "-o", str(binary), "./cmd/checkpoint"], "build-checkpoint")
-            self.checkpoint_binary = binary
-        restored = self.out / ("restored-turn-%d" % count)
-        self.run([str(binary.resolve()), "restore", "--destination", str(restored), "--max-bytes",
-                  str(self.config["local"]["MaxCheckpointBytes"])], "restore-final", data=artifact)
         actual = self.workspace(restored / "workspace")
         check(actual == expected, "Final production checkpoint restore changed Git history, index or unfinished files")
         check(not (restored / "workspace/.env").exists() and not (restored / "workspace/ignored").exists(),

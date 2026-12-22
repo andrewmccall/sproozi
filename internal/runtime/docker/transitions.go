@@ -52,6 +52,8 @@ const (
 	evActivated placementEvent = "activated"
 	// evAttach connects a terminal to the active visit; the phase stays.
 	evAttach placementEvent = "attach"
+	// evRemote switches the active visit's remote control; the phase stays.
+	evRemote placementEvent = "remote control"
 	// evStop begins, or resumes, a graceful stop.
 	evStop placementEvent = "stop"
 	// evStopped: the writer is fenced, its usage sealed and its checkpoint kept.
@@ -83,6 +85,7 @@ var placementTransitions = map[placementEvent]placementRule{
 	evActivate:  {refusedAfterDeadline: true, to: map[dockerPhase]dockerPhase{phasePrepared: phaseActivating, phaseActivating: phaseActivating}},
 	evActivated: {to: map[dockerPhase]dockerPhase{phaseActivating: phaseActive}},
 	evAttach:    {refusedAfterDeadline: true, to: map[dockerPhase]dockerPhase{phaseActive: phaseActive}},
+	evRemote:    {to: map[dockerPhase]dockerPhase{phaseActive: phaseActive}},
 	evStop: {to: map[dockerPhase]dockerPhase{
 		phasePrepared: phaseStopping, phaseActivating: phaseStopping, phaseActive: phaseStopping, phaseStopping: phaseStopping}},
 	evStopped: {to: map[dockerPhase]dockerPhase{phaseStopping: phaseStopped}},
@@ -136,7 +139,7 @@ func (p *Placement) commit(r *placementRecord, ev placementEvent) error {
 }
 
 // Stopping has three sub-states that decide what the stop retains: a visit
-// whose harness ended its first visit with no conversation (turnless), one
+// whose harness ended with no conversation (turnless), one
 // whose harness exited before the stop (exited), and one still to capture.
 
 // writerKnown reports whether the stop knows which native thread the visit
@@ -199,21 +202,21 @@ func checkStop(r placementRecord) string {
 		return string(r.Phase) + " without an actual stop"
 	case r.Phase == phaseStopped && r.Receipt == nil:
 		return "stopped without a usage receipt"
-	case !inStop && (r.NativeQuiet || r.Turnless || r.Exited != nil || r.Thread != "" || r.Receipt != nil || r.CheckpointDigest != "" || r.FilesDigest != ""):
+	case !inStop && (r.NativeQuiet || r.Turnless || r.Exited != nil || r.Thread != "" || r.Receipt != nil || r.CheckpointDigest != ""):
 		return string(r.Phase) + " carries stop state"
 	}
 	return ""
 }
 
 // checkNative keeps a bound thread to a native UUID and a turnless stop to a
-// quiet first visit that never had a thread. Its only exit is the one that says
+// quiet visit that never had a thread. Its only exit is the one that says
 // its files could not be saved.
 func checkNative(r placementRecord) string {
 	if r.Thread != "" && !validUUID(r.Thread) {
 		return "bound thread that is not a native UUID"
 	}
-	if r.Turnless && (!r.NativeQuiet || !r.fresh() || r.thread() != "" || r.Exited != nil && r.Exited.Lost == "") {
-		return "turnless visit that is not a quiet first visit without a thread"
+	if r.Turnless && (!r.NativeQuiet || r.thread() != "" || r.Exited != nil && r.Exited.Lost == "") {
+		return "turnless visit that is not quiet or has a thread"
 	}
 	return ""
 }
@@ -230,12 +233,8 @@ func checkReceipt(r placementRecord) string {
 			return "usage receipt for another visit"
 		}
 	}
-	if r.CheckpointDigest != "" && (r.Receipt == nil || r.Turnless || !objectID.MatchString(r.CheckpointDigest)) {
-		return "checkpoint without a receipt, on a turnless visit or with a malformed digest"
-	}
-	if r.FilesDigest != "" && (r.Receipt == nil || !r.fresh() || r.Exited == nil && !r.Turnless || r.CheckpointDigest != "" ||
-		!objectID.MatchString(r.FilesDigest)) {
-		return "files that are not a first visit's, kept after its receipt"
+	if r.CheckpointDigest != "" && (r.Receipt == nil || !objectID.MatchString(r.CheckpointDigest)) {
+		return "checkpoint without a receipt or with a malformed digest"
 	}
 	return ""
 }

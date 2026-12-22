@@ -40,6 +40,10 @@ const (
 	dataKey        = "registration.json"
 	maxRecordBytes = 64 << 10
 	registryLabel  = "sessions.sproozi.com/registry"
+	// laterAnnotation holds what a gateway or controller of v0.3.2 may go
+	// without (later). They refuse a document with a field they don't know,
+	// but ignore an annotation, and an update keeps it.
+	laterAnnotation = "sessions.sproozi.com/later"
 )
 
 var (
@@ -94,6 +98,14 @@ type Registration struct {
 	// Login is the named login a harness that signs in itself uses
 	// (ADR 0049); empty is harness.DefaultLogin.
 	Login string `json:"login,omitempty"`
+	// RemoteName lets remote control be switched on for the execution, and
+	// names it in the vendor's list (ADR 0098). Set only by an executor whose
+	// administrator offers remote control.
+	RemoteName string `json:"-"`
+	// Permissions are those that the executor's administrator allowed. One
+	// that is missing is denied, so a record never grants a permission that
+	// came after it.
+	Permissions []harness.Permission `json:"-"`
 }
 
 // StopReceipt contains only trusted ledger seals and checkpoint identity.
@@ -110,6 +122,10 @@ type Record struct {
 	PodUID  string       `json:"podUid"`
 	Phase   Phase        `json:"phase"`
 	Receipt *StopReceipt `json:"receipt,omitempty"`
+	// Remote reports that a person switched remote control on for this visit
+	// (ADR 0098). The gateway serves the vendor's requests only while it is
+	// set on an active registration.
+	Remote bool `json:"remote,omitempty"`
 }
 
 // stored is the storage boundary; fields are checked together before conversion
@@ -121,6 +137,18 @@ type stored struct {
 	PodUID       string             `json:"podUid"`
 	Phase        Phase              `json:"phase"`
 	Receipt      *StopReceipt       `json:"receipt,omitempty"`
+	Remote       bool               `json:"-"`
+}
+
+// later is the part of a record that came after v0.3.2, kept beside the
+// document. Each field only allows something, and one that is missing is
+// denied, so a reader that doesn't know a field may ignore it. A field that a
+// reader can't do without belongs in the document, and its readers are updated
+// before its writer.
+type later struct {
+	RemoteName  string               `json:"remoteName,omitempty"`
+	Permissions []harness.Permission `json:"permissions,omitempty"`
+	Remote      bool                 `json:"remote,omitempty"`
 }
 
 // storedRegistration accepts the retired nativePin field only when reading an
@@ -172,12 +200,11 @@ func (s *Store) Create(ctx context.Context, registration Registration) (Record, 
 	if err = state.apply(evCreate); err != nil {
 		return Record{}, err
 	}
-	document, err := encode(state)
-	if err != nil {
+	wanted := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.namespace,
+		Labels: map[string]string{registryLabel: enabledValue}}}
+	if _, err = write(wanted, state); err != nil {
 		return Record{}, err
 	}
-	wanted := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.namespace,
-		Labels: map[string]string{registryLabel: enabledValue}}, Data: map[string]string{dataKey: document}}
 	// No Run owner reference: receipts and replay identity survive Pod/Run cleanup.
 	if err = s.kube.Create(ctx, wanted); err == nil {
 		return read(wanted)
@@ -202,6 +229,9 @@ func replay(cm *corev1.ConfigMap, registration Registration) (Record, error) {
 	if actual.WorkspaceDigest != "" && registration.NativeUUID == "" {
 		actual.NativeUUID = ""
 	}
+	// Whether the executor offers remote control, and what it permits, can change
+	// between a Create and its replay; what was retained stands.
+	actual.RemoteName, actual.Permissions = registration.RemoteName, registration.Permissions
 	if !reflect.DeepEqual(actual, registration) {
 		return Record{}, ErrConflict
 	}
@@ -339,6 +369,25 @@ func (s *Store) BindNative(ctx context.Context, ref Reference, nativeUUID string
 	})
 }
 
+// SetRemote switches the active visit's remote control on or off. A
+// registration that names no remote session can't be switched on, and one
+// that has left the active phase is off already.
+func (s *Store) SetRemote(ctx context.Context, ref Reference, on bool) (Record, error) {
+	return s.change(ctx, ref, func(r *stored) error {
+		if r.Remote == on {
+			return nil
+		}
+		if err := r.admit(evRemote, s.now()); err != nil {
+			return err
+		}
+		if on && r.Registration.RemoteName == "" {
+			return ErrConflict
+		}
+		r.Remote = on
+		return r.apply(evRemote)
+	})
+}
+
 func (s *Store) Stop(ctx context.Context, ref Reference) (Record, error) {
 	return s.change(ctx, ref, func(r *stored) error {
 		if r.Phase == Stopping || r.Phase == Stopped {
@@ -452,18 +501,17 @@ func (s *Store) change(ctx context.Context, ref Reference, mutate func(*stored) 
 		if err != nil {
 			return Record{}, err
 		}
-		state := stored{Version: 1, Registration: storedRegistration{Registration: record.Registration}, RunUID: record.RunUID, PodUID: record.PodUID, Phase: record.Phase, Receipt: record.Receipt}
+		state := stored{Version: 1, Registration: storedRegistration{Registration: record.Registration}, RunUID: record.RunUID, PodUID: record.PodUID, Phase: record.Phase, Receipt: record.Receipt, Remote: record.Remote}
 		if err = mutate(&state); err != nil {
 			return Record{}, err
 		}
-		document, err := encode(state)
+		changed, err := write(cm, state)
 		if err != nil {
 			return Record{}, err
 		}
-		if cm.Data[dataKey] == document {
+		if !changed {
 			return record, nil
 		}
-		cm.Data[dataKey] = document
 		if err = s.kube.Update(ctx, cm); err != nil {
 			if apierrors.IsConflict(err) {
 				continue
@@ -475,18 +523,55 @@ func (s *Store) change(ctx context.Context, ref Reference, mutate func(*stored) 
 	return Record{}, fmt.Errorf("mobility registry update conflicted after retries")
 }
 
-func encode(value stored) (string, error) {
-	if err := validateStored(value); err != nil {
-		return "", err
+// write stores value in cm, and reports whether that changed it.
+func write(cm *corev1.ConfigMap, value stored) (changed bool, err error) {
+	if err = validateStored(value); err != nil {
+		return false, err
 	}
-	data, err := json.Marshal(value)
+	document, err := json.Marshal(value)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	if len(data) > maxRecordBytes {
-		return "", fmt.Errorf("mobility record exceeds limit")
+	beside, err := json.Marshal(later{value.Registration.RemoteName, value.Registration.Permissions, value.Remote})
+	if err != nil {
+		return false, err
 	}
-	return string(data), nil
+	if len(document)+len(beside) > maxRecordBytes {
+		return false, fmt.Errorf("mobility record exceeds limit")
+	}
+	changed = cm.Data[dataKey] != string(document)
+	cm.Data = map[string]string{dataKey: string(document)}
+	if string(beside) == "{}" {
+		beside = nil
+	}
+	if cm.Annotations[laterAnnotation] != string(beside) {
+		changed = true
+		if cm.Annotations == nil {
+			cm.Annotations = map[string]string{}
+		}
+		cm.Annotations[laterAnnotation] = string(beside)
+	}
+	return changed, nil
+}
+
+// readLater adds what is kept beside the document to value. It doesn't refuse
+// a field it doesn't know, because later says that a reader may ignore one.
+func readLater(cm *corev1.ConfigMap, value *stored) error {
+	text := cm.Annotations[laterAnnotation]
+	if text == "" {
+		return nil
+	}
+	var beside later
+	if len(text) > maxRecordBytes {
+		return fmt.Errorf("invalid mobility registry object")
+	}
+	if err := json.Unmarshal([]byte(text), &beside); err != nil {
+		return fmt.Errorf("invalid mobility record: %w", err)
+	}
+	value.Registration.RemoteName, value.Registration.Permissions = beside.RemoteName, beside.Permissions
+	// A component of v0.3.2 ends the active phase without switching it off.
+	value.Remote = beside.Remote && value.Phase == Active
+	return nil
 }
 
 func read(cm *corev1.ConfigMap) (Record, error) {
@@ -502,14 +587,14 @@ func read(cm *corev1.ConfigMap) (Record, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return Record{}, fmt.Errorf("mobility record has trailing data")
 	}
-	if err := validateStored(value); err != nil {
+	if err := errors.Join(readLater(cm, &value), validateStored(value)); err != nil {
 		return Record{}, err
 	}
 	if cm.Name != NameForRun(value.Registration.IntendedRunName) {
 		return Record{}, fmt.Errorf("mobility record name mismatch")
 	}
 	return Record{Reference: Reference{Name: cm.Name, UID: string(cm.UID), Epoch: value.Registration.Epoch}, Registration: value.Registration.Registration,
-		RunUID: value.RunUID, PodUID: value.PodUID, Phase: value.Phase, Receipt: value.Receipt}, nil
+		RunUID: value.RunUID, PodUID: value.PodUID, Phase: value.Phase, Receipt: value.Receipt, Remote: value.Remote}, nil
 }
 
 func validUID(uid string) bool { return identifier.MatchString(uid) }
@@ -532,6 +617,9 @@ func validateRegistration(r Registration) error {
 	}
 	if r.ProfileDigest != "" && !agentprofile.ValidDigest(r.ProfileDigest) {
 		return fmt.Errorf("invalid mobility profile digest")
+	}
+	if r.RemoteName != "" && !harness.ValidRemoteName(r.RemoteName) {
+		return fmt.Errorf("invalid mobility remote control name")
 	}
 	for capability, ceiling := range r.Ceilings {
 		_, named := capability.MCPServerName()
@@ -572,6 +660,9 @@ func validateStored(r stored) error {
 	default:
 		return fmt.Errorf("invalid mobility phase")
 	}
+	if r.Remote && (r.Phase != Active || r.Registration.RemoteName == "") {
+		return fmt.Errorf("remote control requires an active registration that offers it")
+	}
 	if r.Phase == Stopped {
 		return validateStopReceipt(r.Receipt, r.Registration.Registration)
 	}
@@ -588,23 +679,12 @@ func validateStored(r stored) error {
 }
 
 // validateStopReceipt keeps a graceful stop's outcomes explicit. A resumed
-// visit always keeps a checkpoint of its conversation, a new one or the one
-// it started from. Only a first visit, from a Git workspace, may stop without
-// one, and then its workspace input is the execution's state: a turnless one
-// with no native identity bound (ADR 0032), or one whose harness exited
-// without proving the conversation it bound (ADR 0083).
+// visit always keeps a checkpoint, a new one or the one it started from. Only a
+// first visit, from a Git workspace, may stop without one, and then its workspace
+// input is the execution's state (ADR 0032, ADR 0083).
 func validateStopReceipt(r *StopReceipt, registration Registration) error {
-	if r == nil {
-		return fmt.Errorf("incomplete mobility stop receipt")
-	}
-	first := registration.WorkspaceDigest != ""
-	turnless := first && registration.NativeUUID == ""
-	switch {
-	case turnless && r.CheckpointDigest != "":
-		return fmt.Errorf("turnless stop receipt names a checkpoint")
-	case !turnless && !uuidPattern.MatchString(registration.NativeUUID):
-		return fmt.Errorf("stopped execution has no native identity")
-	case r.CheckpointDigest == "" && !first, r.CheckpointDigest != "" && !digestPattern.MatchString(r.CheckpointDigest):
+	if r == nil || r.CheckpointDigest == "" && registration.WorkspaceDigest == "" ||
+		r.CheckpointDigest != "" && !digestPattern.MatchString(r.CheckpointDigest) {
 		return fmt.Errorf("incomplete mobility stop receipt")
 	}
 	return validateSeals(r.Seals, registration.Ceilings)
@@ -647,7 +727,7 @@ func validateNativeInput(r Registration) error {
 		if !digestPattern.MatchString(r.WorkspaceDigest) || r.CheckpointDigest != "" || r.NativeUUID != "" && !uuidPattern.MatchString(r.NativeUUID) {
 			return fmt.Errorf("invalid initial workspace registration")
 		}
-	} else if !uuidPattern.MatchString(r.NativeUUID) || !digestPattern.MatchString(r.CheckpointDigest) {
+	} else if r.NativeUUID != "" && !uuidPattern.MatchString(r.NativeUUID) || !digestPattern.MatchString(r.CheckpointDigest) {
 		return fmt.Errorf("invalid checkpoint registration")
 	}
 	return nil

@@ -65,7 +65,7 @@ func describeResponse(resp *http.Response, body []byte, credential string) Respo
 	d := ResponseDiagnostic{Kind: "model-provider-response", HTTPStatus: resp.StatusCode,
 		BodyBytes: len(body), RequestID: diagnosticID(resp.Header.Get("X-Request-ID"), credential),
 		ContentType: diagnosticText(resp.Header.Get("Content-Type"), credential), BodyFormat: "other"}
-	if encoding := resp.Header.Get("Content-Encoding"); encoding == "gzip" || encoding == "br" || encoding == "zstd" {
+	if encoding := resp.Header.Get("Content-Encoding"); encoding == "gzip" || encoding == "br" || encoding == encodingZstd {
 		d.ContentEncoding = encoding
 	}
 	prefix := bytes.TrimSpace(body)

@@ -3,7 +3,6 @@ package docker
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 
@@ -25,9 +25,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
-// captureFilesCommand is the helper's command that captures the workspace alone.
-const captureFilesCommand = "capture-files"
-
 const (
 	harnessFlag       = "--harness"
 	exitedStatus      = "exited"
@@ -37,7 +34,6 @@ const (
 	maxBytesFlag      = "--max-bytes"
 	execCommand       = "exec"
 	createCommand     = "create"
-	prepareCommand    = "prepare"
 	allCapabilities   = "ALL"
 	canonicalNetAdmin = "CAP_NET_ADMIN"
 )
@@ -170,11 +166,17 @@ type ManagedSpec struct {
 	// Login is the agent's own sign-in file, when its harness signs in itself.
 	Login                       *LoginMount
 	MemoryBytes, CPUMilli, PIDs int64
-	Deadline                    string
+	// EarlierMemoryBytes, when set, is a memory limit an earlier build gave the same
+	// container, which a running one may still have. A new container gets MemoryBytes.
+	EarlierMemoryBytes int64
+	Deadline           string
 	// SaveBy is when the checkpoint helper ends by itself (session.SaveBy).
 	SaveBy      string
 	GatewayIPv4 string
 	GatewayPort uint16
+	// Hostname, when set, names the network anchor, whose host name the agent
+	// shares.
+	Hostname string
 }
 
 // deadlineFlag passes a container its execution deadline, or "none".
@@ -197,6 +199,8 @@ func (s ManagedSpec) command() ([]string, error) {
 		return []string{nativeCommandPath, "serve", "--bootstrap", deadlineFlag, s.Deadline}, nil
 	case roleHelper:
 		return []string{checkpointCommandPath, holdCommand, deadlineFlag, s.SaveBy}, nil
+	case roleHolder:
+		return []string{checkpointCommandPath, checkpoint.KeepCommand, deadlineFlag, s.SaveBy}, nil
 	case roleAnchor:
 		ip, err := netip.ParseAddr(s.GatewayIPv4)
 		if err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() || s.GatewayPort == 0 {
@@ -230,6 +234,9 @@ func (e *Engine) EnsureManaged(ctx context.Context, s ManagedSpec) (Instance, er
 			"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16777216,uid=1000,gid=1000,mode=700"}
 		if s.Role == roleAnchor {
 			args = append(args, "--user", "0:0", "--cap-add", "NET_ADMIN")
+			if s.Hostname != "" {
+				args = append(args, "--hostname", s.Hostname)
+			}
 		} else {
 			args = append(args, "--user", nativeUser)
 		}
@@ -240,7 +247,11 @@ func (e *Engine) EnsureManaged(ctx context.Context, s ManagedSpec) (Instance, er
 			if _, err = e.volume(ctx, *s.Volume); err != nil {
 				return Instance{}, err
 			}
-			args = append(args, "--mount", "type=volume,source="+s.Volume.Name+",target=/workspace,volume-nocopy")
+			mount := "type=volume,source=" + s.Volume.Name + ",target=/workspace,volume-nocopy"
+			if s.Role == roleHolder {
+				mount += ",readonly"
+			}
+			args = append(args, "--mount", mount)
 		}
 		if s.Login != nil {
 			if s.Role != roleAgent || s.Volume == nil || !s.Login.valid() {
@@ -279,6 +290,16 @@ func (e *Engine) lookup(ctx context.Context, name, execution string) (Instance, 
 	}
 	return Instance{ID: ids[0], Execution: execution}, true, nil
 }
+
+// errContractChanged matches a container that isn't the one its placement made.
+var errContractChanged = errors.New("docker managed contract changed")
+
+// contractChanged is a container that differs from what its placement made, as it says.
+type contractChanged string
+
+func (e contractChanged) Error() string        { return string(e) }
+func (e contractChanged) Is(target error) bool { return target == errContractChanged }
+
 func (e *Engine) VerifyManaged(ctx context.Context, i Instance, s ManagedSpec) error {
 	if _, err := e.Observe(ctx, i); err != nil {
 		return err
@@ -298,26 +319,26 @@ func (e *Engine) VerifyManaged(ctx context.Context, i Instance, s ManagedSpec) e
 		return err
 	}
 	if !matchesManagedLaunch(r, i, s, cmd) || !matchesManagedResources(h, s) {
-		return errors.New("docker managed security or resource contract changed")
+		return contractChanged("docker managed security or resource contract changed")
 	}
 
 	if len(h.SecurityOpt) != 1 || (h.SecurityOpt[0] != "no-new-privileges" && h.SecurityOpt[0] != "no-new-privileges:true") {
-		return errors.New("docker privilege boundary changed")
+		return contractChanged("docker privilege boundary changed")
 	}
 	tmpfs := map[string]string{"/tmp": "rw,noexec,nosuid,nodev,size=16777216,uid=1000,gid=1000,mode=700"}
 	if s.Role == roleAgent {
 		tmpfs["/home/agent"] = tmpfs["/tmp"]
 	}
 	if !reflect.DeepEqual(h.Tmpfs, tmpfs) {
-		return errors.New("docker temporary storage contract changed")
+		return contractChanged("docker temporary storage contract changed")
 	}
 	if s.Volume == nil {
 		if len(r.Mounts) != 0 {
-			return errors.New("docker unexpected mount")
+			return contractChanged("docker unexpected mount")
 		}
 	} else {
 		if !matchesManagedMounts(r, s) {
-			return errors.New("docker workspace mount changed")
+			return contractChanged("docker workspace mount changed")
 		}
 		if _, err = e.volume(ctx, *s.Volume); err != nil {
 			return err
@@ -327,7 +348,8 @@ func (e *Engine) VerifyManaged(ctx context.Context, i Instance, s ManagedSpec) e
 }
 func (e *Engine) NativeOperation(ctx context.Context, i Instance, op harness.NativeOp, input []byte) ([]byte, error) {
 	switch op {
-	case harness.NativeActivate, harness.NativeStatus, harness.NativeQuiesce, harness.NativeGate:
+	case harness.NativeActivate, harness.NativeStatus, harness.NativeQuiesce, harness.NativeGate,
+		harness.NativeRemoteOn, harness.NativeRemoteOff:
 		if len(input) != 0 {
 			return nil, errors.New("unexpected native operation input")
 		}
@@ -340,57 +362,18 @@ func (e *Engine) NativeOperation(ctx context.Context, i Instance, op harness.Nat
 	}
 	return e.exec(ctx, i, []string{nativeCommandPath, string(op)}, input, 64<<10)
 }
-func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, maxBytes int64) ([]byte, error) {
-	command := "capture-stopped"
-	if unended != "" {
-		command = "capture-interrupted"
-	}
-	return e.captureCommand(ctx, i, []string{command}, kind, thread, unended, includeIgnored, maxBytes, int(maxBytes))
-}
 
-// CheckCheckpoint says whether a capture with those limits could save the
-// visit as it is now; most is the highest limit a person can set.
-func (e *Engine) CheckCheckpoint(ctx context.Context, i Instance, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, instructionDigest string, maxBytes, most int64) (checkpoint.Fit, error) {
-	data, err := e.captureCommand(ctx, i, []string{"check-stopped", "--instruction-digest", instructionDigest, "--most-bytes",
-		strconv.FormatInt(most, 10)}, kind, thread, unended, includeIgnored, maxBytes, 1<<10)
-	if err != nil {
-		return "", err
+// CaptureCheckpoint has the helper save a stopped visit.
+func (e *Engine) CaptureCheckpoint(ctx context.Context, i Instance, visit checkpoint.Selection, maxBytes int64) (checkpoint.Saved, error) {
+	if err := workspace.ValidateIgnoredPaths(visit.IncludeIgnored); err != nil {
+		return checkpoint.Saved{}, err
 	}
-	return checkpoint.ParseFit(data)
-}
-
-// CaptureFiles captures only the stopped visit's Git workspace.
-func (e *Engine) CaptureFiles(ctx context.Context, i Instance, includeIgnored []string, maxBytes int64) ([]byte, error) {
-	if err := workspace.ValidateIgnoredPaths(includeIgnored); err != nil {
-		return nil, err
+	if visit.Thread != "" && !resourceName.MatchString(visit.Thread) || maxBytes <= 0 || maxBytes > checkpoint.MaxRoom ||
+		visit.Packed <= 0 || visit.Packed > 1<<30 {
+		return checkpoint.Saved{}, errors.New("invalid checkpoint capture selection")
 	}
-	if maxBytes <= 0 || maxBytes > 1<<30 {
-		return nil, errors.New("invalid workspace capture bound")
-	}
-	args := []string{checkpointCommandPath, captureFilesCommand, "--workspace", "/workspace/session/workspace", maxBytesFlag, strconv.FormatInt(maxBytes, 10)}
-	for _, name := range includeIgnored {
-		args = append(args, "--include-ignored", name)
-	}
-	return e.exec(ctx, i, args, nil, int(maxBytes))
-}
-
-func (e *Engine) captureCommand(ctx context.Context, i Instance, command []string, kind harness.NativeKind, thread string, unended harness.UnendedTurn, includeIgnored []string, maxBytes int64, maxOutput int) ([]byte, error) {
-	if err := workspace.ValidateIgnoredPaths(includeIgnored); err != nil {
-		return nil, err
-	}
-	dir, kindErr := harness.NativeDirectory(kind)
-	if kindErr != nil || !resourceName.MatchString(thread) || maxBytes <= 0 || maxBytes > 1<<30 {
-		return nil, errors.New("invalid checkpoint capture selection")
-	}
-	args := append([]string{checkpointCommandPath}, command...)
-	args = append(args, harnessFlag, string(kind), "--home", "/workspace/session/"+dir, "--workspace", "/workspace/session/workspace", "--thread", thread, maxBytesFlag, strconv.FormatInt(maxBytes, 10))
-	if unended != "" {
-		args = append(args, "--unended-turn", string(unended))
-	}
-	for _, name := range includeIgnored {
-		args = append(args, "--include-ignored", name)
-	}
-	return e.exec(ctx, i, args, nil, maxOutput)
+	// maxBytes is what the save holds; the saved file is at most visit.Packed.
+	return e.helper(ctx, i, int(visit.Packed)).Capture(visit, maxBytes)
 }
 func (e *Engine) exec(ctx context.Context, i Instance, command []string, input []byte, maxOutput int) ([]byte, error) {
 	state, err := e.Observe(ctx, i)
@@ -435,10 +418,16 @@ func (e *Engine) runCommand(ctx context.Context, input []byte, maxOutput int, ar
 	return out.Bytes(), nil
 }
 
+// dockerWaitDelay is how long a killed docker client's streams may stay open.
+const dockerWaitDelay = 5 * time.Second
+
 func (e *Engine) dockerCommand(ctx context.Context, args ...string) *exec.Cmd {
 	all := append([]string{"--host", e.endpoint, "--config", e.config}, args...)
 	cmd := exec.CommandContext(ctx, e.binary, all...)
 	cmd.Env = dockerProcessEnvironment(e.config)
+	// A docker client that is held, as a stopped process is, ends with its context:
+	// its streams are closed soon after it is killed, so nothing waits past the bound.
+	cmd.WaitDelay = dockerWaitDelay
 	return cmd
 }
 
@@ -480,27 +469,30 @@ func mutatesDocker(args []string) bool {
 	}
 }
 
-func (e *Engine) PrepareArtifact(ctx context.Context, i Instance, kind harness.NativeKind, data []byte, maxBytes int64, digest string, initial bool) error {
+// helper runs the checkpoint helper in i, whose answers maxOutput bounds.
+func (e *Engine) helper(ctx context.Context, i Instance, maxOutput int) checkpoint.Helper {
+	return checkpoint.Helper{Failed: olderHelper, Progress: checkpoint.ProgressOf(ctx), Run: func(args []string, input []byte) ([]byte, error) {
+		// Output that nobody reads never holds the stop past what the call may take.
+		return checkpoint.BoundCall(ctx, args, func(call context.Context) ([]byte, error) {
+			return e.exec(call, i, append([]string{checkpointCommandPath}, args...), input, maxOutput)
+		})
+	}}
+}
+
+// PrepareArtifact has the helper restore the saved session with that digest.
+func (e *Engine) PrepareArtifact(ctx context.Context, i Instance, kind harness.NativeKind, thread, digest string, data []byte, maxBytes int64) error {
 	if kind.Validate() != nil || maxBytes <= 0 || int64(len(data)) > maxBytes {
 		return errors.New("artifact restore exceeds limit")
 	}
-	command := []string{checkpointCommandPath, prepareCommand, harnessFlag, string(kind), maxBytesFlag, strconv.FormatInt(maxBytes, 10), "--instruction-digest", digest}
-	if initial {
-		command = []string{checkpointCommandPath, "prepare-workspace", harnessFlag, string(kind), maxBytesFlag, strconv.FormatInt(maxBytes, 10)}
-	}
-	output, err := e.exec(ctx, i, command, data, 64<<10)
-	if err != nil {
-		return err
-	}
-	var receipt struct {
-		SHA256 string `json:"sha256"`
-		Bytes  int    `json:"bytes"`
-	}
-	if json.Unmarshal(output, &receipt) != nil || receipt.SHA256 != fmt.Sprintf("%x", sha256.Sum256(data)) || receipt.Bytes != len(data) {
-		return errors.New("trusted helper restore receipt did not match input")
-	}
-	return nil
+	return e.helper(ctx, i, 64<<10).Prepare(kind, thread, digest, data, maxBytes)
 }
+
+// AdoptArtifact has a helper that replaced one which ended take over its acknowledged
+// restore of the saved session with that digest.
+func (e *Engine) AdoptArtifact(ctx context.Context, i Instance, kind harness.NativeKind, thread, digest string) error {
+	return e.helper(ctx, i, 4096).Adopt(kind, thread, digest)
+}
+
 func (e *Engine) FinishHelper(ctx context.Context, i Instance) error {
 	_, err := e.exec(ctx, i, []string{checkpointCommandPath, "finish"}, nil, 4096)
 	return err
@@ -578,7 +570,8 @@ func matchesManagedMounts(r managedInspection, s ManagedSpec) bool {
 		return false
 	}
 	for _, m := range r.Mounts {
-		if m.Type != volumeCommand || !m.RW || want[m.Destination] != m.Name {
+		// Only the holder mounts the volume read-only.
+		if m.Type != volumeCommand || m.RW == (s.Role == roleHolder) || want[m.Destination] != m.Name {
 			return false
 		}
 	}
@@ -602,6 +595,7 @@ func matchesManagedLaunch(r managedInspection, i Instance, s ManagedSpec, cmd []
 		capsMatch && len(r.HostConfig.Binds) == 0
 }
 func matchesManagedResources(h managedHost, s ManagedSpec) bool {
-	return h.Memory == s.MemoryBytes && h.MemorySwap == s.MemoryBytes && h.NanoCpus == s.CPUMilli*1000000 &&
+	memory := h.Memory == s.MemoryBytes || s.EarlierMemoryBytes > 0 && h.Memory == s.EarlierMemoryBytes
+	return memory && h.MemorySwap == h.Memory && h.NanoCpus == s.CPUMilli*1000000 &&
 		h.PidsLimit != nil && *h.PidsLimit == s.PIDs
 }

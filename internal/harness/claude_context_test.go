@@ -32,7 +32,7 @@ func TestClaudeContextRecordsPreserveSelectedAssistantLeaf(t *testing.T) {
 		t.Fatalf("native context changed assistant leaf: %q %v", leaf, err)
 	}
 	home := testutil.PrivateDir(t)
-	if err = RestoreClaudeState(home, state.Workspace, state, 1<<20); err != nil {
+	if err = testutil.WriteUnder(home, state.Path, state.Transcript); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := CaptureClaudeState(home, state.Workspace, state.ThreadID, 1<<20)

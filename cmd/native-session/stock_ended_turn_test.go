@@ -21,6 +21,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/nativepty"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 )
 
 // stockHookSocket names, in the environment of a Claude Code this test
@@ -259,8 +260,8 @@ func stockClaude(t *testing.T) stockClient {
 			hook := binary + " -test.run=^TestStockClaudeHook$ >/dev/null"
 			env := []string{"CLAUDE_CONFIG_DIR=" + home, "ANTHROPIC_BASE_URL=" + m.URL,
 				"ANTHROPIC_API_KEY=sproozi-worker-placeholder", stockHookSocket + "=" + socketPath,
-				"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_MAX_RETRIES=4",
-				"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"}
+				"CLAUDE_CODE_MAX_RETRIES=4"}
+			env = append(env, claudeEnvironment(config{Task: client.task})...)
 			if err = installManagedClaudePlugin(plugin); err != nil {
 				t.Fatal(err)
 			}
@@ -488,13 +489,19 @@ func TestStockClientsStopAndResumeAfterATurnThatDidNotComplete(t *testing.T) {
 				if text, err := state.FinalText(8 << 20); err != nil || text != "STOCK_ANSWER" {
 					t.Fatalf("captured answer %q, %v", text, err)
 				}
-				if err = state.Restore(next, workspace, 8<<20); err != nil {
+				if err = savedsession.WriteConversation(next, state); err != nil {
 					t.Fatal(err)
 				}
 
 				resumed := client.visit(t, binary, m, next, r.ThreadID)
 				before := strings.Count(client.read(next), client.completed)
-				resumed.submit(t, stockResumedPrompt)
+				// Copilot answers a prompt that comes while it loads its account's
+				// policy with a request to try again, and begins no turn.
+				taken := func() bool { return strings.Contains(client.read(next), stockResumedPrompt) }
+				for try := 0; try < 3 && !taken(); try++ {
+					resumed.submit(t, stockResumedPrompt)
+					testutil.Eventually(20*time.Second, taken)
+				}
 				if !testutil.Eventually(60*time.Second, func() bool {
 					return strings.Count(client.read(next), client.completed) > before
 				}) {

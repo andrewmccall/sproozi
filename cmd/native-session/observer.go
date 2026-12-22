@@ -15,10 +15,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 )
 
-// errJournalRowIncomplete reports a journal whose final row has no newline
-// yet: a writer is appending it, or a kill cut it short.
-var errJournalRowIncomplete = errors.New("native journal row is incomplete")
-
 // observeTaskTurn returns the thread and final turn of a Codex journal whose
 // final turn ended, completed or not. It is neither capture nor a writer
 // fence. The workload can modify this journal; a successful observation only
@@ -27,12 +23,12 @@ var errJournalRowIncomplete = errors.New("native journal row is incomplete")
 // a task the turn must have completed and must carry the task's prompt. A
 // task launch never resumes a conversation (NativeLaunch.Validate), so the
 // turn is the task's own.
-func observeTaskTurn(home, selected, instructionDigest string, maxBytes int64, task string) (string, string, error) {
-	state, _, err := readCodexJournal(home, selected, maxBytes, time.Time{})
+func observeTaskTurn(home, selected string, maxBytes int64, task string) (string, string, error) {
+	state, _, err := readCodexJournal(home, selected, maxBytes, launch{})
 	if err != nil {
 		return "", "", err
 	}
-	return endedCodexTurn(state, instructionDigest, maxBytes, task)
+	return endedCodexTurn(state, maxBytes, task)
 }
 
 // errCodexSubagent reports a thread Codex started itself that still runs a
@@ -52,24 +48,29 @@ const codexTurnReads = 8
 // report others'.
 var errCodexRunning = errors.New("codex conversation has not ended its turn")
 
-// cannotBeSaved reports a conversation that no wait lets a stop save: it is
-// damaged, or larger than any checkpoint, or Codex's home holds more threads
-// than a stop can check.
+// cannotBeSaved reports a conversation that no wait lets a stop save whole: it is
+// damaged, its last row was cut short, or it is larger than any checkpoint, or
+// Codex's home holds more threads than a stop can check.
 func cannotBeSaved(err error) bool {
-	return (errors.Is(err, harness.ErrStateRefused) || errors.Is(err, harness.ErrCodexThreads)) &&
+	return (errors.Is(err, harness.ErrStateRefused) || errors.Is(err, harness.ErrCodexThreads) ||
+		errors.Is(err, harness.ErrRowCut)) &&
 		!errors.Is(err, errCodexRunning) && !errors.Is(err, errCodexSubagent) && !errors.Is(err, errCodexElsewhere)
 }
 
 // endsUnsaved reports that a stop goes on although the conversation can't be
-// saved: its turn ended, and its files were last written long enough ago for no
-// write to be under way. The stop names the conversation, so its capture is
-// refused, and the placement ends the session and says what is lost. Waiting
-// would leave a person only a cancel, which discards everything.
+// saved whole: its turn ended, and its files were last written long enough ago for
+// no write to be under way. The stop names the conversation, its capture saves what
+// there is, and the placement says what is lost. Waiting would leave a person only
+// a cancel, which discards everything.
 func (s *server) endsUnsaved(err error, written time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return cannotBeSaved(err) && (s.life.phase.over() ||
-		s.life.phase.stopping() && time.Since(written).Abs() >= max(turnlessSettle, inputSettle))
+	return cannotBeSaved(err) && (s.life.phase.over() || s.life.phase.stopping() && still(written))
+}
+
+// still reports a file last written so long ago that no write to it is under way.
+func still(written time.Time) bool {
+	return time.Since(written).Abs() >= max(turnlessSettle, inputSettle)
 }
 
 // errCodexElsewhere reports another conversation of the person's that still
@@ -85,11 +86,12 @@ var errCodexElsewhere = errors.New("another codex conversation has not ended its
 // selected is the conversation the visit resumed, if any: it decides between
 // two written at the same time, as a restored fork and its base are.
 //
-// Codex started at since. It reads the rollouts written after that, any of
-// which may have a turn running, and of the older ones only as far as the
-// conversation, the last one written first. However many there are, older ones
-// don't hold a stop.
-func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (harness.CodexState, time.Time, error) {
+// It reads the rollouts written after Codex was launched, any of which may have a
+// turn running, and of the older ones only as far as the conversation, the last one
+// written first. However many there are, older ones don't hold a stop. Nor does a
+// turn that began before the launch, or a last row that was cut short: the client
+// may stay open after a write that failed.
+func readCodexJournal(home, selected string, maxBytes int64, launched launch) (harness.CodexState, time.Time, error) {
 	none := harness.CodexState{}
 	rollouts, err := harness.CodexRollouts(home)
 	if err != nil {
@@ -98,13 +100,15 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 	sortCodexRollouts(rollouts, selected)
 	// kept is the conversation, and unused a fork with no turn of its own,
 	// which adds nothing to the one before it.
-	// unknown is a rollout written after it that has no whole first row.
+	// unknown is a rollout written after it whose first row is being written, and
+	// damaged one that has none.
 	var kept, unused, unknown string
+	var damaged harness.CodexRollout
 	var began, keptAt time.Time
 	longTurns := codexTurnReads * maxBytes
 	budget, running := codexMetaBudget, map[string]error{}
 	for _, rollout := range rollouts {
-		old := rollout.Written.Before(since)
+		old := rollout.Written.Before(launched.at)
 		if old && kept != "" {
 			break
 		}
@@ -113,26 +117,29 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 		}
 		kind, known, read, err := harness.ReadCodexThreadKind(home, rollout)
 		if err != nil {
-			return none, time.Time{}, err
+			return unreadable(rollout, kept, err)
 		}
 		budget -= read
 		if kind == harness.CodexOther || kind == harness.CodexSubagent && old {
 			continue
 		}
 		if !known {
-			if kept == "" {
+			switch {
+			case still(rollout.Written):
+				damaged = cmp.Or(damaged, rollout)
+			case kept == "":
 				unknown = cmp.Or(unknown, rollout.ID)
 			}
 			continue
 		}
-		turn, inTurn, long, err := harness.CodexLastTurn(home, rollout, maxBytes)
+		turn, err := harness.CodexLastTurn(home, rollout, maxBytes)
 		if err != nil {
-			return none, time.Time{}, err
+			return unreadable(rollout, kept, err)
 		}
-		longTurns -= long
+		longTurns -= turn.Read
 		// The person went back in this thread, which goes on in another rollout.
 		// What they prompted here still says when they last used it.
-		inTurn = inTurn && !rollout.Superseded
+		inTurn := !rollout.Superseded && launched.runs(rollout, turn)
 		switch {
 		case kind == harness.CodexSubagent:
 			if inTurn {
@@ -140,19 +147,16 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 			}
 			continue
 		case inTurn && !old:
-			running[rollout.ThreadID] = errCodexElsewhere
+			running[rollout.ThreadID] = elsewhere{errCodexElsewhere, rollout.Path}
 		}
-		if turn.IsZero() && !inTurn {
+		if turn.Began.IsZero() {
 			unused = cmp.Or(unused, rollout.ThreadID)
-		} else if kept == "" || turn.After(began) {
-			kept, began, keptAt = rollout.ThreadID, turn, rollout.Written
+		} else if kept == "" || turn.Began.After(began) {
+			kept, began, keptAt = rollout.ThreadID, turn.Began, rollout.Written
 		}
 	}
 	if kept = cmp.Or(kept, unused); kept == "" {
-		if unknown != "" {
-			return none, time.Time{}, errJournalRowIncomplete
-		}
-		return none, time.Time{}, fs.ErrNotExist
+		return noCodexThread(unknown, damaged, running)
 	}
 	state, err := harness.ReadCodexState(home, kept, maxBytes)
 	if err != nil {
@@ -161,11 +165,7 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 	if unknown != "" && !continues(state, unknown) {
 		// The last used one has no first row yet. One that the conversation
 		// continues had its first row, and lost it.
-		return none, time.Time{}, errJournalRowIncomplete
-	}
-	// A writer may have appended a partial final row. Retry after the next poll.
-	if !bytes.HasSuffix(state.Rollout, []byte{'\n'}) {
-		return none, time.Time{}, errJournalRowIncomplete
+		return none, time.Time{}, harness.ErrRowCut
 	}
 	// Listed before the rows were read, so check that none came since.
 	info, err := os.Stat(filepath.Join(home, filepath.FromSlash(state.Path)))
@@ -174,7 +174,44 @@ func readCodexJournal(home, selected string, maxBytes int64, since time.Time) (h
 	}
 	// Its own turn is judged by its rows.
 	delete(running, kept)
+	if !bytes.HasSuffix(state.Rollout, []byte{'\n'}) {
+		return harness.CodexState{ThreadID: kept}, info.ModTime(), withRunning(harness.ErrRowCut, kept, running)
+	}
+	state.InterruptedTurn = launched.interrupted(state.Path, state.Rollout, func(rows []byte) string {
+		before := state
+		before.Rollout = rows
+		return before.Unended(maxBytes)
+	})
 	return state, info.ModTime(), withRunning(nil, kept, running)
+}
+
+// runs reports a turn that began since the launch and goes on: after a last row that
+// was cut short it does only while the file still changes.
+func (l launch) runs(rollout harness.CodexRollout, turn harness.CodexTurn) bool {
+	return turn.Running && turn.Start >= l.lengths[rollout.Path] && (!turn.Cut || !still(rollout.Written))
+}
+
+// unreadable is the answer when a rollout can't be read even by its owner. When it
+// is the one used last, it is the conversation, which a stop can't save whole: the
+// stop goes on once it is still, names it, and a resume opens a new chat. The
+// helper's capture reads it the same way, so it is never taken for another.
+func unreadable(rollout harness.CodexRollout, kept string, err error) (harness.CodexState, time.Time, error) {
+	if kept != "" || !errors.Is(err, harness.ErrStateRefused) || errors.Is(err, fs.ErrNotExist) {
+		return harness.CodexState{}, time.Time{}, err
+	}
+	return harness.CodexState{ThreadID: rollout.ThreadID}, rollout.Written, err
+}
+
+// noCodexThread is the answer when no rollout has a first row that can be read.
+func noCodexThread(unknown string, damaged harness.CodexRollout,
+	running map[string]error) (harness.CodexState, time.Time, error) {
+	switch {
+	case unknown != "":
+		return harness.CodexState{}, time.Time{}, harness.ErrRowCut
+	case damaged.ThreadID != "":
+		return harness.CodexState{ThreadID: damaged.ThreadID}, damaged.Written, withRunning(harness.ErrRowCut, "", running)
+	}
+	return harness.CodexState{}, time.Time{}, fs.ErrNotExist
 }
 
 // sortCodexRollouts puts the conversation used last first.
@@ -210,13 +247,12 @@ func withRunning(err error, kept string, running map[string]error) error {
 	return err
 }
 
-func endedCodexTurn(state harness.CodexState, instructionDigest string, maxBytes int64,
-	task string) (string, string, error) {
+func endedCodexTurn(state harness.CodexState, maxBytes int64, task string) (string, string, error) {
 	turn, completed, err := harness.EndedCodexTurn(state, maxBytes)
 	if err != nil {
 		return "", "", err
 	}
-	if err = harness.ValidateCodexContinuity(state, instructionDigest, maxBytes); err != nil {
+	if err = harness.ValidateCodexContinuity(state, maxBytes); err != nil {
 		return "", "", err
 	}
 	if task != "" && (!completed || !taskInTurn(state.Rollout, turn, task)) {
@@ -246,7 +282,7 @@ func taskInTurn(rollout []byte, turn, task string) bool {
 		if json.Unmarshal(line, &row) != nil {
 			continue
 		}
-		if row.Type == "event_msg" && row.Payload.Type == "task_started" {
+		if row.Type == codexEventRow && row.Payload.Type == "task_started" {
 			active, matched = row.Payload.TurnID, false
 		}
 		if active == turn && row.Type == "response_item" && row.Payload.Type == "message" && row.Payload.Role == "user" {

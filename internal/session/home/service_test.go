@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/workspace"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
@@ -29,7 +30,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/privatefs/privatefstest"
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
-	"github.com/andrewmccall/sproozi/internal/workspace"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/google/uuid"
 )
 
@@ -43,9 +44,13 @@ const testClaudeLocal = "local-claude"
 const testIgnoredFile = "needed.bin"
 
 type placementFixture struct {
+	// admit is why it refuses every start before anything is created or stopped.
+	admit                                          error
 	rows                                           map[string]session.Observation
 	artifact                                       []byte
 	digest                                         string
+	remoteName                                     string
+	remote                                         bool
 	initials, prepares, activations, stops, aborts int
 	lostStop, lostActivate, unknownUsage           bool
 	// lostPrepare prepares the visit, then loses the reply once.
@@ -81,6 +86,10 @@ type placementFixture struct {
 	onStop func()
 	// stopErr, when set, fails every Stop before it reaches the visit.
 	stopErr error
+	// leavesOut is what LeavesOut reports.
+	leavesOut *workspace.Omissions
+	// cannotStop is what CannotStop reports.
+	cannotStop error
 	// dialog is what OpenDialog reports.
 	dialog string
 	// refuse, when set, refuses every Prepare with it, as an executor whose
@@ -115,7 +124,8 @@ func (p *placementFixture) Prepare(ctx context.Context, l session.Launch, data [
 			return session.Incarnation{}, errors.New("partial initial preparation")
 		}
 	} else {
-		if l.ThreadID != testNativeUUID || l.CheckpointDigest != p.digest || string(data) != string(p.artifact) {
+		meta, err := checkpoint.Inspect(data, MaxCheckpointBytes)
+		if err != nil || !l.StartsFrom(meta) {
 			return session.Incarnation{}, errors.New("native continuity changed")
 		}
 		p.prepares++
@@ -163,6 +173,13 @@ func (p *placementFixture) Inspect(_ context.Context, l session.Launch) (session
 	return session.Observation{Launch: l, State: session.PlacementAbsent}, nil
 }
 
+func (p *placementFixture) CannotStop(context.Context, session.Launch, session.Incarnation) error {
+	return p.cannotStop
+}
+
+func (p *placementFixture) LeavesOut(context.Context, session.Launch, session.Incarnation) (*workspace.Omissions, error) {
+	return p.leavesOut, nil
+}
 func (p *placementFixture) OpenDialog(context.Context, session.Launch, session.Incarnation) (string, error) {
 	return p.dialog, nil
 }
@@ -314,7 +331,7 @@ func testWorkspace(t *testing.T) (string, []byte, string) {
 		template.repo = filepath.Join(root, "repository")
 		createWorkspace(t, template.repo)
 		template.data, template.digest = testArtifact(t, template.repo)
-		captured, err := workspace.CaptureLocal(t.Context(), template.repo, nil, testLimit)
+		captured, err := checkpoint.CaptureLocal(t.Context(), template.repo, nil, testLimit, testLimit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -378,8 +395,9 @@ func startSetup(t *testing.T, s *Service, id, operationID, repo string) {
 	}
 	first := session.Launch{Harness: local.Harness, ExecutionID: id, OperationID: operationID,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
-		InstructionDigest: local.InstructionDigest, Deadline: until, Allowances: maps.Clone(s.config.Allowances)}
-	if _, err = s.createExecution(first, "", func() ([]byte, error) { return bytes.Clone(template.captured), nil }); err != nil {
+		InstructionDigest: local.InstructionDigest, Deadline: until, Allowances: maps.Clone(s.config.Allowances),
+		RemoteName: harness.RemoteName(local.Harness, filepath.Base(repo), id, false)}
+	if _, err = s.createExecution(t.Context(), first, "", func() ([]byte, error) { return bytes.Clone(template.captured), nil }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.Start(t.Context(), id, operationID, repo, "", nil, nil); err != nil {
@@ -393,7 +411,7 @@ func createWorkspace(t *testing.T, repo string) {
 	if err := testutil.Mkdir(repo, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"init", "--quiet", "--template=", "-b", "main"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "commit", "--quiet", "--allow-empty", "-m", "Fixture"}} {
+	for _, args := range [][]string{{"init", "--quiet", "--template=", "-b", "main"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "-c", "maintenance.auto=false", "commit", "--quiet", "--allow-empty", "-m", "Fixture"}} {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = repo
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
@@ -416,15 +434,17 @@ func testArtifact(t *testing.T, repo string, includeIgnored ...string) ([]byte, 
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"fixture-turn"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture-turn"}}
 `)}
-	if err := harness.RestoreCodexState(home, state, testLimit); err != nil {
+	if err := testutil.WriteUnder(home, state.Path, state.Rollout); err != nil {
 		t.Fatal(err)
 	}
-	data, meta, err := checkpoint.CaptureStopped(t.Context(), harness.NativeCodex, home, repo, testNativeUUID, includeIgnored, MaxCheckpointBytes)
+	data, meta, err := savedsession.Capture(t.Context(), harness.NativeCodex, home, repo, testNativeUUID, includeIgnored, MaxCheckpointBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return data, meta.SHA256
 }
+
+func (p *placementFixture) AdmitStart(context.Context) error { return p.admit }
 
 func testService(t *testing.T) (*Service, *placementFixture, *placementFixture, string) {
 	t.Helper()
@@ -489,7 +509,7 @@ func TestStartIgnoredOptInRetainsBytesAndImmutableSelectionAcrossVisits(t *testi
 		t.Fatal(err)
 	}
 	restored := filepath.Join(testutil.PrivateDir(t), "restored")
-	if err = workspace.Restore(t.Context(), input, restored, testLimit); err != nil {
+	if restored, err = savedsession.Restore(t.Context(), input, restored, testLimit); err != nil {
 		t.Fatal(err)
 	}
 	selected, err := os.ReadFile(filepath.Join(restored, testIgnoredFile))
@@ -870,15 +890,20 @@ func TestStartRejectsWorkspaceProblemsWithRepair(t *testing.T) {
 		"missing": {filepath.Join(plain, "missing"), testLimit, "does not exist; run it on the top-level"},
 		"subdirectory": {filepath.Join(repo, "sub"), testLimit, "is inside the repository at " + repo +
 			"; try: sproozi run " + repo},
-		"not git":   {plain, testLimit, "must be the top-level directory of a Git repository"},
-		"too large": {repo, 1024, "local.maxCheckpointBytes is 0.0 MiB: raise it"},
+		"not git":           {plain, testLimit, "must be the top-level directory of a Git repository"},
+		"too large":         {repo, 100, "local.maxCheckpointBytes is 0.0 MiB: raise it"},
+		"too large to hold": {repo, 1, "local.volumeBytes is 0.0 MiB: while no session runs, raise it"},
 	} {
 		if name == "subdirectory" {
 			if err := os.MkdirAll(tc.path, 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}
-		s.config.Local.MaxCheckpointBytes = tc.limit
+		// What a workspace holds is bounded by the volume, its packed file by the limit.
+		s.stacks[0].config.MaxCheckpointBytes, s.stacks[0].config.VolumeBytes = tc.limit, 64<<20
+		if name == "too large to hold" {
+			s.stacks[0].config.MaxCheckpointBytes, s.stacks[0].config.VolumeBytes = testLimit, tc.limit
+		}
 		id := uuid.NewString()
 		_, err := s.Start(t.Context(), id, uuid.NewString(), tc.path, "", nil, nil)
 		if !errors.Is(err, ErrRejected) || !strings.Contains(err.Error(), tc.want) {
@@ -965,7 +990,7 @@ func TestCancelledSessionPointsToRemove(t *testing.T) {
 // equal, field by field, the launch a direct Start retains. Fields are
 // compared by reflection, so one added to session.Launch later is compared
 // unless it is excluded here. Only what necessarily differs is excluded: the
-// IDs (random) and the
+// IDs (random), the remote-control name that ends with one, and the
 // deadline (taken from the clock, so checked to be near instead).
 func TestStartSetupLaunchMatchesStart(t *testing.T) {
 	t.Parallel()
@@ -986,7 +1011,12 @@ func TestStartSetupLaunchMatchesStart(t *testing.T) {
 	if want.Deadline.IsZero() || got.Deadline.Sub(want.Deadline).Abs() > time.Minute {
 		t.Fatalf("deadlines differ: Start %v, startSetup %v", want.Deadline, got.Deadline)
 	}
-	for _, name := range []string{"ExecutionID", "OperationID", "AllocationID", "Deadline"} {
+	// The remote-control name ends with the session's ID.
+	if want.RemoteName != harness.RemoteName(want.Harness, filepath.Base(repo), direct, false) ||
+		got.RemoteName != harness.RemoteName(want.Harness, filepath.Base(repo), viaSetup, false) {
+		t.Fatalf("remote names: Start %q, startSetup %q", want.RemoteName, got.RemoteName)
+	}
+	for _, name := range []string{"ExecutionID", "OperationID", "AllocationID", "Deadline", "RemoteName"} {
 		for _, l := range []*session.Launch{&want, &got} {
 			f := reflect.ValueOf(l).Elem().FieldByName(name)
 			f.Set(reflect.Zero(f.Type()))

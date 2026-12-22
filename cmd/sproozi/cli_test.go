@@ -809,3 +809,17 @@ func TestHelpHelpDescribesHelp(t *testing.T) {
 		t.Fatalf("help help = %d %q %q", code, out, errOut)
 	}
 }
+
+// A stop whose save failed has a known outcome: the session is stopping, and stopping
+// again goes on. The CLI says that, and nothing about an unknown outcome.
+func TestAFailedSaveIsNoUnknownOutcome(t *testing.T) {
+	id := uuid.NewString()
+	socket, _ := fakeService(t, func(home.Request) home.Response {
+		return home.Response{Error: session.ErrSaveFailed.Error() + ": the helper failed", SaveFailed: true}
+	})
+	code, _, stderr := runCLI("stop", id, testSocketFlag, socket)
+	if code != 1 || !strings.Contains(stderr, "stop again to go on") || strings.Contains(stderr, "outcome is unknown") ||
+		strings.Contains(stderr, "--operation") {
+		t.Fatalf("exited %d: %q", code, stderr)
+	}
+}

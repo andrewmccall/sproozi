@@ -16,7 +16,7 @@ import (
 func largeArtifact(t *testing.T, mib int) ([]byte, string) {
 	t.Helper()
 	repo, _, _ := testWorkspace(t)
-	content := make([]byte, mib<<20/4*3)
+	content := make([]byte, mib<<20)
 	_, _ = rand.Read(content)
 	if err := os.WriteFile(filepath.Join(repo, "large.bin"), content, 0o600); err != nil {
 		t.Fatal(err)

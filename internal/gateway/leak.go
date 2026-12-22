@@ -3,9 +3,12 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,14 +32,19 @@ const minWatchedCredential = 16
 // and the longest credential a harness forwards; API keys, Claude sign-ins
 // and GitHub tokens are a few hundred bytes at most. 64 lets a run whose
 // sign-in refreshes every half hour keep working for more than a day. A
-// run's values expire together, never one at a time. A value the guard
-// cannot hold, one too many or too long, is never stored and nothing is
-// evicted to make room, since either could let a value leak: the run is
-// refused from then on everywhere except its forwarding routes.
+// run's values expire together, except a JWT that its own exp says has ended
+// (expiredFor): it works nowhere, so it makes room. A value the guard cannot
+// hold, one too many or too long, is never stored and no value that could
+// still work is evicted to make room, since either could let it leak: the run
+// is refused from then on everywhere except its forwarding routes.
 const (
 	MaxWatchedCredentials     = 64
 	MaxWatchedCredentialBytes = 8 << 10
 )
+
+// expiredFor is how long after its exp the guard still remembers a JWT, for
+// clocks that differ and providers that take one a little late.
+const expiredFor = time.Hour
 
 // ErrCredentialLeak ends a request body that carries the run's own provider
 // credential to a route other than its provider's. A handler that reads the
@@ -88,6 +96,13 @@ func (g *LeakGuard) ForwardsCredential(authority, requestPath string) bool {
 	return ok && route.ProviderCredential != ""
 }
 
+// Upgrades reports whether the route serving path on authority may serve a
+// WebSocket there.
+func (g *LeakGuard) Upgrades(authority, requestPath string) bool {
+	route, _, ok := g.routes.Select(authority, requestPath)
+	return ok && route.UpgradePath != "" && route.UpgradePath == requestPath
+}
+
 // Watched reports how many credentials the guard holds for an execution.
 func (g *LeakGuard) Watched(uid string) int {
 	g.mu.Lock()
@@ -100,7 +115,7 @@ func (g *LeakGuard) Watched(uid string) int {
 
 var unrecordedMessage = fmt.Sprintf("this run presented a provider credential the gateway cannot remember: "+
 	"it remembers at most %d different credentials of at most %d bytes for one run, so it refuses the run's "+
-	"other requests; start a new run", MaxWatchedCredentials, MaxWatchedCredentialBytes)
+	"other requests; stop and resume the session, or start a new run", MaxWatchedCredentials, MaxWatchedCredentialBytes)
 
 // observed is what observe found among a forwarding route's credentials.
 type observed int
@@ -151,7 +166,29 @@ func (g *LeakGuard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(secrets) > 0 && r.Body != nil && r.Body != http.NoBody {
 		r.Body = newLeakReader(r.Body, secrets)
 	}
+	if provider != "" {
+		r = r.WithContext(context.WithValue(r.Context(), leakGuardKey{}, g))
+	}
 	g.routes.ServeHTTP(w, r)
+}
+
+type leakGuardKey struct{}
+
+// CarriesCredential reports whether body or one of texts contains a credential
+// that the guard remembers for ctx's run, whichever provider it belongs to. A
+// handler asks this where a request to the credential's own provider can reach
+// another person.
+func CarriesCredential(ctx context.Context, body []byte, texts ...string) bool {
+	guard, _ := ctx.Value(leakGuardKey{}).(*LeakGuard)
+	identity, ok := IdentityFromContext(ctx)
+	if guard == nil || !ok {
+		return false
+	}
+	_, secrets := guard.secrets(identity.Execution.UID, "")
+	return slices.ContainsFunc(secrets, func(secret []byte) bool {
+		return bytes.Contains(body, secret) ||
+			slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, string(secret)) })
+	})
 }
 
 // refuse records reason and writes message for a LeakGuard refusal on route.
@@ -220,6 +257,9 @@ func (g *LeakGuard) observe(identity *ExecutionGrant, provider string, header ht
 			return otherProvider
 		}
 	}
+	if len(run.providers)+len(credentials) > MaxWatchedCredentials {
+		maps.DeleteFunc(run.providers, func(credential, _ string) bool { return ended(credential, now) })
+	}
 	outcome := recorded
 	for _, credential := range credentials {
 		if _, known := run.providers[credential]; !known &&
@@ -233,6 +273,26 @@ func (g *LeakGuard) observe(identity *ExecutionGrant, provider string, header ht
 		run.unrecorded = true
 	}
 	return outcome
+}
+
+// ended reports whether credential is a JWT that stopped working more than
+// expiredFor ago, by its own exp. The provider signed that claim, so a value
+// with another exp is another value. Anything else, such as an opaque token,
+// hasn't ended as far as the guard can tell.
+func ended(credential string, now time.Time) bool {
+	parts := strings.Split(credential, ".")
+	if len(parts) != 3 || parts[2] == "" {
+		return false
+	}
+	claims, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	var claim struct {
+		Exp *int64 `json:"exp"`
+	}
+	return json.Unmarshal(claims, &claim) == nil && claim.Exp != nil && *claim.Exp > 0 &&
+		now.Add(-expiredFor).Unix() > *claim.Exp
 }
 
 // forget releases run once it has expired, whether or not the gateway sees

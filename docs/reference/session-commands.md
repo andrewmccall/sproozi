@@ -24,6 +24,7 @@ usage, a short description and one line per flag. An unknown help topic fails.
 | Sessions | `sessions`, `ls` | List sessions on this machine and in the cluster. Never starts the service. |
 | Sessions | `status ID` | Show one session. |
 | Sessions | `attach ID` | Connect the terminal to a running session; `Ctrl-]` detaches. With `--cluster`, a session in a cluster. |
+| Sessions | `remote [ID]` | Switch on a running session's [remote control](#remote-control), and print the link, or the code that pairs a phone, and a QR code. `--off` switches it off. With `--cluster`, a session in a cluster. |
 | Sessions | `stop ID` | Stop after the agent's current turn and keep the work. With `--cluster`, a session in a cluster. |
 | Sessions | `resume ID [-- AGENT ARGS]` | Continue a stopped session where it left off, with a new deadline and allowance. With `--cluster`, a session in a cluster, which takes no agent arguments. |
 | Sessions | `cancel ID` | Stop now and discard the session: it cannot be resumed, so the turns it completed are lost too. Cancelling a cancelled session succeeds. |
@@ -44,7 +45,7 @@ Help does not list `service run`, which runs the service in the foreground;
 
 ## Conventions
 
-- **Session IDs.** Every command that takes `ID` accepts the full UUID or any
+- **Session IDs.** Every command that takes `ID` needs it, except `remote`, and accepts the full UUID or any
   unique start of it, as `sproozi ls` shows it (8 characters). A prefix that
   matches several sessions fails and lists them.
 - **Output.** Commands print text. `--json` prints one indented JSON document
@@ -73,7 +74,7 @@ Help does not list `service run`, which runs the service in the foreground;
   `resume` stops the resumed session.
 - **The service.** The service only needs to run while you use sessions, and
   it may not be running: that is normal, not a problem. `status`, `attach`,
-  `stop`, `resume`, `cancel`, `rm`, `move`, `pull` and `run` start it if it is
+  `remote`, `stop`, `resume`, `cancel`, `rm`, `move`, `pull` and `run` start it if it is
   stopped, and say so. `sessions` never does: a listing has no side effects,
   and this machine's sessions live in records only the service reads safely.
   It fails with `the Sproozi service is not running, so this machine's
@@ -97,15 +98,16 @@ anything is read or sent. `-d` is short for `--detach`.
 
 | Command | Flags |
 | --- | --- |
-| `run` | `--harness`, `--login`, `--detach`, `--allow-clipboard`, `--include-ignored`, `--max-duration`, `--cluster`, `--context`, `--namespace`, `--task`, `--task-file`, `--repository`, `--project`, `--json`, `--root` |
+| `run` | `--harness`, `--login`, `--detach`, `--remote`, `--allow-clipboard`, `--include-ignored`, `--max-duration`, `--cluster`, `--context`, `--namespace`, `--task`, `--task-file`, `--repository`, `--project`, `--json`, `--root` |
 | `sessions` | `--cluster`, `--context`, `--namespace`, `--project`, `--json`, `--root` |
 | `status` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `attach` | `--allow-clipboard`, `--cluster`, `--context`, `--namespace`, `--root` |
-| `stop` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
-| `resume` | `--detach`, `--allow-clipboard`, `--max-duration`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
+| `remote` | `--off`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
+| `stop` | `--anyway`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
+| `resume` | `--detach`, `--remote`, `--allow-clipboard`, `--max-duration`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `cancel` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `rm` | `--yes`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
-| `move` | `--local`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
+| `move` | `--anyway`, `--local`, `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `pull` | `--context`, `--namespace`, `--json`, `--root` |
 | `recover` | `--cluster`, `--context`, `--namespace`, `--json`, `--root` |
 | `init` | `--harness`, `--model`, `--credential-file`, `--credential-stdin`, `--skip-credential-check`, `--token`, `--chatgpt`, `--sign-in`, `--login`, `--provider-url`, `--provider-ca-file`, `--instructions-file`, `--image`, `--build`, `--port`, `--no-service`, `--timeout`, `--json`, `--root` |
@@ -121,10 +123,12 @@ anything is read or sent. `-d` is short for `--detach`.
 | `--root PATH` | Installation directory. Without it: `$SPROOZI_ROOT`, else the root `init --root` recorded, else `~/.sproozi`. |
 | `--harness NAME` | `codex`, `claude-code` or `copilot`. For `run`, defaults to the first agent set up; for `init`, the agent to add, default `codex`. |
 | `-d`, `--detach` | Start or resume without connecting the terminal. Without a terminal on standard input, `run` and `resume` start the session and say they did not attach. A cluster task always runs detached and refuses it. |
+| `--remote` | Start or resume with [remote control](#remote-control) on: wait until the agent has connected, print how to open it and return without connecting the terminal. Refused for a task and with `--json`. |
+| `--off` | Make `remote` switch remote control off. |
 | `--allow-clipboard` | Let the agent set this machine's clipboard through the terminal while attached. Off by default, because the agent is untrusted and text it puts on the clipboard runs when you paste it into a shell. Clipboard reads are dropped even with it: a read would send your clipboard to the agent. Refused with `--detach` and for a task, which attach no terminal. See [Attaching](#attaching). |
 | `--include-ignored PATH` | Also copy this Git-ignored file into the session, on every visit. Repeatable. With `--cluster`, only for a `run` that uploads its `PATH`, and only into that upload. |
 | `--max-duration DURATION\|none` | How long this run or resume may last, such as `8h`, or `none` for no deadline. Without it, a session uses its own earlier choice, else `maxDuration` in `config.json`, else no deadline. A session keeps the choice for later resumes. For `run --cluster`, the cluster's `maxDuration` caps it and refuses `none`; without it the cluster's `maxDuration` applies, or no deadline when the cluster sets none. A service or cluster executor older than this flag refuses it and starts nothing. |
-| `--cluster` | Work in a cluster: `run --cluster` starts an [interactive session](#interactive-sessions-in-a-cluster) there, or with `--task` or `--task-file` submits a task (a task takes no `PATH` or `--detach`); either needs `--repository` or `--project` and takes no `--login` or agent arguments. `move --cluster` sends the session there; `sessions`, `status`, `attach`, `stop`, `resume`, `cancel` and `recover` with `--cluster` read or act on the cluster's sessions only. Implied by `--context` or `--namespace`. |
+| `--cluster` | Work in a cluster: `run --cluster` starts an [interactive session](#interactive-sessions-in-a-cluster) there, or with `--task` or `--task-file` submits a task (a task takes no `PATH` or `--detach`); either needs `--repository` or `--project` and takes no `--login` or agent arguments. `move --cluster` sends the session there; `sessions`, `status`, `attach`, `remote`, `stop`, `resume`, `cancel` and `recover` with `--cluster` read or act on the cluster's sessions only. Implied by `--context` or `--namespace`. |
 | `--context NAME` | The cluster, as a kubeconfig context name or a kubeconfig file. Default: the context named `sproozi`. See [Cluster commands](#cluster-commands). |
 | `--namespace NS` | Namespace of the cluster executor, such as `sproozi-sessions`, not the `sproozi-system` namespace Sproozi is installed in. Default: the context's namespace, else `default`. |
 | `--task TEXT`, `--task-file FILE` | Task for a cluster run to complete, inline or from a UTF-8 file of at most 16 KiB. Choose one. Without either, a cluster run is interactive. |
@@ -145,6 +149,7 @@ anything is read or sent. `-d` is short for `--detach`.
 | `--timeout DURATION` | Limit for `init`; default 30 minutes. |
 | `--check-provider` | Make `doctor` ask each provider to check its key (lists models only). |
 | `--leave-running` | Stop the service even while sessions run; they keep running until their deadline, or until stopped when they have none. |
+| `--anyway` | Make `stop` or `move` begin although the checkpoint would lack something, such as an unfinished merge or a file that can't be saved. A session in an agent image from before 0.4.0 saves only the open chat and its files; the stop says so when it ends and `--anyway` is not needed. Without the flag, the command names what would be left out and the session runs on. |
 | `--yes` | Make `rm` delete without asking. |
 | `--json` | Print JSON instead of text. |
 
@@ -247,6 +252,86 @@ agent's output left the terminal on it. It then starts a new line, clears
 below it, and discards terminal input not yet read, such as the terminal's
 reply to the agent's last query, so none of it reaches your shell.
 
+## Remote control
+
+`remote`, and `run` and `resume` with `--remote`, switch on a session's
+[remote control](../../GLOSSARY.md#remote-control): the agent's vendor then
+lets you follow and prompt the session from its phone or web app. The
+[guide](../guides/remote-control.md) shows it in use, and
+[ADR 0098](../adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)
+records the design.
+
+- The command waits up to a minute for the agent to connect, prints how to open
+  it, and in a terminal a QR code, and returns. It doesn't open the agent's
+  terminal; `sproozi attach` does.
+- Claude Code has a link for each session. Codex has a pairing code instead,
+  with the time when it expires. Enter or scan it in the ChatGPT app under
+  **Codex**, **Settings**, **Pair new device**. A phone that is already paired
+  doesn't need it. Sproozi neither stores nor logs the code.
+- Codex must be started or resumed with `--remote`. `remote` refuses any other
+  Codex session.
+- When the agent isn't signed in, the command opens its terminal so that you can
+  sign in. Remote control then comes on by itself. Without a terminal on
+  standard input, or with `-d`, it says what to run, switches remote control off
+  again and exits 1.
+- `remote` without `ID` takes the only running session on this machine, or in
+  the cluster with `--cluster`. With several it lists each with its agent and
+  repository and asks; without a terminal it lists them and exits 1. Sessions
+  whose agent has no remote control are left out when another has it.
+- `run` and `resume` with `--remote` refuse an agent that has no remote control
+  before they start anything.
+- `remote` again while it is on prints the link again, or makes a new pairing
+  code.
+- `remote --off` switches it off, also when the agent doesn't answer or you press
+  Ctrl-C. A stop does too. A session that resumes or
+  moves starts with it off. A command that still waits for remote control in
+  another terminal ends, and doesn't switch it on again.
+- `remote --json` prints `id`, `harness`, `state`, and `reason`, `link` or
+  `pairing` when there is one. `pairing` has `code`, `scan`, the longer code
+  that the QR code holds, and `expires`. Don't keep that output in a log.
+  `state` is `on`, `off`, `connecting`, `sign-in`, `failed` or
+  `unavailable`. Unless the state is the one you asked for, it exits 1.
+  `"remoteOn": true` says that the gateway may still serve remote control after
+  the command. With `--off` the state is always `off`; a failure to switch it off
+  prints an error instead and exits 1.
+- A command that fails, or that you end with Ctrl-C, switches remote control off
+  again, unless it was on before. Its error ends with `Remote control is off`,
+  `Remote control was on already and stays on` or, when nothing confirms that it
+  is off, `Remote control may still be on`. The last two name the command that
+  switches it off.
+- While it is on, or may still come on, `status` has a line `Remote` with the
+  command that switches it off, and `ls` a column `REMOTE`. With `--json` both
+  have `"remoteOn": true`.
+- When a file of the session [can't be used](#damaged-sessions), `status` says if
+  remote control may still be on, `ls` shows `maybe`, and `--json` has
+  `"remoteUnknown": true`. `remote ID --off` still switches it off for a session
+  that runs on this machine, and so does `cancel`, which otherwise fails. For one
+  that may run in a cluster, `--off` says how to find its run.
+
+While it is on, the agent can also reach the account's other remote sessions;
+[what the agent can do](../guides/remote-control.md#what-the-agent-can-do) says
+how. It can download files from the account, so that your attachments arrive,
+unless the [`account` permission](local-installation.md#permissions) is `deny`.
+
+No failure ends the session.
+
+| Error | `reason` | What to do |
+| --- | --- | --- |
+| `session ID is running, but AGENT isn't signed in there, ...` | None; `state` is `sign-in` | `sproozi attach ID` and sign in, then `sproozi remote ID`. |
+| `... hasn't connected remote control yet ...` | None; `state` is `connecting` | Look at the agent's terminal: it may wait for an answer. Then try again. |
+| `session ID runs AGENT, which sproozi can't control remotely; ...` | `harness` | Use `sproozi attach ID`. |
+| `session ID uses a key or token the gateway holds, ...` | `credential` | Set the agent up with `sproozi init --sign-in`, or ask the cluster's administrator, then start a new session. |
+| `this cluster doesn't offer remote control; ...` | `not-offered` | Ask the administrator to [offer it](cluster-executors.md#remote-control). |
+| `session ID runs in an earlier release's agent image, ...` | `image` | [Change the agent image](local-installation.md#change-the-agent-image), or ask the cluster's administrator to, then start a new session. |
+| `session ID started without remote control; ...` | `launch` | `stop` the session, then `resume ID --remote`. A Codex session needs `--remote` when it starts or resumes. Another started before this release, or before the cluster offered it. |
+| `... its terminal wasn't at AGENT's prompt, ...` | `terminal` | `sproozi attach ID`, close the open dialog, then try again. |
+| `... AGENT couldn't connect remote control. ...` | `refused` | Check that your account includes it and your organisation allows it. The agent's terminal may say more. |
+| `... the request that AGENT made for it wasn't accepted. ...` | `request` | The agent or its vendor's service may have changed. Update sproozi, then `stop` and `resume` the session. |
+| `... AGENT was waiting to try again after attempts that were refused; ...` | `waiting` | Try again. The agent asked for remote control while it was off. |
+| `the running Sproozi service is older than this command and has no remote control, so it is off; ...` | None | Run `sproozi service stop` and `sproozi service start`, then try again. |
+| `remote control of session ID was switched off while this command waited for it, ...` | `switched-off`; `state` is `off` | Someone ran `sproozi remote ID --off`. Run `sproozi remote ID` to switch it on again. |
+| `... didn't connect remote control in time; ...` | `timeout` | Try again. |
+
 ## Stopping, removing and recovering
 
 `stop` and `move` wait for the agent's current turn. After 30 seconds they
@@ -257,64 +342,75 @@ still waiting for the current Claude Code turn to finish; the session keeps
 running with its terminal input paused: run "sproozi stop ID" to keep waiting,
 or "sproozi cancel ID" to force-stop and discard it` (a stuck `move` names `sproozi
 recover ID` instead). The session stays `stopping`, on this machine and on a
-cluster executor alike. Running `stop` again, with
+cluster executor alike. `sproozi status ID` and `sproozi ls` then say what the last
+attempt waited for and which command finishes the stop. While a first attempt
+runs, and after the service restarts, they only name the command that continues
+the stop. Running `stop` again, with
 any operation, continues the same stop, and `recover`, `attach` and `resume`
 name `sproozi stop ID` too, so there is one way on. A session with no
-conversation yet stops within a few seconds and keeps its files; `resume` then
-starts a new conversation with them. A resumed session stopped
-without a new prompt stops at once and keeps its conversation.
+chat yet stops within a few seconds and keeps its files; `resume` then
+starts a new chat with them. A resumed session stopped
+without a new prompt stops at once and keeps its chat.
 
-A checkpoint holds the conversation and the workspace, and `maxCheckpointBytes`
-bounds both together in base64. So 64 MiB, the default and the highest value,
-saves about 48 MiB of conversation, less with a large workspace; 32 MiB, the
-default before 0.4.0, saves about 24 MiB. Images and PDFs count in full, and some
-agents store them twice. When your session is larger than its limit, or its volume
-has no room to save it, the stop waits with the agent still running and says so:
+A checkpoint holds the workspace and every chat, within two limits. What it holds
+is at most the session's volume: `local.volumeBytes`, 512 MiB by default, on this
+machine, and the AgentRuntime's workspace `sizeLimit` on a cluster. Its file, packed,
+is at most `maxCheckpointBytes`: `local.maxCheckpointBytes`, 64 MiB at most, on this
+machine, and the executor's own on a cluster: 256 MiB at most, or 64 MiB at most for an executor that also runs remote work. Chat text
+packs to a fraction of its size; images, PDFs and Git's history hardly pack at all.
+When a session holds more than either limit allows, the stop saves the rest and lists
+what it left out, with the limit that left it out: Git's history first, when that lets
+a chat in, then the chats least recently used, then the largest working files, and the
+open chat only when it can't fit at all. A resume on this machine refuses a session that
+holds more than `local.volumeBytes` before it makes anything: `session ID can't start on
+this machine: it needs N MiB of room once restored, more than the M MiB that
+local.volumeBytes gives a session; ...`, with how to raise the setting. Its work is
+kept, and `sproozi resume ID` continues it once the setting is raised. This
+machine's other refusals of a resume, such as a saved file larger than
+`local.maxCheckpointBytes`, read the same way.
+
+A stop waits for the agent only while its turn is under way or its files are still
+changing, and says what for:
 
 | The stop waits for | What to do |
 | --- | --- |
-| `a higher local.maxCheckpointBytes (64 MiB at most): …` | 1. In the installation's `config.json`, raise `local.maxCheckpointBytes`, up to `67108864`, and keep `local.retainedBytes` at least twice it. 2. Run `sproozi service stop --leave-running`, then `sproozi service start`. 3. Run `sproozi stop ID` again. |
-| `a higher maxCheckpointBytes in the cluster executor's configuration: …` | Ask the administrator to raise `maxCheckpointBytes` in the executor's configuration file and restart the executor, then stop again. To run the session on this machine afterwards, `local.maxCheckpointBytes` must hold it too. |
-| `room to copy the Git history: delete files in its workspace with docker exec NAME, then stop again` | The session's volume is full and its Git history is over about 15 MiB. Find large files with `docker exec NAME du -a /workspace/session/workspace`, delete some with `docker exec NAME rm FILE`, then run `sproozi stop ID` again. |
-| `room to copy the Git history: ask the administrator to delete workspace files in Pod NAME, then stop again` | As above, with `kubectl exec NAME -c agent -- rm FILE` in the sessions' namespace. |
-| `Codex, whose conversation files are damaged` or `Codex, whose home holds more threads than a stop can check` | Run `sproozi stop ID` again: these often show only while the files settle, and the stop then finishes. If it still waits after a minute, Sproozi can't tell which conversation to keep. Copy what you need from the terminal, then `sproozi cancel ID`, which discards the session. |
+| `a Codex tool call to record its result` | A tool of the last turn may still run. Keep waiting. If nothing runs any more, `sproozi cancel ID` ends the stop and discards the session. |
+| `Codex to start its first turn` or `the current Codex turn to complete` | The turn is still under way. Wait, or press Esc in the terminal first to interrupt it. |
+| `a Codex subagent to finish its turn` or `another Codex conversation to finish its turn`, with the other chat's title when it has one | Wait: the stop keeps the chat you used last once the others have ended their turns. |
+| `Codex's session journal to settle` | Codex wrote to its files a moment ago, or a prompt was typed just before the stop. The stop goes on by itself once the files are still. |
+| `Codex, whose conversation files are damaged`, `Codex, whose conversation is larger than a stop can save` or `Codex, whose home holds more threads than a stop can check` | Run `sproozi stop ID` again: these often show only while the files settle, and the stop then finishes. If it still waits after a minute, Sproozi can't tell which chat to keep. Copy what you need from the terminal, then `sproozi cancel ID`, which discards the session. |
 
-A conversation that no limit saves, or whose files are damaged, doesn't hold the
-stop. The session stops and keeps its files, with the conversation as it was when
+A chat that no limit saves, or whose files are damaged, doesn't hold the
+stop. The session stops and keeps its files, with the chat as it was when
 it last started, and `stop` and `status` say `Lost`. Commands such as `/new` can't help once a stop has begun,
 because the terminal's input is paused. Before you stop, `/new` and a prompt start
-a conversation that a stop can save; the large one is then left behind.
+a chat that a stop can save; the large one is then left behind.
 
 A turn that ended without completing does not hold a stop: one that failed on a
 provider error, a rejected key or a spent allowance, one you interrupted with
 Esc, or a Codex `!` shell command. `stop` keeps the workspace and the whole
-conversation, and `resume` continues it, with a new allowance. Copilot takes a
-prompt you interrupted before any reply back out of the conversation. While
+chat, and `resume` continues it, with a new allowance. Copilot takes a
+prompt you interrupted before any reply back out of the chat. While
 the agent is still retrying a failed model call its turn is running, so `stop`
 waits: Claude Code repeats a refused call up to ten times, which takes about
 three minutes, and Copilot up to five, about one. Press Esc first to stop
 sooner. A first visit of Claude Code or Copilot whose only turns failed, or for
-Copilot were interrupted, has no conversation to keep; its files are kept.
+Copilot were interrupted, has no chat to keep; its files are kept.
 
 `cancel` ends a stop that still waits, and it discards the session.
 
 Commands you type inside the agent, such as `/model`, `/compact` or a finished
 `!` shell command, don't hold a stop. One still running does, and so does a
-Codex subagent still working. A process the agent left running in the background
-after its turn doesn't: it ends with the container. After `/clear` or `/new`,
-`resume` opens the new conversation and the older one isn't kept, unless the new
-one has no turn yet: then the older one is kept. After `/resume`, `/fork` or
-`/branch`, `resume` likewise opens the conversation you were in, except that
-Codex and Copilot don't record a `/resume` until you prompt again: until then the
-conversation you prompted last is kept. In Copilot, a turn or command still
-running in a session you left with `/new` or `/fork` holds the stop too, and so
-does a turn in another conversation open on the same Codex. After you go back in
-Codex with Esc, `resume` opens the conversation as you left it.
+subagent of Codex or Claude Code still working. A process the agent left running in the background
+after its turn doesn't: it ends with the container.
 
-If you queue a prompt in a Copilot conversation and then leave it with `/new` or
-`/fork`, a stop can keep that conversation instead of the newer one. Let the
-queued prompt run before you leave, or prompt again in the new conversation after
-it has run.
+Every chat of the session is kept, also after `/new`, `/clear`, `/fork`,
+`/branch`, `/resume`, or when a vendor's app began it. `resume` opens the one you
+prompted last, and the others are in the agent's own list (`/resume`). A turn or
+command still running in another chat holds the stop too, and the message
+names that chat. After you go back in Codex with Esc, `resume` opens the
+chat as you left it. A chat that couldn't be saved is named with
+the reason.
 
 `stop` and `move` refuse to begin while Claude Code shows a dialog, such as the
 one `/model` or `/status` opens, or Copilot waits for your answer to a question.
@@ -322,11 +418,20 @@ Only you can end those, and a stop pauses your input. The session runs on as it
 was, and the message says what is open. Attach, close the dialog or answer the
 question, and try again. If you can't, `sproozi cancel ID` ends the session and
 discards its work; it and the session's deadline don't ask. A Copilot question
-you left open in another conversation with `/new` isn't refused, and still holds
+you left open in another chat with `/new` isn't refused, and still holds
 a stop. A dialog Claude Code opens after the stop began still holds it: then
 keep waiting, or cancel, which discards the session. Codex's and Copilot's menus
 don't hold a stop, and a draft you left unsent in any of them isn't sent or
 kept.
+
+On this machine, `stop` and `move` also refuse to begin when one of the
+session's containers isn't the one Sproozi made, as when the service's settings
+or release changed while the session ran. Nothing is stopped or changed: the
+session runs on with its last save, and the message names the container. Put the
+settings or release back, restart the service, and stop again. The deadline's
+stop is refused the same way, since nothing could stop the session safely. One
+found only after the stop began leaves the session stopping, and stopping again
+goes on once it is put right; neither ends as `unknown-stop`.
 
 A stop keeps the workspace except the entries its checkpoint cannot hold,
 which it leaves out rather than failing: a symbolic link the agent made, a
@@ -352,7 +457,7 @@ recreate what the agent needs, such as cloning the repository again. With
 
 If the agent exits by itself, for example after `/exit`, `/quit` or Ctrl-D or on
 an argument it rejects, the service notices within about five seconds, stops the
-session through the same path and saves its files and conversation as they were,
+session through the same path and saves its files and chat as they were,
 with every managed harness; `resume` continues both. A nonzero exit code leaves it `failed`;
 `status` prints `Exited     code N` and the last lines the agent printed, and
 `attach` refuses with `session ID stopped because its agent exited with code
@@ -360,7 +465,7 @@ N; see "sproozi status ID", then "sproozi resume ID" to continue it or
 "sproozi rm ID" to remove it`. Code 0 leaves it `retained`. `stop` and `status` add
 one of the lines in the table below when something was cut short or
 lost, and the service logs `Discarded the captured state of stopped visit …`
-when it could not save the conversation. A capture
+when it could not save the chat. A capture
 that fails for any other reason fails the stop; `sproozi stop ID` tries
 again, and `sproozi cancel ID` ends a stop that cannot finish
 ([what a stopped visit keeps](native-control.md#what-a-stopped-visit-keeps)).
@@ -380,11 +485,11 @@ its JSON `exit` has `"deadline": true`. The deadline is wall-clock time. If the
 computer slept past it, the service stops the agent within about five seconds
 of waking.
 
-The agent's files and conversation are saved as they were at the deadline, with
+The agent's files and chat are saved as they were at the deadline, with
 every managed harness, on this machine and on a cluster, and `resume` continues
-both ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). A deadline doesn't
-wait for a higher `maxCheckpointBytes`: a conversation over the limit is lost, and
-the files are saved.
+both ([ADR 0101](../adr/0101-a-deadline-saves-the-work-as-it-was.md)). As with any stop, what
+doesn't fit the [two limits](#stopping-removing-and-recovering) is left out and
+named, and the rest is saved.
 
 A session whose last turn is unfinished can't be moved or pulled to v0.3.2 or
 earlier: upgrade that Sproozi first.
@@ -394,8 +499,8 @@ lost:
 
 | Line | Meaning | In JSON |
 | --- | --- | --- |
-| `Unfinished its last turn` | The agent ended in the middle of a turn, at the deadline or because it was quit. The conversation is saved up to there, without any reply text the agent had not yet written down. | `checkpointInfo.interrupted` |
-| `Lost       its conversation since the last save` | The conversation could not be read, or is too large to save. The files are saved, with the conversation as last saved. | `exit.lost` is `conversation` |
+| `Unfinished its last turn` | The agent ended in the middle of a turn, at the deadline or because it was quit. The chat is saved up to there, without any reply text the agent had not yet written down. | `checkpointInfo.interrupted` |
+| `Lost       its conversation since the last save` | The chat could not be read, or is too large to save. The files are saved, with the chat as last saved. | `exit.lost` is `conversation` |
 | `Lost       its work since the last save` | Nothing could be saved, as with a sandbox image from an earlier Sproozi. | `exit.lost` is `all` |
 
 The agent ends at the deadline, and the service on this machine, or the cluster
@@ -423,7 +528,7 @@ not left waiting
 The session is then `retained` with what it had kept. That is the checkpoint
 the move's stop saved, the checkpoint from before an interrupted resume, or,
 for a run that never started, the workspace it captured, which `resume` starts
-a new conversation from. If the destination had in fact started without the
+a new chat from. If the destination had in fact started without the
 service recording it, it is stopped forcibly, so whatever the agent did there
 by itself is not kept; no input can be lost, because nothing could attach to
 it.
@@ -591,7 +696,7 @@ from a backup.
 `rm ID` of a `damaged` session doesn't read what it kept. It stops and removes what the
 session still runs on this machine, whatever its phase was, and then deletes its
 entry, journals and checkpoints. In a terminal it first says that the commits, files
-and conversation it kept are lost, and asks. It looks at the file again before it deletes
+and chat it kept are lost, and asks. It looks at the file again before it deletes
 anything. If the file was put right or changed while `rm` waited for your answer, it
 refuses and the session stays as it is. If that happened while `rm` stopped what the
 session ran, `rm` deletes nothing either, but a session that was running has been stopped
@@ -811,7 +916,7 @@ there is no retry hint.
 | `a --cluster task works in the cluster's approved repository; leave out PATH, ...` | `PATH` with `--task`. | Leave out `PATH`, or `--task` for an interactive session. |
 | `--detach applies to an interactive --cluster run; a task runs without a terminal` | `-d` with `--task`. | Leave out `-d`. |
 | `--include-ignored applies only to a PATH this command uploads; ...` | `--include-ignored` without `PATH`. | Give `PATH`, or leave the flag out. |
-| `workspace: byte limit exceeded ...; the cluster accepts uploads of at most N MiB (its maxCheckpointBytes): ...` | The copy of `PATH` is larger than the executor allows. | Ask the administrator to raise `maxCheckpointBytes`, or start from the approved repository without `PATH`. |
+| `the workspace packs to more than the N MiB the cluster accepts (its maxCheckpointBytes): ...` | The packed copy of `PATH` is larger than the executor allows. The cluster also refuses one that holds more than its sandbox workspace. | Ask the administrator to raise `maxCheckpointBytes`, or start from the approved repository without `PATH`. |
 | `... the cluster executor NAME refused an interactive session; an executor older than this release does not know them, so update the executor ...` | The executor answered `invalid_request` to an interactive run. | Update the executor, or give `--task`. |
 | `... the cluster executor NAME runs HARNESS, not REQUESTED; give --harness HARNESS, or choose the executor for REQUESTED with --namespace ...` | Each executor runs one harness, and `--harness`, or this machine's harness, names another. | Give `--harness HARNESS`, or `--namespace` with the namespace of the executor for `REQUESTED`. |
 | `... the cluster executor NAME refused a HARNESS task; an executor older than this release may run no HARNESS tasks ...` | A task for an executor of the same harness that refused it, such as a Claude Code executor from before Claude Code tasks. | Update the executor, or leave out `--task`. |
@@ -897,6 +1002,7 @@ With `--json`, `status` and the session commands print the session:
 | `omitted` | The workspace entries the stop that made its checkpoint left out: `count`, and up to 20 `listed`, each with `path` and `reason`. Absent when nothing was left out. |
 | `problem`, `next` | Only of a session [with a file that can't be used](#damaged-sessions): why, and what gets out of it. |
 | `stillRunning` | `true` for such a session while it has a container running on this machine. |
+| `remoteUnknown` | `true` for a session that can't be used whose [remote control](#remote-control) may still be on. |
 | `clusterUnknown` | `true` for a damaged session that may still run in a cluster, because the file that would tell is lost. |
 | `session` | The full execution journal, for detailed inspection. `initialStage` repeats `phase`. |
 

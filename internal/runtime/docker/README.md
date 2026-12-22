@@ -99,7 +99,8 @@ Once the stop, sealed receipt and any checkpoint are retained, `Stop` and
 workspace volume. A cancelled preparation removes whatever it created. The
 placement confirms each container stopped and records `removing` before the
 first removal, then `removed` after the last. Only that record lets a missing
-container count as removed; without it, a missing container is still an error.
+container count as removed; without it, a missing container is an error unless
+Docker is proven to be the one that ran the visit (ADR 0020).
 After `removed`, retried `Stop`, `Abort` and `Inspect` calls answer from the
 record without Docker. A removal failure leaves the recorded stop intact. The
 local service retries it with `ReleaseStopped` when it starts and every five

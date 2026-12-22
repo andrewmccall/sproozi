@@ -21,7 +21,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/privatefs"
 	"github.com/andrewmccall/sproozi/internal/project"
-	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
@@ -60,6 +59,22 @@ type localSession struct {
 	// MaxDuration is the session's own choice of deadline for each execution:
 	// "none" or a Go duration. Empty follows the home's maxDuration (ADR 0056).
 	MaxDuration string `json:"maxDuration,omitempty"`
+	// Repository is the name of the directory a session started here began
+	// in. It only names the session in its vendor's list.
+	Repository string `json:"repository,omitempty"`
+}
+
+// remoteName is the name a new execution of the session has in its harness
+// vendor's list (ADR 0098): the one its last execution had, or one from its
+// repository and ID for a session that had none, such as a pulled task. An
+// execution that can't have remote control, because its harness has none or
+// needs it asked for, has none.
+func (r localSession) remoteName(asked bool) string {
+	kind := r.Committed.Launch.Harness
+	if !harness.LaunchesRemote(kind, asked) {
+		return ""
+	}
+	return cmp.Or(r.Committed.Launch.RemoteName, harness.RemoteName(kind, r.Repository, r.ID, asked))
 }
 
 type catalogOperation struct {
@@ -325,7 +340,7 @@ func (s *Service) validateExport(e work.Export, id, operation string) error {
 		return err
 	}
 	if e.ID != id || e.OperationID != operation || e.Harness != local.Harness ||
-		!work.CanonicalID(launch.ThreadID) || launch.InstructionDigest != local.InstructionDigest ||
+		launch.ThreadID != "" && !work.CanonicalID(launch.ThreadID) || launch.InstructionDigest != local.InstructionDigest ||
 		e.Stopped.Incarnation.ResourceUID == "" || len(launch.Allowances) == 0 {
 		return errors.New("home: export does not match this pull or this home's native binding")
 	}
@@ -514,14 +529,15 @@ func sameExportSource(a, b work.Export) bool {
 // harnessArgs are the user's own arguments for the stock harness, kept with
 // the new execution only.
 func (s *Service) Resume(ctx context.Context, id, operation string, harnessArgs []string) (Status, error) {
-	return s.ResumeWithMaxDuration(ctx, id, operation, harnessArgs, "")
+	return s.ResumeWithMaxDuration(ctx, id, operation, harnessArgs, "", false)
 }
 
 // ResumeWithMaxDuration is Resume with a new choice of deadline for the session:
 // "none", a positive Go duration, or empty to keep the session's own choice,
 // or the home's maxDuration when it made none. A choice is kept for later
-// resumes.
-func (s *Service) ResumeWithMaxDuration(ctx context.Context, id, operation string, harnessArgs []string, maxDuration string) (Status, error) {
+// resumes. remote is as StartWithMaxDuration takes it, for this execution only.
+func (s *Service) ResumeWithMaxDuration(ctx context.Context, id, operation string, harnessArgs []string, maxDuration string,
+	remote bool) (Status, error) {
 	unlock, err := s.lockSession(id)
 	if err != nil {
 		return Status{}, err
@@ -537,7 +553,7 @@ func (s *Service) ResumeWithMaxDuration(ctx context.Context, id, operation strin
 			if execution.Session != "" || execution.Operations[0].Launch.CheckpointDigest != "" {
 				return Status{}, notResumable(id, execution)
 			}
-			if err = s.catalogStartedLocked(execution, startedChoice(execution)); err == nil {
+			if err = s.catalogStartedLocked(execution, startedChoice(execution), ""); err == nil {
 				r, err = s.readCatalog(id)
 			}
 		}
@@ -583,21 +599,22 @@ func (s *Service) ResumeWithMaxDuration(ctx context.Context, id, operation strin
 	if err != nil {
 		return Status{}, err
 	}
-	data, err := s.resumeInput(r, local)
+	data, err := s.resumeInput(r)
 	if err != nil {
 		return Status{}, err
 	}
 	first := session.Launch{Harness: local.Harness, ExecutionID: uuid.NewString(), OperationID: operation,
 		AllocationID: uuid.NewString(), Epoch: 1, Placement: local.Name,
-		ThreadID: cmp.Or(r.Committed.ThreadID, r.Committed.Launch.ThreadID), InstructionDigest: local.InstructionDigest,
-		IncludeIgnored: slices.Clone(r.Committed.Launch.IncludeIgnored), HarnessArgs: slices.Clone(harnessArgs),
-		Login:    r.Committed.Launch.Login,
+		InstructionDigest: local.InstructionDigest,
+		IncludeIgnored:    slices.Clone(r.Committed.Launch.IncludeIgnored), HarnessArgs: slices.Clone(harnessArgs),
+		Login: r.Committed.Launch.Login, RemoteName: r.remoteName(remote),
 		Deadline: until, Allowances: allowances, CheckpointDigest: r.Committed.CheckpointDigest}
-	if first.CheckpointDigest == "" {
-		// Stopped with no conversation: start one again from its workspace.
-		first.ThreadID = ""
+	if info, _, err := s.checkpointInfo(r.Committed); err != nil {
+		return Status{}, err
+	} else if info != nil {
+		first.ThreadID = info.ThreadID
 	}
-	execution, err := s.createExecution(first, id, func() ([]byte, error) { return data, nil })
+	execution, err := s.createExecution(ctx, first, id, func() ([]byte, error) { return data, nil })
 	if err != nil {
 		return Status{}, err
 	}
@@ -711,7 +728,7 @@ const (
 // resumeInput is what a resumed execution restores: the session's last
 // checkpoint, or, for a session stopped with no conversation, the workspace
 // its last execution started from.
-func (s *Service) resumeInput(r localSession, local runtimedocker.PlacementConfig) ([]byte, error) {
+func (s *Service) resumeInput(r localSession) ([]byte, error) {
 	if r.Committed.CheckpointDigest == "" {
 		if r.Committed.Launch.ExecutionID == "" {
 			return nil, errors.New("home: session has no stopped execution to resume")
@@ -725,7 +742,7 @@ func (s *Service) resumeInput(r localSession, local runtimedocker.PlacementConfi
 	if problem := s.sizeProblem(r.ID, int64(len(data))); problem != "" {
 		return nil, rejectedError(problem)
 	}
-	return data, checkpoint.ValidateContinuity(data, local.Harness, local.InstructionDigest, local.MaxCheckpointBytes)
+	return data, nil
 }
 
 // checkpointInfo describes a stop's checkpoint: the bytes it carries, or the
@@ -749,18 +766,15 @@ func (s *Service) checkpointInfo(stopped session.Stopped) (*checkpoint.Metadata,
 			return nil, nil, err
 		}
 	}
-	meta, err := checkpoint.Inspect(data, MaxCheckpointBytes)
+	meta, err := checkpoint.Inspect(data, checkpoint.MaxRoom)
 	if err != nil {
 		return nil, nil, err
 	}
-	omitted, err := checkpoint.Omitted(data, MaxCheckpointBytes)
+	summary, err := checkpoint.Describe(data, checkpoint.MaxRoom)
 	if err != nil {
-		return &meta, nil, err
+		return nil, nil, err
 	}
-	known := describedCheckpoint{meta: meta}
-	if omitted.Count != 0 {
-		known.omitted = &omitted
-	}
+	known := describedCheckpoint{meta: meta, omitted: summary.Omitted}
 	if meta.SHA256 == stopped.CheckpointDigest {
 		if s.described == nil {
 			s.described = map[string]describedCheckpoint{}
@@ -789,7 +803,7 @@ func (s *Service) catalogStatus(r localSession) (Status, error) {
 		return Status{}, err
 	}
 	if current != nil && !st.stopped() {
-		status := executionStatus(*current)
+		status := s.liveStatus(*current)
 		status.Association, status.CheckpointInfo, status.Omitted = r.Original.Association, info, omitted
 		return status, nil
 	}
@@ -797,11 +811,15 @@ func (s *Service) catalogStatus(r localSession) (Status, error) {
 	if st.phase == PhaseImporting {
 		ownership = ownershipSource
 	}
+	thread := cmp.Or(committed.ThreadID, committed.Launch.ThreadID)
+	if info != nil {
+		thread = info.ThreadID
+	}
 	return Status{Association: r.Original.Association, CheckpointInfo: info, Omitted: omitted,
 		ID: r.ID, Ownership: ownership, ExecutionID: committed.Launch.ExecutionID,
 		AllocationID: committed.Launch.AllocationID, Incarnation: &committed.Incarnation,
 		Placement: committed.Launch.Placement, Phase: string(st.phase), Harness: committed.Launch.Harness,
-		InitialStage: string(st.phase), ThreadID: cmp.Or(committed.ThreadID, committed.Launch.ThreadID),
+		InitialStage: string(st.phase), ThreadID: thread,
 		Deadline: committed.Launch.Deadline, Login: committed.Launch.Login, Exit: committed.Exit}, nil
 }
 
@@ -875,6 +893,19 @@ func (s *Service) lockSessionExecution(id, action string) (string, string, func(
 	return execution, sessionID, unlock, nil
 }
 
+// liveStatus is executionStatus with what an unfinished stop waits for, and the
+// command that finishes it: a move's own stop is finished with the move.
+func (s *Service) liveStatus(r session.Record) Status {
+	status := executionStatus(r)
+	if r.Phase == session.PhaseStopping {
+		status.Waiting, status.Next = s.coordinator.Waiting(r.ID), "sproozi recover "+status.ID
+		if r.PendingOperation != "" && r.Operations[len(r.Operations)-1].Finalize {
+			status.Next = "sproozi stop " + status.ID
+		}
+	}
+	return status
+}
+
 func (s *Service) Status(id string) (Status, error) {
 	if d := s.damageOf(id); d != nil {
 		return d.status(), nil
@@ -890,10 +921,23 @@ func (s *Service) Status(id string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	return executionStatus(execution), nil
+	return s.liveStatus(execution), nil
 }
 
+// Move moves a session's running execution to destination.
 func (s *Service) Move(ctx context.Context, id, operation, destination string) (Status, error) {
+	return s.move(ctx, id, operation, destination, s.coordinator.Move)
+}
+
+// MoveWhole is Move for a person who can still act (session.Coordinator.MoveWhole).
+func (s *Service) MoveWhole(ctx context.Context, id, operation, destination string) (Status, error) {
+	return s.move(ctx, id, operation, destination, s.coordinator.MoveWhole)
+}
+
+// mover is a coordinator's way to move an execution.
+type mover func(ctx context.Context, id, operation, destination string) (session.Record, error)
+
+func (s *Service) move(ctx context.Context, id, operation, destination string, with mover) (Status, error) {
 	// "local" names this machine whatever its placement is called; a move to
 	// any local placement continues on the session's own harness.
 	if destination == LocalAlias {
@@ -912,7 +956,7 @@ func (s *Service) Move(ctx context.Context, id, operation, destination string) (
 	if err = s.bindSessionOperation(sessionID, operation, ActionMove, execution, destination); err != nil {
 		return Status{}, err
 	}
-	status, err := s.moveExecution(ctx, execution, operation, destination)
+	status, err := s.moveExecution(ctx, execution, operation, destination, with)
 	err = s.unbindRefused(sessionID, operation, err)
 	if errors.Is(err, session.ErrStartEnded) {
 		// The deadline, or the destination's refusal, ended the move after

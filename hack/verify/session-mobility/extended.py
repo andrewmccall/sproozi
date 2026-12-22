@@ -6,7 +6,6 @@ Kind kubeconfig. Kubernetes probes are read-only except the fixed native status
 command. Raw native history and administrator probes remain in private output.
 """
 import argparse
-import base64
 import importlib.util
 import json
 import os
@@ -19,7 +18,7 @@ import uuid
 SPEC = importlib.util.spec_from_file_location("mobility_roundtrip", Path(__file__).with_name("verify.py"))
 BASE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BASE)
-HOST, check, digest = BASE.HOST, BASE.check, BASE.digest
+HOST, check, digest, restore = BASE.HOST, BASE.check, BASE.digest, BASE.restore
 
 
 def pending_source(record, active, checkpoint, operation):
@@ -295,11 +294,15 @@ class ExtendedProof(BASE.Proof):
               "Checkpoint exceeds trusted path/size boundary")
         artifact = path.read_bytes()
         check(digest(artifact) == checkpoint["metadata"]["sha256"], "Checkpoint digest changed")
-        body = json.loads(artifact)
-        native = body["native"] if body["version"] == 1 else body["codex"]
-        check(body["version"] == 1 or body.get("harness") == "codex", "Checkpoint client kind changed")
-        check(native["ThreadID"] == record["threadId"], "Native checkpoint UUID changed")
-        history = base64.b64decode(native["Rollout"], validate=True)
+        if self.checkpoint_binary is None:
+            self.checkpoint_binary = self.out / "checkpoint"
+            self.run(["go", "build", "-o", str(self.checkpoint_binary), "./cmd/checkpoint"], "build-checkpoint")
+        destination = self.out / ("restored-" + str(self.number) + "-" + str(len(answers)))
+        restore(self.run, self.checkpoint_binary, artifact, "codex", destination, self.config["local"]["VolumeBytes"])
+        check(checkpoint["metadata"]["harness"] == "codex", "Checkpoint client kind changed")
+        rollouts = sorted((destination / "codex").rglob("rollout-*-%s.jsonl" % record["threadId"]))
+        check(rollouts, "Native checkpoint UUID changed")
+        history = b"".join(rollout.read_bytes() for rollout in rollouts)
         events = [json.loads(line) for line in history.splitlines() if line]
         complete = completed_turns(events, self.completed_ids, len(answers), checkpoint["metadata"]["turnId"])
         check(all(answer.encode() in history for answer in answers), "Persisted native answers absent")
@@ -310,12 +313,6 @@ class ExtendedProof(BASE.Proof):
             check(b'custom_tool_call' in history and b'custom_tool_call_output' in history and
                   HOST.TOOL_MARKER.encode() in history and b'exec_command' in history, "Real native tool history absent")
         self.completed_ids = complete
-        if self.checkpoint_binary is None:
-            self.checkpoint_binary = self.out / "checkpoint"
-            self.run(["go", "build", "-o", str(self.checkpoint_binary), "./cmd/checkpoint"], "build-checkpoint")
-        destination = self.out / ("restored-" + str(self.number) + "-" + str(len(complete)))
-        self.run([str(self.checkpoint_binary.resolve()), "restore", "--destination", str(destination), "--max-bytes",
-                  str(self.config["local"]["MaxCheckpointBytes"])], "restore-checkpoint", data=artifact)
         actual = self.workspace(destination / "workspace")
         check(actual == expected, "Tool effect or Git history/index/staged/unstaged/ignored state changed")
         check(not (destination / "workspace/.env").exists() and not (destination / "workspace/ignored").exists(),

@@ -69,7 +69,7 @@ chunked body unchanged:
 
 | Route | Request body |
 | --- | --- |
-| Model routes | 1 MiB, before and after decoding |
+| Model routes | 1 MiB, before and after decoding; 16 MiB under the harness's own sign-in |
 | Sign-in and account relay | 64 KiB; a GET sends none |
 | Named MCP and the control connection | 64 KiB |
 | GitHub pull request create and GraphQL | 1 MiB |
@@ -80,6 +80,15 @@ chunked body unchanged:
 
 A streamed body is bounded by time, the request deadline, not by bytes. It
 passes through without being held in memory.
+
+The model limit was 1 MiB for every credential. Changed 2026-12-19: photos
+travel inside a model request, in every later one of the conversation too, so a
+person's own sign-in gets 16 MiB, as a phone's photo needs. Such a body isn't
+streamed, because the gateway checks its JSON. So all bodies over 1 MiB together
+hold at most 256 MiB in a gateway process, and one execution's 64 MiB. One over
+that waits up to ten seconds and then gets a 503 to try again; one over the
+limit gets a 413 with a sentence for the person. A credential that the gateway
+holds keeps 1 MiB: an administrator pays for it, and more workloads share it.
 
 ## Alternatives
 

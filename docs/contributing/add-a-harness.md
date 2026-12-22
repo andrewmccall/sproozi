@@ -159,17 +159,14 @@ fails, naming the file to change, unless:
   Managed value;
 - every managed kind has its own native directory and a protocol and is
   accepted by `nativeconfig` (`TestManagedKindsAreWired`);
-- every managed kind's conversation state passes the checkpoint format with
-  its fixture: capture, inspect, restore, a capture of what restore
-  published, final text and continuity, its `Size` equal to its native
-  bytes, and an instruction-evidence flag tied to the fixture or a reason
-  for keeping none (`TestEveryManagedKindConformsToTheCheckpointFormat` in
-  `internal/checkpoint/conformance_test.go`, and
-  `TestEveryManagedKindHasACheckpointFormat`); a state type missing a method
+- every managed kind's chats are saved however they were left, through the helper
+  that saves them (`TestEveryHarnessSavesAConversationHoweverItWasLeft` in
+  `internal/checkpoint/capture_test.go`), and every chat is restored as it was
+  (`TestArchiveKeepsEveryChatAndNothingElse`); a state type missing a method
   fails to compile at its `CaptureState`;
 - every managed kind keeps its files and conversation at a deadline in the
   middle of a turn, marked as interrupted
-  (`TestEveryManagedKindKeepsAnInterruptedTurn` in `internal/checkpoint`,
+  (`TestEveryHarnessSavesAConversationHoweverItWasLeft` in `internal/checkpoint`,
   `TestEveryManagedHarnessIsSavedAtItsDeadline` in both placements and
   `TestEveryAdapterNamesTheOpenConversationAtADeadline` in
   `cmd/native-session`); `TestStockClientsAreSavedAtTheirDeadline`, run in the
@@ -223,15 +220,9 @@ fails, naming the file to change, unless:
   spellings and reserved variables, recorded for every kind; and the
   empty-kind wizard rows, whose agent question lists every managed harness.
   Any other change is an outcome the new harness altered for another;
-- a checkpoint's bytes and what reading it returns are unchanged:
-  `internal/checkpoint/testdata/checkpoint-outcomes.json` records, for each
-  fixture in `stateFixtures`, its encoded artifacts (in
-  `testdata/checkpoint-artifacts/`), capture, inspect, restore, final text
-  and continuity, against one committed workspace archive. A new managed
-  harness regenerates it with `SPROOZI_UPDATE_OUTCOMES=1`: expect its
-  fixture's rows and artifact files, a continuity row for its kind under
-  every fixture, and a changed `harness-other-managed` variant of the fixture
-  before it in registry order. No existing artifact file may change;
+- what earlier releases saved still opens: `TestReaderReadsWhatEarlierReleasesSaved`
+  reads the artifacts of v0.3.2 in `internal/checkpoint/testdata/`. They are never
+  regenerated;
 - the supervisor's wait texts (`cmd/native-session/testdata/waiting-outcomes.json`),
   each managed kind's rendered launch arguments
   (`cmd/native-session/testdata/launch-arguments.json`) and its lifecycle
@@ -349,6 +340,10 @@ which runs it on a terminal. Follow the steps in order; after each, the
      with `SignInFields` when that file holds more than the sign-in, as
      Copilot's `config.json` does: only the named top-level members, each
      strings in objects and arrays, reach the login store and other sessions;
+     and `SignInItems` when a complete sign-in needs more than that file, as
+     Claude Code's account record does: one JSON member of another file, with
+     a `Clean` that passes only plain values, or a private directory in the
+     store for the harness's own adapter;
    - `SignInChoices`, the answers the setup wizard offers for how it reaches
      its provider, most common first, each with its wording and its
      `SignInAnswer`: a key the gateway holds, a ChatGPT plan the gateway
@@ -371,9 +366,9 @@ which runs it on a terminal. Follow the steps in order; after each, the
      ([`conversation_state.go`](../../internal/harness/conversation_state.go)):
      its `Kind`, the harness conversation ID (`Thread`), its last ended
      turn, its size in native bytes, `Restore` into a staged home,
-     `FinalText`, and `ValidateContinuity`. A harness whose conversation keeps
-     no evidence of the approved instructions returns nil there and says why
-     in its comment. Capture only the selected conversation file, never
+     `FinalText`, and `ValidateContinuity`, which returns nil when nothing
+     more has to hold for the harness to continue. Every launch must supply the
+     approved instructions, also to a conversation that lacks them. Capture only the selected conversation file, never
      configuration or credentials ([ADR 0008](../adr/0008-selected-native-and-git-checkpoints.md)),
      and add tests with captured transcript fixtures beside it.
    - Set the entry's `CaptureState` to a function that returns
@@ -386,18 +381,12 @@ which runs it on a terminal. Follow the steps in order; after each, the
      conversation with a running tool to `journals` in
      `internal/testutil/interrupted`; the tests of both placements, the format
      and the supervisor then run it.
-   - In [`internal/checkpoint/artifact.go`](../../internal/checkpoint/artifact.go),
-     add a field for the state to `nativeArtifact`, a case to `setState` and a
-     line to `state`. Never change an existing field: an artifact's bytes are
-     its identity in journals and receipts. Add a case for the field,
-     returning its native bytes, to `journalOf` in
-     `internal/checkpoint/outcomes_test.go`.
-   - Add a fixture state to `stateFixtures` in
-     `internal/checkpoint/outcomes_test.go`, and its final text, whether it
-     holds instruction evidence and, when it does not, why, to
-     `conversationContracts` in `internal/checkpoint/conformance_test.go`.
-     `TestEveryManagedKindConformsToTheCheckpointFormat` then runs the
-     fixture through capture, inspect, restore, final text and continuity.
+   - Say which files of its home hold its conversations, in
+     [`internal/harness/chats.go`](../../internal/harness/chats.go), and name them
+     as `Chats` in its registry entry. A checkpoint holds those files and
+     nothing else of the home, so leave out settings, sign-ins, hooks and
+     databases. Check with the stock client that it lists and continues every
+     conversation from those files alone.
 4. Give it a supervisor adapter, in its own file in `cmd/native-session`, as
    [`copilot.go`](../../cmd/native-session/copilot.go) is:
    - Add variables for its native home and `Executable`, read from the
@@ -420,6 +409,17 @@ which runs it on a terminal. Follow the steps in order; after each, the
    - Add a case for it to `recordedLaunch` in
      `cmd/native-session/launch_args_record_test.go` that renders its launch
      arguments through its `prepare`.
+   - If its vendor can control a running session from a phone or browser, add
+     all three parts of it ([ADR 0098](../adr/0098-remote-control-is-switched-on-per-session-and-served-by-the-gateway.md)):
+     the entry's `Remote` fact, its provider's `RemoteAuthority` and `Remote`
+     routes in [`internal/endpoints/model/providers.go`](../../internal/endpoints/model/providers.go),
+     recorded from the pinned client, and the adapter's `remote` functions.
+     The fact has either a `Link` form or a `Pairing` form, and `AtLaunch` when
+     the harness must be started for it. A harness that then needs a second
+     process beside its terminal starts it in the adapter's `companion`. A
+     WebSocket it needs is the provider's `RemoteRelay`.
+     `TestEveryRemoteControlledHarnessHasAnAdapterAndRoutes` fails on a
+     missing part.
    If the client reports turns through hooks that run a `native-session`
    command, as Claude Code's `observe-claude` does, that command must report
    once its payload is whole, not wait for the end of its input: the client

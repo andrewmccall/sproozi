@@ -26,8 +26,8 @@ import (
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/testutil"
+	"github.com/andrewmccall/sproozi/internal/testutil/savedsession"
 	"github.com/andrewmccall/sproozi/internal/work"
-	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -41,8 +41,9 @@ type ownerCall struct {
 	frames string
 }
 
-// --remote is refused as an unknown flag wherever --cluster works, before a
-// task file is read, an executor reached or anything written.
+// --remote starts a session with remote control and never means a cluster:
+// the other commands that take --cluster refuse it as an unknown flag, before
+// an executor is reached or anything written.
 func TestRemoteFlagIsRefusedBeforeAnythingHappens(t *testing.T) {
 	previous := resolveRemote
 	resolveRemote = func(context.Context, string, string) (remoteTarget, error) {
@@ -52,15 +53,12 @@ func TestRemoteFlagIsRefusedBeforeAnythingHappens(t *testing.T) {
 	t.Cleanup(func() { resolveRemote = previous })
 	root := filepath.Join(testutil.PrivateDir(t), "root")
 	for _, c := range commands {
-		if !slices.Contains(c.flags, "cluster") {
+		if !slices.Contains(c.flags, "cluster") || c.name == cmdRun || c.name == cmdResume {
 			continue
 		}
 		args := []string{c.name, "--remote", "--root", root}
 		if c.session {
 			args = append(args, remoteTestID)
-		}
-		if c.name == cmdRun {
-			args = append(args, "--repository", "sproozi", "--task-file", filepath.Join(root, "absent"))
 		}
 		code, out, errOut := runCLI(args...)
 		if code != 2 || out != "" || !strings.Contains(errOut, c.name+" does not accept --remote") {
@@ -333,6 +331,9 @@ func TestRemoteStopShowsTheWaitingNoticeAndRepeatsTheSameOperation(t *testing.T)
 		"which discards the session.") != 1 {
 		t.Fatalf("notice %q", stderr)
 	}
+	if !strings.HasPrefix(stderr, "Stopping session 4215d7d1; saving its work can take up to about 10 minutes.\n") {
+		t.Fatalf("the stop does not first say how long it can take: %q", stderr)
+	}
 	if strings.Count(stderr, "Session 4215d7d1 is still stopping: "+waiting.Problem+"\n") != 1 {
 		t.Fatalf("the reason is not given once: %q", stderr)
 	}
@@ -562,7 +563,7 @@ func gitRepository(t *testing.T, commit bool) string {
 	}
 	if commit {
 		run("add", "README.md", ".gitignore")
-		run("commit", "--quiet", "-m", "first")
+		run("-c", "maintenance.auto=false", "commit", "--quiet", "-m", "first")
 	}
 	return dir
 }
@@ -590,7 +591,8 @@ func TestRemoteRunUploadsTheLocalRepository(t *testing.T) {
 		t.Fatalf("submission %+v", submitted)
 	}
 	restored := filepath.Join(testutil.PrivateDir(t), "restored")
-	if err := workspace.Restore(t.Context(), submitted.Workspace, restored, 1<<20); err != nil {
+	restored, err := savedsession.Restore(t.Context(), submitted.Workspace, restored, 1<<20)
+	if err != nil {
 		t.Fatalf("upload is not a valid capture: %v", err)
 	}
 	for _, name := range []string{"README.md", ".env"} {

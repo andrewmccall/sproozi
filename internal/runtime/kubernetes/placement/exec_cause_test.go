@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	runtimekube "github.com/andrewmccall/sproozi/internal/runtime/kubernetes"
 	corev1 "k8s.io/api/core/v1"
@@ -95,7 +96,7 @@ func execURL(args []string, container string) string {
 
 // The error client-go returns when the exec request itself fails carries the
 // whole request URL, whose query holds every argument of the command: files a
-// user selected, the thread, the instruction digest. A failed fixed command
+// user selected, the thread, the digest. A failed fixed command
 // keeps the request's operation and its inner error, never the URL, for each
 // fixed command, whether the error is wrapped as client-go's spdy.Negotiate
 // wraps it (%v, so the url.Error is only text) or kept in the chain. Guards:
@@ -104,13 +105,13 @@ func TestAFailedCommandKeepsNoneOfItsArguments(t *testing.T) {
 	t.Parallel()
 	// The arguments as the placement passes them, with a selected file, a
 	// thread and a digest that must not be kept.
-	restore := strings.Fields("--harness codex --instruction-digest deadbeefdigest --max-bytes 1024")
+	restore := strings.Fields("--harness codex --sha256 deadbeefdigest --max-bytes 1024")
 	capture := append(strings.Fields("--home /workspace/session/codex --workspace /workspace/session/workspace "+
 		"--thread 0190aaaa-thread --include-ignored secret-notes.env"), restore...)
 	commands := map[string][]string{
-		"capture-stopped": append([]string{helperPath, helperCapture}, capture...),
-		"prepare":         append([]string{helperPath, helperPrepare}, restore...),
-		"finish":          {helperPath, helperFinish},
+		"capture": append([]string{helperPath, checkpoint.CaptureCommand}, capture...),
+		"prepare": append([]string{helperPath, checkpoint.PrepareCommand}, restore...),
+		"finish":  {helperPath, helperFinish},
 	}
 	for _, op := range []harness.NativeOp{harness.NativeGate, harness.NativeStatus, harness.NativeQuiesce, harness.NativeActivate} {
 		commands[string(op)] = []string{nativePath, string(op)}

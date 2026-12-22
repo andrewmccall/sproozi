@@ -226,6 +226,11 @@ task: set, a launch needs a deadline within it, and a task without
 `--max-duration` gets it; omitted, launches and tasks may have any deadline or
 none. Set it, or the policy's `maxExecutionDuration`, on an executor that runs
 work for someone else, such as Hermes tasks.
+`remoteControl`, optional and `false` by default, offers
+[remote control](../../docs/reference/cluster-executors.md#remote-control) for
+interactive sessions.
+`permissions`, optional, says [what a harness that signs in itself may do with
+the person's account](../../docs/reference/cluster-executors.md#permissions).
 `budgetNamespace` defaults to `sproozi-system`, where the installed gateway
 keeps its BudgetLedger resources. `gatewayUser`, optional,
 is the shared gateway's ServiceAccount user name,
@@ -266,7 +271,7 @@ UUID, artifact kind and digest must match trusted intent. The
 registration retains the approved instruction digest independently of native
 history; Claude transcripts do not themselves establish which instructions were
 approved. A checkpoint never selects a provider credential or runtime profile.
-Fresh managed Claude settings fix foreground Bash, permission mode and completion
+Fresh managed Claude settings fix the tools, permission mode and completion
 hooks independently of history. Codex's original developer instructions must
 match the approved digest. Native kind and instruction digest remain invariant
 through every visit; model configuration belongs to the trusted current launch.

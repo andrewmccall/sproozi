@@ -225,6 +225,29 @@ func TestAnOpenDialogRefusesAnInteractiveStop(t *testing.T) {
 	}
 }
 
+// A stop refused for what its save would leave out names it, leaves the session running
+// and spends none of its operations.
+func TestAnInteractiveStopThatWouldLeaveSomethingOutIsRefused(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	o := openOwner(t, c)
+	v := startInteractive(t, o, interactiveRequest())
+	p.mu.Lock()
+	p.leavesOut = &workspace.Omissions{Count: 1, Listed: []workspace.Omission{{Path: "a link", Reason: "a symbolic link"}}}
+	p.mu.Unlock()
+	op := uuid.NewString()
+	if running, err := o.StopWhole(t.Context(), v.ID, op); err != nil || running.Phase != phaseActive ||
+		running.LeavesOut == nil || running.LeavesOut.Listed[0].Path != "a link" {
+		t.Fatalf("stop that would leave something out: %+v %v", running, err)
+	}
+	if r, err := o.read(v.ID); err != nil || len(r.Operations) != 0 || r.Problem != "" {
+		t.Fatalf("the refused stop changed the session: %+v %v", r, err)
+	}
+	if stopped, err := o.Stop(t.Context(), v.ID, op); err != nil || stopped.Phase != PhaseRetained || stopped.LeavesOut != nil {
+		t.Fatalf("stop anyway: %+v %v", stopped, err)
+	}
+}
+
 // A stop of a stopped session reports it stopped and binds nothing, so any
 // number of them succeed and leave the session's operations for resume. It
 // still clears the session's recorded problem, as every stop does.
@@ -806,11 +829,11 @@ func TestInteractiveUploadIsValidatedLikeAMovedCheckpoint(t *testing.T) {
 	t.Parallel()
 	c, p := fixture(t)
 	o := openOwner(t, c)
-	upload, err := workspace.Capture(t.Context(), c.Repositories[repositorySproozi].Snapshot, nil, testLimit)
+	upload, err := checkpoint.CaptureLocal(t.Context(), c.Repositories[repositorySproozi].Snapshot, nil, testLimit, testLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	original, err := workspace.Inspect(upload, testLimit)
+	original, err := checkpoint.Inspect(upload, testLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -828,7 +851,7 @@ func TestInteractiveUploadIsValidatedLikeAMovedCheckpoint(t *testing.T) {
 	p.mu.Lock()
 	input := p.inputs[v.AllocationID]
 	p.mu.Unlock()
-	if restored, err := workspace.Inspect(input, testLimit); err != nil || restored.Revision != original.Revision {
+	if restored, err := checkpoint.Inspect(input, testLimit); err != nil || restored.Workspace != original.Workspace {
 		t.Fatalf("the session did not start from its upload: %+v %v", restored, err)
 	}
 	if again, err := submitRetained(t, o, CallerHome, q); err != nil || again.ID != v.ID || again.AllocationID != v.AllocationID {
@@ -841,7 +864,7 @@ func TestInteractiveUploadIsValidatedLikeAMovedCheckpoint(t *testing.T) {
 		"truncated": func(q *Submit) { q.Workspace = upload[:len(upload)/2] },
 		"task":      func(q *Submit) { q.Mode, q.Task = "", fixtureTask },
 		"revision": func(q *Submit) {
-			q.WorkspaceFrom = &RevisionSource{SessionID: v.ID, Digest: strings.Repeat("0", 64), Revision: original.Revision}
+			q.WorkspaceFrom = &RevisionSource{SessionID: v.ID, Digest: strings.Repeat("0", 64), Revision: original.Workspace.Revision}
 		},
 		"digest": func(q *Submit) { q.WorkspaceDigest = "sha256:" + strings.Repeat("0", 64) },
 	} {
@@ -974,8 +997,8 @@ type olderView struct {
 func TestAnswersAreReadableToOlderClients(t *testing.T) {
 	t.Parallel()
 	c, p := fixture(t)
-	s := interrupted.New(t, harness.NativeCodex, testInstructions)
-	data, err := s.Capture(t.Context(), []string{"capture-interrupted", "--thread", interrupted.Thread, "--unended-turn", "*"})
+	s := interrupted.New(t, harness.NativeCodex)
+	data, err := s.Capture(t.Context(), []string{checkpoint.CaptureCommand, "--thread", interrupted.Thread})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1023,8 +1046,8 @@ func TestAnswersAreReadableToOlderClients(t *testing.T) {
 		t.Errorf("list for an older client: %+v %v", listed, err)
 	}
 	var current []View
-	if err = decode(ask("list", "{}", "exit.lost,checkpointInfo.interrupted"), &current); err != nil ||
-		len(current) != 1 || !current[0].CheckpointInfo.Interrupted || current[0].Exit.Lost != session.LostAll {
+	if err = decode(ask("list", "{}", "exit.lost,checkpointInfo.interrupted,checkpointInfo.unpacked"), &current); err != nil ||
+		len(current) != 1 || !current[0].CheckpointInfo.Interrupted || current[0].CheckpointInfo.Unpacked == 0 || current[0].Exit.Lost != session.LostAll {
 		t.Errorf("list for a current client: %+v %v", current, err)
 	}
 }

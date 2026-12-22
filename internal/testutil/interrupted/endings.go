@@ -1,6 +1,8 @@
 package interrupted
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -14,7 +16,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
-	"github.com/andrewmccall/sproozi/internal/workspace"
 )
 
 // moved is the conversation a person moved to during the visit.
@@ -43,17 +44,14 @@ const (
 	endedTurn State = "ended turn"
 	cutTurn   State = "cut turn"
 	damaged   State = "damaged"
-	// tooLarge fits the limit as it is, but not in a checkpoint.
-	tooLarge State = "too large"
-	// noSpace is endedTurn with no room left for the copy of Git's objects that
-	// every capture makes, so the files can't be saved either.
-	noSpace State = "no space"
-	// olderHelper is cutTurn with a helper that can't save one, nor files alone.
+	// gone: the agent deleted it.
+	gone State = "gone"
+	// olderHelper is cutTurn with an earlier release's helper, which can't save one.
 	olderHelper State = "older helper"
 )
 
 // States are those a current helper meets.
-var States = []State{endedTurn, cutTurn, damaged, tooLarge, noSpace}
+var States = []State{endedTurn, cutTurn, damaged, gone}
 
 // Leave leaves the conversation the visit started from in that state.
 func (s *Sandbox) Leave(t *testing.T, state State) {
@@ -65,56 +63,58 @@ func (s *Sandbox) Leave(t *testing.T, state State) {
 // started from kept, whose agent ended as it was asked to.
 func (s *Sandbox) CheckGraceful(t *testing.T, state State, stopped session.Stopped) {
 	t.Helper()
-	saved, lost, file := state == endedTurn || state == cutTurn, session.LostConversation, "after"
-	if state == noSpace {
-		lost, file = session.LostAll, "before"
-	}
-	if saved == (stopped.Exit != nil) || !saved && (!stopped.Exit.Stopped() || stopped.Exit.Lost != lost) {
+	opens := state == endedTurn || state == cutTurn
+	if opens == (stopped.Exit != nil) || !opens && (!stopped.Exit.Stopped() || stopped.Exit.Lost != session.LostConversation) {
 		t.Fatalf("exit %+v", stopped.Exit)
 	}
-	if state == noSpace && len(stopped.Checkpoint) == 0 && stopped.ThreadID == stopped.Launch.ThreadID {
-		// The session still has the checkpoint that the visit started from.
-		return
+	thread := Thread
+	if !opens {
+		thread = ""
 	}
 	meta, err := checkpoint.Inspect(stopped.Checkpoint, maxBytes)
-	if err != nil || meta.SHA256 != stopped.CheckpointDigest || meta.ThreadID != Thread || stopped.ThreadID != Thread ||
+	if err != nil || meta.SHA256 != stopped.CheckpointDigest || meta.ThreadID != thread || stopped.ThreadID != thread ||
 		meta.Interrupted != (state == cutTurn) {
 		t.Fatalf("checkpoint %+v of %q: %v", meta, stopped.ThreadID, err)
 	}
-	files, _, err := checkpoint.Workspace(stopped.Checkpoint, maxBytes)
+	s.checkUnopened(t, state, stopped.Checkpoint)
+	CheckFile(t, stopped.Checkpoint, "after")
+}
+
+// checkUnopened checks that a saved session names a conversation that was open and
+// can't be opened again, with its file, which it keeps as it is.
+func (s *Sandbox) checkUnopened(t *testing.T, state State, data []byte) {
+	t.Helper()
+	summary, err := checkpoint.Describe(data, maxBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	CheckFile(t, files, file)
+	switch u := summary.Unopened; {
+	case state != damaged && state != gone:
+		if u != nil {
+			t.Errorf("couldn't open %+v", u)
+		}
+	case u == nil || (u.Path == "") != (state == gone):
+		t.Errorf("says of the conversation that was open: %+v", u)
+	case state == damaged && !strings.HasSuffix(s.Journal, filepath.FromSlash(u.Path)):
+		t.Errorf("names the file %s, not %s", u.Path, s.Journal)
+	}
 }
 
 // LeaveUnprompted leaves the sandbox of a first visit that nobody prompted.
-func (s *Sandbox) LeaveUnprompted(t *testing.T, state State) {
+func (s *Sandbox) LeaveUnprompted(t *testing.T) {
 	t.Helper()
-	s.end(t, Ending{First: true, Open: openNone, State: state})
+	s.end(t, Ending{First: true, Open: openNone, State: endedTurn})
 }
 
 // CheckUnprompted checks that a graceful stop of such a visit kept the files it
-// changed and claims no loss, or says so when there was no room to save them.
-func (s *Sandbox) CheckUnprompted(t *testing.T, state State, stopped session.Stopped) {
+// changed and claims no loss.
+func (s *Sandbox) CheckUnprompted(t *testing.T, stopped session.Stopped) {
 	t.Helper()
-	if stopped.ThreadID != "" || len(stopped.Checkpoint) != 0 {
-		t.Fatalf("kept a conversation: %+v", stopped)
+	if stopped.ThreadID != "" || stopped.Exit != nil {
+		t.Fatalf("kept the conversation %q, exit %+v", stopped.ThreadID, stopped.Exit)
 	}
-	if state == noSpace {
-		if len(stopped.Workspace) != 0 || !stopped.Exit.Stopped() || stopped.Exit.Lost != session.LostAll {
-			t.Fatalf("%d bytes of files, exit %+v", len(stopped.Workspace), stopped.Exit)
-		}
-		return
-	}
-	if stopped.Exit != nil {
-		t.Fatalf("exit %+v", stopped.Exit)
-	}
-	CheckFile(t, stopped.Workspace, "after")
+	CheckFile(t, stopped.Checkpoint, "after")
 }
-
-// UnpromptedStates are those that a visit nobody prompted can be left in.
-var UnpromptedStates = []State{endedTurn, noSpace}
 
 // Ending is one way for a visit to end without a graceful stop.
 type Ending struct {
@@ -137,7 +137,7 @@ type Ending struct {
 // checks what it kept. It leaves out what nothing can tell apart: that the
 // person moved to another conversation, when the supervisor ended without a
 // report.
-func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
+func CheckEndings(t *testing.T, pasts []time.Duration,
 	stop func(*testing.T, *Sandbox, Ending) session.Stopped) {
 	t.Helper()
 	for _, kind := range harness.ManagedKinds() {
@@ -146,12 +146,12 @@ func CheckEndings(t *testing.T, instructions string, pasts []time.Duration,
 			for _, state := range append(States, olderHelper) {
 				e.State = state
 				e := e
-				if e.Open == openNone && e.State != endedTurn && e.State != noSpace {
+				if e.Open == openNone && e.State != endedTurn {
 					continue
 				}
 				t.Run(fmt.Sprintf("%s/first=%v/%s/%s", kind, e.First, e.Open, e.State), func(t *testing.T) {
 					t.Parallel()
-					s := New(t, kind, instructions)
+					s := New(t, kind)
 					s.end(t, e)
 					for _, past := range pasts {
 						for _, end := range []struct {
@@ -206,24 +206,26 @@ func (e Ending) thread() string {
 func (e Ending) moved() bool { return !e.First && e.Open != openSame }
 
 // keeps is what the stop must keep, whatever ended the visit: the files, and the
-// conversation if it was named, can be read and fits. Without room to copy Git's
-// objects nothing can be saved. Then lost is what the
-// session must be told.
-func (e Ending) keeps() (conversation, files bool, lost session.Lost) {
+// conversation that a resume opens, if it was named and can be read. Then lost is
+// what the session must be told. Only an earlier release's helper loses the files.
+func (e Ending) keeps() (opens string, files bool, lost session.Lost) {
+	// Without a word of the supervisor, it is the one that was written last.
+	unknown := e.Open == openUnknown || e.Cause == ""
 	switch {
-	case e.State == noSpace:
-		return false, false, session.LostAll
-	case e.Open == openNone && e.Cause != "":
-		return false, true, ""
 	case e.State == olderHelper && e.Open == openUnknown && !e.First:
-		// It can save the conversation the person left, whose turn ended.
-		return false, true, session.LostConversation
-	case e.State == olderHelper && e.Open != openNone:
-		return false, false, session.LostAll
-	case e.Open == openNone, e.Open == openUnknown, e.Cause == "" && e.First, e.State == damaged, e.State == tooLarge:
-		return false, true, session.LostConversation
+		// Only the one that the visit started from is known, and its turn ended.
+		return Thread, true, session.LostConversation
+	case e.State == olderHelper:
+		return "", false, session.LostAll
+	case e.Open == openNone, e.State == gone && unknown && e.First:
+		// There is none to open, and nothing says that there was one.
+		return "", true, ""
+	case e.State == gone && unknown && e.moved():
+		return Thread, true, ""
+	case e.State == damaged, e.State == gone:
+		return "", true, session.LostConversation
 	}
-	return true, true, ""
+	return e.thread(), true, ""
 }
 
 // Report is the supervisor's exit report, empty when there was none.
@@ -247,7 +249,6 @@ func (e Ending) Report() string {
 // end leaves the sandbox as the visit did.
 func (s *Sandbox) end(t *testing.T, e Ending) {
 	t.Helper()
-	s.NoSpace = e.State == noSpace
 	if e.Open == openNone {
 		if err := os.Remove(s.Journal); err != nil {
 			t.Fatal(err)
@@ -261,9 +262,6 @@ func (s *Sandbox) end(t *testing.T, e Ending) {
 		s.Older = e.State == olderHelper
 	case damaged:
 		rows = "{damaged}\n{}\n"
-	case tooLarge:
-		last := strings.LastIndex(strings.TrimSuffix(rows, "\n"), "\n") + 1
-		rows = rows[:last] + "{" + strings.Repeat(" ", maxBytes*13/16) + rows[last+1:]
 	}
 	if e.thread() == moved {
 		s.Rewrite(t, s.completed)
@@ -274,6 +272,11 @@ func (s *Sandbox) end(t *testing.T, e Ending) {
 		rows = strings.ReplaceAll(rows, Thread, moved)
 	}
 	s.Rewrite(t, rows)
+	if e.State == gone {
+		if err := os.Remove(s.Journal); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // check checks that a stop of a visit that ended so kept what it must, that the
@@ -284,29 +287,25 @@ func (s *Sandbox) check(t *testing.T, e Ending, stopped session.Stopped) {
 	if stopped.Exit == nil {
 		t.Fatal("the stop has no exit")
 	}
-	var conversation, file string
+	var opens, file string
 	var cut bool
 	if len(stopped.Checkpoint) != 0 {
 		meta, err := checkpoint.Inspect(stopped.Checkpoint, maxBytes)
 		if err != nil || meta.ThreadID != stopped.ThreadID || meta.SHA256 != stopped.CheckpointDigest {
 			t.Fatalf("names %q but kept a checkpoint of %q: %v", stopped.ThreadID, meta.ThreadID, err)
 		}
-		files, _, err := checkpoint.Workspace(stopped.Checkpoint, maxBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		conversation, file, cut = meta.ThreadID, text(t, files), meta.Interrupted
+		opens, file, cut = meta.ThreadID, text(t, stopped.Checkpoint), meta.Interrupted
 	} else if stopped.ThreadID != stopped.Launch.ThreadID && !e.First {
 		t.Errorf("names %q without a checkpoint of it", stopped.ThreadID)
 	}
-	if len(stopped.Workspace) != 0 {
-		file = text(t, stopped.Workspace)
+	want, files, lost := e.keeps()
+	if files && opens != want {
+		t.Errorf("a resume opens the conversation %q, not %q", opens, want)
 	}
-	kept, files, lost := e.keeps()
-	if kept && conversation != e.thread() {
-		t.Errorf("kept the conversation %q, not %q", conversation, e.thread())
+	if files && lost == session.LostConversation && e.State != olderHelper {
+		s.checkUnopened(t, e.State, stopped.Checkpoint)
 	}
-	if want := kept && e.State == cutTurn; cut != want {
+	if want := opens == e.thread() && opens != "" && e.State == cutTurn; cut != want {
 		t.Errorf("its last turn is interrupted: %v", cut)
 	}
 	if (file == "after") != files {
@@ -324,22 +323,27 @@ func (s *Sandbox) check(t *testing.T, e Ending, stopped session.Stopped) {
 	}
 }
 
-// texts is what File holds in each captured workspace, by its digest. Many
-// stops keep the same one, so each is restored once.
+// texts is what File holds in each saved session, by its digest. Many stops keep the
+// same one, so each is restored once.
 var texts sync.Map
 
-// text is what File holds in a captured workspace.
-func text(t *testing.T, files []byte) string {
+// text is what File holds in a saved session.
+func text(t *testing.T, saved []byte) string {
 	t.Helper()
 	restore := sync.OnceValues(func() (string, error) {
-		target := filepath.Join(testutil.PrivateDir(t), "workspace")
-		if err := workspace.Restore(t.Context(), files, target, maxBytes); err != nil {
+		from, err := checkpoint.NewReader(bytes.NewReader(saved), maxBytes)
+		if err != nil {
 			return "", err
 		}
-		data, err := os.ReadFile(filepath.Join(target, File))
+		defer from.Close()
+		target := filepath.Join(testutil.PrivateDir(t), "session")
+		if err = from.Restore(t.Context(), cmp.Or(from.Summary.Harness, harness.NativeCodex), target, ""); err != nil {
+			return "", err
+		}
+		data, err := os.ReadFile(filepath.Join(target, "workspace", File))
 		return string(data), err
 	})
-	found, _ := texts.LoadOrStore(sha256.Sum256(files), restore)
+	found, _ := texts.LoadOrStore(sha256.Sum256(saved), restore)
 	held, err := found.(func() (string, error))()
 	if err != nil {
 		t.Fatal(err)

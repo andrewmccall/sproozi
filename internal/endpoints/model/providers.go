@@ -1,12 +1,14 @@
 package model
 
 import (
+	"context"
 	"net/http"
 	"slices"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/audit"
 	"github.com/andrewmccall/sproozi/internal/gateway"
+	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/modelauth"
 )
 
@@ -56,6 +58,17 @@ type Provider struct {
 	// recorded making, and a response that could identify the administrator's
 	// account is answered from a projection (ADR 0086).
 	HeldAccountRoutes []RelayRoute
+	// Remote are the requests a signed-in harness's remote control makes,
+	// served only to a visit a person switched it on for (ADR 0098), on
+	// RemoteAuthority, one of Models.
+	RemoteAuthority string
+	Remote          []RemoteRoute
+	// RemoteHarness is the harness whose remote control Remote and RemoteRelay
+	// are. A gateway that serves several providers checks it.
+	RemoteHarness harness.NativeKind
+	// RemoteRelay is the one path on RemoteAuthority where remote control
+	// opens a WebSocket, or empty for a harness that opens none.
+	RemoteRelay string
 }
 
 // Provider names, as harness model protocols spell them.
@@ -85,8 +98,11 @@ var providers = []Provider{
 			{Method: http.MethodPost, Path: "/oauth/token"},
 			{Method: http.MethodPost, Path: "/api/accounts/deviceauth/usercode"},
 			{Method: http.MethodPost, Path: "/api/accounts/deviceauth/token"},
+			// Signing out, which ends the sign-in wherever the login is used.
+			{Method: http.MethodPost, Path: "/oauth/revoke"},
 		},
-		APIKey: func(key string) modelauth.Authenticator { return modelauth.APIKey{Key: key} }},
+		APIKey:          func(key string) modelauth.Authenticator { return modelauth.APIKey{Key: key} },
+		RemoteAuthority: ChatGPTBackendAuthority, RemoteHarness: harness.NativeCodex, Remote: codexRoutes, RemoteRelay: codexRemoteRelay},
 	{Name: ProviderAnthropic,
 		Models: []ModelRoute{
 			{Authority: AnthropicAuthority, UpstreamURL: AnthropicUpstreamURL,
@@ -95,7 +111,8 @@ var providers = []Provider{
 		SignInAuthority: AnthropicSignInAuthority,
 		SignInRoutes:    []RelayRoute{{Method: http.MethodPost, Path: "/v1/oauth/token"}},
 		TokenHeaders:    map[string]string{"Anthropic-Beta": "oauth-2025-04-20"},
-		APIKey:          func(key string) modelauth.Authenticator { return modelauth.AnthropicAPIKey{Key: key} }},
+		APIKey:          func(key string) modelauth.Authenticator { return modelauth.AnthropicAPIKey{Key: key} },
+		RemoteAuthority: AnthropicAuthority, RemoteHarness: harness.NativeClaude, Remote: claudeRemoteRoutes},
 	// Copilot has no API-key host: a client signs in to GitHub, and its
 	// sign-in or a gateway-held GitHub token reaches its plan's host.
 	{Name: ProviderCopilot,
@@ -168,6 +185,12 @@ type RouteConfig struct {
 	Upstreams map[string]string
 	// SignIn, when set, replaces the provider's sign-in relay.
 	SignIn http.Handler
+	// Remote reports what the execution that holds the grant may use of its
+	// harness's remote control now. Nil serves none of it.
+	Remote func(context.Context, *gateway.ExecutionGrant) RemoteAccess
+	// Account reports whether the execution that holds the grant has the
+	// account permission. Nil denies it.
+	Account func(context.Context, *gateway.ExecutionGrant) bool
 }
 
 // HasAPIAuthority reports whether the provider's first model authority is an
@@ -208,7 +231,15 @@ func (p Provider) Routes(auth modelauth.Authenticator, c RouteConfig) []ServedRo
 		if upstream, ok := c.Upstreams[m.Authority]; ok {
 			config.UpstreamURL = upstream
 		}
-		served = append(served, ServedRoute{Authority: m.Authority, Route: route(m.New(config), forwards)})
+		handler, relay := m.New(config), ""
+		if forwards && (c.Remote != nil || c.Account != nil) && m.Authority == p.RemoteAuthority {
+			relay = p.RemoteRelay
+			handler = &RemoteControl{Next: handler, Access: c.Remote, Account: c.Account, Routes: p.Remote, RelayPath: relay,
+				UpstreamURL: config.UpstreamURL, HTTPClient: config.HTTPClient, AuditLogger: config.AuditLogger, bodies: config.bodies}
+		}
+		r := route(handler, forwards)
+		r.UpgradePath = relay
+		served = append(served, ServedRoute{Authority: m.Authority, Route: r})
 	}
 	if p.AccountAuthority != "" && (forwards || !apiRoute) {
 		relay := p.AccountRelay(auth, c.Handler.HTTPClient, c.Handler.AuditLogger)

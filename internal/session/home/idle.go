@@ -81,7 +81,7 @@ func (i *Idle) ImageUses() (uses []ImageUse, unremoved int, err error) {
 		}
 		unremoved += records
 	}
-	return ImageUses(i.service.config, statuses), unremoved, nil
+	return ImageUses(statuses), unremoved, nil
 }
 
 // Close lets a service start on the directory again.
@@ -98,38 +98,22 @@ type ImageUse struct {
 	Command string
 }
 
-// ImageUses lists the sessions among statuses that need the native image c
-// names (ADR 0029): every one that is not stopped, because its containers
-// run, or may run, that image; and one stopped on this machine, because the
-// conversation it kept was written by that image's agent. A cancelled session
-// never runs again. An unfinished pull, and a session stopped in a cluster,
-// kept a conversation another image wrote, and resume here in whichever image
-// this machine then has.
-func ImageUses(c Config, statuses []Status) []ImageUse {
-	local := map[string]bool{c.Local.Name: true}
-	for _, h := range c.Harnesses {
-		local[h.Name] = true
-	}
+// ImageUses lists the sessions among statuses that keep the native image from
+// changing (ADR 0029): every one whose containers run, or may run, that image. A
+// stopped session resumes in whichever image this machine then has.
+func ImageUses(statuses []Status) []ImageUse {
 	var uses []ImageUse
 	for _, s := range statuses {
 		use := ImageUse{ID: s.ID, Phase: Phase(s.Phase)}
 		switch use.Phase {
-		case PhaseImporting, Phase(session.PhaseCancelled):
+		case PhaseImporting, PhaseRetained, PhaseFailed, Phase(session.PhaseIdle), Phase(session.PhaseCancelled):
 			continue
 		case PhaseNeedsUpdate, PhaseUnusable:
 		case PhaseDamaged:
 			use.Command = "rm"
-		case PhaseRetained, PhaseFailed, Phase(session.PhaseIdle):
-			if !local[s.Placement] {
-				continue
-			}
-			use.Command = "rm"
 		case Phase(session.PhaseActive):
-			use.Command = ActionCancel
-			if !local[s.Placement] {
-				// Stopping it there keeps its work and frees this image.
-				use.Command = ActionStop
-			}
+			// Its work is kept, and the stopped session needs no image.
+			use.Command = ActionStop
 		default:
 			use.Command = ActionCancel
 		}

@@ -1,6 +1,7 @@
 package work
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -487,24 +488,41 @@ func (o *Owner) capture(ctx context.Context, r record) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		archive, _, err := checkpoint.Workspace(data, limit)
+		from, err := checkpoint.NewReader(bytes.NewReader(data), limit)
 		if err != nil {
 			return nil, err
 		}
-		// The archive came from a sandbox. AtRevision bounds its object and
+		defer from.Close()
+		// The archive came from a sandbox. PrepareRevision bounds its object and
 		// file bytes; this deadline bounds Git's time on it.
 		revisionCtx, cancel := context.WithTimeout(ctx, revisionTimeout)
 		defer cancel()
-		return workspace.AtRevision(revisionCtx, archive, r.Intent.WorkspaceFrom.Revision, o.config.Directory, limit)
+		return saved(revisionCtx, limit, func(ctx context.Context) (*workspace.Snapshot, error) {
+			return workspace.PrepareRevision(ctx, from.Workspace, r.Intent.WorkspaceFrom.Revision, o.config.Directory, limit)
+		})
 	}
 	repo := o.config.Repositories[r.Intent.Repository]
 	if r.RepositorySource != nil {
 		repo = *r.RepositorySource
 	}
 	if repo.Snapshot != "" {
-		return workspace.Capture(ctx, repo.Snapshot, nil, limit)
+		return saved(ctx, limit, func(ctx context.Context) (*workspace.Snapshot, error) {
+			return workspace.Prepare(ctx, repo.Snapshot, workspace.Selection{}, limit)
+		})
 	}
-	return workspace.Empty(ctx, o.config.Directory, limit)
+	return saved(ctx, limit, func(ctx context.Context) (*workspace.Snapshot, error) {
+		return workspace.PrepareEmpty(ctx, o.config.Directory)
+	})
+}
+
+// saved is the saved session of the workspace that prepare makes.
+func saved(ctx context.Context, limit int64, prepare func(context.Context) (*workspace.Snapshot, error)) ([]byte, error) {
+	files, err := prepare(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer files.Close()
+	return checkpoint.OfWorkspace(ctx, files, limit)
 }
 
 // finish writes the task's tail once the coordinator committed its stop:
@@ -520,9 +538,10 @@ func (o *Owner) finish(r record) next {
 	data, err := o.config.Coordinator.Checkpoint(r.Current)
 	if err == nil {
 		var info checkpoint.Metadata
-		if info, err = checkpoint.Inspect(data, o.config.MaxCheckpointBytes); err == nil {
-			r.CheckpointInfo = &info
-			r.Result, r.ResultTruncated, err = checkpoint.FinalText(data, o.config.MaxCheckpointBytes)
+		if info, err = checkpoint.Inspect(data, checkpoint.MaxRoom); err == nil {
+			var summary checkpoint.Summary
+			summary, err = checkpoint.Describe(data, checkpoint.MaxRoom)
+			r.CheckpointInfo, r.Result, r.ResultTruncated = &info, summary.FinalText, summary.FinalTextCut
 		}
 	} else if rec, inspectErr := o.config.Coordinator.Inspect(r.Current); inspectErr == nil && rec.Checkpoint.Path == "" {
 		// The task stopped with no conversation to keep.

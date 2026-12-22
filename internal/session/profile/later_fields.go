@@ -11,7 +11,8 @@ import (
 // refuse an answer with a field they don't know: each as the object that holds
 // it and its name there. A client names those it knows in knownFieldsHeader,
 // and an answer to it leaves out the others (ADR 0083).
-var laterFields = []string{"exit.lost", "checkpointInfo.interrupted"}
+var laterFields = []string{"exit.lost", "checkpointInfo.interrupted", "checkpointInfo.unpacked",
+	"checkpointInfo.unopened", "checkpointInfo.leftOut", "checkpointInfo.onlyOpen", ".remoteOn"}
 
 const knownFieldsHeader = "Sproozi-Known-Fields"
 

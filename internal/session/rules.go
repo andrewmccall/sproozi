@@ -1,7 +1,6 @@
 package session
 
 import (
-	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/andrewmccall/sproozi/internal/budget"
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 	"github.com/google/uuid"
@@ -59,10 +59,11 @@ func validateLaunchArgs(l Launch) error {
 }
 
 func validateLaunch(l Launch) error {
-	// Only a first visit from a Git workspace lacks a thread, and it then has
-	// no checkpoint either; every other launch names both.
-	fresh := l.ThreadID == "" && l.CheckpointDigest == ""
-	if l.Harness.Validate() != nil || !validUUID(l.ExecutionID) || !validUUID(l.OperationID) || !validUUID(l.AllocationID) || !fresh && (!validUUID(l.ThreadID) || !validDigest(l.CheckpointDigest)) || !validName(l.Placement) || l.Epoch == 0 || !validDigest(l.InstructionDigest) {
+	// A first visit from a Git workspace has neither a checkpoint nor a thread. A
+	// checkpoint without one has no conversation to open again.
+	input := l.CheckpointDigest == "" && l.ThreadID == "" ||
+		validDigest(l.CheckpointDigest) && (l.ThreadID == "" || validUUID(l.ThreadID))
+	if l.Harness.Validate() != nil || !validUUID(l.ExecutionID) || !validUUID(l.OperationID) || !validUUID(l.AllocationID) || !input || !validName(l.Placement) || l.Epoch == 0 || !validDigest(l.InstructionDigest) {
 		return errors.New("session: invalid launch identity")
 	}
 	if err := workspace.ValidateIgnoredPaths(l.IncludeIgnored); err != nil {
@@ -79,6 +80,9 @@ func validateLaunch(l Launch) error {
 		if err := harness.ValidateLogin(l.Login); err != nil {
 			return err
 		}
+	}
+	if l.RemoteName != "" && !harness.ValidRemoteName(l.RemoteName) {
+		return errors.New("session: invalid remote control name")
 	}
 	return validateAllowance(l.Allowances)
 }
@@ -172,15 +176,12 @@ func fencedBy(launch Launch, inc Incarnation, s Stopped) bool {
 	return s.ActualStopped && SameLaunch(launch, s.Launch) && inc == s.Incarnation && thread
 }
 
-// stoppedThread is the native thread a stopped visit kept.
-func stoppedThread(s Stopped) string { return cmp.Or(s.ThreadID, s.Launch.ThreadID) }
-
 // launchBelongs checks a launch against the execution's fixed identity. Its
 // native thread is not part of that: each stop may keep another one
 // (validateActive).
 func launchBelongs(r Record, l Launch) bool {
 	return l.Harness == r.Harness && l.ExecutionID == r.ID && l.InstructionDigest == r.InstructionDigest && l.Deadline.Equal(r.Deadline) && slices.Equal(l.IncludeIgnored, r.IncludeIgnored) && slices.Equal(l.HarnessArgs, r.HarnessArgs) &&
-		harness.LoginOrDefault(l.Login) == harness.LoginOrDefault(r.Login)
+		harness.LoginOrDefault(l.Login) == harness.LoginOrDefault(r.Login) && l.RemoteName == r.RemoteName
 }
 
 func (r Record) hasCheckpoint() bool { return r.Checkpoint.Path != "" }
@@ -217,14 +218,15 @@ func validateJournalIdentity(r Record) error {
 		return err
 	}
 	// The thread and its checkpoint are committed together: from the first
-	// visit's input when resuming, otherwise by the first stop.
+	// visit's input when resuming, otherwise by the first stop. A checkpoint
+	// without a conversation to open has none.
 	if !r.hasCheckpoint() {
 		if r.ThreadID != "" || r.Workspace == "" || r.Checkpoint != (Checkpoint{}) {
 			return errors.New("session: execution has neither checkpoint nor workspace input")
 		}
 		return nil
 	}
-	if !validUUID(r.ThreadID) || r.Checkpoint.Metadata.Harness != r.Harness || r.Checkpoint.Metadata.ThreadID != r.ThreadID || !validDigest(r.Checkpoint.Metadata.SHA256) || r.Checkpoint.Path != checkpointPath(r.Checkpoint.Metadata.SHA256) || r.Checkpoint.Metadata.Bytes <= 0 {
+	if r.ThreadID != "" && !validUUID(r.ThreadID) || r.Checkpoint.Metadata.Harness != r.Harness || r.Checkpoint.Metadata.ThreadID != r.ThreadID || !validDigest(r.Checkpoint.Metadata.SHA256) || r.Checkpoint.Path != checkpointPath(r.Checkpoint.Metadata.SHA256) || r.Checkpoint.Metadata.Bytes <= 0 {
 		return errors.New("session: invalid committed checkpoint")
 	}
 	return nil
@@ -335,4 +337,16 @@ func spendable(a map[string]Allowance) error {
 		}
 	}
 	return nil
+}
+
+// Fresh reports a first visit, which starts from a Git workspace that no agent has
+// worked in yet rather than from a checkpoint.
+func (l Launch) Fresh() bool { return l.CheckpointDigest == "" }
+
+// StartsFrom reports whether l starts from the saved session that m describes.
+func (l Launch) StartsFrom(m checkpoint.Metadata) bool {
+	if l.Fresh() {
+		return m.Harness == "" && m.ThreadID == ""
+	}
+	return m.Harness == l.Harness && m.ThreadID == l.ThreadID && m.SHA256 == l.CheckpointDigest
 }

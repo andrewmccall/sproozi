@@ -147,6 +147,12 @@ func StartService(ctx context.Context, l Layout, c home.Config, executable strin
 	for {
 		status := ServiceState(ctx, l, c)
 		if status.Running {
+			if status.PID > 0 && status.PID != cmd.Process.Pid {
+				// Another start's copy serves. This one would take over once that
+				// one is stopped, if it hasn't yet looked for another.
+				_ = cmd.Process.Kill()
+				<-exited
+			}
 			return status, status.notReady()
 		}
 		select {

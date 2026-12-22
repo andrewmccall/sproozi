@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -128,13 +130,14 @@ func TestExitedWithoutAReportUsesTheContainerExitCode(t *testing.T) {
 	}
 }
 
-// A first visit whose harness exited before any conversation stops turnless:
-// no conversation is captured and, with no files either, the session keeps the workspace it started from.
+// A first visit whose harness exited before any conversation stops turnless: its
+// files are saved without one.
 func TestExitedFirstVisitWithoutConversationStopsTurnless(t *testing.T) {
 	t.Parallel()
 	p, kube, e, l, data := setup(t)
 	l.ThreadID, l.CheckpointDigest = "", ""
 	e.initial = initialWorkspace(t, data)
+	e.savesNoChat(t, l.Harness)
 	i := activeVisit(t, p, l, e.initial)
 	endNative(t, p, kube, l, 0)
 	e.logs = []byte(harness.NativeExitReportPrefix + `{"code":0,"cause":"exited"}` + "\n")
@@ -142,7 +145,8 @@ func TestExitedFirstVisitWithoutConversationStopsTurnless(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stopped.ThreadID != "" || stopped.CheckpointDigest != "" || stopped.Receipt == nil || e.captureArgs != nil {
+	if stopped.ThreadID != "" || stopped.CheckpointDigest != e.meta.SHA256 || stopped.Receipt == nil ||
+		slices.Contains(e.captureArgs, "--thread") {
 		t.Fatalf("a turnless exit captured a conversation: %+v", stopped)
 	}
 	if stopped.Exit == nil || stopped.Exit.Failed() {
@@ -265,7 +269,7 @@ func TestExitedVisitWhoseCaptureRanOutOfTimeCapturesOnRetry(t *testing.T) {
 	e.logs = exitedReport(1, "")
 	ctx, cancel := context.WithCancel(t.Context())
 	e.onCommand = func(command string) error {
-		if command == helperCaptureInterrupted {
+		if command == checkpoint.CaptureCommand {
 			cancel()
 			e.captureInvalid = true
 		}
@@ -368,6 +372,9 @@ func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
 		if waiting, err := p.OpenDialog(t.Context(), l, i); err != nil || waiting != want {
 			t.Fatalf("open dialog: %q %v, want %q", waiting, err, want)
 		}
+		if omitted, err := p.LeavesOut(t.Context(), l, i); err != nil || (omitted != nil) != (want != "") {
+			t.Fatalf("leaves out %+v, %v", omitted, err)
+		}
 	}
 	asks("")
 	e.dialog = "an open dialog to be closed"
@@ -384,4 +391,37 @@ func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
 	}
 	e.dialog = "an open dialog to be closed"
 	asks("")
+}
+
+// A visit in an agent image before 0.4.0 is asked as on Docker: after /clear in
+// Claude Code its stop is refused, as nothing could save the chat, and before a
+// first turn it waits for one. That image names Copilot's chat only once a stop has
+// gated input, so a Copilot visit is not taken for one without a turn.
+func TestOpenDialogOfAnEarlierImage(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		kind  harness.NativeKind
+		reply harness.NativeReply
+		want  bool
+		err   error
+	}{
+		"Claude Code after /clear": {kind: harness.NativeClaude,
+			reply: harness.NativeReply{Completion: &harness.NativeCompletion{Rejected: "identity_conflict"}}, err: harness.ErrOlderImageChat},
+		"Claude Code before a prompt": {kind: harness.NativeClaude, reply: harness.NativeReply{Completion: &harness.NativeCompletion{}}, want: true},
+		"Codex before a turn":         {kind: harness.NativeCodex, want: true},
+		"Copilot, chat not named":     {kind: harness.NativeCopilot},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, _, e, l, data := setupKind(t, tc.kind)
+			i := activeVisit(t, p, l, data)
+			reply := tc.reply
+			reply.Op, reply.State = harness.NativeStatus, harness.NativeActive
+			e.status = &reply
+			waiting, err := p.OpenDialog(t.Context(), l, i)
+			if !errors.Is(err, tc.err) || (tc.err == nil) != (err == nil) || (waiting != "") != tc.want {
+				t.Fatalf("open dialog: %q, %v", waiting, err)
+			}
+		})
+	}
 }
