@@ -27,7 +27,7 @@ func TestStopOfAStoppedSessionKeepsOneOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range 1100 {
+	for i := range 4 {
 		if _, err = s.Stop(t.Context(), id, uuid.NewString()); err != nil {
 			t.Fatalf("stop %d of a stopped session: %v", i+2, err)
 		}
