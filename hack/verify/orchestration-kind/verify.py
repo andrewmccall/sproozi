@@ -14,7 +14,9 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from build import build_source_hashes, kind_nodes
 from clock import check_node_clocks
 from serviceaccount import wait_for_default_service_account
@@ -115,15 +117,21 @@ def eventually(fn, seconds=180):
     raise RuntimeError("Timed out waiting for acceptance condition: " + str(last))
 
 
+# The stock client chains run in threads, which all record evidence.
+EVIDENCE_LOCK = threading.RLock()
+
+
 def record(name, **fields):
-    EVIDENCE["checks"].append({"name": name, "passed": True, **fields})
-    save()
-    print(name + ": passed", flush=True)
+    with EVIDENCE_LOCK:
+        EVIDENCE["checks"].append({"name": name, "passed": True, **fields})
+        save()
+        print(name + ": passed", flush=True)
 
 
 def save():
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "evidence.json").write_text(json.dumps(EVIDENCE, indent=2) + "\n")
+    with EVIDENCE_LOCK:
+        OUT.mkdir(parents=True, exist_ok=True)
+        (OUT / "evidence.json").write_text(json.dumps(EVIDENCE, indent=2) + "\n")
 
 
 def b64(data):
@@ -828,17 +836,30 @@ def ref(view):
     return {"id": view["id"], "uid": view["uid"]}
 
 
+# Each harness's three runs stay in order; the harnesses run side by side.
+# Every worker Pod requests a CPU, so three at once fit a four-CPU runner
+# beside the stack; the slowest chains start first.
+STOCK_CLIENT_WORKERS = 3
+
+
 def stock_clients():
-    for harness in ["codex", "claude-code", "opencode", "copilot", "hermes"]:
-        name = "kind-" + harness + "-success"
-        agentrun(
-            name,
-            harness,
-            task="SPROOZI_CASE="
-            + name
-            + "; call fixture verify and report its result.",
-        )
-        data = cleaned(waitrun(name, "Succeeded", 240))
+    with ThreadPoolExecutor(max_workers=STOCK_CLIENT_WORKERS) as pool:
+        chains = [pool.submit(stock_client, harness) for harness in ["copilot", "hermes", "opencode", "claude-code", "codex"]]
+    for chain in chains:
+        chain.result()
+
+
+def stock_client(harness):
+    name = "kind-" + harness + "-success"
+    agentrun(
+        name,
+        harness,
+        task="SPROOZI_CASE="
+        + name
+        + "; call fixture verify and report its result.",
+    )
+    data = cleaned(waitrun(name, "Succeeded", 240))
+    with EVIDENCE_LOCK:
         EVIDENCE["runs"].append(
             {
                 "harness": harness,
@@ -847,71 +868,71 @@ def stock_clients():
                 "result": data["status"].get("result"),
             }
         )
-        if harness in ("hermes", "claude-code"):
-            # Their launch helpers publish the stock client's final answer.
-            check(data["status"]["result"]["text"] == ANSWER, data)
-        proof = worker_proof(name)
-        record(
-            "stock-" + harness + "-native-model-mcp-loop",
-            uid=data["metadata"]["uid"],
-            proof=proof,
+    if harness in ("hermes", "claude-code"):
+        # Their launch helpers publish the stock client's final answer.
+        check(data["status"]["result"]["text"] == ANSWER, data)
+    proof = worker_proof(name)
+    record(
+        "stock-" + harness + "-native-model-mcp-loop",
+        uid=data["metadata"]["uid"],
+        proof=proof,
+    )
+    # Capability and budget denials exercise the stock CLI in an actual sandbox.
+    # Anthropic reserves remaining capacity and can fail at usage settlement.
+    # Success must never come from a client error-reporting quirk.
+    for scenario, caps, suffix in [
+        ("denied", ["mcp.fixture"], ""),
+        ("budget", CAPS, "-budget"),
+    ]:
+        name = "kind-" + harness + "-" + scenario
+        agentrun(name, harness, caps, suffix)
+        expected = (
+            "TimedOut"
+            if harness == "opencode" and scenario == "budget"
+            else "Failed"
         )
-        # Capability and budget denials exercise the stock CLI in an actual sandbox.
-        # Anthropic reserves remaining capacity and can fail at usage settlement.
-        # Success must never come from a client error-reporting quirk.
-        for scenario, caps, suffix in [
-            ("denied", ["mcp.fixture"], ""),
-            ("budget", CAPS, "-budget"),
-        ]:
-            name = "kind-" + harness + "-" + scenario
-            agentrun(name, harness, caps, suffix)
-            expected = (
-                "TimedOut"
-                if harness == "opencode" and scenario == "budget"
-                else "Failed"
-            )
-            data = cleaned(waitrun(name, expected, 240))
-            check(not data["status"].get("result"), data)
-            audit = gateway_audit(data["metadata"]["uid"])
-            reason = (
-                "does not request capability model.inference" if scenario == "denied" else "budget exhausted"
-            )
-            budget_state = None
-            if harness == "claude-code" and scenario == "budget":
-                # The fixture reports more usage than the one-token reservation.
-                # The streamed response reaches the client (ADR 0028), the call is
-                # audited as exceeded, and the trusted usage is recorded capped at
-                # the one-token allowance, so the next call is refused.
-                key = data["metadata"]["uid"] + "/model.inference"
-                ledger_name = "sproozi-budget-" + hashlib.sha256(key.encode()).hexdigest()[:20]
-                ledger = json.loads(k("get", "budgetledger", ledger_name, "-n", BUDGET, "-o", "json"))
-                budget_state = json.loads(ledger["spec"]["state"])
-                check(budget_state["UnitsUsed"] == 1 and budget_state["ReservedUnits"] == 0, budget_state)
-                check(budget_state["pendingReservations"] == 0, budget_state)
-                exceeded = [
-                    event
-                    for event in audit
-                    if event.get("allowed")
-                    and event.get("usageSource") == "provider"
-                    and event.get("endReason") == "exceeded"
-                ]
-                check(len(exceeded) == 1, audit)
-                attempts = [event for event in audit if event.get("upstreamStatus") == 200]
-                check(len(attempts) == 1, attempts)
-            denied = [
+        data = cleaned(waitrun(name, expected, 240))
+        check(not data["status"].get("result"), data)
+        audit = gateway_audit(data["metadata"]["uid"])
+        reason = (
+            "does not request capability model.inference" if scenario == "denied" else "budget exhausted"
+        )
+        budget_state = None
+        if harness == "claude-code" and scenario == "budget":
+            # The fixture reports more usage than the one-token reservation.
+            # The streamed response reaches the client (ADR 0028), the call is
+            # audited as exceeded, and the trusted usage is recorded capped at
+            # the one-token allowance, so the next call is refused.
+            key = data["metadata"]["uid"] + "/model.inference"
+            ledger_name = "sproozi-budget-" + hashlib.sha256(key.encode()).hexdigest()[:20]
+            ledger = json.loads(k("get", "budgetledger", ledger_name, "-n", BUDGET, "-o", "json"))
+            budget_state = json.loads(ledger["spec"]["state"])
+            check(budget_state["UnitsUsed"] == 1 and budget_state["ReservedUnits"] == 0, budget_state)
+            check(budget_state["pendingReservations"] == 0, budget_state)
+            exceeded = [
                 event
                 for event in audit
-                if event.get("allowed") is False
-                and reason in event.get("denyReason", "")
+                if event.get("allowed")
+                and event.get("usageSource") == "provider"
+                and event.get("endReason") == "exceeded"
             ]
-            check(denied, audit)
-            record(
-                "stock-" + harness + "-" + scenario,
-                uid=data["metadata"]["uid"],
-                phase=data["status"]["phase"],
-                gatewayDenials=denied,
-                budgetState=budget_state,
-            )
+            check(len(exceeded) == 1, audit)
+            attempts = [event for event in audit if event.get("upstreamStatus") == 200]
+            check(len(attempts) == 1, attempts)
+        denied = [
+            event
+            for event in audit
+            if event.get("allowed") is False
+            and reason in event.get("denyReason", "")
+        ]
+        check(denied, audit)
+        record(
+            "stock-" + harness + "-" + scenario,
+            uid=data["metadata"]["uid"],
+            phase=data["status"]["phase"],
+            gatewayDenials=denied,
+            budgetState=budget_state,
+        )
 
 
 def task_service_checks():
@@ -1389,7 +1410,9 @@ def coordinator_proof(images):
                 # The old Pod has a 30-second termination grace period. Its
                 # stock scheduler keeps running until the container stops, so
                 # the job must stay pending through shutdown and replacement.
-                + datetime.timedelta(seconds=120)
+                # On CI the replacement Pod existed 32 s after the job was
+                # created; a job the old Pod fires fails the check below.
+                + datetime.timedelta(seconds=60)
             )
             .replace(microsecond=0)
             .isoformat()
@@ -1671,7 +1694,9 @@ def main():
 
 
 def gateway_audit(uid):
-    output = k("logs", "deployment/sproozi-gateway", "-n", SYSTEM, "--tail=1500")
+    # The whole log: with the stock client chains side by side, other runs'
+    # lines can push a run's own out of a fixed tail.
+    output = k("logs", "deployment/sproozi-gateway", "-n", SYSTEM, "--tail=-1")
     events = []
     for line in output.splitlines():
         try:

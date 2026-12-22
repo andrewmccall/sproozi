@@ -6,7 +6,7 @@
 
 ## Gates run
 
-<!-- From the table in AGENTS.md, for example: make lint-fix, make test, make verify-fast, make verify-docs. Say which you could not run and why. -->
+<!-- From the table in AGENTS.md, for example: make lint-fix, make verify-generated, make verify-fast, make verify-docs. Say which you could not run and why. -->
 
 ## Docs and decisions
 
