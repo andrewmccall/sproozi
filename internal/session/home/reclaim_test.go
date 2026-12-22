@@ -58,11 +58,14 @@ func (p *prunedPlacement) Prune(closed func(session.Launch) (bool, error)) error
 func TestStoppingAndResumingNeverFillsThisMachine(t *testing.T) {
 	t.Parallel()
 	s, local, _, repo := testService(t)
-	s.config.Local.RetainedBytes = s.config.Local.MaxCheckpointBytes + 5<<20
+	// Room for the largest checkpoint and two of the 64 KiB ones below, so a
+	// session whose checkpoints piled up would fill it in the third round.
+	s.config.Local.MaxCheckpointBytes, s.stacks[0].config.MaxCheckpointBytes = lowLimit, lowLimit
+	s.config.Local.RetainedBytes = lowLimit + 160<<10
 	id := uuid.NewString()
 	startSetup(t, s, id, uuid.NewString(), repo)
-	for round := range 8 {
-		local.artifact, local.digest = largeArtifact(t, 2)
+	for round := range 4 {
+		local.artifact, local.digest = artifactOf(t, 64<<10)
 		if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
 			t.Fatalf("stop %d: %v", round, err)
 		}
@@ -173,7 +176,7 @@ func TestReclaimKeepsEverythingWhenANeededCheckpointIsMissing(t *testing.T) {
 	if _, err := s.Resume(t.Context(), id, uuid.NewString(), nil); err != nil {
 		t.Fatal(err)
 	}
-	local.artifact, local.digest = largeArtifact(t, 1)
+	local.artifact, local.digest = artifactOf(t, 4<<10)
 	if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +237,7 @@ func newDamagedMachine(t *testing.T, state string) damagedMachine {
 	}
 	stop := func(id string) {
 		t.Helper()
-		local.artifact, local.digest = largeArtifact(t, 1)
+		local.artifact, local.digest = artifactOf(t, 4<<10)
 		if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
 			t.Fatal(err)
 		}
@@ -247,7 +250,7 @@ func newDamagedMachine(t *testing.T, state string) damagedMachine {
 	case "stopped":
 		stop(m.id)
 	case "unretired":
-		local.artifact, local.digest = largeArtifact(t, 1)
+		local.artifact, local.digest = artifactOf(t, 4<<10)
 		if _, err := s.coordinator.Finalize(t.Context(), m.id, uuid.NewString()); err != nil {
 			t.Fatal(err)
 		}
@@ -585,7 +588,7 @@ func TestAKilledCleanUpIsFinishedByTheNext(t *testing.T) {
 	id := uuid.NewString()
 	startSetup(t, s, id, uuid.NewString(), repo)
 	for range 2 {
-		local.artifact, local.digest = largeArtifact(t, 1)
+		local.artifact, local.digest = artifactOf(t, 4<<10)
 		if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
 			t.Fatal(err)
 		}
@@ -593,7 +596,7 @@ func TestAKilledCleanUpIsFinishedByTheNext(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	local.artifact, local.digest = largeArtifact(t, 1)
+	local.artifact, local.digest = artifactOf(t, 4<<10)
 	if _, err := s.Stop(t.Context(), id, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}

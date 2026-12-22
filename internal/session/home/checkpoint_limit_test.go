@@ -32,21 +32,21 @@ const homeLimit = 32 << 20
 func TestALimitBelowTheClustersNeverKeepsASessionFromStopping(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		mib  int
+		size int
 		runs bool
-	}{"small": {1, true}, "40 MiB": {40, false}} {
+	}{"under the limit": {underLowLimit, true}, "over the limit": {overLowLimit, false}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, local, remote, repo := testService(t)
-			s.config.Local.MaxCheckpointBytes = homeLimit
-			s.stacks[0].config.MaxCheckpointBytes = homeLimit
+			s.config.Local.MaxCheckpointBytes = lowLimit
+			s.stacks[0].config.MaxCheckpointBytes = lowLimit
 			s.config.Local.RetainedBytes = 1 << 30
 			id := uuid.NewString()
 			startSetup(t, s, id, uuid.NewString(), repo)
 			if _, err := s.Move(t.Context(), id, uuid.NewString(), testRemote); err != nil {
 				t.Fatal(err)
 			}
-			data, digest := largeArtifact(t, tc.mib)
+			data, digest := artifactOf(t, tc.size)
 			remote.artifact, remote.digest = data, digest
 			local.artifact, local.digest = data, digest
 			if r := exchange(t, s, Request{Action: ActionStop, ID: id, OperationID: uuid.NewString()}); r.Error != "" ||
@@ -138,9 +138,12 @@ func TestAFullCatalogueKeepsNoSessionFromStopping(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s.config.Local.RetainedBytes = 64 << 20
+	// What stops is over the limit this machine takes in, and the two together
+	// are over what it retains.
+	s.config.Local.MaxCheckpointBytes, s.stacks[0].config.MaxCheckpointBytes = lowLimit, lowLimit
+	s.config.Local.RetainedBytes = 1 << 20
 	for _, id := range ids {
-		data, digest := largeArtifact(t, 40)
+		data, digest := artifactOf(t, overLowLimit*2)
 		remote.artifact, remote.digest = data, digest
 		local.artifact, local.digest = data, digest
 		if r := exchange(t, s, Request{Action: ActionStop, ID: id, OperationID: uuid.NewString()}); r.Error != "" ||
@@ -169,16 +172,16 @@ func TestAFullCatalogueKeepsNoSessionFromStopping(t *testing.T) {
 func TestAHomeWithALowerLimitUsesAClustersSessions(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		mib   int
+		size  int
 		comes bool
-	}{"small": {1, true}, "40 MiB": {40, false}} {
+	}{"under the limit": {underLowLimit, true}, "over the limit": {overLowLimit, false}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			repo, _, _ := testWorkspace(t)
-			data, digest := largeArtifact(t, tc.mib)
+			data, digest := artifactOf(t, tc.size)
 			c := newClusterOf(t, MaxCheckpointBytes, repo, data, digest)
 			m := newMachine(t, c)
-			m.config.Local.MaxCheckpointBytes, m.config.Local.RetainedBytes = homeLimit, 1<<30
+			m.config.Local.MaxCheckpointBytes, m.config.Local.RetainedBytes = lowLimit, 1<<30
 			listed, err := c.client.List(t.Context(), work.SessionQuery{})
 			if err != nil || len(listed) != 1 || listed[0].CheckpointInfo.Bytes != len(data) {
 				t.Fatalf("list: %+v %v", listed, err)
