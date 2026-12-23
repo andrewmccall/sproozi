@@ -939,7 +939,7 @@ func (s *Service) moveOnce(ctx context.Context, id, operation, destination strin
 		return Status{}, err
 	}
 	status, err := s.moveExecution(ctx, execution, operation, destination)
-	err = s.unbindRefused(sessionID, operation, err)
+	err = s.saysWhatIsLeft(execution, s.unbindRefused(sessionID, operation, err))
 	if errors.Is(err, session.ErrStartEnded) {
 		// The deadline, or the destination's refusal, ended the move after
 		// its source stopped: the session is stopped with that stop's
@@ -963,6 +963,7 @@ func (s *Service) recoverOnce(ctx context.Context, id string) (Status, error) {
 	}
 	defer unlock()
 	status, err := s.recoverExecution(ctx, execution)
+	err = s.saysWhatIsLeft(execution, err)
 	if errors.Is(err, session.ErrStartEnded) || err == nil && status.Phase == string(session.PhaseIdle) {
 		return s.settledStatus(sessionID, status, err)
 	}

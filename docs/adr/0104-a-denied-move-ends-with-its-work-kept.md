@@ -73,12 +73,17 @@ all failed.
   and, if so, refuses without stopping anything.
 - The sandbox gives that answer, it can be missing, and the agent can act on
   it. So it only avoids an interruption. If the stop then keeps no conversation,
-  home's client refuses the start and the session is `retained` with its files.
+  home's client refuses the start and the session ends stopped with what that
+  stop kept.
 - That end needs no fence. A launch without a thread or a checkpoint was never
   sent: every release's client validates a launch before it builds any request,
   an executor validates it again before it acts, and the coordinator never
   changes a launch it recorded. So it also ends a move that an earlier release
   left unfinished, and it doesn't contact the cluster, which may be gone.
+- The reply says what the stop recorded as lost, for every move that ends
+  without starting. With no conversation and no recorded loss it says only that
+  the session continues from its last save: a stop by v0.3.2 or earlier lost the
+  files of such a session and recorded nothing.
 
 **Mixed versions.** The field is one of ADR 0083's later fields, so a client
 that does not name it gets the bare denial it knows. From an older executor, the

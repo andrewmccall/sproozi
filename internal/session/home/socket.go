@@ -442,7 +442,7 @@ func needsRecovery(err error, id, continueWith string) error {
 	case errors.Is(err, session.ErrStartRefused):
 		return refusedProblem(id, err)
 	case errors.Is(err, session.ErrDeadlinePassed):
-		return deadlineProblem(id)
+		return deadlineProblem(id, err)
 	case errors.Is(err, session.ErrJournalFull):
 		// Nothing was recorded and a retry meets the same refusal; the
 		// reply names the way on.
@@ -462,10 +462,14 @@ func unprovenProblem(id string, err error) error {
 		why = fmt.Sprintf("session %s cannot start at its destination: %s", id, refusalReason(err))
 		unproven = strings.TrimSuffix(unproven, ": "+refused.Error())
 	}
+	kept := " with the work kept"
+	if _, ok := errors.AsType[*leftError](err); ok {
+		kept = ""
+	}
 	return rejectedError(fmt.Sprintf("%s, but %s; repeat the command "+
-		"once the placement can show that, to end the start with the work kept, or run \"sproozi cancel %s\", "+
+		"once the placement can show that, to end the start%s, or run \"sproozi cancel %s\", "+
 		"which records the cancellation now and finishes it once the placement can show that nothing runs there",
-		why, strings.TrimPrefix(unproven, "session: "), id))
+		why, strings.TrimPrefix(unproven, "session: "), kept, id))
 }
 
 // refusalReason is the reason of the placement's refusal err carries, or
@@ -481,20 +485,69 @@ func refusalReason(err error) string {
 	return refused.Reason
 }
 
+// leftError is the end of a move whose own stop left less than the session's
+// work, or can't be known to have left it all.
+type leftError struct {
+	error
+	// lost is what the stop recorded as lost (session.Exit.LostText), or "" when
+	// it saved no conversation and recorded no loss. An earlier release recorded
+	// none, whatever it lost.
+	lost string
+}
+
+func (e *leftError) Unwrap() error { return e.error }
+
+// saysWhatIsLeft makes err, which ended or could not end execution's move, say
+// what the move's stop left, if that isn't known to be all of the work.
+func (s *Service) saysWhatIsLeft(execution string, err error) error {
+	if !errors.Is(err, session.ErrStartEnded) && !errors.Is(err, session.ErrEndUnproven) {
+		return err
+	}
+	r, readErr := s.coordinator.Inspect(execution)
+	if readErr != nil {
+		return err
+	}
+	// A visit the refused destination had prepared is retired after the stop.
+	visits, moving := r.Visits, r.Operations[len(r.Operations)-1].ID
+	for len(visits) != 0 && visits[len(visits)-1].Launch.OperationID == moving {
+		visits = visits[:len(visits)-1]
+	}
+	if len(visits) == 0 {
+		return err // A first visit that never ran: nothing was stopped.
+	}
+	lost := visits[len(visits)-1].Exit.LostText()
+	if lost == "" && r.Checkpoint.Path != "" {
+		return err
+	}
+	return &leftError{error: err, lost: lost}
+}
+
+// stoppedText says that a start or move that ended left session id stopped, with
+// what, and names the one command that continues it.
+func stoppedText(id string, err error) string {
+	resume := fmt.Sprintf("with \"sproozi resume %s\"", id)
+	left, ok := errors.AsType[*leftError](err)
+	switch {
+	case !ok:
+		return "so it is stopped with its work kept; continue it on this machine " + resume
+	case left.lost == "":
+		return "so it is stopped; continue it on this machine from its last save " + resume
+	}
+	return "so it is stopped. It lost " + left.lost + ". Continue it on this machine " + resume
+}
+
 // refusedProblem says the destination refused a start or move for good, so
-// the session stopped with its work kept, and names the one command that
-// continues it (ADR 0067).
+// the session stopped, and how to continue it (ADR 0067).
 func refusedProblem(id string, err error) error {
-	return rejectedError(fmt.Sprintf("session %s did not start at its destination: %s, so it is stopped with its "+
-		"work kept; continue it on this machine with \"sproozi resume %s\"", id, refusalReason(err), id))
+	return rejectedError(fmt.Sprintf("session %s did not start at its destination: %s, %s", id, refusalReason(err),
+		stoppedText(id, err)))
 }
 
 // deadlineProblem says a start or move reached its deadline first, so the
-// session stopped with its work kept, and names the one command that
-// continues it (ADR 0060).
-func deadlineProblem(id string) error {
-	return rejectedError(fmt.Sprintf("session %s reached its deadline before it started, so it is stopped with its "+
-		"work kept; continue it on this machine with \"sproozi resume %s\", which gives it a new deadline", id, id))
+// session stopped, and how to continue it (ADR 0060).
+func deadlineProblem(id string, err error) error {
+	return rejectedError(fmt.Sprintf("session %s reached its deadline before it started, %s, which gives it a new deadline",
+		id, stoppedText(id, err)))
 }
 
 // cancelledProblem says a cancelled session cannot continue and how to remove it.

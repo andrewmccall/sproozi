@@ -90,6 +90,8 @@ type placementFixture struct {
 	// refuse, when set, refuses every Prepare with it, as an executor whose
 	// run ended before its sandbox started does.
 	refuse error
+	// refuseActivate, when set, refuses every Activate with it.
+	refuseActivate error
 	// waits, when set, is why every Prepare and Inspect says the visit still
 	// waits for its sandbox; attempts counts the Prepares.
 	waits    atomic.Pointer[string]
@@ -153,6 +155,9 @@ func (p *placementFixture) Activate(_ context.Context, l session.Launch, i sessi
 	}
 	if r.State == session.PlacementActive {
 		return nil
+	}
+	if p.refuseActivate != nil {
+		return p.refuseActivate
 	}
 	if p.rejectActivate {
 		p.activations++

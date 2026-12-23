@@ -514,24 +514,25 @@ func (s *Service) remoteMoveProblem(ctx context.Context, r session.Record, desti
 			return nil
 		}
 	}
+	id := cmp.Or(r.Session, r.ID) // The session, as the person knows it.
 	switch {
 	case len(r.HarnessArgs) != 0:
 		return rejectedError(fmt.Sprintf("home: %s was started with harness arguments, which apply only at home; "+
-			"it cannot move to %s", r.ID, destination))
+			"it cannot move to %s", id, destination))
 	case r.Checkpoint.Path != "" || r.PendingOperation != "" && len(r.Operations) > 1:
 	case r.Active == nil:
 		return rejectedError(fmt.Sprintf("home: %s has no saved conversation yet; finish a turn before moving it to %s, "+
-			"or continue it at home", r.ID, destination))
+			"or continue it at home", id, destination))
 	case s.turnless(ctx, *r.Active):
 		return noConversationError(fmt.Sprintf("home: %s has no conversation to move yet, so it was not stopped and runs on here; "+
-			"finish a turn in it, then move it to %s", r.ID, destination))
+			"finish a turn in it, then move it to %s", id, destination))
 	}
 	s.remoteMu.RLock()
 	client := s.remotes[destination]
 	s.remoteMu.RUnlock()
 	if client != nil && client.Executor().Harness != r.Harness {
 		return rejectedError(fmt.Sprintf("home: %s runs %s, and the cluster executor %s runs %s; the session was not moved",
-			r.ID, harness.NativeDisplayName(r.Harness), destination, harness.NativeDisplayName(client.Executor().Harness)))
+			id, harness.NativeDisplayName(r.Harness), destination, harness.NativeDisplayName(client.Executor().Harness)))
 	}
 	return nil
 }

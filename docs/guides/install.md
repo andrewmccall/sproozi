@@ -100,10 +100,12 @@ keeps running them, and new ones, in the earlier image. `sproozi images prepare`
 then changes nothing: it names the sessions that keep the image and the command
 that frees it from each. Until you change the image, a session can lose its work
 since the last save when you quit the agent or it crashes, at its deadline in the
-middle of a turn, or when it is too large to save. `status` then says so. `sproozi run` and `sproozi resume` remind
-you that the release has another image. A session that you pull from an updated
-cluster may not resume here before you change it; the message then says so, and
-its work is kept.
+middle of a turn, or when it is too large to save. It also loses edits when you
+stop or move it before its agent has finished a first turn, so let the agent
+finish one before you do either. `status` then says so. `sproozi run` and
+`sproozi resume` remind you that the release has another image. A session that
+you pull from an updated cluster may not resume here before you change it; the
+message then says so, and its work is kept.
 
 An image you chose with `--image` or `--build` is yours to change: `sproozi run`
 does not mention the release's, and `sproozi images prepare` without options
