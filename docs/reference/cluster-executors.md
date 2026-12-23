@@ -80,9 +80,10 @@ client certificate. Whatever context you use, the executor sees the
 
 The service and the executor upgrade together. A placement request that fails
 answers with one of these codes; status and messages never carry the
-executor's own error text. The one exception is a `refused` answer's
+executor's own error text. There are two exceptions: a `refused` answer's
 `reason`, which names the AgentRun and its `Ready` condition, or the
-AgentRuntime and the rule it breaks. A session the
+AgentRuntime and the rule it breaks, and a `denied` answer's `limited`, which
+names capabilities the session asked for. A session the
 executor owns also shows its owner, in its problem, the cause of an end only
 an administrator can clear, which names the agent namespace and a Pod label;
 that is the session's own owner, so it is shown.
@@ -90,7 +91,7 @@ that is the session's own owner, so it is shown.
 | Code | HTTP status | Meaning |
 | --- | --- | --- |
 | `invalid_request` | 400, 404, 413, 415 | The request is malformed or names the wrong placement. |
-| `denied` | 401, 403, 426 | The token or the Kubernetes user was refused, or the launch is not allowed: the template is not managed or its instructions differ from the executor's, the policy does not allow its capabilities, an allowance is more than the executor's or the policy's limit, or its deadline is past a cap. A session with no limit for a capability is over any limit set for it; `move` and `recover` then name the capabilities the session has no limit for, since the executor never says which check failed. An `activate` or `attach` is not denied for `RuntimeInvalid` because its AgentRuntime was edited since its Pod was built ([ADR 0077](../adr/0077-runtime-rules-gate-the-building-of-a-pod.md)), and an attached terminal is not cut for it. An edit that also breaks the policy's resource bounds (a limit removed or raised, a container added) still fails the run with `ResourceLimitExceeded`, and denies `activate` and `attach`. |
+| `denied` | 401, 403, 426 | The token or the Kubernetes user was refused, or the launch is not allowed: the template is not managed or its instructions differ from the executor's, the policy does not allow its capabilities, an allowance is more than the executor's or the policy's limit, or its deadline is past a cap. A session with no limit for a capability is over any limit set for it. When usage limits are the only cause, the answer to a `prepare` or `activate` names the capabilities they limit in its `limited` field, not the limits; it never says which other check failed. The field is sent only to a service that knows it. A 403 to `prepare` or `activate` refuses the start: once the executor has shown that nothing of it can run, the service ends it, keeping the session's work ([ADR 0104](../adr/0104-a-denied-move-ends-with-its-work-kept.md)). An `activate` or `attach` is not denied for `RuntimeInvalid` because its AgentRuntime was edited since its Pod was built ([ADR 0077](../adr/0077-runtime-rules-gate-the-building-of-a-pod.md)), and an attached terminal is not cut for it. An edit that also breaks the policy's resource bounds (a limit removed or raised, a container added) still fails the run with `ResourceLimitExceeded`, and denies `activate` and `attach`. |
 | `conflict` | 409 | The request conflicts with what the executor holds for that execution, or names an execution the executor [owns](#executions-the-executor-owns). |
 | `expired` | 410 | The execution's deadline has passed. |
 | `unsupported` | 422 | The executor cannot take this launch, such as a profile it does not keep. |
@@ -110,7 +111,10 @@ records `unknown-stop`; update the service, then `recover` resumes the stop.
 incarnation, for example because its run waits under a concurrency cap. The
 request carries only the launch, as `inspect` does; an incarnation or a
 checkpoint is `invalid_request`. It is authorized like every placement
-action and is never `expired`: cancelling is accepted after the deadline.
+action and is never `expired`: cancelling is accepted after the deadline. It is
+not `denied` for instructions that differ from the executor's, which may be why
+the start it cancels was; an executor older than this release does deny it, and
+the session stays pending until the executor is updated and `recover` runs.
 Success means no agent for that launch runs or can start; the answer has no
 fields besides `version`. One request waits at most 30 seconds once no
 other operation on the same visit holds it, under the service's 2-minute

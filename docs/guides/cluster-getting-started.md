@@ -433,8 +433,9 @@ Then [copy the work into your repository](local-sessions.md#copy-a-sessions-work
 4. The new place checks its own policy, starts a fresh sandbox with new access,
    and restores the work there.
 
-If the new place refuses the session, its work is saved but it runs in neither
-place until you [fix the cause](#if-something-goes-wrong).
+If the cluster refuses the session, the move ends with the session stopped and
+its work saved. `sproozi resume ID` continues it on your laptop, and the message
+says [what to fix](#if-something-goes-wrong) before you move it again.
 
 | Comes along | Stays behind |
 | --- | --- |
@@ -475,7 +476,7 @@ To remove the local installation as well, see
 | --- | --- |
 | The gateway or executor doesn't become ready | Read its log: `kubectl -n sproozi-system logs deployment/sproozi-gateway`, or `kubectl -n sproozi-sessions logs deployment/sproozi-work`. Each names the setting that is wrong. |
 | `sproozi sessions --cluster` can't find the executor or its context | See the messages in [cluster executor access](../reference/cluster-executors.md#selecting-the-context-and-namespace). |
-| `move --cluster` is denied | Something the session was started with isn't allowed in the cluster, or you set a limit there and the session has none. Allow it in the cluster, then run `sproozi recover ID` to finish the move. Until then the session can't be stopped, resumed or moved back, only cancelled, which discards it. A session's own limits can't change after a denied move, so set them before you start it. |
+| `move --cluster` says the cluster refused the session | You set a limit there and the session has none or a larger one, in which case the message names what is limited; or something else about the session isn't allowed in the cluster. The session is stopped with its work kept: run `sproozi resume ID` to carry on where you were. To move it, allow it in the cluster first, then resume and move it again. |
 | A session waits a long time to start | `kubectl -n sproozi-agents get pods` shows whether the Pod is pulling its image or has no room. If that took more than two minutes, as on a node that didn't have the image yet, run `sproozi recover ID --cluster` once the Pod is running. |
 | A session ends as it starts, with a long message about MCP | The policy names a tool the server doesn't have, or the gateway can't reach the server. The end of the message says which. Fix it, then run `sproozi resume ID --cluster`, or without `--cluster` if the session is on your laptop. |
 

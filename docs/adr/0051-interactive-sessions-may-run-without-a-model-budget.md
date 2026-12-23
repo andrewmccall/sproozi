@@ -96,9 +96,9 @@ could produce one is closed:
 - A capability absent from an allowance, a registration or a grant is refused,
   not read as 0.
 
-The executor answers only `denied`, and doesn't say which check failed. The
-service on the person's machine knows which capabilities the session has no
-limit for, so it adds their names to the error.
+The executor names the capabilities whose limits refuse a session, and nothing
+else about a denial
+([ADR 0104](0104-a-denied-move-ends-with-its-work-kept.md)).
 
 ## Alternatives and accepted tradeoffs
 
@@ -157,7 +157,8 @@ its time, and the provider's own limits still apply.
   and `ceilings` in `internal/runtime/kubernetes/placement/placement.go`;
   `Allowance` and `Ceilings` in
   `internal/runtime/kubernetes/registry/registry.go`.
-- The added reason: `explainDenied` in `internal/session/home/service.go`.
+- The reason a limit refuses a session: `CheckLimits` in
+  `internal/session/profile/denied.go`.
 - Accounting: `Meter.ReserveRequest` in `internal/budget/requests.go`.
 - Setup: `renderConfig` and `mergeConfig` in `internal/localsetup/install.go`.
 - [Local installation reference](../reference/local-installation.md#defaults).

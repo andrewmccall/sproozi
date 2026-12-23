@@ -167,6 +167,9 @@ ADR 0101 changes what ADR 0038 and ADR 0083 keep of a session whose agent ended
 without a graceful stop, at its deadline or by itself: its files and
 conversation, for every managed harness and in the middle of a turn.
 
+ADR 0104 extends ADR 0067's end of a refused start to a cluster's denial of a
+move, and changes what ADR 0051 says an executor tells of one.
+
 | Decision | Topic |
 | --- | --- |
 | [0001](0001-mcp-capabilities-through-shared-gateway.md) | MCP access through the shared gateway. |
@@ -250,6 +253,7 @@ conversation, for every managed harness and in the middle of a turn.
 | [0099](0099-a-stop-waits-only-for-evidence-of-unfinished-work.md) | A stop waits only for evidence of unfinished work, never for a row it does not know, keeps the conversation the person is in after commands such as `/clear`, and says why when it can't finish. |
 | [0100](0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md) | Amends ADRs 0056 and 0060 for interactive sessions on Kubernetes. The deadline ends the agent and its gateway access; the controller then keeps the sandbox up to 5 minutes, counted from the registration's deadline, so the executor can save the work, repeating a save that fails, and ends it at once if the agent is not proven stopped within 30 seconds or can no longer be captured. The checkpoint helper shares the bound. A session whose sandbox ended unsaved ends `failed`, says so and resumes from its last checkpoint. Tasks are unchanged. |
 | [0101](0101-a-deadline-saves-the-work-as-it-was.md) | Amends ADR 0038 and ADR 0083 for an interactive session whose agent ended without a graceful stop: at its deadline, because the person quit it, or in a crash. On Docker and Kubernetes and for every managed harness, its work is saved once the agent has ended: files as they are on disk, and the open conversation with a cut last turn marked as interrupted. Docker holds the checkpoint helper for the same 5 minutes as ADR 0100. A conversation that cannot be read does not take the files with it, and `status` says what was lost. Also amends ADR 0032: a `stop` before any conversation keeps the files too. Tasks are unchanged. |
+| [0104](0104-a-denied-move-ends-with-its-work-kept.md) | Extends ADR 0067 and amends ADR 0051. A cluster executor's 403 to a prepare or activate refuses the start: once the executor has shown that nothing of it can run, an earlier attempt with a lost reply included, the move ends and the session is stopped with its work kept. Every other failure still needs `recover`. When usage limits are a denial's only cause, the executor names the capabilities they limit, and nothing else about it. |
 
 ## Reserved numbers
 
