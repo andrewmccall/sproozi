@@ -11,6 +11,7 @@ import (
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/session"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -503,7 +504,7 @@ func TestActivationRacingCancelCannotResurrect(t *testing.T) {
 
 func TestInvalidRegistrationAndSeals(t *testing.T) {
 	for name, mutate := range map[string]func(*Registration){
-		"unbounded units": func(r *Registration) { r.Ceilings[api.CapabilityModelInference] = api.EndpointBudget{MaxUnits: 0} },
+		"negative units": func(r *Registration) { r.Ceilings[api.CapabilityModelInference] = api.EndpointBudget{MaxUnits: -1} },
 		"negative cost": func(r *Registration) {
 			r.Ceilings[api.CapabilityModelInference] = api.EndpointBudget{MaxUnits: 1, MaxCostMicros: -1}
 		},
@@ -548,13 +549,108 @@ func TestInvalidRegistrationAndSeals(t *testing.T) {
 	}
 }
 
+// A registration whose ceiling is zero has no limit, for any capability: it is
+// stored, read back and stopped with any usage. A ceiling it does have still binds, so a
+// cost limit beside no unit limit, or the unit limit of a registration used up
+// to it, refuses a seal over it (ADR 0051).
+func TestCeilingOfZeroIsNoLimitAndAnyOtherBinds(t *testing.T) {
+	const huge = int64(1) << 50
+	for name, test := range map[string]struct {
+		ceiling        api.EndpointBudget
+		within, beyond budget.TrustedUsage
+	}{
+		"no limit": {api.EndpointBudget{}, budget.TrustedUsage{Units: huge, CostMicros: huge}, budget.TrustedUsage{Units: -1}},
+		"cost limit only": {api.EndpointBudget{MaxCostMicros: 200}, budget.TrustedUsage{Units: huge, CostMicros: 200},
+			budget.TrustedUsage{Units: 1, CostMicros: 201}},
+		"unit limit used up": {api.EndpointBudget{MaxUnits: 100}, budget.TrustedUsage{Units: 100, CostMicros: huge},
+			budget.TrustedUsage{Units: 101}},
+	} {
+		for _, capability := range []api.CapabilityKind{api.CapabilityModelInference, api.CapabilityKubernetesRead,
+			api.CapabilityGitHubPullRequest, api.CapabilityNetworkEgress, api.CapabilityPackagesInstall, "mcp.deepwiki"} {
+			t.Run(name+" "+string(capability), func(t *testing.T) {
+				s, _ := registry(t, nil)
+				ctx := t.Context()
+				wanted := registration()
+				wanted.Ceilings = map[api.CapabilityKind]api.EndpointBudget{capability: test.ceiling}
+				created, err := s.Create(ctx, wanted)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ref := created.Reference
+				for _, step := range []func() (Record, error){
+					func() (Record, error) { return s.BindRun(ctx, ref, fixtureRunUID) },
+					func() (Record, error) { return s.Prepared(ctx, ref, "pod-uid") },
+					func() (Record, error) { return s.Activate(ctx, ref) },
+					func() (Record, error) { return s.Stop(ctx, ref) },
+				} {
+					if _, err = step(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				seal := func(usage budget.TrustedUsage) error {
+					_, err := s.CompleteStop(ctx, ref, strings.Repeat("c", 64),
+						map[api.CapabilityKind]budget.TrustedUsage{capability: usage})
+					return err
+				}
+				if err = seal(test.beyond); err == nil {
+					t.Fatalf("sealed %+v under %+v", test.beyond, test.ceiling)
+				}
+				if err = seal(test.within); err != nil {
+					t.Fatalf("seal %+v under %+v: %v", test.within, test.ceiling, err)
+				}
+				read, err := s.Get(ctx, ref)
+				if err != nil || read.Phase != Stopped || read.Ceilings[capability] != test.ceiling {
+					t.Fatalf("read back: %+v %v", read, err)
+				}
+			})
+		}
+	}
+}
+
+// A ceiling reads back as the limit it was registered from, never as one used
+// up, and no used-up limit reads as no limit.
+func TestAllowanceOfACeiling(t *testing.T) {
+	for ceiling, want := range map[api.EndpointBudget]session.Allowance{
+		{}:              {},
+		{MaxUnits: 100}: {Units: session.Limit{Bounded: true, Value: 100}},
+		{MaxUnits: 1, MaxCostMicros: 200}: {Units: session.Limit{Bounded: true, Value: 1},
+			CostMicros: session.Limit{Bounded: true, Value: 200}},
+	} {
+		got := Allowance(ceiling)
+		if got != want || got.Units.Exhausted() || got.CostMicros.Exhausted() {
+			t.Errorf("Allowance(%+v) = %+v, want %+v", ceiling, got, want)
+		}
+	}
+	if spent := (session.Allowance{Units: session.Limit{Bounded: true}}); Allowance(api.EndpointBudget{}) == spent {
+		t.Error("no limit equals a limit used up")
+	}
+}
+
 func TestCorruptRegistryFailsClosed(t *testing.T) {
 	for name, mutate := range map[string]func(*corev1.ConfigMap){
 		"unknown JSON": func(cm *corev1.ConfigMap) {
 			cm.Data[dataKey] = strings.TrimSuffix(cm.Data[dataKey], "}") + `,"unexpected":true}`
 		},
 		"trailing JSON": func(cm *corev1.ConfigMap) { cm.Data[dataKey] += " {}" },
-		"oversized":     func(cm *corev1.ConfigMap) { cm.Data[dataKey] = strings.Repeat(" ", maxRecordBytes+1) },
+		"ceiling without units": func(cm *corev1.ConfigMap) {
+			cm.Data[dataKey] = strings.Replace(cm.Data[dataKey], `"maxUnits":100,`, ``, 1)
+		},
+		"ceiling without cost": func(cm *corev1.ConfigMap) {
+			cm.Data[dataKey] = strings.Replace(cm.Data[dataKey], `,"maxCostMicros":200`, ``, 1)
+		},
+		"ceiling with null units": func(cm *corev1.ConfigMap) {
+			cm.Data[dataKey] = strings.Replace(cm.Data[dataKey], `"maxUnits":100`, `"maxUnits":null`, 1)
+		},
+		"empty ceiling": func(cm *corev1.ConfigMap) {
+			cm.Data[dataKey] = strings.Replace(cm.Data[dataKey], `{"maxUnits":100,"maxCostMicros":200}`, `{}`, 1)
+		},
+		"null ceiling": func(cm *corev1.ConfigMap) {
+			cm.Data[dataKey] = strings.Replace(cm.Data[dataKey], `{"maxUnits":100,"maxCostMicros":200}`, `null`, 1)
+		},
+		"repeated units": func(cm *corev1.ConfigMap) {
+			cm.Data[dataKey] = strings.Replace(cm.Data[dataKey], `"maxUnits":100`, `"maxUnits":100,"maxUnits":0`, 1)
+		},
+		"oversized": func(cm *corev1.ConfigMap) { cm.Data[dataKey] = strings.Repeat(" ", maxRecordBytes+1) },
 		"missing binding": func(cm *corev1.ConfigMap) {
 			cm.Data[dataKey] = strings.Replace(cm.Data[dataKey], `"runUid":"`+fixtureRunUID+`"`, `"runUid":""`, 1)
 		},
@@ -570,7 +666,11 @@ func TestCorruptRegistryFailsClosed(t *testing.T) {
 			if err := kube.Get(ctx, client.ObjectKey{Namespace: fixtureNamespace, Name: ref.Name}, &cm); err != nil {
 				t.Fatal(err)
 			}
+			before := cm.Data[dataKey]
 			mutate(&cm)
+			if cm.Data[dataKey] == before && len(cm.OwnerReferences) == 0 {
+				t.Fatal("the record did not change")
+			}
 			if err := kube.Update(ctx, &cm); err != nil {
 				t.Fatal(err)
 			}

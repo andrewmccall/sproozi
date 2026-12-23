@@ -24,6 +24,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/project"
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/session/remote"
 	"github.com/andrewmccall/sproozi/internal/work"
 	"github.com/andrewmccall/sproozi/internal/workspace"
@@ -493,8 +494,33 @@ func (s *Service) moveExecution(ctx context.Context, id, operationID, destinatio
 	if err = s.executionProjectApproval(r); err != nil {
 		return Status{}, err
 	}
+	unlimited := unlimitedCapabilities(r)
 	r, err = s.coordinator.Move(ctx, id, operationID, destination)
-	return executionStatus(r), err
+	return executionStatus(r), explainDenied(err, unlimited)
+}
+
+// unlimitedCapabilities names, in order, the capabilities an execution has no
+// unit limit for.
+func unlimitedCapabilities(r session.Record) []string {
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(r.Remaining)) {
+		if !r.Remaining[name].Units.Bounded {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// explainDenied adds to a cluster's denial which capabilities the session has
+// no limit for, since an executor or policy that sets one refuses it
+// (ADR 0051). It states only what this home knows: the cluster never says
+// which check denied.
+func explainDenied(err error, unlimited []string) error {
+	if answer, ok := errors.AsType[*profile.RemoteError](err); len(unlimited) == 0 || !ok || answer.Code != profile.CodeDenied {
+		return err
+	}
+	return fmt.Errorf("%w: the session has no limit for %s, which a cluster refuses if its executor or policy sets one",
+		err, strings.Join(unlimited, ", "))
 }
 
 // remoteMoveProblem refuses moving to a remote placement an execution that
@@ -545,9 +571,10 @@ func (s *Service) recoverExecution(ctx context.Context, id string) (Status, erro
 			return Status{}, err
 		}
 	}
+	unlimited := unlimitedCapabilities(r)
 	r, err = s.coordinator.Recover(ctx, id)
 	if err != nil {
-		return Status{}, err
+		return Status{}, explainDenied(err, unlimited)
 	}
 	return executionStatus(r), nil
 }

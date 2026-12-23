@@ -145,7 +145,7 @@ func (p *Placement) validateLaunch(l session.Launch) error {
 		return errors.New("invalid initial/resume native identity")
 	}
 	for name, a := range l.Allowances {
-		if !resourceName.MatchString(name) || !a.Units.Valid() || !a.CostMicros.Valid() {
+		if !resourceName.MatchString(name) || !a.Valid() {
 			return errors.New("invalid or exhausted Docker allowance")
 		}
 	}

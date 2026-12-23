@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/google/uuid"
 )
 
@@ -95,5 +96,41 @@ func TestUnprovenRefusedMoveNamesRetryAndCancel(t *testing.T) {
 	}
 	if status, err := s.Status(id); err != nil || status.Phase != string(session.PhasePreparing) {
 		t.Fatalf("unproven refused move was recorded: %+v %v", status, err)
+	}
+}
+
+// A cluster's denial says nothing of why. Move and recover add which
+// capabilities the session has no limit for, since a cluster with one refuses
+// it; of a session with every limit they add nothing (ADR 0051).
+func TestADeniedMoveOfAnUnlimitedSessionNamesTheMissingLimits(t *testing.T) {
+	t.Parallel()
+	const hint = "the session has no limit for "
+	five := session.Allowance{Units: session.Limit{Bounded: true, Value: 5}}
+	for name, c := range map[string]struct {
+		allowances map[string]session.Allowance
+		names      string
+	}{
+		"no limits":     {map[string]session.Allowance{testCapability: {}, "mcp.docs": {}}, "mcp.docs, " + testCapability},
+		"no tool limit": {map[string]session.Allowance{testCapability: five, "mcp.docs": {}}, "mcp.docs"},
+		"every limit":   {map[string]session.Allowance{testCapability: five, "mcp.docs": five}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, _, remote, repo := testService(t)
+			s.config.Allowances = c.allowances
+			id := uuid.NewString()
+			startSetup(t, s, id, uuid.NewString(), repo)
+			remote.refuse = &profile.RemoteError{Code: profile.CodeDenied, Status: 403}
+			for _, q := range []Request{
+				{Action: ActionMove, ID: id, OperationID: uuid.NewString(), Destination: testRemote},
+				{Action: ActionRecover, ID: id},
+			} {
+				r := exchange(t, s, q)
+				named := strings.Contains(r.Error, hint+c.names+", which a cluster refuses")
+				if !strings.Contains(r.Error, "denied (HTTP 403)") || named != (c.names != "") || strings.Contains(r.Error, hint) != named {
+					t.Errorf("%s replied %q", q.Action, r.Error)
+				}
+			}
+		})
 	}
 }

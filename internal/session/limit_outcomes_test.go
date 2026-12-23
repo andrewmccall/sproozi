@@ -5,7 +5,6 @@ import (
 	"math"
 	"testing"
 
-	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
@@ -31,13 +30,11 @@ func TestLimitOutcomesMatchTheRecordedTable(t *testing.T) {
 	for _, l := range outcomeLimits {
 		lines = append(lines, fmt.Sprintf("Limit.Valid %+v -> %t", l, l.Valid()))
 	}
-	for _, capability := range []api.CapabilityKind{api.CapabilityModelInference, "mcp.docs"} {
-		for _, l := range outcomeLimits {
-			units := Allowance{Units: l}
-			cost := Allowance{Units: Limit{Bounded: true, Value: 5}, CostMicros: l}
-			lines = append(lines, fmt.Sprintf("Allowance.Valid %s units=%+v -> %t", capability, l, units.Valid(capability)),
-				fmt.Sprintf("Allowance.Valid %s costMicros=%+v -> %t", capability, l, cost.Valid(capability)))
-		}
+	for _, l := range outcomeLimits {
+		units := Allowance{Units: l}
+		cost := Allowance{Units: Limit{Bounded: true, Value: 5}, CostMicros: l}
+		lines = append(lines, fmt.Sprintf("Allowance.Valid units=%+v -> %t", l, units.Valid()),
+			fmt.Sprintf("Allowance.Valid costMicros=%+v -> %t", l, cost.Valid()))
 	}
 	for _, l := range outcomeLimits {
 		units := map[string]Allowance{testCapability: {Units: l}}

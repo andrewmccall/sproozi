@@ -157,8 +157,8 @@ func validateConfig(config Config) error {
 		return errors.New("placement: invalid fixed configuration")
 	}
 	for _, allowance := range config.Allowances {
-		if !allowance.Units.Bounded || !allowance.Units.Valid() || !allowance.CostMicros.Valid() {
-			return errors.New("placement: finite positive units and explicit cost limit required")
+		if !allowance.Valid() {
+			return errors.New("placement: each unit and cost limit must be positive or none")
 		}
 	}
 	return nil
@@ -321,19 +321,25 @@ func (p *Placement) checkLaunch(ctx context.Context, l session.Launch, initial b
 	}
 	return ceilings, runtimeInvalid, nil
 }
+
+// ceilings is what each capability of l may use, for its registration. It
+// refuses an exhausted allowance and one larger than the executor or the
+// policy allows, which an allowance with no limit is under any limit; it never
+// lowers one. A ceiling of zero is therefore always no limit (ADR 0051).
 func (p *Placement) ceilings(l session.Launch, policy api.AgentPolicySpec) (map[api.CapabilityKind]api.EndpointBudget, error) {
 	ceilings := make(map[api.CapabilityKind]api.EndpointBudget, len(l.Allowances))
 	for name, a := range l.Allowances {
 		fixed, ok := p.config.Allowances[name]
 		capability := api.CapabilityKind(name)
-		if !ok || !slices.Contains(policy.AllowedCapabilities, capability) || !a.Units.Bounded || !a.Units.Valid() || !a.CostMicros.Valid() || !a.Units.Fits(fixed.Units) || !a.CostMicros.Fits(fixed.CostMicros) {
+		ceiling, valid := a.Ceiling()
+		if !ok || !slices.Contains(policy.AllowedCapabilities, capability) || !valid || !a.Units.Fits(fixed.Units) || !a.CostMicros.Fits(fixed.CostMicros) {
 			return nil, &profile.Rejection{Code: profile.CodeDenied}
 		}
-		live := policy.Budgets[capability]
-		if live.MaxUnits > 0 && a.Units.Value > live.MaxUnits || live.MaxCostMicros > 0 && (!a.CostMicros.Bounded || a.CostMicros.Value > live.MaxCostMicros) {
+		live := registry.Allowance(policy.Budgets[capability])
+		if !live.Valid() || !a.Units.Fits(live.Units) || !a.CostMicros.Fits(live.CostMicros) {
 			return nil, &profile.Rejection{Code: profile.CodeDenied}
 		}
-		ceilings[capability] = api.EndpointBudget{MaxUnits: a.Units.Value, MaxCostMicros: a.CostMicros.Value}
+		ceilings[capability] = ceiling
 	}
 	return ceilings, nil
 }

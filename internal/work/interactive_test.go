@@ -151,6 +151,42 @@ func TestInteractiveSessionRunsUntilItsOwnerStopsIt(t *testing.T) {
 	}
 }
 
+// An executor with no limits gives none to the sessions and tasks it owns, and
+// their usage is still finalized and leaves with a pull (ADR 0051).
+func TestOwnedWorkRunsWithoutLimitsWhenTheExecutorHasNone(t *testing.T) {
+	t.Parallel()
+	c, p := fixture(t)
+	c.Allowances = map[string]session.Allowance{fixtureModel: {}, "mcp.deepwiki": {}, "kubernetes.read": {}}
+	o := openOwner(t, c)
+	task := waitPhase(t, o, submit(t, o).ID, phaseRetained)
+	interactive := startInteractive(t, o, interactiveRequest())
+	if _, err := o.Stop(t.Context(), interactive.ID, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{task.ID, interactive.ID} {
+		export, err := o.BeginExport(t.Context(), id, uuid.NewString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = ValidateExport(export, testLimit); err != nil {
+			t.Fatalf("export of work with no limits: %v", err)
+		}
+		if export.Stopped.Receipt.Usage[fixtureModel].Units != 7 {
+			t.Fatalf("finalized usage: %+v", export.Stopped.Receipt.Usage)
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.launches) != 2 {
+		t.Fatalf("%d launches, want the task's and the session's", len(p.launches))
+	}
+	for _, launch := range p.launches {
+		if !maps.Equal(launch.Allowances, c.Allowances) {
+			t.Fatalf("owned work got a limit: %+v", launch.Allowances)
+		}
+	}
+}
+
 // Of two requests with one stop operation, the refused one leaves the binding
 // of the one that stops the session, so a replay never stops a later execution.
 func TestARefusedStopKeepsTheBindingOfTheOneThatProceeds(t *testing.T) {

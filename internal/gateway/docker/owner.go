@@ -187,7 +187,7 @@ func Open(config Config) (*Owner, error) {
 	}
 	for _, capability := range config.Policy.Spec.AllowedCapabilities {
 		ceiling, ok := config.Policy.Spec.Budgets[capability]
-		if !ok || !gateway.CeilingValid(capability, ceiling) {
+		if !ok || !gateway.CeilingValid(ceiling) {
 			return nil, errors.New("docker gateway: fixed capability ceilings required")
 		}
 	}
@@ -249,7 +249,7 @@ func (o *Owner) validateAllocation(name string, a session.Allowance) error {
 	capability := api.CapabilityKind(name)
 	_, mcp := capability.MCPServerName()
 	native := slices.Contains(o.nativeCapabilities, capability)
-	if (capability != api.CapabilityModelInference && !mcp && !native) || !slices.Contains(o.policy.Spec.AllowedCapabilities, capability) || !a.Valid(capability) {
+	if (capability != api.CapabilityModelInference && !mcp && !native) || !slices.Contains(o.policy.Spec.AllowedCapabilities, capability) || !a.Valid() {
 		return errors.New("docker gateway: launch capability or allocation denied")
 	}
 	ceiling := o.policy.Spec.Budgets[capability]
@@ -540,7 +540,8 @@ func (o *Owner) grant(r record) *gateway.ExecutionGrant {
 	for name, a := range r.Launch.Allowances {
 		cap := api.CapabilityKind(name)
 		g.Capabilities = append(g.Capabilities, cap)
-		g.Allocations[cap] = gateway.Allocation{AccountKey: string(account(r.Launch.AllocationID, name)), Ceiling: api.EndpointBudget{MaxUnits: a.Units.Value, MaxCostMicros: a.CostMicros.Value}}
+		ceiling, ok := a.Ceiling()
+		g.Allocations[cap] = gateway.Allocation{AccountKey: string(account(r.Launch.AllocationID, name)), Ceiling: ceiling, Exhausted: !ok}
 	}
 	slices.Sort(g.Capabilities)
 	return g

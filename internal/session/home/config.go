@@ -199,6 +199,9 @@ func parseConfig(b []byte) (Config, error) {
 		}
 		return c, unknownFieldKey(b, typeErrorKey(b, err))
 	}
+	if err := session.CheckConfigured(b); err != nil {
+		return c, err
+	}
 	if err := requiredSettings(c); err != nil {
 		return c, err
 	}

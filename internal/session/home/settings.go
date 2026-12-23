@@ -258,11 +258,9 @@ func (c Config) AllowanceProblems() []string {
 		switch {
 		case a.Units.Exhausted():
 			p = append(p, key+`.units`+zeroBound)
-		case !a.Units.Valid() && modelInference:
+		case !a.Units.Valid():
 			p = append(p, key+`.units ("bounded": true with a positive "value", or "bounded": false with "value": 0 `+
 				`for no limit)`)
-		case !a.Units.Valid() || !a.Units.Bounded && !modelInference:
-			p = append(p, key+`.units ("bounded": true with a positive "value")`)
 		}
 		switch {
 		case a.CostMicros.Exhausted() && modelInference:

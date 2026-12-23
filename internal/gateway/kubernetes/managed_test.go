@@ -38,7 +38,13 @@ type managedFixture struct {
 
 func managedExecution(t *testing.T, register bool) *managedFixture {
 	t.Helper()
-	cap := api.CapabilityModelInference
+	return managedExecutionUnder(t, register, api.CapabilityModelInference, api.EndpointBudget{MaxUnits: 2})
+}
+
+// managedExecutionUnder is managedExecution granted cap alone, registered with
+// ceiling.
+func managedExecutionUnder(t *testing.T, register bool, cap api.CapabilityKind, ceiling api.EndpointBudget) *managedFixture {
+	t.Helper()
 	f := &managedFixture{
 		subject:  gatewaykube.ServiceAccountIdentity{Namespace: testAgentsNamespace, Name: testRunServiceAccount, UID: "sa-uid", PodName: "worker", PodUID: "pod-uid"},
 		run:      &api.AgentRun{ObjectMeta: metav1.ObjectMeta{Name: "visit-1", Namespace: testNamespace, UID: fixtureExecutionUID}, Spec: api.AgentRunSpec{TemplateRef: api.AgentTemplateReference{Name: testTemplateName}, Capabilities: []api.CapabilityKind{cap}}, Status: api.AgentRunStatus{Phase: api.AgentRunPhaseRunning, StartedAt: &metav1.Time{Time: time.Now()}, Identity: api.AgentRunIdentity{ServiceAccountName: testRunServiceAccount, SandboxName: "worker"}}},
@@ -60,7 +66,7 @@ func managedExecution(t *testing.T, register bool) *managedFixture {
 		t.Fatal(err)
 	}
 	if register {
-		record, err := f.store.Create(t.Context(), registry.Registration{Harness: harness.NativeCodex, Principal: "operator", SessionID: "session-1", Epoch: 1, OperationID: "move-1", NativeUUID: "12345678-1234-1234-1234-123456789abc", InstructionDigest: registry.InstructionsDigest(f.template.Spec.Instructions), OriginalDeadline: time.Now().Add(time.Hour), TemplateName: f.template.Name, Ceilings: map[api.CapabilityKind]api.EndpointBudget{cap: {MaxUnits: 2}}, CheckpointDigest: strings.Repeat("b", 64), IntendedRunName: f.run.Name})
+		record, err := f.store.Create(t.Context(), registry.Registration{Harness: harness.NativeCodex, Principal: "operator", SessionID: "session-1", Epoch: 1, OperationID: "move-1", NativeUUID: "12345678-1234-1234-1234-123456789abc", InstructionDigest: registry.InstructionsDigest(f.template.Spec.Instructions), OriginalDeadline: time.Now().Add(time.Hour), TemplateName: f.template.Name, Ceilings: map[api.CapabilityKind]api.EndpointBudget{cap: ceiling}, CheckpointDigest: strings.Repeat("b", 64), IntendedRunName: f.run.Name})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,6 +102,72 @@ func TestManagedRunFinderResolvesConcreteExecutionAllocation(t *testing.T) {
 	}
 	if err := f.finder.Revalidate(t.Context(), grant); !errors.Is(err, gateway.ErrGrantRevoked) {
 		t.Fatalf("stopping native worker retained authority: %v", err)
+	}
+}
+
+// A session registered with no limit for a capability is granted none, until
+// the policy sets one: that limit then binds its next call. A session with a
+// limit keeps it whatever the policy says (ADR 0051).
+func TestManagedRunWithoutALimitTakesOnlyThePolicys(t *testing.T) {
+	limited := api.EndpointBudget{MaxUnits: 100, MaxCostMicros: 7}
+	for name, test := range map[string]struct{ ceiling, policy, want api.EndpointBudget }{
+		"neither has a limit": {},
+		"policy limit":        {policy: limited, want: limited},
+		"session limit":       {ceiling: limited, want: limited},
+		"both, policy looser": {ceiling: api.EndpointBudget{MaxUnits: 2}, policy: limited, want: api.EndpointBudget{MaxUnits: 2, MaxCostMicros: 7}},
+	} {
+		for _, capability := range []api.CapabilityKind{api.CapabilityModelInference, api.CapabilityKubernetesRead,
+			api.CapabilityGitHubPullRequest, api.CapabilityNetworkEgress, api.CapabilityPackagesInstall, "mcp.docs"} {
+			t.Run(name+" "+string(capability), func(t *testing.T) {
+				f := managedExecutionUnder(t, true, capability, test.ceiling)
+				f.policy.Spec.Budgets = nil
+				if test.policy != (api.EndpointBudget{}) {
+					f.policy.Spec.Budgets = map[api.CapabilityKind]api.EndpointBudget{capability: test.policy}
+				}
+				if err := f.kube.Update(t.Context(), f.policy); err != nil {
+					t.Fatal(err)
+				}
+				grant, err := f.finder.Find(t.Context(), f.subject)
+				if err != nil {
+					t.Fatal(err)
+				}
+				limits, configured, err := grant.BudgetLimits(capability)
+				if err != nil || !configured || limits != test.want {
+					t.Fatalf("limits %+v, configured %v, %v; want %+v", limits, configured, err, test.want)
+				}
+				if _, _, err = grant.BudgetLimits("mcp.absent"); !errors.Is(err, gateway.ErrRefusedBudget) {
+					t.Fatalf("a capability the registration does not grant: %v, want refused", err)
+				}
+			})
+		}
+	}
+}
+
+// A grant answers that it has no limit only for an allocation that says so.
+// One that is absent, has no account, is used up or states a negative limit
+// is refused, as is a negative limit in the policy (ADR 0051).
+func TestManagedGrantReadsNoOtherZeroAsNoLimit(t *testing.T) {
+	const docs = api.CapabilityKind("mcp.docs")
+	for name, test := range map[string]struct {
+		allocations map[api.CapabilityKind]gateway.Allocation
+		policy      api.EndpointBudget
+		refused     bool
+	}{
+		"no limit":        {allocations: map[api.CapabilityKind]gateway.Allocation{docs: {AccountKey: "a"}}},
+		"absent":          {refused: true},
+		"no account":      {allocations: map[api.CapabilityKind]gateway.Allocation{docs: {}}, refused: true},
+		"used up":         {allocations: map[api.CapabilityKind]gateway.Allocation{docs: {AccountKey: "a", Exhausted: true}}, refused: true},
+		"negative":        {allocations: map[api.CapabilityKind]gateway.Allocation{docs: {AccountKey: "a", Ceiling: api.EndpointBudget{MaxUnits: -1}}}, refused: true},
+		"negative policy": {allocations: map[api.CapabilityKind]gateway.Allocation{docs: {AccountKey: "a"}}, policy: api.EndpointBudget{MaxUnits: -1}, refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gateway.ExecutionGrant{Managed: true, Allocations: test.allocations}
+			g.Policy.Spec.Budgets = map[api.CapabilityKind]api.EndpointBudget{docs: test.policy}
+			limits, _, err := g.BudgetLimits(docs)
+			if errors.Is(err, gateway.ErrRefusedBudget) != test.refused || err == nil && limits != (api.EndpointBudget{}) {
+				t.Fatalf("limits %+v, %v; want refused %v", limits, err, test.refused)
+			}
+		})
 	}
 }
 

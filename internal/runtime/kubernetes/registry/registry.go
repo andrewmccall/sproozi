@@ -26,6 +26,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/budget"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
+	"github.com/andrewmccall/sproozi/internal/strictjson"
 	"github.com/andrewmccall/sproozi/internal/workspace"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -69,31 +70,55 @@ type Reference struct {
 	Epoch uint64 `json:"epoch"`
 }
 
-// Registration is server-selected immutable intent. Zero cost means unbounded
-// monetary accounting; units must have a positive finite ceiling. Exhausted
-// units must be denied, never represented by the accounting API's unbounded zero.
+// Registration is server-selected immutable intent. A zero ceiling is no
+// limit (ADR 0051). An exhausted allowance must be denied before it is
+// registered, never represented by that zero.
 type Registration struct {
-	Harness           harness.NativeKind                        `json:"harness"`
-	Principal         string                                    `json:"principal"`
-	SessionID         string                                    `json:"sessionId"`
-	Epoch             uint64                                    `json:"epoch"`
-	OperationID       string                                    `json:"operationId"`
-	NativeUUID        string                                    `json:"nativeUuid"`
-	InstructionDigest string                                    `json:"instructionDigest"`
-	OriginalDeadline  time.Time                                 `json:"originalDeadline,omitzero"`
-	TemplateName      string                                    `json:"templateName"`
-	Ceilings          map[api.CapabilityKind]api.EndpointBudget `json:"ceilings"`
-	WorkspaceDigest   string                                    `json:"workspaceDigest,omitempty"`
-	Task              string                                    `json:"task,omitempty"`
-	CheckpointDigest  string                                    `json:"checkpointDigest"`
-	IncludeIgnored    []string                                  `json:"includeIgnored,omitempty"`
-	IntendedRunName   string                                    `json:"intendedRunName"`
+	Harness           harness.NativeKind `json:"harness"`
+	Principal         string             `json:"principal"`
+	SessionID         string             `json:"sessionId"`
+	Epoch             uint64             `json:"epoch"`
+	OperationID       string             `json:"operationId"`
+	NativeUUID        string             `json:"nativeUuid"`
+	InstructionDigest string             `json:"instructionDigest"`
+	OriginalDeadline  time.Time          `json:"originalDeadline,omitzero"`
+	TemplateName      string             `json:"templateName"`
+	Ceilings          Ceilings           `json:"ceilings"`
+	WorkspaceDigest   string             `json:"workspaceDigest,omitempty"`
+	Task              string             `json:"task,omitempty"`
+	CheckpointDigest  string             `json:"checkpointDigest"`
+	IncludeIgnored    []string           `json:"includeIgnored,omitempty"`
+	IntendedRunName   string             `json:"intendedRunName"`
 	// ProfileDigest names the stored profile archive copied into the run's
 	// agent contract.
 	ProfileDigest string `json:"profileDigest,omitempty"`
 	// Login is the named login a harness that signs in itself uses
 	// (ADR 0049); empty is harness.DefaultLogin.
 	Login string `json:"login,omitempty"`
+}
+
+// Ceilings are a registration's limits for each capability. A zero is no
+// limit, so decoding refuses a record that leaves one out: only a record that
+// states a zero has no limit. Every release has written both.
+type Ceilings map[api.CapabilityKind]api.EndpointBudget
+
+func (c *Ceilings) UnmarshalJSON(data []byte) error {
+	var stated map[api.CapabilityKind]*struct {
+		MaxUnits      *int64 `json:"maxUnits"`
+		MaxCostMicros *int64 `json:"maxCostMicros"`
+	}
+	if err := strictjson.Decode(data, 2, &stated); err != nil {
+		return err
+	}
+	out := make(Ceilings, len(stated))
+	for capability, s := range stated {
+		if s == nil || s.MaxUnits == nil || s.MaxCostMicros == nil {
+			return fmt.Errorf("the ceiling for %q leaves out a limit", capability)
+		}
+		out[capability] = api.EndpointBudget{MaxUnits: *s.MaxUnits, MaxCostMicros: *s.MaxCostMicros}
+	}
+	*c = out
+	return nil
 }
 
 // StopReceipt contains only trusted ledger seals and checkpoint identity.
@@ -538,7 +563,7 @@ func validateRegistration(r Registration) error {
 		if !named && capability != api.CapabilityModelInference && capability != api.CapabilityKubernetesRead && capability != api.CapabilityGitHubPullRequest && capability != api.CapabilityNetworkEgress && capability != api.CapabilityPackagesInstall {
 			return fmt.Errorf("invalid mobility capability")
 		}
-		if ceiling.MaxUnits <= 0 || ceiling.MaxCostMicros < 0 {
+		if !Allowance(ceiling).Valid() {
 			return fmt.Errorf("invalid mobility allowance")
 		}
 	}
@@ -617,13 +642,18 @@ func validateCancellationReceipt(r *StopReceipt, ceilings map[api.CapabilityKind
 	return validateSeals(r.Seals, ceilings)
 }
 
+// Allowance is the limits a ceiling states: each a positive bound, or none
+// where it is zero. It never reads as exhausted.
+func Allowance(ceiling api.EndpointBudget) session.Allowance {
+	limit := func(maximum int64) session.Limit { return session.Limit{Bounded: maximum > 0, Value: maximum} }
+	return session.Allowance{Units: limit(ceiling.MaxUnits), CostMicros: limit(ceiling.MaxCostMicros)}
+}
+
 func validateSeals(seals map[api.CapabilityKind]budget.TrustedUsage, ceilings map[api.CapabilityKind]api.EndpointBudget) error {
-	// Registry ceilings always bound units; zero cost means unbounded spend.
 	allowances := make(map[string]session.Allowance, len(ceilings))
 	usage := make(map[string]budget.TrustedUsage, len(seals))
 	for capability, ceiling := range ceilings {
-		allowances[string(capability)] = session.Allowance{Units: session.Limit{Bounded: true, Value: ceiling.MaxUnits},
-			CostMicros: session.Limit{Bounded: ceiling.MaxCostMicros > 0, Value: ceiling.MaxCostMicros}}
+		allowances[string(capability)] = Allowance(ceiling)
 	}
 	for capability, seal := range seals {
 		usage[string(capability)] = seal

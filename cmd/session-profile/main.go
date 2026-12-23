@@ -97,6 +97,9 @@ func readConfig(path string) (serverConfig, error) {
 	if err = decoder.Decode(new(any)); err != io.EOF {
 		return value, errors.New("trailing configuration JSON")
 	}
+	if err = session.CheckConfigured(data); err != nil {
+		return value, fmt.Errorf("configuration %w", err)
+	}
 	if err = value.Harness.Validate(); err != nil {
 		return value, fmt.Errorf("configuration \"harness\": %w", err)
 	}
@@ -154,8 +157,9 @@ func validateConfig(c serverConfig) error {
 		if a.Units.Exhausted() {
 			return invalid("allowances", fmt.Sprintf("entry %q has units bounded at 0; %s", name, zeroBound))
 		}
-		if !a.Units.Bounded || !a.Units.Valid() {
-			return invalid("allowances", fmt.Sprintf("entry %q needs bounded positive units", name))
+		if !a.Units.Valid() {
+			return invalid("allowances", fmt.Sprintf("entry %q needs units bounded and positive, "+
+				"or unbounded with value 0", name))
 		}
 		if a.CostMicros.Exhausted() {
 			return invalid("allowances", fmt.Sprintf("entry %q has costMicros bounded at 0; a bound must be positive; "+

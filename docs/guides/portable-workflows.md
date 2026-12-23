@@ -43,12 +43,12 @@ personal-session adoption are not part of this workflow.
    do not receive those credentials.
 3. Configure this machine's [service](../../cmd/sproozi/README.md) with one private JSON
    file. It selects local Docker images/network, gateway TLS/provider credential
-   files, finite allowances and named cluster executors. Keep it outside any
+   files, allowances and named cluster executors. Keep it outside any
    transferred repository. Use `--config FILE` consistently or put it at the
    [default path](../reference/session-commands.md#command-flags). Your
    [profile](../reference/profile.md) is the `profile` folder beside it.
 4. Configure scoped GitHub access through the existing GitHub App gateway for
-   engineering work. Use approved repositories/base branches and finite budgets.
+   engineering work. Use approved repositories/base branches, and set budgets: this work runs unwatched.
    The sandbox gets a placeholder `GH_TOKEN`, never the App private key. Add the
    corresponding `gateway.github` block and `github.pull_request` allowance to
    the home configuration when the resumed local agent should publish work.

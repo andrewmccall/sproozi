@@ -43,7 +43,8 @@ type TemplateSnapshot struct {
 }
 
 // Allocation is issued by the execution owner, never supplied by the workload.
-// A zero monetary ceiling is unbounded; zero units cannot express an allocation.
+// A zero ceiling is no limit; an allowance used up is Exhausted, never a zero
+// (ADR 0051).
 type Allocation struct {
 	AccountKey string
 	Ceiling    api.EndpointBudget
@@ -74,7 +75,7 @@ func (g *ExecutionGrant) Validate() error {
 	if g.Managed {
 		for _, cap := range g.Capabilities {
 			a, ok := g.Allocations[cap]
-			if !ok || a.AccountKey == "" || !CeilingValid(cap, a.Ceiling) {
+			if !ok || a.AccountKey == "" || !CeilingValid(a.Ceiling) {
 				return ErrTokenInvalid
 			}
 		}
@@ -132,7 +133,7 @@ func (g *ExecutionGrant) BudgetLimits(cap api.CapabilityKind) (api.EndpointBudge
 		return limits, configured, nil
 	}
 	a, ok := g.Allocations[cap]
-	if !ok || a.AccountKey == "" || !CeilingValid(cap, a.Ceiling) || a.Exhausted {
+	if !ok || a.AccountKey == "" || !CeilingValid(a.Ceiling) || !CeilingValid(limits) || a.Exhausted {
 		return api.EndpointBudget{}, false, errAllocationDenied
 	}
 	limits.MaxUnits = tighter(limits.MaxUnits, a.Ceiling.MaxUnits)
@@ -140,12 +141,9 @@ func (g *ExecutionGrant) BudgetLimits(cap api.CapabilityKind) (api.EndpointBudge
 	return limits, true, nil
 }
 
-// CeilingValid reports a managed allocation's ceiling: positive units, or
-// for model inference no unit limit (zero), and a cost cap that is positive
-// or absent (ADR 0051).
-func CeilingValid(cap api.CapabilityKind, c api.EndpointBudget) bool {
-	return c.MaxCostMicros >= 0 && (c.MaxUnits > 0 || c.MaxUnits == 0 && cap == api.CapabilityModelInference)
-}
+// CeilingValid reports a ceiling whose limits are each positive or, as zero,
+// absent (ADR 0051).
+func CeilingValid(c api.EndpointBudget) bool { return c.MaxUnits >= 0 && c.MaxCostMicros >= 0 }
 
 func tighter(policy, allocation int64) int64 {
 	if policy <= 0 {
