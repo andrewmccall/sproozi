@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"maps"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,15 +34,55 @@ func (wireAuthorizer) Authorize(_ context.Context, token string) error {
 // executor's placement is the remote fixture.
 func wireService(t *testing.T) (*Service, *placementFixture, *placementFixture, string) {
 	t.Helper()
+	s, local, remote, repo, _ := wireServiceOf(t, nil)
+	return s, local, remote, repo
+}
+
+// wireExecutor is the executor wireServiceOf serves.
+type wireExecutor struct {
+	t       *testing.T
+	config  profile.Config
+	handler atomic.Pointer[http.Handler]
+	// answer, when set, may answer a request instead of the executor, which
+	// next is; a test uses it to lose replies.
+	answer atomic.Pointer[func(w http.ResponseWriter, r *http.Request, next http.Handler)]
+}
+
+// configure restarts the executor with its configuration as edit leaves it.
+func (e *wireExecutor) configure(edit func(*profile.Config)) {
+	e.t.Helper()
+	edit(&e.config)
+	h, err := profile.NewHandler(e.config)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.handler.Store(&h)
+}
+
+func (e *wireExecutor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	next := *e.handler.Load()
+	if answer := e.answer.Load(); answer != nil {
+		(*answer)(w, r, next)
+		return
+	}
+	next.ServeHTTP(w, r)
+}
+
+// wireServiceOf is wireService whose sessions start with allowances, unless
+// nil, and whose executor the test can change. The executor grants every one
+// of the session's capabilities, with the session's own limits.
+func wireServiceOf(t *testing.T, allowances map[string]session.Allowance) (*Service, *placementFixture, *placementFixture, string, *wireExecutor) {
+	t.Helper()
 	base, local, remote, repo := testService(t)
 	config := base.config
-	h, err := profile.NewHandler(profile.Config{Harness: config.Local.Harness, Principal: "developer", Authorizer: wireAuthorizer{},
-		Placement: testRemote, InstructionDigest: config.Local.InstructionDigest, Allowances: config.Allowances,
-		MaxCheckpointBytes: testLimit, Backend: remote})
-	if err != nil {
-		t.Fatal(err)
+	if allowances != nil {
+		config.Allowances = allowances
 	}
-	server := httptest.NewUnstartedServer(h)
+	executor := &wireExecutor{t: t, config: profile.Config{Harness: config.Local.Harness, Principal: "developer", Authorizer: wireAuthorizer{},
+		Placement: testRemote, InstructionDigest: config.Local.InstructionDigest, Allowances: maps.Clone(config.Allowances),
+		MaxCheckpointBytes: testLimit, Backend: remote}}
+	executor.configure(func(*profile.Config) {})
+	server := httptest.NewUnstartedServer(executor)
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
 	server.StartTLS()
 	t.Cleanup(server.Close)
@@ -59,7 +102,7 @@ func wireService(t *testing.T) (*Service, *placementFixture, *placementFixture, 
 	}
 	s := &Service{config: config, duration: time.Hour, stacks: []*localStack{{config: config.Local}}, placements: placements, coordinator: coordinator}
 	t.Cleanup(func() { _ = s.Close() })
-	return s, local, remote, repo
+	return s, local, remote, repo, executor
 }
 
 // Home's exit watcher notices, over the placement protocol, that the agent

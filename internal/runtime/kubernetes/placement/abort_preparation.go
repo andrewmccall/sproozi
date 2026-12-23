@@ -75,7 +75,11 @@ func (p *Placement) AbortPreparation(ctx context.Context, l session.Launch) erro
 	err = forgiven(err)
 	unseen := os.IsNotExist(err)
 	if unseen {
-		if err = p.validateInput(l, l.ThreadID == "" && l.CheckpointDigest == ""); err != nil {
+		// Its instructions may no longer be this executor's: that may be why
+		// its start was denied, and the fence must still end it (ADR 0104).
+		current := l
+		current.InstructionDigest = p.config.InstructionDigest
+		if err = p.validateInput(current, l.ThreadID == "" && l.CheckpointDigest == ""); err != nil {
 			return err
 		}
 		l.Deadline = l.Deadline.UTC()

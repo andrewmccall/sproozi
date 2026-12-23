@@ -116,12 +116,21 @@ func (p *localPlacement) Abort(context.Context, session.Launch, session.Incarnat
 // the placement protocol.
 func startLocal(t *testing.T, p *Placement, l session.Launch, data []byte, charge budget.TrustedUsage) (*session.Coordinator, *localPlacement) {
 	t.Helper()
+	return startLocalThrough(t, p, l, data, charge, func(c *profile.Client) session.Placement { return c })
+}
+
+// startLocalThrough is startLocal whose home reaches p through what through
+// makes of its client.
+func startLocalThrough(t *testing.T, p *Placement, l session.Launch, data []byte, charge budget.TrustedUsage,
+	through func(*profile.Client) session.Placement,
+) (*session.Coordinator, *localPlacement) {
+	t.Helper()
 	executor := l
 	executor.Allowances = p.config.Allowances
 	_, remote, _ := remoteHome(t, p, executor)
 	local := &localPlacement{checkpoint: data, digest: l.CheckpointDigest, charge: charge, visits: map[string]session.Observation{}}
 	home, err := session.Open(filepath.Join(testutil.PrivateDir(t), "home"),
-		map[string]session.Placement{fixtureLocal: local, l.Placement: remote}, fixtureMax)
+		map[string]session.Placement{fixtureLocal: local, l.Placement: through(remote)}, fixtureMax)
 	if err != nil {
 		t.Fatal(err)
 	}

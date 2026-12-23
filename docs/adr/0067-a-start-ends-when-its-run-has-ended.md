@@ -28,6 +28,10 @@ it again, and with no deadline only `cancel` ended it. The error says
 `it can never start, because its allowance is spent`, and the home names
 `sproozi resume`.
 
+Extended 2026-12-23 by [ADR 0104](0104-a-denied-move-ends-with-its-work-kept.md):
+a remote executor's denial of a `prepare` or `activate` also ends a move, with
+the same proof that nothing runs.
+
 ## Problem and constraints
 
 The Kubernetes placement's `Prepare` creates the visit's
@@ -205,7 +209,7 @@ as before this decision, until the home is updated.
 
 Home retires the execution after any ended start, not only one the deadline
 ended, so the session is `retained` with its work kept. The reply says
-`session ID can never start at its destination: REASON, so it is stopped with
+`session ID did not start at its destination: REASON, so it is stopped with
 its work kept; continue it on this machine with "sproozi resume ID"`. While
 unproven, it names the refusal, then what is unproven, the repeat and `cancel`.
 

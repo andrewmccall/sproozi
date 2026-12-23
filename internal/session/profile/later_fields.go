@@ -9,9 +9,9 @@ import (
 
 // laterFields are the answers' fields that came after v0.3.2, whose clients
 // refuse an answer with a field they don't know: each as the object that holds
-// it and its name there. A client names those it knows in knownFieldsHeader,
+// it, empty for the answer itself, and its name there. A client names those it knows in knownFieldsHeader,
 // and an answer to it leaves out the others (ADR 0083).
-var laterFields = []string{"exit.lost", "checkpointInfo.interrupted"}
+var laterFields = []string{"exit.lost", "checkpointInfo.interrupted", ".limited"}
 
 const knownFieldsHeader = "Sproozi-Known-Fields"
 

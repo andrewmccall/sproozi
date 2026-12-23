@@ -10,7 +10,9 @@ A move keeps the execution's original deadline, or its lack of one, and total
 usage allowance. A cluster whose executor or policy caps the deadline refuses a
 session that has none; start or resume it with `--max-duration` to move it
 there. In the same way, a cluster whose executor or policy sets a usage limit
-for a capability refuses a session that has none for it. Each destination gets fresh identity and access. To hand a task to Kubernetes, let it
+for a capability refuses a session that has none for it. A refused move leaves
+the session stopped on your machine with its work kept, and
+`sproozi resume ID` continues it there. Each destination gets fresh identity and access. To hand a task to Kubernetes, let it
 finish there, and later take it over on your machine with a new deadline and
 allowance, use
 [Run a task in a cluster, then resume it locally](portable-workflows.md) instead.
@@ -538,7 +540,9 @@ positional argument, before or after the flags. See the
 A command refused because an earlier operation is unfinished or cancelled
 names the command that unblocks it; see
 [stopping, removing and recovering](../reference/session-commands.md#stopping-removing-and-recovering).
-For an uncertain response, first inspect the trusted journal:
+If the cluster refuses a move, the reply says so and there is nothing to
+recover: `sproozi resume ID` continues the session on this machine. For an
+uncertain response, first inspect the trusted journal:
 
 ```sh
 sproozi status ID

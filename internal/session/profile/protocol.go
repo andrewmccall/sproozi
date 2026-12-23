@@ -142,7 +142,14 @@ func OwnerFull(code Code) bool {
 
 // Rejection marks a backend's known semantic refusal. Ordinary errors remain
 // unavailable/unknown; callers cannot mistake a timeout for rejected activation.
-type Rejection struct{ Code Code }
+type Rejection struct {
+	Code Code
+	// Limited names, in order, the capabilities whose usage limits at the
+	// executor are the only cause of a denied launch. Nil on any other
+	// rejection, and on a denial with another cause, which stays bare
+	// (ADR 0104).
+	Limited []string
+}
 
 func (r *Rejection) Error() string { return "session profile: " + string(r.Code) }
 
@@ -158,7 +165,8 @@ type RemoteError struct {
 	Transport    error
 	Waiting      string
 	Unrecognized Code
-	// Reason is why a refused preparation can never be made.
+	// Reason is why a refused preparation can never be made, or what this
+	// client says of the executor's denial of a start.
 	Reason string
 }
 
@@ -180,14 +188,18 @@ func (r *RemoteError) Error() string {
 
 // Unwrap makes a turn_pending answer read as harness.ErrNativeTurnPending, so
 // the coordinator keeps the stop pending exactly as it does for a local one,
-// and a refused answer as session.StartRefused, so it ends the start as it
-// does for a local refusal.
+// and a refused answer, or a denied start, as session.StartRefused, so it
+// ends the start as it does for a local refusal (ADR 0104).
 func (r *RemoteError) Unwrap() error {
 	switch r.Code {
 	case CodeTurnPending:
 		return &harness.NativeTurnPending{Waiting: r.Waiting}
 	case CodeRefused:
 		return &session.StartRefused{Reason: r.Reason}
+	case CodeDenied:
+		if r.Reason != "" {
+			return &session.StartRefused{Reason: r.Reason}
+		}
 	}
 	return nil
 }
@@ -256,6 +268,8 @@ type response struct {
 	// Reason is why a refused preparation can never be made, and nothing
 	// else.
 	Reason string `json:"reason,omitempty"`
+	// Limited is a denied start's Rejection.Limited, and nothing else.
+	Limited []string `json:"limited,omitempty"`
 }
 
 func bodyLimit(max int64) (int64, error) {

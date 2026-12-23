@@ -459,7 +459,7 @@ func unprovenProblem(id string, err error) error {
 	why, unproven := fmt.Sprintf("session %s reached its deadline before it started", id), err.Error()
 	if refused, ok := errors.AsType[*session.StartRefused](err); ok {
 		// The refusal leads the reply; what is unproven follows once.
-		why = fmt.Sprintf("session %s can never start at its destination: %s", id, refusalReason(err))
+		why = fmt.Sprintf("session %s cannot start at its destination: %s", id, refusalReason(err))
 		unproven = strings.TrimSuffix(unproven, ": "+refused.Error())
 	}
 	return rejectedError(fmt.Sprintf("%s, but %s; repeat the command "+
@@ -485,7 +485,7 @@ func refusalReason(err error) string {
 // the session stopped with its work kept, and names the one command that
 // continues it (ADR 0067).
 func refusedProblem(id string, err error) error {
-	return rejectedError(fmt.Sprintf("session %s can never start at its destination: %s, so it is stopped with its "+
+	return rejectedError(fmt.Sprintf("session %s did not start at its destination: %s, so it is stopped with its "+
 		"work kept; continue it on this machine with \"sproozi resume %s\"", id, refusalReason(err), id))
 }
 

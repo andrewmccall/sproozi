@@ -297,6 +297,10 @@ const reasonSpent = "its allowance is spent"
 // spent.
 func refusedSpent() *StartRefused { return &StartRefused{Reason: reasonSpent, spent: true} }
 
+// reasonStopped refuses to activate a prepared visit its placement reports
+// stopped.
+const reasonStopped = "its sandbox has already stopped"
+
 // reasonMax bounds a refusal's reason, which a placement takes from a
 // controller's status and which crosses the placement protocol.
 const reasonMax = 512
