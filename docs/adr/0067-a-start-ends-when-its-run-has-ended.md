@@ -32,6 +32,13 @@ Extended 2026-12-23 by [ADR 0104](0104-a-denied-move-ends-with-its-work-kept.md)
 a remote executor's denial of a `prepare` or `activate` also ends a move, with
 the same proof that nothing runs.
 
+Corrected 2026-12-23: a start that can still succeed is no longer waited for in
+one `Prepare`. `Prepare` waits one 10-second round and answers why the start
+waits, and the start's owner repeats it
+([ADR 0105](0105-a-start-waits-for-its-sandbox.md)). An interactive session's
+start no longer fails after 2 minutes. A start is also refused when its Pod is
+being deleted, or its agent or checkpoint helper ended before the session started.
+
 ## Problem and constraints
 
 The Kubernetes placement's `Prepare` creates the visit's
@@ -316,9 +323,8 @@ What remains:
 - Another placement gains a wait that can outlive its cause, such as Docker
   pulling an image that can never be pulled; it should return
   `StartRefused` too.
-- Something needs to show why a start is still waiting (a queued or
-  quota-blocked run): that needs a side channel from the placement while
-  `Prepare` runs, which this record does not add.
+- Something needs to show why a start is still waiting: met by
+  [ADR 0105](0105-a-start-waits-for-its-sandbox.md).
 
 ## Links
 

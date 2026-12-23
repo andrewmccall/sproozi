@@ -254,7 +254,9 @@ reply to the agent's last query, so none of it reaches your shell.
 `stop` and `move` wait for the agent's current turn. After 30 seconds they
 print `Waiting for the agent in session ID to finish its current turn or
 command; run "sproozi cancel ID" in another terminal to stop it now instead,
-which discards the session.` After about two minutes without a finished turn they fail with, for example, `the stop is
+which discards the session.` A `move` whose agent has stopped, and that now waits
+for its sandbox in the cluster, says [why it waits](#a-session-that-waits-to-start)
+instead, and does not give up. After about two minutes without a finished turn they fail with, for example, `the stop is
 still waiting for the current Claude Code turn to finish; the session keeps
 running with its terminal input paused: run "sproozi stop ID" to keep waiting,
 or "sproozi cancel ID" to force-stop and discard it` (a stuck `move` names `sproozi
@@ -853,7 +855,7 @@ its execution journal, plus two for a pull
 
 | Cluster phase | Meaning |
 | --- | --- |
-| `preparing` | The executor is capturing the task's input or preparing its first visit. A failed preparation keeps this phase with a problem; `recover ID --cluster` retries it. An interactive session still preparing when its deadline passes becomes `retained` with the problem `the deadline passed before it started`, keeping its last checkpoint; `resume ID --cluster` continues it. One whose sandbox can never start, such as an AgentRun that failed before its Pod, becomes `retained` at once, deadline or none, with the problem `it can never start: ` and the run's phase, `Ready` reason and message ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). A queued or quota-blocked run is not ended: a task stays `preparing` with no problem until its Pod runs or its deadline passes, and an interactive session's start gives up waiting after 2 minutes with the `unavailable` problem, which `recover ID --cluster` retries. |
+| `preparing` | The executor is capturing the task's input or preparing its first visit. A failed preparation keeps this phase with a problem; `recover ID --cluster` retries it. An interactive session still preparing when its deadline passes becomes `retained` with the problem `the deadline passed before it started`, keeping its last checkpoint; `resume ID --cluster` continues it. One whose sandbox can never start, such as an AgentRun that failed before its Pod, becomes `retained` at once, deadline or none, with the problem `it can never start: ` and the run's phase, `Ready` reason and message ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). A session whose sandbox can still come waits for as long as that takes, or until its deadline, and starts by itself; its problem is `it waits to start: ` and [why](#a-session-that-waits-to-start). |
 | `activating`, `active` | The sandbox is being admitted, or the session runs. A task stays `active`, with no problem, until its own turn completes. |
 | `stopping` | The session is stopping: a task's turn completed and the executor is stopping its sandbox and recording its answer, or an interactive session's stop waits for the agent, with a problem that says what for and what you can do. |
 | `unknown-stop` | The placement has not proved the sandbox stopped. The executor retries by itself, waiting one second and doubling up to a minute; `recover ID --cluster` retries now. |
@@ -865,9 +867,33 @@ its execution journal, plus two for a pull
 
 `cancel ID --cluster` of a `retained` session is refused: its result is kept.
 
+### A session that waits to start
+
+A session starts in a cluster once its sandbox runs, however long that takes
+([ADR 0105](../adr/0105-a-start-waits-for-its-sandbox.md)). `run`, `attach`,
+`resume`, `move` and `recover` print why it waits on standard error, once for each
+reason, and `status` shows it. For a session a `move` or `recover` on this machine
+starts, that is the `waiting` field.
+
+| It says | Meaning | Do this |
+| --- | --- | --- |
+| `the cluster has not created its sandbox yet`, or the AgentRun's own `Ready` message | The run waits for the controller, a concurrency cap or a quota. | Wait, or see the [AgentRun reasons](agentrun.md#ready-condition-reasons). |
+| `no node can run its sandbox: MESSAGE`, `its sandbox waits for a node` | The scheduler found no node, for the reason it gives. | Free or add room. |
+| `its node is starting the sandbox, which can include downloading its image` | The Pod has a node, which has reported no error. The first start on a node downloads the agent image, over 1 GB. | Wait. |
+| `its node could not download an image and tries again: MESSAGE` | The kubelet could not get the image. | Correct the image or the node's access to it, or `cancel`. |
+| `its node could not start a container: REASON: MESSAGE` | The kubelet reports another error. | Correct what it names, or `cancel`. |
+| `the last attempt to continue it failed; it is tried again` | The API server or the executor did not answer. After two minutes of this the start stops with an error. | Restore the connection, then `recover`. |
+
+While it waits, `cancel` ends it. `stop` and `rm` are refused and name `cancel`,
+because nothing runs yet. Interrupting a waiting command leaves the session
+starting. If this machine's service restarts while a `move` waits, run
+`sproozi recover ID` to continue it.
+
+### Cancelling a session that has not started
+
 Cancelling a session whose cluster sandbox has not started yet ends it
 `cancelled`: its run may be waiting under a concurrency cap, admitted with
-no Pod, or failed before its Pod. The executor cancels the visit's
+no Pod, or failed before its Pod, or its node may still download the image. The executor cancels the visit's
 registration and run and waits until the controller ends the run. A Pod that
 appears meanwhile is stopped and must be observed terminated first, as for
 any cancellation. One attempt waits at most 30 seconds, so a Pod that takes
@@ -880,11 +906,11 @@ from this machine shows only the executor's answer.
 | Problem of a session the executor owns contains | A session moved from this machine shows | Cause | Run |
 | --- | --- | --- | --- |
 | `the controller has not ended it, so its Pod may still be created` | `session profile: unavailable (HTTP 503)` | The run is cancelled, but the Sproozi controller has not reconciled it within the 30 seconds. | Check the controller is running, then `recover`. |
-| `writer fence remains unknown`, or `absent Pod has no retained writer fence` | `session profile: unavailable (HTTP 503)` | A Pod appeared and its agent container was not seen to stop within the 30 seconds, for example because its node is unreachable or the container never started. | Restore the node, then `recover`. |
+| `writer fence remains unknown`, or `absent Pod has no retained writer fence` | `session profile: unavailable (HTTP 503)` | A Pod appeared and its agent container was not seen to stop within the 30 seconds, for example because its node is unreachable. | Restore the node, then `recover`. |
 | `the session registration … was deleted, so its Pod cannot be fenced`, or `AgentRun … now has UID …; an administrator replaced it`. For a start, the problem begins `it can never start: ` and says, after `the executor cannot show that nothing runs there: `, which of these it is and what clears it; the executor logs it once and stops driving the session. | `session profile: conflict (HTTP 409)` | An administrator deleted the visit's registration or replaced its run. The message names the Pod label to check. | A replaced run: an administrator confirms no Pod of the bound run remains and deletes the replacement AgentRun, then `recover` ends the start. A deleted registration: the executor can never show the end; the session stays `preparing`, or `unknown-stop` after `cancel`, and no owner command ends it. |
 | `… is active, not a preparation` (or `stopping`, `stopped`, `cancelled`) | `session profile: conflict (HTTP 409)` | The visit may already have run, so it is not cancelled as a preparation. A coordinator never asks this; it points to a defect. | Report it. |
 | `the retained record of visit … ` followed by what it contradicts, ending `cancel this session` or `stop or cancel this session` | `session profile: conflict (HTTP 409)` | The executor's own record of the visit contradicts itself or the visit's registration: a corrupt write, a hand edit or an older executor. Nothing starts from it again ([ADR 0066](../adr/0066-a-contradicted-retained-record-refuses-work-and-never-blocks-an-end.md)). | `cancel` (or `stop` an interactive session), then `rm`. If the visit had stopped and the executor lost the checkpoint its stop kept, neither works until the executor's storage is restored. |
-| `it can never start: AgentRun … failed before its sandbox started: REASON: MESSAGE` (or `was deleted`, `was cancelled`, `timed out`, or `the session registration … is cancelled`) | `session ID did not start at its destination: …, so it is stopped with its work kept` | The run ended, or lost its registration, before its Pod existed; the `Ready` reason says why ([AgentRun reasons](agentrun.md#ready-condition-reasons)). Retrying the same start cannot help ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). | Fix the cause, then `resume` (an interactive session) or submit the task again. |
+| `it can never start: AgentRun … failed before its sandbox started: REASON: MESSAGE` (or `was deleted`, `was cancelled`, `timed out`, or `the session registration … is cancelled`), or `sandbox Pod … was deleted before it started`, or `the agent in sandbox Pod … ended with exit code N before the session started` (or `the checkpoint helper`) | `session ID did not start at its destination: …, so it is stopped with its work kept` | The run ended, or lost its registration, before its Pod existed, for which the `Ready` reason says why ([AgentRun reasons](agentrun.md#ready-condition-reasons)); or its Pod went away or ended before the session started. Retrying the same start cannot help ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). | Fix the cause, then `resume` (an interactive session) or submit the task again. |
 | — | `session profile: unavailable (HTTP 409): the cluster executor answered "refused"` | This Sproozi is older than the executor and does not know the refusal. | Update Sproozi, then `recover ID`. |
 | — | `the cluster executor cannot abort a preparation that has not reported its Pod; it is older than this Sproozi` | The executor is from before this release. | Update the executor, then `recover ID`. |
 
@@ -896,6 +922,7 @@ With `--json`, `status` and the session commands print the session:
 | `executionId` | Current or last execution. A `resume` gets a new one. |
 | `allocationId` | Current or last visit to a placement. |
 | `incarnation` | The backend's identity for the exact container or Pod. |
+| `waiting` | Only while a `move` or `recover` on this machine waits for a sandbox at a cluster: [why](#a-session-that-waits-to-start). |
 | `threadId` | The harness conversation ID. It is not a command operand or a credential. |
 | `harness`, `phase`, `deadline` | Agent, lifecycle phase and the current execution's deadline, absent when it has none. |
 | `placement` | Where it runs or last ran: `local` for this machine, or a cluster's placement name. |

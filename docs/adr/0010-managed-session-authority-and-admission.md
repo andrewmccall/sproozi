@@ -222,6 +222,10 @@ API server refuses to bind a Pod that is being deleted. Termination evidence
 is still required for every Pod that was scheduled, and
 `ContainerStatusUnknown` still does not qualify.
 
+[ADR 0105](0105-a-start-waits-for-its-sandbox.md#evidence-that-an-agent-never-ran)
+(2026-12-23) adds one more form for a scheduled Pod: its kubelet ended it before
+the agent's container existed.
+
 [ADR 0036](0036-remote-executors-through-kubeconfig-contexts.md) changes how the
 developer reaches the fixed remote profile: through a kubeconfig context and a
 port-forward, signed in as a narrow ServiceAccount that Kubernetes RBAC

@@ -275,6 +275,10 @@ Decision, in two parts:
   row, through a new connection. The
   [reference](../reference/cluster-executors.md#request-timeouts-and-dropped-connections)
   has the table.
+  Corrected 2026-12-23: a prepare now answers within seconds when the Pod does
+  not run yet, and home repeats it
+  ([ADR 0105](0105-a-start-waits-for-its-sandbox.md)). The client keeps its 8
+  minutes, because an older executor still waits.
 
 The invariant this relies on: once a stop has sent its quiesce, only
 cancellation, the stop's own bound or the executor's exit ends it before the
