@@ -191,8 +191,8 @@ finishes a stop.
   the cancellation and finishes it once the placement can.
 - While the placement cannot show that, every command replies `session ID
   reached its deadline before it started, but the placement has not shown that
-  nothing runs at the destination: WHAT; repeat the command once Docker or the
-  cluster is reachable to end the start with the work kept, or run "sproozi
+  nothing runs at the destination: WHAT; repeat the command once the
+  placement can show that, to end the start with the work kept, or run "sproozi
   cancel ID", which records the cancellation now and finishes it once the
   placement can show that nothing runs there`.
 

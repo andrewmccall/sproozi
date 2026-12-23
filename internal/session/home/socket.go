@@ -463,7 +463,7 @@ func unprovenProblem(id string, err error) error {
 		unproven = strings.TrimSuffix(unproven, ": "+refused.Error())
 	}
 	return rejectedError(fmt.Sprintf("%s, but %s; repeat the command "+
-		"once Docker or the cluster is reachable to end the start with the work kept, or run \"sproozi cancel %s\", "+
+		"once the placement can show that, to end the start with the work kept, or run \"sproozi cancel %s\", "+
 		"which records the cancellation now and finishes it once the placement can show that nothing runs there",
 		why, strings.TrimPrefix(unproven, "session: "), id))
 }

@@ -57,10 +57,12 @@ What has to hold meanwhile:
    whenever `Prepare` would only wait. The coordinator then answers
    `StartPending` without a `Prepare`, so a waiting `move` does not send its
    checkpoint again in every round.
-   A limit that the cluster sets meanwhile is therefore met once the sandbox runs,
-   unless the controller fails the AgentRun for it first. The denial then ends the
-   move, its Pod fenced
-   ([ADR 0104](0104-a-denied-move-ends-with-its-work-kept.md)).
+   It gives no reason once the executor, its template or its policy denies the
+   visit, so `Prepare` refuses it in the next round, also when the image never
+   comes. The denial then ends the move, its Pod fenced
+   ([ADR 0104](0104-a-denied-move-ends-with-its-work-kept.md)). A session that the
+   cluster owns stops waiting and says that it is denied, as for any denial, until
+   `recover` or `cancel`.
 5. **An outage does not end a wait.** Once a start was seen to wait, its owner
    repeats it through two minutes of attempts whose outcome is unknown, such as a
    restart of the executor or the API server. After that it fails as before, and
@@ -114,6 +116,10 @@ that has no termination yet. Its one caller is the last step of
 runtime again and found none running, and it never starts another container for
 that Pod. So the shape follows the end of the Pod, whoever set the phase.
 
+The writer-fence finalizer keeps the Pod, and with it that report, until the
+executor recorded the fence. So it does not matter whether the executor or the
+controller deleted the Pod, or how long after it the executor looks.
+
 A terminal phase alone proves nothing, because it can also come before, or without,
 that end:
 
@@ -135,7 +141,9 @@ report:
   leaves the agent waiting. A runtime with init containers is refused, so only
   something else could add them;
 - a Pod whose node does not come back. An administrator has to settle that, as for
-  an agent that ran.
+  an agent that ran;
+- a Pod that is gone without such a report, because someone removed its finalizer.
+  Nothing can prove that one later, so repeating a command does not help.
 
 A container with an ID still needs the termination its runtime reported. A visit
 fenced by the new evidence was never activated, so its registration never

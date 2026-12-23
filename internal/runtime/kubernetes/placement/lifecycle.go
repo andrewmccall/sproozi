@@ -535,16 +535,24 @@ func (p *Placement) Activate(ctx context.Context, l session.Launch, i session.In
 // startingPod reads the Pod of a bound start and, while a Prepare of it would only
 // wait, why. It gives no reason when a Prepare would prepare the visit or refuse
 // it (ADR 0067), so the coordinator calls one.
-func (p *Placement) startingPod(ctx context.Context, r registry.Record) (*corev1.Pod, string, error) {
+func (p *Placement) startingPod(ctx context.Context, local retained, r registry.Record) (*corev1.Pod, string, error) {
 	run, err := p.readRun(ctx, r)
 	if err != nil {
 		return nil, "", err
 	}
 	pod, err := p.podOf(ctx, r, run)
-	if startRefusal(r, run, nil, pod) != nil || pod != nil && podStarted(pod) {
+	if startRefusal(r, run, nil, pod) != nil || pod != nil && podStarted(pod) || p.deniedNow(ctx, local) {
 		return pod, "", err
 	}
 	return pod, startWaits(run, pod), err
+}
+
+// deniedNow reports a launch that the executor, its template or its policy no
+// longer admits, so that a Prepare would refuse it whatever its Pod does.
+func (p *Placement) deniedNow(ctx context.Context, local retained) bool {
+	_, _, err := p.checkLaunch(ctx, local.Launch, local.fresh())
+	_, denied := errors.AsType[*profile.Rejection](err)
+	return denied
 }
 
 func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Observation, error) {
@@ -582,7 +590,7 @@ func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Obse
 		if r.PodUID == "" {
 			o.Incarnation = session.Incarnation{}
 		}
-		pod, waiting, err := p.startingPod(ctx, r)
+		pod, waiting, err := p.startingPod(ctx, local, r)
 		o.Waiting = waiting
 		if apierrors.IsNotFound(err) || r.PodUID == "" && errors.Is(err, errRunUnavailable) {
 			// No Pod is bound yet.

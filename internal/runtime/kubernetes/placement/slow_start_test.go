@@ -297,6 +297,34 @@ func TestAWaitingClusterSessionEndsWithItsReasonOnceItCanNeverStart(t *testing.T
 	}
 }
 
+// A session the cluster owns that its policy comes to deny while it waits says so
+// at once, as for any denial, and recover continues it once it is allowed again.
+func TestAWaitingClusterSessionSaysItIsDenied(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		o, kube := slowOwner(t)
+		id := submitSlow(t, o, "")
+		time.Sleep(5 * time.Second)
+		pod := pullingPod(t, kube, theRun(t, kube))
+		time.Sleep(time.Minute)
+		limitOne(t, kube, everyCapability[0])
+		time.Sleep(15 * time.Second)
+		if v := viewOf(t, o, id); v.Phase != work.Phase(session.PhasePreparing) || !strings.HasPrefix(v.Problem, "denied: ") {
+			t.Fatalf("a denied session that waits is %s: %q", v.Phase, v.Problem)
+		}
+		editFixture(t, kube, fixturePolicy, &api.AgentPolicy{}, func(policy *api.AgentPolicy) { policy.Spec.Budgets = nil })
+		if _, err := o.Recover(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		startContainers(t, kube, pod)
+		time.Sleep(15 * time.Second)
+		if v := viewOf(t, o, id); v.Phase != work.Phase(session.PhaseActive) || v.Problem != "" {
+			t.Fatalf("a session that is allowed again is %s: %q", v.Phase, v.Problem)
+		}
+		requireOneStart(t, kube)
+	})
+}
+
 // Cancel ends a session that waits for its sandbox at once, the sandbox never
 // runs it, and it can be removed.
 func TestCancelEndsAWaitingClusterSession(t *testing.T) {

@@ -225,7 +225,7 @@ func stillWaiting(r Record) error {
 			"recover again once the placement can finalize it")
 	case PhaseUnknownStop:
 		return errors.New("session: the placement has not yet proved the writer stopped; " +
-			"recover again once it is reachable")
+			"recover again once it can")
 	}
 	return nil
 }
