@@ -170,6 +170,10 @@ conversation, for every managed harness and in the middle of a turn.
 ADR 0104 extends ADR 0067's end of a refused start to a cluster's denial of a
 move, and changes what ADR 0051 says an executor tells of one.
 
+ADR 0105 replaces the two minutes that ADR 0067 describes for an interactive
+session's Pod, and adds to ADR 0010's fence evidence the kubelet's report that it
+ended a Pod and found no agent container.
+
 | Decision | Topic |
 | --- | --- |
 | [0001](0001-mcp-capabilities-through-shared-gateway.md) | MCP access through the shared gateway. |
@@ -254,6 +258,7 @@ move, and changes what ADR 0051 says an executor tells of one.
 | [0100](0100-an-expired-cluster-session-is-saved-before-its-sandbox-goes.md) | Amends ADRs 0056 and 0060 for interactive sessions on Kubernetes. The deadline ends the agent and its gateway access; the controller then keeps the sandbox up to 5 minutes, counted from the registration's deadline, so the executor can save the work, repeating a save that fails, and ends it at once if the agent is not proven stopped within 30 seconds or can no longer be captured. The checkpoint helper shares the bound. A session whose sandbox ended unsaved ends `failed`, says so and resumes from its last checkpoint. Tasks are unchanged. |
 | [0101](0101-a-deadline-saves-the-work-as-it-was.md) | Amends ADR 0038 and ADR 0083 for an interactive session whose agent ended without a graceful stop: at its deadline, because the person quit it, or in a crash. On Docker and Kubernetes and for every managed harness, its work is saved once the agent has ended: files as they are on disk, and the open conversation with a cut last turn marked as interrupted. Docker holds the checkpoint helper for the same 5 minutes as ADR 0100. A conversation that cannot be read does not take the files with it, and `status` says what was lost. Also amends ADR 0032: a `stop` before any conversation keeps the files too. Tasks are unchanged. |
 | [0104](0104-a-denied-move-ends-with-its-work-kept.md) | Extends ADR 0067 and amends ADR 0051. A cluster executor's 403 to a prepare or activate refuses the start: once the executor has shown that nothing of it can run, an earlier attempt with a lost reply included, the move ends and the session is stopped with its work kept. Every other failure still needs `recover`. When usage limits are a denial's only cause, the executor names the capabilities they limit, and nothing else about it. |
+| [0105](0105-a-start-waits-for-its-sandbox.md) | Extends ADR 0067. A start on a cluster waits for its sandbox for as long as it can still come, in short rounds its owner repeats, and says why it waits; the two-minute bound on an interactive session's Pod is gone. Adds the `start_pending` answer to the placement protocol, and to ADR 0010 the evidence that lets `cancel` end a start whose node still downloads the image. |
 
 ## Reserved numbers
 
@@ -264,6 +269,8 @@ These numbers belong to records that are not on `main` yet. Do not use them.
 | 0055 | Release Please, proposed on an unmerged branch; superseded by ADR 0095, which chose merge commits and pull request titles over its squash merges. |
 | 0059 | Renovate proposes pin updates, proposed on an unmerged branch; superseded by ADR 0096, which starts from Renovate's recommended preset with conventional titles. |
 | 0098 | Remote control per session, on the branch `feat/sproozi-remote`. |
+| 0102 | Claude Code's file tools, subagents and the repository's instructions, on the branch `feat/works-like-local`. |
+| 0103 | A saved session holds every chat, on the branch `feat/keep-every-chat-0.4`. |
 
 ## Removed
 

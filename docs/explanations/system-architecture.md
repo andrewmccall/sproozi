@@ -184,9 +184,12 @@ with their own client and permissions, and read what it shows through one
 pure function, `sandboxpod.Observe`
 (`internal/runtime/kubernetes/sandboxpod`): its phase, whether it is being
 deleted or never ran, and for the agent and capture containers whether each
-runs and how it ended. Only an end the container runtime reported proves a
-writer stopped; the kubelet's `ContainerStatusUnknown` placeholder does not
-([ADR 0010](../adr/0010-managed-session-authority-and-admission.md)).
+runs and how it ended. Two reports prove that no writer runs: an end the container
+runtime reported, and a kubelet's report that it ended the Pod and found no agent
+container. The Pod's phase does not, nor does the kubelet's
+`ContainerStatusUnknown` placeholder for a container that has an ID
+([ADR 0010](../adr/0010-managed-session-authority-and-admission.md),
+[ADR 0105](../adr/0105-a-start-waits-for-its-sandbox.md#evidence-that-an-agent-never-ran)).
 
 ## Managed session continuity
 

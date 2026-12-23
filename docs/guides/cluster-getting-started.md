@@ -118,8 +118,8 @@ cat sproozi/examples/portable-workflows/kubernetes/owner.yaml sproozi/examples/c
   kubectl apply --server-side -f -
 ```
 
-Download the agent image to the node now. It is over 1 GB, and a session that has
-to wait more than two minutes for it doesn't start by itself:
+Download the agent image to the node now. It is over 1 GB, so otherwise your first
+session waits for it before it starts:
 
 ```sh
 kubectl run sproozi-image --image="$IMAGE" --restart=Never --command -- true
@@ -477,7 +477,7 @@ To remove the local installation as well, see
 | The gateway or executor doesn't become ready | Read its log: `kubectl -n sproozi-system logs deployment/sproozi-gateway`, or `kubectl -n sproozi-sessions logs deployment/sproozi-work`. Each names the setting that is wrong. |
 | `sproozi sessions --cluster` can't find the executor or its context | See the messages in [cluster executor access](../reference/cluster-executors.md#selecting-the-context-and-namespace). |
 | `move --cluster` says the cluster refused the session | You set a limit there and the session has none or a larger one, in which case the message names what is limited; or something else about the session isn't allowed in the cluster. The session is stopped with its work kept: run `sproozi resume ID` to carry on where you were. To move it, allow it in the cluster first, then resume and move it again. |
-| A session waits a long time to start | `kubectl -n sproozi-agents get pods` shows whether the Pod is pulling its image or has no room. If that took more than two minutes, as on a node that didn't have the image yet, run `sproozi recover ID --cluster` once the Pod is running. |
+| A session waits a long time to start | The command that waits says why, and so does `sproozi status ID --cluster` (without `--cluster` for a session you moved there). A first start on a node downloads the image, which can take minutes. The session starts by itself once it can. If no node has room, free some. If the image can't be downloaded, correct its name or the node's access to it. `sproozi cancel ID --cluster` ends the wait instead. |
 | A session ends as it starts, with a long message about MCP | The policy names a tool the server doesn't have, or the gateway can't reach the server. The end of the message says which. Fix it, then run `sproozi resume ID --cluster`, or without `--cluster` if the session is on your laptop. |
 
 ## Next steps

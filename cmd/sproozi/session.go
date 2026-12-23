@@ -14,6 +14,7 @@ import (
 	"github.com/andrewmccall/sproozi/internal/agentprofile"
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/localsetup"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/home"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
@@ -70,7 +71,7 @@ func (q *options) session(ctx context.Context) error {
 	if done || err != nil {
 		return err
 	}
-	stopNotice := waitNotice(q)
+	stopNotice := waitNotice(ctx, q)
 	response, err := home.Call(ctx, q.socket, request)
 	stopNotice()
 	if err != nil {
@@ -338,16 +339,48 @@ func stopNoticeText(id, cancel string) string {
 		"another terminal to stop it now instead, which discards the session.\n", id, cancel)
 }
 
-// waitNotice prints stopNoticeText once stop or move has waited a while. The
-// returned function cancels the notice.
-func waitNotice(q *options) func() {
-	if q.action() != cmdStop && q.action() != cmdMove {
+// waitNotice says why a stop, move or recover takes long: what the agent has
+// still to finish, once it has waited a while, and why a session that starts at
+// a cluster does not run yet, each time the service reports another reason. The
+// returned function ends the notices.
+func waitNotice(ctx context.Context, q *options) func() {
+	turn := q.action() == cmdStop || q.action() == cmdMove
+	if !turn && q.action() != cmdRecover {
 		return func() {}
 	}
-	timer := time.AfterFunc(stopNoticeAfter, func() {
-		_, _ = io.WriteString(plainStderr(), stopNoticeText(shortID(q.id), "sproozi cancel "+shortID(q.id)))
-	})
-	return func() { timer.Stop() }
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		began, id, said := time.Now(), shortID(q.id), ""
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(min(remoteStartPoll, stopNoticeAfter)):
+			}
+			var status home.Status
+			if q.action() != cmdStop {
+				// A service that does not answer leaves only the turn's notice.
+				r, err := home.Call(ctx, q.socket, home.Request{Action: home.ActionStatus, ID: q.id})
+				if err == nil && r.Status != nil {
+					status = *r.Status
+				}
+			}
+			switch {
+			case ctx.Err() != nil:
+				return
+			case status.Waiting != "" && status.Waiting != said:
+				said = status.Waiting
+				_, _ = fmt.Fprintf(plainStderr(), "Session %s waits to start: %s\nIt starts by itself once it can; "+
+					"run \"sproozi cancel %s\" in another terminal to end it instead.\n", id, said, id)
+			case turn && !session.Phase(status.Phase).Starting() && time.Since(began) >= stopNoticeAfter:
+				turn = false
+				_, _ = io.WriteString(plainStderr(), stopNoticeText(id, "sproozi cancel "+id))
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 
 // remoteSession runs a session command on a cluster's session: status,

@@ -215,6 +215,9 @@ func statusText(action string, s home.Status, detached bool) string {
 		return line
 	}
 	text := describe(id, string(s.Harness), s.Phase, s.Placement, s.Deadline) + left + savedText(s.Exit, s.CheckpointInfo)
+	if s.Waiting != "" {
+		text += "\nWaiting    " + s.Waiting
+	}
 	switch {
 	case session.Phase(s.Phase).Starting() && deadline.At(s.Deadline).Passed(time.Now()):
 		// resume ends the start or move and continues the session (ADR 0060).

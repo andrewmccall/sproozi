@@ -218,7 +218,7 @@ func (o *Owner) releaseUnrecorded(ctx context.Context, r record) ([]string, erro
 // shrinks the mark to the ID. Each step is idempotent, so a repeated or
 // reopened removal finishes from wherever it stopped.
 func (o *Owner) finishRemoval(id string, executions []string) error {
-	o.forgetUnproven(id)
+	o.forgetStart(id)
 	if len(executions) > 0 {
 		var held *session.HeldError
 		// The only coordinator content a catalogue record names is the

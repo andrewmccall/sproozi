@@ -24,6 +24,9 @@ const (
 	// refused its first visit for good; the placement's reason follows
 	// (ADR 0067).
 	problemRefused = "it can never start"
+	// problemWaiting begins what a start that waits for its sandbox shows as
+	// its problem; why it waits follows (ADR 0105).
+	problemWaiting = "it waits to start: "
 	// endTask is how a problem tells the owner to end a task.
 	endTask = "cancel this session"
 )
@@ -57,9 +60,10 @@ func refusedProblem(r record, err error) string {
 	return problem + "; the executor has not yet shown that nothing runs there" + next
 }
 
-// forgetUnproven drops the causes logged for session id, once its start
-// ended or it is removed.
-func (o *Owner) forgetUnproven(id string) {
+// forgetStart drops what is remembered of session id's start, once it ended or
+// the session is removed: why it waited, and the causes logged for it.
+func (o *Owner) forgetStart(id string) {
+	o.starts.Forget(id)
 	o.unproven.Range(func(key, _ any) bool {
 		if strings.HasPrefix(key.(string), id+"\x00") {
 			o.unproven.Delete(key)
@@ -266,7 +270,18 @@ func (o *Owner) carryOut(ctx context.Context, r record, rec *session.Record, act
 		// Past its deadline, an interactive session's start ends instead
 		// of starting: it stays stopped with what its earlier execution
 		// committed, and resume continues it (ADR 0060).
+		//
+		// A start whose sandbox has not come yet waits: the driver repeats it
+		// for as long as it can still come, and says why it waits (ADR 0105).
 		_, err := coordinator.Recover(ctx, rec.ID)
+		if o.starts.CarryOn(r.ID, err, UnknownOutcome(err), time.Now()) {
+			o.note(r.ID, problemWaiting+o.starts.Reason(r.ID))
+			if UnknownOutcome(err) && !errors.Is(err, session.ErrStartPending) {
+				o.logf("Could not continue the start of work session %s, which waits: %v", r.ID, err)
+				return nextWait
+			}
+			return nextPaced
+		}
 		switch {
 		case errors.Is(err, session.ErrDeadlinePassed):
 			o.note(r.ID, problemExpired)
@@ -287,7 +302,7 @@ func (o *Owner) carryOut(ctx context.Context, r record, rec *session.Record, act
 			}
 			switch {
 			case errors.Is(err, session.ErrStartEnded):
-				o.forgetUnproven(r.ID)
+				o.forgetStart(r.ID)
 				return nextAgain
 			case r.Intent.Mode == ModeInteractive, unprovenCause(err) != "":
 				// An end only an administrator can clear is not retried:

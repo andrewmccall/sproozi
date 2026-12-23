@@ -70,9 +70,10 @@ const (
 	// its request is still there to read the answer.
 	StopBound    = stopHandoffBound + stopSettleBound
 	answerMargin = time.Minute
-	// interactivePodWait is how long a preparation waits for an interactive
+	// interactivePodWait is how long one prepare request may wait for a
 	// visit's Pod to run; sending and restoring its checkpoint gets five
-	// minutes more.
+	// minutes more. An executor waits this long only for a client that does
+	// not know CodeStartPending, and an older executor always does.
 	interactivePodWait = 2 * time.Minute
 	prepareWait        = interactivePodWait + 5*time.Minute + answerMargin
 	// abortWait covers the Pod's termination grace period, 30 seconds by
@@ -115,6 +116,11 @@ const (
 	// ends the start (ADR 0067). Only a prepare answers with it, together
 	// with the reason. A client older than it reads it as unavailable.
 	CodeRefused Code = "refused"
+	// CodeStartPending is a preparation whose sandbox does not run yet: nothing
+	// is wrong with it, and the home repeats it (ADR 0105). Only a prepare
+	// answers with it, together with why it waits, and only to a client that
+	// names observationWaiting among the fields it knows.
+	CodeStartPending Code = "start_pending"
 	// CodeSessionsFull and CodeRetentionFull are a remote executor's owner
 	// refusing to start or resume work because it keeps as many sessions,
 	// or as many bytes, as it may. Nothing changed; removing sessions or
@@ -157,8 +163,9 @@ func (r *Rejection) Error() string { return "session profile: " + string(r.Code)
 // Transport, when set, is the local client's own failure to reach the server.
 // It stays out of Error, which callers may relay, so only a trusted local
 // caller such as the CLI shows it. Waiting is what a turn_pending stop waits
-// for. Unrecognized is a well-formed outcome code this client does not know,
-// reported as unavailable: the executor is probably newer than the client.
+// for, or why a start_pending preparation does. Unrecognized is a well-formed
+// outcome code this client does not know, reported as unavailable: the executor
+// is probably newer than the client.
 type RemoteError struct {
 	Code         Code
 	Status       int
@@ -174,6 +181,8 @@ func (r *RemoteError) Error() string {
 	switch {
 	case r.Code == CodeTurnPending:
 		return (&harness.NativeTurnPending{Waiting: r.Waiting}).Error()
+	case r.Code == CodeStartPending:
+		return (&session.StartPending{Reason: r.Waiting}).Error()
 	case r.Code == CodeRefused:
 		return fmt.Sprintf("session profile: %s (HTTP %d): %v", r.Code, r.Status, &session.StartRefused{Reason: r.Reason})
 	case r.Status == 0:
@@ -188,12 +197,15 @@ func (r *RemoteError) Error() string {
 
 // Unwrap makes a turn_pending answer read as harness.ErrNativeTurnPending, so
 // the coordinator keeps the stop pending exactly as it does for a local one,
-// and a refused answer, or a denied start, as session.StartRefused, so it
-// ends the start as it does for a local refusal (ADR 0104).
+// a start_pending one as session.StartPending, and a refused answer, or a denied
+// start, as session.StartRefused, so it ends the start as it does for a local
+// refusal (ADR 0104).
 func (r *RemoteError) Unwrap() error {
 	switch r.Code {
 	case CodeTurnPending:
 		return &harness.NativeTurnPending{Waiting: r.Waiting}
+	case CodeStartPending:
+		return &session.StartPending{Reason: r.Waiting}
 	case CodeRefused:
 		return &session.StartRefused{Reason: r.Reason}
 	case CodeDenied:
@@ -207,7 +219,8 @@ func (r *RemoteError) Unwrap() error {
 // knownCode reports an outcome code this version of the protocol defines.
 func knownCode(c Code) bool {
 	switch c {
-	case CodeInvalid, CodeDenied, CodeConflict, CodeExpired, CodeUnsupported, CodeUnavailable, CodeTurnPending, CodeRefused:
+	case CodeInvalid, CodeDenied, CodeConflict, CodeExpired, CodeUnsupported, CodeUnavailable, CodeTurnPending, CodeRefused,
+		CodeStartPending:
 		return true
 	}
 	return false
@@ -241,6 +254,8 @@ type observation struct {
 	Incarnation session.Incarnation    `json:"incarnation"`
 	State       session.PlacementState `json:"state"`
 	Stopped     *session.Stopped       `json:"stopped,omitempty"`
+	// Waiting is why a preparing visit still waits for its sandbox.
+	Waiting string `json:"waiting,omitempty"`
 }
 
 // Description is what a remote executor states about itself: the placement
@@ -262,8 +277,9 @@ type response struct {
 	// Exited is an exited answer's report that the visit's harness ended
 	// without a stop, and nothing else.
 	Exited bool `json:"exited,omitempty"`
-	// Waiting is what a turn_pending stop waits for, or what a dialog answer
-	// says a stop would, and nothing else.
+	// Waiting is what a turn_pending stop waits for, why a start_pending
+	// preparation does, or what a dialog answer says a stop would, and nothing
+	// else.
 	Waiting string `json:"waiting,omitempty"`
 	// Reason is why a refused preparation can never be made, and nothing
 	// else.

@@ -1,16 +1,19 @@
 package home
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/session/remote"
+	"github.com/andrewmccall/sproozi/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -259,4 +262,42 @@ func TestMoveToAnotherHarnessesExecutorLeavesTheSessionRunning(t *testing.T) {
 	if status, err := s.Status(id); err != nil || status.Phase != string(session.PhaseActive) || local.stops != 0 {
 		t.Fatalf("after the refused move: %+v %v, %d local stops", status, err, local.stops)
 	}
+}
+
+// A session that waits for its sandbox at a cluster, whose limits then change so
+// that they don't allow it, ends like any other denied move: once the cluster has
+// shown that nothing runs there, stopped with its work and the capability named.
+// Until then it goes on waiting, because nothing asked for the start.
+func TestAMoveDeniedAfterItWaitedEndsThroughTheFence(t *testing.T) {
+	t.Parallel()
+	s, local, cluster, repo, executor := unlimitedWire(t)
+	id := uuid.NewString()
+	startSetup(t, s, id, uuid.NewString(), repo)
+	reason := testWaiting
+	cluster.waits.Store(&reason)
+	moved := make(chan Response, 1)
+	go func() {
+		moved <- exchange(t, s, Request{Action: ActionMove, ID: id, OperationID: uuid.NewString(), Destination: testRemote})
+	}()
+	if !testutil.Eventually(10*time.Second, func() bool {
+		status, err := s.Status(id)
+		return err == nil && status.Waiting == testWaiting
+	}) {
+		t.Fatal("the move did not wait")
+	}
+	executor.configure(func(c *profile.Config) {
+		c.Allowances = maps.Clone(c.Allowances)
+		limitTool(c)
+	})
+	cluster.waits.Store(nil)
+	r := <-moved
+	wantRefusedProblem(t, r, id, "the cluster refused it, because "+limits+testToolCapability+" and")
+	if strings.Contains(r.Error, testCapability) || strings.Contains(r.Error, testWaiting) || r.Status == nil || r.Status.Waiting != "" {
+		t.Fatalf("the ended move replied %+v", r)
+	}
+	if local.stops != 1 || cluster.attempts != 1 || cluster.prepares != 0 || cluster.activations != 0 || cluster.aborts != 1 {
+		t.Fatalf("%d local stops, and at the cluster %d attempts, %d prepares, %d activations and %d fences",
+			local.stops, cluster.attempts, cluster.prepares, cluster.activations, cluster.aborts)
+	}
+	wantStoppedAndResumable(t, s, id, local.digest, testNativeUUID)
 }

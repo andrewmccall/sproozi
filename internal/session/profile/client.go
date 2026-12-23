@@ -315,7 +315,7 @@ func decodedObservation(r response) session.Observation {
 	if o.Stopped != nil {
 		o.Stopped.Checkpoint = r.Checkpoint
 	}
-	return session.Observation{Launch: o.Launch, Incarnation: o.Incarnation, State: o.State, Stopped: o.Stopped}
+	return session.Observation{Launch: o.Launch, Incarnation: o.Incarnation, State: o.State, Stopped: o.Stopped, Waiting: o.Waiting}
 }
 
 func (c *Client) call(ctx context.Context, action string, input request) (response, error) {
@@ -363,7 +363,8 @@ func (c *Client) call(ctx context.Context, action string, input request) (respon
 			return response{}, answer
 		}
 		if !errorResponse(output, r.StatusCode) || output.Error == CodeTurnPending && action != actionStop ||
-			output.Error == CodeRefused && action != actionPrepare || !validLimited(output, action, input.Launch) {
+			(output.Error == CodeRefused || output.Error == CodeStartPending) && action != actionPrepare ||
+			!validLimited(output, action, input.Launch) {
 			return response{}, errors.New("profile: invalid error response")
 		}
 		return response{}, &RemoteError{Code: output.Error, Status: r.StatusCode, Waiting: output.Waiting,
@@ -400,7 +401,8 @@ func (c *Client) Describe(ctx context.Context) (Description, error) {
 		if answer := unrecognized(data, r.StatusCode); answer != nil {
 			return Description{}, answer
 		}
-		if !errorResponse(output, r.StatusCode) || output.Error == CodeTurnPending || len(output.Limited) > 0 {
+		if !errorResponse(output, r.StatusCode) || output.Error == CodeTurnPending || output.Error == CodeStartPending ||
+			len(output.Limited) > 0 {
 			return Description{}, errors.New("profile: invalid error response")
 		}
 		return Description{}, &RemoteError{Code: output.Error, Status: r.StatusCode}
@@ -420,8 +422,19 @@ func errorResponse(r response, status int) bool {
 	if r.Executor != nil || r.Incarnation != nil || r.Observation != nil || r.Stopped != nil || len(r.Checkpoint) > 0 || r.Exited {
 		return false
 	}
-	if (r.Error == CodeTurnPending) != (r.Waiting != "") || r.Waiting != "" && harness.NativeWaiting(r.Waiting) != r.Waiting {
-		return false
+	switch r.Error {
+	case CodeTurnPending:
+		if r.Waiting == "" || harness.NativeWaiting(r.Waiting) != r.Waiting {
+			return false
+		}
+	case CodeStartPending:
+		if session.RefusalReason(r.Waiting) != r.Waiting {
+			return false
+		}
+	default:
+		if r.Waiting != "" {
+			return false
+		}
 	}
 	if r.Reason != "" && (r.Error != CodeRefused || session.RefusalReason(r.Reason) != r.Reason) {
 		return false
@@ -437,7 +450,7 @@ func errorResponse(r response, status int) bool {
 		return status == http.StatusGone
 	case CodeUnsupported:
 		return status == http.StatusUnprocessableEntity
-	case CodeUnavailable, CodeTurnPending:
+	case CodeUnavailable, CodeTurnPending, CodeStartPending:
 		return status == http.StatusServiceUnavailable
 	}
 	return false

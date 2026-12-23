@@ -80,10 +80,12 @@ client certificate. Whatever context you use, the executor sees the
 
 The service and the executor upgrade together. A placement request that fails
 answers with one of these codes; status and messages never carry the
-executor's own error text. There are two exceptions: a `refused` answer's
+executor's own error text. There are three exceptions: a `refused` answer's
 `reason`, which names the AgentRun and its `Ready` condition, or the
-AgentRuntime and the rule it breaks, and a `denied` answer's `limited`, which
-names capabilities the session asked for. A session the
+AgentRuntime and the rule it breaks; a `denied` answer's `limited`, which
+names capabilities the session asked for; and a `start_pending` answer's
+`waiting`, which repeats what the AgentRun, the scheduler or the kubelet says
+about the sandbox. A session the
 executor owns also shows its owner, in its problem, the cause of an end only
 an administrator can clear, which names the agent namespace and a Pod label;
 that is the session's own owner, so it is shown.
@@ -98,6 +100,7 @@ that is the session's own owner, so it is shown.
 | `unavailable` | 503 | The executor could not answer. A stop is then unproven: the session becomes `unknown-stop` until `recover` or another `stop` proves it. |
 | `refused` | 409 | Only `prepare`: the executor can never prepare this launch, because what it would start from has ended, such as an AgentRun that failed, was deleted or lost its registration before its Pod, or because, for a launch the executor has not registered yet, its AgentRuntime cannot launch a sandbox for it: it breaks a [container validation rule](agentruntime.md#container-validation-rules), names another harness than the executor's, or lacks the [managed shape](agentruntime.md#managed-native-sessions). The executor checks the runtime only after everything `denied` covers, so a denied caller never learns about it. Its `reason` field says why, in at most 512 printable bytes. Repeating it never helps: the service ends the start, keeping the session's work, and `resume` continues it ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). A service older than this code reports it as unavailable. |
 | `turn_pending` | 503 | A stop is still waiting for the agent's turn, about two minutes after it asked. Its `waiting` field says what for, in at most 160 printable bytes. The session stays `stopping`, as on this machine, and `stop`, `move` or `recover` again keeps waiting. |
+| `start_pending` | 503 | Only `prepare`: the visit's sandbox does not run yet, and nothing is wrong. Its `waiting` field says [why](session-commands.md#a-session-that-waits-to-start), in at most 512 printable bytes. The service repeats the request until the sandbox runs ([ADR 0105](../adr/0105-a-start-waits-for-its-sandbox.md)). A service older than this code never gets it: its `prepare` waits up to 2 minutes, then answers `unavailable`. |
 
 A code this Sproozi does not know counts as `unavailable`, so a stop is never
 taken as proven. The message names the code and says `the executor is probably
@@ -196,7 +199,7 @@ the answer to arrive
 | Request | The executor takes at most | The client waits |
 | --- | --- | --- |
 | Placement `stop`; owner `stop` and `recover` | 10 minutes 13 seconds: two 2-minute waits, for the conversation to name and then its turn to end, up to 30 seconds to check that it can be saved, the supervisor's 30-second wait for the agent to quit, 3 seconds after killing one that did not, and 10 seconds for its reply to be read ([native control](native-control.md)), then 5 minutes to end the container (at most 1 minute), seal usage and capture the checkpoint | 11 minutes 13 seconds |
-| Placement `prepare` | 2 minutes for an interactive visit's Pod to run, plus sending and restoring the checkpoint | 8 minutes |
+| Placement `prepare` | 10 seconds for the Pod to run, after which it answers `start_pending`, plus sending and restoring the checkpoint. 2 minutes for the Pod when the service is older than that answer | 8 minutes |
 | Placement `abort`; owner `cancel` | The Pod's termination grace period, 30 seconds by default, and sealing usage. A wait for a deleted Pod's agent container to be seen to stop ends after 90 seconds, as on a lost node; the cancellation is then `unknown-stop`, and `recover` waits again ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)) | 2 minutes |
 | Placement `abort-preparation` | 30 seconds once no other operation on the same visit holds it ([cancelling a preparation](#cancelling-a-preparation)) | 2 minutes |
 | Everything else, including placement `exited` and `dialog`, and the wait for an `attach` to be admitted | A few API calls | 45 seconds |
@@ -282,7 +285,7 @@ Codex and Claude Code on one cluster are two executors, one per namespace
 Owner requests are `POST` to `/work/ACTION` with a JSON body, over the same
 TLS connection as the placement protocol, and answer JSON: the session's
 status, or `{"error":"CODE"}` with the codes and HTTP statuses
-[above](#placement-outcomes) (`turn_pending` excepted), or one of the codes
+[above](#placement-outcomes) (`turn_pending` and `start_pending` excepted), or one of the codes
 of a [full executor](#retention).
 
 | Action | Body | Answer |

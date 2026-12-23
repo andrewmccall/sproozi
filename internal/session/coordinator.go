@@ -225,7 +225,7 @@ func stillWaiting(r Record) error {
 			"recover again once the placement can finalize it")
 	case PhaseUnknownStop:
 		return errors.New("session: the placement has not yet proved the writer stopped; " +
-			"recover again once it is reachable")
+			"recover again once it can")
 	}
 	return nil
 }
@@ -551,6 +551,9 @@ func (c *Coordinator) prepareDestination(ctx context.Context, r Record, index in
 			if err := ctx.Err(); err != nil {
 				return r, err
 			}
+			if observation.Waiting != "" {
+				return r, &StartPending{Reason: observation.Waiting}
+			}
 			data, err := c.input(r, *op.Launch)
 			if err != nil {
 				return r, err
@@ -641,6 +644,9 @@ func (c *Coordinator) activateDestination(ctx context.Context, r Record, index i
 func checkObservation(l Launch, o Observation) error {
 	if !SameLaunch(l, o.Launch) {
 		return errors.New("session: observation operation/allocation mismatch")
+	}
+	if o.Waiting != "" && o.State != PlacementPreparing {
+		return errors.New("session: only a preparing visit waits for its sandbox")
 	}
 	switch o.State {
 	case PlacementAbsent, PlacementUnknown:

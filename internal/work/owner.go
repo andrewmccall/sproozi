@@ -224,6 +224,8 @@ type Owner struct {
 	running   map[string]*driver
 	wg        sync.WaitGroup
 	closeOnce sync.Once
+	// starts are the starts that wait for their sandbox.
+	starts session.WaitingStarts
 	// unproven holds each session and cause of an unproven end of a
 	// refused start already logged.
 	unproven sync.Map

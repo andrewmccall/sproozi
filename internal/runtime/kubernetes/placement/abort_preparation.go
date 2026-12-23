@@ -57,7 +57,7 @@ const abortPreparationWait = 30 * time.Second
 //     recorded its sandbox Pod, and only then reads the Pod.
 //  6. A Pod that exists is fenced as Abort fences one (ADR 0010): deleted by
 //     UID, and fenced only on an observed real termination of the native
-//     container, or when it was never scheduled.
+//     container, or when that container never ran.
 func (p *Placement) AbortPreparation(ctx context.Context, l session.Launch) error {
 	unlock, err := p.lockOperation(l)
 	if err != nil {

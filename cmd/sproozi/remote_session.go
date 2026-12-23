@@ -144,7 +144,7 @@ func (q *options) attachRemote(ctx context.Context, target remoteTarget, id stri
 // waitActive waits while the session starts, and explains a session that is
 // not running.
 func (q *options) waitActive(ctx context.Context, target remoteTarget, id string) error {
-	waiting := false
+	waiting, said := false, ""
 	for {
 		v, err := target.Client.Info(ctx, id)
 		if err != nil {
@@ -169,6 +169,10 @@ func (q *options) waitActive(ctx context.Context, target remoteTarget, id string
 			waiting = true
 			_, _ = fmt.Fprintf(plainStderr(), "Waiting for session %s to start in cluster %s; Ctrl-C stops waiting "+
 				"and leaves it starting\n", shortID(id), target.Name)
+		}
+		if v.Problem != "" && v.Problem != said {
+			said = v.Problem
+			_, _ = fmt.Fprintf(plainStderr(), "Session %s: %s\n", shortID(id), said)
 		}
 		select {
 		case <-ctx.Done():

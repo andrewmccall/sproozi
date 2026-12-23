@@ -439,6 +439,44 @@ func TestAbortPreparationKeepsScheduledLatePodUnproven(t *testing.T) {
 	}
 }
 
+// The Pod garbage collector fails a Pod being deleted from a node that is out of
+// service with a phase and no other trace (gcTerminating), while that node may
+// have created the agent since its last report. That proves nothing; the
+// kubelet's own report of the Pod's end does.
+func TestAbortPreparationNeedsTheKubeletsOwnReportOfAnUnstartedPod(t *testing.T) {
+	t.Parallel()
+	for name, reported := range map[string]bool{"agent never reported": false, "agent reported waiting": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, kube, l, _ := queuedPreparation(t)
+			kube.deferTermination = true
+			p.abortWait = 300 * time.Millisecond
+			pod := pullingPod(t, kube, agentRun(t, kube, l))
+			if !reported {
+				changePod(t, kube, pod, func(pod *corev1.Pod) { pod.Status.ContainerStatuses = nil })
+			}
+			if err := p.AbortPreparation(t.Context(), l); !errors.Is(err, errWriterFenceUnknown) {
+				t.Fatalf("Pod whose image downloads: %v", err)
+			}
+			changePod(t, kube, pod, func(pod *corev1.Pod) { pod.Status.Phase = corev1.PodFailed })
+			if err := p.AbortPreparation(t.Context(), l); !errors.Is(err, errWriterFenceUnknown) {
+				t.Fatalf("Pod the garbage collector failed: %v", err)
+			}
+			if local, err := p.load(l); err != nil || local.WriterFenced {
+				t.Fatalf("Pod the garbage collector failed was fenced: %+v %v", local, err)
+			}
+			changePod(t, kube, pod, func(pod *corev1.Pod) {
+				pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: nativeContainer, State: neverCreatedTermination()}}
+			})
+			p.abortWait = abortPreparationWait
+			if err := p.AbortPreparation(t.Context(), l); err != nil {
+				t.Fatalf("Pod its kubelet ended: %v", err)
+			}
+			assertFencedLatePod(t, p, kube, l, pod)
+		})
+	}
+}
+
 // With the controller down, one abort gives up within its bound and names
 // what is unproven, rather than outliving the caller's request.
 func TestAbortPreparationIsBoundedWhileControllerIsDown(t *testing.T) {

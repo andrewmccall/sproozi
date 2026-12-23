@@ -308,6 +308,39 @@ func TestRemoteAttachWaitsForTheSessionToStart(t *testing.T) {
 	}
 }
 
+// While a cluster's session waits to start, attach says why, once for each
+// reason, and none of its text can drive the terminal. An older executor gives
+// no reason.
+func TestRemoteAttachSaysWhyTheSessionWaits(t *testing.T) {
+	f := serveFakeExecutor(t, interactiveView(phaseRunning))
+	starting := func(problem string) work.View {
+		v := interactiveView(phaseStarting)
+		v.Problem = problem
+		return v
+	}
+	for _, problem := range []string{"", "it waits to start: its sandbox waits for a node",
+		"it waits to start: its sandbox waits for a node", "it waits to start: \x1b[2Jpulling"} {
+		f.reply("info", f.answerView(starting(problem)))
+	}
+	target, err := resolveRemote(t.Context(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := remoteStartPoll
+	remoteStartPoll = time.Millisecond
+	t.Cleanup(func() { remoteStartPoll = previous })
+	q := &options{cluster: true, cmd: command{name: cmdAttach}}
+	stderr := captureStderr(t, func() {
+		if err = q.waitActive(t.Context(), target, remoteTestID); err != nil {
+			t.Error(err)
+		}
+	})
+	if strings.Count(stderr, "Session 4215d7d1: it waits to start: its sandbox waits for a node\n") != 1 ||
+		!strings.Contains(stderr, "pulling") || strings.Contains(stderr, "\x1b") || strings.Count(stderr, "\n") != 3 {
+		t.Fatalf("attach said %q", stderr)
+	}
+}
+
 // stop waits for the agent's turn: while the executor answers stopping, the
 // CLI says what it waits for and repeats the same operation.
 func TestRemoteStopShowsTheWaitingNoticeAndRepeatsTheSameOperation(t *testing.T) {

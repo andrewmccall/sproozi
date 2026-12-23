@@ -417,7 +417,7 @@ func (s *Store) CompleteStop(ctx context.Context, ref Reference, checkpointDiges
 //
 // Invariant: a cancellation receipt is sealed only after the writer was
 // proven fenced (the placement's fenceCancelled calls this only once it saw
-// the native container end, or the Pod never scheduled). The placement
+// the native container end, or that it never ran). The placement
 // relies on it: a cancelled registration with a receipt proves the fence
 // even when the executor's own record of it was lost (ADR 0066). Never call
 // this before the fence is proven.

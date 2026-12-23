@@ -73,6 +73,14 @@ func fixtureTermination(containerID string, exitCode int32) corev1.ContainerStat
 	}}
 }
 
+// neverCreatedTermination is what the kubelet reports, once it has ended a Pod,
+// for a container of it that it never created.
+func neverCreatedTermination() corev1.ContainerState {
+	return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		ExitCode: 137, Reason: containerStatusUnknown, Message: unknownTerminationMessage,
+	}}
+}
+
 func TestWriterFenceRejectsSyntheticUnknownContainerTermination(t *testing.T) {
 	t.Parallel()
 	p, kube, _, l, data := setup(t)
@@ -256,7 +264,10 @@ func (c *admissionClient) Delete(ctx context.Context, obj client.Object, options
 		return err
 	}
 	for index := range current.Status.ContainerStatuses {
-		current.Status.ContainerStatuses[index].State = fixtureTermination(current.Status.ContainerStatuses[index].ContainerID, 137)
+		status := &current.Status.ContainerStatuses[index]
+		if status.State = fixtureTermination(status.ContainerID, 137); status.ContainerID == "" {
+			status.State = neverCreatedTermination()
+		}
 	}
 	current.Status.Phase = corev1.PodFailed
 	return c.Client.Status().Update(ctx, &current)
@@ -264,11 +275,13 @@ func (c *admissionClient) Delete(ctx context.Context, obj client.Object, options
 
 type protocolExecutor struct {
 	// helperCaptures, when set, answers the checkpoint helper's captures.
-	helperCaptures             func(ctx context.Context, args []string) ([]byte, error)
-	kube                       client.Client
-	data                       []byte
-	meta                       checkpoint.Metadata
-	initial                    []byte
+	helperCaptures func(ctx context.Context, args []string) ([]byte, error)
+	kube           client.Client
+	data           []byte
+	meta           checkpoint.Metadata
+	initial        []byte
+	// anyInitial accepts any initial workspace, for one that an owner captures.
+	anyInitial                 bool
 	state                      harness.NativeState
 	lostActivate, skipActivate bool
 	finishes                   int
@@ -375,7 +388,7 @@ func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, ar
 			return true, errors.New("initial workspace restore cannot accept resume-only instructions")
 		}
 		data, err := io.ReadAll(input)
-		if err != nil || string(data) != string(e.initial) {
+		if err != nil || !e.anyInitial && string(data) != string(e.initial) {
 			return true, errors.New("invalid initial input")
 		}
 		return true, json.NewEncoder(output).Encode(checkpoint.Metadata{Harness: e.meta.Harness, SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Bytes: len(data)})

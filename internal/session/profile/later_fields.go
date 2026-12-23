@@ -11,14 +11,23 @@ import (
 // refuse an answer with a field they don't know: each as the object that holds
 // it, empty for the answer itself, and its name there. A client names those it knows in knownFieldsHeader,
 // and an answer to it leaves out the others (ADR 0083).
-var laterFields = []string{"exit.lost", "checkpointInfo.interrupted", ".limited"}
+var laterFields = []string{"exit.lost", "checkpointInfo.interrupted", ".limited", observationWaiting}
+
+// observationWaiting is why a visit waits for its sandbox. A client that knows it
+// also knows CodeStartPending, and repeats a preparation that waits.
+const observationWaiting = "observation.waiting"
 
 const knownFieldsHeader = "Sproozi-Known-Fields"
+
+// knownFields are the later fields that the request's client knows.
+func knownFields(r *http.Request) []string {
+	return strings.Split(r.Header.Get(knownFieldsHeader), ",")
+}
 
 // ForClient returns an encoded answer without the later fields that the
 // request's client doesn't know. Every answer that can hold one passes here.
 func ForClient(r *http.Request, encoded []byte) ([]byte, error) {
-	known := strings.Split(r.Header.Get(knownFieldsHeader), ",")
+	known := knownFields(r)
 	unknown := slices.DeleteFunc(slices.Clone(laterFields), func(field string) bool {
 		return slices.Contains(known, field)
 	})

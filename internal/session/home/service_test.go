@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,6 +86,12 @@ type placementFixture struct {
 	// refuse, when set, refuses every Prepare with it, as an executor whose
 	// run ended before its sandbox started does.
 	refuse error
+	// waits, when set, is why every Prepare and Inspect says the visit still
+	// waits for its sandbox; attempts counts the Prepares.
+	waits    atomic.Pointer[string]
+	attempts int
+	// down fails every Inspect meanwhile, as an unreachable executor does.
+	down atomic.Bool
 }
 
 func (p *placementFixture) prepare(l session.Launch) session.Incarnation {
@@ -99,6 +106,11 @@ func (p *placementFixture) prepare(l session.Launch) session.Incarnation {
 // Prepare restores a captured workspace for a first visit, which must not name
 // a native thread, or the retained checkpoint for any other visit.
 func (p *placementFixture) Prepare(ctx context.Context, l session.Launch, data []byte) (session.Incarnation, error) {
+	p.attempts++
+	if reason := p.waits.Load(); reason != nil {
+		p.rows[l.AllocationID] = session.Observation{Launch: l, State: session.PlacementPreparing}
+		return session.Incarnation{}, &session.StartPending{Reason: *reason}
+	}
 	if p.refuse != nil {
 		// The refused preparation is known, so AbortPreparation fences it.
 		p.rows[l.AllocationID] = session.Observation{Launch: l, State: session.PlacementPreparing}
@@ -153,10 +165,13 @@ func (p *placementFixture) Activate(_ context.Context, l session.Launch, i sessi
 }
 func (p *placementFixture) Inspect(_ context.Context, l session.Launch) (session.Observation, error) {
 	p.inspections++
-	if p.failInspect || l.AllocationID == p.failInspectOf {
+	if p.failInspect || p.down.Load() || l.AllocationID == p.failInspectOf {
 		return session.Observation{}, errors.New("activation recovery still fails")
 	}
 	if r, ok := p.rows[l.AllocationID]; ok {
+		if reason := p.waits.Load(); reason != nil && r.State == session.PlacementPreparing {
+			r.Waiting = *reason
+		}
 		return r, nil
 	}
 	return session.Observation{Launch: l, State: session.PlacementAbsent}, nil

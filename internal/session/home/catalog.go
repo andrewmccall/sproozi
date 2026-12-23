@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/andrewmccall/sproozi/internal/checkpoint"
 	"github.com/andrewmccall/sproozi/internal/deadline"
@@ -118,7 +119,11 @@ func (s *Service) bindSessionOperation(sessionID, operation, action, execution, 
 	if err != nil {
 		return err
 	}
-	return s.bindCatalogOperation(&r, operation, catalogOperation{Action: action, Execution: execution, Destination: destination})
+	intent := catalogOperation{Action: action, Execution: execution, Destination: destination}
+	if bound, ok := r.Operations[operation]; ok && bound == intent {
+		return nil // A repeated request.
+	}
+	return s.bindCatalogOperation(&r, operation, intent)
 }
 
 func (s *Service) catalogDir() (string, error) {
@@ -881,7 +886,8 @@ func (s *Service) Status(id string) (Status, error) {
 	}
 	r, err := s.readCatalog(id)
 	if err == nil {
-		return s.catalogStatus(r)
+		status, err := s.catalogStatus(r)
+		return s.withWaiting(status), err
 	}
 	if !os.IsNotExist(err) {
 		return Status{}, err
@@ -890,10 +896,19 @@ func (s *Service) Status(id string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	return executionStatus(execution), nil
+	return s.withWaiting(executionStatus(execution)), nil
 }
 
+// Move moves a session, and waits for as long as its sandbox at a cluster can
+// still start.
 func (s *Service) Move(ctx context.Context, id, operation, destination string) (Status, error) {
+	reclaim := sync.OnceFunc(s.reclaim)
+	return s.untilStarted(ctx, s.sessionOf(id), func() (Status, error) {
+		return s.moveOnce(ctx, id, operation, destination, reclaim)
+	})
+}
+
+func (s *Service) moveOnce(ctx context.Context, id, operation, destination string, reclaim func()) (Status, error) {
 	// "local" names this machine whatever its placement is called; a move to
 	// any local placement continues on the session's own harness.
 	if destination == LocalAlias {
@@ -908,7 +923,7 @@ func (s *Service) Move(ctx context.Context, id, operation, destination string) (
 		return Status{}, err
 	}
 	defer unlock()
-	s.reclaim()
+	reclaim()
 	if err = s.bindSessionOperation(sessionID, operation, ActionMove, execution, destination); err != nil {
 		return Status{}, err
 	}
@@ -924,8 +939,13 @@ func (s *Service) Move(ctx context.Context, id, operation, destination string) (
 }
 
 // Recover finishes the current execution's pending operation. A stop it
-// finishes, or a start or move its deadline ends, leaves the session stopped.
+// finishes, or a start or move its deadline ends, leaves the session stopped. It
+// waits for a sandbox as Move does.
 func (s *Service) Recover(ctx context.Context, id string) (Status, error) {
+	return s.untilStarted(ctx, s.sessionOf(id), func() (Status, error) { return s.recoverOnce(ctx, id) })
+}
+
+func (s *Service) recoverOnce(ctx context.Context, id string) (Status, error) {
 	execution, sessionID, unlock, err := s.lockSessionExecution(id, ActionRecover)
 	if err != nil {
 		return Status{}, err

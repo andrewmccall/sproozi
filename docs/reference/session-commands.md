@@ -254,7 +254,9 @@ reply to the agent's last query, so none of it reaches your shell.
 `stop` and `move` wait for the agent's current turn. After 30 seconds they
 print `Waiting for the agent in session ID to finish its current turn or
 command; run "sproozi cancel ID" in another terminal to stop it now instead,
-which discards the session.` After about two minutes without a finished turn they fail with, for example, `the stop is
+which discards the session.` A `move` whose agent has stopped, and that now waits
+for its sandbox in the cluster, says [why it waits](#a-session-that-waits-to-start)
+instead, and does not give up. After about two minutes without a finished turn they fail with, for example, `the stop is
 still waiting for the current Claude Code turn to finish; the session keeps
 running with its terminal input paused: run "sproozi stop ID" to keep waiting,
 or "sproozi cancel ID" to force-stop and discard it` (a stuck `move` names `sproozi
@@ -435,7 +437,7 @@ at the destination. Until Docker or the cluster can show that, nothing is
 recorded: the session stays `preparing` or `activating`, and the command
 replies `session ID reached its deadline before it started, but the placement
 has not shown that nothing runs at the destination: WHAT; repeat the command
-once Docker or the cluster is reachable to end the start with the work kept,
+once the placement can show that, to end the start with the work kept,
 or run "sproozi cancel ID", which records the cancellation now and finishes it once the placement can show that nothing runs there`. `WHAT` names what is missing,
 such as `it cannot be inspected` or `its preparation remains unknown`, with
 the placement's own error. On a cluster the executor shows it by aborting the
@@ -444,10 +446,11 @@ yet](#status-and-listing-output): a run waiting under a concurrency cap, one
 admitted with no Pod, and one the executor recorded but never registered all
 end this way once the controller has ended the cancelled run and any Pod it
 created is seen to stop, and repeating the command finishes an attempt that
-could not show that yet. Two cluster cases cannot be shown to hold no agent,
+could not show that yet. Three cluster cases cannot be shown to hold no agent,
 however often the command is repeated: an executor older than this release,
-which cannot abort a preparation that has not reported its Pod, and a visit
-whose registration an administrator deleted or whose run one replaced. In
+which cannot abort a preparation that has not reported its Pod; a visit
+whose registration an administrator deleted or whose run one replaced; and a
+Pod that is gone although no kubelet reported the end of its agent. In
 those, `cancel` records the cancellation but replies that the placement has
 not yet proved the agent stopped, and `recover ID` finishes it only once the
 placement can show that: for an older executor, once it is updated.
@@ -558,17 +561,17 @@ hint. `ID` is the session and `OP` an operation.
 | `session ID reached its deadline before it started, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID", which gives it a new deadline` | `recover`, `move`, or a retried `run` or `resume`, of a session whose start or move its deadline passed. The command ended it, and the session is `retained`. | `sproozi resume ID`. |
 | `session ID did not start at its destination: the cluster refused it, because it has a usage limit for CAPABILITY and this session has none or a larger one, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID"` | A `move`, or its `recover`, to a cluster whose executor or policy limits the capabilities named to less than the session may use. The move stopped the agent and kept its work, and the session is `retained`. The executor's limits are checked before the policy's, so a second move may name another capability. | `sproozi resume ID`. To move it, have the limit raised or removed in the cluster, then move the resumed session. |
 | `session ID did not start at its destination: the cluster refused it without saying why, so it …` | The same, for any other cause of [`denied`](cluster-executors.md#placement-outcomes). Where the session has no limit for a capability, the reply also names those: an older cluster executor doesn't say when a limit is the cause. | `sproozi resume ID`. Ask the cluster's administrator what it refuses. |
-| `session ID cannot start at its destination: the cluster refused it…, but the placement has not shown that nothing runs at the destination: WHAT; repeat the command …` | The cluster refused the move, but an earlier attempt whose reply was lost may have prepared the session there, and the cluster can't yet show that it is gone. Nothing was recorded. | `sproozi recover ID` once the cluster is reachable, or `sproozi cancel ID`, which discards the session. |
+| `session ID cannot start at its destination: the cluster refused it…, but the placement has not shown that nothing runs at the destination: WHAT; repeat the command …` | The cluster refused the move, but an earlier attempt whose reply was lost may have prepared the session there, and the cluster can't yet show that it is gone. Nothing was recorded. | `sproozi recover ID`, or `sproozi cancel ID`, which discards the session. If both fail, see [why the executor cannot show it](#cancelling-a-session-that-has-not-started). |
 | `home: ID runs HARNESS, and the cluster executor NAME runs OTHER; the session was not moved` | A `move` to an executor of another agent. The session keeps running. | `sproozi move ID --context NAME` for an executor of the session's agent. |
 | `session ID did not start at its destination: its allowance is spent, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID"` | A `move` whose stop used up the session's allowance of any capability. The move stopped the agent and kept its work, and the session is `retained`. | `sproozi resume ID`, which gives it a fresh allowance. |
 | `session: the execution's journal has no room for another visit; run "sproozi stop" and then "sproozi resume" for the session, which continues it in a new execution with its own journal` | A `move` of a session moved so many times that its execution's journal, at most 1 MiB, could not also keep the move and the stop or cancellation that may follow it: about 400 moves with one allowance, fewer with more allowances or with harness arguments. Nothing was recorded, and the session keeps running. | `sproozi stop ID`, then `sproozi resume ID`. |
 | `session: the execution's journal has no room for another visit; start it with fewer or shorter harness arguments` | A `run` or `resume` whose harness arguments are so large that the execution's journal could not keep its first visit and that visit's stop. Nothing was recorded. | The command again with fewer or shorter agent arguments. |
 | `session: journal exceeds bound` | A command on a session an earlier release moved to its journal's bound, whose stop, or the move that crossed the bound, could not be written. `stop` and `move` after such a move reply that the previous move requires recovery. | If `sproozi status ID` shows it `preparing`, `sproozi cancel ID` ends it, then `sproozi rm ID` removes it; it cannot be resumed. In another state no command of this release ends it. |
-| `session ID reached its deadline before it started, but the placement has not shown that nothing runs at the destination: WHAT; repeat the command once Docker or the cluster is reachable to end the start with the work kept, or run "sproozi cancel ID", which records the cancellation now and finishes it once the placement can show that nothing runs there` | `resume`, `recover`, `stop` or `move` of such a session while Docker or the cluster cannot show that no agent runs there. Nothing was recorded. | The same command once it is reachable, or `sproozi cancel ID`, then `sproozi recover ID` until it finishes. |
+| `session ID reached its deadline before it started, but the placement has not shown that nothing runs at the destination: WHAT; repeat the command once the placement can show that, to end the start with the work kept, or run "sproozi cancel ID", which records the cancellation now and finishes it once the placement can show that nothing runs there` | `resume`, `recover`, `stop` or `move` of such a session while Docker or the cluster cannot show that no agent runs there. Nothing was recorded. | Start Docker or restore the cluster if it is down. Then the same command, or `sproozi cancel ID` and `sproozi recover ID`. If it still fails for a cluster, see [why its executor cannot show it](#cancelling-a-session-that-has-not-started). |
 | `session ID is still stopping; run "sproozi stop ID" to keep waiting, or "sproozi cancel ID" to force-stop and discard it` | A `move` while a stop is unfinished. | `sproozi stop ID`, or `sproozi cancel ID`. |
 | `session: cancellation unfinished; run "sproozi recover ID" to finish the cancellation` | A `move` or `stop` while a cancellation hasn't yet proved the agent stopped and its usage settled. | `sproozi recover ID`. |
 | `session: the writer stopped, but its usage is not finalized yet; recover again once the placement can finalize it` | `recover` of a cancellation whose usage could not be settled yet. | `sproozi recover ID` again; the service log has the cause. |
-| `session: the placement has not yet proved the writer stopped; recover again once it is reachable` | `recover` of a cancellation that could not confirm the agent stopped. | Restore Docker or the cluster, then `sproozi recover ID`. |
+| `session: the placement has not yet proved the writer stopped; recover again once it can` | `recover` of a cancellation that could not confirm the agent stopped. | Restore Docker or the cluster if it is down, then `sproozi recover ID`. If it still fails for a session that never started at a cluster, see [why its executor cannot show it](#cancelling-a-session-that-has-not-started). |
 | `session ID was cancelled, so it cannot be stopped or resumed; remove it with "sproozi rm ID", and start new work with "sproozi run"` | `stop`, `resume`, `move` or `attach` of a cancelled session. Nothing can continue it. | `sproozi rm ID`. |
 | `session ID now records execution EXECUTION; run the cancellation again` | `cancel EXECUTION` of an execution its session had not recorded, while a `resume` recorded it. Nothing was cancelled. | `sproozi cancel EXECUTION` again, or `sproozi cancel ID`. |
 
@@ -853,7 +856,7 @@ its execution journal, plus two for a pull
 
 | Cluster phase | Meaning |
 | --- | --- |
-| `preparing` | The executor is capturing the task's input or preparing its first visit. A failed preparation keeps this phase with a problem; `recover ID --cluster` retries it. An interactive session still preparing when its deadline passes becomes `retained` with the problem `the deadline passed before it started`, keeping its last checkpoint; `resume ID --cluster` continues it. One whose sandbox can never start, such as an AgentRun that failed before its Pod, becomes `retained` at once, deadline or none, with the problem `it can never start: ` and the run's phase, `Ready` reason and message ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). A queued or quota-blocked run is not ended: a task stays `preparing` with no problem until its Pod runs or its deadline passes, and an interactive session's start gives up waiting after 2 minutes with the `unavailable` problem, which `recover ID --cluster` retries. |
+| `preparing` | The executor is capturing the task's input or preparing its first visit. A failed preparation keeps this phase with a problem; `recover ID --cluster` retries it. An interactive session still preparing when its deadline passes becomes `retained` with the problem `the deadline passed before it started`, keeping its last checkpoint; `resume ID --cluster` continues it. One whose sandbox can never start, such as an AgentRun that failed before its Pod, becomes `retained` at once, deadline or none, with the problem `it can never start: ` and the run's phase, `Ready` reason and message ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). A session whose sandbox can still come waits for as long as that takes, or until its deadline, and starts by itself; its problem is `it waits to start: ` and [why](#a-session-that-waits-to-start). |
 | `activating`, `active` | The sandbox is being admitted, or the session runs. A task stays `active`, with no problem, until its own turn completes. |
 | `stopping` | The session is stopping: a task's turn completed and the executor is stopping its sandbox and recording its answer, or an interactive session's stop waits for the agent, with a problem that says what for and what you can do. |
 | `unknown-stop` | The placement has not proved the sandbox stopped. The executor retries by itself, waiting one second and doubling up to a minute; `recover ID --cluster` retries now. |
@@ -865,9 +868,33 @@ its execution journal, plus two for a pull
 
 `cancel ID --cluster` of a `retained` session is refused: its result is kept.
 
+### A session that waits to start
+
+A session starts in a cluster once its sandbox runs, however long that takes
+([ADR 0105](../adr/0105-a-start-waits-for-its-sandbox.md)). `run`, `attach`,
+`resume`, `move` and `recover` print why it waits on standard error, once for each
+reason, and `status` shows it. For a session a `move` or `recover` on this machine
+starts, that is the `waiting` field.
+
+| It says | Meaning | Do this |
+| --- | --- | --- |
+| `the cluster has not created its sandbox yet`, or the AgentRun's own `Ready` message | The run waits for the controller, a concurrency cap or a quota. | Wait, or see the [AgentRun reasons](agentrun.md#ready-condition-reasons). |
+| `no node can run its sandbox: MESSAGE`, `its sandbox waits for a node` | The scheduler found no node, for the reason it gives. | Free or add room. |
+| `its node is starting the sandbox, which can include downloading its image` | The Pod has a node, which has reported no error. The first start on a node downloads the agent image, over 1 GB. | Wait. |
+| `its node could not download an image and tries again: MESSAGE` | The kubelet could not get the image. | Correct the image or the node's access to it, or `cancel`. |
+| `its node could not start a container: REASON: MESSAGE` | The kubelet reports another error. | Correct what it names, or `cancel`. |
+| `the last attempt to continue it failed; it is tried again` | The API server or the executor did not answer. After two minutes of this the start stops with an error. | Restore the connection, then `recover`. |
+
+While it waits, `cancel` ends it. `stop` and `rm` are refused and name `cancel`,
+because nothing runs yet. Interrupting a waiting command leaves the session
+starting. If this machine's service restarts while a `move` waits, run
+`sproozi recover ID` to continue it.
+
+### Cancelling a session that has not started
+
 Cancelling a session whose cluster sandbox has not started yet ends it
 `cancelled`: its run may be waiting under a concurrency cap, admitted with
-no Pod, or failed before its Pod. The executor cancels the visit's
+no Pod, or failed before its Pod, or its node may still download the image. The executor cancels the visit's
 registration and run and waits until the controller ends the run. A Pod that
 appears meanwhile is stopped and must be observed terminated first, as for
 any cancellation. One attempt waits at most 30 seconds, so a Pod that takes
@@ -880,11 +907,12 @@ from this machine shows only the executor's answer.
 | Problem of a session the executor owns contains | A session moved from this machine shows | Cause | Run |
 | --- | --- | --- | --- |
 | `the controller has not ended it, so its Pod may still be created` | `session profile: unavailable (HTTP 503)` | The run is cancelled, but the Sproozi controller has not reconciled it within the 30 seconds. | Check the controller is running, then `recover`. |
-| `writer fence remains unknown`, or `absent Pod has no retained writer fence` | `session profile: unavailable (HTTP 503)` | A Pod appeared and its agent container was not seen to stop within the 30 seconds, for example because its node is unreachable or the container never started. | Restore the node, then `recover`. |
+| `writer fence remains unknown` | `session profile: unavailable (HTTP 503)` | A Pod appeared and its agent container was not seen to stop within the 30 seconds: its node still downloads the image, which Kubernetes before 1.38 finishes before it ends a Pod, or the node is unreachable. | Wait for the download or restore the node, then `recover`. The Pod stays until then: do not remove its finalizer. |
+| `absent Pod has no retained writer fence` | `session profile: unavailable (HTTP 503)` | The Pod is gone and its node never reported the end of the agent, for example because someone removed the Pod's finalizer. | Nothing: the executor can never show that the agent stopped. The session stays `preparing`, or `unknown-stop` after `cancel`, and no owner command ends it. |
 | `the session registration … was deleted, so its Pod cannot be fenced`, or `AgentRun … now has UID …; an administrator replaced it`. For a start, the problem begins `it can never start: ` and says, after `the executor cannot show that nothing runs there: `, which of these it is and what clears it; the executor logs it once and stops driving the session. | `session profile: conflict (HTTP 409)` | An administrator deleted the visit's registration or replaced its run. The message names the Pod label to check. | A replaced run: an administrator confirms no Pod of the bound run remains and deletes the replacement AgentRun, then `recover` ends the start. A deleted registration: the executor can never show the end; the session stays `preparing`, or `unknown-stop` after `cancel`, and no owner command ends it. |
 | `… is active, not a preparation` (or `stopping`, `stopped`, `cancelled`) | `session profile: conflict (HTTP 409)` | The visit may already have run, so it is not cancelled as a preparation. A coordinator never asks this; it points to a defect. | Report it. |
 | `the retained record of visit … ` followed by what it contradicts, ending `cancel this session` or `stop or cancel this session` | `session profile: conflict (HTTP 409)` | The executor's own record of the visit contradicts itself or the visit's registration: a corrupt write, a hand edit or an older executor. Nothing starts from it again ([ADR 0066](../adr/0066-a-contradicted-retained-record-refuses-work-and-never-blocks-an-end.md)). | `cancel` (or `stop` an interactive session), then `rm`. If the visit had stopped and the executor lost the checkpoint its stop kept, neither works until the executor's storage is restored. |
-| `it can never start: AgentRun … failed before its sandbox started: REASON: MESSAGE` (or `was deleted`, `was cancelled`, `timed out`, or `the session registration … is cancelled`) | `session ID did not start at its destination: …, so it is stopped with its work kept` | The run ended, or lost its registration, before its Pod existed; the `Ready` reason says why ([AgentRun reasons](agentrun.md#ready-condition-reasons)). Retrying the same start cannot help ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). | Fix the cause, then `resume` (an interactive session) or submit the task again. |
+| `it can never start: AgentRun … failed before its sandbox started: REASON: MESSAGE` (or `was deleted`, `was cancelled`, `timed out`, or `the session registration … is cancelled`), or `sandbox Pod … was deleted before it started`, or `the agent in sandbox Pod … ended with exit code N before the session started` (or `the checkpoint helper`) | `session ID did not start at its destination: …, so it is stopped with its work kept` | The run ended, or lost its registration, before its Pod existed, for which the `Ready` reason says why ([AgentRun reasons](agentrun.md#ready-condition-reasons)); or its Pod went away or ended before the session started. Retrying the same start cannot help ([ADR 0067](../adr/0067-a-start-ends-when-its-run-has-ended.md)). | Fix the cause, then `resume` (an interactive session) or submit the task again. |
 | — | `session profile: unavailable (HTTP 409): the cluster executor answered "refused"` | This Sproozi is older than the executor and does not know the refusal. | Update Sproozi, then `recover ID`. |
 | — | `the cluster executor cannot abort a preparation that has not reported its Pod; it is older than this Sproozi` | The executor is from before this release. | Update the executor, then `recover ID`. |
 
@@ -896,6 +924,7 @@ With `--json`, `status` and the session commands print the session:
 | `executionId` | Current or last execution. A `resume` gets a new one. |
 | `allocationId` | Current or last visit to a placement. |
 | `incarnation` | The backend's identity for the exact container or Pod. |
+| `waiting` | Only while a `move` or `recover` on this machine waits for a sandbox at a cluster: [why](#a-session-that-waits-to-start). |
 | `threadId` | The harness conversation ID. It is not a command operand or a credential. |
 | `harness`, `phase`, `deadline` | Agent, lifecycle phase and the current execution's deadline, absent when it has none. |
 | `placement` | Where it runs or last ran: `local` for this machine, or a cluster's placement name. |

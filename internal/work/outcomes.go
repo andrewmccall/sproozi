@@ -1,10 +1,13 @@
 package work
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 )
 
@@ -27,6 +30,17 @@ func OutcomeCode(err error) profile.Code {
 	// Filesystem, transport and backend errors carry private details and do not
 	// establish a semantic rejection, absent execution or known usage.
 	return profile.CodeUnavailable
+}
+
+// UnknownOutcome reports a failure of an owner's step that says nothing of what
+// was asked, such as an API server or executor that did not answer.
+func UnknownOutcome(err error) bool {
+	if err == nil || OutcomeCode(err) != profile.CodeUnavailable {
+		return false
+	}
+	return !slices.ContainsFunc([]error{context.Canceled, session.ErrStartEnded, session.ErrStartRefused, session.ErrEndUnproven,
+		session.ErrRecordContradicted, session.ErrSessionCancelled, session.ErrCancellationUnfinished, session.ErrRecoveryRequired,
+		session.ErrStopPending}, func(answer error) bool { return errors.Is(err, answer) })
 }
 
 func outcomeStatus(code profile.Code) int {

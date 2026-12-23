@@ -205,6 +205,10 @@ type Observation struct {
 	Incarnation Incarnation
 	State       PlacementState
 	Stopped     *Stopped
+	// Waiting is why a preparing visit still waits for its sandbox, when
+	// repeating Prepare would only wait for it too. Without one, Prepare is
+	// what continues the visit.
+	Waiting string
 }
 
 // ErrUsageUnsealed reports that a placement proved the exact writer stopped but
@@ -410,6 +414,8 @@ func cancelled(r Record) error {
 type Placement interface {
 	// Prepare restores the input inertly: the checkpoint named by
 	// Launch.CheckpointDigest, or a captured Git workspace when it is empty.
+	// A sandbox that takes long to start is no failure: Prepare then returns
+	// StartPending, and is repeated.
 	Prepare(context.Context, Launch, []byte) (Incarnation, error)
 	Activate(context.Context, Launch, Incarnation) error
 	Stop(context.Context, Launch, Incarnation) (Stopped, error)

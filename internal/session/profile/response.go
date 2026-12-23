@@ -8,7 +8,8 @@ import (
 )
 
 func validateResponse(action string, input request, r response, max int64) error {
-	if r.Version != protocolVersion || r.Error != "" || r.Waiting != "" && action != actionDialog || r.Reason != "" || r.Executor != nil || r.Exited && action != actionExited {
+	if r.Version != protocolVersion || r.Error != "" || r.Waiting != "" && action != actionDialog || r.Reason != "" ||
+		len(r.Limited) > 0 || r.Executor != nil || r.Exited && action != actionExited {
 		return errors.New("profile: invalid success response")
 	}
 	switch action {
@@ -43,6 +44,9 @@ func validateObservation(input request, o *observation, data []byte, max int64) 
 	}
 	if input.Incarnation != nil && o.Incarnation != (session.Incarnation{}) && *input.Incarnation != o.Incarnation {
 		return errors.New("profile: observation incarnation mismatch")
+	}
+	if o.Waiting != "" && (o.State != session.PlacementPreparing || session.RefusalReason(o.Waiting) != o.Waiting) {
+		return errors.New("profile: invalid waiting observation")
 	}
 	switch o.State {
 	case session.PlacementAbsent:
