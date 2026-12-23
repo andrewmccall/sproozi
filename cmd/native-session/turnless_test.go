@@ -60,6 +60,66 @@ func TestTurnlessFirstVisitQuiescesWithoutConversation(t *testing.T) {
 	}
 }
 
+// While a first visit runs, before any stop, its supervisor says that it has
+// no conversation a move could take, for every managed harness. It gates and
+// settles nothing.
+func TestAnActiveFirstVisitSaysItHasNoConversation(t *testing.T) {
+	recordedHomes(t)
+	for _, kind := range harness.ManagedKinds() {
+		t.Run(string(kind), func(t *testing.T) {
+			visit := func(c config) response {
+				c.Harness, c.RolloutMaxBytes = kind, 1<<20
+				s := &server{native: startIdleNative(t), life: lifecycle{phase: phaseActive}, done: make(chan struct{}), config: c,
+					launchID: selected}
+				r := s.status()
+				if s.life.turnless || s.life.phase != phaseActive || r.State != harness.NativeActive {
+					t.Fatalf("asking changed the visit: %+v %+v", s.life, r)
+				}
+				return r
+			}
+			if r := visit(config{}); !r.Turnless || r.ThreadID != "" {
+				t.Fatalf("a visit before its first turn: %+v", r)
+			}
+			if visit(config{ThreadID: selected}).Turnless || visit(config{Task: recordedTask}).Turnless {
+				t.Fatal("a resumed visit or a task has no conversation")
+			}
+		})
+	}
+}
+
+// A running first turn is a conversation in the making, which a move waits for.
+func TestAnActiveFirstTurnIsNotTurnless(t *testing.T) {
+	t.Run("claude", func(t *testing.T) {
+		s, status := claudeVisit(t, "interrupted-then-completed")
+		status(claudeStatusBusy, time.Second)
+		s.claude.everCompleted = false
+		if r := s.status(); r.Turnless {
+			t.Fatalf("status: %+v", r)
+		}
+	})
+	t.Run("codex", func(t *testing.T) {
+		home, _, _ := recordedHomes(t)
+		if err := os.MkdirAll(filepath.Join(home, "sessions"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rollout := filepath.Join(home, "sessions", "rollout-1-"+selected+".jsonl")
+		if err := os.WriteFile(rollout, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := &server{native: startIdleNative(t), life: lifecycle{phase: phaseActive}, done: make(chan struct{}),
+			config: config{Harness: harness.NativeCodex, RolloutMaxBytes: 1 << 20}}
+		if r := s.status(); r.Turnless {
+			t.Fatalf("status: %+v", r)
+		}
+	})
+	t.Run("copilot", func(t *testing.T) {
+		s, _ := copilotVisit(t, copilotEndedJournal(t, "running-tool"), time.Second)
+		if r := s.status(); r.Turnless {
+			t.Fatalf("status: %+v", r)
+		}
+	})
+}
+
 func TestTurnlessNeedsAnInteractiveFirstVisit(t *testing.T) {
 	setTurnlessSettle(t, 0)
 	for name, c := range map[string]config{

@@ -59,7 +59,8 @@ type NativeReply struct {
 	// Turnless reports, once input is gated and has settled, that a first
 	// visit has no native conversation to keep: no turn ever started, or
 	// its only turn ended without completing. Quiesce then stops the
-	// harness without one.
+	// harness without one. An active status reply carries it for a first
+	// interactive visit a stop begun now would find so.
 	Turnless bool `json:"turnless,omitempty"`
 	// Waiting says, while a graceful stop waits for the native turn, what it
 	// waits for. A quiesce reply with it stopped waiting without stopping the
@@ -216,12 +217,24 @@ var ErrQuiesceUnacknowledged = errors.New("native quiesce reply unavailable")
 // end and a stop begun now would wait for. It is empty when there is nothing,
 // and for a supervisor that doesn't say.
 func NativeDialog(ctx context.Context, control NativeControl) (string, error) {
+	status, err := activeStatus(ctx, control)
+	return status.Waiting, err
+}
+
+// NativeTurnless asks the supervisor of a running visit whether it has no
+// native conversation a stop begun now would keep. It is false for a
+// supervisor that doesn't say.
+func NativeTurnless(ctx context.Context, control NativeControl) (bool, error) {
+	status, err := activeStatus(ctx, control)
+	return status.Turnless, err
+}
+
+func activeStatus(ctx context.Context, control NativeControl) (NativeReply, error) {
 	output, err := control(ctx, NativeStatus)
 	if err != nil {
-		return "", err
+		return NativeReply{}, err
 	}
-	status, err := decodeNativeReply(output, NativeStatus, NativeActive)
-	return status.Waiting, err
+	return decodeNativeReply(output, NativeStatus, NativeActive)
 }
 
 // QuiesceNative is the shared graceful handoff: gate new input, wait for the

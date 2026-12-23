@@ -93,11 +93,22 @@ func (s *Service) bindCatalogOperation(r *localSession, operation string, intent
 	return s.saveCatalog(*r)
 }
 
+// errNoConversation matches the refusal of a move before its stop began,
+// because the running agent has no conversation yet.
+var errNoConversation = errors.New("home: no conversation to move yet")
+
+type noConversationError string
+
+func (e noConversationError) Error() string { return string(e) }
+func (e noConversationError) Is(target error) bool {
+	return target == ErrRejected || target == errNoConversation
+}
+
 // unbindRefused forgets an operation whose stop was refused before it began:
 // it changed nothing, so it takes none of the session's room and its ID can be
 // used again.
 func (s *Service) unbindRefused(sessionID, operation string, refusal error) error {
-	if sessionID == "" || !errors.Is(refusal, harness.ErrNativeDialogOpen) {
+	if sessionID == "" || !errors.Is(refusal, harness.ErrNativeDialogOpen) && !errors.Is(refusal, errNoConversation) {
 		return refusal
 	}
 	r, err := s.readCatalog(sessionID)

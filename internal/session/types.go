@@ -445,6 +445,13 @@ type DialogObserver interface {
 	OpenDialog(context.Context, Launch, Incarnation) (string, error)
 }
 
+// TurnlessObserver is implemented by placements that can tell, before a stop
+// begins, that an active visit has no native conversation to keep: no turn
+// ever started in it, or none completed. A stop now would keep only its files.
+type TurnlessObserver interface {
+	Turnless(context.Context, Launch, Incarnation) (bool, error)
+}
+
 // Checkpoint identifies a committed private file within the coordinator directory.
 type Checkpoint struct {
 	Metadata checkpoint.Metadata `json:"metadata"`

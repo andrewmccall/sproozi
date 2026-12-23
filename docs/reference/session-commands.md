@@ -332,6 +332,16 @@ keep waiting, or cancel, which discards the session. Codex's and Copilot's menus
 don't hold a stop, and a draft you left unsent in any of them isn't sent or
 kept.
 
+`move --cluster` needs a conversation to take along. Before the agent has
+finished its first turn there is none, so `move` refuses, and the agent runs on
+as it was: finish a turn, then move. While that turn runs, `move` waits for it.
+If the agent can't say, as with a session an earlier release started, the move
+goes on, and ends with the session `retained` if its stop kept no conversation.
+Earlier releases left such a move unfinished, with
+`profile: invalid launch`: `sproozi recover ID` now ends it with the session
+`retained`, and `sproozi cancel ID` discards it. Neither needs the cluster,
+which was never asked to start the session.
+
 A stop keeps the workspace except the entries its checkpoint cannot hold,
 which it leaves out rather than failing: a symbolic link the agent made, a
 repository it cloned inside the workspace, and the others listed under [what
@@ -563,6 +573,9 @@ hint. `ID` is the session and `OP` an operation.
 | `session ID did not start at its destination: the cluster refused it without saying why, so it …` | The same, for any other cause of [`denied`](cluster-executors.md#placement-outcomes). Where the session has no limit for a capability, the reply also names those: an older cluster executor doesn't say when a limit is the cause. | `sproozi resume ID`. Ask the cluster's administrator what it refuses. |
 | `session ID cannot start at its destination: the cluster refused it…, but the placement has not shown that nothing runs at the destination: WHAT; repeat the command …` | The cluster refused the move, but an earlier attempt whose reply was lost may have prepared the session there, and the cluster can't yet show that it is gone. Nothing was recorded. | `sproozi recover ID`, or `sproozi cancel ID`, which discards the session. If both fail, see [why the executor cannot show it](#cancelling-a-session-that-has-not-started). |
 | `home: ID runs HARNESS, and the cluster executor NAME runs OTHER; the session was not moved` | A `move` to an executor of another agent. The session keeps running. | `sproozi move ID --context NAME` for an executor of the session's agent. |
+| `home: ID has no conversation to move yet, so it was not stopped and runs on here; finish a turn in it, then move it to NAME` | A `move --cluster` before the agent finished its first turn. The session keeps running. | `sproozi attach ID`, let the agent finish a turn, then move it. |
+| `home: ID has no saved conversation yet; finish a turn before moving it to NAME, or continue it at home` | A `move --cluster` of a session that stopped before its first turn finished. | `sproozi resume ID`, let the agent finish a turn, then move it. |
+| `session ID did not start at its destination: it has no saved conversation, which a move to a cluster needs, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID"` | A `move --cluster` whose stop kept no conversation, or the `recover` of one an earlier release left unfinished. The session is `retained` with its files, and nothing started in the cluster. | `sproozi resume ID`, let the agent finish a turn, then move it. |
 | `session ID did not start at its destination: its allowance is spent, so it is stopped with its work kept; continue it on this machine with "sproozi resume ID"` | A `move` whose stop used up the session's allowance of any capability. The move stopped the agent and kept its work, and the session is `retained`. | `sproozi resume ID`, which gives it a fresh allowance. |
 | `session: the execution's journal has no room for another visit; run "sproozi stop" and then "sproozi resume" for the session, which continues it in a new execution with its own journal` | A `move` of a session moved so many times that its execution's journal, at most 1 MiB, could not also keep the move and the stop or cancellation that may follow it: about 400 moves with one allowance, fewer with more allowances or with harness arguments. Nothing was recorded, and the session keeps running. | `sproozi stop ID`, then `sproozi resume ID`. |
 | `session: the execution's journal has no room for another visit; start it with fewer or shorter harness arguments` | A `run` or `resume` whose harness arguments are so large that the execution's journal could not keep its first visit and that visit's stop. Nothing was recorded. | The command again with fewer or shorter agent arguments. |

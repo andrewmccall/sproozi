@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/andrewmccall/sproozi/internal/harness"
+	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/work"
 )
@@ -105,6 +106,33 @@ func TestClientConnectsAgainBeforeItsTokenExpires(t *testing.T) {
 	info()
 	if opens != 2 {
 		t.Fatalf("connected %d times; want a new connection before the token expires", opens)
+	}
+}
+
+// A start with no conversation was never sent, so it is refused and ends
+// without the cluster, which may be gone by then.
+func TestAStartWithNoConversationNeedsNoCluster(t *testing.T) {
+	c, err := NewClient(recorded())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.open = func(context.Context, Executor) (*profile.Client, time.Time, error) {
+		t.Error("the cluster was contacted")
+		return nil, time.Time{}, errors.New("cluster unreachable")
+	}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for name, l := range map[string]session.Launch{
+		"neither":       {},
+		"no thread":     {CheckpointDigest: digest},
+		"no checkpoint": {ThreadID: "00000000-0000-4000-8000-000000000001"},
+	} {
+		var refused *session.StartRefused
+		if _, err = c.Inspect(t.Context(), l); !errors.As(err, &refused) {
+			t.Errorf("%s: inspect: %v", name, err)
+		}
+		if err = c.AbortPreparation(t.Context(), l); err != nil {
+			t.Errorf("%s: abort-preparation: %v", name, err)
+		}
 	}
 }
 

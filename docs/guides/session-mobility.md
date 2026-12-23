@@ -506,6 +506,10 @@ sproozi move ID --local
 sproozi attach ID
 ```
 
+Let the agent finish a turn before you move it to a cluster. Until then there is
+no conversation to take along, so `move --cluster` refuses and the session runs
+on here.
+
 A graceful move blocks new terminal input and waits for the current turn and
 supported tools to finish, within the original deadline if it has one. Source gateway access
 remains available during that wait. After the turn and tools finish, the

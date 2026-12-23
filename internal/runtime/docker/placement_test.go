@@ -1019,6 +1019,34 @@ func TestOpenDialogAsksOnlyAnActiveVisit(t *testing.T) {
 	asks("")
 }
 
+// A supervisor's report that the running visit has no conversation yet is
+// passed on, and none is asked of a visit that isn't active.
+func TestTurnlessAsksOnlyAnActiveVisit(t *testing.T) {
+	t.Parallel()
+	data := fixtureArtifact(t)
+	l := fixtureLaunch(t, data)
+	f := newFakeDocker()
+	f.capture = data
+	p := openFixture(t, testutil.PrivateDir(t), f, &fakeAuthority{engine: f})
+	inc, err := p.Prepare(t.Context(), l, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{false, true} {
+		f.turnless = true
+		if turnless, err := p.Turnless(t.Context(), l, inc); err != nil || turnless != want {
+			t.Fatalf("turnless: %v %v, want %v", turnless, err, want)
+		}
+		f.turnless = false
+		if err = p.Activate(t.Context(), l, inc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if turnless, err := p.Turnless(t.Context(), l, inc); err != nil || turnless {
+		t.Fatalf("a visit with a conversation: %v %v", turnless, err)
+	}
+}
+
 // A first visit whose supervisor reports it turnless stops promptly: usage is
 // sealed without a bound thread and only its files are captured. This fake's
 // files can't be, so the visit says that they are lost.

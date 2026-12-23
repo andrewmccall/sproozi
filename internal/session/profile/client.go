@@ -208,7 +208,12 @@ func (c *Client) Abort(ctx context.Context, l session.Launch, i session.Incarnat
 // placement cannot, gets what a coordinator did before the action existed:
 // an absent launch is fenced, one with an incarnation is aborted, and one
 // still preparing stays unproven. The error then says why.
+//
+// A launch NoConversation reports was never sent, so nothing needs a fence.
 func (c *Client) AbortPreparation(ctx context.Context, l session.Launch) error {
+	if NoConversation(l) != nil {
+		return nil
+	}
 	_, err := c.call(ctx, actionAbortPreparation, request{Launch: l})
 	if !preparationAbortUnsupported(err) {
 		return err
@@ -319,6 +324,9 @@ func decodedObservation(r response) session.Observation {
 }
 
 func (c *Client) call(ctx context.Context, action string, input request) (response, error) {
+	if err := NoConversation(input.Launch); err != nil {
+		return response{}, err
+	}
 	if err := validateLaunch(input.Launch); err != nil {
 		return response{}, err
 	}

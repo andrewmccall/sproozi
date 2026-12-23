@@ -53,7 +53,10 @@ type placementFixture struct {
 	lostPrepare bool
 	// turnless stops a visit from a workspace with no conversation.
 	turnless bool
-	exited   *session.Exit
+	// unstarted is what Turnless reports, or unstartedErr.
+	unstarted    bool
+	unstartedErr error
+	exited       *session.Exit
 	// ended, when set, changes what a stop found and kept.
 	ended func(*session.Stopped)
 	// aborting, if set, runs as Abort begins.
@@ -180,6 +183,10 @@ func (p *placementFixture) Inspect(_ context.Context, l session.Launch) (session
 
 func (p *placementFixture) OpenDialog(context.Context, session.Launch, session.Incarnation) (string, error) {
 	return p.dialog, nil
+}
+
+func (p *placementFixture) Turnless(context.Context, session.Launch, session.Incarnation) (bool, error) {
+	return p.unstarted, p.unstartedErr
 }
 
 // Stop reports the genuine native thread separately; the launch is unchanged.
