@@ -1,5 +1,64 @@
 # Changelog
 
+## [0.4.0](https://github.com/andrewmccall/sproozi/compare/v0.3.2...v0.4.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* If you deployed a cluster executor from your own manifest or a copy of the examples, set its Pod's `terminationGracePeriodSeconds` to 660. A stop can take 30 seconds longer, and with the earlier 620 a rollout can cut one off.
+* **cli:** the CLI's `--remote` flag is removed. Use `--cluster` instead in scripts and commands, for example `sproozi run --cluster`; `--remote` now fails as an unknown flag. Installed manifests need no change.
+* **cli:** the CLI's --remote flag is removed. Replace it with --cluster in scripts and commands, for example "sproozi run --cluster"; --remote now fails as an unknown flag.
+* some stored policies and runs are now refused. Before you upgrade, rewrite any AgentPolicy `arguments` schema that uses a keyword its dialect ignores or one with no value, as listed in docs/reference/configured-mcp.md; until then runs that request that capability are denied. Give every AgentPolicy that allows `github.pull_request` a repository, and every one that allows `network.egress` a profile. Apply the release's manifests again, because the controller now needs `get` on persistentvolumeclaims in sproozi-agents. Update the executor, checkpoint helper and agent image together.
+
+### Features
+
+* **cli:** rename --remote to --cluster ([32df491](https://github.com/andrewmccall/sproozi/commit/32df4917f359ab9385e28d42e56fa037db66b7cc))
+* **cli:** rename --remote to --cluster ([#183](https://github.com/andrewmccall/sproozi/issues/183)) ([41ebfa0](https://github.com/andrewmccall/sproozi/commit/41ebfa0701295918d93433c41195bb90793fb5df))
+* make every usage limit optional ([#197](https://github.com/andrewmccall/sproozi/issues/197)) ([62a5514](https://github.com/andrewmccall/sproozi/commit/62a5514cf4e950fcd04d6ed4e0b7d2dbfc14a8f3))
+
+
+### Bug Fixes
+
+* advise rm only for a session whose content is proven lost ([3a92674](https://github.com/andrewmccall/sproozi/commit/3a92674c1ed249fa6cc6ea3ed0eb419e6130d7bb))
+* ask whether a stop can save the work before ending the agent ([51db04a](https://github.com/andrewmccall/sproozi/commit/51db04ae1b13dfc312fe3b980ddffdeabfd6f8df))
+* **cli:** say that cancel discards the session wherever it is offered ([11f55fd](https://github.com/andrewmccall/sproozi/commit/11f55fd7f51925c49c60f4aba816e226612e88ff))
+* **config:** use Claude Sonnet 5.5 in the Claude examples and price list ([286b80f](https://github.com/andrewmccall/sproozi/commit/286b80f62101a53f85598f79cab4b40cf2e35c0c))
+* correct session stops and removal, image changes, policies and gateway limits ([#180](https://github.com/andrewmccall/sproozi/issues/180)) ([5c2153d](https://github.com/andrewmccall/sproozi/commit/5c2153d9da4a6f92eefc8daf5941bc2719f0fa94))
+* delete a visit's files once nothing can need them ([72986a6](https://github.com/andrewmccall/sproozi/commit/72986a69395f8534b93d8eb0699b9fc92a1fd6ac))
+* delete no kept work while a file that names it can't be used ([3ae7b47](https://github.com/andrewmccall/sproozi/commit/3ae7b47fd7fc98c48b854666699632189dcdfba8))
+* don't stop a session while a command still runs out of sight ([3c98bde](https://github.com/andrewmccall/sproozi/commit/3c98bde71affa21d7d660534394af7e1145ae006))
+* don't take Copilot's own prompts for the person's ([4b95a98](https://github.com/andrewmccall/sproozi/commit/4b95a985e491fb4e9e17b48b41c3a5b8d2258316))
+* finish Claude tasks on newer models, and use Sonnet 5.5 in the examples ([#185](https://github.com/andrewmccall/sproozi/issues/185)) ([99cd9dd](https://github.com/andrewmccall/sproozi/commit/99cd9dd903d3be6ee0f57d9119c30e2f4d0e3f03))
+* free the disk space that stopped sessions leave, and get past a damaged one ([#191](https://github.com/andrewmccall/sproozi/issues/191)) ([672d2fc](https://github.com/andrewmccall/sproozi/commit/672d2fcf36149ba91ce4ad3ac50d1a7c75da593e))
+* judge a damaged session again before rm deletes it ([c2f780e](https://github.com/andrewmccall/sproozi/commit/c2f780eeb7fc6672c3f7d0a757158033ffde2f8f))
+* keep a Codex conversation as it is after the person goes back in it ([f1005e4](https://github.com/andrewmccall/sproozi/commit/f1005e4ae8cee6d9e978e5649f4ea8443394e1c2))
+* keep a Codex conversation however often the person went back ([76ec2d5](https://github.com/andrewmccall/sproozi/commit/76ec2d5626c3f0da0ce5ceba4bc8a1f18cd6dfbc))
+* keep a session that a newer release wrote, and say what rm can't tell ([0a7f939](https://github.com/andrewmccall/sproozi/commit/0a7f9391afd16f58025a7600d492097d8910ae58))
+* keep the conversation the person prompted last, not the one written last ([38caa60](https://github.com/andrewmccall/sproozi/commit/38caa60b6b02f9d2fc776e7d55fd81b3698a13ee))
+* keep the work when a cluster refuses a move ([#199](https://github.com/andrewmccall/sproozi/issues/199)) ([549e353](https://github.com/andrewmccall/sproozi/commit/549e353b5814c3c84eb2b0628e9d8621386ccd22))
+* let a cluster session start however long its image takes ([#201](https://github.com/andrewmccall/sproozi/issues/201)) ([cb8215c](https://github.com/andrewmccall/sproozi/commit/cb8215ca485b31f90e1e7b9ee98dc3153e9cb370))
+* let no checkpoint limit keep a session in a cluster from stopping ([6fcd483](https://github.com/andrewmccall/sproozi/commit/6fcd483156619afd750d4853c3aca82876ef790d))
+* let no damaged session hold up another, and let rm remove it ([eb12d5c](https://github.com/andrewmccall/sproozi/commit/eb12d5c617c6ea7831c11015d7bf7036b649cfdc))
+* **mcp:** tell the upstream server when a call is cancelled as it is answered ([e349ca6](https://github.com/andrewmccall/sproozi/commit/e349ca6b09584d6d1ad7e4b487d3353aa9bae2a8))
+* **mcp:** tell the upstream server when a call is cancelled as it is answered ([#195](https://github.com/andrewmccall/sproozi/issues/195)) ([79717d4](https://github.com/andrewmccall/sproozi/commit/79717d405a6bbc21cdbe82013ee1205df33536d7))
+* never count a stopped wait as reaching its deadline ([1685e4f](https://github.com/andrewmccall/sproozi/commit/1685e4fcb87bb55f7c8b2dd99bc1801a7815057c))
+* record no stop that ended while asking about a dialog, and name cancel ([c8446cc](https://github.com/andrewmccall/sproozi/commit/c8446cc0b0c5203df3626e71f61f6ee81e833b5c))
+* recover a cut move whose sandbox died before it started ([#202](https://github.com/andrewmccall/sproozi/issues/202)) ([0ae6d36](https://github.com/andrewmccall/sproozi/commit/0ae6d36a4853aa1e2e4d3b5152405f45e1e652c2))
+* refuse a move before the first turn instead of stranding the session ([#203](https://github.com/andrewmccall/sproozi/issues/203)) ([7e0397e](https://github.com/andrewmccall/sproozi/commit/7e0397ebd69163197d1b374b359f87ba2bed9a96))
+* refuse a pull before it begins, and no stop for lack of room ([4e618b1](https://github.com/andrewmccall/sproozi/commit/4e618b154571dc0fc89d10ecc85d85e8f7c401dd))
+* refuse a stop that only the person could end ([#188](https://github.com/andrewmccall/sproozi/issues/188)) ([f21cc03](https://github.com/andrewmccall/sproozi/commit/f21cc036a08297c200e38bc698c1cb347be95f4d))
+* refuse a stop that only the person could end, and quit Codex from any screen ([ff5ea98](https://github.com/andrewmccall/sproozi/commit/ff5ea98e6a4a87e939635ba1be3552271b1f6a68))
+* save a cluster session's work at its deadline ([a3b2bec](https://github.com/andrewmccall/sproozi/commit/a3b2becd9d2e021e663d30e2550b20161a81bfb7))
+* save a session whose volume is full, and stop a service that can't list ([b2c7959](https://github.com/andrewmccall/sproozi/commit/b2c7959f4d35b69bf3c48e74265b2b70a7faf6c9))
+* save a session's work however its agent ends ([#190](https://github.com/andrewmccall/sproozi/issues/190)) ([f5bbc0e](https://github.com/andrewmccall/sproozi/commit/f5bbc0ecff66cf1f19dfc5a19bea2903d883917b))
+* say that a session rm already stopped can't be continued ([9fe39df](https://github.com/andrewmccall/sproozi/commit/9fe39df89efbf96eaddbf779ebd0809b301f7598))
+* **sessions:** finish a Claude Code task on newer models ([4c0794a](https://github.com/andrewmccall/sproozi/commit/4c0794a8c744ed3d4bd16fa9f4444e553e3320f4))
+* **sessions:** stop Claude Code after a turn that did not complete ([36a8f24](https://github.com/andrewmccall/sproozi/commit/36a8f247b76aab0d3fceba93e85c545f5a14c474))
+* **sessions:** stop Claude Code and Copilot after a failed or interrupted turn ([#182](https://github.com/andrewmccall/sproozi/issues/182)) ([dd3a112](https://github.com/andrewmccall/sproozi/commit/dd3a112a16686ecdf34198b493412844fb2960a5))
+* **sessions:** stop Copilot after a turn that did not complete ([3ac521c](https://github.com/andrewmccall/sproozi/commit/3ac521cc0b67b659b7626e865961cae8ced49b8e))
+* stop a session whatever command was typed in its agent ([180cb4c](https://github.com/andrewmccall/sproozi/commit/180cb4c70417fd197874292b1364c0ff7ecd9869))
+* stop a session whatever command was typed in its agent ([#186](https://github.com/andrewmccall/sproozi/issues/186)) ([bc42cde](https://github.com/andrewmccall/sproozi/commit/bc42cdec6f1b5f04b0003d222df0b4e78c81aba7))
+
 ## [0.3.2](https://github.com/andrewmccall/sproozi/compare/v0.3.1...v0.3.2) (2026-12-19)
 
 
