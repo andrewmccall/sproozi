@@ -152,17 +152,17 @@ func TestPinnedGitReceivePackProtocolFixture(t *testing.T) {
 		{"init", "--bare", "-q", remote},
 	}
 	for _, arguments := range commands {
-		if output, err := exec.Command("git", arguments...).CombinedOutput(); err != nil {
+		if output, err := testutil.Git(arguments...).CombinedOutput(); err != nil {
 			t.Fatalf("git %s: %v: %s", strings.Join(arguments, " "), err, output)
 		}
 	}
 
-	advertise := exec.Command("git", "receive-pack", "--stateless-rpc", "--advertise-refs", remote)
+	advertise := testutil.Git("receive-pack", "--stateless-rpc", "--advertise-refs", remote)
 	advertisement, err := advertise.Output()
 	if err != nil {
 		t.Fatalf("advertise empty receive-pack: %v", err)
 	}
-	send := exec.Command("git", "-C", work, "send-pack", "--stateless-rpc", remote,
+	send := testutil.Git("-C", work, "send-pack", "--stateless-rpc", remote,
 		"refs/heads/sproozi/run-abc-uid/fix-image:refs/heads/sproozi/run-abc-uid/fix-image")
 	send.Stdin = bytes.NewReader(advertisement)
 	var framed, stderr bytes.Buffer

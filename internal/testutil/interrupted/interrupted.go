@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -177,7 +176,7 @@ func repository(t *testing.T) (fstest.MapFS, error) {
 		}
 		for _, args := range [][]string{{"init", "--quiet", "--template=", "-b", "main"}, {"add", "."},
 			{"commit", "--quiet", "-m", "Fixture"}} {
-			c := exec.Command("git", args...)
+			c := testutil.Git(args...)
 			c.Dir = dir
 			c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 				"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@invalid", "GIT_COMMITTER_NAME=Fixture",

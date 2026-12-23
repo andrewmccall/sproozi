@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -809,7 +808,7 @@ func buildFixtureArtifactKind(t *testing.T, kind harness.NativeKind, note, threa
 	repo := testutil.PrivateDir(t)
 	git := func(args ...string) {
 		t.Helper()
-		c := exec.Command("git", args...)
+		c := testutil.Git(args...)
 		c.Dir = repo
 		c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@invalid", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@invalid"}
 		if out, err := c.CombinedOutput(); err != nil {

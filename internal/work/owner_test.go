@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -320,7 +319,7 @@ func buildTemplate() error {
 		}
 	}
 	for _, args := range [][]string{{"init", quietArg, "--template=", repo}, {"-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "commit", quietArg, "--allow-empty", "-m", "Fixture"}} {
-		cmd := exec.Command("git", args...)
+		cmd := testutil.Git(args...)
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		if out, e := cmd.CombinedOutput(); e != nil {
 			return fmt.Errorf("git fixture: %w %s", e, out)
