@@ -54,49 +54,72 @@ func TestObserveReadsTheFirstStatusOfAContainer(t *testing.T) {
 	}
 }
 
-// A kubelet that ends a Pod while it downloads the agent's image reports a
-// terminal phase and makes up a termination for the container it never
-// created. Nothing ran, which only the kubelet's own report of the Pod's end
-// shows: not a Pod still ending, nor one that the garbage collector marked for a
-// lost node, nor one with any trace of a container.
-func TestNeverStartedNeedsTheKubeletsEndAndNoTraceOfTheAgent(t *testing.T) {
+// Only the kubelet's own report of a finished Pod shows that an agent it never
+// created never will run: a terminal phase, and the termination it makes up, with
+// no runtime ID, for a container it could not find once it had ended the Pod. Any
+// other writer of the phase, such as the Pod garbage collector for a node that
+// may still run the agent, leaves the agent's status as it was. The shapes are
+// those of Kubernetes 1.32 to 1.38 (ADR 0105).
+func TestNeverStartedNeedsTheKubeletsOwnReportOfTheEnd(t *testing.T) {
 	t.Parallel()
-	pod := func(change func(*corev1.Pod, *corev1.ContainerStatus)) *corev1.Pod {
-		agent := corev1.ContainerStatus{Name: AgentContainer, State: corev1.ContainerState{
-			Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: containerStatusUnknown}}}
-		p := &corev1.Pod{Spec: corev1.PodSpec{NodeName: "node-a"}, Status: corev1.PodStatus{Phase: corev1.PodFailed}}
-		change(p, &agent)
-		p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, agent)
-		return p
-	}
+	creating := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}
+	madeUp := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: containerStatusUnknown,
+		Message: "The container could not be located when the pod was terminated"}}
+	// Each case starts from a Pod being deleted whose agent the kubelet last
+	// reported waiting.
 	for name, test := range map[string]struct {
-		change func(*corev1.Pod, *corev1.ContainerStatus)
+		change func(*corev1.PodStatus, *corev1.ContainerStatus)
 		want   bool
 	}{
-		"ended while the image downloads": {func(*corev1.Pod, *corev1.ContainerStatus) {}, true},
-		"ended before its init containers did": {func(_ *corev1.Pod, s *corev1.ContainerStatus) {
-			s.State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}
+		"kubelet: ended while the image downloaded": {func(p *corev1.PodStatus, s *corev1.ContainerStatus) {
+			p.Phase, s.State = corev1.PodFailed, madeUp
 		}, true},
-		"its helper ran": {func(p *corev1.Pod, _ *corev1.ContainerStatus) {
-			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: CaptureContainer, ContainerID: containerA}}
+		"kubelet: ended after its helper ran": {func(p *corev1.PodStatus, s *corev1.ContainerStatus) {
+			p.Phase, s.State = corev1.PodFailed, madeUp
+			p.ContainerStatuses = append(p.ContainerStatuses, corev1.ContainerStatus{Name: CaptureContainer, ContainerID: containerA,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ContainerID: containerA, FinishedAt: metav1.Now()}}})
 		}, true},
-		"still ending": {func(p *corev1.Pod, _ *corev1.ContainerStatus) { p.Status.Phase = corev1.PodPending }, false},
-		"started":      {func(_ *corev1.Pod, s *corev1.ContainerStatus) { s.ContainerID = containerA }, false},
-		"running": {func(_ *corev1.Pod, s *corev1.ContainerStatus) {
-			s.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+		"kubelet: ended, and the garbage collector came after": {func(p *corev1.PodStatus, s *corev1.ContainerStatus) {
+			p.Phase, s.State = corev1.PodFailed, madeUp
+			p.Conditions = []corev1.PodCondition{{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue, Reason: "DeletionByPodGC"}}
+		}, true},
+		"kubelet: still ending": {func(*corev1.PodStatus, *corev1.ContainerStatus) {}, false},
+		"kubelet: rejected the Pod": {func(p *corev1.PodStatus, s *corev1.ContainerStatus) {
+			*p, *s = corev1.PodStatus{Phase: corev1.PodFailed, Reason: "NodeAffinity", Message: "Pod was rejected: "}, corev1.ContainerStatus{}
 		}, false},
-		"ran and ended": {func(_ *corev1.Pod, s *corev1.ContainerStatus) { s.State.Terminated.ContainerID = containerA }, false},
-		"ran before": {func(_ *corev1.Pod, s *corev1.ContainerStatus) {
-			s.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{}
+		"kubelet: lost a container it created": {func(p *corev1.PodStatus, s *corev1.ContainerStatus) {
+			p.Phase, s.State, s.ContainerID = corev1.PodFailed, madeUp, containerA
 		}, false},
-		"node lost": {func(p *corev1.Pod, _ *corev1.ContainerStatus) {
-			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue, Reason: "DeletionByPodGC"}}
+		"kubelet: lost a container that ran": {func(p *corev1.PodStatus, s *corev1.ContainerStatus) {
+			p.Phase, s.State, s.LastTerminationState = corev1.PodFailed, madeUp, madeUp
 		}, false},
+		"garbage collector: terminating Pod on an out-of-service node, waiting agent": {func(p *corev1.PodStatus, _ *corev1.ContainerStatus) {
+			p.Phase = corev1.PodFailed
+		}, false},
+		"garbage collector: terminating Pod on an out-of-service node, no agent status": {func(p *corev1.PodStatus, s *corev1.ContainerStatus) {
+			p.Phase, *s = corev1.PodFailed, corev1.ContainerStatus{}
+		}, false},
+		"garbage collector: orphaned Pod": {func(p *corev1.PodStatus, _ *corev1.ContainerStatus) {
+			p.Phase = corev1.PodFailed
+			p.Conditions = []corev1.PodCondition{{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue, Reason: "DeletionByPodGC"}}
+		}, false},
+		"init container ended instead": {func(p *corev1.PodStatus, _ *corev1.ContainerStatus) {
+			p.Phase, p.InitContainerStatuses = corev1.PodFailed, []corev1.ContainerStatus{{Name: "init", State: madeUp}}
+		}, false},
+		"no terminal phase": {func(_ *corev1.PodStatus, s *corev1.ContainerStatus) { s.State = madeUp }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			o := Observe(pod(test.change))
-			if o.NeverStarted != test.want || o.NeverRan() != test.want || o.Agent.Ended() && test.want {
+			deleted := metav1.Now()
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &deleted}, Spec: corev1.PodSpec{NodeName: "node-a"},
+				Status: corev1.PodStatus{Phase: corev1.PodPending}}
+			agent := corev1.ContainerStatus{Name: AgentContainer, State: creating}
+			test.change(&pod.Status, &agent)
+			if agent.Name != "" {
+				pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, agent)
+			}
+			o := Observe(pod)
+			if o.NeverStarted != test.want || o.NeverRan() != test.want || o.Agent.Ended() {
 				t.Fatalf("observation %+v, never started should be %t", o, test.want)
 			}
 		})

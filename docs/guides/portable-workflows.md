@@ -257,7 +257,9 @@ Attached to the agent's terminal; Ctrl-] detaches
 A start that takes long says why, such as an image that downloads or a cluster
 with no room, and says so again when the reason changes. The session starts by
 itself once it can, whether or not you wait for it, and
-`sproozi cancel ID --cluster` ends it instead.
+`sproozi cancel ID --cluster` ends it instead. If the node still downloads the
+image, the cancellation may have to be finished with `sproozi recover ID --cluster`
+once it has.
 
 `Ctrl-]` detaches and leaves the agent running. Attach again from any machine
 with the same context:

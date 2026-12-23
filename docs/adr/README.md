@@ -171,8 +171,8 @@ ADR 0104 extends ADR 0067's end of a refused start to a cluster's denial of a
 move, and changes what ADR 0051 says an executor tells of one.
 
 ADR 0105 replaces the two minutes that ADR 0067 describes for an interactive
-session's Pod, and adds to ADR 0010's fence evidence a Pod that its kubelet ended
-before the agent's container existed.
+session's Pod, and adds to ADR 0010's fence evidence the kubelet's report that it
+ended a Pod and found no agent container.
 
 | Decision | Topic |
 | --- | --- |

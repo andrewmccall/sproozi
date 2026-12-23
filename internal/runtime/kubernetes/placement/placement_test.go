@@ -74,6 +74,14 @@ func fixtureTermination(containerID string, exitCode int32) corev1.ContainerStat
 	}}
 }
 
+// neverCreatedTermination is what the kubelet reports, once it has ended a Pod,
+// for a container of it that it never created.
+func neverCreatedTermination() corev1.ContainerState {
+	return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		ExitCode: 137, Reason: containerStatusUnknown, Message: unknownTerminationMessage,
+	}}
+}
+
 func TestWriterFenceRejectsSyntheticUnknownContainerTermination(t *testing.T) {
 	t.Parallel()
 	p, kube, _, l, data := setup(t)
@@ -257,7 +265,10 @@ func (c *admissionClient) Delete(ctx context.Context, obj client.Object, options
 		return err
 	}
 	for index := range current.Status.ContainerStatuses {
-		current.Status.ContainerStatuses[index].State = fixtureTermination(current.Status.ContainerStatuses[index].ContainerID, 137)
+		status := &current.Status.ContainerStatuses[index]
+		if status.State = fixtureTermination(status.ContainerID, 137); status.ContainerID == "" {
+			status.State = neverCreatedTermination()
+		}
 	}
 	current.Status.Phase = corev1.PodFailed
 	return c.Client.Status().Update(ctx, &current)

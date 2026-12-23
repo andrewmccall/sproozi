@@ -337,6 +337,38 @@ func TestCancelEndsAWaitingClusterSession(t *testing.T) {
 	}
 }
 
+// A kubelet that finishes a download before it ends the Pod, as those before
+// Kubernetes 1.38 do, leaves a cancellation unproven until then. The session says
+// so within its bound, and a recover ends it once the kubelet reported the end.
+func TestCancelDuringALongDownloadEndsOnceTheKubeletReportsIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		o, kube := slowOwner(t)
+		kube.reconcile = cancelReconcile(t, kube)
+		kube.deferTermination = true
+		id := submitSlow(t, o, "")
+		time.Sleep(time.Second)
+		pod := pullingPod(t, kube, theRun(t, kube))
+		time.Sleep(time.Minute)
+		began := time.Now()
+		if v, err := o.Cancel(t.Context(), id, uuid.NewString()); err == nil || time.Since(began) > 2*abortPreparationWait {
+			t.Fatalf("cancel during a download took %s: %s %v", time.Since(began), v.Phase, err)
+		}
+		if v := viewOf(t, o, id); v.Phase != work.Phase(session.PhaseUnknownStop) {
+			t.Fatalf("a cancellation the kubelet has not finished is %s: %s", v.Phase, v.Problem)
+		}
+		changePod(t, kube, pod, func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodFailed
+			for i := range p.Status.ContainerStatuses {
+				p.Status.ContainerStatuses[i].State = neverCreatedTermination()
+			}
+		})
+		if v, err := o.Recover(t.Context(), id); err != nil || v.Phase != work.Phase(session.PhaseCancelled) || v.Problem != "" {
+			t.Fatalf("recover once the kubelet ended the Pod: %s %q %v", v.Phase, v.Problem, err)
+		}
+	})
+}
+
 // An executor that restarts while a session waits carries the same start on.
 func TestARestartedExecutorCarriesAWaitingStartOn(t *testing.T) {
 	t.Parallel()

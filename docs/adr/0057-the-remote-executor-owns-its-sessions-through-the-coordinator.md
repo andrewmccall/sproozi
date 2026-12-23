@@ -682,8 +682,8 @@ proves:
    writer-fence finalizer is released. One new form of evidence: a Pod that
    is being deleted, has no node and never started a container is fenced,
    because the API server refuses to bind a Pod that is being deleted.
-   Corrected 2026-12-23: a Pod its kubelet ended before the agent's container
-   existed is fenced too
+   Corrected 2026-12-23: a Pod whose kubelet reported that it ended the Pod and
+   found no agent container is fenced too
    ([ADR 0105](0105-a-start-waits-for-its-sandbox.md#evidence-that-an-agent-never-ran)).
 
 Anything the executor cannot prove is an error, which the coordinator

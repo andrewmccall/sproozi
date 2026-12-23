@@ -68,7 +68,7 @@ What has to hold meanwhile:
    control characters again. No permission was added.
 7. **More starts are refused as ADR 0067 refuses one.** A start also ends when its
    Pod is being deleted, or when its agent or checkpoint helper ended before the
-   session started: neither is started again, and nothing else would end it. The
+   session started: the Pod's restart policy is `Never`, and nothing else would end it. The
    reason names the Pod and the exit code, never the container's own message.
 
 ### The protocol
@@ -93,21 +93,67 @@ exists whose end a runtime could report, and the kubelet makes up a
 seconds, stayed `unknown-stop`, and the writer-fence finalizer kept the Pod.
 So a session cancelled while its image downloaded could not end.
 
-The agent of a Pod is now also fenced when both of these hold:
+The agent of a Pod is now also fenced when the Pod's own kubelet reported that it
+ended the Pod and found no agent container. That report is:
 
-- The Pod's phase is `Failed` or `Succeeded`, and the Pod garbage collector did
-  not set it. The kubelet reports a terminal phase only once it has ended every
-  container of the Pod, and never leaves it. The garbage collector sets `Failed`
-  for a Pod whose node is gone, which may still run it; it marks the Pod with a
-  `DisruptionTarget` condition whose reason is `DeletionByPodGC`.
-- No status of the agent container shows a trace of one: no container ID, no
-  running state and no earlier termination. The kubelet reports the ID of each
-  container its runtime created.
+- the phase `Failed` or `Succeeded`, and
+- an agent status whose termination has the reason `ContainerStatusUnknown`, with
+  no container ID in the status or in the termination, and no earlier
+  termination.
 
-`ContainerStatusUnknown` alone still proves nothing. A container with an ID still
-needs the termination its runtime reported. The rule trusts the kubelet for the
-absence of a container, as the older rule trusts it for the end of one. A visit
-fenced this way was never activated, so its registration never authorized a call.
+An earlier termination is excluded because the kubelet records one, and drops the
+ID, for a container that it saw running and then lost.
+
+The kubelet writes that shape in one place, `TerminatePod`, for each container
+that has no termination yet. Its one caller is the last step of
+`SyncTerminatedPod`. By then the kubelet has stopped the Pod's containers, asked the
+runtime again and found none running, and it never starts another container for
+that Pod. So the shape follows the end of the Pod, whoever set the phase.
+
+A terminal phase alone proves nothing, because it can also come before, or without,
+that end:
+
+- The Pod garbage collector fails the Pods of a node that is gone, and Pods being
+  deleted from a node marked `node.kubernetes.io/out-of-service`. Such a node may
+  still run the agent, or have created it since its last report. Only the first
+  kind gets a `DisruptionTarget` condition, so a missing condition does not show who
+  set the phase. Neither changes a container's status.
+- A kubelet that rejects a Pod reports it `Failed` without any container status.
+  After a kubelet restart that can be a Pod whose containers it has yet to stop.
+
+These stay unproven, and the visit `unknown-stop`, until the kubelet writes its last
+report:
+
+- a `ContainerStatusUnknown` termination of a container with an ID. The kubelet can
+  write that one before it stops the container;
+- an agent with no status, or one still waiting, whatever the phase;
+- a Pod with init containers that had not all finished. The kubelet marks those and
+  leaves the agent waiting. A runtime with init containers is refused, so only
+  something else could add them;
+- a Pod whose node does not come back. An administrator has to settle that, as for
+  an agent that ran.
+
+A container with an ID still needs the termination its runtime reported. A visit
+fenced by the new evidence was never activated, so its registration never
+authorized a call.
+
+This was read in the source of Kubernetes v1.32.0 to v1.38.0, the releases that
+Sproozi supports today, and is the same in each: `TerminatePod` in
+`pkg/kubelet/status/status_manager.go`; `SyncTerminatingPod`, `SyncTerminatedPod` and
+`rejectPod` in `pkg/kubelet/kubelet.go`; `convertToAPIContainerStatuses` in
+`pkg/kubelet/kubelet_pods.go`; `pkg/kubelet/pod_workers.go`; and `gcOrphaned`,
+`gcTerminating` and `markFailedAndDeletePod` in
+`pkg/controller/podgc/gc_controller.go`. The node lifecycle and disruption
+controllers, taint eviction, the scheduler's preemption and the eviction API write no
+container status.
+
+The kubelet reports the end only after it stopped preparing the Pod. Before
+Kubernetes 1.38, its `SyncPod` finishes an image download that it began, although
+the Pod is being deleted. A `cancel` in the middle of a long download then stays
+unproven for as long as the download takes, and ends `unknown-stop` after 30
+seconds. `recover` finishes it once the kubelet reported the end. The agent may
+be created and stopped again in between; its registration is already cancelled, so
+the gateway refuses it. From 1.38 the kubelet abandons the download.
 
 ## Alternatives
 
@@ -126,9 +172,20 @@ fenced this way was never activated, so its registration never authorized a call
   one word in a message.
 - **End a start whose image cannot be pulled.** A wrong image name never
   recovers, but a registry outage or a missing pull secret does, and the kubelet
-  reports them alike. The reason is shown, and the person decides.
+  reports them all as `ImagePullBackOff` between its attempts. The reason is shown,
+  and the person decides.
 - **Fence on the deletion of a Pod with no container ID.** Quicker, but a kubelet
   can create the container between the reading and the deletion it has not seen.
+- **Fence on a terminal phase unless the garbage collector marked the Pod.** It
+  would also end a Pod whose last status has no agent, but the collector does not
+  mark every Pod it fails, and a rejected Pod may have run.
+- **Fence on the Pod's `Ready` condition**, whose reason is `PodFailed` in a kubelet's
+  report of a failed Pod. The kubelet leaves it out for a Pod deleted while its image
+  downloads, because `TerminatePod` changes the phase and not the conditions. One
+  that returns to a Pod the garbage collector failed writes it before it stops the
+  containers.
+- **Read `managedFields` for who set the phase.** A distribution such as k3s runs the
+  kubelet and the controllers under one name.
 
 ## Consequences
 
@@ -141,15 +198,18 @@ fenced this way was never activated, so its registration never authorized a call
   restarts, as for every interrupted move: `recover` does.
 - The reason cannot tell a download from the creation of a container until the
   kubelet reports an error.
-- The kubelet's behaviour that the new evidence rests on was read in Kubernetes
-  1.33's source (`TerminatePod` in `pkg/kubelet/status`, and `pkg/controller/podgc`).
+- A `cancel` during a long image download can need a `recover` afterwards on
+  Kubernetes before 1.38.
+- The new evidence rests on the kubelet's source, not on a documented API. A release
+  that changes the shape makes a cancellation unproven, which `status` shows. One that
+  wrote the shape before the Pod's end would make it wrong.
 
 ## Revisit conditions
 
-- The kubelet reports a terminal phase before the Pod's containers ended, or drops
-  the ID of a container it created.
-- Something else than the garbage collector sets a Pod's phase in place of its
-  kubelet.
+- Sproozi supports a new Kubernetes minor release: check `TerminatePod`, its callers
+  and the other writers of a container status again.
+- The kubelet writes a `ContainerStatusUnknown` termination without a container ID
+  before the Pod's containers ended, or something else writes one.
 - Pods get a status that tells an image download apart, so the reason could say so.
 - The local service learns to continue interrupted moves by itself; a waiting one
   should then continue too.

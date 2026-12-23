@@ -34,12 +34,13 @@ type Observation struct {
 	// refuses to bind a Pod that is being deleted to a node, so it never will
 	// run.
 	NeverScheduled bool
-	// NeverStarted reports a Pod that its kubelet ended before it created the
-	// agent container, such as while it downloaded the image: a terminal phase
-	// with no runtime ID for the agent. A kubelet reports that phase only once
-	// it has ended all the Pod's containers, and keeps the ID of each one it
-	// started. The Pod garbage collector also sets the phase, for a node that
-	// is gone and may still run it, so its mark proves nothing.
+	// NeverStarted reports a Pod that its kubelet ended without ever having
+	// seen an agent container, such as while it downloaded the image: a
+	// terminal phase, and the termination the kubelet makes up at that end for
+	// a container it can't find, with no runtime ID. The phase alone proves
+	// nothing, because others set it too (ADR 0105): the Pod garbage collector
+	// for a node that may still run the Pod, and a restarted kubelet for a Pod
+	// it rejects before it stopped it.
 	NeverStarted bool
 	// Agent and Capture are the two named containers.
 	Agent, Capture Container
@@ -79,30 +80,25 @@ func Observe(pod *corev1.Pod) Observation {
 		Agent: container(pod.Status.ContainerStatuses, AgentContainer), Capture: container(pod.Status.ContainerStatuses, CaptureContainer)}
 	o.NeverScheduled = pod.Spec.NodeName == "" && o.Deleting && !started(pod)
 	o.NeverStarted = (o.Phase == corev1.PodFailed || o.Phase == corev1.PodSucceeded) &&
-		neverCreated(pod.Status.ContainerStatuses, AgentContainer) && !garbageCollected(pod)
+		endedUncreated(pod.Status.ContainerStatuses, AgentContainer)
 	return o
 }
 
-// NeverRan reports a Pod whose agent never ran and never will.
+// NeverRan reports a Pod whose agent does not run and never will, and that
+// reports no trace of it ever running.
 func (o Observation) NeverRan() bool { return o.NeverScheduled || o.NeverStarted }
 
-// neverCreated reports that no status of the named container has a trace of a
-// container that a runtime created.
-func neverCreated(statuses []corev1.ContainerStatus, name string) bool {
+// endedUncreated reports the mark the kubelet's TerminatePod leaves on the
+// named container if no runtime ever reported it: a ContainerStatusUnknown
+// termination and no trace of an ID. The kubelet writes it as its last step,
+// after it stopped the Pod's containers and saw none running. With an ID, the
+// kubelet can also write that termination before it stops the container.
+func endedUncreated(statuses []corev1.ContainerStatus, name string) bool {
 	for _, s := range statuses {
-		if s.Name == name && (s.ContainerID != "" || s.State.Running != nil || s.LastTerminationState.Terminated != nil ||
-			s.State.Terminated != nil && s.State.Terminated.ContainerID != "") {
-			return false
-		}
-	}
-	return true
-}
-
-// garbageCollected reports a Pod whose phase the Pod garbage collector set.
-func garbageCollected(pod *corev1.Pod) bool {
-	for _, c := range pod.Status.Conditions {
-		if c.Type == corev1.DisruptionTarget && c.Reason == "DeletionByPodGC" {
-			return true
+		if s.Name == name {
+			t := s.State.Terminated
+			return t != nil && t.Reason == containerStatusUnknown && t.ContainerID == "" && s.ContainerID == "" &&
+				s.LastTerminationState.Terminated == nil
 		}
 	}
 	return false
