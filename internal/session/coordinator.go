@@ -625,6 +625,17 @@ func (c *Coordinator) activateDestination(ctx context.Context, r Record, index i
 			if err = p.Activate(ctx, *op.Launch, *op.Incarnation); err != nil {
 				return r, err
 			}
+		case PlacementPreparing:
+			// It was prepared, and can't be activated any more. Its Prepare
+			// says why (ADR 0105).
+			data, err := c.input(r, *op.Launch)
+			if err != nil {
+				return r, err
+			}
+			if _, err = p.Prepare(ctx, *op.Launch, data); err != nil {
+				return r, err
+			}
+			return r, fmt.Errorf("session: activation state remains %s", observation.State)
 		case PlacementActive: // The original activation succeeded but its response was lost.
 		case PlacementStopped:
 			// Nothing activates it again, as after an abort whose response
