@@ -85,6 +85,8 @@ type Service struct {
 	// exitChecks holds the sessions whose exit check runs, and exitProblems
 	// the reason each failing one last logged (sweepExits).
 	exitChecks, exitProblems sync.Map
+	// starts are the moves and recovers that wait for a sandbox.
+	starts session.WaitingStarts
 	// lateStops are the unfinished stops settleExit repeats.
 	lateStops session.LateStops
 	// described is what checkpointInfo read of each retained checkpoint, by
@@ -130,6 +132,8 @@ type Status struct {
 	// Exit describes a harness that exited on its own and stopped the session.
 	Exit    *session.Exit   `json:"exit,omitempty"`
 	Session *session.Record `json:"session,omitempty"`
+	// Waiting is why a session that starts at a cluster waits for its sandbox.
+	Waiting string `json:"waiting,omitempty"`
 	// Problem says why a session can't be used, and Next is what gets out of it,
 	// if that is known.
 	Problem string `json:"problem,omitempty"`
