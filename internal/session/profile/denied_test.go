@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -168,7 +169,12 @@ func TestADenialNamesLimitsOnlyToAClientThatKnowsTheField(t *testing.T) {
 			t.Fatal(err)
 		}
 		status, got := postAs(t, c, actionPrepare, known, body)
-		if status != http.StatusForbidden || strings.TrimSpace(got) != want {
+		// Leaving a field out may reorder the others.
+		var fields, wanted map[string]any
+		if json.Unmarshal([]byte(got), &fields) != nil || json.Unmarshal([]byte(want), &wanted) != nil {
+			t.Fatalf("not JSON: %s", got)
+		}
+		if status != http.StatusForbidden || !reflect.DeepEqual(fields, wanted) {
 			t.Errorf("a client that knows %q got %d %s, want %s", known, status, got, want)
 		}
 	}
