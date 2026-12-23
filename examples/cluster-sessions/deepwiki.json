@@ -1,0 +1,22 @@
+{
+  "spec": {
+    "allowedCapabilities": ["model.inference", "mcp.deepwiki"],
+    "mcpServers": {
+      "deepwiki": {
+        "tools": {
+          "ask_wiki_question": {
+            "arguments": {
+              "type": "object",
+              "required": ["repoName", "question"],
+              "additionalProperties": false,
+              "properties": {
+                "repoName": {"const": "modelcontextprotocol/go-sdk"},
+                "question": {"type": "string", "maxLength": 1000}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

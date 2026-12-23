@@ -11,6 +11,7 @@ terms.
 | I want to… | Guide | Needs |
 | --- | --- | --- |
 | Run Codex, Claude Code or Copilot locally in Docker | [Local sessions](guides/local-sessions.md) | The CLI and Docker |
+| Keep my agent working in a cluster with my laptop closed, add an MCP server and move a session | [Get started on a cluster](guides/cluster-getting-started.md) | The CLI, Docker and Kind (or a cluster), and an OpenAI API key |
 | Understand how an agent gets its provider credential | [How credentials reach an agent](explanations/credentials.md) | Nothing |
 | Install a release on Kubernetes, including Kind | [Install on Kubernetes](guides/install-kubernetes.md) | kubectl and a cluster |
 | Install the command-line tool | [Install the CLI](guides/install.md) | Homebrew or a download |
