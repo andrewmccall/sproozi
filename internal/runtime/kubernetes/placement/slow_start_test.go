@@ -26,13 +26,13 @@ const slowRepository = "fixture"
 // cmd/session-profile composes them, whose runs wait for a Pod.
 func slowOwner(t *testing.T) (*work.Owner, *admissionClient) {
 	t.Helper()
-	open, kube := slowExecutor(t)
+	open, kube, _ := slowExecutor(t)
 	return open(), kube
 }
 
 // slowExecutor is slowOwner's executor, which opens its owner, again after a
 // restart.
-func slowExecutor(t *testing.T) (func() *work.Owner, *admissionClient) {
+func slowExecutor(t *testing.T) (func() *work.Owner, *admissionClient, *Placement) {
 	t.Helper()
 	p, kube, e, _, _ := setup(t)
 	kube.queued = true
@@ -63,7 +63,7 @@ func slowExecutor(t *testing.T) (func() *work.Owner, *admissionClient) {
 		}
 		t.Cleanup(func() { _ = o.Close() })
 		return o
-	}, kube
+	}, kube, p
 }
 
 // submitSlow submits an interactive session, or a task when it names one.
@@ -368,40 +368,54 @@ func TestCancelEndsAWaitingClusterSession(t *testing.T) {
 // A kubelet that finishes a download before it ends the Pod, as those before
 // Kubernetes 1.38 do, leaves a cancellation unproven until then. The session says
 // so within its bound, and a recover ends it once the kubelet reported the end.
+//
+// It runs in real time: the cancellation holds the session's lock while it waits
+// for the kubelet, and the driver can wait for that lock, which stops a synctest
+// bubble's clock for good.
 func TestCancelDuringALongDownloadEndsOnceTheKubeletReportsIt(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		o, kube := slowOwner(t)
-		kube.reconcile = cancelReconcile(t, kube)
-		kube.deferTermination = true
-		id := submitSlow(t, o, "")
-		time.Sleep(time.Second)
-		pod := pullingPod(t, kube, theRun(t, kube))
-		time.Sleep(time.Minute)
-		began := time.Now()
-		if v, err := o.Cancel(t.Context(), id, uuid.NewString()); err == nil || time.Since(began) > 2*abortPreparationWait {
-			t.Fatalf("cancel during a download took %s: %s %v", time.Since(began), v.Phase, err)
+	open, kube, p := slowExecutor(t)
+	kube.reconcile, kube.deferTermination = cancelReconcile(t, kube), true
+	p.startRound, p.abortWait = 200*time.Millisecond, 300*time.Millisecond
+	o := open()
+	id := submitSlow(t, o, "")
+	waits := func(want string) {
+		t.Helper()
+		if !testutil.Eventually(30*time.Second, func() bool { return viewOf(t, o, id).Problem == "it waits to start: "+want }) {
+			t.Fatalf("a waiting session says %q, want %q", viewOf(t, o, id).Problem, want)
 		}
-		if v := viewOf(t, o, id); v.Phase != work.Phase(session.PhaseUnknownStop) {
-			t.Fatalf("a cancellation the kubelet has not finished is %s: %s", v.Phase, v.Problem)
-		}
-		changePod(t, kube, pod, func(p *corev1.Pod) {
-			p.Status.Phase = corev1.PodFailed
-			for i := range p.Status.ContainerStatuses {
-				p.Status.ContainerStatuses[i].State = neverCreatedTermination()
-			}
-		})
-		if v, err := o.Recover(t.Context(), id); err != nil || v.Phase != work.Phase(session.PhaseCancelled) || v.Problem != "" {
-			t.Fatalf("recover once the kubelet ended the Pod: %s %q %v", v.Phase, v.Problem, err)
+	}
+	waits("the cluster has not created its sandbox yet")
+	pod := pullingPod(t, kube, theRun(t, kube))
+	waits("its node is starting the sandbox, which can include downloading its image")
+	began := time.Now()
+	if v, err := o.Cancel(t.Context(), id, uuid.NewString()); err == nil || time.Since(began) > abortPreparationWait {
+		t.Fatalf("cancel during a download took %s: %s %v", time.Since(began), v.Phase, err)
+	}
+	if v := viewOf(t, o, id); v.Phase != work.Phase(session.PhaseUnknownStop) {
+		t.Fatalf("a cancellation the kubelet has not finished is %s: %s", v.Phase, v.Problem)
+	}
+	changePod(t, kube, pod, func(p *corev1.Pod) {
+		p.Status.Phase = corev1.PodFailed
+		for i := range p.Status.ContainerStatuses {
+			p.Status.ContainerStatuses[i].State = neverCreatedTermination()
 		}
 	})
+	var v work.View
+	var err error
+	if !testutil.Eventually(30*time.Second, func() bool {
+		v, err = o.Recover(t.Context(), id)
+		return err == nil && v.Phase == work.Phase(session.PhaseCancelled) && v.Problem == ""
+	}) {
+		t.Fatalf("recover once the kubelet ended the Pod: %s %q %v", v.Phase, v.Problem, err)
+	}
 }
 
 // An executor that restarts while a session waits carries the same start on.
 func TestARestartedExecutorCarriesAWaitingStartOn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		open, kube := slowExecutor(t)
+		open, kube, _ := slowExecutor(t)
 		o := open()
 		id := submitSlow(t, o, "")
 		time.Sleep(5 * time.Second)
