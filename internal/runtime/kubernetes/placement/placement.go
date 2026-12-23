@@ -326,7 +326,8 @@ func (p *Placement) checkLaunch(ctx context.Context, l session.Launch, initial b
 // ceilings is what each capability of l may use, for its registration. It
 // refuses an exhausted allowance and one larger than the executor or the
 // policy allows, which an allowance with no limit is under any limit, and
-// then names the capabilities they limit (ADR 0104); it never lowers one. A ceiling of zero is therefore always no limit (ADR 0051).
+// then names the capabilities they limit (ADR 0104); it never lowers one. A
+// ceiling of zero is therefore always no limit (ADR 0051).
 func (p *Placement) ceilings(l session.Launch, policy api.AgentPolicySpec) (map[api.CapabilityKind]api.EndpointBudget, error) {
 	executor := func(name string) (session.Allowance, bool) {
 		limit, granted := p.config.Allowances[name]
