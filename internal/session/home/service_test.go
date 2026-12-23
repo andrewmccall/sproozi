@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -413,7 +412,7 @@ func createWorkspace(t *testing.T, repo string) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"init", "--quiet", "--template=", "-b", "main"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "commit", "--quiet", "--allow-empty", "-m", "Fixture"}} {
-		cmd := exec.Command("git", args...)
+		cmd := testutil.Git(args...)
 		cmd.Dir = repo
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		if output, err := cmd.CombinedOutput(); err != nil {

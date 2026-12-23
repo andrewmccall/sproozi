@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -39,7 +38,7 @@ func stoppedCodex(t *testing.T, thread, rows string) (home, repository string) {
 				t.Fatal(err)
 			}
 		}
-		cmd := exec.Command("git", args...)
+		cmd := testutil.Git(args...)
 		cmd.Dir = repository
 		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@invalid",
 			"GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@invalid")
