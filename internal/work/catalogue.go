@@ -472,6 +472,10 @@ func (o *Owner) view(r record, rec *session.Record) View {
 		Placement: r.First.Placement, Harness: r.First.Harness, Phase: derivePhase(r, rec),
 		Deadline: r.First.Deadline, Login: r.First.Login, Result: r.Result, ResultTruncated: r.ResultTruncated,
 		Problem: r.Problem, CheckpointInfo: r.CheckpointInfo, WorkspaceFrom: r.Intent.WorkspaceFrom}
+	if strings.HasPrefix(v.Problem, problemWaiting) && !session.Phase(v.Phase).Starting() {
+		// It waits no more, whether it started, ended or is being cancelled.
+		v.Problem = ""
+	}
 	// A changed binding explains an unsettled session first: nothing else
 	// moves it on. A settled one keeps what its own stop recorded.
 	if problem := o.bindingProblem(r, v.Phase, rec != nil); problem != "" && (v.Problem == "" || !v.Phase.Settled()) {

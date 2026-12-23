@@ -44,6 +44,9 @@ func validateObservation(input request, o *observation, data []byte, max int64) 
 	if input.Incarnation != nil && o.Incarnation != (session.Incarnation{}) && *input.Incarnation != o.Incarnation {
 		return errors.New("profile: observation incarnation mismatch")
 	}
+	if o.Waiting != "" && (o.State != session.PlacementPreparing || session.RefusalReason(o.Waiting) != o.Waiting) {
+		return errors.New("profile: invalid waiting observation")
+	}
 	switch o.State {
 	case session.PlacementAbsent:
 		if o.Incarnation != (session.Incarnation{}) || o.Stopped != nil || len(data) > 0 {

@@ -48,7 +48,11 @@ func waitingTask(t *testing.T) (*Placement, *admissionClient, *protocolExecutor,
 // setRun changes the launch's run status as the controller would.
 func setRun(t *testing.T, kube *admissionClient, l session.Launch, phase api.AgentRunPhase, reason, message string) {
 	t.Helper()
-	run := agentRun(t, kube, l)
+	setRunStatus(t, kube, agentRun(t, kube, l), phase, reason, message)
+}
+
+func setRunStatus(t *testing.T, kube *admissionClient, run *api.AgentRun, phase api.AgentRunPhase, reason, message string) {
+	t.Helper()
 	run.Status.Phase = phase
 	if reason != "" {
 		apimeta.SetStatusCondition(&run.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse,

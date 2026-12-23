@@ -64,7 +64,13 @@ type handler struct {
 	// end, each for at most stopBound.
 	stops     *Stops
 	stopBound time.Duration
+	// podWait is how long prepare goes on for a client that does not repeat it
+	// (interactivePodWait).
+	podWait time.Duration
 }
+
+// preparePause is the pause between the rounds prepare makes for such a client.
+const preparePause = time.Second
 
 // ErrUnauthenticated means a bearer token identifies no caller at all.
 var ErrUnauthenticated = errors.New("profile: unauthenticated")
@@ -123,7 +129,8 @@ func NewHandler(config Config) (http.Handler, error) {
 	if stops == nil {
 		stops = &Stops{}
 	}
-	return &handler{config: config, home: home, maxBody: maxBody, stops: stops, stopBound: StopBound}, nil
+	return &handler{config: config, home: home, maxBody: maxBody, stops: stops, stopBound: StopBound,
+		podWait: interactivePodWait}, nil
 }
 
 // validToken trims a bearer token and checks the length and characters every
@@ -323,7 +330,7 @@ func (h *handler) perform(r *http.Request, action string, input request) (respon
 				return output, err
 			}
 		}
-		i, err := p.Prepare(r.Context(), input.Launch, input.Checkpoint)
+		i, err := h.prepare(r, input)
 		if err != nil {
 			return output, err
 		}
@@ -400,7 +407,8 @@ func (h *handler) perform(r *http.Request, action string, input request) (respon
 		if err != nil {
 			return output, err
 		}
-		output.Observation = &observation{Launch: o.Launch, Incarnation: o.Incarnation, State: o.State, Stopped: o.Stopped}
+		output.Observation = &observation{Launch: o.Launch, Incarnation: o.Incarnation, State: o.State, Stopped: o.Stopped,
+			Waiting: session.RefusalReason(o.Waiting)}
 		if o.Stopped != nil {
 			output.Checkpoint = o.Stopped.Checkpoint
 		}
@@ -416,6 +424,28 @@ func (h *handler) abort(ctx context.Context, input request) (session.Observation
 	return h.config.Backend.Abort(ctx, input.Launch, *input.Incarnation)
 }
 
+// prepare prepares the launch in one round, which can end with
+// session.StartPending. A client from before that answer repeats nothing by
+// itself, so its request goes on for as long as an executor of its time waited,
+// and then fails as it did.
+func (h *handler) prepare(r *http.Request, input request) (session.Incarnation, error) {
+	until := time.Now().Add(h.podWait)
+	for {
+		i, err := h.config.Backend.Prepare(r.Context(), input.Launch, input.Checkpoint)
+		if !errors.Is(err, session.ErrStartPending) || slices.Contains(knownFields(r), observationWaiting) {
+			return i, err
+		}
+		if !time.Now().Before(until) {
+			return i, errors.New("profile: the visit's sandbox did not start in time")
+		}
+		select {
+		case <-r.Context().Done():
+			return i, r.Context().Err()
+		case <-time.After(preparePause):
+		}
+	}
+}
+
 // fail answers r's action, which failed with err, with its outcome.
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, action string, err error) {
 	if errors.Is(err, harness.ErrNativeTurnPending) {
@@ -426,6 +456,12 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, action string, er
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(response{Version: protocolVersion, Error: CodeTurnPending, Waiting: harness.NativeWaiting(waiting)})
+		return
+	}
+	if pending, ok := errors.AsType[*session.StartPending](err); ok && action == actionPrepare {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(response{Version: protocolVersion, Error: CodeStartPending,
+			Waiting: session.RefusalReason(pending.Reason)})
 		return
 	}
 	var refused *session.StartRefused

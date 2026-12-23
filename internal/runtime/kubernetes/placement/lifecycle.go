@@ -246,14 +246,20 @@ func (p *Placement) activePod(ctx context.Context, r registry.Record) (*corev1.P
 	}
 	return p.pod(ctx, r)
 }
+
+// startRound is how long one Prepare waits for its Pod to run. A start that
+// takes longer is still pending, and its owner repeats it: one Prepare holds the
+// launch's lock and a request, so its length is not the start's (ADR 0105).
+const startRound = 10 * time.Second
+
+// waitPod waits for r's Pod to run, for one round of the start, or for its
+// agent to end. Both end at the execution's deadline, if it has one.
 func (p *Placement) waitPod(ctx context.Context, r registry.Record, wantRunning bool) (*corev1.Pod, error) {
-	// An interactive visit must be running within two minutes; otherwise the
-	// wait lasts until the execution deadline, or the caller, when there is none.
 	until := deadline.At(r.OriginalDeadline)
-	if wantRunning && r.Task == "" {
-		until = deadline.At(until.Bound(time.Now(), 2*time.Minute))
-	}
-	if !wantRunning {
+	var round <-chan time.Time
+	if wantRunning {
+		round = time.After(p.startRound)
+	} else {
 		// A stop waits for a container whose supervisor has already ended
 		// its harness, so it ends within seconds, deadline or not.
 		until = deadline.At(until.Bound(time.Now(), podStopWait))
@@ -262,6 +268,7 @@ func (p *Placement) waitPod(ctx context.Context, r registry.Record, wantRunning 
 	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	waiting := "the cluster does not say how its sandbox is"
 	for poll := 0; ; poll++ {
 		run, runErr := p.readRun(ctx, r)
 		var pod *corev1.Pod
@@ -273,11 +280,10 @@ func (p *Placement) waitPod(ctx context.Context, r registry.Record, wantRunning 
 			pod, err = p.exactPod(ctx, r)
 		}
 		if err == nil {
-			seen := sandboxpod.Observe(pod)
-			if wantRunning && seen.Agent.Running && seen.Capture.Running && !seen.Deleting {
+			if wantRunning && podStarted(pod) {
 				return pod, nil
 			}
-			if !wantRunning && seen.Agent.Ended() {
+			if !wantRunning && sandboxpod.Observe(pod).Agent.Ended() {
 				return pod, nil
 			}
 		}
@@ -285,25 +291,50 @@ func (p *Placement) waitPod(ctx context.Context, r registry.Record, wantRunning 
 			return nil, err
 		}
 		if wantRunning {
-			// A start whose run can no longer get a Pod would otherwise wait
-			// for the deadline, or for ever without one (ADR 0067). The run
-			// read above serves; the registration, which only an
-			// administrator or a lost local record changes meanwhile, is read
-			// once a second.
-			refused := runRefusal(r, run, runErr)
+			// A start that can no longer get a running Pod would otherwise be
+			// repeated until the deadline, or for ever without one (ADR 0067).
+			// The run and Pod read above serve; the registration, which only
+			// an administrator or a lost local record changes meanwhile, is
+			// read once a second.
+			refused := startRefusal(r, run, runErr, pod)
 			if refused == nil && poll%registrationPolls == 0 {
 				refused = p.registrationRefusal(ctx, r)
 			}
 			if refused != nil {
 				return nil, refused
 			}
+			if runErr == nil {
+				waiting = startWaits(run, pod)
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-round:
+			return nil, &session.StartPending{Reason: waiting}
 		case <-ticker.C:
 		}
 	}
+}
+
+// podStarted reports that a visit can be prepared in pod: its agent and its
+// checkpoint helper run.
+func podStarted(pod *corev1.Pod) bool {
+	seen := sandboxpod.Observe(pod)
+	return seen.Agent.Running && seen.Capture.Running && !seen.Deleting
+}
+
+// startWaits says why a start that is not refused waits for run's Pod, which is
+// pod if it exists.
+func startWaits(run *api.AgentRun, pod *corev1.Pod) string {
+	reason := "the cluster has not created its sandbox yet"
+	if pod != nil {
+		reason = sandboxpod.Waiting(pod)
+	} else if ready := apimeta.FindStatusCondition(run.Status.Conditions, readyCondition); ready != nil &&
+		ready.Status != metav1.ConditionTrue && ready.Message != "" {
+		reason = ready.Message
+	}
+	return session.RefusalReason(reason)
 }
 
 // registrationPolls is how many of waitPod's 100-millisecond polls pass
@@ -324,6 +355,28 @@ func (p *Placement) startRefused(ctx context.Context, r registry.Record) error {
 		return refused
 	}
 	return p.registrationRefusal(ctx, r)
+}
+
+// startRefusal is runRefusal, or the refusal of a start whose Pod, if it was
+// read, can no longer run it: the Pod is being deleted, or its agent or its
+// checkpoint helper ended, and neither is ever started again. A run whose agent
+// alone ended goes on while the helper runs, so nothing else ends such a start.
+func startRefusal(r registry.Record, run *api.AgentRun, err error, pod *corev1.Pod) error {
+	if refused := runRefusal(r, run, err); refused != nil || pod == nil {
+		return refused
+	}
+	seen := sandboxpod.Observe(pod)
+	switch {
+	case seen.Deleting:
+		return refuse("sandbox Pod %s was deleted before it started", pod.Name)
+	case seen.Agent.Terminated != nil:
+		return refuse("the agent in sandbox Pod %s ended with exit code %d before the session started",
+			pod.Name, seen.Agent.Terminated.ExitCode)
+	case seen.Capture.Terminated != nil:
+		return refuse("the checkpoint helper in sandbox Pod %s ended with exit code %d before the session started",
+			pod.Name, seen.Capture.Terminated.ExitCode)
+	}
+	return nil
 }
 
 // runRefusal is the refusal of a start whose bound run, read as run or
@@ -478,6 +531,22 @@ func (p *Placement) Activate(ctx context.Context, l session.Launch, i session.In
 	_, err = harness.DecodeNativeReply(output, harness.NativeActivate, harness.NativeActive, local.Launch.ThreadID)
 	return err
 }
+
+// startingPod reads the Pod of a bound start and, while a Prepare of it would only
+// wait, why. It gives no reason when a Prepare would prepare the visit or refuse
+// it (ADR 0067), so the coordinator calls one.
+func (p *Placement) startingPod(ctx context.Context, r registry.Record) (*corev1.Pod, string, error) {
+	run, err := p.readRun(ctx, r)
+	if err != nil {
+		return nil, "", err
+	}
+	pod, err := p.podOf(ctx, r, run)
+	if startRefusal(r, run, nil, pod) != nil || pod != nil && podStarted(pod) {
+		return pod, "", err
+	}
+	return pod, startWaits(run, pod), err
+}
+
 func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Observation, error) {
 	unlock, err := p.lockOperation(l)
 	if err != nil {
@@ -513,14 +582,15 @@ func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Obse
 		if r.PodUID == "" {
 			o.Incarnation = session.Incarnation{}
 		}
-		pod, err := p.pod(ctx, r)
+		pod, waiting, err := p.startingPod(ctx, r)
+		o.Waiting = waiting
 		if apierrors.IsNotFound(err) || r.PodUID == "" && errors.Is(err, errRunUnavailable) {
-			// No Pod is bound yet: recovery calls Prepare again, which waits
-			// for one or refuses a run that can never get it (ADR 0067).
+			// No Pod is bound yet.
 			o.State = session.PlacementPreparing
 			return o, nil
 		}
 		if err != nil {
+			o.Waiting = ""
 			return o, err
 		}
 		r, err = p.registry.BindPod(ctx, r.Reference, string(pod.UID))
@@ -1236,7 +1306,7 @@ func (p *Placement) releaseWriterFence(ctx context.Context, local retained, r re
 	if err != nil {
 		return err
 	}
-	if seen := sandboxpod.Observe(pod); !seen.Agent.Ended() && !seen.NeverScheduled {
+	if seen := sandboxpod.Observe(pod); !seen.Agent.Ended() && !seen.NeverRan() {
 		return errors.New("placement: exact writer is not terminated")
 	}
 	if !slices.Contains(pod.Finalizers, runtimekube.ManagedWriterFenceFinalizer) {
@@ -1414,7 +1484,7 @@ const fenceCancelledWait = 90 * time.Second
 
 // fenceCancelled forcibly stops the exact Pod bound to a cancelled
 // registration and returns once its writer is fenced: its native container
-// was observed terminated, or the Pod was never scheduled. It then seals the
+// was observed terminated, or never ran. It then seals the
 // usage when it can and releases the writer-fence finalizer. A Pod gone
 // without retained fence evidence stays unknown (ADR 0010).
 func (p *Placement) fenceCancelled(ctx context.Context, local *retained, r registry.Record) (registry.Record, error) {
@@ -1438,7 +1508,7 @@ func (p *Placement) fenceCancelled(ctx context.Context, local *retained, r regis
 	for {
 		fenced, err := p.physicalFence(ctx, local, r)
 		if err == nil && !fenced {
-			fenced, err = p.unscheduledFence(ctx, local, r)
+			fenced, err = p.neverRanFence(ctx, local, r)
 		}
 		if err != nil {
 			return r, err
@@ -1462,14 +1532,14 @@ func (p *Placement) fenceCancelled(ctx context.Context, local *retained, r regis
 	}
 }
 
-// unscheduledFence records the fence of an exact Pod that is being deleted
-// and never ran on any node.
-func (p *Placement) unscheduledFence(ctx context.Context, local *retained, r registry.Record) (bool, error) {
+// neverRanFence records the fence of an exact Pod that is being deleted and
+// whose agent container never ran (sandboxpod.Observation.NeverRan).
+func (p *Placement) neverRanFence(ctx context.Context, local *retained, r registry.Record) (bool, error) {
 	pod, err := p.exactPod(ctx, r)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
-	if err != nil || !sandboxpod.Observe(pod).NeverScheduled {
+	if err != nil || !sandboxpod.Observe(pod).NeverRan() {
 		return false, err
 	}
 	if !local.WriterFenced {

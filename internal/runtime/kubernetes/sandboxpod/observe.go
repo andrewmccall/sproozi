@@ -34,6 +34,13 @@ type Observation struct {
 	// refuses to bind a Pod that is being deleted to a node, so it never will
 	// run.
 	NeverScheduled bool
+	// NeverStarted reports a Pod that its kubelet ended before it created the
+	// agent container, such as while it downloaded the image: a terminal phase
+	// with no runtime ID for the agent. A kubelet reports that phase only once
+	// it has ended all the Pod's containers, and keeps the ID of each one it
+	// started. The Pod garbage collector also sets the phase, for a node that
+	// is gone and may still run it, so its mark proves nothing.
+	NeverStarted bool
 	// Agent and Capture are the two named containers.
 	Agent, Capture Container
 }
@@ -71,7 +78,34 @@ func Observe(pod *corev1.Pod) Observation {
 	o := Observation{Phase: pod.Status.Phase, Deleting: !pod.DeletionTimestamp.IsZero(),
 		Agent: container(pod.Status.ContainerStatuses, AgentContainer), Capture: container(pod.Status.ContainerStatuses, CaptureContainer)}
 	o.NeverScheduled = pod.Spec.NodeName == "" && o.Deleting && !started(pod)
+	o.NeverStarted = (o.Phase == corev1.PodFailed || o.Phase == corev1.PodSucceeded) &&
+		neverCreated(pod.Status.ContainerStatuses, AgentContainer) && !garbageCollected(pod)
 	return o
+}
+
+// NeverRan reports a Pod whose agent never ran and never will.
+func (o Observation) NeverRan() bool { return o.NeverScheduled || o.NeverStarted }
+
+// neverCreated reports that no status of the named container has a trace of a
+// container that a runtime created.
+func neverCreated(statuses []corev1.ContainerStatus, name string) bool {
+	for _, s := range statuses {
+		if s.Name == name && (s.ContainerID != "" || s.State.Running != nil || s.LastTerminationState.Terminated != nil ||
+			s.State.Terminated != nil && s.State.Terminated.ContainerID != "") {
+			return false
+		}
+	}
+	return true
+}
+
+// garbageCollected reports a Pod whose phase the Pod garbage collector set.
+func garbageCollected(pod *corev1.Pod) bool {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.DisruptionTarget && c.Reason == "DeletionByPodGC" {
+			return true
+		}
+	}
+	return false
 }
 
 func container(statuses []corev1.ContainerStatus, name string) Container {
@@ -99,4 +133,36 @@ func started(pod *corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+// imageReasons are the kubelet's reasons for a container whose image it could
+// not get.
+var imageReasons = map[string]bool{"ErrImagePull": true, "ImagePullBackOff": true, "ErrImageNeverPull": true,
+	"InvalidImageName": true, "ImageInspectError": true, "RegistryUnavailable": true, "SignatureValidationFailed": true}
+
+// Waiting says why pod's containers do not all run yet, in the words of the
+// scheduler and the kubelet, which the sandbox cannot write. The status does not
+// tell a node that downloads an image from one that creates the containers.
+func Waiting(pod *corev1.Pod) string {
+	if pod.Spec.NodeName == "" {
+		for _, c := range pod.Status.Conditions {
+			if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Message != "" {
+				return "no node can run its sandbox: " + c.Message
+			}
+		}
+		return "its sandbox waits for a node"
+	}
+	for _, statuses := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
+		for _, c := range statuses {
+			w := c.State.Waiting
+			switch {
+			case w == nil || w.Message == "":
+			case imageReasons[w.Reason]:
+				return "its node could not download an image and tries again: " + w.Message
+			default:
+				return "its node could not start a container: " + w.Reason + ": " + w.Message
+			}
+		}
+	}
+	return "its node is starting the sandbox, which can include downloading its image"
 }

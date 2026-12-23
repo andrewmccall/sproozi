@@ -265,11 +265,13 @@ func (c *admissionClient) Delete(ctx context.Context, obj client.Object, options
 
 type protocolExecutor struct {
 	// helperCaptures, when set, answers the checkpoint helper's captures.
-	helperCaptures             func(ctx context.Context, args []string) ([]byte, error)
-	kube                       client.Client
-	data                       []byte
-	meta                       checkpoint.Metadata
-	initial                    []byte
+	helperCaptures func(ctx context.Context, args []string) ([]byte, error)
+	kube           client.Client
+	data           []byte
+	meta           checkpoint.Metadata
+	initial        []byte
+	// anyInitial accepts any initial workspace, for one that an owner captures.
+	anyInitial                 bool
 	state                      harness.NativeState
 	lostActivate, skipActivate bool
 	finishes                   int
@@ -376,7 +378,7 @@ func (e *protocolExecutor) helper(ctx context.Context, namespace, pod string, ar
 			return true, errors.New("initial workspace restore cannot accept resume-only instructions")
 		}
 		data, err := io.ReadAll(input)
-		if err != nil || string(data) != string(e.initial) {
+		if err != nil || !e.anyInitial && string(data) != string(e.initial) {
 			return true, errors.New("invalid initial input")
 		}
 		return true, json.NewEncoder(output).Encode(checkpoint.Metadata{Harness: e.meta.Harness, SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Bytes: len(data)})
