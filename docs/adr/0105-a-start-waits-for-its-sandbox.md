@@ -76,6 +76,17 @@ What has to hold meanwhile:
    Pod is being deleted, or when its agent or checkpoint helper ended before the
    session started: the Pod's restart policy is `Never`, and nothing else would end it. The
    reason names the Pod and the exit code, never the container's own message.
+8. **That holds until the session is activated, not only until its sandbox runs.**
+   A move can be cut after the executor prepared the visit. If its Pod then goes,
+   ends or is gone, `Inspect` reports the visit `preparing` again and `Prepare`
+   refuses it, so the coordinator ends the start through the usual fence: by
+   aborting the preparation, or the incarnation it already knows. An abort that
+   could not prove the end is repeated the same way. A failed read of the
+   run or the Pod decides nothing: the start stays pending.
+   A visit that was activated, its reply lost, is different: the session may have
+   been used there. `Inspect` reports it `active` while its Pod goes or once it is
+   gone, so home records the visit, and its stop says that later work is lost. It
+   never ends as a start that did not happen.
 
 ### The protocol
 
@@ -234,6 +245,7 @@ the gateway refuses it. From 1.38 the kubelet abandons the download.
   (`Waiting`, `NeverRan`), `internal/work/driver.go`,
   `internal/session/home/waiting.go`, `internal/session/profile/server.go`
 - Tests: `internal/runtime/kubernetes/placement/slow_start_test.go`,
+  `internal/runtime/kubernetes/placement/prepared_pod_test.go`,
   `internal/session/home/waiting_test.go`,
   `internal/session/profile/start_pending_test.go`,
   `internal/session/waiting_test.go`, `cmd/sproozi/waiting_test.go`

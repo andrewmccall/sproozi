@@ -365,10 +365,15 @@ func startRefusal(r registry.Record, run *api.AgentRun, err error, pod *corev1.P
 	if refused := runRefusal(r, run, err); refused != nil || pod == nil {
 		return refused
 	}
+	return podRefusal(pod)
+}
+
+// podRefusal is the refusal of a start whose Pod can no longer run it, or nil.
+func podRefusal(pod *corev1.Pod) error {
 	seen := sandboxpod.Observe(pod)
 	switch {
 	case seen.Deleting:
-		return refuse("sandbox Pod %s was deleted before it started", pod.Name)
+		return refuse("sandbox Pod %s was deleted before the session started", pod.Name)
 	case seen.Agent.Terminated != nil:
 		return refuse("the agent in sandbox Pod %s ended with exit code %d before the session started",
 			pod.Name, seen.Agent.Terminated.ExitCode)
@@ -417,10 +422,15 @@ func (p *Placement) registrationRefusal(ctx context.Context, r registry.Record) 
 	case err != nil:
 		return nil
 	case current.Phase != registry.Creating && current.Phase != registry.Bound:
-		return refuse("the session registration for AgentRun %s is %s, so its sandbox can never start",
-			r.IntendedRunName, current.Phase)
+		return neverStarts(current)
 	}
 	return nil
+}
+
+// neverStarts is the refusal of a start whose registration r has left Creating
+// and Bound.
+func neverStarts(r registry.Record) error {
+	return refuse("the session registration for AgentRun %s is %s, so its sandbox can never start", r.IntendedRunName, r.Phase)
 }
 
 // abortedRefusal is the refusal of a launch whose preparation local's
@@ -547,6 +557,30 @@ func (p *Placement) startingPod(ctx context.Context, local retained, r registry.
 	return pod, startWaits(run, pod), err
 }
 
+// runningPod reads the Pod of a visit that was prepared. It is a refusal when
+// the visit can never run there again: the Pod is gone, being deleted or ended,
+// or its run ended. A read that fails shows none of these and is returned as it is.
+func (p *Placement) runningPod(ctx context.Context, r registry.Record) (*corev1.Pod, error) {
+	run, runErr := p.readRun(ctx, r)
+	if runErr != nil && !apierrors.IsNotFound(runErr) {
+		return nil, runErr
+	}
+	pod, err := p.exactPod(ctx, r)
+	if apierrors.IsNotFound(err) {
+		return nil, refuse("sandbox Pod %s was gone before the session started", runtimekube.RunName(types.UID(r.RunUID)))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = podRefusal(pod); err != nil {
+		return nil, err
+	}
+	if err = runRefusal(r, run, runErr); err != nil {
+		return nil, err
+	}
+	return p.podOf(ctx, r, run)
+}
+
 // deniedNow reports a launch that the executor, its template or its policy no
 // longer admits, so that a Prepare would refuse it whatever its Pod does.
 func (p *Placement) deniedNow(ctx context.Context, local retained) bool {
@@ -607,26 +641,13 @@ func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Obse
 		}
 		o.Incarnation, o.State = inc(r), session.PlacementPreparing
 	case registry.Prepared:
-		pod, err := p.pod(ctx, r)
-		if err != nil {
-			return o, err
-		}
-		if !sandboxpod.Observe(pod).Agent.Running {
-			return o, nil
-		}
-		data, err := p.native(pod)(ctx, harness.NativeStatus)
-		if err != nil {
-			return o, err
-		}
-		if _, err := harness.DecodeNativeReply(data, harness.NativeStatus, harness.NativePrepared, l.ThreadID); err == nil {
-			o.State = session.PlacementPrepared
-		}
+		return p.inspectPrepared(ctx, r, o)
 	case registry.Active:
 		pod, err := p.activePod(ctx, r)
-		if err != nil {
-			return o, err
+		if err != nil || podRefusal(pod) != nil {
+			return p.inspectEnding(ctx, r, o, err)
 		}
-		if seen := sandboxpod.Observe(pod); !seen.Agent.Running || seen.Deleting {
+		if !sandboxpod.Observe(pod).Agent.Running {
 			return o, nil
 		}
 		data, err := p.native(pod)(ctx, harness.NativeStatus)
@@ -649,6 +670,40 @@ func (p *Placement) Inspect(ctx context.Context, l session.Launch) (session.Obse
 	return o, nil
 }
 
+// inspectPrepared observes a visit that was prepared and not activated.
+func (p *Placement) inspectPrepared(ctx context.Context, r registry.Record, o session.Observation) (session.Observation, error) {
+	pod, err := p.runningPod(ctx, r)
+	if errors.Is(err, session.ErrStartRefused) {
+		// Prepare says why it can never start (ADR 0105).
+		o.State = session.PlacementPreparing
+		return o, nil
+	}
+	if err != nil {
+		return o, err
+	}
+	if !sandboxpod.Observe(pod).Agent.Running {
+		return o, nil
+	}
+	data, err := p.native(pod)(ctx, harness.NativeStatus)
+	if err != nil {
+		return o, err
+	}
+	if _, err := harness.DecodeNativeReply(data, harness.NativeStatus, harness.NativePrepared, o.Launch.ThreadID); err == nil {
+		o.State = session.PlacementPrepared
+	}
+	return o, nil
+}
+
+// inspectEnding observes an activated visit whose Pod could not be used, for
+// err if there is one. While its Pod is going, ended or gone it is still active:
+// the session may have been used there, and its stop says what was lost.
+func (p *Placement) inspectEnding(ctx context.Context, r registry.Record, o session.Observation, err error) (session.Observation, error) {
+	if _, ended := p.runningPod(ctx, r); errors.Is(ended, session.ErrStartRefused) {
+		o.State, err = session.PlacementActive, nil
+	}
+	return o, err
+}
+
 // Both terminal registry phases still require trusted physical evidence. Only a
 // graceful stop also has a newly captured checkpoint; cancellation may retain
 // unknown usage or the last previously committed artifact.
@@ -661,6 +716,8 @@ func (p *Placement) inspectStopped(ctx context.Context, local retained, r regist
 		if r.Phase == registry.Stopped {
 			return o, errWriterFenceUnknown
 		}
+		// Prepare refuses it, so a pending start repeats its abort.
+		o.State = session.PlacementPreparing
 		return o, nil
 	}
 	stopped := cancelledStopped(local, r)

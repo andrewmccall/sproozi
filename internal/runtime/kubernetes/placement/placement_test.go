@@ -1028,7 +1028,7 @@ func TestMissingRunDoesNotProveLivePodStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	o, err := p.Inspect(ctx, l)
-	if err != nil || o.State != session.PlacementUnknown || o.Incarnation != i {
+	if err != nil || o.State != session.PlacementPreparing || o.Incarnation != i || o.Stopped != nil {
 		t.Fatalf("missing Run fabricated physical stop: %+v %v", o, err)
 	}
 }
@@ -1204,7 +1204,7 @@ func TestMissingPodWithoutRetainedTerminationCannotSealOrRefund(t *testing.T) {
 		t.Fatalf("absent writer refunded: %+v %v", o, err)
 	}
 	o, err = p.Inspect(t.Context(), l)
-	if err != nil || o.State != session.PlacementUnknown || o.Stopped != nil {
+	if err != nil || o.State != session.PlacementPreparing || o.Stopped != nil {
 		t.Fatalf("absence replay became stopped: %+v %v", o, err)
 	}
 	local, r, err = p.retained(t.Context(), l)

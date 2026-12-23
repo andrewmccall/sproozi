@@ -271,7 +271,7 @@ func TestAWaitingClusterSessionEndsWithItsReasonOnceItCanNeverStart(t *testing.T
 			if err := kube.Delete(t.Context(), pod); err != nil {
 				t.Fatal(err)
 			}
-		}, "sandbox Pod %pod was deleted before it started"},
+		}, "sandbox Pod %pod was deleted before the session started"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

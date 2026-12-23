@@ -442,7 +442,10 @@ func (p *Placement) prepareWorkspace(ctx context.Context, l session.Launch, data
 			if err != nil {
 				return session.Incarnation{}, semantic(err)
 			}
-			if r.Phase == registry.Prepared || r.Phase == registry.Active || r.Phase == registry.Stopped {
+			if r.Phase == registry.Prepared {
+				return p.prepared(ctx, r)
+			}
+			if r.Phase == registry.Active || r.Phase == registry.Stopped {
 				return inc(r), nil
 			}
 		}
@@ -490,9 +493,24 @@ func (p *Placement) prepareWorkspace(ctx context.Context, l session.Launch, data
 	return p.prepare(ctx, local, r)
 }
 
+// prepared answers a repeated Prepare of a visit that was prepared, which is
+// refused once its Pod can no longer run it.
+func (p *Placement) prepared(ctx context.Context, r registry.Record) (session.Incarnation, error) {
+	if _, err := p.runningPod(ctx, r); err != nil {
+		return session.Incarnation{}, err
+	}
+	return inc(r), nil
+}
+
 func (p *Placement) prepare(ctx context.Context, local retained, r registry.Record) (session.Incarnation, error) {
-	if r.Phase == registry.Prepared || r.Phase == registry.Active {
+	if r.Phase == registry.Prepared {
+		return p.prepared(ctx, r)
+	}
+	if r.Phase == registry.Active {
 		return inc(r), nil
+	}
+	if r.Phase == registry.Cancelled {
+		return session.Incarnation{}, neverStarts(r)
 	}
 	if r.Phase != registry.Creating && r.Phase != registry.Bound {
 		return session.Incarnation{}, &profile.Rejection{Code: profile.CodeConflict}

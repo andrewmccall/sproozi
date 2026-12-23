@@ -131,12 +131,17 @@ func TestAttachEndsOnceThePodIsBeingDeleted(t *testing.T) {
 	requireActiveChecked(t, checks.Load())
 }
 
+// It was activated, so it stays active until a stop, but its Pod is asked nothing.
 func TestInspectOfAnActiveVisitWhosePodIsBeingDeleted(t *testing.T) {
 	t.Parallel()
-	p, kube, _, l, data := setup(t)
+	p, kube, e, l, data := setup(t)
 	activeVisit(t, p, l, data)
 	checks := afterActiveCheck(kube, deleting)
-	if o, err := p.Inspect(t.Context(), l); err != nil || o.State != session.PlacementUnknown {
+	e.onCommand = func(command string) error {
+		t.Errorf("a Pod being deleted was asked %s", command)
+		return nil
+	}
+	if o, err := p.Inspect(t.Context(), l); err != nil || o.State != session.PlacementActive {
 		t.Fatalf("inspect of an active visit whose Pod is being deleted: %+v %v", o.State, err)
 	}
 	requireActiveChecked(t, checks)
