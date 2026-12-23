@@ -8,7 +8,8 @@ import (
 )
 
 func validateResponse(action string, input request, r response, max int64) error {
-	if r.Version != protocolVersion || r.Error != "" || r.Waiting != "" && action != actionDialog || r.Reason != "" || r.Executor != nil || r.Exited && action != actionExited {
+	if r.Version != protocolVersion || r.Error != "" || r.Waiting != "" && action != actionDialog || r.Reason != "" ||
+		len(r.Limited) > 0 || r.Executor != nil || r.Exited && action != actionExited {
 		return errors.New("profile: invalid success response")
 	}
 	switch action {

@@ -57,6 +57,10 @@ What has to hold meanwhile:
    whenever `Prepare` would only wait. The coordinator then answers
    `StartPending` without a `Prepare`, so a waiting `move` does not send its
    checkpoint again in every round.
+   A limit that the cluster sets meanwhile is therefore met once the sandbox runs,
+   unless the controller fails the AgentRun for it first. The denial then ends the
+   move, its Pod fenced
+   ([ADR 0104](0104-a-denied-move-ends-with-its-work-kept.md)).
 5. **An outage does not end a wait.** Once a start was seen to wait, its owner
    repeats it through two minutes of attempts whose outcome is unknown, such as a
    restart of the executor or the API server. After that it fails as before, and

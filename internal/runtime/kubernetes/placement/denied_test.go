@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/budget"
@@ -110,5 +111,55 @@ func TestOtherInstructionsEndTheMove(t *testing.T) {
 	wantEndedStart(t, home, l.ExecutionID, l.CheckpointDigest, "without saying why", err)
 	if kube.runCreates != 0 {
 		t.Fatalf("the denied move created %d runs", kube.runCreates)
+	}
+}
+
+// The policy can come to limit a capability while the moved session's image
+// downloads. Once its Pod runs, the denial ends the move, naming the capability,
+// but only after that Pod's agent was seen to stop. Until then the start stays
+// pending, and its registration can never be activated.
+func TestADenialAfterAWaitFencesThePodThatCame(t *testing.T) {
+	t.Parallel()
+	limited := "a usage limit for " + string(everyCapability[0]) + " and"
+	for name, unproven := range map[string]bool{"the agent stops": false, "the agent is not seen to stop at first": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, kube, _, l, data := setupUnlimited(t)
+			kube.queued, kube.reconcile, p.startRound = true, cancelReconcile(t, kube), 200*time.Millisecond
+			home, _ := startLocal(t, p, l, data, budget.TrustedUsage{Units: 1})
+			id := l.ExecutionID
+			r, err := home.Move(t.Context(), id, uuid.NewString(), p.config.Name)
+			if !errors.Is(err, session.ErrStartPending) {
+				t.Fatalf("move whose run waits: %s %v", r.Phase, err)
+			}
+			launch := *r.Operations[len(r.Operations)-1].Launch
+			pod := pullingPod(t, kube, theRun(t, kube))
+			limitOne(t, kube, everyCapability[0])
+			if r, err = home.Recover(t.Context(), id); !errors.Is(err, session.ErrStartPending) {
+				t.Fatalf("a visit whose image downloads: %s %v", r.Phase, err)
+			}
+			startContainers(t, kube, pod)
+			reason := limited
+			if unproven {
+				kube.deferTermination, p.abortWait = true, 300*time.Millisecond
+				r, err = home.Recover(t.Context(), id)
+				if !errors.Is(err, session.ErrEndUnproven) || !strings.Contains(err.Error(), limited) || !r.Phase.Starting() {
+					t.Fatalf("denied while its agent may run: %s %v", r.Phase, err)
+				}
+				changePod(t, kube, pod, func(pod *corev1.Pod) {
+					pod.Status.Phase = corev1.PodFailed
+					pod.Status.ContainerStatuses[0].State = fixtureTermination(pod.Status.ContainerStatuses[0].ContainerID, 137)
+				})
+				// The executor now refuses its own aborted preparation, before
+				// it looks at the policy (ADR 0067).
+				p.abortWait, reason = abortPreparationWait, "was cancelled"
+			}
+			_, err = home.Recover(t.Context(), id)
+			wantEndedStart(t, home, id, l.CheckpointDigest, reason, err)
+			if p.Activate(t.Context(), launch, inc(registration(t, p, launch))) == nil {
+				t.Fatal("the ended move's registration was activated")
+			}
+			assertFencedLatePod(t, p, kube, launch, pod)
+		})
 	}
 }
