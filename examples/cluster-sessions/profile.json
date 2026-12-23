@@ -1,0 +1,25 @@
+{
+  "harness": "codex",
+  "listen": "0.0.0.0:8443",
+  "certificateFile": "/var/run/sproozi-work/tls.crt",
+  "keyFile": "/var/run/sproozi-work/tls.key",
+  "principal": "developer",
+  "placementName": "cluster",
+  "namespace": "sproozi-sessions",
+  "budgetNamespace": "sproozi-system",
+  "templateName": "cluster-codex",
+  "directory": "/state/profile",
+  "instructionDigest": "c51d6a5fcaef8bc5f70ce55bc1b7c961cd9c13351695cf4a0dfad87b894c9bb6",
+  "allowances": {
+    "model.inference": {}
+  },
+  "maxCheckpointBytes": 67108864,
+  "workTokenFile": "/var/run/sproozi-work/work-token",
+  "workTokenMaxDuration": "2h",
+  "repositories": {
+    "demo": {
+      "url": "https://github.com/andrewmccall/sproozi",
+      "ref": "main"
+    }
+  }
+}

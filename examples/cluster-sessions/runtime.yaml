@@ -1,0 +1,136 @@
+---
+# The sandbox, limits and instructions for sessions on the cluster in
+# docs/guides/cluster-getting-started.md. The guide applies this file with
+# ../portable-workflows/kubernetes/owner.yaml, the cluster executor, after
+# replacing the image in both with the release's agent image.
+apiVersion: sproozi.com/v1alpha1
+kind: AgentRuntime
+metadata:
+  name: cluster-codex
+  namespace: sproozi-sessions
+spec:
+  workloadContainers: [agent]
+  clientConfig:
+    harness: codex
+    nativeSession:
+      # No model: as after `sproozi init`, Codex uses its own default, so a
+      # session that moves keeps its model. The options are init's as well:
+      # reach OpenAI through the gateway with the sandbox's placeholder key.
+      options:
+      - 'model_provider="sproozi"'
+      - 'model_providers.sproozi.name="OpenAI through Sproozi"'
+      - 'model_providers.sproozi.base_url="https://api.openai.com/v1"'
+      - 'model_providers.sproozi.env_key="OPENAI_API_KEY"'
+      - 'model_providers.sproozi.wire_api="responses"'
+      - 'model_providers.sproozi.supports_websockets=false'
+      - 'projects."/workspace/session/workspace".trust_level="trusted"'
+    # The certificate controller of the release's quickstart-self-managed-ca
+    # creates this bundle.
+    trustBundleConfigMap:
+      name: sproozi-sandbox-trust
+      key: ca-bundle.pem
+  ephemeralWorkspace:
+    sizeLimit: 512Mi
+  gatewayEndpoint: https://sproozi-gateway.sproozi-system.svc:8443
+  podTemplate:
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: agent
+        image: docker.io/sproozi-session/native:REPLACE_WITH_REVIEWED_DIGEST
+        command: [/usr/local/bin/native-session]
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: 100m
+            memory: 1Gi
+            ephemeral-storage: 64Mi
+          limits:
+            cpu: '1'
+            memory: 2Gi
+            ephemeral-storage: 256Mi
+      - name: checkpoint
+        image: docker.io/sproozi-session/native:REPLACE_WITH_REVIEWED_DIGEST
+        command: [/usr/local/bin/checkpoint]
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: 100m
+            memory: 512Mi
+            ephemeral-storage: 64Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+            ephemeral-storage: 256Mi
+---
+apiVersion: sproozi.com/v1alpha1
+kind: AgentPolicy
+metadata:
+  name: cluster-codex
+  namespace: sproozi-sessions
+spec:
+  allowedCapabilities: [model.inference]
+  # The API requires these two scopes. They grant nothing while their
+  # capabilities are absent above.
+  kubernetesRead:
+    namespaces: [sproozi-sessions]
+    resources: [pods]
+  githubPullRequest:
+    repositories: []
+    allowedBaseBranches: []
+  egressProfiles: []
+  # No budgets: sessions you start yourself have no usage limits, as on your
+  # computer. profile.json has none either; set both before the executor runs
+  # agents by themselves.
+  resourceBounds:
+    max:
+      cpu: 1500m
+      memory: 2560Mi
+      ephemeral-storage: 1Gi
+  # No maxExecutionDuration: your own sessions run until you stop them. Set
+  # one, here or as the executor's maxDuration, before the executor runs work
+  # for anyone else.
+  retentionTTL: 1h
+---
+# These are the default instructions of `sproozi init`, and profile.json holds
+# their SHA-256. A session moves between this machine and the cluster only when
+# both approve the same instructions, so change all three together.
+# TestClusterSessionsExampleMatchesALocalInstallation checks that they agree.
+apiVersion: sproozi.com/v1alpha1
+kind: AgentTemplate
+metadata:
+  name: cluster-codex
+  namespace: sproozi-sessions
+  annotations:
+    sessions.sproozi.com/managed: 'true'
+spec:
+  runtimeRef:
+    name: cluster-codex
+  policyRef:
+    name: cluster-codex
+  instructions: >-
+    You are working in a Sproozi-managed workspace at /workspace/session/workspace.
+    Network access goes through the Sproozi gateway, which allows only approved services.
+    Work in the repository, keep changes focused and explain what you changed.
+  egressProfiles: []
