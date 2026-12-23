@@ -93,11 +93,22 @@ func (s *Service) bindCatalogOperation(r *localSession, operation string, intent
 	return s.saveCatalog(*r)
 }
 
+// errNoConversation matches the refusal of a move before its stop began,
+// because the running agent has no conversation yet.
+var errNoConversation = errors.New("home: no conversation to move yet")
+
+type noConversationError string
+
+func (e noConversationError) Error() string { return string(e) }
+func (e noConversationError) Is(target error) bool {
+	return target == ErrRejected || target == errNoConversation
+}
+
 // unbindRefused forgets an operation whose stop was refused before it began:
 // it changed nothing, so it takes none of the session's room and its ID can be
 // used again.
 func (s *Service) unbindRefused(sessionID, operation string, refusal error) error {
-	if sessionID == "" || !errors.Is(refusal, harness.ErrNativeDialogOpen) {
+	if sessionID == "" || !errors.Is(refusal, harness.ErrNativeDialogOpen) && !errors.Is(refusal, errNoConversation) {
 		return refusal
 	}
 	r, err := s.readCatalog(sessionID)
@@ -928,7 +939,7 @@ func (s *Service) moveOnce(ctx context.Context, id, operation, destination strin
 		return Status{}, err
 	}
 	status, err := s.moveExecution(ctx, execution, operation, destination)
-	err = s.unbindRefused(sessionID, operation, err)
+	err = s.saysWhatIsLeft(execution, s.unbindRefused(sessionID, operation, err))
 	if errors.Is(err, session.ErrStartEnded) {
 		// The deadline, or the destination's refusal, ended the move after
 		// its source stopped: the session is stopped with that stop's
@@ -952,6 +963,7 @@ func (s *Service) recoverOnce(ctx context.Context, id string) (Status, error) {
 	}
 	defer unlock()
 	status, err := s.recoverExecution(ctx, execution)
+	err = s.saysWhatIsLeft(execution, err)
 	if errors.Is(err, session.ErrStartEnded) || err == nil && status.Phase == string(session.PhaseIdle) {
 		return s.settledStatus(sessionID, status, err)
 	}

@@ -277,6 +277,19 @@ func HoldUntilItSaves(ctx context.Context, l Launch, r Remedies, check func(cont
 // for the older clients that don't know Exit.Lost.
 const unsavedText = "The conversation could not be saved: it is too large, its files are damaged or its volume is full."
 
+// LostText is what the visit lost since the session's last save, as every
+// command says it, or "".
+func (e *Exit) LostText() string {
+	switch {
+	case e == nil:
+	case e.Lost == LostConversation:
+		return "its conversation since the last save: it could not be found, read or saved. Its files are saved"
+	case e.Lost == LostAll:
+		return "its work since the last save, which could not be saved"
+	}
+	return ""
+}
+
 // CouldNotSave records that a capture of the visit was refused; Kept then says
 // whether its files were saved. A graceful stop has no exit, and gets one that
 // failed, as no client may take the visit for one that was kept.

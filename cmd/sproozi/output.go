@@ -247,12 +247,11 @@ func statusText(action string, s home.Status, detached bool) string {
 
 // savedText says what an ended visit cut short or could not save.
 func savedText(e *session.Exit, c *checkpoint.Metadata) string {
+	lost := e.LostText()
 	switch {
 	case e == nil:
-	case e.Lost == session.LostConversation:
-		return "\nLost       its conversation since the last save: it could not be found, read or saved. Its files are saved"
-	case e.Lost == session.LostAll:
-		return "\nLost       its work since the last save, which could not be saved"
+	case lost != "":
+		return "\nLost       " + lost
 	case c != nil && c.Interrupted:
 		return "\nUnfinished its last turn, which was still running when the agent ended; " +
 			"its files and conversation are saved"

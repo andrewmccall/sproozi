@@ -319,6 +319,21 @@ func validDigest(value string) bool {
 	b, err := hex.DecodeString(value)
 	return err == nil && len(b) == 32 && value == strings.ToLower(value)
 }
+
+// NoConversation refuses a launch with no native conversation to continue,
+// which only a visit's own machine can start, from its workspace. The client
+// asks a remote executor nothing about one. No release ever did: each checked
+// every launch before it built a request, and an executor checks it again
+// before anything else. A coordinator never changes a launch it recorded, so a
+// pending one like this never reached an executor, and no writer for it can
+// exist there (ADR 0104).
+func NoConversation(l session.Launch) error {
+	if l.ThreadID != "" && l.CheckpointDigest != "" {
+		return nil
+	}
+	return &session.StartRefused{Reason: "it has no saved conversation, which a move to a cluster needs"}
+}
+
 func validateLaunch(l session.Launch) error {
 	if err := workspace.ValidateIgnoredPaths(l.IncludeIgnored); err != nil {
 		return err

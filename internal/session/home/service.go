@@ -491,7 +491,7 @@ func (s *Service) moveExecution(ctx context.Context, id, operationID, destinatio
 		return Status{}, err
 	}
 	destination = s.localDestination(r, destination)
-	if err = s.remoteMoveProblem(r, destination); err != nil {
+	if err = s.remoteMoveProblem(ctx, r, destination); err != nil {
 		return Status{}, err
 	}
 	if err = s.executionProjectApproval(r); err != nil {
@@ -502,33 +502,57 @@ func (s *Service) moveExecution(ctx context.Context, id, operationID, destinatio
 }
 
 // remoteMoveProblem refuses moving to a remote placement an execution that
-// carries harness arguments, which only local Docker visits apply, or a
-// stopped one that kept no conversation, which can only start again from its
-// workspace here, or an execution of another harness than the destination
-// runs, which would refuse even to end a start of it. It answers before the
-// source is stopped, so the session is not interrupted.
-func (s *Service) remoteMoveProblem(r session.Record, destination string) error {
+// carries harness arguments, which only local Docker visits apply, or one with
+// no conversation, which can only start again from its workspace here, or an
+// execution of another harness than the destination runs, which would refuse
+// even to end a start of it. It answers before the source is stopped, so the
+// session is not interrupted. An unfinished move or stop is the coordinator's
+// to continue or refuse.
+func (s *Service) remoteMoveProblem(ctx context.Context, r session.Record, destination string) error {
 	for _, stack := range s.stacks {
 		if stack.config.Name == destination {
 			return nil
 		}
 	}
+	id := cmp.Or(r.Session, r.ID) // The session, as the person knows it.
 	switch {
 	case len(r.HarnessArgs) != 0:
 		return rejectedError(fmt.Sprintf("home: %s was started with harness arguments, which apply only at home; "+
-			"it cannot move to %s", r.ID, destination))
-	case r.Active == nil && r.Checkpoint.Path == "":
+			"it cannot move to %s", id, destination))
+	case r.Checkpoint.Path != "" || r.PendingOperation != "" && len(r.Operations) > 1:
+	case r.Active == nil:
 		return rejectedError(fmt.Sprintf("home: %s has no saved conversation yet; finish a turn before moving it to %s, "+
-			"or continue it at home", r.ID, destination))
+			"or continue it at home", id, destination))
+	case s.turnless(ctx, *r.Active):
+		return noConversationError(fmt.Sprintf("home: %s has no conversation to move yet, so it was not stopped and runs on here; "+
+			"finish a turn in it, then move it to %s", id, destination))
 	}
 	s.remoteMu.RLock()
 	client := s.remotes[destination]
 	s.remoteMu.RUnlock()
 	if client != nil && client.Executor().Harness != r.Harness {
 		return rejectedError(fmt.Sprintf("home: %s runs %s, and the cluster executor %s runs %s; the session was not moved",
-			r.ID, harness.NativeDisplayName(r.Harness), destination, harness.NativeDisplayName(client.Executor().Harness)))
+			id, harness.NativeDisplayName(r.Harness), destination, harness.NativeDisplayName(client.Executor().Harness)))
 	}
 	return nil
+}
+
+// turnlessWait bounds the question a move asks the running agent.
+const turnlessWait = 10 * time.Second
+
+// turnless reports an active visit known to have no conversation a stop would
+// keep. The answer comes from the sandbox and may be missing, and the agent can
+// change it before the stop: the move then goes on, and ends with the session
+// stopped here if its stop keeps no conversation (ADR 0104).
+func (s *Service) turnless(ctx context.Context, visit session.Visit) bool {
+	observer, ok := s.placement(visit.Launch.Placement).(session.TurnlessObserver)
+	if !ok {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, turnlessWait)
+	defer cancel()
+	turnless, err := observer.Turnless(ctx, visit.Launch, visit.Incarnation)
+	return err == nil && turnless
 }
 
 // localDestination maps any local placement name to the local placement of

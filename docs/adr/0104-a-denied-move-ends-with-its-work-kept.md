@@ -62,6 +62,29 @@ itself. It could learn the same by trying one capability at a time. The other
 causes, such as the policy's contents, the template or the runtime, stay
 unstated.
 
+**A move with no conversation is refused before the stop, or ends the same
+way.** A cluster takes only a session with a native conversation and its
+checkpoint. Before the first finished turn there is neither, and home's client
+refused the launch itself, for every action, so `recover`, `cancel` and `rm`
+all failed.
+
+- An active supervisor's status now says `turnless` when a first visit has no
+  conversation and no turn running. Home asks it before a move to a cluster
+  and, if so, refuses without stopping anything.
+- The sandbox gives that answer, it can be missing, and the agent can act on
+  it. So it only avoids an interruption. If the stop then keeps no conversation,
+  home's client refuses the start and the session ends stopped with what that
+  stop kept.
+- That end needs no fence. A launch without a thread or a checkpoint was never
+  sent: every release's client validates a launch before it builds any request,
+  an executor validates it again before it acts, and the coordinator never
+  changes a launch it recorded. So it also ends a move that an earlier release
+  left unfinished, and it doesn't contact the cluster, which may be gone.
+- The reply says what the stop recorded as lost, for every move that ends
+  without starting. With no conversation and no recorded loss it says only that
+  the session continues from its last save: a stop by v0.3.2 or earlier lost the
+  files of such a session and recorded nothing.
+
 **Mixed versions.** The field is one of ADR 0083's later fields, so a client
 that does not name it gets the bare denial it knows. From an older executor, the
 new client gets a bare denial, still ends the move, and says that a usage limit
@@ -82,6 +105,10 @@ refuses a `limited` that names anything the launch did not ask for.
   cluster does not limit.
 - **Sending the limit's value.** It would say what to ask for, but it is the
   administrator's setting, and the names already say where to look.
+- **Moving a session's files without a conversation.** `run --cluster` starts
+  from a workspace alone, but through another request. The protocol would have to
+  carry a first launch with a workspace archive, and older executors refuse one.
+  Left for later.
 - **Ending the other 4xx answers the same way.** `unsupported` and
   `invalid_request` also repeat, but they may come from a defect or a version
   difference that an update fixes, after which `recover` completes the move.
@@ -104,6 +131,8 @@ before the policy's, so a second move may name another capability.
   `internal/session/coordinator.go`.
 - `ceilings` in `internal/runtime/kubernetes/placement/placement.go` and
   `AbortPreparation` in `abort_preparation.go` beside it.
+- `NoConversation` in `internal/session/profile/protocol.go`, and `status` in
+  `cmd/native-session/main.go`.
 - `remoteMoveProblem` in `internal/session/home/service.go`.
 - [Session commands](../reference/session-commands.md#stopping-removing-and-recovering)
   and [placement outcomes](../reference/cluster-executors.md#placement-outcomes).

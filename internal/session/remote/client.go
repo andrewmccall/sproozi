@@ -207,6 +207,9 @@ func (c *Client) Stop(ctx context.Context, l session.Launch, i session.Incarnati
 }
 
 func (c *Client) Inspect(ctx context.Context, l session.Launch) (session.Observation, error) {
+	if err := profile.NoConversation(l); err != nil {
+		return session.Observation{}, err // Also while the cluster is gone.
+	}
 	p, err := c.client(ctx)
 	if err != nil {
 		return session.Observation{}, err
@@ -227,6 +230,9 @@ func (c *Client) Abort(ctx context.Context, l session.Launch, i session.Incarnat
 // AbortPreparation fences a pending launch on the executor; against an older
 // executor it degrades as profile.Client.AbortPreparation describes.
 func (c *Client) AbortPreparation(ctx context.Context, l session.Launch) error {
+	if profile.NoConversation(l) != nil {
+		return nil // It was never sent, so this needs no cluster either.
+	}
 	p, err := c.client(ctx)
 	if err != nil {
 		return err

@@ -396,7 +396,8 @@ Give it something to remember:
 We're calling this project Heron. Add a heading with that name to README.md, but don't commit it.
 ```
 
-When Codex has finished, press `Ctrl-]` and move the session:
+When Codex has finished, press `Ctrl-]` and move the session. A move needs at
+least one finished turn; before that it is refused, and the session runs on.
 
 ```sh
 sproozi move ID --cluster
@@ -477,6 +478,7 @@ To remove the local installation as well, see
 | The gateway or executor doesn't become ready | Read its log: `kubectl -n sproozi-system logs deployment/sproozi-gateway`, or `kubectl -n sproozi-sessions logs deployment/sproozi-work`. Each names the setting that is wrong. |
 | `sproozi sessions --cluster` can't find the executor or its context | See the messages in [cluster executor access](../reference/cluster-executors.md#selecting-the-context-and-namespace). |
 | `move --cluster` says the cluster refused the session | You set a limit there and the session has none or a larger one, in which case the message names what is limited; or something else about the session isn't allowed in the cluster. The session is stopped with its work kept: run `sproozi resume ID` to carry on where you were. To move it, allow it in the cluster first, then resume and move it again. |
+| `move --cluster` says the session has no conversation to move yet | The agent hasn't finished a turn. The session still runs on your laptop: `sproozi attach ID`, let the agent finish one, then move it. |
 | A session waits a long time to start | The command that waits says why, and so does `sproozi status ID --cluster` (without `--cluster` for a session you moved there). A first start on a node downloads the image, which can take minutes. The session starts by itself once it can. If no node has room, free some. If the image can't be downloaded, correct its name or the node's access to it. `sproozi cancel ID --cluster` ends the wait instead. |
 | A session ends as it starts, with a long message about MCP | The policy names a tool the server doesn't have, or the gateway can't reach the server. The end of the message says which. Fix it, then run `sproozi resume ID --cluster`, or without `--cluster` if the session is on your laptop. |
 

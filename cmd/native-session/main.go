@@ -612,6 +612,11 @@ func (s *server) status() response {
 	if err == nil && adapter.dialog != nil && p == phaseActive && !s.forTask() {
 		r.Waiting = adapter.dialog(s)
 	}
+	if err == nil && id == "" && p == phaseActive && s.unnamedFirstVisit() {
+		// Only what a stop begun now would find: input isn't gated, so it
+		// can change, and nothing is latched.
+		r.Turnless = adapter.turnless(s)
+	}
 	if n != nil {
 		r.PID = n.PID()
 	}
@@ -882,14 +887,27 @@ func (s *server) gateInput() bool {
 	return s.apply(change{event: evGate, at: time.Now()})
 }
 
+// unnamed reports a first interactive visit with no conversation known yet. A
+// launch with a selected thread or a task always has one. The caller holds
+// s.mu.
+func (s *server) unnamed() bool {
+	return s.config.ThreadID == "" && s.threadID == "" && s.named == "" && s.config.Task == ""
+}
+
+func (s *server) unnamedFirstVisit() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unnamed()
+}
+
 // isTurnless reports, and latches, that a gated first interactive visit has
 // no native conversation to keep. A launch with a selected thread or a task
 // always has one, so it never qualifies.
 func (s *server) isTurnless() bool {
 	s.mu.Lock()
 	latched := s.life.turnless
-	eligible := s.life.phase.stopping() && s.config.ThreadID == "" && s.threadID == "" && s.named == "" &&
-		s.config.Task == "" && !s.life.gatedAt.IsZero() && time.Since(s.life.gatedAt) >= turnlessSettle
+	eligible := s.life.phase.stopping() && s.unnamed() && !s.life.gatedAt.IsZero() &&
+		time.Since(s.life.gatedAt) >= turnlessSettle
 	kind := s.config.Harness
 	s.mu.Unlock()
 	if latched || !eligible {

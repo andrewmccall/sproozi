@@ -915,25 +915,44 @@ func (p *Placement) Attach(ctx context.Context, l session.Launch, i session.Inca
 // OpenDialog asks the active visit's supervisor what only its person can end
 // and a stop would wait for. Like an attachment it holds no lock meanwhile.
 func (p *Placement) OpenDialog(ctx context.Context, l session.Launch, i session.Incarnation) (string, error) {
+	control, err := p.activeControl(ctx, l, i)
+	if err != nil || control == nil {
+		return "", err
+	}
+	return harness.NativeDialog(ctx, control)
+}
+
+// Turnless asks the active visit's supervisor whether it has no conversation
+// a stop would keep, as OpenDialog asks its question.
+func (p *Placement) Turnless(ctx context.Context, l session.Launch, i session.Incarnation) (bool, error) {
+	control, err := p.activeControl(ctx, l, i)
+	if err != nil || control == nil {
+		return false, err
+	}
+	return harness.NativeTurnless(ctx, control)
+}
+
+// activeControl reaches an active visit's supervisor, or is nil for a visit
+// that isn't active.
+func (p *Placement) activeControl(ctx context.Context, l session.Launch, i session.Incarnation) (harness.NativeControl, error) {
 	unlock, err := p.lockOperation(l)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	defer unlock()
 	r, err := p.bound(l, i)
-	if err == nil && (r.Phase != phaseActive || r.Agent == nil) {
-		unlock()
-		return "", nil
-	}
-	if err == nil {
-		err = p.verify(ctx, r)
-	}
-	unlock()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return harness.NativeDialog(ctx, func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
+	if r.Phase != phaseActive || r.Agent == nil {
+		return nil, nil
+	}
+	if err = p.verify(ctx, r); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, op harness.NativeOp) ([]byte, error) {
 		return p.engine.NativeOperation(ctx, *r.Agent, op, nil)
-	})
+	}, nil
 }
 
 func (p *Placement) quiesceNative(ctx context.Context, r *placementRecord, i session.Incarnation) error {
