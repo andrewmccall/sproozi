@@ -533,6 +533,30 @@ func TestRefusedCancelOfARecordedExecutionHasNoRetryHint(t *testing.T) {
 	}
 }
 
+// A move the cluster definitely refused is settled, so the CLI says so and
+// gives no outcome-unknown hint; one whose reply was lost keeps the hint.
+func TestAMoveTheClusterRefusedHasAKnownOutcome(t *testing.T) {
+	writeKubeconfig(t, "sproozi")
+	id := uuid.NewString()
+	var reply home.Response
+	socket, _ := fakeService(t, func(home.Request) home.Response { return reply })
+	refusal := "session " + id + " did not start at its destination: the cluster refused it, because it has a usage limit " +
+		"for mcp.deepwiki and this session has none or a larger one, so it is stopped with its work kept; continue it on " +
+		`this machine with "sproozi resume ` + id + `"`
+	for _, args := range [][]string{{"move", id, "--cluster"}, {"recover", id}} {
+		reply = home.Response{Error: refusal, Rejected: true}
+		code, _, stderr := runCLI(append(args, testSocketFlag, socket)...)
+		if code != 1 || !strings.Contains(stderr, refusal) || strings.Contains(stderr, "outcome is unknown") ||
+			strings.Contains(stderr, "--operation") {
+			t.Errorf("refused %s exited %d: %q", args[0], code, stderr)
+		}
+	}
+	reply = home.Response{Error: "session profile: unavailable (no HTTP response)"}
+	if code, _, stderr := runCLI("move", id, "--cluster", testSocketFlag, socket); code != 1 || !strings.Contains(stderr, "outcome is unknown") {
+		t.Errorf("ambiguous move exited %d: %q", code, stderr)
+	}
+}
+
 // Cancelling a cancelled session succeeds without another request.
 func TestCancelIsIdempotent(t *testing.T) {
 	id := uuid.NewString()

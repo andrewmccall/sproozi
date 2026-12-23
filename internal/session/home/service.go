@@ -24,7 +24,6 @@ import (
 	"github.com/andrewmccall/sproozi/internal/project"
 	runtimedocker "github.com/andrewmccall/sproozi/internal/runtime/docker"
 	"github.com/andrewmccall/sproozi/internal/session"
-	"github.com/andrewmccall/sproozi/internal/session/profile"
 	"github.com/andrewmccall/sproozi/internal/session/remote"
 	"github.com/andrewmccall/sproozi/internal/work"
 	"github.com/andrewmccall/sproozi/internal/workspace"
@@ -494,39 +493,16 @@ func (s *Service) moveExecution(ctx context.Context, id, operationID, destinatio
 	if err = s.executionProjectApproval(r); err != nil {
 		return Status{}, err
 	}
-	unlimited := unlimitedCapabilities(r)
 	r, err = s.coordinator.Move(ctx, id, operationID, destination)
-	return executionStatus(r), explainDenied(err, unlimited)
-}
-
-// unlimitedCapabilities names, in order, the capabilities an execution has no
-// unit limit for.
-func unlimitedCapabilities(r session.Record) []string {
-	var names []string
-	for _, name := range slices.Sorted(maps.Keys(r.Remaining)) {
-		if !r.Remaining[name].Units.Bounded {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
-// explainDenied adds to a cluster's denial which capabilities the session has
-// no limit for, since an executor or policy that sets one refuses it
-// (ADR 0051). It states only what this home knows: the cluster never says
-// which check denied.
-func explainDenied(err error, unlimited []string) error {
-	if answer, ok := errors.AsType[*profile.RemoteError](err); len(unlimited) == 0 || !ok || answer.Code != profile.CodeDenied {
-		return err
-	}
-	return fmt.Errorf("%w: the session has no limit for %s, which a cluster refuses if its executor or policy sets one",
-		err, strings.Join(unlimited, ", "))
+	return executionStatus(r), err
 }
 
 // remoteMoveProblem refuses moving to a remote placement an execution that
 // carries harness arguments, which only local Docker visits apply, or a
 // stopped one that kept no conversation, which can only start again from its
-// workspace here.
+// workspace here, or an execution of another harness than the destination
+// runs, which would refuse even to end a start of it. It answers before the
+// source is stopped, so the session is not interrupted.
 func (s *Service) remoteMoveProblem(r session.Record, destination string) error {
 	for _, stack := range s.stacks {
 		if stack.config.Name == destination {
@@ -540,6 +516,13 @@ func (s *Service) remoteMoveProblem(r session.Record, destination string) error 
 	case r.Active == nil && r.Checkpoint.Path == "":
 		return rejectedError(fmt.Sprintf("home: %s has no saved conversation yet; finish a turn before moving it to %s, "+
 			"or continue it at home", r.ID, destination))
+	}
+	s.remoteMu.RLock()
+	client := s.remotes[destination]
+	s.remoteMu.RUnlock()
+	if client != nil && client.Executor().Harness != r.Harness {
+		return rejectedError(fmt.Sprintf("home: %s runs %s, and the cluster executor %s runs %s; the session was not moved",
+			r.ID, harness.NativeDisplayName(r.Harness), destination, harness.NativeDisplayName(client.Executor().Harness)))
 	}
 	return nil
 }
@@ -571,10 +554,9 @@ func (s *Service) recoverExecution(ctx context.Context, id string) (Status, erro
 			return Status{}, err
 		}
 	}
-	unlimited := unlimitedCapabilities(r)
 	r, err = s.coordinator.Recover(ctx, id)
 	if err != nil {
-		return Status{}, explainDenied(err, unlimited)
+		return Status{}, err
 	}
 	return executionStatus(r), nil
 }

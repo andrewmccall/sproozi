@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -181,6 +182,49 @@ func TestStopFinishesAStartEndedByARefusalAtTheDeadline(t *testing.T) {
 	r, err := c.Finalize(t.Context(), first.ExecutionID, uuid.NewString())
 	if err != nil || r.Phase != PhaseIdle || fencing.prepareCalls != 1 {
 		t.Fatalf("stop of a start refused as its deadline passed: %s %v, prepared %d", r.Phase, err, fencing.prepareCalls)
+	}
+}
+
+// A preparation whose reply was lost, and which the destination then refuses
+// to activate, has a prepared visit there: recover aborts it, and only its
+// proven stop ends the start. A recover after an abort that was not seen to
+// finish finds the visit stopped and ends the start from its receipt, without
+// activating it (ADR 0104).
+func TestARefusedActivationEndsTheStartOnlyOnceItsVisitIsAborted(t *testing.T) {
+	t.Parallel()
+	for _, interrupted := range []string{"", "abort unreachable", "usage not sealed"} {
+		t.Run(cmp.Or(interrupted, "aborted at once"), func(t *testing.T) {
+			t.Parallel()
+			c, _, _, remote, start := setup(t)
+			id := start.Source.ExecutionID
+			remote.lostPrepare = true
+			if r, err := c.Move(t.Context(), id, uuid.NewString(), testRemote); err == nil || r.Phase != PhasePreparing {
+				t.Fatalf("move with its preparation's reply lost: %s %v", r.Phase, err)
+			}
+			kept, err := c.Inspect(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			remote.failActivate, remote.refuse = true, &StartRefused{Reason: testRefusal}
+			remote.abortSealed, remote.abortUnreachable = interrupted != "usage not sealed", interrupted == "abort unreachable"
+			reason := testRefusal
+			if interrupted != "" {
+				r, err := c.Recover(t.Context(), id)
+				if !errors.Is(err, ErrEndUnproven) || !errors.Is(err, ErrStartRefused) || errors.Is(err, ErrStartEnded) || !r.Phase.Starting() {
+					t.Fatalf("refused activation with its abort unproven: %s %v", r.Phase, err)
+				}
+				remote.abortSealed, remote.abortUnreachable = true, false
+				if interrupted == "usage not sealed" {
+					reason = reasonStopped
+				}
+			}
+			r, err := c.Recover(t.Context(), id)
+			requireEnded(t, err, reason)
+			checkAbandoned(t, c, r, nil, nil)
+			if remote.activated != 0 || remote.prepared != 1 || r.Checkpoint.Metadata.SHA256 != kept.Checkpoint.Metadata.SHA256 {
+				t.Fatalf("activated %d, prepared %d, checkpoint %s", remote.activated, remote.prepared, r.Checkpoint.Metadata.SHA256)
+			}
+		})
 	}
 }
 

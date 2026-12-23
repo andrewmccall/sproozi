@@ -510,7 +510,7 @@ func (p *fakePlacement) Activate(_ context.Context, l Launch, i Incarnation) err
 		return errors.New("not inert")
 	}
 	if p.failActivate {
-		return errors.New("activation refused")
+		return cmp.Or(p.refuse, errors.New("activation refused"))
 	}
 	p.activated++
 	o.State = PlacementActive

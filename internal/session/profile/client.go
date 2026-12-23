@@ -2,6 +2,7 @@ package profile
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -362,10 +363,11 @@ func (c *Client) call(ctx context.Context, action string, input request) (respon
 			return response{}, answer
 		}
 		if !errorResponse(output, r.StatusCode) || output.Error == CodeTurnPending && action != actionStop ||
-			output.Error == CodeRefused && action != actionPrepare {
+			output.Error == CodeRefused && action != actionPrepare || !validLimited(output, action, input.Launch) {
 			return response{}, errors.New("profile: invalid error response")
 		}
-		return response{}, &RemoteError{Code: output.Error, Status: r.StatusCode, Waiting: output.Waiting, Reason: output.Reason}
+		return response{}, &RemoteError{Code: output.Error, Status: r.StatusCode, Waiting: output.Waiting,
+			Reason: cmp.Or(output.Reason, denialReason(output, r.StatusCode, action, input.Launch))}
 	}
 	if err = validateResponse(action, input, output, c.maxCheckpoint); err != nil {
 		return response{}, err
@@ -398,7 +400,7 @@ func (c *Client) Describe(ctx context.Context) (Description, error) {
 		if answer := unrecognized(data, r.StatusCode); answer != nil {
 			return Description{}, answer
 		}
-		if !errorResponse(output, r.StatusCode) || output.Error == CodeTurnPending {
+		if !errorResponse(output, r.StatusCode) || output.Error == CodeTurnPending || len(output.Limited) > 0 {
 			return Description{}, errors.New("profile: invalid error response")
 		}
 		return Description{}, &RemoteError{Code: output.Error, Status: r.StatusCode}

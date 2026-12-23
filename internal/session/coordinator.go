@@ -264,6 +264,11 @@ func (c *Coordinator) drive(ctx context.Context, r Record, index int) (Record, e
 	if errors.Is(err, errExpired) {
 		return c.abandon(ctx, r, index, nil)
 	}
+	if refused, ok := errors.AsType[*StartRefused](err); ok {
+		// The prepared visit is refused its activation: abandon aborts it
+		// before the start ends (ADR 0104).
+		return c.abandon(ctx, r, index, refused)
+	}
 	return r, err
 }
 
@@ -618,6 +623,10 @@ func (c *Coordinator) activateDestination(ctx context.Context, r Record, index i
 				return r, err
 			}
 		case PlacementActive: // The original activation succeeded but its response was lost.
+		case PlacementStopped:
+			// Nothing activates it again, as after an abort whose response
+			// was lost: abandon reads its receipt and ends the start.
+			return r, &StartRefused{Reason: reasonStopped}
 		default:
 			return r, fmt.Errorf("session: activation state remains %s", observation.State)
 		}

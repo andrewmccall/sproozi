@@ -169,16 +169,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = h.validateAction(action, input); err != nil {
-		h.fail(w, action, err)
+		h.fail(w, r, action, err)
 		return
 	}
 	output, err := h.perform(r, action, input)
 	if err != nil {
-		h.fail(w, action, err)
+		h.fail(w, r, action, err)
 		return
 	}
 	if err = validateResponse(action, input, output, h.config.MaxCheckpointBytes); err != nil {
-		h.fail(w, action, err)
+		h.fail(w, r, action, err)
 		return
 	}
 	encoded, err := json.Marshal(output)
@@ -296,19 +296,17 @@ func (h *handler) validateAdmission(action string, l session.Launch) error {
 	if l.Harness != h.config.Harness {
 		return &Rejection{Code: CodeDenied}
 	}
-	if action == actionPrepare || action == actionActivate {
+	if startAction(action) {
 		if err := ensureAlive(l.Deadline); err != nil {
 			return err
 		}
 		if l.InstructionDigest != h.config.InstructionDigest || !deadline.At(l.Deadline).Fits(time.Now(), h.config.MaxDuration) {
 			return &Rejection{Code: CodeDenied}
 		}
-		for name, want := range l.Allowances {
-			ceiling, ok := h.config.Allowances[name]
-			if !ok || !want.Units.Fits(ceiling.Units) || !want.CostMicros.Fits(ceiling.CostMicros) || want.Units.Exhausted() || want.CostMicros.Exhausted() {
-				return &Rejection{Code: CodeDenied}
-			}
-		}
+		return CheckLimits(l.Allowances, func(name string) (session.Allowance, bool) {
+			limit, granted := h.config.Allowances[name]
+			return limit, granted
+		})
 	}
 	return nil
 }
@@ -418,8 +416,8 @@ func (h *handler) abort(ctx context.Context, input request) (session.Observation
 	return h.config.Backend.Abort(ctx, input.Launch, *input.Incarnation)
 }
 
-// fail answers action's failure err with its outcome.
-func (h *handler) fail(w http.ResponseWriter, action string, err error) {
+// fail answers r's action, which failed with err, with its outcome.
+func (h *handler) fail(w http.ResponseWriter, r *http.Request, action string, err error) {
 	if errors.Is(err, harness.ErrNativeTurnPending) {
 		// Still waiting is not unavailable: the client keeps the stop pending.
 		waiting := ""
@@ -444,7 +442,20 @@ func (h *handler) fail(w http.ResponseWriter, action string, err error) {
 		case CodeInvalid:
 			writeError(w, http.StatusBadRequest, refusal.Code)
 		case CodeDenied:
-			writeError(w, http.StatusForbidden, refusal.Code)
+			answer := response{Version: protocolVersion, Error: refusal.Code}
+			if startAction(action) {
+				answer.Limited = refusal.Limited
+			}
+			encoded, err := json.Marshal(answer)
+			if err == nil {
+				encoded, err = ForClient(r, encoded)
+			}
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, CodeUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write(encoded)
 		case CodeConflict:
 			writeError(w, http.StatusConflict, refusal.Code)
 		case CodeExpired:

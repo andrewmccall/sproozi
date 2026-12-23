@@ -270,7 +270,8 @@ func (p *Placement) prepareProfile(ctx context.Context, l session.Launch, initia
 // runtimeInvalid why the runtime cannot launch a sandbox, if it cannot. That
 // is returned only when every other check has passed, so a caller the
 // template, policy or deadline cap denies gets the bare denial and learns
-// nothing about the runtime.
+// nothing about the runtime. A usage limit is the one cause a denial states,
+// by the capabilities it limits: see ceilings.
 func (p *Placement) checkLaunch(ctx context.Context, l session.Launch, initial bool) (
 	ceilings map[api.CapabilityKind]api.EndpointBudget, runtimeInvalid string, err error,
 ) {
@@ -324,22 +325,27 @@ func (p *Placement) checkLaunch(ctx context.Context, l session.Launch, initial b
 
 // ceilings is what each capability of l may use, for its registration. It
 // refuses an exhausted allowance and one larger than the executor or the
-// policy allows, which an allowance with no limit is under any limit; it never
-// lowers one. A ceiling of zero is therefore always no limit (ADR 0051).
+// policy allows, which an allowance with no limit is under any limit, and
+// then names the capabilities they limit (ADR 0104); it never lowers one. A ceiling of zero is therefore always no limit (ADR 0051).
 func (p *Placement) ceilings(l session.Launch, policy api.AgentPolicySpec) (map[api.CapabilityKind]api.EndpointBudget, error) {
+	executor := func(name string) (session.Allowance, bool) {
+		limit, granted := p.config.Allowances[name]
+		return limit, granted
+	}
+	live := func(name string) (session.Allowance, bool) {
+		limit := registry.Allowance(policy.Budgets[api.CapabilityKind(name)])
+		return limit, limit.Valid() && slices.Contains(policy.AllowedCapabilities, api.CapabilityKind(name))
+	}
+	if err := profile.CheckLimits(l.Allowances, executor, live); err != nil {
+		return nil, err
+	}
 	ceilings := make(map[api.CapabilityKind]api.EndpointBudget, len(l.Allowances))
 	for name, a := range l.Allowances {
-		fixed, ok := p.config.Allowances[name]
-		capability := api.CapabilityKind(name)
 		ceiling, valid := a.Ceiling()
-		if !ok || !slices.Contains(policy.AllowedCapabilities, capability) || !valid || !a.Units.Fits(fixed.Units) || !a.CostMicros.Fits(fixed.CostMicros) {
+		if !valid {
 			return nil, &profile.Rejection{Code: profile.CodeDenied}
 		}
-		live := registry.Allowance(policy.Budgets[capability])
-		if !live.Valid() || !a.Units.Fits(live.Units) || !a.CostMicros.Fits(live.CostMicros) {
-			return nil, &profile.Rejection{Code: profile.CodeDenied}
-		}
-		ceilings[capability] = ceiling
+		ceilings[api.CapabilityKind(name)] = ceiling
 	}
 	return ceilings, nil
 }
