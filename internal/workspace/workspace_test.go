@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,7 +20,7 @@ const testLimit = int64(8 << 20)
 
 func fixtureGit(t *testing.T, root string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	cmd := testutil.Git(args...)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@invalid", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@invalid")
 	out, err := cmd.CombinedOutput()
@@ -242,7 +241,7 @@ func TestRoundTripPreservesGitAndUnfinishedState(t *testing.T) {
 	if got := fixtureGit(t, dst, "show", ":new.txt"); got != "staged new" {
 		t.Errorf("new index: %s", got)
 	}
-	cmd := exec.Command("git", "show", ":binary.dat")
+	cmd := testutil.Git("show", ":binary.dat")
 	cmd.Dir = dst
 	binary, err := cmd.Output()
 	if err != nil {
@@ -389,7 +388,7 @@ func TestUnsupportedSourceFailsExplicitly(t *testing.T) {
 	t.Run("conflict", func(t *testing.T) {
 		root := newFixture(t)
 		blob := fixtureGit(t, root, "rev-parse", "HEAD:note.txt")
-		cmd := exec.Command("git", "update-index", "--index-info")
+		cmd := testutil.Git("update-index", "--index-info")
 		cmd.Dir = root
 		cmd.Stdin = strings.NewReader("0 " + strings.Repeat("0", 40) + "\tnote.txt\n100644 " + blob + " 1\tnote.txt\n100644 " + blob + " 2\tnote.txt\n")
 		if out, err := cmd.CombinedOutput(); err != nil {

@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -543,7 +542,7 @@ func gitRepository(t *testing.T, commit bool) string {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	dir := testutil.PrivateDir(t)
 	run := func(args ...string) {
-		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com",
+		cmd := testutil.Git(append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com",
 			"-c", "commit.gpgsign=false"}, args...)...)
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
