@@ -216,7 +216,11 @@ func (p *placementFixture) Stop(ctx context.Context, l session.Launch, i session
 	return stopped, nil
 }
 func (p *placementFixture) receipt(l session.Launch, i session.Incarnation) *session.Receipt {
-	return &session.Receipt{Launch: l, Incarnation: i, Usage: map[string]budget.TrustedUsage{testCapability: {Units: p.charge}}}
+	usage := make(map[string]budget.TrustedUsage, len(l.Allowances))
+	for name := range l.Allowances {
+		usage[name] = budget.TrustedUsage{Units: p.charge}
+	}
+	return &session.Receipt{Launch: l, Incarnation: i, Usage: usage}
 }
 
 // Abort fences the writer and seals its usage, as the Docker placement does

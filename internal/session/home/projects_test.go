@@ -39,7 +39,7 @@ func TestImportedProjectNeedsIndependentLocalApprovalAndKeepsAssociation(t *test
 		t.Fatalf("Approved same-conversation continuation failed: %#v %v", resumed, err)
 	}
 	admitted, err := s.coordinator.Inspect(resumed.ExecutionID)
-	if err != nil || !reflect.DeepEqual(admitted.Ceiling, map[string]session.Allowance{
+	if err != nil || !reflect.DeepEqual(admitted.Ceiling, session.Allowances{
 		"model.inference": {Units: session.Limit{Bounded: true, Value: 10}},
 	}) {
 		t.Fatalf("Project widened fresh local authority: %#v %v", admitted.Ceiling, err)

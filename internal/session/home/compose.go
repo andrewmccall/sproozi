@@ -589,8 +589,9 @@ func approvedPolicy(c Config) (api.AgentPolicySpec, error) {
 	}
 	for name, a := range c.Allowances {
 		capability := api.CapabilityKind(name)
-		if !a.Valid(capability) {
-			return api.AgentPolicySpec{}, errors.New("home: positive unit ceilings required, except for model inference")
+		ceiling, ok := a.Ceiling()
+		if !ok {
+			return api.AgentPolicySpec{}, errors.New("home: each unit and cost limit must be positive or none")
 		}
 		_, mcpCapability := capability.MCPServerName()
 		if capability != api.CapabilityModelInference && !mcpCapability && !slices.Contains(configuredNative(c), capability) {
@@ -603,7 +604,7 @@ func approvedPolicy(c Config) (api.AgentPolicySpec, error) {
 			return api.AgentPolicySpec{}, errors.New("home: MCP allocation lacks registered broker")
 		}
 		policy.AllowedCapabilities = append(policy.AllowedCapabilities, capability)
-		policy.Budgets[capability] = api.EndpointBudget{MaxUnits: a.Units.Value, MaxCostMicros: a.CostMicros.Value}
+		policy.Budgets[capability] = ceiling
 	}
 	slices.Sort(policy.AllowedCapabilities)
 	// MCPAuthority always serves the Sproozi control connection.

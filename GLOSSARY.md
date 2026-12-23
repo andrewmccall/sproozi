@@ -353,8 +353,9 @@ earlier storage).
 The total usage limit, per capability, granted to one execution and shared by
 all of its visits. For local executions it comes from the service's
 `allowances` configuration. A move doesn't refill it; a new execution gets a
-fresh one. A local model allowance may have no limit, which still counts
-usage ([ADR 0051](docs/adr/0051-interactive-sessions-may-run-without-a-model-budget.md)).
+fresh one. An allowance may have no limit, for any capability, locally or on a
+cluster, and usage is still counted. A capability with no allowance is
+forbidden ([ADR 0051](docs/adr/0051-interactive-sessions-may-run-without-a-model-budget.md)).
 
 ### Reservation
 

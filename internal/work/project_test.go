@@ -85,7 +85,7 @@ func TestProjectsGroupSessionsAndNarrowActualAdmission(t *testing.T) {
 	if len(p.launches) != 3 {
 		t.Fatalf("Unexpected admitted work: %#v", p.launches)
 	}
-	expected := map[string]session.Allowance{
+	expected := session.Allowances{
 		"model.inference":     {Units: session.Limit{Bounded: true, Value: 100}},
 		"github.pull_request": {Units: session.Limit{Bounded: true, Value: 30}},
 	}

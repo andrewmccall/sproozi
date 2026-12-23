@@ -3,13 +3,13 @@ package home
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	api "github.com/andrewmccall/sproozi/api/v1alpha1"
 	"github.com/andrewmccall/sproozi/internal/session"
 	"github.com/andrewmccall/sproozi/internal/testutil"
 )
@@ -107,22 +107,50 @@ func TestAllowanceProblemsNameEachKey(t *testing.T) {
 	}
 }
 
-// Model inference may go without a unit limit; every other capability needs
-// one (ADR 0051).
-func TestOnlyModelInferenceMayRunWithoutAUnitLimit(t *testing.T) {
+// Every capability this machine's gateway serves may go without a limit. One
+// that is left out is still forbidden (ADR 0051).
+func TestEveryCapabilityMayRunWithoutALimit(t *testing.T) {
 	t.Parallel()
 	c := composedConfig(t)
-	c.Allowances = maps.Clone(c.Allowances)
-	c.Allowances[testCapability] = session.Allowance{}
+	c.Gateway.MCPRegistryFile = filepath.Join(testutil.PrivateDir(t), "servers.json")
+	c.Gateway.Kubernetes = &KubernetesConfig{Scope: api.KubernetesReadScope{Namespaces: []string{"apps"}, Resources: []api.KubernetesReadResource{"pods"}}}
+	c.Gateway.GitHub = &GitHubConfig{AppID: 1, InstallationID: 1, Scope: api.GitHubPullRequestScope{
+		Repositories: []string{"example/fixture"}, AllowedBaseBranches: []string{"main"}}}
+	want := []api.CapabilityKind{api.CapabilityGitHubPullRequest, api.CapabilityKubernetesRead, "mcp.docs", api.CapabilityModelInference}
+	c.Allowances = map[string]session.Allowance{}
+	for _, capability := range want {
+		c.Allowances[string(capability)] = session.Allowance{}
+	}
 	if problems := c.AllowanceProblems(); len(problems) != 0 {
-		t.Fatalf("a model allowance without limits was rejected: %v", problems)
+		t.Fatalf("allowances without limits were rejected: %v", problems)
 	}
-	if _, err := approvedPolicy(c); err != nil {
-		t.Fatalf("policy without a model limit: %v", err)
+	policy, err := approvedPolicy(c)
+	if err != nil || !slices.Equal(policy.AllowedCapabilities, want) {
+		t.Fatalf("policy without limits: %v %v", policy.AllowedCapabilities, err)
 	}
-	c.Allowances["mcp.docs"] = session.Allowance{}
-	if problems := c.AllowanceProblems(); len(problems) == 0 || !strings.HasPrefix(problems[0], "allowances.mcp.docs.units") {
-		t.Fatalf("an MCP allowance without a unit limit: %v", problems)
+	for _, capability := range want {
+		if budget, ok := policy.Budgets[capability]; !ok || budget != (api.EndpointBudget{}) {
+			t.Fatalf("%s has the budget %+v, %t", capability, budget, ok)
+		}
+	}
+	delete(c.Allowances, "mcp.docs")
+	if policy, err = approvedPolicy(c); err != nil || slices.Contains(policy.AllowedCapabilities, "mcp.docs") {
+		t.Fatalf("a capability without an allowance was granted: %v %v", policy.AllowedCapabilities, err)
+	}
+}
+
+// ReadConfig refuses an allowance that may have been meant as a limit rather
+// than reading it as none.
+func TestReadConfigRefusesAnUnclearAllowance(t *testing.T) {
+	t.Parallel()
+	for allowance, key := range map[string]string{
+		`null`: "allowances.kubernetes.read:", `{"units":null}`: "allowances.kubernetes.read.units:",
+		`{"units":{"value":0}}`: "allowances.kubernetes.read.units:",
+	} {
+		_, err := parseConfig([]byte(`{"allowances":{"model.inference":{},"kubernetes.read":` + allowance + `}}`))
+		if err == nil || !strings.HasPrefix(err.Error(), key) {
+			t.Errorf("%s: %v, want refused by %q", allowance, err, key)
+		}
 	}
 }
 

@@ -346,7 +346,12 @@ Every active run adds load that Sproozi doesn't cap for you:
 - **ChatGPT plan limits.** In ChatGPT mode, every run uses the same ChatGPT
   plan, so all of them share its single rate limit. Concurrent runs can exhaust
   it for each other and for the plan's owner.
-- **Spend.** Budgets apply per run, so N concurrent runs can spend N budgets at
+- **Spend.** Every usage limit is optional. A run has none for a capability when
+  neither its AgentPolicy nor, for a session, its cluster executor sets one, and
+  it may run with no one watching. Its model, MCP and other tool calls may then
+  cost money or use up a provider's rate limit with nothing in Sproozi to stop
+  them. Set `spec.budgets` to limit it, and the executor's allowance to no more
+  than that. Budgets apply per run, so N concurrent runs can spend N budgets at
   once. Model budgets are not hard ceilings either; see
   [Model budgets are not hard spending ceilings](#model-budgets-are-not-hard-spending-ceilings).
 - **Burst submissions.** Runs start in parallel, so a script or tool that

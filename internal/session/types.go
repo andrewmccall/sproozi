@@ -56,11 +56,18 @@ func (l Limit) Fits(ceiling Limit) bool {
 	return !ceiling.Bounded || l.Bounded && l.Value <= ceiling.Value
 }
 
-// Valid reports an allowance a session may receive for capability: each
-// limit is a positive bound or none. Only model inference may run without a
-// unit bound (ADR 0051); every other capability counts its calls against one.
-func (a Allowance) Valid(capability api.CapabilityKind) bool {
-	return a.Units.Valid() && a.CostMicros.Valid() && (a.Units.Bounded || capability == api.CapabilityModelInference)
+// Valid reports an allowance a session may receive: each limit is a positive
+// bound or none, for every capability (ADR 0051).
+func (a Allowance) Valid() bool { return a.Units.Valid() && a.CostMicros.Valid() }
+
+// Ceiling is a in the accounting's form, where zero is no limit. That form
+// cannot state an exhausted allowance, so ok is false for one, and for any
+// other that is not Valid: the caller must deny it.
+func (a Allowance) Ceiling() (ceiling api.EndpointBudget, ok bool) {
+	if !a.Valid() {
+		return api.EndpointBudget{}, false
+	}
+	return api.EndpointBudget{MaxUnits: a.Units.Value, MaxCostMicros: a.CostMicros.Value}, true
 }
 
 // Launch is immutable trusted placement intent. Checkpoint contents grant none of it.
@@ -73,18 +80,18 @@ type Launch struct {
 	Harness harness.NativeKind `json:"harness"`
 	// ExecutionID is the public executionId. Its wire name predates the split
 	// between durable sessions and their executions.
-	ExecutionID       string               `json:"sessionId"`
-	OperationID       string               `json:"operationId"`
-	AllocationID      string               `json:"allocationId"`
-	Epoch             uint64               `json:"epoch"`
-	Placement         string               `json:"placement"`
-	ThreadID          string               `json:"threadId"`
-	Task              string               `json:"task,omitempty"`
-	InstructionDigest string               `json:"instructionDigest"`
-	Deadline          time.Time            `json:"deadline,omitzero"`
-	Allowances        map[string]Allowance `json:"allowances"`
-	CheckpointDigest  string               `json:"checkpointDigest"`
-	IncludeIgnored    []string             `json:"includeIgnored,omitempty"`
+	ExecutionID       string     `json:"sessionId"`
+	OperationID       string     `json:"operationId"`
+	AllocationID      string     `json:"allocationId"`
+	Epoch             uint64     `json:"epoch"`
+	Placement         string     `json:"placement"`
+	ThreadID          string     `json:"threadId"`
+	Task              string     `json:"task,omitempty"`
+	InstructionDigest string     `json:"instructionDigest"`
+	Deadline          time.Time  `json:"deadline,omitzero"`
+	Allowances        Allowances `json:"allowances"`
+	CheckpointDigest  string     `json:"checkpointDigest"`
+	IncludeIgnored    []string   `json:"includeIgnored,omitempty"`
 	// HarnessArgs are the user's own harness arguments for the execution,
 	// the same on every visit. They are not session identity: a later
 	// execution of the session chooses its own.
@@ -495,16 +502,16 @@ type Record struct {
 	IncludeIgnored    []string `json:"includeIgnored,omitempty"`
 	HarnessArgs       []string `json:"harnessArgs,omitempty"`
 	// Login is the named login every visit signs in with (ADR 0049).
-	Login            string               `json:"login,omitempty"`
-	Deadline         time.Time            `json:"deadline,omitzero"`
-	Ceiling          map[string]Allowance `json:"ceiling"`
-	Remaining        map[string]Allowance `json:"remaining"`
-	Checkpoint       Checkpoint           `json:"checkpoint"`
-	Phase            Phase                `json:"phase"`
-	Epoch            uint64               `json:"epoch"`
-	Active           *Visit               `json:"active,omitempty"`
-	Visits           []Visit              `json:"visits"`
-	Operations       []Operation          `json:"operations"`
-	PendingOperation string               `json:"pendingOperation,omitempty"`
-	CancelOperation  string               `json:"cancelOperation,omitempty"`
+	Login            string      `json:"login,omitempty"`
+	Deadline         time.Time   `json:"deadline,omitzero"`
+	Ceiling          Allowances  `json:"ceiling"`
+	Remaining        Allowances  `json:"remaining"`
+	Checkpoint       Checkpoint  `json:"checkpoint"`
+	Phase            Phase       `json:"phase"`
+	Epoch            uint64      `json:"epoch"`
+	Active           *Visit      `json:"active,omitempty"`
+	Visits           []Visit     `json:"visits"`
+	Operations       []Operation `json:"operations"`
+	PendingOperation string      `json:"pendingOperation,omitempty"`
+	CancelOperation  string      `json:"cancelOperation,omitempty"`
 }

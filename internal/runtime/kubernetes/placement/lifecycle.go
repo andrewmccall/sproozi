@@ -168,13 +168,15 @@ func (p *Placement) registered(ctx context.Context, l session.Launch, local reta
 	return local, r, nil
 }
 
+// ceilingsMatch reports that a registration's ceilings are l's allowances. An
+// exhausted allowance matches none: a zero ceiling is no limit.
 func ceilingsMatch(l session.Launch, ceilings map[api.CapabilityKind]api.EndpointBudget) bool {
 	if len(l.Allowances) != len(ceilings) {
 		return false
 	}
 	for name, a := range l.Allowances {
 		c, ok := ceilings[api.CapabilityKind(name)]
-		if !ok || !a.Units.Bounded || c.MaxUnits != a.Units.Value || c.MaxCostMicros != a.CostMicros.Value {
+		if !ok || registry.Allowance(c) != a {
 			return false
 		}
 	}

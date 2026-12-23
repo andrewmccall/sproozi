@@ -9,7 +9,8 @@ owner wherever the session runs.
 A move keeps the execution's original deadline, or its lack of one, and total
 usage allowance. A cluster whose executor or policy caps the deadline refuses a
 session that has none; start or resume it with `--max-duration` to move it
-there. Each destination gets fresh identity and access. To hand a task to Kubernetes, let it
+there. In the same way, a cluster whose executor or policy sets a usage limit
+for a capability refuses a session that has none for it. Each destination gets fresh identity and access. To hand a task to Kubernetes, let it
 finish there, and later take it over on your machine with a new deadline and
 allowance, use
 [Run a task in a cluster, then resume it locally](portable-workflows.md) instead.
@@ -374,9 +375,10 @@ A record counts until its session stops and its containers are removed. So to
 change a setting, such as the native image (`local.nativeImageID`), first stop
 your sessions, then start the service with the new values and resume them.
 
-Allowances need a finite positive unit ceiling and an explicit cost ceiling.
-`bounded:false,value:0` means unbounded cost. `bounded:true,value:0` means
-exhausted allowance and cannot activate another visit. Bounded model cost needs
+An allowance may have no limit, for any capability: `{}` or
+`bounded:false,value:0` means none, for units and for cost. A limit that is set
+must be positive. Leave an allowance out to forbid its capability.
+Bounded model cost needs
 administrator pricing in `gateway.pricingFile`.
 
 If a setting is missing or invalid, `sproozi service run` names it by JSON key.

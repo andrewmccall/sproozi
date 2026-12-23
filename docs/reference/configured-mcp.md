@@ -282,7 +282,8 @@ sees it, and the gateway's audit log records it as the deny reason.
 loader and checks the directory's `agentpolicy.yaml`, `agenttemplate.yaml` and
 `agentrun.yaml`:
 
-- every granted `mcp.<name>` is registered, scoped and has a finite budget;
+- every granted `mcp.<name>` is registered, scoped and has a budget. The gateway
+  doesn't need one, but the examples run unwatched, so they set one;
 - the scopes compile, and the run asks only for what the policy allows;
 - admission accepts the run, and the runtime's harness gets a connection for
   each server;
@@ -398,13 +399,17 @@ this machine's gateway. Add to the `gateway` object in `config.json`:
 | `mcpCredentialsDirectory` | Absolute private directory holding the files `bearerTokenFile` names, when a server needs a credential. |
 | `mcpPolicy` | The `mcpServers` map of an AgentPolicy: server name to approved `tools`. |
 
-Add a unit allowance for each server to the top-level `allowances` object in
+Add an allowance for each server to the top-level `allowances` object in
 `config.json`, such as
-`"allowances": {"mcp.deepwiki": {"units": {"bounded": true, "value": 10}}}`
+`"allowances": {"mcp.deepwiki": {}}` for no limit, or
+`"allowances": {"mcp.deepwiki": {"units": {"bounded": true, "value": 10}}}` for
+at most 10 tool calls,
 beside the allowances already there, then restart the service with
 `sproozi service stop --leave-running` and `sproozi service start`. Monetary MCP
 allowances are rejected because MCP has no trusted pricing. A unit bound must be
-positive; leave a server's allowance out to forbid it. Sproozi generates
+positive; leave a server's allowance out to forbid it. Without one, nothing in
+Sproozi stops an agent whose calls cost money or reach the provider's rate
+limit. Sproozi generates
 the client configuration for each session from these allowances: Codex
 `mcp_servers` options, Claude Code's `--strict-mcp-config` file and
 Copilot's `--additional-mcp-config`, each beside the `sproozi` control

@@ -69,8 +69,9 @@ cached mounted certificate; API contents alone do not prove a process loaded it.
 
 The template must have `sessions.sproozi.com/managed: "true"` and the exact same
 approved instruction bytes as the local placement. Compute their SHA-256 for
-`instructionDigest`. The policy allows the selected capabilities, finite positive
-unit budgets, compatible cost budgets and runtime resource limits. The
+`instructionDigest`. The policy allows the selected capabilities and runtime
+resource limits, and any budget it sets must be at least the executor's
+allowance for that capability. The
 executor's `maxDuration` and the policy's `maxExecutionDuration` each cap a
 launch's deadline when set: under either, a launch must have a deadline within
 it, and one without a deadline is denied. With neither, the executor admits any
@@ -78,6 +79,20 @@ deadline, none included, so a session its owner started without one runs until
 stopped ([ADR 0056](../../docs/adr/0056-whoever-starts-work-sets-its-deadline.md)).
 A destination rejects an incompatible allowance or deadline; it never silently
 rewrites immutable move intent.
+
+Every usage limit is optional. With an empty allowance in the executor's
+`allowances`, such as `"model.inference": {}` or `"mcp.deepwiki": {}`, and no
+entry for that capability in the policy's `budgets`, the executor's own sessions
+and tasks have no limit for it, and it accepts a session moved there without
+one. Usage is still counted. A capability with no allowance is forbidden.
+Such work may run with no one watching, so a runaway agent has no Sproozi limit:
+its tool calls may cost money or use up a provider's rate limit. To set a limit,
+give the executor's allowance a positive `units` bound. A budget in the policy
+applies too, but an executor with no limit under a policy that has one can't
+start its own sessions and tasks, so set both
+([ADR 0051](../../docs/adr/0051-interactive-sessions-may-run-without-a-model-budget.md)).
+Upgrade the controller, gateway and executor before you remove an executor's
+limit: an earlier release refuses a session without one.
 
 The source schemas are
 [AgentRuntime](../../api/v1alpha1/agentruntime_types.go),
@@ -190,11 +205,21 @@ Save the following strict JSON as `profile.json` in the immutable ConfigMap
   echo 'immutable: true'; } | kubectl create -f -
 ```
 
-To change either, delete it, create it again the same way, and run
-`kubectl -n sproozi-sessions rollout restart deployment/sproozi-work`. Replace the example paths,
-template, instruction digest and approved ceilings. The unit ceiling matches the
+To change the CA, delete its ConfigMap and create it again: the CLI reads it by
+name. To change `profile.json`, create a ConfigMap with a new name, with
+`immutable: true` as above, and point the Deployment at it. Under the old name, a
+node can keep serving the old settings, because it caches an immutable ConfigMap:
+
+```sh
+kubectl -n sproozi-sessions patch deployment sproozi-work \
+  -p '{"spec":{"template":{"spec":{"volumes":[{"name":"config","configMap":{"name":"sproozi-work-profile-2"}}]}}}}'
+```
+
+Replace the example paths, template, instruction digest and approved ceilings. The unit ceiling matches the
 [home example](../sproozi/README.md); cost is explicitly unbounded here. A bounded positive cost requires corresponding gateway pricing.
 A bound must be positive; write no cost cap as unbounded, and leave an allowance out to forbid its capability.
+`null`, a `value` without `bounded` and a capability listed twice are refused.
+For no limit, write an empty allowance, such as `"model.inference": {}`, and remove that budget from the policy.
 
 ```json
 {

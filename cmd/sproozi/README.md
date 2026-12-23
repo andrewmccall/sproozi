@@ -87,12 +87,13 @@ prefix)`. In `allowances`, `bounded` says whether a dimension has a limit at all
 is none. It is unrelated to a model call's
 [bounded reservation](../../GLOSSARY.md#bounded-reservation) or an
 [unbounded call](../../GLOSSARY.md#unbounded-call), which describe how one
-request reserves. Unit ceilings must be finite and positive, except for
-`model.inference`, whose units may be unbounded (`bounded:false` with `value:0`;
-[ADR 0051](../../docs/adr/0051-interactive-sessions-may-run-without-a-model-budget.md)). A
-cost limit with `bounded:false` and `value:0` explicitly has no monetary cap;
-a bounded cost limit must be positive and requires administrator pricing. A
-bound of 0 is refused: to forbid a capability, leave its allowance out. A value of the wrong JSON type is reported
+request reserves. Every limit is optional, for every capability
+([ADR 0051](../../docs/adr/0051-interactive-sessions-may-run-without-a-model-budget.md)):
+`"mcp.docs": {}` grants that server with no limit. A limit that is set must be
+positive, and a bounded cost limit is for `model.inference` only and requires
+administrator pricing. A bound of 0 is refused: to forbid a capability, leave
+its allowance out. So are `null`, a `value` without `bounded` and a capability
+listed twice, because any of them may be a limit written wrongly. A value of the wrong JSON type is reported
 by its key, for example `local.gatewayPort: number -1 is not a whole number from
 0 to 65535`.
 
@@ -253,7 +254,8 @@ Local Codex, Claude Code and Copilot sessions can use configured MCP servers. Th
 ## Cluster executors
 
 Every cluster executor must use the same checkpoint byte limit. Each one pins its
-own approved template, capabilities, ceilings and maximum duration. The
+own approved template and capabilities, and may set usage limits and a maximum
+duration, which refuse a session that has none. The
 service reaches an executor through a kubeconfig context: the context's
 credential goes only to the Kubernetes API server, and the executor receives
 only a short-lived `sproozi-cli` token bound to the audience

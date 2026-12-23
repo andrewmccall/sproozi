@@ -128,7 +128,7 @@ service with `sproozi service stop` and `sproozi service start`.
 | Maximum checkpoint (`local.maxCheckpointBytes`) | 64 MiB, the highest value home accepts; 32 MiB before 0.4.0. It also bounds the workspace's expanded Git objects at `run`. It saves about three quarters of its size as conversation and files ([what to do when a session is larger](session-commands.md#stopping-removing-and-recovering)). |
 | Retained checkpoint storage (`local.retainedBytes`) | 512 MiB; at least twice the maximum checkpoint |
 | Model | None: each harness uses its own default model unless `--model` names one |
-| Model allowance | No limit; usage is still counted. Set `allowances.model.inference.units` to `{"bounded": true, "value": N}` for one. A bound must be positive; leave an allowance out to forbid its capability |
+| Model allowance | No limit; usage is still counted. Set `allowances.model.inference.units` to `{"bounded": true, "value": N}` for one. A bound must be positive; leave an allowance out to forbid its capability. Any other allowance you add may have no limit too: `"mcp.docs": {}` |
 | Monetary allowance | Unbounded; a bound needs administrator pricing |
 | External services | Model inference only |
 | First gateway port | 18443; each further harness uses the next free port |
@@ -141,9 +141,10 @@ raise them. You can raise `local.maxCheckpointBytes` and change
 --leave-running` and `sproozi service start`. One exception: a model allowance still at the earlier default of
 200,000 units becomes no limit
 ([ADR 0051](../adr/0051-interactive-sessions-may-run-without-a-model-budget.md)).
-A session without a model limit can't move to a Kubernetes cluster, whose
-ceilings need one. When a workspace exceeds the
-limit, `run` names the size and `local.maxCheckpointBytes`.
+A session without a limit for a capability can move to a Kubernetes cluster
+unless the [executor](../../cmd/session-profile/README.md) or its
+[AgentPolicy](agentpolicy.md#endpoint-budgets) sets one for it. When a workspace exceeds the
+checkpoint limit, `run` names the size and `local.maxCheckpointBytes`.
 
 An installation keeps its network and gateway address; for others, set up
 another installation with `--root PATH`. Setup keeps the approved instructions of
