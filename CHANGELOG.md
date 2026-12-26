@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.1](https://github.com/andrewmccall/sproozi/compare/v0.4.0...v0.4.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **deps:** update dependency @github/copilot to v1.0.128 ([#205](https://github.com/andrewmccall/sproozi/issues/205)) ([66f1a8e](https://github.com/andrewmccall/sproozi/commit/66f1a8e2258de2c706de7019c4be97724b5c57f1))
+* **deps:** update dependency @github/copilot to v1.0.129 ([#208](https://github.com/andrewmccall/sproozi/issues/208)) ([1ebdfe0](https://github.com/andrewmccall/sproozi/commit/1ebdfe0cdbf5777949f2bed14db541b95f9f5762))
+* **deps:** update dependency @openai/codex to v0.179.0 ([#207](https://github.com/andrewmccall/sproozi/issues/207)) ([d60fd2f](https://github.com/andrewmccall/sproozi/commit/d60fd2fb7ba99a5a897d96684dd1044080387060))
+
 ## [0.4.0](https://github.com/andrewmccall/sproozi/compare/v0.3.2...v0.4.0) (2026-12-23)
 
 
