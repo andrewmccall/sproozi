@@ -14,7 +14,7 @@ require (
 	github.com/klauspost/compress v1.21.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/onsi/ginkgo/v2 v2.40.3
-	github.com/onsi/gomega v1.47.2
+	github.com/onsi/gomega v1.47.5
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.51.0
