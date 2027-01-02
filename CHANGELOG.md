@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.4.1](https://github.com/andrewmccall/sproozi/compare/v0.4.0...v0.4.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **deps:** update dependency @anthropic-ai/claude-code to v2.1.353 ([#204](https://github.com/andrewmccall/sproozi/issues/204)) ([a4b8d90](https://github.com/andrewmccall/sproozi/commit/a4b8d90d54b824e774b440898521676ef64efa97))
+* **deps:** update dependency @anthropic-ai/claude-code to v2.1.354 ([#211](https://github.com/andrewmccall/sproozi/issues/211)) ([3f2ec3d](https://github.com/andrewmccall/sproozi/commit/3f2ec3dbac6ac5f0f43ddd423d00b69593d93119))
+* **deps:** update dependency @anthropic-ai/claude-code to v2.1.358 ([#214](https://github.com/andrewmccall/sproozi/issues/214)) ([06956db](https://github.com/andrewmccall/sproozi/commit/06956db1dd6171a13d7beaebf6aadb31f5836dea))
+* **deps:** update dependency @github/copilot to v1.0.128 ([#205](https://github.com/andrewmccall/sproozi/issues/205)) ([66f1a8e](https://github.com/andrewmccall/sproozi/commit/66f1a8e2258de2c706de7019c4be97724b5c57f1))
+* **deps:** update dependency @github/copilot to v1.0.129 ([#208](https://github.com/andrewmccall/sproozi/issues/208)) ([1ebdfe0](https://github.com/andrewmccall/sproozi/commit/1ebdfe0cdbf5777949f2bed14db541b95f9f5762))
+* **deps:** update dependency @openai/codex to v0.179.0 ([#207](https://github.com/andrewmccall/sproozi/issues/207)) ([d60fd2f](https://github.com/andrewmccall/sproozi/commit/d60fd2fb7ba99a5a897d96684dd1044080387060))
+* **deps:** update dependency @openai/codex to v0.180.0 ([#219](https://github.com/andrewmccall/sproozi/issues/219)) ([7df286a](https://github.com/andrewmccall/sproozi/commit/7df286af89369a61932146a9c75e19740b3cef6c))
+* **deps:** update module github.com/onsi/ginkgo/v2 to v2.39.1 ([#209](https://github.com/andrewmccall/sproozi/issues/209)) ([ebc2f33](https://github.com/andrewmccall/sproozi/commit/ebc2f3357a690084a40a89027261fbb2d799045a))
+* **deps:** update module github.com/onsi/ginkgo/v2 to v2.40.0 ([#213](https://github.com/andrewmccall/sproozi/issues/213)) ([c1714d0](https://github.com/andrewmccall/sproozi/commit/c1714d0a5955b80c40d8ee663aadba1843145458))
+* **deps:** update module github.com/onsi/ginkgo/v2 to v2.40.1 ([#215](https://github.com/andrewmccall/sproozi/issues/215)) ([61d5f0e](https://github.com/andrewmccall/sproozi/commit/61d5f0e3682f1fd4367aa11ad7fdd0c2fda128db))
+* **deps:** update module github.com/onsi/ginkgo/v2 to v2.40.2 ([#220](https://github.com/andrewmccall/sproozi/issues/220)) ([6f513ea](https://github.com/andrewmccall/sproozi/commit/6f513ea2afce0f9177a1d06984c7e723ac712b71))
+* **deps:** update module github.com/onsi/ginkgo/v2 to v2.40.3 ([#221](https://github.com/andrewmccall/sproozi/issues/221)) ([be0638c](https://github.com/andrewmccall/sproozi/commit/be0638c1fb2baa0b8a369f8dce92d1515f1a9fb0))
+* **deps:** update module github.com/onsi/gomega to v1.47.1 ([#210](https://github.com/andrewmccall/sproozi/issues/210)) ([f07304a](https://github.com/andrewmccall/sproozi/commit/f07304afc3f5a3f8058435757984699afd126377))
+* **deps:** update module github.com/onsi/gomega to v1.47.2 ([#212](https://github.com/andrewmccall/sproozi/issues/212)) ([6dbf2b0](https://github.com/andrewmccall/sproozi/commit/6dbf2b07c3abced03a6975350b7915c5572e225f))
+
 ## [0.4.0](https://github.com/andrewmccall/sproozi/compare/v0.3.2...v0.4.0) (2026-12-23)
 
 
